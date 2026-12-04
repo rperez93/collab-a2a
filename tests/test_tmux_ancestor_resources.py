@@ -34,7 +34,7 @@ with tempfile.TemporaryDirectory(prefix='owned-tmux-proc-') as folder:
  os.environ.pop('TMUX',None);os.environ.pop('TMUX_PANE',None)
  c.sockets=lambda **kwargs:(_ for _ in ()).throw(AssertionError('unrelated socket scan'))
  calls=[]
- def query(*args,**kwargs):calls.append(True);return subprocess.CompletedProcess(args,0,'%6\t/dev/pts/7\n','')
+ def query(*args,**kwargs):calls.append(True);return subprocess.CompletedProcess(args,0,'444\t%6\t/dev/pts/7\n','')
  c.run=query;c._CACHE.clear();before=memory();usage=resource.getrusage(resource.RUSAGE_SELF);cpu=usage.ru_utime+usage.ru_stime;start=time.monotonic();fds=len(list(Path('/proc/self/fd').iterdir()))
  for _ in range(30):
   target=c.detect()
