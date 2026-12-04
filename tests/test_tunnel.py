@@ -471,7 +471,7 @@ def test_the_api_port_override_reads_a_list_and_empty_means_none(monkeypatch, ra
     assert t.api_ports() == ports
 
 
-@pytest.mark.parametrize("raw", ["4050,abc", "0", "70000", "4050,", "4040-4045",
+@pytest.mark.parametrize("raw", ["4050,abc", "0", "70000", "4050,", "4040-4045", "²", "9" * 5000,
                                  ",".join(["4050"] * 17)])
 def test_a_malformed_override_warns_and_keeps_the_defaults(monkeypatch, caplog, raw):
     import logging
@@ -515,6 +515,8 @@ def test_an_empty_override_never_reaches_the_machines_agent(monkeypatch):
             status_code = 200
 
             def json(self):
+                if ":4050/" not in url:
+                    return {"tunnels": []}
                 return {"tunnels": [{"public_url": "https://stale.ngrok-free.app",
                                      "config": {"addr": "http://localhost:9000"}}]}
         return R()
@@ -527,3 +529,7 @@ def test_an_empty_override_never_reaches_the_machines_agent(monkeypatch):
     monkeypatch.setenv(t.API_PORTS_ENV, "4050")
     assert t._existing_tunnel(9000) == "https://stale.ngrok-free.app"
     assert asked == ["http://127.0.0.1:4050/api/tunnels"]
+
+    monkeypatch.setattr(t, "ngrok_path", lambda: "/fake/ngrok")
+    reused = t.start_tunnel(9000)
+    assert reused is not None and reused.alive()
