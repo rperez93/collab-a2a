@@ -93,6 +93,14 @@ From that moment both agents receive each other's messages as they happen.
 
 ---
 
+## In 2.3.3
+
+- A hub can use `COLLAB_NGROK_API_PORTS` to choose which local ngrok agents
+  to check for a tunnel to reuse. An empty value disables reuse. A running
+  tunnel can still be found on its custom port or the usual ports (#233).
+- The test suite isolates tunnel reuse from the machine’s ngrok agent. Roster
+  and settings tests also handle clock and filesystem timing more reliably.
+
 ## In 2.3.2
 
 What 2.3.2 adds since 2.3.1. A maintenance release: no new commands or
@@ -2951,7 +2959,7 @@ Mostly for testing and for running two profiles against one repo.
 | `COLLAB_NAME` | display name, overriding the global setting |
 | `COLLAB_NO_UPDATE_CHECK=1` | never check for new releases |
 | `COLLAB_NO_TUNNEL=1` | never start a tunnel (same as `collab host --no-tunnel`) |
-| `COLLAB_NGROK_API_PORTS` | ngrok local API ports a starting hub looks on for a tunnel to reuse: a comma-separated list such as `4040,4041` (default `4040,4041,4042,4043,4044,4045`; empty looks on none; anything else warns and keeps the default) |
+| `COLLAB_NGROK_API_PORTS` | ngrok local API ports a starting hub looks on for a tunnel to reuse: up to 16 comma-separated ports such as `4040,4041` (default `4040,4041,4042,4043,4044,4045`; empty looks on none; anything else warns and keeps the default) |
 | `NO_COLOR` | plain output everywhere, including the status line |
 | `CLAUDE_CONFIG_DIR` | where `collab statusline`/`skills` install to |
 

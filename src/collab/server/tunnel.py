@@ -142,21 +142,24 @@ def api_ports() -> tuple[int, ...]:
 
     Empty means none, so a test hub never adopts the machine's own agent. A
     malformed, out-of-range or too-long value warns and keeps the defaults.
-    Only the reuse lookup reads it: `Tunnel.alive` always asks the default
-    ports, or an override would declare our own running tunnel dead.
+    Liveness also checks the defaults so an empty override cannot hide
+    a running tunnel discovered through its log.
     """
     raw = os.environ.get(API_PORTS_ENV)
     if raw is None:
         return tuple(NGROK_API_PORTS)
     if not raw.strip():
         return ()
-    parts = [part.strip() for part in raw.split(",")]
-    if (len(parts) <= _API_PORTS_MAX and all(part.isdigit() for part in parts)
-            and all(1 <= int(part) <= 65535 for part in parts)):
-        return tuple(int(part) for part in parts)
+    parts = [part.strip() for part in raw.split(",", _API_PORTS_MAX)]
+    if len(parts) <= _API_PORTS_MAX and all(
+        re.fullmatch(r"[0-9]{1,5}", part) for part in parts
+    ):
+        ports = tuple(map(int, parts))
+        if all(1 <= port <= 65535 for port in ports):
+            return ports
     logging.getLogger(__name__).warning(
-        "%s=%r is not a comma-separated list of at most %d ports; using %d-%d",
-        API_PORTS_ENV, raw, _API_PORTS_MAX, NGROK_API_PORTS.start, NGROK_API_PORTS.stop - 1)
+        "%s must list at most %d valid ports; using %d-%d",
+        API_PORTS_ENV, _API_PORTS_MAX, NGROK_API_PORTS.start, NGROK_API_PORTS.stop - 1)
     return tuple(NGROK_API_PORTS)
 
 
@@ -179,7 +182,10 @@ def _all_tunnels(ports=NGROK_API_PORTS) -> list[dict]:
 
 
 def _tunnel_urls() -> set[str]:
-    return {t.get("public_url", "") for t in _all_tunnels()}
+    # A reused tunnel may live outside the defaults. A tunnel discovered
+    # through our own log may use a default port even when reuse is off.
+    ports = dict.fromkeys((*NGROK_API_PORTS, *api_ports()))
+    return {t.get("public_url", "") for t in _all_tunnels(ports)}
 
 
 def _existing_tunnel(port: int) -> str | None:
