@@ -28,8 +28,9 @@ and is hidden when the roster is too short. Unknown activity is never called idl
 window currently has focus. If a coding host strips tmux variables on Linux,
 the launcher can match its nearest ancestor terminal to a pane on an owned
 private tmux server. A terminal-matched coding ancestor can identify the exact
-server even when old test sockets exceed the bounded directory scan. Its pane
-ID is still resolved by a live terminal match, not copied from the ancestor.
+server even when old test sockets exceed the bounded directory scan. When the
+walk reaches the hinted server PID, it stops there. The responding server must
+confirm that PID and list a pane with the caller’s terminal.
 A partial environment still requires a pane match. Missing,
 ambiguous or incomplete evidence leaves the terminal untouched and reports
 that the pane could not be identified; open `collab watch` in a separate pane

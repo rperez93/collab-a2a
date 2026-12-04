@@ -2,6 +2,7 @@
 import os
 from pathlib import Path
 import socket
+import shutil
 import subprocess
 
 import pytest
@@ -48,7 +49,8 @@ def ancestry(tmp_path, monkeypatch):
     calls = []
     def query(command, **kwargs):
         calls.append(command)
-        return subprocess.CompletedProcess(command, 0, '%9\t/dev/pts/99\n%6\t/dev/pts/7\n', '')
+        prefix = '444\t' if '#{pid}' in command else ''
+        return subprocess.CompletedProcess(command, 0, f'{prefix}%9\t/dev/pts/99\n{prefix}%6\t/dev/pts/7\n', '')
     monkeypatch.setattr(context, 'run', query)
     context._CACHE.clear()
     yield proc, endpoint, metadata, process, calls
@@ -121,7 +123,7 @@ def test_recovery_requires_a_private_owned_socket_and_complete_live_terminal_mat
         endpoint.rename(original)
         endpoint.symlink_to(original)
     else:
-        monkeypatch.setattr(context, 'run', lambda *args, **kwargs: subprocess.CompletedProcess(args, 1 if fault == 'failed-query' else 0, '%9\t/dev/pts/99\n', ''))
+        monkeypatch.setattr(context, 'run', lambda *args, **kwargs: subprocess.CompletedProcess(args, 1 if fault == 'failed-query' else 0, '444\t%9\t/dev/pts/99\n', ''))
     assert context.detect() is None
 
 
@@ -205,3 +207,29 @@ def test_a_generic_fully_redirected_script_still_has_no_terminal_authority(ances
     monkeypatch.setattr(context, '_direct_tty', lambda: '')
     monkeypatch.setattr('collab.hosttool.detect', lambda: '')
     assert REAL_OWN_TTY() == ''
+
+
+@pytest.mark.skipif(not shutil.which('tmux'), reason='requires a real tmux server')
+def test_discovery_stops_at_the_server_only_if_its_live_pid_and_tty_match(ancestry, monkeypatch):
+    """An unreadable parent above tmux is irrelevant, but a replaced server
+    answering at the same socket with the expected tty must still be refused."""
+    from collab.source_command import run
+
+    _, endpoint, _, process, _ = ancestry
+    endpoint.unlink()  # Remove only the unlistened fixture socket.
+    command = ['tmux', '-S', str(endpoint)]
+    monkeypatch.setattr(context, 'run', run)
+    subprocess.run([*command, '-f', '/dev/null', 'new-session', '-d', 'sleep 30'], check=True)
+    try:
+        pid, pane, tty = subprocess.check_output(
+            [*command, 'list-panes', '-F', '#{pid} #{pane_id} #{pane_tty}'], text=True
+        ).strip().split()
+        monkeypatch.setattr(context, 'own_tty', lambda **kwargs: tty)
+        # Neither server PID has a readable record in the fixture proc tree.
+        for hinted_pid, expected in [(pid, context.Target(str(endpoint), pane)),
+                                     (str(int(pid) + 1), None)]:
+            metadata = f'TMUX={endpoint},{hinted_pid},0\0'.encode()
+            process(101, int(hinted_pid), tty, metadata)
+            assert context.detect() == expected
+    finally:
+        subprocess.run([*command, 'kill-server'], check=True)

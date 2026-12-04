@@ -191,6 +191,13 @@ def _ancestor_socket(tty, deadline):
             if _proc_identity(pid, budget) != before:
                 return None, (), False
             pid = before[0]
+            # The pane process descends from the tmux server. Walking past
+            # that server reached an unrelated, unreadable system ancestor
+            # and discarded an otherwise exact match. Verify the hinted PID
+            # against the responding server in the same query as the pane tty.
+            if len(contexts) == 1 and str(pid) == next(iter(contexts))[1]:
+                complete = True
+                break
             if pid <= 1:
                 complete = True
                 break
@@ -202,9 +209,9 @@ def _ancestor_socket(tty, deadline):
             return None, (), False
         if not contexts:
             return None, tuple(evidence), True
-        socket, _server_pid, _session = next(iter(contexts))
+        socket, server_pid, _session = next(iter(contexts))
         ownership = _owned_socket(socket)
-        return socket, (tuple(evidence), ownership), True
+        return socket, (tuple(evidence), ownership, server_pid), True
     except (OSError, ValueError, IndexError, UnicodeError):
         return None, (), False
 
@@ -287,7 +294,11 @@ def detect():
         if left <= 0:
             complete = False
             break
-        argv = ["tmux", "-S", socket, "list-panes", "-a", "-F", "#{pane_id}\t#{pane_tty}"]
+        server_pid = ancestry[-1] if inherited_socket and ancestry else None
+        pane_format = "#{pane_id}\t#{pane_tty}"
+        if server_pid:
+            pane_format = "#{pid}\t" + pane_format
+        argv = ["tmux", "-S", socket, "list-panes", "-a", "-F", pane_format]
         try:
             response = run("exec " + shlex.join(argv), timeout=min(left, .25), max_bytes=MAX_OUTPUT)
         except (OSError, subprocess.SubprocessError):
@@ -297,6 +308,10 @@ def detect():
             complete = False
             continue
         for line in response.stdout.splitlines():
+            if server_pid:
+                reported_pid, _, line = line.partition("\t")
+                if reported_pid != server_pid:
+                    continue
             pane, separator, terminal = line.partition("\t")
             if separator and terminal == tty and re.fullmatch(r"%[0-9]+", pane):
                 matches.add(Target(socket, pane))
