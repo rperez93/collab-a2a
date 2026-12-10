@@ -144,6 +144,7 @@ INVERTED = {
     "remaining_percentage": "quota_used_pct",
     "quota_remaining_pct": "quota_used_pct",
     "context_remaining_percentage": "context_pct",
+    "context_remaining_fraction": "context_pct",
 }
 
 #: Names other tools use for the same things.
@@ -152,6 +153,7 @@ ALIASES = {
     "display_name": "model",
     "cost": "cost_usd",
     "total_cost_usd": "cost_usd",
+    "total_usd": "cost_usd",
     "spend_usd": "cost_usd",
     "context": "context_pct",
     "context_used_pct": "context_pct",
@@ -532,7 +534,7 @@ def normalise(data: Any) -> dict[str, Any]:
                 if not isinstance(value, (dict, list)):
                     _take(out, key, value)
 
-    # Claude Code: model.display_name, cost.total_cost_usd, context_window.*
+    # Claude Code and Antigravity: model.display_name, cost.*, context_window.*
     if isinstance(model := data.get("model"), dict):
         _take(out, "display_name", model.get("display_name") or model.get("id"))
     for wrapper in ("cost", "context_window", "tokens"):
@@ -540,11 +542,28 @@ def normalise(data: Any) -> dict[str, Any]:
         if isinstance(inner, dict):
             for key, value in inner.items():
                 if not isinstance(value, (dict, list)):
-                    _take(out, key, value)
+                    # Inside `context_window`, `remaining_percentage` is context
+                    # left, NOT account quota left — mapping it through the
+                    # flat INVERTED table polluted `quota_used_pct` with
+                    # `100 - context_remaining` on every Antigravity (and
+                    # Claude Code) payload carrying both fields.
+                    if wrapper == "context_window" and key in ("remaining_percentage", "remaining_fraction"):
+                        _take(out, f"context_{key}", value)
+                    else:
+                        _take(out, key, value)
 
-    if isinstance(data.get("context_window"), dict) and ("current_usage" in data["context_window"] or data.get("session_id")):
+    is_antigravity = (
+        data.get("product") == "antigravity"
+        or (isinstance(data.get("command"), dict)
+            and data["command"].get("name") == "usage"
+            and isinstance(data["command"].get("data"), dict)
+            and isinstance(data["command"]["data"].get("groups"), list))
+    )
+    if is_antigravity or (isinstance(data.get("context_window"), dict) and (
+            "current_usage" in data["context_window"] or data.get("session_id"))):
         from .telemetry import parse
-        native = parse("claude", data)
+        provider = "antigravity" if is_antigravity else "claude"
+        native = parse(provider, data)
         out.pop("tokens_in", None)
         out.pop("tokens_out", None)
         out.update(native)

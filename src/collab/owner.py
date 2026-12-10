@@ -102,6 +102,10 @@ AGENTS: dict[str, tuple[str, ...]] = {
     "codex": ("codex",),
     # https://github.com/google-gemini/gemini-cli — `@google/gemini-cli`, `gemini`
     "gemini": ("gemini",),
+    # https://antigravity.google/docs/cli/reference — Antigravity CLI, run as `agy`.
+    # Measured on 2026-12-09 (agy 1.5.27): `comm=agy`, argv[0]=`agy` (and
+    # `/…/agy` under the terminal sandbox where `comm=exe`).
+    "antigravity": ("agy",),
     # https://opencode.ai/docs/ — package `opencode-ai`, run as `opencode`
     "opencode": ("opencode",),
     # https://cursor.com/docs/cli/installation — the agent is `cursor-agent`.

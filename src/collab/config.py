@@ -100,7 +100,7 @@ def workspace_home(cwd: Path | None = None) -> Path:
 
 
 AGENT_SESSION_KEYS = ("COLLAB_AGENT_ID", "CODEX_THREAD_ID", "CODEX_SESSION_ID",
-                      "CLAUDE_SESSION_ID")
+                      "CLAUDE_SESSION_ID", "ANTIGRAVITY_CONVERSATION_ID")
 
 
 class HomeSelectionError(RuntimeError):
@@ -314,9 +314,7 @@ def process_owned_home(cwd: Path | None = None) -> Path | None:
     """
     from . import owner
     from .client.exclusive import decode
-    if any(os.environ.get(key) for key in (
-            "COLLAB_AGENT_ID", "CODEX_THREAD_ID", "CODEX_SESSION_ID",
-            "CLAUDE_SESSION_ID")):
+    if any(os.environ.get(key) for key in AGENT_SESSION_KEYS):
         return None                     # an explicit different actor is not ours
     who = owner.current()
     if who is None or not who.started or not who.boot:
@@ -2172,8 +2170,7 @@ def agent_identity(cwd=None, name: str = "") -> dict:
     key = (str(Path(cwd or Path.cwd()).resolve()), name,
            *(os.environ.get(var, "") for var in (
                "COLLAB_HOME", "COLLAB_STATE_DIR", "XDG_STATE_HOME",
-               "COLLAB_AGENT_ID", "CODEX_THREAD_ID", "CODEX_SESSION_ID",
-               "CLAUDE_SESSION_ID")))
+               *AGENT_SESSION_KEYS)))
     home = _HOME_CACHE.get(key)
     if home is None:
         home = collab_home(cwd, name)

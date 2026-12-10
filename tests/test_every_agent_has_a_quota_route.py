@@ -32,8 +32,9 @@ def test_every_tool_detect_can_name_has_a_row_and_every_probe_row_a_probe():
 def test_only_the_tools_collab_can_actually_read_have_a_route():
     """«none» is the default answer; a route is a claim that must be backed."""
     routed = {k for k, r in quota_sources.ROUTES.items() if r.kind != quota_sources.NONE}
-    assert routed == {"claude-code", "codex"}
+    assert routed == {"antigravity", "claude-code", "codex"}
     assert quota_sources.unknown_reason("codex") == ""
+    assert quota_sources.unknown_reason("antigravity") == ""
     assert "memory" in quota_sources.unknown_reason("gemini")
     assert quota_sources.route_for("") is quota_sources.UNIDENTIFIED
 
@@ -143,7 +144,7 @@ def test_probing_a_tool_with_no_source_says_why_and_prints_nothing(capsys):
     """Silence on stdout keeps the stored figures; the reason goes to stderr."""
     report, why = quotas.probe("gemini")
     assert report == {}
-    assert "it knows: codex" in why and "memory" in why
+    assert "it knows: antigravity, codex" in why and "memory" in why
     assert cli.main(["stats", "--probe", "gemini"]) == 1
     out, err = capsys.readouterr()
     assert out == ""

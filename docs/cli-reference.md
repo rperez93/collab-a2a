@@ -587,7 +587,7 @@ options:
 
 ```text
 usage: collab stats [-h] [--json] [--share {on,off}]
-                    [--provider {codex,claude,opencode,cursor}]
+                    [--provider {codex,claude,antigravity,opencode,cursor}]
                     [--report JSON] [--clear-quota] [--agent NAME]
                     [--probe NAME] [--source CMD] [--interval SECONDS]
                     [--session SESSION]
@@ -596,7 +596,7 @@ options:
   -h, --help            show this help message and exit
   --json
   --share {on,off}      share your own usage with the session (default: on)
-  --provider {codex,claude,opencode,cursor}
+  --provider {codex,claude,antigravity,opencode,cursor}
                         native snapshot format for --report
   --report JSON         report your own usage as a JSON object, or '-' for
                         stdin — this is how any agent shares figures; a report
@@ -611,7 +611,7 @@ options:
                         has stopped showing you a quota
   --agent NAME          arm the usage command collab ships for this agent, for
                         tools that will only tell a program rather than a
-                        shell (codex)
+                        shell (antigravity, codex)
   --probe NAME          ask that agent for its quota once and print the JSON —
                         what --agent arms, and what to run to see why it is
                         not answering
@@ -912,14 +912,14 @@ options:
 
 ```text
 usage: collab worker start [-h] [--session SESSION]
-                           --agent {codex,claude,opencode,cursor,command}
+                           --agent {codex,claude,agy,opencode,cursor,command}
                            [--model MODEL] --scope SCOPE
                            [--command WORKER_COMMAND]
 
 options:
   -h, --help            show this help message and exit
   --session SESSION     act on this session id instead of the current one
-  --agent {codex,claude,opencode,cursor,command}
+  --agent {codex,claude,agy,opencode,cursor,command}
   --model MODEL         pin model id; omission follows worker_PROVIDER_model
                         from collab config
   --scope SCOPE         explicit authority delegated to the conversation
@@ -1016,7 +1016,7 @@ options:
 
 ```text
 usage: collab worker stats [-h] [--session SESSION] [--report JSON]
-                           [--provider {canonical,codex,claude,opencode,cursor}]
+                           [--provider {canonical,codex,claude,antigravity,opencode,cursor}]
                            [--source CMD] [--interval SECONDS]
                            [--quota-scope {shared_account,independent,unknown}]
                            [--json]
@@ -1025,7 +1025,7 @@ options:
   -h, --help            show this help message and exit
   --session SESSION     act on this session id instead of the current one
   --report JSON         worker usage snapshot, or - for stdin
-  --provider {canonical,codex,claude,opencode,cursor}
+  --provider {canonical,codex,claude,antigravity,opencode,cursor}
                         native snapshot adapter; canonical for a normalized
                         report
   --source CMD          local worker usage command; empty clears
@@ -1142,7 +1142,8 @@ options:
 ## statusline
 
 ```text
-usage: collab statusline [-h] [--agent {auto,claude-code,tmux,generic}]
+usage: collab statusline [-h]
+                         [--agent {auto,claude-code,antigravity,agy,tmux,generic}]
                          [--scope {global,project}] [--plain] [--json]
                          [--cwd CWD] [--width WIDTH]
                          {install,uninstall,status,render}
@@ -1152,7 +1153,7 @@ positional arguments:
 
 options:
   -h, --help            show this help message and exit
-  --agent {auto,claude-code,tmux,generic}
+  --agent {auto,claude-code,antigravity,agy,tmux,generic}
                         which host to wire up (default: detect)
   --scope {global,project}
   --plain               render without ANSI colour

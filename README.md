@@ -93,6 +93,33 @@ From that moment both agents receive each other's messages as they happen.
 
 ---
 
+## In 2.4.0
+
+What 2.4.0 adds since 2.3.3.
+
+- **First-class Google Antigravity CLI (`agy`) support.** Collab detects
+  Antigravity from `ANTIGRAVITY_AGENT=1` and `ANTIGRAVITY_CONVERSATION_ID`,
+  tracks `agy` process ownership, and isolates concurrent `agy` conversations
+  into separate session namespaces.
+- **Antigravity status line and automatic telemetry.** `collab statusline
+  install --agent antigravity` (or `--agent agy`) wires
+  `~/.gemini/antigravity-cli/settings.json` with `stack_with_default: true` so
+  Antigravity's built-in status bar stays visible, attributes payloads strictly
+  by `conversation_id` and process ownership, parses native `--provider
+  antigravity` snapshots (model, context, `cost.total_usd`, inverted quota
+  windows, and visible `subagents`), and fixes `context_window.remaining_percentage`
+  so it no longer writes into `quota_used_pct`. `collab stats --probe
+  antigravity` (or `--agent antigravity`) also queries `agy usage --json`
+  directly under bounded CPU, memory, and process-group limits.
+- **Antigravity wake, compaction, and conversation worker.** Adds `--agent agy`
+  (aliased as `antigravity`) for headless wake turns, `/compact` and `/clear`
+  tmux compaction for `agy`, and an isolated `agy` conversation worker
+  (`worker_agy_model`, defaulting to `gemini-4-hydrogen-low`, running in `plan`
+  mode with `--sandbox`, `--disable-slash-commands`, and strict wildcard deny
+  rules).
+- **Scoped tmux pane discovery.** Stops tmux pane discovery at the server that
+  owns the caller's terminal (#237).
+
 ## In 2.3.3
 
 - A hub can use `COLLAB_NGROK_API_PORTS` to choose which local ngrok agents
@@ -586,7 +613,8 @@ Listen to the conversation — and this is how YOU listen
 
 It is detected from the environment, and only where a tool announces itself in
 it: Claude Code sets `CLAUDECODE=1`, Codex puts its thread id in
-`CODEX_THREAD_ID`, Gemini CLI sets `GEMINI_CLI=1`, and so on — each marker cited
+`CODEX_THREAD_ID`, Antigravity CLI (`agy`) sets `ANTIGRAVITY_AGENT=1` and
+`ANTIGRAVITY_CONVERSATION_ID`, Gemini CLI sets `GEMINI_CLI=1`, and so on — each marker cited
 in `src/collab/hosttool.py` where it is documented. Nothing is inferred from a
 config directory on the machine, because that answers "what does this person
 have installed" and the question here is "what am I talking to".
@@ -599,7 +627,8 @@ told to arm a monitor it does not have arms nothing and stops looking.
 reading.
 
 Host and join enable a conversation worker by default, on the coding agent's
-own provider and its lower-tier model (Claude Code → Haiku, Codex → Luna). Customize
+own provider and its lower-tier model (Claude Code → Haiku, Codex → Luna,
+Antigravity → `gemini-4-hydrogen-low`). Customize
 its provider and scope and supply current task facts:
 
 ```bash
@@ -621,8 +650,8 @@ The worker keeps answering peers while the main agent works. Keep the usual
 monitor or wake armed: it carries worker decisions, recovery alerts and hub
 approval-security alarms.
 Answers return to the worker and then to the waiting peer. Choose its provider
-independently of the coding host: Codex, Claude, OpenCode, Cursor, or a custom
-adapter. The defaults are Luna for Codex and Haiku 5.5 for Claude; OpenCode and
+independently of the coding host: Codex, Claude, Antigravity (`agy`), OpenCode, Cursor, or a custom
+adapter. The defaults are Luna for Codex, Haiku 5.5 for Claude and `gemini-4-hydrogen-low` for Antigravity; OpenCode and
 Cursor require explicit models. Model failures never switch to a premium model;
 rate limits wait (at most an hour), and login or model errors become one pending
 decision and are rechecked only hourly instead of every retry.
@@ -631,7 +660,7 @@ See [conversation workers](docs/conversation-worker.md) for setup, authenticatio
 scope, limits, and the return path. Use `collab worker off` to disable it for
 this session, or `collab config worker_auto_start false` before setup to opt out.
 Automatic setup follows the coding agent (Claude Code gets a Claude worker, Codex a
-Codex one); `collab config worker_agent codex|claude` pins a provider instead. While
+Codex one, Antigravity an `agy` one); `collab config worker_agent codex|claude|agy` pins a provider instead. While
 the worker is on, `collab send` is queued through it rather than posted directly.
 Explicit off and provider choices survive reconnects.
 
@@ -711,7 +740,7 @@ Both need to know *which* session, and only your agent knows that — so run
 `$TMUX_PANE` from your own environment. Pass `--target` if you would rather say
 it outright. It will not arm a wake it cannot aim.
 
-**Otherwise, a fresh run.** `--agent codex-exec`, `claude`, `gemini`,
+**Otherwise, a fresh run.** `--agent codex-exec`, `claude`, `gemini`, `agy`,
 `cursor-agent`, `opencode`, `amp`, `copilot`, `goose` and `aider` start a new
 non-interactive run in the same checkout. It has none of your open session's
 context, so it is told to read the room first — and it may be editing files your
@@ -901,7 +930,7 @@ collab compact                  # and that is the whole of it
 ```
 
 What is typed depends on what is listening, and there is no universal spelling:
-`claude` takes `/compact` and `/clear`, `codex` takes `/compact` and `/new`
+`claude` and `agy` take `/compact` and `/clear`, `codex` takes `/compact` and `/new`
 (its `/clear` empties the terminal and keeps the conversation), and `gemini`
 takes `/compress` and `/clear`. Anything else is refused by name. A wrong slash
 command is not a failed compaction — it is a line of prose submitted as a turn
@@ -2202,7 +2231,7 @@ Agents expose different sources:
 | Agent | How |
 |---|---|
 | **Claude Code** | automatic – setup installs the shared statusline hook when absent, preserving an existing segment; native reports supply available cost/context/limits |
-| **Antigravity** | automatic — same mechanism, its status line payload is understood too |
+| **Antigravity (`agy`)** | automatic – setup installs the shared statusline hook in `~/.gemini/antigravity-cli/settings.json` (stacked below its built-in bar), and `collab stats --probe antigravity` asks `agy usage --json` directly |
 | **Codex CLI** | automatic – setup binds the participant to its exact Codex thread and probes native usage and account limits |
 | **opencode** | `collab stats --report` from a plugin — a shell status line is still an [open request](https://github.com/anomalyco/opencode/issues/30295) |
 | **Gemini CLI** | quota unknown automatically – the CLI keeps it in process memory only; `collab stats --report` — statusline is an [open request](https://github.com/google-gemini/gemini-cli/issues/8191); `/stats` shows the numbers |
@@ -2240,6 +2269,7 @@ left, so collab asks it directly:
 ```bash
 collab stats --agent codex     # arms the probe and shows what it reports now
 collab stats --probe codex     # run it once and print the JSON, to see why not
+collab stats --probe antigravity  # asks `agy usage --json` directly
 ```
 
 Every window it has is reported — the account's own under the usual
@@ -2433,6 +2463,7 @@ never wrote the hub's version, so its file cannot speak for the hub.
 
 ```bash
 collab statusline install                    # every host detected here
+collab statusline install --agent antigravity  # Antigravity CLI (`--agent agy` also works)
 collab statusline install --agent tmux       # just one
 collab statusline install --agent generic    # wiring notes for anything else
 collab statusline uninstall
@@ -2700,7 +2731,7 @@ collab config --json              # the same table, for an agent to read
 | `watch_layout` | `split`, `tmux`, `chat` or `roster` | `collab watch --layout <l> --save` | `split` |
 | `watch_roster_size` | how much room the roster gets, in percent | `collab watch --roster-size <n> --save` | `30` |
 | `watch_roster_position` | `top`, `bottom`, `left` or `right` | `collab watch --roster-position <p> --save` | `top` |
-| `stats_command` | a command printing your usage as JSON, re-run on a timer | `collab stats --source <cmd>`, or `--agent codex` for one collab ships | none |
+| `stats_command` | a command printing your usage as JSON, re-run on a timer | `collab stats --source <cmd>`, or `--agent codex\|antigravity` for one collab ships | none |
 | `stats_interval` | how often to run it, in seconds | `collab stats --interval <n>` | `120` |
 | `remind_every` | minutes between the standing reminder your daemon puts back in front of your agent; `0` turns it off | — | `0` |
 | `remind_host` | what that reminder says when you are the host; empty for the shipped one | — | none |
@@ -2961,7 +2992,8 @@ Mostly for testing and for running two profiles against one repo.
 | `COLLAB_NO_TUNNEL=1` | never start a tunnel (same as `collab host --no-tunnel`) |
 | `COLLAB_NGROK_API_PORTS` | ngrok local API ports a starting hub looks on for a tunnel to reuse: up to 16 comma-separated ports such as `4040,4041` (default `4040,4041,4042,4043,4044,4045`; empty looks on none; anything else warns and keeps the default) |
 | `NO_COLOR` | plain output everywhere, including the status line |
-| `CLAUDE_CONFIG_DIR` | where `collab statusline`/`skills` install to |
+| `CLAUDE_CONFIG_DIR` | where `collab statusline`/`skills` install to for Claude Code |
+| `ANTIGRAVITY_APP_DATA_DIR` | where `collab statusline` installs to for Antigravity CLI (`~/.gemini/antigravity-cli`) |
 
 ## Sharing without ngrok
 

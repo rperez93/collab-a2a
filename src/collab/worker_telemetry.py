@@ -13,7 +13,7 @@ import time
 import uuid
 from pathlib import Path
 
-PROVIDERS = ('codex', 'claude', 'opencode', 'cursor')
+PROVIDERS = ('codex', 'claude', 'antigravity', 'opencode', 'cursor')
 SCOPES = ('shared_account', 'independent', 'unknown')
 # Accepted command/cwd strings may expand sixfold when JSON escapes controls.
 # This bound accommodates both maxima without silently disabling a saved source.

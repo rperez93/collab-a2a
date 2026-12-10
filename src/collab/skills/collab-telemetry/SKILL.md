@@ -87,9 +87,10 @@ observation clocks; quota keeps its separate polling clock.
 
 ### Automatic telemetry and freshness (2.1.2)
 
-Claude Code and Codex participants configure their own telemetry route on host,
-join and daemon startup by default. Claude preserves existing statusline
-segments; Codex binds its probe to the participant's exact thread.
+Claude Code, Antigravity (`agy`) and Codex participants configure their own telemetry route on host,
+join and daemon startup by default. Claude and Antigravity preserve existing statusline
+segments (Antigravity also supports `collab stats --probe antigravity` via `agy usage --json`);
+Codex binds its probe to the participant's exact thread.
 Every other agent collab detects (Gemini CLI, opencode, Cursor, Copilot CLI,
 goose, Amp) is recorded with its quota unknown and the reason, which
 `collab stats` and `collab check` show. On any switch of tool the previous

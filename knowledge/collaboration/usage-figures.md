@@ -87,6 +87,16 @@ agents report the opposite — Antigravity's status line gives
 *42% burned*, which is exactly backwards when you are deciding who can take on
 more work. Anything named *remaining* is inverted on the way in.
 
+Later than the pin: Antigravity CLI (`agy`) now has first-class detection
+(`ANTIGRAVITY_AGENT=1`, `ANTIGRAVITY_CONVERSATION_ID`), a status line installer
+(`~/.gemini/antigravity-cli/settings.json`, `stack_with_default: true`), native
+`--provider antigravity` parsing (fixing `context_window.remaining_percentage`
+so it no longer writes into `quota_used_pct`, reading `cost.total_usd` and
+visible `subagents`), a bounded `agy usage --json` probe (`collab stats --probe
+antigravity`), tmux compaction (`/compact`, `/clear`), a headless wake recipe
+(`--agent agy`), and an isolated conversation worker (`--agent agy`,
+`worker_agy_model` defaulting to `gemini-4-hydrogen-low`).
+
 Later than the pin, and found by reading the real thing: a share may arrive as
 `0.42` or as `42`, and the one value that cannot say which is 1. The rule
 «0..1 is a fraction» read it as 100 %, so a Codex account at 1 % of its week —

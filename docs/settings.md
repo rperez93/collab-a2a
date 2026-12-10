@@ -54,7 +54,7 @@ settings with which it started. A worker created without `--model` follows its
 provider's configured default on each new turn. Explicit `--model` stays pinned.
 
 The default models are `worker_codex_model`, `worker_claude_model`,
-`worker_opencode_model`, `worker_cursor_model`. Empty defaults for OpenCode and
+`worker_agy_model`, `worker_opencode_model`, `worker_cursor_model`. Empty defaults for OpenCode and
 Cursor require an explicit choice before starting a worker. No provider failure
 falls back to a different model or price tier. Per-session scope/provider
 changes still use `collab worker start`; turning it off cancels its running call.
@@ -73,13 +73,14 @@ ceiling remains even with a more permissive configurable rolling budget.
 
 Host and join enable a conversation worker by default, on the same coding
 agent as the participant and its lower-tier model (`worker_claude_model`, Haiku 5.5,
-under Claude Code; `worker_codex_model`, Luna, under Codex). An unrecognised
+under Claude Code; `worker_codex_model`, Luna, under Codex; `worker_agy_model`,
+`gemini-4-hydrogen-low`, under Antigravity). An unrecognised
 host gets no automatic worker and a visible error; there is no cross-provider
 fallback. It may make model calls as messages
 arrive. Its initial scope permits coordination using supplied facts and
 escalates missing context, decisions, blockers and conflicting edits. Supply
 actual task progress with `collab worker context` and keep a monitor or wake
-armed for decisions and hub approval-security alarms. Set `collab config worker_agent codex` or `claude` to pin a
+armed for decisions and hub approval-security alarms. Set `collab config worker_agent codex`, `claude` or `agy` to pin a
 provider instead of following the host (`auto`), or `collab config
 worker_auto_start false` to opt out of automatic setup. An untouched automatic
 worker follows the host on the next join; explicit provider choices and
@@ -114,7 +115,7 @@ visible in `collab worker status`; there is no automatic provider fallback.
 | `task_pickup_repeat` | `300` | seconds before repeating an unchanged batch pickup notification |
 | `share_skill_list` | `True` | publish installed skill names and one-line descriptions to the session |
 | `worker_auto_start` | `True` | enable a worker on session setup unless explicitly turned off |
-| `worker_agent` | `auto` | provider for automatic worker setup; auto follows the coding agent (none when unrecognised), or codex or claude |
+| `worker_agent` | `auto` | provider for automatic worker setup; auto follows the coding agent (none when unrecognised), or codex, claude or agy |
 | `worker_turn_gap` | `5` | minimum seconds between conversation worker turns |
 | `worker_timeout` | `60` | deadline in seconds for a conversation worker call |
 | `worker_max_attempts` | `60` | maximum model calls in each worker budget window |
@@ -127,6 +128,7 @@ visible in `collab worker status`; there is no automatic provider fallback.
 | `worker_notice_gap` | `15` | minimum seconds between changed worker notices |
 | `worker_codex_model` | `gpt-5.6-luna` | default Codex conversation model; next default-model turn |
 | `worker_claude_model` | `claude-haiku-5-5` | default Claude conversation model; next default-model turn |
+| `worker_agy_model` | `gemini-4-hydrogen-low` | default Antigravity conversation model; next default-model turn |
 | `worker_opencode_model` | `` | default OpenCode conversation model; empty requires explicit model |
 | `worker_cursor_model` | `` | default Cursor conversation model; empty requires explicit model |
 | `worker_instructions` | `` | additional local conversation guidance, read on each worker turn |

@@ -3221,18 +3221,24 @@ def cmd_stats(args: argparse.Namespace) -> int:
 
         from .hosttool import detect
         kind = detect()
-        if args.probe == "codex" and kind and kind != "codex":
+        probe_target = "antigravity" if args.probe == "agy" else args.probe
+        if probe_target == "codex" and kind and kind != "codex":
             print("Codex probe refused for a different active agent; configure that agent's own telemetry source", file=sys.stderr)
             return 1
-        report, why = quotamod.probe(args.probe)
+        if probe_target == "antigravity" and kind and kind != "antigravity":
+            print("Antigravity probe refused for a different active agent; configure that agent's own telemetry source", file=sys.stderr)
+            return 1
+        report, why = quotamod.probe(probe_target)
         if why:
             print(why, file=sys.stderr)
             return 1
-        if args.probe == "codex":
+        if probe_target == "codex":
             from .codex_usage import current_usage
             # This process inherits the participant's own thread identity.
             # Quota is account-wide; model/context must come from that thread.
             report.update(current_usage())
+            report["quota_observed_at"] = time.time()
+        elif probe_target == "antigravity":
             report["quota_observed_at"] = time.time()
         print(json.dumps(report))
         return 0
@@ -3248,10 +3254,11 @@ def cmd_stats(args: argparse.Namespace) -> int:
             fail("--agent and --source both set the usage command")
             print(dim("  --agent arms the one collab ships; --source arms yours"))
             return 1
-        if args.agent not in quotamod.PROBES:
+        probe_agent = "antigravity" if args.agent == "agy" else args.agent
+        if probe_agent not in quotamod.PROBES:
             fail(f"collab cannot ask {args.agent} for a quota")
             from .quota_sources import ROUTES, unknown_reason
-            if args.agent in ROUTES and (why := unknown_reason(args.agent)):
+            if probe_agent in ROUTES and (why := unknown_reason(probe_agent)):
                 print(dim(f"  {why}"))
             print(dim("  it knows: " + ", ".join(sorted(quotamod.PROBES))))
             print(dim("  anything else reports with `collab stats --source"
@@ -3268,9 +3275,9 @@ def cmd_stats(args: argparse.Namespace) -> int:
         import shlex
 
         command, interval = set_stats_source(
-            command=f"{shlex.quote(collab_executable())} stats --probe {args.agent}",
+            command=f"{shlex.quote(collab_executable())} stats --probe {probe_agent}",
             interval=args.interval)
-        ok(f"usage command set for {args.agent}, re-run every {interval}s")
+        ok(f"usage command set for {probe_agent}, re-run every {interval}s")
         print(f"       {dim(command)}")
         # RUN THE STRING THAT WAS STORED, through a shell, exactly as the daemon
         # will. Asking the probe in-process would answer a different question —
@@ -3392,7 +3399,9 @@ def cmd_stats(args: argparse.Namespace) -> int:
     elif (telemetry_state(profile).get('hook_installed')
           and share_stats_enabled() and setting('stats_auto_setup')
           and 'stats_command' not in load_config()):
-        print(dim("  yours refresh from the Claude statusline hook; check `collab check` if stale"))
+        hook_host = ("Antigravity" if telemetry_state(profile).get("provider") == "antigravity"
+                     else "Claude")
+        print(dim(f"  yours refresh from the {hook_host} statusline hook; check `collab check` if stale"))
     elif (unknown := _quota_unknown(profile)):
         # SAID, rather than the generic line below. That line invites a
         # `--source` as if one existed to be found; for a tool the registry
@@ -4410,9 +4419,14 @@ def _checks(profile: SessionProfile) -> list[dict[str, Any]]:
             fix = (f"{hosttool.name_of(kind)} holds one across turns: arm it on"
                    f" `{exe} listen --follow` and keep it armed")
         elif which == "wake":
-            fix = (f"{hosttool.name_of(kind)} has no watcher that survives a"
-                   f" turn: `{exe} wake set --agent {kind}`, from inside the"
-                   " session you want woken")
+            if kind == "antigravity":
+                fix = (f"{hosttool.name_of(kind)} has no line-streaming watcher across"
+                       f" turns: `{exe} wake set --agent tmux` inside tmux (reaches"
+                       f" your open session), or `{exe} wake set --agent agy`")
+            else:
+                fix = (f"{hosttool.name_of(kind)} has no watcher that survives a"
+                       f" turn: `{exe} wake set --agent {kind}`, from inside the"
+                       " session you want woken")
         else:
             fix = (f"if your tool has a watcher that survives a turn, arm it on"
                    f" `{exe} listen --follow`; if it does not, or you are not"
@@ -4680,8 +4694,9 @@ def _stats_health(profile: SessionProfile) -> tuple[str, str, str] | None:
         return (CHECK_WARN, "automatic telemetry setup failed: " + str(setup["error"]),
                 f"{exe} daemon start retries setup; inspect statusline configuration")
     if age is None and not source and automatic_hook:
-        return (CHECK_WARN, "Claude telemetry hook is installed but has not reported for this participant",
-                "ensure this Claude session reloads its statusline and has its own Collab identity")
+        hook_host = ("Antigravity" if setup.get("provider") == "antigravity" else "Claude")
+        return (CHECK_WARN, f"{hook_host} telemetry hook is installed but has not reported for this participant",
+                f"ensure this {hook_host} session reloads its statusline and has its own Collab identity")
     if (not source and not error and (unknown := _quota_unknown(profile))
             and not read_stats(profile).get("quotas")):
         # NOT A FAULT AND NOT SILENCE. Nothing is broken — the tool has no
@@ -9192,7 +9207,7 @@ def build_parser() -> argparse.ArgumentParser:
     stt.add_argument("--json", action="store_true")
     stt.add_argument("--share", choices=["on", "off"],
                      help="share your own usage with the session (default: on)")
-    stt.add_argument("--provider", choices=("codex", "claude", "opencode", "cursor"), help="native snapshot format for --report")
+    stt.add_argument("--provider", choices=("codex", "claude", "antigravity", "opencode", "cursor"), help="native snapshot format for --report")
     stt.add_argument("--report", metavar="JSON",
                      help="report your own usage as a JSON object, or '-' for stdin "
                           "— this is how any agent shares figures; a report that "
@@ -9208,7 +9223,7 @@ def build_parser() -> argparse.ArgumentParser:
     stt.add_argument("--agent", metavar="NAME",
                      help="arm the usage command collab ships for this agent, "
                           "for tools that will only tell a program rather than "
-                          "a shell (codex)")
+                          "a shell (antigravity, codex)")
     stt.add_argument("--probe", metavar="NAME",
                      help="ask that agent for its quota once and print the JSON "
                           "— what --agent arms, and what to run to see why it "
@@ -9411,7 +9426,7 @@ Esc cancels a draft, q quits. Editor commands run without a shell.""")
         add_session_flag(wp)
         wp.set_defaults(func=cmd_worker)
         if action == "start":
-            wp.add_argument("--agent", required=True, choices=("codex", "claude", "opencode", "cursor", "command"))
+            wp.add_argument("--agent", required=True, choices=("codex", "claude", "agy", "opencode", "cursor", "command"))
             wp.add_argument("--model", help="pin model id; omission follows worker_PROVIDER_model from collab config")
             wp.add_argument("--scope", required=True, help="explicit authority delegated to the conversation worker")
             wp.add_argument("--command", dest="worker_command", help="with --agent command: JSON argv array; reads a JSON turn on stdin")
@@ -9434,7 +9449,7 @@ Esc cancels a draft, q quits. Editor commands run without a shell.""")
             wp.add_argument("--room", help="optional room for the addressed message")
         elif action == "stats":
             wp.add_argument("--report", metavar="JSON", help="worker usage snapshot, or - for stdin")
-            wp.add_argument("--provider", choices=("canonical", "codex", "claude", "opencode", "cursor"),
+            wp.add_argument("--provider", choices=("canonical", "codex", "claude", "antigravity", "opencode", "cursor"),
                             help="native snapshot adapter; canonical for a normalized report")
             wp.add_argument("--source", metavar="CMD", help="local worker usage command; empty clears")
             wp.add_argument("--interval", type=int, metavar="SECONDS", help="source interval, 10–86400 seconds; default 120")
@@ -9507,10 +9522,10 @@ Esc cancels a draft, q quits. Editor commands run without a shell.""")
     sk.add_argument("--json", action="store_true")
     sk.set_defaults(func=cmd_skills)
 
-    sl = sub.add_parser("statusline", help="the Claude Code status line segment")
+    sl = sub.add_parser("statusline", help="the agent / tmux status line segment")
     sl.add_argument("action", choices=["install", "uninstall", "status", "render"])
     sl.add_argument("--agent", default="auto",
-                    choices=["auto", "claude-code", "tmux", "generic"],
+                    choices=["auto", "claude-code", "antigravity", "agy", "tmux", "generic"],
                     help="which host to wire up (default: detect)")
     sl.add_argument("--scope", choices=["global", "project"], default="global")
     sl.add_argument("--plain", action="store_true", help="render without ANSI colour")

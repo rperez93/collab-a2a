@@ -1,5 +1,8 @@
 # Bundle Update Log
 
+## 2026-12-10 (2.4.0: Antigravity CLI / agy support)
+* **Update (later than the pin)**: Recorded in [usage figures](collaboration/usage-figures.md) first-class support for Google Antigravity CLI (`agy`): host detection (`ANTIGRAVITY_AGENT=1`, `ANTIGRAVITY_CONVERSATION_ID`), process ownership (`agy`), session namespace keying, `~/.gemini/antigravity-cli/settings.json` status line install/uninstall/refresh, native `--provider antigravity` telemetry and `agy usage --json` quota probe, wake recipe (`--agent agy`), tmux compaction (`/compact`, `/clear`), and an isolated `agy` conversation worker (`worker_agy_model`). The pin and verification stamps are unchanged.
+
 ## 2026-11-16 (2.3.2: maintenance)
 * **Update (later than the pin)**: No change to the documented behaviour beyond the 2.3.1 entry below; 2.3.2 closes background writer threads on request, stops the proxy's log watcher on exit and steadies the test suite (#226, #228, #229). The pin and verification stamps are unchanged.
 

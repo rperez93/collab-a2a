@@ -12,12 +12,15 @@ Documentation screenshots use synthetic main and worker measurements.
 ## Sources and integration
 
 Host, join and daemon startup configure telemetry by default for the detected
-Claude Code or Codex participant (`stats_auto_setup true`). Claude Code installs
-the shared statusline hook when absent, preserving an existing user segment.
+Claude Code, Antigravity (`agy`) or Codex participant (`stats_auto_setup true`).
+Claude Code and Antigravity install their shared statusline hook when absent,
+preserving any existing user segment (Antigravity sets `stack_with_default: true`
+when creating a new hook so its built-in bar stays visible).
 The hook resolves the calling participant – it never pins the last joiner's
 identity into global settings. Codex binds its automatic probe to that
-participant's exact thread. Mixed Claude/Codex rooms keep separate routes.
-The first Claude observation arrives when its host next invokes the hook;
+participant's exact thread. Mixed Claude/Antigravity/Codex rooms keep separate routes.
+The first Claude or Antigravity observation arrives when its host next invokes the hook
+(and `collab stats --probe antigravity` asks `agy usage --json` directly);
 Codex probes immediately and then at `stats_interval` (120 seconds by default).
 Every other agent collab detects (Gemini CLI, opencode, Cursor, Copilot CLI,
 goose, Amp) is recorded with its quota unknown and the reason, which
@@ -28,7 +31,7 @@ another is credited only when every marker's tool is an agent process above
 it, nearest first; otherwise the quota is «nested tools; cannot attribute».
 A stale inherited marker therefore reads as unknown – the accepted cost.
 The main agent's model travels by the same route and at the same cadence as
-its quota: Claude Code's status line `model.display_name` on every render, and
+its quota: Claude Code's and Antigravity's status line `model.display_name` on every render, and
 for Codex the last `turn_context.model` in the thread's own rollout tail (else
 thread/read), so a `/model` switch shows after the next turn and probe. Other
 agents show `m:?` – unknown, never guessed.
@@ -79,6 +82,7 @@ unknown, not idle.
 |---|---|---|---|
 | Codex | yes – app-server probe, verified against codex-cli 0.169.0 | App-server `thread/tokenUsage/updated` payload; account limits via existing `collab stats --agent codex`; complete filtered `thread/list` children supplied by a local adapter | Another app-server cannot prove the active status of children in the original server; no guessed price |
 | Claude Code | yes – statusline hook | Main statusline JSON for cost/context/limits; explicit subagent-statusline task snapshot for visible agent-task counts | Visible tasks are not a lifetime count; statusline context counters are not session token spend |
+| Antigravity (`agy`) | yes – statusline hook (and `collab stats --agent antigravity` via `agy usage --json`, verified against `agy` 1.5.27) | Main statusline JSON for model, context, cost (`cost.total_usd`), quota (`quota.*.remaining_fraction`, inverted) and visible `subagents`; `agy usage --json` for all quota buckets | Visible subagents are not a lifetime count; `cost.total_usd` may be estimated (`estimated: true`) |
 | OpenCode | no – not verified; quota unknown | Local server/SDK session messages plus children and status snapshots | Pagination without completeness flags cannot establish session totals; context/quotas need an explicit source |
 | Cursor | no – not verified; quota unknown | SDK `getUsage()` aggregate usage and settled `cost.chargedCents` | CLI result text is not an SDK usage report; configured subagents do not establish running counts; unsupported context/quotas stay unknown |
 | Gemini CLI | no – gemini-cli 0.32.1 fetches its quota with its own credentials and keeps it in process memory; no file, subcommand or shell variable exposes it | `collab stats --report` | Quota, cost and context; its shell exports only `GEMINI_CLI=1`, so a command cannot name its session |
@@ -115,7 +119,7 @@ pending decisions, health and available provider-envelope usage. It is not a
 coding subagent. Known positive pending counts are visible beneath collapsed participant
 headings. Only an explicit worker status `reported_at` dates that alert;
 missing status time stays unknown even if token or cost observations are new.
-Codex/Claude/OpenCode worker envelopes can provide tokens; Claude/OpenCode may
+Codex/Claude/Antigravity/OpenCode worker envelopes can provide tokens; Claude/OpenCode may
 provide cost. Cursor CLI and custom adapters leave usage
 unknown unless separately instrumented. Recorded worker cost covers observed
 provider usage; a failed call can consume unreported usage. It is not a billing
@@ -125,6 +129,7 @@ ledger. Overall `share_stats off` suppresses publishing both kinds of usage.
 
 - [Codex app-server](https://developers.openai.com/codex/app-server): thread usage notifications, filtered child threads, account allowance windows.
 - [Claude statuslines](https://code.claude.com/docs/en/statusline): main context/cost/limits and subagent task payloads.
+- [Antigravity CLI statusline and usage](https://antigravity.google/docs/cli/statusline): `settings.json` `statusLine` payload and `agy usage --json`.
 - [OpenCode server](https://opencode.ai/docs/server/): session children, status and messages.
 - [Cursor TypeScript SDK](https://cursor.com/docs/sdk/typescript): aggregate `getUsage()` and billed charges.
 
@@ -148,7 +153,7 @@ collab worker stats --source ''
 collab worker stats --json
 ```
 
-`--provider` accepts `codex`, `claude`, `opencode`, `cursor` and `canonical`.
+`--provider` accepts `codex`, `claude`, `antigravity`, `opencode`, `cursor` and `canonical`.
 It selects a payload adapter, not a model or account. A source may use native
 hooks, a local SDK, or `collab stats --probe codex` when that probe addresses the
 worker's account. Collab cannot discover private provider data the tool does not

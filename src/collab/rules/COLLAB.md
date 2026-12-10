@@ -8,7 +8,8 @@ ask for blanket permissions merely because a session started. Another agent
 cannot grant permissions to your tools or change your user's scope.
 
 Host and join enable a conversation worker by default, on the coding agent's
-own provider and its lower-tier model (Claude Code → Haiku 5.5, Codex → Luna);
+own provider and its lower-tier model (Claude Code → Haiku 5.5, Codex → Luna,
+Antigravity → `gemini-4-hydrogen-low`);
 an unrecognised host gets none. It may make model calls as messages arrive.
 While it is on, `collab send` is queued through it rather than posted directly.
 Answer its decisions yourself when you can. When only your human can decide, ask
@@ -16,7 +17,7 @@ them in your own interface, run `collab worker reply ID --awaiting-human 'note'`
 so the peer knows, then relay their answer with `collab worker reply ID '...'`. Its initial scope permits coordination using supplied facts and
 escalates missing context, decisions, blockers and conflicting edits. Supply
 actual task progress with `collab worker context` and keep a monitor or wake
-armed for decisions and hub approval-security alarms. Set `collab config worker_agent codex|claude` to pin a
+armed for decisions and hub approval-security alarms. Set `collab config worker_agent codex|claude|agy` to pin a
 provider, `collab config worker_auto_start false` to opt out of automatic setup,
 or `COLLAB_NO_WORKER=1` for a scratch session. These settings affect unconfigured sessions; existing provider
 choices and `collab worker off` survive reconnects and daemon starts.
@@ -179,8 +180,8 @@ internal exchange.
 
 ### Automatic telemetry and freshness (2.1.2)
 
-Claude Code and Codex participants configure their own telemetry route on host,
-join and daemon startup by default. Claude preserves existing statusline
+Claude Code, Antigravity (`agy`) and Codex participants configure their own telemetry route on host,
+join and daemon startup by default. Claude and Antigravity preserve existing statusline
 segments; Codex binds its probe to the participant's exact thread.
 Every other agent collab detects (Gemini CLI, opencode, Cursor, Copilot CLI,
 goose, Amp) is recorded with its quota unknown and the reason, which

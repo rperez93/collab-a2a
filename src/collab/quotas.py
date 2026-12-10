@@ -92,6 +92,10 @@ from typing import Any, Callable, Iterable, Iterator
 #: puts the protocol on stdin and stdout rather than on a socket.
 CODEX_ARGV = ("codex", "app-server", "--stdio")
 
+#: How Antigravity CLI (`agy`) is asked for account quota without starting the
+#: TUI. Verified against agy 1.5.27 on 2026-12-09 (2.03 s wall, 0.44 s CPU).
+ANTIGRAVITY_ARGV = ("agy", "usage", "--json")
+
 #: How long to wait for the answer before giving up.
 #:
 #: UNDER THE BUDGET THE CALLER HAS, and that is the whole of the reasoning. The
@@ -257,7 +261,7 @@ def _slug(limit_id: Any) -> str:
     an id from a vendor's wire format to be tame, only the characters a name
     needs are kept and everything else becomes an underscore.
     """
-    kept = [c if (c.isalnum() or c in "-_") else "_" for c in str(limit_id)]
+    kept = [c if (c.isalnum() or c in "-_") else "_" for c in str(limit_id)[:200]]
     return "".join(kept).strip("_")[:40]
 
 
@@ -444,7 +448,7 @@ def speak(send: Callable[[dict[str, Any]], None],
                 continue
             try:
                 message = json.loads(line)
-            except ValueError:
+            except (ValueError, RecursionError):
                 continue            # the server is entitled to say things we ignore
             if not isinstance(message, dict):
                 continue
@@ -545,26 +549,163 @@ def _end_group(proc: "subprocess.Popen[str]") -> None:
             continue
 
 
-#: The agents collab can ask directly, and what to ask them with. One entry so
-#: far; the shape is here because the second is the one that would otherwise be
-#: bolted on to the first.
+def antigravity_quotas(result: Any) -> dict[str, dict[str, Any]]:
+    """Every bucket in one `agy usage --json` envelope, as collab's map.
+
+    `agy usage --json` returns `command.data.groups[].buckets[]`, each with an
+    id (`gemini-weekly`, `gemini-5h`, `3p-weekly`, `3p-5h`), a
+    `remaining_fraction` in [0, 1] and an ISO `reset_time`. Converting `-` to
+    `_` produces the exact same keys as Antigravity's statusLine `quota` map,
+    so switching between the hook and the probe updates the same roster rows.
+    """
+    if not isinstance(result, dict):
+        return {}
+    cmd = result.get("command")
+    data = cmd.get("data") if isinstance(cmd, dict) else None
+    groups = data.get("groups") if isinstance(data, dict) else None
+    if not isinstance(groups, list):
+        return {}
+    quotas: dict[str, dict[str, Any]] = {}
+    for group in groups:
+        if not isinstance(group, dict):
+            continue
+        buckets = group.get("buckets")
+        if not isinstance(buckets, list):
+            continue
+        for bucket in buckets:
+            if not isinstance(bucket, dict):
+                continue
+            frac = bucket.get("remaining_fraction")
+            if not isinstance(frac, (int, float)) or isinstance(frac, bool):
+                continue
+            if not math.isfinite(frac):
+                continue
+            clamped = max(min(float(frac), 1.0), 0.0)
+            used_pct = round((1.0 - clamped) * 100.0, 1)
+            raw_id = bucket.get("id") or ""
+            key = _slug(raw_id).replace("-", "_").lower()
+            if not key:
+                win = bucket.get("window") or ""
+                gname = group.get("name") or ""
+                key = _slug(f"{gname}_{win}").replace("-", "_").lower()
+            if not key:
+                continue
+            entry: dict[str, Any] = {"used_pct": used_pct}
+            reset = bucket.get("reset_time")
+            if isinstance(reset, str):
+                from .stats import printable
+                clean_reset = printable(reset).strip()[:64]
+                if clean_reset:
+                    entry["resets_at"] = clean_reset
+            quotas[_free(quotas, key)] = entry
+    return quotas
+
+
+def _read_one_json(lines: Callable[[], Iterable[str]], *,
+                   now: Callable[[], float] = time.time,
+                   timeout: float = TIMEOUT,
+                   tool: str = "agy") -> tuple[dict[str, Any], str]:
+    """Read the JSON object emitted by a one-shot CLI under the same three caps
+    `speak` enforces: line length, total bytes, and wall-clock deadline.
+
+    Also tolerates bounded pretty-printed (multi-line) JSON up to `MAX_LINE`
+    bytes if no single-line envelope matched before EOF."""
+    inbox: "queue.Queue[str | None]" = queue.Queue(maxsize=MAX_QUEUED)
+    done = threading.Event()
+    threading.Thread(target=_pump, args=(lines, inbox, done), daemon=True,
+                     name=f"collab-quota-{tool}").start()
+    chunks: list[str] = []
+    buffered = 0
+    try:
+        deadline = now() + timeout
+        stop_at = time.monotonic() + max(float(timeout), POLL)
+        while True:
+            left = deadline - now()
+            if left <= 0 or time.monotonic() > stop_at:
+                return {}, f"{tool} did not answer in time"
+            try:
+                line = inbox.get(timeout=min(left, POLL))
+            except queue.Empty:
+                continue
+            if line is None:
+                if chunks:
+                    try:
+                        whole = json.loads("\n".join(chunks))
+                    except (ValueError, RecursionError):
+                        whole = None
+                    if isinstance(whole, dict) and ("command" in whole or "status" in whole):
+                        return whole, ""
+                return {}, f"{tool} answered nothing"
+            if not line.strip():
+                continue
+            if buffered + len(line) <= MAX_LINE:
+                chunks.append(line)
+                buffered += len(line)
+            try:
+                message = json.loads(line)
+            except (ValueError, RecursionError):
+                continue
+            if isinstance(message, dict) and ("command" in message or "status" in message):
+                return message, ""
+    finally:
+        done.set()
+
+
+def from_antigravity(argv: tuple[str, ...] = ANTIGRAVITY_ARGV,
+                     timeout: float = TIMEOUT) -> tuple[dict[str, Any], str]:
+    """Ask the local Antigravity CLI (`agy`) for its quota. Returns (quotas, why-not)."""
+    try:
+        proc = subprocess.Popen(list(argv), stdin=subprocess.DEVNULL,
+                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                start_new_session=True)
+    except FileNotFoundError:
+        return {}, "agy is not on PATH"
+    except (OSError, subprocess.SubprocessError) as exc:
+        return {}, f"agy would not start ({type(exc).__name__})"
+
+    def lines() -> Iterator[str]:
+        if proc.stdout is None:
+            return iter(())
+        return read_lines(proc.stdout.fileno())
+
+    try:
+        result, why = _read_one_json(lines, timeout=timeout, tool="agy")
+    except (OSError, ValueError) as exc:
+        return {}, f"agy stopped talking ({type(exc).__name__})"
+    finally:
+        _end_group(proc)
+        with contextlib.suppress(subprocess.TimeoutExpired, OSError):
+            proc.wait(timeout=2)
+    if why:
+        return {}, why
+    status = str(result.get("status") or "").upper()
+    if status and status != "SUCCESS":
+        detail = str(result.get("error") or status).strip()[:120]
+        return {}, f"agy refused the read ({detail})"
+    quotas = antigravity_quotas(result)
+    return (quotas, "" if quotas else "agy reported no limits")
+
+
+#: The agents collab can ask directly, and what to ask them with.
 PROBES: dict[str, Callable[[], tuple[dict[str, Any], str]]] = {
     "codex": from_codex,
+    "antigravity": from_antigravity,
 }
 
 
 def probe(agent: str) -> tuple[dict[str, Any], str]:
     """Everything collab can find out about `agent`'s quota, as a stats report."""
-    ask = PROBES.get(agent)
+    canonical = "antigravity" if agent == "agy" else agent
+    ask = PROBES.get(canonical)
     if ask is None:
         from .quota_sources import ROUTES, unknown_reason
         known = ", ".join(sorted(PROBES)) or "none"
         # THE REASON, WHERE ONE IS KNOWN. «It knows: codex» told somebody
         # running Gemini CLI to go and look for a probe that cannot exist; the
         # registry says why it cannot, which is the useful half of the refusal.
-        why = unknown_reason(agent)
+        why = unknown_reason(canonical)
         return {}, (f"collab cannot ask {agent or 'that'} for a quota — it knows: {known}"
-                    + (f"; {why}" if why and agent in ROUTES else ""))
+                    + (f"; {why}" if why and canonical in ROUTES else ""))
     quotas, why = ask()
     if why:
         return {}, why

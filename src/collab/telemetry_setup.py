@@ -81,14 +81,21 @@ def ensure(profile) -> None:
         if provider == 'codex':
             value['thread_id'] = os.environ.get('CODEX_THREAD_ID') or os.environ.get('CODEX_SESSION_ID') or ''
         elif _may_install_hook():
-            from .statusline.install import install_claude_code, status_claude_code
-            if not status_claude_code()['installed']:
-                # A shared hook must resolve its own calling process. Pinning
-                # this participant's home in a global hook attributes every
-                # other Claude session's cost and context to this participant.
-                install_claude_code(home='')
+            if provider == 'antigravity':
+                from .statusline.install import install_antigravity, status_antigravity
+                if not status_antigravity()['installed']:
+                    # Same rule as Claude: a shared hook must resolve its own
+                    # calling process rather than pinning one participant's home.
+                    install_antigravity(home='')
+            else:
+                from .statusline.install import install_claude_code, status_claude_code
+                if not status_claude_code()['installed']:
+                    # A shared hook must resolve its own calling process. Pinning
+                    # this participant's home in a global hook attributes every
+                    # other Claude session's cost and context to this participant.
+                    install_claude_code(home='')
             value['hook_installed'] = True
-    except (OSError, ValueError, TypeError) as exc:
+    except (OSError, ValueError, TypeError, RuntimeError) as exc:
         value['error'] = type(exc).__name__
     _write(profile.dir / 'telemetry-setup.json', value)
 

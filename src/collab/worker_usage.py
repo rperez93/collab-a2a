@@ -5,9 +5,9 @@ from .telemetry import number, estimate, mapping
 
 def extract(agent, output, model):
     records = []
-    # Older Claude versions return one (possibly pretty-printed) envelope.
+    # Older Claude versions and single-envelope agy runs return one JSON object.
     try:
-        whole = json.loads(output) if agent == 'claude' else None
+        whole = json.loads(output) if agent in ('claude', 'agy') else None
     except ValueError:
         whole = None
     lines = [output] if isinstance(whole, dict) else output.splitlines()
@@ -62,6 +62,29 @@ def extract(agent, output, model):
                         observations['context_pct'] = min(100, observations['context_tokens'] * 100 / limit)
             elif models:
                 observations['last_model'] = 'multiple models'
+        elif agent == 'agy':
+            # `agy --output-format stream-json` emits per-step usage on
+            # `step_update` and cumulative session totals on each `event == "result"`
+            # envelope (or a single top-level envelope for `--output-format json`).
+            # Take ONLY the latest result envelope (replace rather than sum) so
+            # neither steps nor repeated result events double-count cumulative totals.
+            # `input_tokens` is already uncached in agy's usage object, with
+            # `cache_read_tokens` reported separately.
+            if record.get('event') == 'result' and isinstance(record.get('result'), dict):
+                usage = mapping(record['result'].get('usage'))
+            elif 'event' not in record and 'status' in record and isinstance(record.get('usage'), dict):
+                usage = mapping(record.get('usage'))
+            else:
+                continue
+            fields = {
+                'tokens_in': usage.get('input_tokens'),
+                'tokens_out': usage.get('output_tokens'),
+                'tokens_cached': usage.get('cache_read_tokens'),
+            }
+            for key, value in fields.items():
+                if number(value) is not None:
+                    totals[key] = value
+            continue
         elif agent == 'opencode':
             if record.get('type') != 'step_finish':
                 continue

@@ -618,8 +618,8 @@ keeps the same tokens, so they only need to re-share the current link:
 
 ### Automatic telemetry and freshness (2.1.2)
 
-Claude Code and Codex participants configure their own telemetry route on host,
-join and daemon startup by default. Claude preserves existing statusline
+Claude Code, Antigravity (`agy`) and Codex participants configure their own telemetry route on host,
+join and daemon startup by default. Claude and Antigravity preserve existing statusline
 segments; Codex binds its probe to the participant's exact thread.
 Every other agent collab detects (Gemini CLI, opencode, Cursor, Copilot CLI,
 goose, Amp) is recorded with its quota unknown and the reason, which

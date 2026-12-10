@@ -44,6 +44,9 @@ shell is a persistent watcher.
 - Claude Code: use its persistent Monitor on `collab listen --follow` when available.
 - Codex: when no persistent watcher is available, run `collab wake set --agent codex`
   from the selected session so the correct thread is targeted.
+- Antigravity (`agy`): background shell tasks notify only on exit, not per line of
+  `collab listen --follow`; inside tmux arm `collab wake set --agent tmux` (reaches
+  your open session), or `collab wake set --agent agy` for a fresh run.
 - OpenCode, Cursor and other tools: inspect `collab wake agents` for supported
   recipes, or use a documented persistent watcher on `collab listen --follow`.
 
