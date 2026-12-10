@@ -318,6 +318,14 @@ RECIPES: tuple[Recipe, ...] = (
         " calls a woken turn cannot stop to ask about.",
         "https://google-gemini.github.io/gemini-cli/docs/cli/headless.html"),
     Recipe(
+        "agy", ["sh", "-c", 'cd {cwd} && agy --dangerously-skip-permissions --disable-slash-commands -p="$(cat)"'],
+        False,
+        "A NEW Antigravity CLI run each time (`-p=...` attaches the prompt so"
+        " leading dashes are never parsed as flags, and `--disable-slash-commands`"
+        " stops peer text starting with `/` from invoking commands). Inside tmux,"
+        " prefer `--agent tmux` to reach your open session.",
+        "https://antigravity.google/docs/cli/headless"),
+    Recipe(
         "cursor-agent", ["sh", "-c", 'cd {cwd} && cursor-agent -p --force "$(cat)"'],
         False,
         "`-p` prints instead of opening a session; without `--force` it only"
@@ -525,6 +533,8 @@ def recipe(agent: str) -> Recipe | None:
     while every genuinely unknown name got a clear refusal.
     """
     wanted = agent.strip().lower()
+    if wanted == "antigravity":
+        wanted = "agy"
     for known in RECIPES:
         if wanted == known.agent:
             return known

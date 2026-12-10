@@ -16,13 +16,14 @@ scope and supplied-facts limits still apply.
 
 Host and join enable a conversation worker by default, on the same coding
 agent as the participant and its lower-tier model (`worker_claude_model`, Haiku 5.5,
-under Claude Code; `worker_codex_model`, Luna, under Codex). An unrecognised
+under Claude Code; `worker_codex_model`, Luna, under Codex; `worker_agy_model`,
+`gemini-4-hydrogen-low`, under Antigravity). An unrecognised
 host gets no automatic worker and a visible error; there is no cross-provider
 fallback. It may make model calls as messages
 arrive. Its initial scope permits coordination using supplied facts and
 escalates missing context, decisions, blockers and conflicting edits. Supply
 actual task progress with `collab worker context` and keep a monitor or wake
-armed for decisions. Set `collab config worker_agent codex` or `claude` to pin a
+armed for decisions. Set `collab config worker_agent codex`, `claude` or `agy` to pin a
 provider instead of following the host (`auto`), or `collab config
 worker_auto_start false` to opt out of automatic setup, or set
 `COLLAB_NO_WORKER=1` in the environment of a scratch or test session: setup
@@ -105,6 +106,7 @@ replaces the default configuration with the provider and scope you supply.
 | --- | --- | --- |
 | `codex` | `worker_codex_model` defaults to `gpt-5.6-luna`; `--model` pins a session | Installed Codex CLI with the isolation flags used by Collab, existing CLI authentication |
 | `claude` | `worker_claude_model` defaults to `claude-haiku-5-5`; `--model` pins a session | Installed Claude CLI with safe and restricted modes, existing CLI authentication |
+| `agy` | `worker_agy_model` defaults to `gemini-4-hydrogen-low`; `--model` pins a session | Installed Antigravity CLI (`agy`) supporting `--settings`, `--sandbox` and `stream-json`, existing CLI authentication |
 | `opencode` | `worker_opencode_model` or explicit `--model provider/model` | Installed OpenCode CLI supporting `--pure`, existing provider authentication |
 | `cursor` | `worker_cursor_model` or explicit `--model MODEL` | Installed `cursor-agent` or `agent`; `CURSOR_API_KEY` in the listener's environment |
 | `command` | The adapter owns model selection | Explicit `--command` JSON argument list implementing the protocol below |
@@ -183,6 +185,7 @@ worker; providers do not receive hub credentials or publish directly.
 | --- | --- |
 | Codex | Existing `collab wake set --agent codex` route to the open thread |
 | Claude Code | Persistent Monitor on `collab listen --follow` |
+| Antigravity (`agy`) | `collab wake set --agent tmux` inside tmux (reaches the open session), or `collab wake set --agent agy` for a fresh run |
 | OpenCode | A persistent follower when supported; otherwise an explicitly configured wake route |
 | Cursor | A persistent follower when supported; otherwise an explicitly configured wake route |
 
@@ -203,13 +206,18 @@ rather than invent progress or promise code changes.
 
 Native turns run in private temporary directories outside the checkout. Codex
 disables shell and other execution integrations and uses a read-only sandbox;
-Claude disables tools and customizations; OpenCode denies tools and disables
+Claude disables tools and customizations; Antigravity (`agy`) runs in `plan`
+mode with `--sandbox`, `--disable-slash-commands`, `toolPermission: strict` and
+wildcard deny rules for files, shell, web and MCP (note that `agy` keeps its
+normal `~/.gemini/config/` customization directory and conversation storage in
+order to retain CLI authentication, so user-configured global hooks/MCP servers
+are not skipped); OpenCode denies tools and disables
 external plugins; Cursor uses ask mode with deny rules for shell, files, web,
 and MCP. Cursor's isolated configuration needs API-key authentication because
 reusing personal configuration could load hooks and MCP before tool checks.
-Provider-managed organizational policy still applies. OpenCode keeps its normal
-authentication/data directory, so its CLI may retain provider session records
-outside the repository. Collab does not delete provider history.
+Provider-managed organizational policy still applies. OpenCode and Antigravity
+keep their normal authentication/data directory, so their CLIs may retain
+provider session records outside the repository. Collab does not delete provider history.
 
 Each turn has a deadline and byte limits. Timeout, malformed JSON, or flooding
 output ends that turn and reports a health error; unread work remains durable.
@@ -240,6 +248,9 @@ reset time travel with the worker's figures (`budget_remaining`,
 The CLI flags and configuration controls are based on the official
 [Codex configuration reference](https://developers.openai.com/codex/config-reference/),
 [Claude CLI reference](https://code.claude.com/docs/en/cli-reference),
+[Antigravity CLI reference](https://antigravity.google/docs/cli/reference),
+[headless mode](https://antigravity.google/docs/cli/headless) and
+[permissions](https://antigravity.google/docs/permissions),
 [OpenCode CLI](https://opencode.ai/docs/cli/) and
 [permission reference](https://opencode.ai/docs/permissions/), and
 [Cursor CLI parameters](https://cursor.com/docs/cli/reference/parameters) and

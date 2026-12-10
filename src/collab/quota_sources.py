@@ -84,6 +84,15 @@ ROUTES: dict[str, Route] = {
         # picking the newest is a guess that names another session's model.
         model="unknown: chat files name a model, but no variable says which"
               " session is this one"),
+    "antigravity": Route(
+        HOOK,
+        "the Antigravity CLI status line hands collab its model, context,"
+        " spend and quota (and `collab stats --probe antigravity` asks"
+        " `agy usage --json` directly)",
+        "agy 1.5.27 on 2026-12-09: statusLine config and payload verified"
+        " against https://antigravity.google/docs/cli/statusline.md; `agy"
+        " usage --json` answered four windows in 2.03 s wall, 0.44 s CPU",
+        model="the status line's `model.display_name` (or `id`), on every render"),
     "opencode": Route(
         NONE,
         "no local quota source for opencode is known to collab",

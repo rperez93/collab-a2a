@@ -23,8 +23,9 @@ import tempfile
 # which rejects one must produce a visible failure, never pick a premium model.
 CODEX_MODEL = "gpt-5.6-luna"
 CLAUDE_MODEL = "claude-haiku-4-5"
-DEFAULT_MODELS = {"codex": CODEX_MODEL, "claude": CLAUDE_MODEL}
-SUPPORTED_AGENTS = ("codex", "claude", "opencode", "cursor")
+AGY_MODEL = "gemini-4-hydrogen-low"
+DEFAULT_MODELS = {"codex": CODEX_MODEL, "claude": CLAUDE_MODEL, "agy": AGY_MODEL}
+SUPPORTED_AGENTS = ("codex", "claude", "agy", "opencode", "cursor")
 
 # Four short replies and four decisions fit comfortably here. The pipe ceiling
 # also covers CLI diagnostics; crossing it terminates the exchange immediately
@@ -343,6 +344,47 @@ def _prepare(agent: str, model: str, scratch: Path, env: dict[str, str]) -> tupl
                 "--tools", "", "--strict-mcp-config", "--no-session-persistence",
                 "--setting-sources", "", "--permission-mode", "dontAsk",
                 "--output-format", "stream-json", "--verbose", "--json-schema", json.dumps(OUTPUT_SCHEMA)], None
+    if agent == "agy":
+        # Verified against agy 1.5.27 on 2026-12-09: `--settings` overrides user
+        # tool settings for this process only (`agentMode: plan` +
+        # `toolPermission: strict` + wildcard deny rules hard-block file, shell,
+        # web and MCP tools), `--mode plan` pins non-editing mode on the CLI as
+        # well, `--sandbox` adds OS containment, `--disable-slash-commands`
+        # prevents prompt text starting with `/` from invoking commands, and
+        # `--input-format stream-json --output-format stream-json` streams the
+        # prompt on stdin (avoiding ARG_MAX and shell quoting; `-p` is omitted
+        # intentionally because agy's streaming input mode reads exclusively from
+        # stdin and drops `-p`) while enforcing `--json-schema` on the terminal
+        # `result` event. Caveat: agy does not currently expose flags to skip
+        # global `~/.gemini/config/` customizations or session persistence
+        # without losing cached auth; documented in docs/conversation-worker.md.
+        for key in ("ANTIGRAVITY_AGENT", "ANTIGRAVITY_CONVERSATION_ID",
+                    "ANTIGRAVITY_TRAJECTORY_ID", "ANTIGRAVITY_SOURCE_METADATA",
+                    "ANTIGRAVITY_LS_ADDRESS", "ANTIGRAVITY_CSRF_TOKEN",
+                    "ANTIGRAVITY_PROJECT_ID"):
+            env.pop(key, None)
+        schema = scratch / "response-schema.json"
+        schema.write_text(json.dumps(OUTPUT_SCHEMA))
+        settings = scratch / "agy-settings.json"
+        settings.write_text(json.dumps({
+            "agentMode": "plan",
+            "toolPermission": "strict",
+            "enableTerminalSandbox": True,
+            "allowNonWorkspaceAccess": False,
+            "disableSlashCommands": True,
+            "permissions": {
+                "allow": [],
+                "ask": [],
+                "deny": ["read_file(*)", "write_file(*)", "command(*)",
+                         "read_url(*)", "execute_url(*)", "download_url(*)",
+                         "mcp(*)"],
+            },
+        }))
+        return ["agy", "--model", model, "--mode", "plan",
+                "--settings", str(settings),
+                "--disable-slash-commands", "--sandbox",
+                "--input-format", "stream-json", "--output-format", "stream-json",
+                "--json-schema", str(schema)], None
     if agent == "opencode":
         if "/" not in model:
             raise WorkerRuntimeError("OpenCode requires an explicit provider/model")
@@ -514,6 +556,38 @@ def _decode(agent: str, output: bytes, result_path: Path | None) -> dict:
                     raise WorkerRuntimeError("OpenCode returned an invalid text event")
                 text.append(part["text"])
         value = _json("".join(text))
+    elif agent == "agy":
+        # `--output-format stream-json` emits NDJSON events ending in
+        # `{"event": "result", "result": {...}}`; also accept a single JSON
+        # envelope for adapters returning `--output-format json`.
+        try:
+            whole = _json(output)
+        except WorkerRuntimeError:
+            whole = None
+        if isinstance(whole, dict) and "status" in whole and "event" not in whole:
+            envelope = whole
+        else:
+            records = []
+            for line in output.splitlines():
+                if line.lstrip().startswith(b"{"):
+                    records.append(_json(line))
+            # Pick the FINAL `event == "result"` record unconditionally so a
+            # terminal malformed or null `result` fails closed rather than
+            # falling back to an earlier result in the stream.
+            last_event = next(
+                (r for r in reversed(records)
+                 if isinstance(r, dict) and r.get("event") == "result"),
+                None,
+            )
+            envelope = last_event.get("result") if isinstance(last_event, dict) else None
+        if not isinstance(envelope, dict) or envelope.get("status") != "SUCCESS":
+            raise WorkerRuntimeError("Worker reported a provider error")
+        if "structured_output" in envelope and envelope["structured_output"] is not None:
+            value = envelope["structured_output"]
+        elif isinstance(envelope.get("response"), str):
+            value = _json(envelope["response"])
+        else:
+            raise WorkerRuntimeError("Worker did not return a structured response")
     else:
         if agent == "claude":
             # Streaming preserves native quota events; only the result record
@@ -582,8 +656,15 @@ async def run_turn(agent: str, model: str, payload: dict, directory: Path, *,
         else:
             args, result_path = _prepare(agent, model, scratch, env)
             decoder = agent
-            data = (INSTRUCTIONS + "\nResponse schema:\n" + json.dumps(OUTPUT_SCHEMA)
-                    + "\nConversation input:\n").encode() + encoded
+            prompt = (INSTRUCTIONS + "\nResponse schema:\n" + json.dumps(OUTPUT_SCHEMA)
+                      + "\nConversation input:\n" + encoded.decode())
+            if agent == "agy":
+                data = (json.dumps({"event": "user", "message": {"content": prompt}},
+                                   ensure_ascii=False) + "\n").encode()
+                if len(data) > MAX_INPUT_BYTES * 2 + 32768:
+                    raise WorkerRuntimeError("Worker input exceeds the byte limit")
+            else:
+                data = prompt.encode()
         def observe(output):
             if on_usage is not None and decoder != "custom":
                 from .worker_usage import extract

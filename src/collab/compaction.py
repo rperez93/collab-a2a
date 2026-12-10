@@ -52,10 +52,12 @@ from . import wake
 #:   claude  https://docs.claude.com/en/docs/claude-code/slash-commands
 #:   codex   https://developers.openai.com/codex/
 #:   gemini  https://google-gemini.github.io/gemini-cli/docs/cli/commands.html
+#:   agy     https://antigravity.google/docs/cli/reference
 COMMANDS: dict[str, dict[str, str]] = {
     "claude": {"compact": "/compact", "clear": "/clear"},
     "codex": {"compact": "/compact", "clear": "/new"},
     "gemini": {"compact": "/compress", "clear": "/clear"},
+    "agy": {"compact": "/compact", "clear": "/clear"},
 }
 
 #: What a caller may ask for.

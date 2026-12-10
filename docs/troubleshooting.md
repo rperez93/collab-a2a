@@ -553,8 +553,8 @@ refreshes the local age without discarding cached state. A roster older than
 chat connection. Working/idle reflects reported activity, not merely connection
 health. A source that exposes no metric cannot supply it automatically.
 
-Host/join/daemon startup sets up Claude Code and Codex telemetry by default.
-Claude must invoke its statusline hook before the first observation appears.
+Host/join/daemon startup sets up Claude Code, Antigravity (`agy`) and Codex telemetry by default.
+Claude and Antigravity must invoke their statusline hook before the first observation appears.
 For any other detected agent, «your quota is unknown — …» in `collab check` is
 the expected answer, not a fault: collab has no local source it can read.
 Explicit `stats_command`, including an empty string, takes precedence. Unset it

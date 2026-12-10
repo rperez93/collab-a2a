@@ -358,6 +358,7 @@ def _refreshable(exe: str) -> list[tuple[str, list[str]]]:
         from .statusline import install as sli
 
         for target, state in (("claude-code", sli.status_claude_code()),
+                              ("antigravity", sli.status_antigravity()),
                               ("tmux", sli.status_tmux())):
             if state.get("installed"):
                 out.append((f"status line for {target}",

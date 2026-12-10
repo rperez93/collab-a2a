@@ -115,7 +115,7 @@ def stash_agent_stats(raw: str, cwd: Path | None) -> None:
         return
 
     try:
-        profile = _own_profile(cwd)
+        profile = _own_profile(cwd, raw)
         if profile is None:
             # NO PROOF, NO WRITE — WHATEVER THE COUNT OF CLAIMS. «One claim in
             # the repo, so it must be ours» was tried here and is wrong: an
@@ -137,7 +137,43 @@ def stash_agent_stats(raw: str, cwd: Path | None) -> None:
         pass
 
 
-def _own_profile(cwd: Path | None) -> SessionProfile | None:
+def _antigravity_payload(raw: str) -> tuple[bool, str]:
+    """(is_antigravity, conversation_id) from a statusLine JSON payload."""
+    if not raw:
+        return False, ""
+    try:
+        data = json.loads(raw)
+    except (ValueError, RecursionError):
+        return False, ""
+    if not isinstance(data, dict) or data.get("product") != "antigravity":
+        return False, ""
+    return True, str(data.get("conversation_id") or data.get("session_id") or "").strip()
+
+
+def _conversation_owned_home(conv_id: str, cwd: Path | None) -> Path | None:
+    """Resolve an Antigravity conversation's namespace when the hook runs
+    without ANTIGRAVITY_CONVERSATION_ID in its env — accepted ONLY when our
+    own process tree proves strict ownership of its lock (never merely a
+    shared distant ancestor like tmux/zsh) and the match is unique."""
+    import hashlib
+    from .. import lockfile, owner
+    from ..client.exclusive import decode
+    from ..config import COLLAB_DIRNAME, workspace_home
+    key = hashlib.sha256(f"ANTIGRAVITY_CONVERSATION_ID:{conv_id}".encode()).hexdigest()
+    ns = workspace_home(cwd) / "agents" / key
+    chain = lockfile.ancestry()
+    who = owner.current()
+    matches: list[Path] = []
+    for home in (ns / COLLAB_DIRNAME, *sorted(p for p in ns.glob(f"{COLLAB_DIRNAME}-*") if p.is_dir())):
+        lock = lockfile.read(home)
+        if lock is None or not lock.held:
+            continue
+        if lock.owned_by(chain) or (who is not None and who.started and who.boot and decode(lock.owner) == who):
+            matches.append(home)
+    return matches[0] if len(matches) == 1 else None
+
+
+def _own_profile(cwd: Path | None, raw: str = "") -> SessionProfile | None:
     """The session THIS agent owns, or nothing at all.
 
     `SessionProfile.current` answers with the repo's default directory when it
@@ -151,8 +187,29 @@ def _own_profile(cwd: Path | None) -> SessionProfile | None:
 
     A directory nobody can prove is ours gets nothing written to it.
     """
-    home = (os.environ.get("COLLAB_HOME") or claimed_home(cwd)
-            or process_owned_home(cwd))
+    if override := os.environ.get("COLLAB_HOME"):
+        return _profile_in(Path(override))
+    is_agy, conv_id = _antigravity_payload(raw)
+    if is_agy:
+        env_conv = (os.environ.get("ANTIGRAVITY_CONVERSATION_ID") or "").strip()
+        if env_conv:
+            # If the payload names a DIFFERENT conversation than the inherited
+            # environment variable, refuse rather than writing into the wrong one.
+            if conv_id and conv_id != env_conv:
+                return None
+            home = claimed_home(cwd)
+        elif conv_id:
+            # An Antigravity payload names its exact conversation: never fall
+            # back to `process_owned_home`, which could attribute a non-collab
+            # conversation's metrics to a sibling conversation in the same `agy`
+            # process.
+            home = _conversation_owned_home(conv_id, cwd)
+        else:
+            # Antigravity payload with no conversation id cannot disambiguate
+            # siblings hosted by the same `agy` process.
+            home = None
+    else:
+        home = claimed_home(cwd) or process_owned_home(cwd)
     if home is None:
         return None
     return _profile_in(Path(home))
@@ -521,9 +578,13 @@ def _terminal_width() -> int | None:
         return None
 
 
-def status_payload(cwd: Path | None = None) -> dict[str, Any]:
+_UNSET = object()
+
+
+def status_payload(cwd: Path | None = None, *, profile: Any = _UNSET) -> dict[str, Any]:
     """The same facts as the rendered line, for hosts that format their own."""
-    profile = SessionProfile.current(cwd)
+    if profile is _UNSET:
+        profile = SessionProfile.current(cwd)
     if profile is None:
         return {"active": False}
     status = read_status(profile)
@@ -655,7 +716,8 @@ def last_line(profile: Any, *, now: float | None = None) -> str:
     return str(kept.get("line") or "")
 
 
-def draw(cwd: Path | None = None, width: int | None = None) -> tuple[str, str]:
+def draw(cwd: Path | None = None, width: int | None = None, *,
+         profile: Any = _UNSET) -> tuple[str, str]:
     """The line to print and the reason it is what it is.
 
     The one place the last-line fallback is applied, so that the rendered line
@@ -667,14 +729,16 @@ def draw(cwd: Path | None = None, width: int | None = None) -> tuple[str, str]:
     other causes are momentary far more often than they are permanent, which is
     what the kept line is for.
     """
-    profile = None
+    resolved = None
     try:
-        profile = SessionProfile.current(cwd)
-        line, why = reasoned(cwd=cwd, width=width, profile=profile)
+        resolved = SessionProfile.current(cwd) if profile is _UNSET else profile
+        if resolved is None:
+            return "", NO_PROFILE
+        line, why = reasoned(cwd=cwd, width=width, profile=resolved)
     except Exception:                                         # noqa: BLE001
         line, why = "", ERROR
     if line:
-        remember_line(profile, line)
+        remember_line(resolved, line)
         return line, ""
     # ONLY THESE THREE GET THE KEPT LINE, named rather than «anything that is
     # not a drawn line». The other two empty results are not hiccups: a profile
@@ -683,9 +747,9 @@ def draw(cwd: Path | None = None, width: int | None = None) -> tuple[str, str]:
     # Standing the last line back up over either would be overruling somebody.
     if why not in (NO_DAEMON, NO_STATUS, ERROR):
         return "", why
-    if profile is None:
+    if resolved is None:
         return "", NO_PROFILE
-    if kept := last_line(profile):
+    if kept := last_line(resolved):
         return kept, KEPT
     return "", why
 
@@ -757,6 +821,13 @@ def _main(argv: list[str] | None = None) -> int:
     if raw:
         stash_agent_stats(raw, cwd)
 
+    # When Antigravity pipes its own statusLine JSON, resolve the exact
+    # conversation's proven profile (or None, never falling back to a sibling's
+    # session via `SessionProfile.current`).
+    resolved_profile: Any = _UNSET
+    if raw and _antigravity_payload(raw)[0]:
+        resolved_profile = _own_profile(cwd, raw)
+
     try:
         if args.plain:
             os.environ["NO_COLOR"] = "1"
@@ -765,9 +836,9 @@ def _main(argv: list[str] | None = None) -> int:
         # one would have shown — including that it is a kept line — and two
         # code paths asking the question separately would have been two
         # answers that could differ.
-        line, why = draw(cwd=cwd, width=args.width)
+        line, why = draw(cwd=cwd, width=args.width, profile=resolved_profile)
         if args.json:
-            sys.stdout.write(json.dumps({**status_payload(cwd), "why": why}))
+            sys.stdout.write(json.dumps({**status_payload(cwd, profile=resolved_profile), "why": why}))
             return 0
     except Exception:                                         # noqa: BLE001
         return 0

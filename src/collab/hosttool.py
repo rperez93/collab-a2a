@@ -64,6 +64,13 @@ MARKERS: tuple[tuple[str, str | None, str, str], ...] = (
     # mode, documented in the Gemini CLI's configuration reference.
     ("GEMINI_CLI", "1", "gemini",
      "https://google-gemini.github.io/gemini-cli/docs/get-started/configuration.html"),
+    # Set in every shell command Antigravity CLI (`agy`) runs. Verified against
+    # agy 1.5.27 on 2026-12-09 (`ANTIGRAVITY_AGENT=1`,
+    # `ANTIGRAVITY_CONVERSATION_ID=<uuid>`).
+    ("ANTIGRAVITY_AGENT", "1", "antigravity",
+     "https://antigravity.google/docs/cli/reference"),
+    ("ANTIGRAVITY_CONVERSATION_ID", None, "antigravity",
+     "https://antigravity.google/docs/cli/reference"),
     ("OPENCODE_CLIENT", "1", "opencode", "https://opencode.ai/docs/cli/"),
     ("CURSOR_AGENT", "1", "cursor", "https://cursor.com/docs/cli/headless"),
     ("COPILOT_CLI", "1", "copilot",
@@ -77,6 +84,7 @@ MARKERS: tuple[tuple[str, str | None, str, str], ...] = (
 #: How each tool is named to a person, and nothing else about it.
 NAMES = {
     "claude-code": "Claude Code", "codex": "Codex", "gemini": "Gemini CLI",
+    "antigravity": "Antigravity",
     "opencode": "opencode", "cursor": "cursor-agent", "copilot": "Copilot CLI",
     "goose": "goose", "amp": "Amp",
 }
@@ -87,8 +95,11 @@ NAMES = {
 #:
 #: Codex is here because its own docs describe one non-interactive turn per
 #: invocation and this project's wake recipe for it exists precisely because
-#: nothing of it survives the turn.
-NO_WATCHER = ("codex",)
+#: nothing of it survives the turn. Antigravity (`agy`) is here because its
+#: background shell tasks notify only on process exit, not per stdout line of
+#: an infinite `collab listen --follow` stream — telling it to arm a monitor
+#: would leave it deaf.
+NO_WATCHER = ("codex", "antigravity")
 
 #: And the one known to hold its own, which is why this project tells it to arm
 #: no wake at all: arming one there would only wake something already awake.
@@ -173,6 +184,11 @@ def advice(kind: str, exe: str = "collab") -> list[str]:
                 f" `{exe} listen --follow` and keep it armed. It emits compact inbox notices; read `collab recv --notice`"
                 " at a safe task boundary."]
     if which == "wake":
+        if kind == "antigravity":
+            return [f"{name_of(kind)} has no line-streaming watcher across turns,"
+                    " so arm a wake now:",
+                    f"  {exe} wake set --agent tmux   (inside tmux, reaches your"
+                    f" open session) — or `{exe} wake set --agent agy`"]
         return [f"{name_of(kind)} has no watcher that survives a turn, so arm"
                 f" the wake now:",
                 f"  {exe} wake set --agent {kind}"

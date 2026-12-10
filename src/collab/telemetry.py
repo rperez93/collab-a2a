@@ -189,6 +189,43 @@ def parse(provider, data):
                     out.pop(key, None)
             if all(t.get('status') in ('running', 'completed', 'failed', 'killed') for t in tasks):
                 out['subagents']['active'] = sum(t['status'] == 'running' for t in tasks)
+    elif provider == 'antigravity':
+        from .stats import collect_quotas
+        model = data.get('model')
+        if isinstance(model, dict):
+            chosen = model.get('display_name') or model.get('id') or ''
+            if chosen:
+                out['model'] = str(chosen)[:150]
+        cost = mapping(data.get('cost'))
+        take('cost_usd', cost.get('total_usd'))
+        if 'cost_usd' in out and cost.get('estimated') is True:
+            out['cost_kind'] = 'estimated'
+        cw = mapping(data.get('context_window'))
+        take('context_pct', cw.get('used_percentage'))
+        take('context_limit', cw.get('context_window_size'))
+        usage = cw.get('current_usage')
+        if isinstance(usage, dict) and number(usage.get('input_tokens')) is not None:
+            take('context_tokens', sum(usage.get(k, 0) for k in ('input_tokens', 'cache_creation_input_tokens', 'cache_read_input_tokens') if number(usage.get(k, 0)) is not None))
+        if 'quota' in data:
+            collected = collect_quotas(data)
+            # Emit an explicit empty `quotas: {}` (which clears hub quotas) ONLY
+            # when the payload explicitly supplied an empty dict `quota: {}`, not
+            # when `quota` was null or unparseable noise.
+            if collected or data.get('quota') == {}:
+                out['quotas'] = collected
+        elif mapping(data.get('command')).get('name') == 'usage':
+            from .quotas import antigravity_quotas
+            limits = antigravity_quotas(data)
+            if limits:
+                out['quotas'] = limits
+        if isinstance(data.get('subagents'), list):
+            subs = [s for s in data['subagents'] if isinstance(s, dict)]
+            out['subagents'] = {'total': len(subs), 'source': 'antigravity-statusline', 'observed_at': out['observed_at']}
+            if not any(k in data for k in ('context_window', 'cost', 'quota')) and 'model' not in out:
+                for key in ('observed_at', 'source', 'cost_scope'):
+                    out.pop(key, None)
+            if all(s.get('status') in ('running', 'completed', 'failed', 'killed') for s in subs):
+                out['subagents']['active'] = sum(s['status'] == 'running' for s in subs)
     elif provider == 'cursor':
         usage = mapping(data.get('usage'))
         for key, native in (('tokens_in', 'inputTokens'), ('tokens_out', 'outputTokens'), ('tokens_cached', 'cacheReadTokens'), ('tokens_cache_write', 'cacheWriteTokens')):
@@ -236,7 +273,7 @@ def parse(provider, data):
             if all(isinstance(c, dict) and mapping(statuses.get(c.get('id'))).get('type') in ('busy', 'retry', 'idle') for c in children):
                 out['subagents']['active'] = sum(mapping(statuses[c['id']]).get('type') in ('busy', 'retry') for c in children)
     else:
-        raise ValueError('provider must be codex, claude, opencode or cursor')
+        raise ValueError('provider must be codex, claude, antigravity, opencode or cursor')
     if 'quotas' in out:
         out['quota_observed_at'] = time.time()
     if isinstance(data.get('model'), str):

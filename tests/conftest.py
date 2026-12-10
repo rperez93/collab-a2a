@@ -127,6 +127,7 @@ def _never_the_machines_own_config(tmp_path, monkeypatch):
     from collab.hosttool import MARKERS
     for marker, *_ in MARKERS:
         monkeypatch.delenv(marker, raising=False)
+    monkeypatch.delenv("ANTIGRAVITY_APP_DATA_DIR", raising=False)
     # No automatic conversation worker in test sessions: real providers cost
     # real tokens. Tests of automatic setup remove it explicitly.
     monkeypatch.setenv("COLLAB_NO_WORKER", "1")

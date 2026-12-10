@@ -42,10 +42,22 @@ def claude_dir() -> Path:
     return Path(os.environ.get("CLAUDE_CONFIG_DIR") or (Path.home() / ".claude"))
 
 
+def antigravity_dir() -> Path:
+    """Antigravity CLI's config directory (`~/.gemini/antigravity-cli`)."""
+    if override := os.environ.get("ANTIGRAVITY_APP_DATA_DIR"):
+        return Path(override)
+    home = Path(os.environ.get("COLLAB_AGENT_HOME") or Path.home())
+    return home / ".gemini" / "antigravity-cli"
+
+
 def settings_path(scope: str = "global") -> Path:
     if scope == "project":
         return Path.cwd() / ".claude" / "settings.json"
     return claude_dir() / "settings.json"
+
+
+def antigravity_settings_path() -> Path:
+    return antigravity_dir() / "settings.json"
 
 
 #: Shared with the skills installer — both write our path into a config file
@@ -153,9 +165,12 @@ def _load_settings(path: Path) -> dict[str, Any]:
     if not path.exists():
         return {}
     try:
-        return json.loads(path.read_text())
+        loaded = json.loads(path.read_text())
     except (OSError, ValueError) as exc:
         raise RuntimeError(f"{path} is not valid JSON ({exc}); fix it before installing") from exc
+    if not isinstance(loaded, dict):
+        raise RuntimeError(f"{path} must contain a JSON object; fix it before installing")
+    return loaded
 
 
 def _backup(path: Path) -> Path | None:
@@ -293,8 +308,7 @@ def install_claude_code(scope: str = "global", *, executable: str | None = None,
     return InstallResult(action, script, spath, backups, notes)
 
 
-def _new_script_path(scope: str) -> Path:
-    base = (Path.cwd() / ".claude") if scope == "project" else claude_dir()
+def _new_script_path_in(base: Path) -> Path:
     candidate = base / DEFAULT_SCRIPT_NAME
     if not candidate.exists():
         return candidate
@@ -304,6 +318,11 @@ def _new_script_path(scope: str) -> Path:
         if not alt.exists():
             return alt
     return base / "collab-statusline.sh"
+
+
+def _new_script_path(scope: str) -> Path:
+    base = (Path.cwd() / ".claude") if scope == "project" else claude_dir()
+    return _new_script_path_in(base)
 
 
 def _insert_at_top(body: str, block: str) -> str:
@@ -341,7 +360,8 @@ def uninstall_claude_code(scope: str = "global") -> InstallResult:
 
     if (b := _backup(script)) is not None:
         backups.append(b)
-    cleaned = BLOCK_RE.sub("\n", body, count=1)
+    # Remove EVERY copy, matching `install_antigravity` and `uninstall_tmux`.
+    cleaned = BLOCK_RE.sub("\n", body)
 
     remainder = cleaned.replace("#!/usr/bin/env bash", "").replace("input=$(cat)", "").strip()
     if not remainder:
@@ -361,6 +381,8 @@ def status_claude_code(scope: str = "global") -> dict[str, Any]:
     spath = settings_path(scope)
     settings = _load_settings(spath)
     sl = settings.get("statusLine") or {}
+    if not isinstance(sl, dict):
+        sl = {}
     command = str(sl.get("command") or "")
     script = _resolve_script(command)
     installed = bool(script and script.exists() and BLOCK_RE.search(script.read_text()))
@@ -372,6 +394,163 @@ def status_claude_code(scope: str = "global") -> dict[str, Any]:
         "script": str(script) if script else None,
         "installed": installed,
         "refresh_interval": sl.get("refreshInterval"),
+    }
+
+
+def install_antigravity(*, executable: str | None = None,
+                        home: str | None = None) -> InstallResult:
+    """Install the collab segment into Antigravity CLI's settings.json statusLine.
+
+    Antigravity CLI (`agy`) reads `~/.gemini/antigravity-cli/settings.json` with
+    the same `statusLine: {"type": "command", "command": "..."}` shape as Claude
+    Code and pipes session JSON on stdin on every agent state change. Unlike
+    Claude Code it supports `stack_with_default: true` (shows our line below
+    its built-in status bar instead of replacing it) and has no `refreshInterval`.
+    """
+    exe = executable or collab_executable()
+    home = os.environ.get("COLLAB_HOME", "") if home is None else home
+    spath = antigravity_settings_path()
+    settings = _load_settings(spath)
+    backups: list[Path] = []
+    notes: list[str] = []
+
+    raw_sl = settings.get("statusLine")
+    # Antigravity CLI accepts a boolean `statusLine` as `{"enabled": bool}` with
+    # no command; treat any non-dict as unconfigured before installing our block.
+    status_line = raw_sl if isinstance(raw_sl, dict) else {}
+    command = str(status_line.get("command") or "").strip()
+    existing_script = _resolve_script(command) if command else None
+
+    if existing_script is not None:
+        script = existing_script
+        original = script.read_text()
+        if BLOCK_RE.search(original):
+            action = "updated"
+            body = BLOCK_RE.sub("\n", original)
+        else:
+            action = "appended"
+            body = original
+
+        block = build_block(exe, home)
+        wanted = _insert_at_top(body, block)
+        if wanted == original:
+            action = "unchanged"
+        else:
+            if (b := _backup(script)) is not None:
+                backups.append(b)
+            script.write_text(wanted)
+            _make_executable(script)
+        notes.append(f"kept every existing segment in {script}")
+
+    elif command:
+        action = "converted"
+        script = _new_script_path_in(antigravity_dir())
+        if (b := _backup(spath)) is not None:
+            backups.append(b)
+        script.parent.mkdir(parents=True, exist_ok=True)
+        script.write_text(
+            "#!/usr/bin/env bash\n"
+            "input=$(cat)\n"
+            f"{build_block(exe, home)}"
+            "# >>> migrated by `collab statusline install` from settings.json statusLine.command\n"
+            f"printf '%s' \"$input\" | {command}\n"
+            "# <<< migrated\n"
+        )
+        _make_executable(script)
+        status_line["type"] = "command"
+        status_line["command"] = str(script)
+        settings["statusLine"] = status_line
+        notes.append(f"moved your inline status line command into {script}")
+
+    else:
+        action = "created"
+        script = _new_script_path_in(antigravity_dir())
+        if (b := _backup(spath)) is not None:
+            backups.append(b)
+        script.parent.mkdir(parents=True, exist_ok=True)
+        script.write_text(
+            "#!/usr/bin/env bash\n"
+            "input=$(cat)\n"
+            f"{build_block(exe, home)}"
+        )
+        _make_executable(script)
+        # Keep Antigravity's built-in status bar visible above our segment.
+        settings["statusLine"] = {
+            "type": "command",
+            "command": str(script),
+            "stack_with_default": True,
+        }
+        notes.append(f"created {script} (stacked below Antigravity's built-in status line)")
+    if home:
+        notes.append(f"carried COLLAB_HOME={home} into the hook: its usage figures"
+                     " go to that session, whatever the process tree says")
+
+    if not isinstance(settings.get("statusLine"), dict):
+        settings["statusLine"] = {}
+    settings["statusLine"].setdefault("type", "command")
+    settings["statusLine"].setdefault("command", str(script))
+
+    spath.parent.mkdir(parents=True, exist_ok=True)
+    fresh = json.dumps(settings, indent=2, ensure_ascii=False) + "\n"
+    if not spath.exists() or spath.read_text() != fresh:
+        spath.write_text(fresh)
+    elif action == "unchanged":
+        notes.append("already installed, and current")
+    return InstallResult(action, script, spath, backups, notes)
+
+
+def uninstall_antigravity() -> InstallResult:
+    """Remove only our block from Antigravity CLI's statusLine script."""
+    spath = antigravity_settings_path()
+    settings = _load_settings(spath)
+    backups: list[Path] = []
+    notes: list[str] = []
+    raw_sl = settings.get("statusLine")
+    command = str(raw_sl.get("command") or "") if isinstance(raw_sl, dict) else ""
+    script = _resolve_script(command)
+
+    if script is None or not script.exists():
+        return InstallResult("absent", Path(command or "-"), spath, [], ["no collab block found"])
+
+    body = script.read_text()
+    if not BLOCK_RE.search(body):
+        return InstallResult("absent", script, spath, [], ["no collab block found"])
+
+    if (b := _backup(script)) is not None:
+        backups.append(b)
+    # Remove EVERY copy, matching `install_antigravity` and `uninstall_tmux`.
+    cleaned = BLOCK_RE.sub("\n", body)
+
+    remainder = cleaned.replace("#!/usr/bin/env bash", "").replace("input=$(cat)", "").strip()
+    if not remainder:
+        script.unlink()
+        settings.pop("statusLine", None)
+        notes.append(f"removed {script} (it contained only the collab segment)")
+    else:
+        script.write_text(cleaned)
+        notes.append(f"removed the collab segment from {script}, left everything else")
+
+    spath.write_text(json.dumps(settings, indent=2, ensure_ascii=False) + "\n")
+    return InstallResult("removed", script, spath, backups, notes)
+
+
+def status_antigravity() -> dict[str, Any]:
+    spath = antigravity_settings_path()
+    settings = _load_settings(spath)
+    raw_sl = settings.get("statusLine")
+    sl = raw_sl if isinstance(raw_sl, dict) else {}
+    command = str(sl.get("command") or "")
+    script = _resolve_script(command)
+    installed = bool(script and script.exists() and BLOCK_RE.search(script.read_text()))
+    return {
+        "target": "antigravity",
+        "settings": str(spath),
+        "configured": bool(command),
+        "command": command,
+        "script": str(script) if script else None,
+        "installed": installed,
+        "enabled": sl.get("enabled", True),
+        "stack_with_default": sl.get("stack_with_default"),
     }
 
 
@@ -567,6 +746,7 @@ Any agent or status bar that can run a shell command can display it. Wire it in
 wherever that host takes a command, for example:
 
   Claude Code   settings.json -> statusLine.command   (`collab statusline install` does this)
+  Antigravity   ~/.gemini/antigravity-cli/settings.json -> statusLine.command (`collab statusline install --agent antigravity`)
   tmux          status-right                          (`collab statusline install --agent tmux`)
   starship      a [custom] module running the command
   shell prompt  PROMPT_COMMAND / precmd
@@ -580,9 +760,17 @@ does), pipe it in and the segment will resolve the right repo from it.
 
 TARGETS = {
     "claude-code": "Claude Code settings.json statusLine",
+    "antigravity": "Antigravity CLI settings.json statusLine",
     "tmux": "tmux status-right",
     "generic": "print wiring instructions for any other host",
 }
+
+TARGET_ALIASES = {"agy": "antigravity"}
+
+
+def _canonical_target(target: str) -> str:
+    return TARGET_ALIASES.get(target, target)
+
 
 #: Agents that are installed here but have nowhere to put a status line. Naming
 #: them is more useful than silence: without it, someone who runs Codex and
@@ -613,6 +801,8 @@ def detect_targets() -> list[str]:
     found = []
     if claude_dir().exists():
         found.append("claude-code")
+    if antigravity_dir().exists():
+        found.append("antigravity")
     if shutil.which("tmux"):
         found.append("tmux")
     return found or ["generic"]
@@ -620,8 +810,11 @@ def detect_targets() -> list[str]:
 
 def install_one(target: str, scope: str = "global",
                 *, executable: str | None = None) -> InstallResult:
+    target = _canonical_target(target)
     if target == "claude-code":
         return install_claude_code(scope, executable=executable)
+    if target == "antigravity":
+        return install_antigravity(executable=executable)
     if target == "tmux":
         return install_tmux(executable)
     return InstallResult("instructions", Path("-"), Path("-"), [],
@@ -631,7 +824,7 @@ def install_one(target: str, scope: str = "global",
 def install(target: str = "auto", scope: str = "global",
             *, executable: str | None = None) -> list[InstallResult]:
     """Install into every detected host, or just the one named."""
-    targets = detect_targets() if target == "auto" else [target]
+    targets = detect_targets() if target == "auto" else [_canonical_target(target)]
     results = []
     for one in targets:
         result = install_one(one, scope, executable=executable)
@@ -641,22 +834,31 @@ def install(target: str = "auto", scope: str = "global",
 
 
 def uninstall(target: str = "auto", scope: str = "global") -> list[InstallResult]:
-    targets = detect_targets() if target == "auto" else [target]
+    targets = detect_targets() if target == "auto" else [_canonical_target(target)]
     results = []
     for one in targets:
-        result = uninstall_tmux() if one == "tmux" else uninstall_claude_code(scope)
+        if one == "tmux":
+            result = uninstall_tmux()
+        elif one == "antigravity":
+            result = uninstall_antigravity()
+        else:
+            result = uninstall_claude_code(scope)
         result.label = TARGETS.get(one, one)
         results.append(result)
     return results
 
 
 def status(target: str = "auto", scope: str = "global") -> dict[str, Any]:
+    target = _canonical_target(target)
     if target == "auto":
         return {"detected": detect_targets(),
                 "unsupported": [{"agent": label, "why": why}
                                 for label, why in unsupported_agents()],
                 "claude-code": status_claude_code(scope),
+                "antigravity": status_antigravity(),
                 "tmux": status_tmux()}
     if target == "tmux":
         return status_tmux()
+    if target == "antigravity":
+        return status_antigravity()
     return status_claude_code(scope)

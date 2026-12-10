@@ -218,7 +218,8 @@ async def test_large_or_recursive_inputs_do_not_start_a_provider(tmp_path):
 
 @pytest.mark.parametrize("agent", runtime.SUPPORTED_AGENTS)
 def test_native_adapters_select_models_and_disable_execution(tmp_path, agent):
-    env = {"CURSOR_API_KEY": "test-only", "CLAUDECODE": "parent"}
+    env = {"CURSOR_API_KEY": "test-only", "CLAUDECODE": "parent",
+           "ANTIGRAVITY_AGENT": "1", "ANTIGRAVITY_CONVERSATION_ID": "conv-1"}
     model = "provider/cheap" if agent == "opencode" else "cheap"
     command, output = runtime._prepare(agent, model, tmp_path, env)
     assert command[command.index("--model") + 1] == model
@@ -234,6 +235,16 @@ def test_native_adapters_select_models_and_disable_execution(tmp_path, agent):
         assert command[command.index("--tools") + 1] == ""
         assert "--safe-mode" in command and "--restricted" in command
         assert "--strict-mcp-config" in command and "CLAUDECODE" not in env
+    elif agent == "agy":
+        assert "--sandbox" in command and "--disable-slash-commands" in command
+        assert command[command.index("--input-format") + 1] == "stream-json"
+        assert command[command.index("--output-format") + 1] == "stream-json"
+        assert "ANTIGRAVITY_AGENT" not in env and "ANTIGRAVITY_CONVERSATION_ID" not in env
+        assert json.loads((tmp_path / "response-schema.json").read_text()) == runtime.OUTPUT_SCHEMA
+        settings = json.loads((tmp_path / "agy-settings.json").read_text())
+        assert settings["toolPermission"] == "strict"
+        for rule in ("read_file(*)", "write_file(*)", "command(*)", "mcp(*)"):
+            assert rule in settings["permissions"]["deny"]
     elif agent == "opencode":
         assert "--pure" in command
         assert json.loads(env["OPENCODE_CONFIG_CONTENT"])["permission"] == "deny"
@@ -245,7 +256,7 @@ def test_native_adapters_select_models_and_disable_execution(tmp_path, agent):
         assert "Mcp(*:*)" in settings["permissions"]["deny"]
 
 
-@pytest.mark.parametrize("agent", ["codex", "claude"])
+@pytest.mark.parametrize("agent", ["codex", "claude", "agy"])
 def test_installed_native_clis_parse_our_flags_without_a_paid_turn(tmp_path, agent):
     if not shutil.which(agent):
         pytest.skip(f"{agent} is not installed")
@@ -253,12 +264,16 @@ def test_installed_native_clis_parse_our_flags_without_a_paid_turn(tmp_path, age
     result = subprocess.run(command + ["--help"], cwd=tmp_path, capture_output=True,
                             timeout=20, text=True)
     assert result.returncode == 0, result.stderr
-    assert "Usage:" in result.stdout
+    combined = result.stdout + result.stderr
+    assert "Usage:" in combined or "Usage of " in combined
 
 
 @pytest.mark.parametrize("agent,output", [
     ("claude", json.dumps({"type": "result", "is_error": False, "structured_output": GOOD})),
     ("claude", json.dumps({"type": "result", "result": json.dumps(GOOD)})),
+    ("agy", json.dumps({"event": "init", "init": {}}) + "\n" + json.dumps(
+        {"event": "result", "result": {"status": "SUCCESS", "structured_output": GOOD}})),
+    ("agy", json.dumps({"status": "SUCCESS", "response": json.dumps(GOOD)})),
     ("cursor", json.dumps({"type": "result", "result": json.dumps(GOOD)})),
     ("opencode", json.dumps({"type": "step_start"}) + "\n" + json.dumps(
         {"type": "text", "part": {"type": "text", "text": json.dumps(GOOD)}})),
@@ -277,11 +292,17 @@ async def test_native_turns_execute_in_scratch_with_bounded_context_and_exact_mo
         "assert args[args.index('--model')+1] == 'provider/cheap'\n"
         "assert os.environ['PWD'] == os.getcwd()\n"
         "assert pathlib.Path.cwd().name.startswith('collab-worker-')\n"
-        "prompt=sys.stdin.read()\n"
+        "raw=sys.stdin.read()\n"
+        f"provider={agent!r}\n"
+        "if provider=='agy':\n"
+        " msg=json.loads(raw)\n"
+        " assert msg['event']=='user'\n"
+        " prompt=msg['message']['content']\n"
+        "else:\n"
+        " prompt=raw\n"
         "assert 'scope-fact-unique' in prompt\n"
         f"assert {runtime.PEER_IDENTITY!r} in prompt\n"
         f"value={GOOD!r}\n"
-        f"provider={agent!r}\n"
         "if provider=='codex':\n"
         " pathlib.Path(args[args.index('--output-last-message')+1]).write_text(json.dumps(value))\n"
         "elif provider=='opencode':\n"
@@ -291,6 +312,9 @@ async def test_native_turns_execute_in_scratch_with_bounded_context_and_exact_mo
         "elif provider=='claude':\n"
         " assert args[args.index('--tools')+1] == ''\n"
         " print(json.dumps({'type':'result','structured_output':value}))\n"
+        "elif provider=='agy':\n"
+        " assert '--sandbox' in args and '--disable-slash-commands' in args\n"
+        " print(json.dumps({'event':'result','result':{'status':'SUCCESS','structured_output':value}}))\n"
         "else:\n"
         " assert pathlib.Path(os.environ['CURSOR_CONFIG_DIR']).parent == pathlib.Path.cwd()\n"
         " print(json.dumps({'type':'result','result':json.dumps(value)}))\n")

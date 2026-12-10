@@ -21,7 +21,8 @@ MAX_PENDING = 1000
 #: The main agent's own recent sends kept as worker context (T_c144c7ad2773).
 MAIN_SENT_KEEP = 16
 MAIN_SENT_BYTES = 16_384
-DEFAULT_MODELS = {"codex": "gpt-5.6-luna", "claude": "claude-haiku-5-5"}
+DEFAULT_MODELS = {"codex": "gpt-5.6-luna", "claude": "claude-haiku-5-5",
+                  "agy": "gemini-4-hydrogen-low"}
 # Automatic delegation has no private task context. Permit coordination only;
 # promises about code, scope, and progress must come from the main agent.
 DEFAULT_SCOPE = (
@@ -29,12 +30,12 @@ DEFAULT_SCOPE = (
     "Escalate blockers, decisions, conflicting edits, scope changes and missing "
     "task context to the main agent. Never invent progress or promise code changes."
 )
-SUPPORTED_AGENTS = ("codex", "claude", "opencode", "cursor", "command")
+SUPPORTED_AGENTS = ("codex", "claude", "agy", "opencode", "cursor", "command")
 # The coding agent running collab (hosttool.detect) and the worker provider of
 # the same family. R3: the worker runs on the SAME agent, so there is no
 # cross-provider fallback; an unrecognised host gets no automatic worker.
-HOST_PROVIDERS = {"claude-code": "claude", "codex": "codex", "opencode": "opencode",
-                  "cursor": "cursor"}
+HOST_PROVIDERS = {"claude-code": "claude", "codex": "codex", "antigravity": "agy",
+                  "opencode": "opencode", "cursor": "cursor"}
 NO_PROVIDER = ("Worker not configured: the coding agent was not recognised; "
                "run `collab worker start --agent …` or set worker_agent")
 
@@ -101,7 +102,7 @@ def _bound_recipient(to: str, to_id: str) -> str:
 def _config(config: dict[str, Any], *, allow_empty_model: bool = False) -> dict[str, Any]:
     agent = config.get("agent")
     if agent not in SUPPORTED_AGENTS:
-        raise ValueError("worker agent must be codex, claude, opencode, cursor or command")
+        raise ValueError("worker agent must be codex, claude, agy, opencode, cursor or command")
     result = {"agent": agent, "scope": _text(config.get("scope"), "scope"),
               "enabled": bool(config.get("enabled", True))}
     if agent == "command":

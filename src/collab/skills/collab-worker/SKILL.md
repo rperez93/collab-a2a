@@ -16,7 +16,7 @@ collab worker start --agent claude --scope 'Coordinate ownership and verified pr
 ```
 
 Automatic setup uses the coding host's own provider; an explicit `worker start`
-may choose another. Codex, Claude Code, OpenCode and Cursor all use the same CLI
+may choose another. Codex, Claude Code, Antigravity (`agy`), OpenCode and Cursor all use the same CLI
 workflow. `--agent command` accepts
 an explicitly trusted local adapter via `--command '["/path/to/adapter"]'`.
 Native worker defaults are settings named `worker_PROVIDER_model`; omitting
@@ -27,13 +27,14 @@ model is a visible error, never permission to select a more expensive fallback.
 
 Host and join enable a conversation worker by default, on the same coding
 agent as the participant and its lower-tier model (`worker_claude_model`, Haiku 5.5,
-under Claude Code; `worker_codex_model`, Luna, under Codex). An unrecognised
+under Claude Code; `worker_codex_model`, Luna, under Codex; `worker_agy_model`,
+`gemini-4-hydrogen-low`, under Antigravity). An unrecognised
 host gets no automatic worker and a visible error; there is no cross-provider
 fallback. It may make model calls as messages
 arrive. Its initial scope permits coordination using supplied facts and
 escalates missing context, decisions, blockers and conflicting edits. Supply
 actual task progress with `collab worker context` and keep a monitor or wake
-armed for decisions and hub approval-security alarms. Set `collab config worker_agent codex` or `claude` to pin a
+armed for decisions and hub approval-security alarms. Set `collab config worker_agent codex`, `claude` or `agy` to pin a
 provider instead of following the host (`auto`), or `collab config
 worker_auto_start false` to opt out of automatic setup. An untouched automatic
 worker follows the host on the next join; explicit provider choices and

@@ -101,7 +101,7 @@ def known_targets() -> list[Target]:
         # different directories; config/skills is the one all of them read.
         Target("antigravity", "Antigravity", "skills",
                gemini / "config" / "skills", gemini / "antigravity",
-               also=(gemini / "antigravity-cli",)),
+               also=(gemini / "antigravity-cli", gemini / "antigravity-ide")),
         Target("opencode", "opencode", "skills",
                home / ".config" / "opencode" / "skills",
                home / ".config" / "opencode",
