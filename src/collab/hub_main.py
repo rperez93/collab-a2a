@@ -20,7 +20,8 @@ from . import __version__, diagnostics, logcap, owner as ownership, peers
 from .client.daemon_files import DaemonPaths, capture_logging_into, setup_logging
 from .config import follow_agent_enabled
 from .server.app import create_app
-from .server.session import HubConfig, update_fields
+from .server.session import (HubConfig, reconcile_invite,
+                             save_keeping_invite, update_fields)
 from .server.store import Store
 from .config import repo_for_home
 from .server.tunnel import TunnelSupervisor
@@ -227,6 +228,22 @@ def main() -> int:
         # hub that runs even when hub.json still names one that lost.
         hub_lock.note(exclusive.stamp_for().encode())
 
+    # THE INVITE hub.json NAMES MUST BE ONE THE DATABASE KNOWS. A rotation that
+    # died between its database commit and its hub.json write left a link that
+    # opens nothing, and a hub the daemon revives never rotates — so without
+    # this the session stayed unjoinable, and advertised the dead link to the
+    # machine every heartbeat, until somebody thought to `collab url --rotate`.
+    # Only the hub that won hub.lock asks: a loser is on its way out.
+    try:
+        if reconcile_invite(cfg):
+            logger.warning("hub.json named an invite the database did not "
+                           "know (a rotation interrupted half way); minted a "
+                           "fresh one — `collab url` prints it")
+    except Exception as exc:                # noqa: BLE001
+        # Never a reason not to serve: members hold their own tokens, and
+        # the next rotation repairs the invite as well as this would.
+        logger.warning("could not check the invite against the database: %s", exc)
+
     cfg.pid = os.getpid()
     # BOTH of the files this process and its children write to, capped while
     # they run. `ngrok.log` had no cap at all — ngrok's stdout, appended to for
@@ -296,8 +313,12 @@ def main() -> int:
         cfg.tunnel_error = supervisor.last_error if supervisor is not None else ""
         if cfg.tunnel_error:
             logger.warning("tunnel did not start: %s", cfg.tunnel_error)
-    # Written before serving so `collab host` can print the real URL.
-    cfg.save()
+    # Written before serving so `collab host` can print the real URL. Keeping
+    # whatever invite hub.json holds NOW: `cfg` was loaded before the tunnel
+    # came up, which can take seconds, and a rotation inside them (`collab url
+    # --rotate`, a second resume) was reverted by a plain whole-object save —
+    # hub.json back on the retired invite, the database on the new one.
+    save_keeping_invite(cfg)
 
     def on_url(url: str, address_changed: bool) -> None:
         remember_url(cfg, supervisor, url, address_changed)

@@ -1073,6 +1073,31 @@ class Store:
                     self._db.rollback()
         return cleared
 
+    def invite_state(self, code: str) -> str:
+        """What the database thinks of this invite, WITHOUT spending a use.
+
+        One of «live», «expired», «spent» or «absent». `consume_invite` is the
+        only other way to ask and it is an act, not a question: it counts a use,
+        and it reports an invite that is merely out of date the same way as one
+        the database has never heard of. Reconciling `hub.json` against the
+        store needs the difference — «absent» is the signature of a rotation
+        that committed and then never reached `hub.json` (every rotation deletes
+        every other row), while «expired» is an old link doing what old links
+        do, which is not a disagreement and must not be «repaired».
+        """
+        with self._lock:
+            row = self._db.execute(
+                "SELECT expires_at, max_uses, uses FROM invites WHERE code_hash=?",
+                (token_hash(code),),
+            ).fetchone()
+        if row is None:
+            return "absent"
+        if row["expires_at"] is not None and time.time() > row["expires_at"]:
+            return "expired"
+        if row["max_uses"] and row["uses"] >= row["max_uses"]:
+            return "spent"
+        return "live"
+
     def consume_invite(self, code: str) -> tuple[bool, str]:
         """Validate and spend one use.  Returns ``(ok, reason)``.
 
