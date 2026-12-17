@@ -369,6 +369,12 @@ def log(event: str, **fields: Any) -> None:
     mount over /mnt/c, a network share, a disk waking up: the queue makes those
     the writer thread's problem, and the writer thread holds nothing.
     """
+    # LIVE, ON PURPOSE. The setting is read on every record — measured at
+    # about 258 µs a call (benchmarks/diagnostics_overhead.py), almost all of
+    # it the layered config read — and is NOT cached as `trace` caches it.
+    # This record has always honoured `diagnostics off` at once, a test pins
+    # that, and at the few records a second the daemon writes the cost is
+    # invisible. An immediate opt-out is worth more than the benchmark figure.
     if _root is None or not enabled():
         return
     try:

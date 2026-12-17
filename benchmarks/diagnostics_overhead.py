@@ -50,6 +50,9 @@ def main() -> int:
     for n in range(10_000):
         diag.log("wake_attempt", n=n)
     out["log_cpu_s_per_10k"] = round(cpu() - before, 3)
+    out["log_note"] = ("v1 log() reads the diagnostics setting live on every record, so "
+                       "`diagnostics off` applies at once; that config read is most of this figure, "
+                       "and it is kept that way deliberately")
     diag.flush()
 
     held = threading.Event()
