@@ -1785,7 +1785,7 @@ class Store:
     def room_members(self, room: str) -> list[str]:
         with self._lock:
             return [r[0] for r in self._db.execute(
-                "SELECT participant_id FROM room_members WHERE room=? ORDER BY added_at", (room,))]
+                "SELECT participant_id FROM room_members WHERE room=? ORDER BY added_at, rowid", (room,))]
 
     def count_public(self, kind: str) -> int:
         """`kind` events said in the OPEN: no direct messages, no private

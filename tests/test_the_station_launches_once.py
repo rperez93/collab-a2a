@@ -673,7 +673,18 @@ def _fake_listener(home, session_id):
     paths.root.mkdir(parents=True, exist_ok=True)
     import time as clock
     deadline = clock.monotonic() + 5
-    while not stamp_for(child.pid).started and clock.monotonic() < deadline:
+    # STARTED IS NOT EXEC'D. The start time exists from the fork, while the
+    # child still runs the parent's image and /proc/<pid>/cmdline shows the
+    # PARENT's argv — so a test that read the pid as soon as it had a start
+    # time sometimes asked the station about a process whose command line did
+    # not yet say `collab.daemon_main`, and the station rightly left it alone
+    # (1 in 3 alone, under load more). Wait for the exec as well.
+    def execd() -> bool:
+        try:
+            return b"collab.daemon_main" in Path(f"/proc/{child.pid}/cmdline").read_bytes()
+        except OSError:
+            return not Path("/proc/self").exists()      # no /proc: the start time is all there is
+    while not (stamp_for(child.pid).started and execd()) and clock.monotonic() < deadline:
         clock.sleep(0.02)
     paths.pid.write_text(stamp_for(child.pid).text())
     return child
