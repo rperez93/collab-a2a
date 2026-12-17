@@ -1377,7 +1377,18 @@ def test_a_flood_of_tiny_lines_costs_the_collector_little(tmp_path):
     # measured 3.04 s on 3.13 inside a 707-test run at load 10.6, and 2.8 s
     # three times alone on the same tree — the machine, not a regression, and
     # still a third of what the fault it guards costs.
-    budget = 4.0
+    #
+    # WHY CONTENTION MOVES CPU TIME, measured 2026-12-17 on 3.13 (14 logical
+    # CPUs, WSL2): the SAME work costs more CPU when every core is busy. The
+    # collector made 177 reads and 4–6 writes in every run, alone or not — it
+    # does not spin or read smaller when starved — yet took 2.16–2.43 s alone
+    # and 3.34–3.74 s with a burner on each logical CPU: each instruction is
+    # slower with its hyperthread sibling and the VM's other vCPUs busy, and
+    # CPU time counts the slower instructions. The full suite beside the e2e
+    # gave 4.04 s. So the bound is set against the busiest figure, not the
+    # quiet one: 6.0 s is half again over 4.04 s and still under half of what
+    # the fault costs (12.4 s on 3.12, 16.4 s on 3.10).
+    budget = 6.0
     assert cpu < budget, f"{cpu:.2f} s of CPU for 2.5 million one-byte lines (budget {budget} s)"
     assert took < 10, f"{took:.1f} s to drain"
     assert "dropped here" in path.read_text()
