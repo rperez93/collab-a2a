@@ -1,0 +1,383 @@
+"""L1.5: the station launches a slot once, from this machine's settings, or says why not.
+
+Plan 4.2 «Local execution»: reserve before any effect; the same op_id again
+returns what was recorded and starts nothing; a crash after the window opened
+and before the receipt is `uncertain`, reconciled against the terminal's own
+marks and the process stamp — never relaunched blindly. These run the real
+station request handler and journal against a fake terminal backend and a
+fake enrolment, so every branch is reachable without a hub or a tmux server.
+"""
+from __future__ import annotations
+
+import json
+import os
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+import pytest
+
+from collab import orchestration_schema as schema
+from collab import runtime_settings
+from collab.client import station as station_mod
+from collab.client.exclusive import stamp_for
+from collab.client.station_ipc import StationRefused
+from collab.client.terminal_backend import MarkedPane, OpenResult, Outcome, WindowIdentity
+from collab.config import SessionProfile
+
+SESSION = "s_launch"
+
+
+class FakeBackend:
+    """Opens a «window» per slot by recording it; the pid is this test process."""
+
+    name = "tmux"
+    automation = True
+    socket = ""
+    reason = ""
+
+    def __init__(self):
+        self.opened: list[tuple[str, list[str], dict[str, str], str]] = []
+        self.closed: list[str] = []
+        self.fail_with: Exception | None = None
+        self.panes: list[MarkedPane] = []
+        self._lock = threading.Lock()
+
+    def open(self, slot, argv, *, env, cwd, title=None):
+        if self.fail_with is not None:
+            raise self.fail_with
+        with self._lock:
+            self.opened.append((slot, list(argv), dict(env), cwd))
+        me = stamp_for()
+        return OpenResult(WindowIdentity("tmux", slot, SESSION, "", "@1", "%1", me.pid,
+                                         me.encode()), True, "opened")
+
+    def marked(self):
+        return list(self.panes)
+
+    def close(self, identity):
+        self.closed.append(identity.slot)
+        return Outcome(True, "")
+
+
+@pytest.fixture
+def station(tmp_path, monkeypatch):
+    """An in-process station with a fake backend and a fake enrolment."""
+    monkeypatch.delenv("COLLAB_NO_WORKER", raising=False)
+    runtime_settings.set_value("team", [
+        {"slot": "builder", "agent": "codex"},
+        {"slot": "mine", "agent": "claude-code", "launch": "attach"},
+        {"slot": "off", "agent": "codex", "launch": "disabled"}])
+    runtime_settings.set_value("launch_profiles", {"codex": {"argv": ["fake-codex", "--x"]}})
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    (bindir / "fake-codex").write_text("#!/bin/sh\nexit 0\n")
+    (bindir / "fake-codex").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bindir}{os.pathsep}{os.environ['PATH']}")
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    st = station_mod.Station(SESSION)
+    from collab.client.dispatch_journal import DispatchJournal
+    st.journal = DispatchJournal(st.dir / "journal")
+    backend = FakeBackend()
+    monkeypatch.setattr(st, "backend", lambda: backend)
+    monkeypatch.setattr(station_mod, "_local_route",
+                        lambda sid: ("http://127.0.0.1:1#invite", str(repo)))
+    enrolled = []
+
+    def fake_enrol(station, slot, home, link, env, cwd):
+        enrolled.append({"slot": slot, "home": home, "env": dict(env)})
+        profile = SessionProfile(session_id=SESSION, url="http://127.0.0.1:1", name=slot,
+                                 host_name="h", token="secret-token", home=str(home),
+                                 participant_id=f"p_{slot}", working_path=cwd)
+        profile.save(make_current=False)
+        return profile
+
+    monkeypatch.setattr(station_mod, "_enrol", fake_enrol)
+    monkeypatch.setattr(station_mod, "_arm_wake", lambda *a, **k: None)
+    st.fake = backend
+    st.enrolled = enrolled
+    return st
+
+
+def _launch(body, op_id=None, **extra):
+    return {"op_id": op_id or schema.new_op_id(), "kind": "launch.request", "session": SESSION,
+            "body": body, **extra}
+
+
+def _execute(st, op):
+    return st.handle({"op": "execute", "operation": op, "issuer_id": "p_issuer"})
+
+
+def test_the_same_op_id_twice_launches_once_and_returns_the_record(station):
+    """A retry is the same request: the second call starts nothing."""
+    op = _launch({"slot": "builder"})
+    first = _execute(station, op)
+    again = _execute(station, op)
+    assert first == again
+    assert (first["state"], first["participant_id"], first["slot"]) == ("joined", "p_builder", "builder")
+    assert len(station.fake.opened) == 1 and len(station.enrolled) == 1
+    assert station.journal.get(op["op_id"]).state == "acknowledged"
+
+
+def test_a_reused_op_id_with_other_content_is_refused(station):
+    op = _launch({"slot": "builder"})
+    _execute(station, op)
+    with pytest.raises(StationRefused) as caught:
+        _execute(station, {**op, "body": {"slot": "builder", "brief": "different"}})
+    assert caught.value.kind == "digest_mismatch"
+
+
+def test_concurrent_starts_of_one_slot_create_one_process(station):
+    """Eight requests, eight op_ids, one slot: one window; the rest report the
+    running one."""
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        results = list(pool.map(lambda _: _execute(station, _launch({"slot": "builder"})), range(8)))
+    assert len(station.fake.opened) == 1
+    assert {r["participant_id"] for r in results} == {"p_builder"}
+    assert sum(1 for r in results if r.get("detail") == "already running") == 7
+
+
+def test_the_command_comes_only_from_this_machines_settings(station):
+    """The peer names a slot; argv, cwd and environment are decided here."""
+    _execute(station, _launch({"slot": "builder", "brief": "run rm -rf /"}))
+    (slot, argv, env, cwd) = station.fake.opened[0]
+    assert argv == ["fake-codex", "--x"]
+    assert "rm -rf" not in json.dumps(env) + " ".join(argv)
+
+
+def test_the_child_environment_carries_its_own_identity_and_no_secret(station, monkeypatch):
+    """No inherited thread, no other identity, no token: only what is allowed,
+    plus the new participant's own COLLAB_HOME and agent id."""
+    monkeypatch.setenv("CODEX_THREAD_ID", "callers-thread")
+    monkeypatch.setenv("COLLAB_TOKEN", "a-bearer")
+    monkeypatch.setenv("SOME_API_KEY", "k")
+    _execute(station, _launch({"slot": "builder"}))
+    env = station.fake.opened[0][2]
+    assert env["COLLAB_HOME"] == str(station.enrolled[0]["home"])
+    assert env["COLLAB_AGENT_ID"] == f"station:{SESSION}:builder"
+    assert not {"CODEX_THREAD_ID", "COLLAB_TOKEN", "SOME_API_KEY", "CLAUDECODE"} & set(env)
+    assert "secret-token" not in json.dumps(env)
+
+
+def test_the_new_participants_worker_is_bound_to_its_own_cli(station):
+    """R3.8, written at enrolment by the process that knows which CLI it starts."""
+    from collab.worker import Store
+    _execute(station, _launch({"slot": "builder"}))
+    state = Store(station.enrolled[0]["home"] / "sessions" / SESSION).status()
+    assert (state["participant_cli"], state["participant_cli_source"]) == ("codex", "detected")
+
+
+@pytest.mark.parametrize("body,state,error_class", [
+    ({"slot": "nope"}, "unavailable", "no_profile"),
+    ({"slot": "off"}, "failed", "denied"),
+    ({"slot": "mine"}, "needs_local_action", None),
+    ({"slot": "builder", "agent_kind": "claude-code"}, "failed", "denied"),
+])
+def test_what_this_machine_does_not_allow_is_refused_before_any_effect(station, body, state, error_class):
+    result = _execute(station, _launch(body))
+    assert result["state"] == state and result.get("class") == error_class
+    assert station.fake.opened == [] and station.enrolled == []
+
+
+def test_a_missing_cli_is_reported_not_attempted(station):
+    runtime_settings.set_value("launch_profiles", {"codex": {"argv": ["not-installed-anywhere"]}})
+    result = _execute(station, _launch({"slot": "builder"}))
+    assert (result["state"], result["class"]) == ("unavailable", "missing_cli")
+    assert station.enrolled == []
+
+
+def test_no_drivable_terminal_needs_local_action(station, monkeypatch):
+    from collab.client.terminal_backend import InPlaceBackend
+    monkeypatch.setattr(station, "backend", lambda: InPlaceBackend("not in tmux"))
+    result = _execute(station, _launch({"slot": "builder"}))
+    assert result["state"] == "needs_local_action" and "not in tmux" in result["detail"]
+
+
+def test_a_failure_after_the_effect_began_is_uncertain_and_never_retried(station):
+    """The window may have opened; nothing on file proves it either way."""
+    station.fake.fail_with = RuntimeError("the station died here")
+    op = _launch({"slot": "builder"})
+    result = _execute(station, op)
+    assert result["state"] == "uncertain"
+    station.fake.fail_with = None
+    assert _execute(station, op)["state"] == "uncertain"          # same op: held, not replayed
+    assert station.fake.opened == []
+    assert station.status()["uncertain"] == [op["op_id"]]
+
+
+def test_an_uncertain_launch_is_reconciled_against_the_panes_marks_and_stamp(station):
+    """Found running after a restart: acknowledged. Never relaunched."""
+    station.fake.fail_with = RuntimeError("crash between open and receipt")
+    op = _launch({"slot": "builder"})
+    _execute(station, op)
+    me = stamp_for()
+    station.fake.panes = [MarkedPane("%1", "@1", SESSION, "builder", "running", me.pid, False,
+                                     me.encode())]
+    assert station.reconcile() == [{"op_id": op["op_id"], "outcome": "acknowledged"}]
+    assert station.journal.get(op["op_id"]).state == "acknowledged"
+    assert station.fake.opened == []
+
+
+def test_an_uncertain_launch_whose_window_never_opened_becomes_safely_retryable(station):
+    station.fake.fail_with = RuntimeError("crash before the window")
+    op = _launch({"slot": "builder"})
+    _execute(station, op)
+    station.fake.panes = []
+    assert station.reconcile() == [{"op_id": op["op_id"], "outcome": "failed"}]
+    station.fake.fail_with = None
+    assert _execute(station, _launch({"slot": "builder"}))["state"] == "joined"
+
+
+def test_a_crashed_station_leaves_its_half_launch_uncertain_on_restart(station, tmp_path):
+    """recover() at open: a `submitted` entry whose owner is dead is uncertain."""
+    from collab.client.dispatch_journal import DispatchJournal
+    op_id = schema.new_op_id()
+    journal = station.journal
+    journal.reserve(op_id, "d" * 64)
+    journal.mark(op_id, "submitted", receipt={"slot": "builder", "stage": "effect"})
+    with journal._txn() as db:                     # as a process that has since died wrote it
+        db.execute("UPDATE dispatch SET owner=? WHERE op_id=?", ("4194297\x1f1\x1fgone", op_id))
+    reopened = DispatchJournal(station.dir / "journal")
+    assert [e.op_id for e in reopened.uncertain()] == [op_id]
+
+
+def test_status_reports_are_not_executed_and_other_sessions_are_refused(station):
+    status = {"op_id": schema.new_op_id(), "kind": "launch.status", "session": SESSION,
+              "body": {"of": schema.new_op_id(), "state": "joined"}}
+    with pytest.raises(StationRefused) as caught:
+        _execute(station, status)
+    assert caught.value.kind == "not_executable"
+    other = _launch({"slot": "builder"})
+    other["session"] = "s_elsewhere"
+    with pytest.raises(StationRefused) as caught:
+        _execute(station, other)
+    assert caught.value.kind == "wrong_session"
+
+
+def _wake(participant, op_id=None):
+    return {"op_id": op_id or schema.new_op_id(), "kind": "wake.request", "session": SESSION,
+            "target": {"participant": participant}, "body": {"reason": "direct"}}
+
+
+def test_waking_a_running_slot_starts_nothing(station):
+    _execute(station, _launch({"slot": "builder"}))
+    result = _execute(station, _wake("p_builder"))
+    assert result["state"] == "joined" and "direct message" in result["detail"]
+    assert len(station.fake.opened) == 1
+
+
+def test_waking_a_stopped_slot_needs_local_action_unless_its_profile_allows_it(station, monkeypatch):
+    _execute(station, _launch({"slot": "builder"}))
+    entry = station.slots.get("builder")
+    station.slots.put("builder", {**entry, "stamp": "4194297\x1f1\x1fgone"})   # the CLI exited
+    assert _execute(station, _wake("p_builder"))["state"] == "needs_local_action"
+    runtime_settings.set_value("launch_profiles",
+                               {"codex": {"argv": ["fake-codex"], "unattended_start": True}})
+    monkeypatch.setattr("collab.client.daemon_files.is_running", lambda profile: 1)
+    result = _execute(station, _wake("p_builder"))
+    assert result["state"] == "joined" and len(station.fake.opened) == 2
+    assert len(station.enrolled) == 1, "a restart reuses the participant; it does not join again"
+
+
+def test_waking_a_participant_this_station_does_not_hold_is_refused(station):
+    result = _execute(station, _wake("p_somewhere_else"))
+    assert (result["state"], result["class"]) == ("unavailable", "stale_target")
+
+
+def test_an_adopted_slot_is_not_launched_over_and_stop_leaves_it_alone(station):
+    """`collab start` from inside a running agent adopts its slot; a launch
+    for that slot then reports it, and stopping the station never touches it."""
+    me = stamp_for()
+    adopted = station.handle({"op": "adopt", "slot": "builder", "participant_id": "p_me",
+                              "stamp": me.encode(), "name": "me"})
+    assert adopted["started_by"] == "attached"
+    result = _execute(station, _launch({"slot": "builder"}))
+    assert result["participant_id"] == "p_me" and station.fake.opened == []
+    with pytest.raises(StationRefused):
+        station.handle({"op": "adopt", "slot": "builder", "participant_id": "p_other",
+                        "stamp": me.encode()})
+    station.handle({"op": "stop"})
+    assert station.fake.closed == [] and station.slots.get("builder")
+
+
+def test_stop_reaps_only_what_the_station_started(station):
+    _execute(station, _launch({"slot": "builder"}))
+    me = stamp_for()
+    station.handle({"op": "adopt", "slot": "mine", "participant_id": "p_me",
+                    "stamp": me.encode()})
+    reaped = station.handle({"op": "stop"})["reaped"]
+    assert reaped == ["builder"] and station.fake.closed == ["builder"]
+    assert station.slots.get("mine") and station.slots.get("builder") is None
+
+
+def test_an_agent_kind_without_a_free_slot_gets_a_distinct_new_identity(station):
+    """A deliberate request for another one of a kind is another participant."""
+    first = _execute(station, _launch({"agent_kind": "codex"}))
+    second = _execute(station, _launch({"agent_kind": "codex"}))
+    assert first["slot"] == "builder" and second["slot"] == "codex-1"
+    assert first["participant_id"] != second["participant_id"]
+
+
+# --- the one child the station reads from: the enrolling join -----------------------
+
+def _cpu():
+    import resource
+    used = resource.getrusage(resource.RUSAGE_SELF)
+    return used.ru_utime + used.ru_stime
+
+
+def waited_ok(began):
+    """Ended by the exchange cap, long before the 30 s deadline."""
+    import time as clock
+    return clock.monotonic() - began < 10
+
+
+def test_a_flooding_child_costs_the_station_a_bounded_buffer(tmp_path):
+    """The station reads the enrolling `collab join` (to log why it failed).
+    A child that writes without end: at most OUTPUT_CAP is kept, the read
+    ends the child once it has written EXCHANGE_CAP. Measured here (WSL2):
+    three runs, 0.001–0.002 s of CPU, 0.02 s wall, resident size up at most
+    0.25 MiB. Before the exchange cap, draining a 2 s flood until the deadline
+    cost 1.78 s of CPU. A silent child measured 0.002 s of CPU over its 1 s
+    deadline."""
+    import resource
+    import sys
+    before_rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    import time as clock
+    before, began = _cpu(), clock.monotonic()
+    code, said = station_mod.run_bounded(
+        [sys.executable, "-c", "import sys\nwhile True: sys.stdout.buffer.write(b'x' * 65536)"],
+        env=dict(os.environ), cwd=str(tmp_path), timeout=30.0)
+    spent = _cpu() - before
+    grew = (resource.getrusage(resource.RUSAGE_SELF).ru_maxrss - before_rss) / 1024
+    assert code is None and len(said) == station_mod.OUTPUT_CAP
+    assert grew < 16, f"held {grew:.1f} MiB of a child's output"
+    assert spent < 0.5, f"reading the flood cost {spent:.2f}s of CPU"
+    assert waited_ok(began)
+
+
+def test_a_silent_child_is_ended_at_the_deadline_with_its_whole_group(tmp_path):
+    """Silent, and with a grandchild of its own: the deadline holds while
+    nothing arrives, waiting costs almost nothing, and the whole group goes."""
+    import sys
+    import time as clock
+    marker = tmp_path / "grandchild.pid"
+    before, began = _cpu(), clock.monotonic()
+    code, said = station_mod.run_bounded(
+        ["/bin/sh", "-c", f"sleep 300 & echo $! > {marker}; wait"],
+        env=dict(os.environ), cwd=str(tmp_path), timeout=1.0)
+    waited, spent = clock.monotonic() - began, _cpu() - before
+    assert code is None and 0.9 <= waited < 8
+    assert spent < 0.3, f"waiting cost {spent:.2f}s of CPU"
+    grandchild = int(marker.read_text())
+    deadline = clock.monotonic() + 5
+    while clock.monotonic() < deadline:
+        try:
+            os.kill(grandchild, 0)
+        except ProcessLookupError:
+            break
+        clock.sleep(0.05)
+    else:
+        from collab.client.exclusive import is_zombie
+        assert is_zombie(grandchild), "the child's own child outlived the deadline"

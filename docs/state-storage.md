@@ -132,3 +132,41 @@ than selecting another session. Stop an active different session before resuming
 After resume, carry the same `COLLAB_HOME` for subsequent commands and run
 `collab check`; arm the wake/monitor for the current coding-agent thread as
 instructed by the join skill.
+
+## Finding a session from a new terminal
+
+A participant's state sits under an agent key, so a new terminal – with a new
+key – cannot see the session it opened an hour ago. Each repository therefore
+has a private index, `index.json` beside its `agents/` directory (0600),
+written when a participant's daemon starts, when a guest joins and when the
+station enrols a slot. Sessions from before the index are found by a bounded
+scan of the agent homes. Only this OS user's state is read: every directory
+and file is checked for ownership and refused if it is a symlink or writable
+by others. Two sessions that both fit are shown as two; nothing picks between
+them for you.
+
+## The station
+
+One process per OS user, machine and session – `python -m collab.station_main
+<session>` – is the only thing that starts an agent CLI for a team slot. It
+lives in a private directory beside the machine's peer registry
+(`stations/<session>/` under the global config directory, 0700, owner-checked):
+
+| File | What it holds |
+|---|---|
+| `station.lock` | the exclusion: a second station for the same session exits |
+| `station.json` | its pid as a process stamp, its socket and its build |
+| `station.sock` | the local control socket, 0600; only this OS user is served, checked on every connection |
+| `journal/dispatch.db` | every launch and wake it was asked for, reserved before any effect |
+| `slots.json` | which slot holds which participant, its window and its process stamp |
+
+A request is one JSON line each way, bounded in size and in time. The same
+request again returns what was recorded and starts nothing; a launch
+interrupted between opening the window and recording it is reported as
+«uncertain» and reconciled against the window's own marks, never started a
+second time. A launched agent gets a state home of its own, joins through the
+session's local route, and has its conversation worker bound to its own CLI.
+Its environment carries its own identity and nothing inherited from whoever
+asked. Stopping the station closes only what it opened; an agent that was
+already running and took its slot is left alone. Idle, it uses no measurable
+CPU and about 22 MB.

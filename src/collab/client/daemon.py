@@ -32,7 +32,7 @@ from ..config import (current_kind, SessionProfile, follow_agent_enabled, repo_f
                       share_stats_enabled, stats_source)
 from ..compatibility import request_headers, check_host
 from ..protocol import (EXT_PREFIX, KIND_CHAT, KIND_HELLO, KIND_PRESENCE, KIND_ACTIVITY,
-                        KIND_PROJECT, KIND_SYSTEM, KIND_TASK, Envelope,
+                        KIND_OP, KIND_PROJECT, KIND_SYSTEM, KIND_TASK, Envelope,
                         now_iso, scrub)
 from ..stats import STATS_FILE, read_stats, write_stats
 from . import exclusive
@@ -330,6 +330,32 @@ def stop_orphans(home: Path | str, keep: str | None = None) -> list[str]:
 
 
 class Daemon:
+    #: Launch and wake requests being handed to the station. A class-level
+    #: default, so the many tests that build a Daemon with `__new__` and set
+    #: only what they use do not trip over it in the feed loop.
+    _op_forwards: set = frozenset()
+
+    def _note_operation(self, env: Envelope) -> None:
+        """An op event this participant ISSUED goes to the station, off the feed.
+
+        Only the issuer's daemon acts, so a status is reported once however
+        many local participants receive the event (L1.5). The work runs in a
+        thread: the station exchange and the status submission are bounded,
+        but neither belongs on the loop that reads the feed.
+        """
+        if env.kind != KIND_OP or not isinstance(env.body, dict):
+            return
+        op, issuer = env.body.get("op"), env.body.get("issuer")
+        if (not isinstance(op, dict) or op.get("kind") not in ("launch.request", "wake.request")
+                or not self.profile.participant_id or issuer != self.profile.participant_id):
+            return
+        from .station_forward import forward
+        if not isinstance(self._op_forwards, set):
+            self._op_forwards = set()
+        task = asyncio.create_task(asyncio.to_thread(forward, self.profile, op, issuer))
+        self._op_forwards.add(task)
+        task.add_done_callback(self._op_forwards.discard)
+
     def __init__(self, profile: SessionProfile, *, bridge_port: int = 0) -> None:
         self.profile = profile
         self.paths = DaemonPaths(profile.dir)
@@ -3240,6 +3266,7 @@ class Daemon:
                     continue
                 if self.inbox.record(env):
                     await self._receive_remote_offer(env)
+                    self._note_operation(env)
                     # A recorded peer message is enough to schedule intake now;
                     # waiting for the three-second heartbeat adds visible lag.
                     # The named scheduler coalesces bursts; Conversation retains
