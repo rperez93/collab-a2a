@@ -325,6 +325,20 @@ def test_a_slot_that_was_already_running_is_not_reported_as_a_launch(world):
     assert "collab bring --to codex-1" in said
 
 
+def test_a_wake_still_in_flight_is_watched_to_where_it_settles(world, monkeypatch, capsys):
+    """«reserved» and exit 0 for a wake the station refused a moment later.
+
+    The daemon forwards the same request from the feed; when it reaches the
+    station first, this command is told only that the request is in hand.
+    """
+    from collab import cli
+    monkeypatch.setattr(cli, "_require_own_profile", lambda args: PROFILE)
+    world.station.state, world.station.settles_as = "reserved", "needs_local_action"
+    assert launch_cli.cmd_bring(_args(wake="friday")) == 1
+    said = capsys.readouterr().out
+    assert "friday: reserved" in said and "needs_local_action" in said
+
+
 def test_an_attached_slot_is_a_slot_that_is_going():
     """`attached` is an agent sitting in its slot; counting it as a failure exits 1 on success."""
     assert set(launch_cli.FILLED) <= set(launch_cli.GOING) | {"orphaned"}

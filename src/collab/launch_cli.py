@@ -661,6 +661,20 @@ def follow(station: Any, wanted: Mapping[str, str], *, seconds: float, out: Call
     return seen
 
 
+#: Accepted and not yet decided: the answer to wait a moment for.
+IN_FLIGHT = ("requested", "reserved", "started", "submitted")
+
+
+def _settle(profile: Any, op_id: str, label: str, out: Callable[[str], None]) -> str:
+    """Watch one request briefly; its last known state, or "" when the station cannot be asked."""
+    try:
+        from .client.station_ipc import StationClient
+        station = StationClient.connect(profile.session_id)
+    except Exception:   # noqa: BLE001 - no station to ask: the first answer stands
+        return ""
+    return follow(station, {op_id: label}, seconds=FOLLOW_BRIEFLY, out=out).get(op_id, "")
+
+
 #: A slot in one of these has an agent in it or on its way, so it is never
 #: proposed for launch again. `reserved` belongs here as much as `joined`: a
 #: launch in flight that a second `collab` offered to start again is the
@@ -982,6 +996,14 @@ def cmd_bring(args: Any, *, out: Callable[[str], None] = print) -> int:
             out(f"{name}: brief delivered; wake {said}")
         else:
             out(f"{name}: {said}")
+        if state in IN_FLIGHT:
+            # «reserved» IS NOT AN ANSWER TO «DID IT WAKE». The daemon forwards
+            # the same request from the feed, and when it reaches the station
+            # first this command is told only that the request is in hand —
+            # and printed that, exit 0, for a wake the station refused a moment
+            # later («its profile does not allow an unattended start»). So a
+            # request still in flight is watched, briefly, to where it settles.
+            state = _settle(profile, op_id, name, out) or state
         return 0 if state in GOING else 1
     state, said = bring_new(profile, brief, request_id=request_id, slot=getattr(args, "slot", "") or "",
                             agent=getattr(args, "agent", "") or "", team=runtime_settings.get("team"),
