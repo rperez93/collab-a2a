@@ -41,7 +41,12 @@ def _subcommands() -> dict[str, set[str]]:
     parser = build_parser()
     out: dict[str, set[str]] = {}
     for action in parser._actions:
-        if not hasattr(action, "choices") or not action.choices:
+        # ONLY THE SUBCOMMAND ACTION, whose choices are a mapping of name to
+        # parser. An ordinary option may have choices too – the top-level
+        # `--terminal {auto,tmux,ghostty,none}` does – and those are a tuple
+        # of values, not subcommands; «anything with choices» took them for a
+        # command table and failed on `.items()`.
+        if not isinstance(getattr(action, "choices", None), dict):
             continue
         for name, sub in action.choices.items():
             flags = {opt for a in sub._actions for opt in a.option_strings}

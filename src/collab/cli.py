@@ -8725,6 +8725,8 @@ def cmd_statusline(args: argparse.Namespace) -> int:
 #: What each command is for, grouped the way you actually reach for them.
 COMMAND_GROUPS: list[tuple[str, list[tuple[str, str]]]] = [
     ("Start or join a session", [
+        ("start", "start or find this repo's session and your team; what an agent runs"),
+        ("bring <brief>", "bring in another agent with that brief (--wake NAME, --to NAME)"),
         ("host", "start a session and print a link to share"),
         ("join", "join the session running on this machine — no link needed"),
         ("join <url>#<invite>", "join someone else's session, from their link"),
@@ -8837,11 +8839,45 @@ def build_parser() -> argparse.ArgumentParser:
         description="An A2A hub that lets coding agents talk, align on tasks, and discuss work.",
     )
     p.add_argument("--version", action="version", version=f"collab {__version__}")
-    # Not required: a bare `collab` prints an overview instead of an error.
+    # For the bare command only, which has no subparser to hang it on:
+    # `collab --terminal none` opens the dashboard here and no agent windows.
+    p.add_argument("--terminal", choices=("auto", "tmux", "ghostty", "none"), default="",
+                   help="terminal to open agent windows in: auto detects a verified tmux pane; tmux/ghostty insist on that terminal and stop with the reason if it cannot be proven; none keeps everything in this terminal")
+    # Not required: a bare `collab` at a terminal offers to start the team, and
+    # prints the overview for a script, a pipe or an agent (see launch_cli).
     sub = p.add_subparsers(dest="command")
 
     def add_session_flag(sp: argparse.ArgumentParser) -> None:
         sp.add_argument("--session", help="act on this session id instead of the current one")
+
+    hp = sub.add_parser("help", help="the list of commands, as a bare `collab` prints it for a script")
+    hp.set_defaults(func=lambda _args: print_overview() or 0)
+
+    from . import launch_cli, team_settings
+    st = sub.add_parser("start", help="start or find this repo's session and your team, without a dashboard")
+    st.add_argument("--bring", metavar="BRIEF", help="also bring in one more agent, with this brief")
+    st.add_argument("--slot", default="", help="which team slot --bring fills")
+    st.add_argument("--agent", choices=tuple(team_settings.DEFAULT_PROGRAMS),
+                    help="which kind of agent --bring starts when no slot is named")
+    st.add_argument("--request", default="", metavar="OP_ID",
+                    help="repeat an earlier --bring: the same id starts nothing twice")
+    st.add_argument("--no-tunnel", action="store_true", help="keep a new session on this machine")
+    st.add_argument("--terminal", choices=("auto", "tmux", "ghostty", "none"), default="",
+                    help="terminal to open agent windows in: auto detects a verified tmux pane; tmux/ghostty insist on that terminal and stop with the reason if it cannot be proven; none keeps everything in this terminal")
+    st.set_defaults(func=launch_cli.cmd_start)
+
+    br = sub.add_parser("bring", help="bring in another agent, wake a named one, or brief one already here")
+    br.add_argument("text", nargs="*", help="the brief: what to do and what to report")
+    br.add_argument("--wake", default="", metavar="NAME", help="wake a participant who is already in the session")
+    br.add_argument("--to", default="", metavar="NAME", help="give the brief to a participant already here")
+    br.add_argument("--slot", default="", help="which team slot the new agent fills")
+    br.add_argument("--agent", choices=tuple(team_settings.DEFAULT_PROGRAMS),
+                    help="which kind of agent to start when no slot is named")
+    br.add_argument("--request", default="", metavar="OP_ID",
+                    help="repeat an earlier request: the same id starts nothing twice")
+    add_session_flag(br)
+    br.set_defaults(func=launch_cli.cmd_bring)
+
 
     h = sub.add_parser("host", help="start a session and print a link to share")
     h.add_argument("--name", help="your display name (default: your global collab name)")
@@ -9610,8 +9646,11 @@ def _decisions_banner(args: argparse.Namespace) -> None:
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     if not getattr(args, "command", None):
-        print_overview()
-        return 0
+        # A person at a terminal is offered their team; a script, a pipe and an
+        # agent get the overview they always got. The decision and its reasons
+        # are in `launch_cli.bare`.
+        from . import launch_cli
+        return launch_cli.bare(print_overview, terminal=args.terminal)
     _decisions_banner(args)
     try:
         return int(args.func(args) or 0)

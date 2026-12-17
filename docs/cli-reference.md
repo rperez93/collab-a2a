@@ -4,6 +4,9 @@ Generated from the command parser by `scripts/gen-cli-reference.py`. Existing co
 
 ## Commands
 
+- [help](#help)
+- [start](#start)
+- [bring](#bring)
 - [host](#host)
 - [kill](#kill)
 - [sessions](#sessions)
@@ -54,6 +57,63 @@ Generated from the command parser by `scripts/gen-cli-reference.py`. Existing co
 - [consent](#consent)
 - [skills](#skills)
 - [statusline](#statusline)
+
+## help
+
+```text
+usage: collab help [-h]
+
+options:
+  -h, --help  show this help message and exit
+```
+
+## start
+
+```text
+usage: collab start [-h] [--bring BRIEF] [--slot SLOT]
+                    [--agent {claude-code,codex,antigravity,gemini,opencode,cursor,copilot,goose,amp}]
+                    [--request OP_ID] [--no-tunnel]
+                    [--terminal {auto,tmux,ghostty,none}]
+
+options:
+  -h, --help            show this help message and exit
+  --bring BRIEF         also bring in one more agent, with this brief
+  --slot SLOT           which team slot --bring fills
+  --agent {claude-code,codex,antigravity,gemini,opencode,cursor,copilot,goose,amp}
+                        which kind of agent --bring starts when no slot is
+                        named
+  --request OP_ID       repeat an earlier --bring: the same id starts nothing
+                        twice
+  --no-tunnel           keep a new session on this machine
+  --terminal {auto,tmux,ghostty,none}
+                        terminal to open agent windows in: auto detects a
+                        verified tmux pane; tmux/ghostty insist on that
+                        terminal and stop with the reason if it cannot be
+                        proven; none keeps everything in this terminal
+```
+
+## bring
+
+```text
+usage: collab bring [-h] [--wake NAME] [--to NAME] [--slot SLOT]
+                    [--agent {claude-code,codex,antigravity,gemini,opencode,cursor,copilot,goose,amp}]
+                    [--request OP_ID] [--session SESSION]
+                    [text ...]
+
+positional arguments:
+  text                  the brief: what to do and what to report
+
+options:
+  -h, --help            show this help message and exit
+  --wake NAME           wake a participant who is already in the session
+  --to NAME             give the brief to a participant already here
+  --slot SLOT           which team slot the new agent fills
+  --agent {claude-code,codex,antigravity,gemini,opencode,cursor,copilot,goose,amp}
+                        which kind of agent to start when no slot is named
+  --request OP_ID       repeat an earlier request: the same id starts nothing
+                        twice
+  --session SESSION     act on this session id instead of the current one
+```
 
 ## host
 

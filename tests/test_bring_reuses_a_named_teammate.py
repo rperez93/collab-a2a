@@ -1,0 +1,227 @@
+"""`collab start` and `collab bring` ask; they never start a program themselves.
+
+Three asks sound alike — «wake Friday», «bring in another agent», «give this to
+a teammate already here» — and the faults this file prevents are the ones where
+they blur: a named teammate who is here gets a second copy launched beside it;
+«another agent» with two possible slots is settled by a guess; a retry after a
+lost answer becomes a second request; and an agent that ran `collab start` has
+its own slot filled again by a fresh process.
+
+The station and the hub are fakes here on purpose: what is held is the DECISION
+this module makes and the operation it writes. That a real station then starts
+exactly one real process is held by execution in
+`test_an_agent_that_starts_collab_appears_once.py`.
+"""
+
+from __future__ import annotations
+
+import argparse
+from types import SimpleNamespace
+
+import pytest
+
+from collab import launch_cli, orchestration_schema as schema, team_settings
+from collab.client.hub_client import HubError, OpRefused
+
+TEAM = team_settings.parse_team([
+    {"slot": "claude-1", "agent": "claude-code"},
+    {"slot": "codex-1", "agent": "codex"},
+    {"slot": "spare", "agent": "antigravity", "launch": "on_demand"},
+])
+PROFILE = SimpleNamespace(session_id="s_1", participant_id="p_me", name="me", url="http://127.0.0.1:1",
+                          token="t", home="/nowhere", is_host=True)
+
+
+class Station:
+    """Records what it was asked. Never starts anything, as the real one would for a repeat."""
+
+    def __init__(self, slots=(), state="started"):
+        self.executed, self.adopted, self.slots, self.state = [], [], list(slots), state
+
+    def status(self):
+        return {"slots": self.slots}
+
+    def execute(self, op, *, issuer_id):
+        self.executed.append((op, issuer_id))
+        return {"op_id": op["op_id"], "state": self.state}
+
+    def adopt(self, slot, participant_id, stamp):
+        self.adopted.append((slot, participant_id))
+        return {"slot": slot, "state": "attached"}
+
+
+class Hub:
+    def __init__(self, answer=None, names=None):
+        self.ops, self.sent, self.answer, self.names = [], [], answer, names or {}
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        return False
+
+    def submit_op(self, op):
+        self.ops.append(schema.validate(op))        # only what the real hub could accept
+        if self.answer is not None:
+            raise self.answer
+        return {"operation": {"op_id": op["op_id"]}, "replayed": False}
+
+    def resolve_recipient(self, name):
+        if name not in self.names:
+            raise HubError(f"nobody here is called {name}")
+        return self.names[name]
+
+    def send(self, env):
+        self.sent.append(env)
+
+
+@pytest.fixture
+def world(monkeypatch):
+    station, hub = Station(), Hub(names={"friday": "p_friday"})
+    from collab.client import station_ipc
+    monkeypatch.setattr(station_ipc.StationClient, "ensure", classmethod(lambda cls, sid, **kw: station))
+    monkeypatch.setattr(station_ipc.StationClient, "connect", classmethod(lambda cls, sid: station))
+    monkeypatch.setattr(launch_cli, "_hub", lambda profile: hub)
+    return SimpleNamespace(station=station, hub=hub)
+
+
+def bring(world, **kw):
+    base = dict(team=TEAM, running={}, caller_slot="")
+    return launch_cli.bring_new(PROFILE, kw.pop("brief", "Review the open PRs"), **{**base, **kw})
+
+
+def test_another_agent_is_one_launch_request_for_the_one_slot_waiting(world):
+    """«Bring in another agent» with one slot on demand has one answer, and it is recorded first."""
+    state, said = bring(world)
+    assert state == "started"
+    (op,) = world.hub.ops
+    assert op["kind"] == "launch.request" and op["body"] == {"brief": "Review the open PRs", "slot": "spare"}
+    assert world.station.executed[0][0]["op_id"] == op["op_id"] and world.station.executed[0][1] == "p_me"
+    assert op["op_id"] in said
+
+
+def test_two_possible_slots_are_named_and_nothing_is_guessed(world):
+    """A launcher that picks between two is a launcher that started the wrong program half the time."""
+    team = TEAM + team_settings.parse_team([{"slot": "spare-2", "agent": "codex", "launch": "on_demand"}])
+    state, said = bring(world, team=team)
+    assert state == "refused" and "--slot spare" in said and "--slot spare-2" in said
+    assert world.hub.ops == [] and world.station.executed == []
+
+
+def test_no_slot_waiting_asks_for_a_kind_rather_than_inventing_one(world):
+    """Nothing on demand and no kind named: say what is missing."""
+    state, said = bring(world, team=TEAM[:2])
+    assert state == "refused" and "--agent" in said and world.hub.ops == []
+
+
+def test_a_slot_that_is_filled_is_not_launched_again(world):
+    """The named teammate is here: a second copy beside it is the duplicate this rules out."""
+    state, said = bring(world, slot="codex-1", running={"codex-1": "codex-1"})
+    assert state == "refused" and "--wake" in said and world.hub.ops == []
+    state, _ = bring(world, slot="codex-1", caller_slot="codex-1")
+    assert state == "refused"
+
+
+def test_a_retry_carries_the_same_id_so_it_is_the_same_request(world):
+    """After a lost answer, `--request ID` must send THAT operation, not a new one."""
+    first = schema.new_op_id()
+    bring(world, request_id=first)
+    bring(world, request_id=first)
+    assert [op["op_id"] for op in world.hub.ops] == [first, first]
+    assert schema.digest(world.hub.ops[0]) == schema.digest(world.hub.ops[1])
+    bring(world)
+    assert world.hub.ops[2]["op_id"] != first           # no id given: a deliberate new request
+
+
+def test_a_refusal_from_the_hub_never_reaches_the_station(world):
+    """The hub's «no» is definitive; an operation it refused must not be executed anyway."""
+    world.hub.answer = OpRefused(403, "remote_not_enabled", "another machine")
+    state, said = bring(world)
+    assert state == "refused" and "remote_not_enabled" in said and world.station.executed == []
+
+
+def test_no_answer_is_not_a_refusal_and_says_how_to_repeat_the_same_request(world):
+    """«Nothing came back» must not be reported as «no», nor retried as something new."""
+    world.hub.answer = HubError("connection reset")
+    state, said = bring(world)
+    assert state == "unanswered" and world.station.executed == []
+    assert f"--request {world.hub.ops[0]['op_id']}" in said
+
+
+def test_an_uncertain_launch_is_not_counted_as_started(world):
+    """A crash between opening a window and writing it down is neither success nor failure."""
+    world.station.state = "uncertain"
+    state, _ = bring(world)
+    assert state == "uncertain" and state not in launch_cli.GOING
+
+
+def _args(**kw):
+    return argparse.Namespace(**{"text": [], "wake": "", "to": "", "slot": "", "agent": "",
+                                 "request": "", "session": None, **kw})
+
+
+def test_wake_names_a_participant_who_is_here_and_launches_nobody(world, monkeypatch, capsys):
+    """«Wake Friday» is a request to Friday's own machine about Friday. No new participant."""
+    from collab import cli
+    monkeypatch.setattr(cli, "_require_own_profile", lambda args: PROFILE)
+    assert launch_cli.cmd_bring(_args(wake="friday", text=["look", "at", "T3"])) == 0
+    (op,) = world.hub.ops
+    assert op["kind"] == "wake.request" and op["target"] == {"participant": "p_friday"}
+    assert op["body"] == {"reason": "human", "brief": "look at T3"}
+    assert world.hub.sent == [] and "friday:" in capsys.readouterr().out
+
+
+def test_a_brief_to_a_teammate_already_here_is_a_message_and_a_wake_not_a_launch(world, monkeypatch):
+    """«Give this to a teammate already here»: the brief goes to THEM, by id, and nothing is started."""
+    from collab import cli
+    monkeypatch.setattr(cli, "_require_own_profile", lambda args: PROFILE)
+    assert launch_cli.cmd_bring(_args(to="friday", text=["check", "the", "failing", "test"])) == 0
+    (sent,) = world.hub.sent
+    assert sent.to_id == "p_friday" and sent.text == "check the failing test"
+    (op,) = world.hub.ops
+    assert op["kind"] == "wake.request" and op["body"] == {"reason": "direct"}
+
+
+def test_a_name_nobody_has_stops_before_anything_is_recorded(world, monkeypatch, capsys):
+    """A misspelt name must not become a request aimed at nobody, or at whoever takes the name later."""
+    from collab import cli
+    monkeypatch.setattr(cli, "_require_own_profile", lambda args: PROFILE)
+    assert launch_cli.cmd_bring(_args(wake="frida")) == 1
+    assert world.hub.ops == [] and "frida" in capsys.readouterr().out
+
+
+def test_an_agent_that_starts_collab_takes_its_slot_and_only_the_rest_are_launched(world, monkeypatch, capsys):
+    """Its slot is filled by the conversation that asked; launching it again is a duplicate."""
+    from collab import cli, config, hosttool, runtime_settings
+    monkeypatch.setattr(config.SessionProfile, "current", classmethod(lambda cls: PROFILE))
+    monkeypatch.setattr(cli, "_is_listening", lambda profile, status: True)
+    monkeypatch.setattr(cli, "read_status", lambda profile: {})
+    monkeypatch.setattr(hosttool, "detect", lambda *a, **k: "codex")
+    monkeypatch.setattr(runtime_settings, "get", lambda name: {"team": TEAM, "launch_profiles": {},
+                                                               "terminal_backend": "auto"}[name])
+    monkeypatch.setattr(launch_cli, "terminal_line", lambda setting: ("Agent windows open in tmux (%3)", True, None))
+    monkeypatch.setattr(launch_cli.shutil, "which", lambda program: f"/usr/bin/{program}")
+    args = argparse.Namespace(bring=None, slot="", agent="", request="", no_tunnel=False, terminal="")
+    assert launch_cli.cmd_start(args) == 0
+    assert world.station.adopted == [("codex-1", "p_me")]
+    assert [op["body"]["slot"] for op in world.hub.ops] == ["claude-1"]      # not codex-1, not the on-demand spare
+    said = capsys.readouterr().out
+    assert "already running" in said and "you are me in slot codex-1" in said and "listening via wake" in said
+
+
+def test_starting_twice_launches_nothing_the_station_already_runs(world, monkeypatch):
+    """Run again, it finds the same session and the same team, and asks for nothing new."""
+    from collab import cli, config, hosttool, runtime_settings
+    world.station.slots = [{"slot": "claude-1", "state": "joined", "name": "claude-1"},
+                           {"slot": "codex-1", "state": "attached", "name": "me"}]
+    monkeypatch.setattr(config.SessionProfile, "current", classmethod(lambda cls: PROFILE))
+    monkeypatch.setattr(cli, "_is_listening", lambda profile, status: True)
+    monkeypatch.setattr(cli, "read_status", lambda profile: {})
+    monkeypatch.setattr(hosttool, "detect", lambda *a, **k: "codex")
+    monkeypatch.setattr(runtime_settings, "get", lambda name: {"team": TEAM, "launch_profiles": {},
+                                                               "terminal_backend": "auto"}[name])
+    monkeypatch.setattr(launch_cli, "terminal_line", lambda setting: ("tmux", True, None))
+    monkeypatch.setattr(launch_cli.shutil, "which", lambda program: f"/usr/bin/{program}")
+    args = argparse.Namespace(bring=None, slot="", agent="", request="", no_tunnel=False, terminal="")
+    assert launch_cli.cmd_start(args) == 0
+    assert world.hub.ops == [] and world.station.executed == [] and world.station.adopted == []

@@ -331,24 +331,240 @@ def start_slots(profile: Any, slots: list[str], context: Any, *, brief: str = ""
     if not slots:
         return 0
     from . import orchestration_schema as schema
-    from .client.hub_client import HubClient
     from .client.station_ipc import StationClient
 
-    station = StationClient.ensure(profile.session_id, terminal=context)
-    client = HubClient(profile.url, profile.token)
+    station = StationClient.ensure(profile.session_id, terminal=_as_data(context))
     failed = 0
     for slot in slots:
         op = {"op_id": schema.new_op_id(), "kind": "launch.request", "session": profile.session_id,
               "body": {"slot": slot, **({"brief": brief} if brief else {})}}
-        try:
-            client.submit_op(op)
-            result = station.execute(op, issuer_id=profile.participant_id)
-        except Exception as error:   # noqa: BLE001 - one slot's failure must not stop the others
-            out(f"  {slot}: not started ({type(error).__name__}: {str(error)[:120]})")
-            failed += 1
-            continue
-        state = result.get("state", "unknown")
-        detail = f" – {result['class']}" if result.get("class") else ""
-        out(f"  {slot}: {state}{detail}   [{op['op_id'][:11]}]")
-        failed += state not in ("started", "joined", "reserved", "requested")
+        state, said = request(profile, op, station=station)
+        out(f"  {slot}: {said}")
+        failed += state not in GOING
     return failed
+
+
+#: The states that mean «this is under way or done», as against a refusal or a
+#: failure. `uncertain` is deliberately NOT here: it is neither, and a caller
+#: that counted it as success would tell the user an agent started that may
+#: not have.
+GOING = ("requested", "reserved", "started", "joined", "acknowledged", "submitted")
+
+
+def _as_data(context: Any) -> dict[str, Any] | None:
+    """The foreground terminal verdict as the plain data the station is sent."""
+    if context is None:
+        return None
+    return context.to_dict() if hasattr(context, "to_dict") else dict(context)
+
+
+def _hub(profile: Any) -> Any:
+    from .client.hub_client import HubClient
+    from .routes import options
+
+    return HubClient(profile.url, profile.token, **options(profile))
+
+
+def request(profile: Any, op: dict[str, Any], *, station: Any = None) -> tuple[str, str]:
+    """Record one operation, hand it to the station, and return (state, one line for a person).
+
+    RECORDED FIRST. The hub's refusal is the definitive one — wrong session,
+    another machine, over budget — and an operation the hub refused is never
+    shown to the station at all. An operation the hub could not ANSWER is not
+    refused: it is reported as unanswered with its id, and running the same
+    command with `--request <id>` sends the same operation again.
+
+    The line always ends with the operation's id, because that id is the only
+    thing that makes a retry a retry.
+    """
+    from .client.hub_client import HubError, OpRefused
+    from .client.station_ipc import StationClient, StationError
+
+    tag = f"[{op['op_id']}]"
+    try:
+        with _hub(profile) as client:
+            client.submit_op(op)
+    except OpRefused as refused:
+        return "refused", f"refused by the hub ({refused.code}: {str(refused.detail)[:160]})   {tag}"
+    except HubError as error:
+        return "unanswered", (f"no answer from the hub ({type(error).__name__}); nothing was started – "
+                              f"retry the SAME request with --request {op['op_id']}")
+    try:
+        station = station or StationClient.ensure(profile.session_id)
+        result = station.execute(op, issuer_id=profile.participant_id)
+    except StationError as error:
+        # The request is recorded and the daemon forwards it from the feed as
+        # well, so this is «not confirmed here», not «lost».
+        return "requested", (f"requested; this machine's station did not confirm it "
+                             f"({getattr(error, 'kind', 'error')})   {tag}")
+    state = str(result.get("state", "unknown"))
+    detail = "".join(f" – {result[key]}" for key in ("class", "detail") if result.get(key))
+    who = f" as {result['name']}" if result.get("name") else ""
+    return state, f"{state}{who}{detail}   {tag}"
+
+
+# --------------------------------------------------------------------------
+# `collab start` and `collab bring`: the explicit forms, for agents and scripts.
+# --------------------------------------------------------------------------
+
+def _terminal_or_none(setting: str, out: Callable[[str], None]) -> tuple[str, bool, Any]:
+    try:
+        return terminal_line(setting)
+    except TerminalUnclear as unclear:
+        # An agent asking for a session must still get one. The windows are
+        # what cannot be opened safely, so they are what is given up — said.
+        return f"No windows will be opened ({unclear})", False, None
+
+
+def cmd_start(args: Any, *, out: Callable[[str], None] = print) -> int:
+    """Start (or find) this repository's session from wherever the caller is, and say one line.
+
+    Made for an agent told «start a Collab session»: it never opens a
+    dashboard, never reads the caller's input, and returns promptly. The caller
+    keeps its own process and conversation and becomes ONE participant —
+    matched to a team slot of its kind before anything else is launched, so
+    that slot is not then filled a second time by a fresh process. Run again,
+    it finds the same session, the same membership and the same listener, and
+    says `already running`.
+    """
+    from . import cli, hosttool, runtime_settings
+    from .config import SessionProfile
+
+    profile = SessionProfile.current()
+    live = bool(profile is not None and cli._is_listening(profile, cli.read_status(profile)))
+    already = live
+    if not live:
+        host = ["host", "--no-update-check"] + (["--no-tunnel"] if getattr(args, "no_tunnel", False) else [])
+        code = cli.cmd_host(cli.build_parser().parse_args(host))
+        profile = SessionProfile.current()
+        if profile is None or (code and not cli._is_listening(profile, cli.read_status(profile))):
+            out("collab: the session did not start; `collab status` says why. Nothing else was started.")
+            return code or 1
+    kind = hosttool.detect()
+    team = runtime_settings.get("team")
+    line, automation, context = _terminal_or_none(
+        getattr(args, "terminal", "") or runtime_settings.get("terminal_backend"), out)
+    running = _running_slots(profile)
+    mine = team_settings.match_slot(team, kind, frozenset(running)) if kind and kind != "nested" else None
+    notes = []
+    if mine is not None:
+        notes.append(_adopt(profile, mine["slot"], context))
+    plan = build_plan(directory=Path.cwd(), team=team, profiles=runtime_settings.get("launch_profiles"),
+                      expected=[], terminal=line, automation=automation, session=profile.session_id,
+                      live=True, running=running, caller_slot=mine["slot"] if mine else "")
+    failed = start_slots(profile, [slot.slot for slot in plan.starting], context, out=out)
+    brought = ""
+    if getattr(args, "bring", None):
+        state, said = bring_new(profile, args.bring, request_id=getattr(args, "request", "") or "",
+                                slot=getattr(args, "slot", "") or "", agent=getattr(args, "agent", "") or "",
+                                team=team, running=running, caller_slot=mine["slot"] if mine else "")
+        brought = f" · teammate {said}"
+        failed += state not in GOING
+    listening = hosttool.route(kind) or "collab listen"
+    out(f"session {profile.session_id} · {'already running · ' if already else ''}you are {profile.name}"
+        f"{' in slot ' + mine['slot'] if mine else ''} · listening via {listening}{brought}")
+    for note in notes + ([f"{line}"] if plan.starting or brought else []):
+        if note:
+            out(f"  {note}")
+    if failed:
+        out(f"  {failed} request(s) did not go through; the session and your membership are unaffected.")
+    return 1 if failed else 0
+
+
+def _adopt(profile: Any, slot: str, context: Any) -> str:
+    """Tell the station the caller fills this slot. Returns a note for the person, or ""."""
+    from . import owner
+    from .client.station_ipc import StationClient, StationError
+
+    stamp = owner.current()
+    try:
+        StationClient.ensure(profile.session_id, terminal=_as_data(context)).adopt(
+            slot, profile.participant_id, stamp.encode() if stamp is not None else "")
+    except StationError as error:
+        # Said, not swallowed: an unrecorded adoption means a later `collab`
+        # could plan to launch this slot again beside the agent that fills it.
+        return (f"slot {slot} could not be marked as yours ({getattr(error, 'kind', 'error')}); "
+                "do not start the team from another terminal until `collab start` says it is")
+    return ""
+
+
+def bring_new(profile: Any, brief: str, *, request_id: str = "", slot: str = "", agent: str = "",
+              team: list[dict[str, Any]], running: Mapping[str, str], caller_slot: str = "") -> tuple[str, str]:
+    """«Bring in another agent»: a NEW, distinct participant, with the brief as a temporary goal.
+
+    Which program that is must be decidable WITHOUT GUESSING: a named `--slot`,
+    else an `--agent` kind, else the single free slot waiting `on_demand`. Two
+    candidates and no choice is a refusal that names them — the launcher asks
+    the caller, it does not pick. The brief describes work, not a role: a slot
+    used for a review is free for anything afterwards.
+    """
+    from . import orchestration_schema as schema
+
+    body: dict[str, Any] = {"brief": brief} if brief else {}
+    if slot:
+        if slot == caller_slot or slot in running:
+            return "refused", f"slot {slot} is already filled; `collab bring --wake` reaches an agent that is here"
+        if all(entry["slot"] != slot for entry in team):
+            return "refused", f"no slot called {slot} in `collab config team`"
+        body["slot"] = slot
+    elif agent:
+        body["agent_kind"] = agent
+    else:
+        free = [entry["slot"] for entry in team
+                if entry["launch"] == "on_demand" and entry["slot"] not in running and entry["slot"] != caller_slot]
+        if len(free) != 1:
+            return "refused", ("say which: " + (", ".join(f"--slot {name}" for name in free) if free
+                               else "--agent KIND (no slot is waiting on demand)"))
+        body["slot"] = free[0]
+    op = {"op_id": request_id or schema.new_op_id(), "kind": "launch.request",
+          "session": profile.session_id, "body": body}
+    try:
+        schema.validate(op)
+    except schema.Invalid as invalid:
+        return "refused", f"not a request collab can send ({invalid})"
+    return request(profile, op)
+
+
+def cmd_bring(args: Any, *, out: Callable[[str], None] = print) -> int:
+    """Three different asks that sound alike, kept apart by how they are spelled.
+
+    `collab bring --wake NAME`  an agent that is ALREADY here; no new participant.
+    `collab bring --to NAME …`  a brief for a teammate already here; no launch.
+    `collab bring …`            a NEW participant, with the text as its brief.
+    """
+    from . import cli, orchestration_schema as schema, runtime_settings
+
+    profile = cli._require_own_profile(args)
+    brief = " ".join(getattr(args, "text", None) or []).strip()
+    request_id = getattr(args, "request", "") or ""
+    wake, to = getattr(args, "wake", "") or "", getattr(args, "to", "") or ""
+    if wake or to:
+        name = wake or to
+        if to and not brief:
+            out("collab: --to needs the brief as text")
+            return 1
+        try:
+            with _hub(profile) as client:
+                target = client.resolve_recipient(name)
+                if to:
+                    # The brief travels as an ordinary direct message, which the
+                    # teammate's own listener or waker already knows how to
+                    # carry; the wake request below only makes sure somebody is
+                    # there to read it.
+                    from .protocol import Envelope
+                    client.send(Envelope(kind="chat", text=brief, to=name, to_id=target,
+                                         body={"collab_expected_recipient_id": target}))
+        except Exception as error:   # noqa: BLE001 - whatever stopped it, the person needs the reason
+            out(f"collab: {name}: {str(error)[:200]}")
+            return 1
+        op = {"op_id": request_id or schema.new_op_id(), "kind": "wake.request",
+              "session": profile.session_id, "target": {"participant": target},
+              "body": {"reason": "direct" if to else "human", **({"brief": brief} if brief and wake else {})}}
+        state, said = request(profile, op)
+        out(f"{name}: {said}")
+        return 0 if state in GOING else 1
+    state, said = bring_new(profile, brief, request_id=request_id, slot=getattr(args, "slot", "") or "",
+                            agent=getattr(args, "agent", "") or "", team=runtime_settings.get("team"),
+                            running=_running_slots(profile))
+    out(f"teammate: {said}")
+    return 0 if state in GOING else 1
