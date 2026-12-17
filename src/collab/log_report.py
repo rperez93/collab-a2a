@@ -136,8 +136,13 @@ def causal_order(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
             indegree[j] -= 1
             if indegree[j] == 0:
                 heapq.heappush(ready, j)
-    if len(out) < len(nodes):            # a cycle means forged or broken links; keep the rest stable
-        out += [n for n in nodes if index[id(n)] not in {index[id(o)] for o in out}]
+    if len(out) < len(nodes):
+        # A cycle: forged or broken links (a record labelled `hub` inside
+        # another process's sequence can make one). The rest is appended in
+        # the stable order, in one pass – rebuilding a set per node made this
+        # quadratic on exactly the input a forger controls.
+        placed = {id(o) for o in out}
+        out += [n for n in nodes if id(n) not in placed]
     return out
 
 
@@ -159,19 +164,48 @@ def _operations(records: list[dict[str, Any]]) -> dict[str, Any]:
     for r in records:
         if r.get("op") and r["op"] not in dup_ops:
             by_root.setdefault(_root(r["op"], parents), []).append(r)
-    outcomes = {}
+    outcomes, why = {}, {}
     retried = set()
     for root, rows in by_root.items():
-        ok = any(r.get("event") in SUCCESS_EVENTS and r.get("outcome") in (None, "", "ok") for r in rows) \
-            or any(r.get("outcome") == "ok" and str(r.get("event", "")).endswith(".completed") for r in rows)
-        failed = any(r.get("outcome") in ("failed", "refused", "error") for r in rows)
-        outcomes[root] = "success" if ok else "failed" if failed else "incomplete"
+        outcomes[root], why[root] = _account(rows)
         attempts = {r.get("attempt") for r in rows if isinstance(r.get("attempt"), int)}
         if len(attempts) > 1 or max(attempts or {1}) > 1:
             retried.add(root)
     counts = {k: sum(1 for v in outcomes.values() if v == k) for k in ("success", "failed", "incomplete")}
     return {"total": len(outcomes), **counts, "retried": len(retried & set(outcomes)),
-            "outcomes": outcomes, "groups": by_root, "duplicates": duplicates}
+            "outcomes": outcomes, "groups": by_root, "duplicates": duplicates,
+            "gaps": [f"{root}: {why[root]}" for root in sorted(outcomes) if outcomes[root] == "incomplete"]}
+
+
+#: Outcomes that end an operation unsuccessfully. `uncertain` is not one: it
+#: is unproven either way, so an operation whose latest word is uncertain is
+#: incomplete, and said so.
+FAILED_OUTCOMES = ("failed", "unavailable", "needs_local_action")
+
+
+def _account(rows: list[dict[str, Any]]) -> tuple[str, str]:
+    """(success | failed | incomplete, why) for one operation – ONE account, from its LATEST word.
+
+    A goal submitted and never completed is incomplete whatever came before
+    it. Otherwise the last record in causal order that says how something
+    ended decides: a launch that started and then failed is a failure, a
+    failure followed by a successful retry is a success.
+    """
+    events = {r.get("event") for r in rows}
+    if "goal.submitted" in events and "goal.completed" not in events:
+        return "incomplete", "goal submitted, no goal.completed on file"
+    verdict = None
+    for r in causal_order(rows):
+        outcome = r.get("outcome")
+        if outcome in FAILED_OUTCOMES or r.get("event") == "launch.failed":
+            verdict = "failed"
+        elif r.get("event") in SUCCESS_EVENTS and outcome in (None, "", "ok"):
+            verdict = "success"
+        elif outcome == "ok" and str(r.get("event", "")).endswith(".completed"):
+            verdict = "success"
+    if verdict is None:
+        return "incomplete", "no closing event on file"
+    return verdict, ""
 
 
 def _stage(record: dict[str, Any]) -> str:
@@ -214,18 +248,6 @@ def _turns(records: list[dict[str, Any]]) -> dict[str, Any]:
     return {"recorded": True, "total": len(turns), "actions": len(turns) - no_action, "no_action": no_action}
 
 
-def _gaps(groups: dict[str, list[dict[str, Any]]]) -> list[str]:
-    """Operations whose closing event is missing: reported as gaps, never as silence."""
-    out = []
-    for root, rows in sorted(groups.items()):
-        events = {r.get("event") for r in rows}
-        if "goal.submitted" in events and "goal.completed" not in events:
-            out.append(f"{root}: goal submitted, no goal.completed on file")
-        elif not events & set(SUCCESS_EVENTS) and not any(r.get("outcome") == "failed" for r in rows):
-            out.append(f"{root}: no closing event on file")
-    return out
-
-
 def _refs(rows: list[dict[str, Any]]) -> str:
     """«op_7f3a lseq 78–80 (m_b7)» – references a reader can find in the export."""
     by: dict[tuple[str, str], list[int]] = {}
@@ -260,14 +282,18 @@ def _findings(ops: dict[str, Any], records: list[dict[str, Any]], coverage: dict
                          if r.get("quota_age_s") or r.get("wait") == "quota_reset"
                          or r.get("error_class") or str(r.get("event", "")).startswith("launch.")]
         age = max(r["quota_age_s"] for _root, _rows, aged, _w in stale_ops for r in aged)
+        # Only what the aged records themselves say – never a reason assumed.
+        reasons = sorted({str(r["reason"]) for _root, _rows, aged, _w in stale_ops for r in aged
+                          if r.get("reason")})
         used = max((r.get("used_pct") or 0) for _root, _rows, aged, _w in stale_ops for r in aged)
         found.append(Finding(
             title="Investigate launch delays after older quota readings",
             impact_ms=impact,
             evidence=[_refs(evidence_rows), f"{len(stale_ops)} operation(s); reading {age:g} s old, "
                       f"reported usage {used:g}%"],
-            likely=f"the quota reading was {age:g} s old at schedule time (reason=capacity_ok with an old "
-                   "reading), so the launch hit a limit the scheduler could not see",
+            likely=f"the quota reading was {age:g} s old when the operation was scheduled"
+                   + (f" (recorded reason: {', '.join(reasons)})" if reasons else "")
+                   + ", so the launch may have met a limit the scheduler could not see",
             alternatives=["provider throttling unrelated to the quota", "an error in the reading's own age"],
             change=f"refuse quota readings older than {QUOTA_AGE_LIMIT_S} s at dispatch; recheck first",
             test="replay these records with the age limit applied; compare total wait including deferrals, "
@@ -300,7 +326,7 @@ def _findings(ops: dict[str, Any], records: list[dict[str, Any]], coverage: dict
             change="key the review's findings on the shared issue key before proposing an operation",
             test="replay both issuers' turns concurrently; expect one operation and one suppressed record",
             cannot_tell="whether the second issuer would have chosen differently with the first's record"))
-    for gap in _gaps(ops["groups"]):
+    for gap in ops["gaps"]:
         found.append(Finding(
             title="An operation's outcome is missing from the records",
             impact_ms=0, evidence=[gap],
@@ -346,7 +372,7 @@ def build(records: list[dict[str, Any]], coverage: dict[str, Any]) -> Report:
     if healthy:
         lines.append("Dependency waits (healthy, not ranked): " + "; ".join(
             f"{r.get('op')} {r.get('event')} {_dur(r.get('dur_ms', 0))}" for r in healthy))
-    for gap in _gaps(ops["groups"]):
+    for gap in ops["gaps"]:
         lines.append(f"Gap: {gap}")
     lines.append("")
     for rank, finding in enumerate(findings, 1):
@@ -357,7 +383,7 @@ def build(records: list[dict[str, Any]], coverage: dict[str, Any]) -> Report:
             "outcomes": ops["outcomes"], "latency": latency, "blocked": blocked, "turns": turns,
             "duplicates": [{"op": r.get("op"), "of": r.get("of"), "issuer": r.get("issuer")}
                            for r in ops["duplicates"]],
-            "gaps": _gaps(ops["groups"]), "coverage": coverage,
+            "gaps": ops["gaps"], "coverage": coverage,
             "dependency_waits": [{"op": r.get("op"), "dur_ms": r.get("dur_ms")} for r in healthy]}
     return Report(data, findings, "\n".join(lines).rstrip() + "\n")
 

@@ -218,3 +218,50 @@ def test_run_prints_the_report(tmp_path):
     said = []
     assert R.run([str(p) for p in _files(tmp_path, fixture())], out=said.append) == 0
     assert said[0].startswith("Operations 3")
+
+
+# --- the second review's F10–F12 -------------------------------------------------------------
+
+def test_one_operation_has_one_account_a_failure_is_never_also_a_gap():
+    """F10: an op that ended unavailable is counted failed and is NOT also «no closing event»."""
+    op = "op_cccc3333"
+    records = [rec("b", "station", 300, "op.received", op, hub_seq=3000),
+               rec("b", "station", 301, "launch.failed", op, outcome="unavailable", error_class="missing_cli")]
+    report = _report(records)
+    assert report.data["outcomes"][op] == "failed"
+    assert not any(op in g for g in report.data["gaps"])
+    assert not any(op in " ".join(f.evidence) for f in report.findings
+                   if f.title.startswith("An operation's outcome is missing"))
+
+
+def test_the_latest_outcome_decides_not_any_row():
+    """F11: started then failed is a failure; failed then started (a retry) is a success."""
+    started_then_failed = [rec("b", "station", 400, "launch.started", "op_dddd4444", outcome="ok"),
+                           rec("b", "station", 401, "launch.failed", "op_dddd4444", outcome="failed")]
+    failed_then_started = [rec("b", "station", 410, "launch.failed", "op_eeee5555", attempt=1, outcome="failed"),
+                           rec("b", "station", 411, "launch.started", "op_eeee5555", attempt=2, outcome="ok")]
+    outcomes = _report(started_then_failed + failed_then_started).data["outcomes"]
+    assert outcomes == {"op_dddd4444": "failed", "op_eeee5555": "success"}
+
+
+def test_a_finding_quotes_only_what_its_evidence_rows_hold():
+    """F11: no «reason=capacity_ok» unless a record says so; the recorded reason when one does."""
+    records = fixture()
+    without = [{k: v for k, v in r.items() if not (k == "reason" and r["op"] == RETRY)} for r in records]
+    assert "reason" not in _report(without).findings[0].likely
+    assert "recorded reason: capacity_ok" in _report(records).findings[0].likely
+
+
+def test_causal_order_over_ten_thousand_forged_records_with_cycles_is_fast_and_complete():
+    """F12: records labelled `hub` inside another process, linking backwards: no hang, nothing lost."""
+    import time
+    forged = []
+    for i in range(10_000):
+        proc = "hub" if i % 2 else "station"
+        forged.append({"v": 2, "mach": "m_b7b7b7b7", "inst": "i_b0000001", "proc": proc, "lseq": i,
+                       "event": "op.received", "op": "op_ffff6666", "seq" if proc == "hub" else "hub_seq":
+                       (i // 2) if proc == "hub" else (i // 2 + 1)})
+    started = time.monotonic()
+    order = R.causal_order(forged)
+    assert time.monotonic() - started < 2.0
+    assert len(order) == len(forged) and len({id(r) for r in order}) == len(forged)
