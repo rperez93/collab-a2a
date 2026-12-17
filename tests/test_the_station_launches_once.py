@@ -1224,3 +1224,14 @@ def test_a_slow_trace_setting_read_does_not_hold_the_station_lock(station, monke
         station._acting = real_lock
     assert calls["n"] >= 2, "the duplicate's record never asked for the setting"
     assert max(holds) < 0.1, f"the station lock was held {max(holds) * 1000:.0f} ms"
+
+
+@pytest.mark.parametrize("malformed", [{}, {"legacy": 1}, {"legacy": True, "doc": {}},
+                                       {"revision": 3}, {"doc": {}}, "legacy", []])
+def test_a_malformed_session_policy_is_refused_not_read_as_an_empty_one(station, malformed):
+    """P1: only exact `{"legacy": true}` means «no envelope». Anything else that
+    is not a whole record was read as an empty document at revision 0."""
+    op = _launch({"slot": "builder"})
+    reply = station.handle({"op": "execute", "operation": op, "issuer_id": "p",
+                            "session_policy": malformed})
+    assert reply["detail"].startswith("layer_unreadable:") and station.fake.opened == []

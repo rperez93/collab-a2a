@@ -114,6 +114,11 @@ def session_layer(policy: dict[str, Any] | None):
     if policy.get("unreadable"):
         # Could not be found out (review F1): a refusal, never «no envelope».
         raise LayerUnreadable(str(policy["unreadable"])[:160])
+    if "doc" not in policy or "revision" not in policy:
+        # Neither exact legacy nor a record: `{}`, `{"legacy": 1}` or legacy
+        # with extra keys would otherwise read as an EMPTY document at
+        # revision 0 — legacy by malformation, which P1 exists to forbid.
+        raise LayerUnreadable("the session policy handed over is neither a record nor legacy")
     try:
         doc = validate_layer(policy.get("doc") or {}, "session policy")
         revision = int(policy.get("revision") or 0)
