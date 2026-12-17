@@ -1220,22 +1220,83 @@ class Store:
                 " AND (? IS NULL OR seq <= ?) ORDER BY seq LIMIT ?",
                 (seq, through, through, limit),
             ).fetchall()
+        visible = self._reader(viewer)
+        out = [Envelope.from_dict(json.loads(r["payload"])) for r in rows if visible(r)]
+        return out, int(rows[-1]["seq"]) if rows else seq
+
+    def _reader(self, viewer: str | None) -> Callable[[Any], bool]:
+        """THE ONE PREDICATE for «may this viewer read this event row», used by
+        every paged reader (`since_page`, `ops_page`), so a feed cannot grow a
+        second, subtly different idea of who sees what.
+
+        A row needs `seq`, `kind`, `room`, `recipient_id` and `sender_id`. It
+        is visible when: a direct (or two-party) event names the viewer at one
+        end; an operation event goes only to a reader that negotiated
+        orchestration; a private room's event only to a member, from the
+        position at which they were added. No viewer is the hub itself.
+
+        IN PYTHON, NOT SQL, on purpose: a paged reader's cursor is the last row
+        READ, and filtering in the query would make a page of nothing but other
+        people's rows look like the end of the log.
+        """
+        if viewer is None:
+            return lambda row: True
         ops = self._sees_operations(viewer)
-        # IN PYTHON, NOT SQL, on purpose: the cursor is the last row READ, and
-        # filtering private rooms in the query would make a page of nothing
-        # but other people's room look like the end of the log.
-        private = self.private_rooms() if viewer is not None else {}
-        out = []
-        for r in rows:
+        private = self.private_rooms()
+
+        def visible(r) -> bool:
             if not _visible_to(r["recipient_id"], r["sender_id"], viewer):
-                continue
+                return False
             if r["kind"] == KIND_OP and not ops:
-                continue
+                return False
             if r["room"] in private and not (viewer in private[r["room"]]
                                              and int(r["seq"]) > private[r["room"]][viewer]):
-                continue
-            out.append(Envelope.from_dict(json.loads(r["payload"])))
-        return out, int(rows[-1]["seq"]) if rows else seq
+                return False
+            return True
+        return visible
+
+    def ops_page(self, after: int, *, viewer: str, limit: int,
+                 max_bytes: int) -> tuple[list[dict[str, Any]], int, int]:
+        """One page of the scoped operation feed (S2.10): `(items, cursor,
+        committed_seq)`.
+
+        `committed_seq` is read FIRST and the page never looks past it, so a
+        reader that is told «nothing more up to N» can resume from N without
+        skipping an operation committed while it was being answered. `cursor`
+        is the last row READ — past hidden rows — and N itself when the page
+        reached the end. Each item is the operation's event with the ledger's
+        outcome for it. At most `limit` rows are read and at most `max_bytes`
+        of events returned; a page cut by bytes resumes at the first row it did
+        not include.
+        """
+        top = self.max_seq()
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT seq, kind, room, payload, recipient_id, sender_id FROM events"
+                " WHERE kind = ? AND seq > ? AND seq <= ? ORDER BY seq LIMIT ?",
+                (KIND_OP, after, top, limit)).fetchall()
+        visible = self._reader(viewer)
+        items: list[dict[str, Any]] = []
+        size, cursor, cut = 0, after, False
+        for r in rows:
+            if visible(r):
+                if items and size + len(r["payload"]) > max_bytes:
+                    cut = True
+                    break
+                size += len(r["payload"])
+                items.append(json.loads(r["payload"]))
+            cursor = int(r["seq"])
+        if not cut and len(rows) < limit:
+            cursor = top                    # read to the committed end
+        if items:
+            seqs = [int(item.get("seq") or 0) for item in items]
+            with self._lock:
+                outcomes = {int(r["seq"]): json.loads(r["outcome"]) for r in self._db.execute(
+                    f"SELECT seq, outcome FROM operations WHERE seq IN ({','.join('?' * len(seqs))})",
+                    seqs)}
+            items = [{"event": item, "outcome": outcomes.get(int(item.get("seq") or 0))}
+                     for item in items]
+        return items, cursor, top
 
     def history(self, *, room: str | None = None, viewer: str | None = None,
                 limit: int = 50) -> list[Envelope]:

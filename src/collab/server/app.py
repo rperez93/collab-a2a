@@ -66,6 +66,8 @@ from ..protocol import (
 from .auth import BearerBackend, RateLimiter, new_secret
 from .card import build_agent_card
 from ..remote_requests import event_visible_to_receiver
+from ..orchestration_schema import ENABLED as OP_ENABLED
+from ..protocol import ORCHESTRATION_VERSIONS
 from ..protocol import RemoteRateLimited
 from .events import event_stream
 from .executor import CollabAgentExecutor, OneShotRequestHandler
@@ -388,7 +390,14 @@ def create_app(
         # Public and side-effect free: an incompatible guest must learn this
         # before posting its invite or creating any participant identity.
         from ..compatibility import advertisement
-        return advertisement()
+        from ..orchestration_schema import ENABLED
+        from ..protocol import ORCHESTRATION_VERSIONS
+        # The operation contract, beside the protocol (S2.10): which versions
+        # this hub reads and which kinds it executes, so a client knows before
+        # joining what it can ask for. Nothing in it is private.
+        return {**advertisement(),
+                "orchestration": {"versions": list(ORCHESTRATION_VERSIONS),
+                                  "kinds": sorted(ENABLED)}}
 
     @app.put(f"{EXT_PREFIX}/remote-goal", tags=["collab"])
     async def remote_goal(request: Request):
@@ -554,6 +563,12 @@ def create_app(
             "host": hub.host_name,
             "routes": routes(),
             "snapshot": session_snapshot(person.id, remote_consent=supports_remote_consent(hello)),
+            # WHAT WAS NEGOTIATED (S2.10): the contract version this participant
+            # will be served in — 0, none, for a client that offered none — and
+            # the kinds this hub executes.
+            "orchestration": {"negotiated": hello.get("orchestration", 0),
+                              "versions": list(ORCHESTRATION_VERSIONS),
+                              "kinds": sorted(OP_ENABLED)},
         }
 
     # --- extension: the live feed ---------------------------------------------

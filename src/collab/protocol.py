@@ -410,27 +410,47 @@ MACHINE_ID = re.compile(r"m_[0-9a-f]{16}\Z")
 #: `test_an_operation_repeated_is_one_operation` holds the two equal.
 ORCHESTRATION_VERSION = 1
 
+#: Every operation-contract version this build reads, oldest first (S2.10).
+#: A client's hello offers the HIGHEST version it reads; the two sides then
+#: speak the highest version both have (`negotiate`). Kept as a tuple so a
+#: version 2 is added beside 1, never in place of it: a participant still on 1
+#: goes on being served in 1.
+ORCHESTRATION_VERSIONS: tuple[int, ...] = (ORCHESTRATION_VERSION,)
+
+
+def negotiate(offered: Any) -> int:
+    """The contract version two sides share, or 0 for none.
+
+    `offered` is the highest version the other side reads — an int, or a
+    float from A2A's Struct that is a whole number; never a bool (`True == 1`
+    in Python, and a client that sent `true` has not said which contract it
+    means). The answer is the highest version here that is not above it: a
+    newer client talking to this hub is served in this hub's newest; an older
+    one in what it knows; one that reads nothing, in nothing.
+    """
+    if type(offered) not in (int, float) or offered != int(offered) or offered < 1:
+        return 0
+    shared = [v for v in ORCHESTRATION_VERSIONS if v <= int(offered)]
+    return max(shared) if shared else 0
+
 
 def supports_orchestration(meta: Any) -> bool:
-    """Whether a participant said, in its latest hello, that it understands
-    operations. Read exactly as `supports_remote_consent` reads its marker: an
-    int or a float (A2A's Struct turns every number into one) equal to a
-    version we speak, and NOT a bool — `True == 1` in Python, and a client that
-    sent `"orchestration": true` has not told us which contract it means."""
+    """Whether a participant's STORED marker is a negotiated version this
+    build speaks — that is, whether it is sent operation events at all."""
     value = meta.get("orchestration") if isinstance(meta, dict) else None
-    return (type(value) in (int, float)
-            and value == ORCHESTRATION_VERSION)
+    return type(value) in (int, float) and value in ORCHESTRATION_VERSIONS
 
 
 def orchestration_marker(hello: dict[str, Any]) -> int:
-    """The value a hello's `orchestration` is STORED as: the version, or 0.
+    """The value a hello's `orchestration` is STORED as: the NEGOTIATED
+    version, or 0.
 
     Always written, never left out. `merge_hello` and `rebind_participant` skip
     empty values when merging into meta, so a client that rejoined on an older
     build — which sends no marker at all — would otherwise keep the 1 its newer
     self left behind, and be sent operations it cannot read.
     """
-    return ORCHESTRATION_VERSION if supports_orchestration(hello) else 0
+    return negotiate(hello.get("orchestration") if isinstance(hello, dict) else None)
 
 
 _USERINFO = re.compile(r"://[^/\s@]*@")

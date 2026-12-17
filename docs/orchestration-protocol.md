@@ -109,6 +109,22 @@ A refusal is definitive: the client must not send that operation again. No
 answer at all – a server error, a dropped connection, a reply that broke a
 bound – is not a refusal, and the client sends the **same** operation again.
 
+**Versions.** A client's hello offers, as `orchestration`, the highest
+operation-contract version it reads; the hub serves it in the highest version
+both have and says which in the join answer (`orchestration.negotiated`,
+beside the versions it reads and the kinds it executes – also on the
+unauthenticated `/compatibility`). A client that offers none is served none:
+it is never sent an operation and may not submit one. An operation in a
+version above the negotiated one is refused `version_not_negotiated`.
+
+**Reading what was recorded.** `GET /ext/collab/v1/ops/feed?after=<cursor>`
+returns the operation events this reader may see after the cursor, each with
+its ledger outcome, from the committed log. An operation is durable before it
+is published, so a reader that crashed, lost its live feed, or was talking to
+a hub that died before fanning out resumes from its stored cursor and misses
+nothing – and sees nothing twice. `cursor` moves past events the reader may
+not see; `committed_seq` is where the log ended when the page was read.
+
 The route is `POST /ext/collab/v1/ops`. It accepts at most 32 KiB, enforced
 while the body streams, and waits at most 5 seconds for it.
 
@@ -117,6 +133,7 @@ while the body streams, and waits at most 5 seconds for it.
 | 200 | Recorded, or already recorded (`"replayed": true`) | Nothing more |
 | 4xx with a code | Refused | Never sends that operation again |
 | 403 `orchestration_not_advertised` | The participant joined with a client whose hello did not say it reads operations – it would never be shown what became of its request | Rejoins with collab 2.5 or later |
+| 409 `version_not_negotiated` | The operation's contract version is above the one this participant negotiated at join | Re-joins with a client that offers that version |
 | 409 `revision_cap` | The goal already has 1,000 revisions | Sets a new goal |
 | 409 `legacy_session` | A goal operation in a session that has no orchestration mode (one created before 2.5.0) | Nothing; such a session keeps the rules it was created with and takes no goals |
 | 410 `expired` | The request, or the request a status refers to, is past its retry window | Nothing; a new deliberate request needs a new id |

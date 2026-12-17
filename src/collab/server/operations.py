@@ -66,6 +66,15 @@ MAX_OPS_BODY = 2 * MAX_OP_BYTES
 #: byte a minute would otherwise hold a hub worker for as long as it liked.
 BODY_SECONDS = 5.0
 
+#: The scoped feed's pages. A page reads at most FEED_PAGE_MAX rows and
+#: returns at most FEED_BYTES of events: a 16 KiB operation is the largest,
+#: so a megabyte is about sixty of the largest and a full page of ordinary
+#: ones (a launch is a few hundred bytes). The default answers a reconnect
+#: after a short absence in one request.
+FEED_PAGE = 100
+FEED_PAGE_MAX = 200
+FEED_BYTES = 1024 * 1024
+
 #: Kinds that ask a machine to do something, and kinds that report on one.
 REQUESTS = {"launch.request", "wake.request"}
 STATUSES = {"launch.status": "launch.request", "wake.status": "wake.request"}
@@ -329,6 +338,29 @@ def install(app, hub, store, session_id: str, require) -> None:
         import threading
         threading.Thread(target=write, daemon=True, name="collab-op-trace").start()
 
+    @app.get(f"{EXT_PREFIX}/ops/feed", tags=["collab"])
+    async def operation_feed(request: Request) -> dict[str, Any]:
+        """The scoped operation feed (S2.10): this reader's operation events
+        after `after`, each with its ledger outcome, from the COMMITTED log.
+
+        Pull-based, so a reader resumes from the cursor it stored — after a
+        crash, a dropped feed, a hub that committed and died before fanning
+        out — and misses nothing: an operation is durable before it is ever
+        published. Visibility is the store's one predicate (`Store._reader`),
+        the same as replay's.
+        """
+        user = require(request)
+        try:
+            after = int(request.query_params.get("after", "0"))
+            limit = int(request.query_params.get("limit", str(FEED_PAGE)))
+        except ValueError:
+            raise Refused(400, "invalid_cursor", "after and limit are whole numbers") from None
+        if after < 0 or not 1 <= limit <= FEED_PAGE_MAX:
+            raise Refused(400, "invalid_cursor", f"after ≥ 0, limit 1 to {FEED_PAGE_MAX}")
+        items, cursor, top = await asyncio.to_thread(
+            store.ops_page, after, viewer=user.id, limit=limit, max_bytes=FEED_BYTES)
+        return {"operations": items, "cursor": cursor, "committed_seq": top}
+
     @app.delete(f"{EXT_PREFIX}/proposals/{{proposal_id}}", tags=["collab"])
     async def withdraw_proposal(request: Request, proposal_id: str) -> dict[str, Any]:
         """Withdraw a kept-aside goal edit: its sender or the author it collided with."""
@@ -356,6 +388,16 @@ def install(app, hub, store, session_id: str, require) -> None:
             raise Refused(403, "orchestration_not_advertised",
                           "this participant joined with a client that reads no operations; "
                           "rejoin with collab 2.5 or later")
+        # NEGOTIATED, NOT ASSUMED (S2.10): an operation in a contract version
+        # this participant did not negotiate is one whose events it may not be
+        # able to read back. Today every version is 1, so this refuses nothing
+        # — it is the check a version 2 needs on day one.
+        person = await asyncio.to_thread(store.participant_by_id, user.id)
+        negotiated = int((person.meta if person else {}).get("orchestration") or 0)
+        if op["v"] > negotiated:
+            raise Refused(409, "version_not_negotiated",
+                          f"this operation is contract version {op['v']}; this participant "
+                          f"negotiated {negotiated}")
         # After validation, so the family is known; before the transaction, so
         # a flood costs a dictionary lookup and not a write lock. NOT a
         # refusal of the operation: 429 says «not now», and `submit_op` hands

@@ -65,7 +65,7 @@ GET_ROUTES = ["/ext/collab/v1/history", "/ext/collab/v1/replay?after=0", "/ext/c
               "/ext/collab/v1/participants", "/ext/collab/v1/snapshot", "/ext/collab/v1/tasks",
               "/ext/collab/v1/projects", "/ext/collab/v1/batch", "/ext/collab/v1/files?all=true",
               "/ext/collab/v1/participant-skills", "/ext/collab/v1/capabilities",
-              "/ext/collab/v1/policy", "/ext/collab/v1/shared-skills"]
+              "/ext/collab/v1/policy", "/ext/collab/v1/shared-skills", "/ext/collab/v1/ops/feed?after=0"]
 
 
 def _every_get_says(client, who, room) -> str:
