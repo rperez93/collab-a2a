@@ -419,6 +419,7 @@ def run_bare(overview: Callable[[], None], *, terminal: str = "", prompt: Callab
     expected = runtime_settings.get("team_remote")
     profile = SessionProfile.current()
     joining = ""
+    adopted = ""                 # the session a person's own earlier `collab` hosted, taken back
     if profile is None:
         # A session for this repository may already be running here with this
         # terminal not in it. LOOK, do not enter: coming back as the person
@@ -431,6 +432,7 @@ def run_bare(overview: Callable[[], None], *, terminal: str = "", prompt: Callab
         if kind == "adopt":
             os.environ["COLLAB_HOME"] = found["home"]
             profile = SessionProfile.current()
+            adopted = found["session_id"]
         elif kind == "join":
             joining = found
     cfg = HubConfig.load(profile.session_id, profile.home) if profile is not None and profile.is_host else None
@@ -473,7 +475,23 @@ def run_bare(overview: Callable[[], None], *, terminal: str = "", prompt: Callab
             no_tunnel = not no_tunnel
             continue
         break
-    if profile is None or not live:
+    if adopted:
+        # THE ADOPT PATH IS ASKED AGAIN TOO. Its profile was set before the
+        # plan and `live` measured then, so the re-check below – which the join
+        # path gets – was skipped: a session that ended while the plan was on
+        # screen had its slots started against a dead hub (review L1). Asked
+        # under the lock, and only «still the same running session» proceeds.
+        try:
+            with repository_lock():
+                kind, found = look_existing(out, as_launcher=True)
+        except LaunchBusy as busy:
+            out(f"collab: {busy}")
+            return 1
+        if kind != "adopt" or found.get("session_id") != adopted:
+            out("collab: that session ended while you were deciding; nothing was started. "
+                "Run `collab` again to start one.")
+            return 1
+    elif profile is None or not live:
         try:
             with repository_lock():
                 # ASKED AGAIN, UNDER THE LOCK, AND ONLY NOW ACTED ON. Between

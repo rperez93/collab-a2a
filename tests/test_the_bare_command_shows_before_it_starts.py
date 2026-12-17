@@ -255,3 +255,55 @@ def test_a_session_that_ended_while_the_plan_was_on_screen_is_not_replaced_by_a_
     assert arriving.joined == [] and arriving.hosted == []
     assert "ended while you were deciding" in "\n".join(arriving.said)
 
+
+
+def test_a_session_taken_back_that_ended_while_the_plan_was_on_screen_starts_nothing(arriving, monkeypatch, tmp_path):
+    """The ADOPT path is re-checked under the lock as the join path is (review L1).
+
+    Its profile was set before the plan, so the re-check was skipped and the
+    slots were started against a session that had ended. Now: «ended while you
+    were deciding», nothing started, nothing hosted.
+    """
+    import json
+    from collab.client import workspace
+    home = tmp_path / "launcher-home"
+    home.mkdir()
+    (home / launch_cli.LAUNCHER_MARK).write_text(json.dumps({"session": "s_9"}))
+    me = SimpleNamespace(session_id="s_9", participant_id="p_me", name="me", home=str(home), is_host=False)
+    row = {"session_id": "s_9", "role": "host", "name": "me", "home": str(home), "daemon": "live"}
+    calls = {"n": 0}
+
+    def find(cwd):
+        calls["n"] += 1
+        return [row] if calls["n"] == 1 else []      # there at the look, gone at Enter
+    monkeypatch.setattr(workspace, "find", find)
+    from collab import config
+    monkeypatch.setattr(config.SessionProfile, "current", classmethod(lambda cls: me if calls["n"] >= 1 else None))
+    arriving.listening = True
+    assert arriving.run("") == 1
+    assert arriving.started == [] and arriving.hosted == [] and arriving.joined == []
+    assert "ended while you were deciding" in "\n".join(arriving.said)
+
+
+def test_a_session_taken_back_that_is_still_running_proceeds(arriving, monkeypatch, tmp_path):
+    """The re-check refuses only a session that is gone; a running one is entered as before."""
+    import json
+    from collab.client import workspace
+    home = tmp_path / "launcher-home"
+    home.mkdir()
+    (home / launch_cli.LAUNCHER_MARK).write_text(json.dumps({"session": "s_9"}))
+    me = SimpleNamespace(session_id="s_9", participant_id="p_me", name="me", home=str(home), is_host=False)
+    row = {"session_id": "s_9", "role": "host", "name": "me", "home": str(home), "daemon": "live"}
+    looked = {"n": 0}
+
+    def find(cwd):
+        looked["n"] += 1
+        return [row]
+    monkeypatch.setattr(workspace, "find", find)
+    from collab import config
+    # Nobody until the look: so the command reaches the ADOPT path, not «already in it».
+    monkeypatch.setattr(config.SessionProfile, "current", classmethod(lambda cls: me if looked["n"] else None))
+    arriving.listening = True
+    assert arriving.run("") == 0
+    assert looked["n"] == 2                       # looked before the plan, and again under the lock
+    assert arriving.hosted == [] and arriving.joined == []
