@@ -93,6 +93,21 @@ bound – is not a refusal, and the client sends the **same** operation again.
 The route is `POST /ext/collab/v1/ops`. It accepts at most 32 KiB, enforced
 while the body streams, and waits at most 5 seconds for it.
 
+| Answer | Meaning | What the client does |
+|---|---|---|
+| 200 | Recorded, or already recorded (`"replayed": true`) | Nothing more |
+| 4xx with a code | Refused | Never sends that operation again |
+| 410 `expired` | The request, or the request a status refers to, is past its retry window | Nothing; a new deliberate request needs a new id |
+| 429 `rate_limited` or `ledger_full` | Later, not never; `retry_after` says when | Sends the **same** operation again after that |
+| 5xx, or no readable answer | No answer | Sends the **same** operation again |
+
+Each issuer may record 24 requests and 96 statuses a minute – a full team of
+eight starts once, each launch retried once, with room for its status reports.
+A recorded operation can be answered again for an hour past its expiry; after
+that only its id is remembered, for a week, so a very late retry is refused
+instead of being taken for a new request. The event that announced it stays in
+the session's history throughout.
+
 `ttl_seconds` is left out of the digest, so a client that recomputes the
 remaining lifetime on a retry is still recognised as repeating itself.
 
