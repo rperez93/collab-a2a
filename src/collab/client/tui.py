@@ -3408,13 +3408,22 @@ class Tui:
         clock the composer has.
         """
         composer = self.composer
+        height, width = win.getmaxyx()
+        lines: list[tuple[str, str]] = []
+        # A STORED LAYOUT THAT WAS REFUSED SAYS SO. Ignoring it silently would
+        # leave the person editing a setting that visibly does nothing.
+        problem = layout_problem()
+        if problem:
+            from ..columns import clip
+            lines.append(("  " + clip(display_text(problem).replace("\n", " "), max(width - 3, 0)), "bad"))
         if composer is not None:
             composer.poll()
-            height, width = win.getmaxyx()
             # Closed, the composer returns only what still needs attention: a
             # send in flight, a failure, the notice. Open, it covers the
             # newest rows of the conversation while it is in use.
-            lines = composer.lines(width - 1)[-max(height - 2, 0):]
+            lines += composer.lines(width - 1)
+        if lines:
+            lines = lines[-max(height - 2, 0):]
             top = height - 1 - len(lines)
             tones = {"dim": C_DIM, "good": C_GOOD, "bad": C_BAD, "accent": C_ACCENT, "text": C_TEXT}
             for offset, (text, tone) in enumerate(lines):

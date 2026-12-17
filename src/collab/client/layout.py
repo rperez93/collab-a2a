@@ -41,9 +41,10 @@ Public surface
     when the stored record is invalid, ``Loaded.problem`` carries the reason
     instead of the viewer failing.
 
-``two_pane(tree) -> tuple[str, float | None]``
+``two_pane(tree) -> tuple[str | None, float | None]``
     What the current two-pane viewer can show of a tree: its view (``both``,
-    ``chat``, ``roster``) and the team panel's share when both are placed.
+    ``chat``, ``roster``) and the team panel's share when both are placed;
+    (None, None) for a shape it cannot draw, so the watch settings still apply.
 
 Validation rules (each failure names the node path)
 ---------------------------------------------------
@@ -54,6 +55,7 @@ Validation rules (each failure names the node path)
 * no panel is placed twice, anywhere in the tree;
 * a hidden panel is not placed; a pinned panel is not placed (it lives
   outside the tree) and only ``PINNABLE`` panels may be pinned;
+* «needs_you» is always pinned: it can be neither unpinned nor hidden;
 * depth is at most ``MAX_DEPTH`` and the JSON form at most ``MAX_RECORD_BYTES``.
 """
 from __future__ import annotations
@@ -77,6 +79,12 @@ MAX_CHILDREN = 6
 #: Nesting. Four levels express every arrangement in the plan with room to
 #: spare, and bound the work a hostile record can ask of the validator.
 MAX_DEPTH = 4
+#: Which panel survives when a screen cannot hold them all: earlier is kept
+#: longer. The conversation last of all – the viewer's own rule under eight
+#: rows is «show the conversation rather than squeeze both» – then the team,
+#: the work, and the decoration first.
+KEEP_ORDER = ("conversation", "team", "tasks", "goal", "since_you_left", "timeline",
+              "health", "scene", "needs_you")
 #: The whole record as JSON. The plan's example is under 400 bytes.
 MAX_RECORD_BYTES = 8 * 1024
 #: The smallest (columns, rows) each panel is useful at. Set against the 80×24
@@ -204,6 +212,13 @@ class LayoutRecord:
             raise LayoutError("dashboard_layout: needs a «default» tree")
         hidden = _names(data.get("hidden"), "hidden")
         pinned = _names(data.get("pinned", ["needs_you"]), "pinned")
+        # «Needs you» is pinned outside the tree (plan section 3). A record
+        # that unpins or hides it would let a layout – or an orchestrator
+        # writing one – hide the one panel that asks the person for something.
+        if "needs_you" not in pinned:
+            raise LayoutError("pinned: «needs_you» must stay pinned; a layout cannot hide it")
+        if "needs_you" in hidden:
+            raise LayoutError("hidden: «needs_you» cannot be hidden")
         for name in pinned:
             if name not in PINNABLE:
                 raise LayoutError(f"pinned: {name!r} cannot be pinned; only {', '.join(PINNABLE)}")
@@ -290,10 +305,14 @@ def arrange(tree: Node, width: int, height: int, *,
         total = w if axis == 0 else h
         live = list(range(len(node.children)))
         mins = [_minimum(child, axis, minimums) for child in node.children]
-        # Too small for every child even at its minimum: drop the children
-        # with the smallest share until the rest fit, or one is left.
+        # Too small for every child even at its minimum: drop children until
+        # the rest fit, or one is left – the least important first (by the
+        # most important panel each holds, KEEP_ORDER), then the smallest share.
+        def keep(i: int) -> int:
+            return min(KEEP_ORDER.index(n) if n in KEEP_ORDER else len(KEEP_ORDER)
+                       for n in panels_in(node.children[i]))
         while len(live) > 1 and sum(mins[i] for i in live) > total:
-            smallest = min(live, key=lambda i: (node.sizes[i], -i))
+            smallest = max(live, key=lambda i: (keep(i), -node.sizes[i], i))
             live.remove(smallest)
             dropped.extend(panels_in(node.children[smallest]))
             adapted[0] = True
@@ -345,7 +364,11 @@ def from_watch(settings: Mapping[str, Any]) -> LayoutRecord:
     except (TypeError, ValueError):
         share = 30
     share = max(5, min(share, 90))
-    return LayoutRecord(Split("rows", (share, 100 - share), (Panel("team"), Panel("conversation"))))
+    position = str(settings.get("roster_position") or "top")
+    direction = "columns" if position in ("left", "right") else "rows"
+    if position in ("bottom", "right"):
+        return LayoutRecord(Split(direction, (100 - share, share), (Panel("conversation"), Panel("team"))))
+    return LayoutRecord(Split(direction, (share, 100 - share), (Panel("team"), Panel("conversation"))))
 
 
 @dataclass(frozen=True)
@@ -371,25 +394,20 @@ def load(config: Mapping[str, Any], watch: Mapping[str, Any] | None = None) -> L
         return Loaded(from_watch(watch), "watch settings", f"dashboard_layout ignored: {exc}")
 
 
-def two_pane(tree: Node) -> tuple[str, float | None]:
+def two_pane(tree: Node) -> tuple[str | None, float | None]:
     """The current viewer's reading of a tree: which view, and the team's share.
 
-    The two-pane viewer draws the team above the conversation. A tree that
-    places both as the two halves of one rows split gives their share; one
-    that places only one of them gives that view; anything richer is for the
-    dashboard of D4.2 and reads, here, as both panes at the tree's share of
-    whatever holds the team, or the default.
+    The two-pane viewer draws the team ABOVE the conversation, or one of them
+    alone. Only those three shapes are readable: a lone conversation
+    (``chat``), a lone team (``roster``), and a rows split of exactly team
+    then conversation (``both`` at the team's share). Anything else –
+    reversed, side by side, or a richer dashboard tree – is (None, None): the
+    viewer keeps following the watch settings rather than drawing something
+    the tree did not say. The full tree is the dashboard's (D4.2).
     """
-    placed = panels_in(tree)
-    team, chat = "team" in placed, "conversation" in placed
-    if team and not chat:
-        return "roster", None
-    if chat and not team:
-        return "chat", None
-    if not (team or chat):
-        return "both", None
-    if (isinstance(tree, Split) and tree.direction == "rows" and len(tree.children) == 2
-            and {c.name for c in tree.children if isinstance(c, Panel)} == {"team", "conversation"}):
-        index = 0 if isinstance(tree.children[0], Panel) and tree.children[0].name == "team" else 1
-        return "both", tree.sizes[index] / 100
-    return "both", None
+    if isinstance(tree, Panel):
+        return {"conversation": ("chat", None), "team": ("roster", None)}.get(tree.name, (None, None))
+    if (tree.direction == "rows" and len(tree.children) == 2
+            and tree.children[0] == Panel("team") and tree.children[1] == Panel("conversation")):
+        return "both", tree.sizes[0] / 100
+    return None, None

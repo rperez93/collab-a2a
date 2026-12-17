@@ -73,7 +73,9 @@ def test_each_terminal_can_have_its_own_tree():
     (lambda d: d["hidden"].append("team"), "placed and also hidden"),
     (lambda d: d["default"]["children"].__setitem__(1, {"panel": "needs_you"}), "pinned, so it lives outside"),
     (lambda d: d["pinned"].append("tasks"), "cannot be pinned"),
-    (lambda d: d["hidden"].append("needs_you"), "also hidden"),
+    (lambda d: d["hidden"].append("needs_you"), "cannot be hidden"),
+    (lambda d: d.update(pinned=[]), "must stay pinned"),
+    (lambda d: d.update(pinned=None), "must stay pinned"),
     (lambda d: d.pop("default"), "needs a «default» tree"),
     (lambda d: d.update(tmux={"split": "rows", "sizes": [50, 50], "children": [
         {"panel": "team"}, {"panel": "team"}]}), "tmux: panel 'team' is placed more than once"),
@@ -150,14 +152,27 @@ def test_a_small_screen_raises_minimums_before_it_drops_anything():
     assert got.adapted and got.dropped == ()
 
 
-def test_a_screen_too_small_for_everything_drops_the_smallest_share_first():
-    """Three columns in 40 cells: the 20% panel goes, and the arrangement says which."""
+def test_a_screen_too_small_for_everything_drops_the_least_important_first():
+    """Three columns in 52 cells: health goes, and the arrangement says which."""
     tree = L.parse_node({"split": "columns", "sizes": [50, 30, 20], "children": [
         {"panel": "conversation"}, {"panel": "team"}, {"panel": "health"}]})
     got = L.arrange(tree, 52, 20)
     assert got.dropped == ("health",) and got.adapted
     assert [p.panel for p in got.placements] == ["conversation", "team"]
     _covers_exactly(got, 52, 20)
+
+
+def test_the_conversation_is_the_last_panel_a_tiny_screen_gives_up():
+    """At 24×6 the plan's layout keeps the conversation, as the viewer does under 8 rows.
+
+    By share alone the 25% conversation would be dropped first and the
+    person left with a tasks panel and nothing to read.
+    """
+    tree = L.LayoutRecord.from_dict(PLAN_EXAMPLE).default
+    got = L.arrange(tree, 24, 6)
+    assert [p.panel for p in got.placements] == ["conversation"]
+    assert set(got.dropped) == {"team", "tasks"}
+    _covers_exactly(got, 24, 6)
 
 
 # --- older settings, and the current viewer ----------------------------------------------
@@ -167,6 +182,9 @@ def test_a_screen_too_small_for_everything_drops_the_smallest_share_first():
     ({"layout": "tmux", "roster_size": 45}, "both", .45),
     ({"layout": "chat", "roster_size": 30}, "chat", None),
     ({"layout": "roster", "roster_size": 30}, "roster", None),
+    # Positions other than top are tmux arrangements; in one window the
+    # viewer cannot draw them, so the watch settings keep deciding.
+    ({"layout": "tmux", "roster_size": 45, "roster_position": "left"}, None, None),
 ])
 def test_the_old_watch_settings_are_read_as_the_initial_layout(watch, view, share):
     """Without dashboard_layout, watch_layout and watch_roster_size keep working."""
@@ -220,3 +238,144 @@ def test_a_stored_chat_only_layout_folds_the_roster_away(tmp_path, monkeypatch):
     viewer = T.Tui.__new__(T.Tui)
     viewer.follow_layout, viewer.view, viewer.focus = True, "both", "roster"
     assert viewer.adopt_layout() and viewer.view == "chat" and viewer.focus == "chat"
+
+
+def test_the_old_roster_position_becomes_the_trees_shape():
+    """watch_roster_position is part of the initial layout (plan M4): side and order."""
+    for position, direction, first in (("top", "rows", "team"), ("bottom", "rows", "conversation"),
+                                       ("left", "columns", "team"), ("right", "columns", "conversation")):
+        tree = L.from_watch({"layout": "split", "roster_size": 30, "roster_position": position}).default
+        assert tree.direction == direction and tree.children[0] == L.Panel(first)
+        assert tree.sizes[[c.name for c in tree.children].index("team")] == 30
+
+
+@pytest.mark.parametrize("tree", [
+    PLAN_EXAMPLE["default"],
+    {"split": "rows", "sizes": [30, 70], "children": [{"panel": "conversation"}, {"panel": "team"}]},
+    {"split": "columns", "sizes": [30, 70], "children": [{"panel": "team"}, {"panel": "conversation"}]},
+    {"panel": "tasks"},
+])
+def test_a_tree_the_two_pane_viewer_cannot_draw_leaves_the_watch_settings_in_charge(tree):
+    """A rich or reversed tree must not capture the view: `watch_layout chat` keeps working."""
+    assert L.two_pane(L.parse_node(tree)) == (None, None)
+
+
+def test_with_the_plans_layout_stored_watch_layout_chat_still_works(tmp_path, monkeypatch):
+    """The dashboard tree is D4.2's; the two-pane viewer still obeys watch_layout."""
+    from collab.client import tui as T
+    path = tmp_path / "config.json"
+    path.write_text(json.dumps({"dashboard_layout": PLAN_EXAMPLE, "watch_layout": "chat"}))
+    monkeypatch.setenv("COLLAB_CONFIG", str(path))
+    monkeypatch.delenv("TMUX", raising=False)
+    T._LAYOUT_CACHE.clear()
+    viewer = T.Tui.__new__(T.Tui)
+    viewer.follow_layout, viewer.view, viewer.focus = True, "both", "roster"
+    assert viewer.adopt_layout() and viewer.view == "chat"
+    assert T.layout_problem() == ""
+
+
+def test_an_invalid_stored_layout_is_shown_on_screen(tmp_path, monkeypatch):
+    """The viewer paints the refusal reason; editing a setting that does nothing is invisible otherwise."""
+    from collab.client import tui as T
+    path = tmp_path / "config.json"
+    path.write_text(json.dumps({"dashboard_layout": {"default": {"panel": "nope"}}}))
+    monkeypatch.setenv("COLLAB_CONFIG", str(path))
+    T._LAYOUT_CACHE.clear()
+
+    class Window:
+        def __init__(self):
+            self.text = []
+        def getmaxyx(self):
+            return 24, 80
+        def move(self, *a):
+            pass
+        def clrtoeol(self):
+            pass
+        def addnstr(self, y, x, text, n, attr=0):
+            self.text.append(text)
+        def refresh(self):
+            pass
+
+    monkeypatch.setattr(T.curses, "color_pair", lambda n: 0)
+    viewer = T.Tui.__new__(T.Tui)
+    window = Window()
+    viewer._present(window)
+    assert any("dashboard_layout ignored: default: unknown panel 'nope'" in t for t in window.text)
+
+
+@pytest.mark.skipif(not __import__("shutil").which("tmux"), reason="tmux is not installed")
+def test_a_real_viewer_resized_small_and_back_leaves_the_saved_layout_byte_identical(tmp_path):
+    """By execution: the viewer under a stored layout, its window shrunk and restored, `+` pressed.
+
+    None of it may touch the settings file. The split it draws follows the
+    stored 40/60, not watch_roster_size.
+    """
+    import os
+    import shlex
+    import subprocess
+    import sys
+    import time
+    from pathlib import Path
+    config = tmp_path / "config.json"
+    stored = {"default": {"split": "rows", "sizes": [40, 60], "children": [
+        {"panel": "team"}, {"panel": "conversation"}]}}
+    config.write_text(json.dumps({"dashboard_layout": stored, "watch_roster_size": 30}, indent=2))
+    before = config.read_bytes()
+    harness = tmp_path / "viewer.py"
+    harness.write_text(
+        "from collab import demo\nfrom collab.client import tui\n"
+        "m = demo.model()\nm.refresh_side = lambda: None\n"
+        "raise SystemExit(tui.run(m.profile, view='both', model=m, follow_layout=True))\n")
+    name = f"collab-test-{os.getpid()}-{time.monotonic_ns() % 100000}"
+    env = dict(os.environ, COLLAB_CONFIG=str(config), COLLAB_STATE_DIR=str(tmp_path / "state"),
+               COLLAB_HOME=str(tmp_path / "home"), COLLAB_PEERS_DIR=str(tmp_path / "peers"),
+               PYTHONPATH=str(Path(__file__).resolve().parents[1] / "src"), TERM="xterm-256color")
+    env.pop("TMUX", None)
+
+    def call(*args):
+        return subprocess.run(["tmux", "-L", name, "-f", "/dev/null", *args], env=env, check=True,
+                              capture_output=True, text=True, timeout=5).stdout
+
+    def divider_row():
+        """The conversation's header row: where the roster's share ends."""
+        until = time.monotonic() + 8
+        while time.monotonic() < until:
+            rows = call("capture-pane", "-p").splitlines()
+            for index, row in enumerate(rows):
+                if "CONVERSATION" in row:
+                    return index, len(rows)
+            time.sleep(.05)
+        pytest.fail("the viewer never drew its divider:\n" + call("capture-pane", "-p"))
+
+    try:
+        call("new-session", "-d", "-x", "100", "-y", "40",
+             shlex.join(["env", "TERM=xterm-256color", sys.executable, str(harness)]))
+        call("set-option", "-g", "window-size", "manual")
+        def until(check, what):
+            deadline = time.monotonic() + 8
+            while time.monotonic() < deadline:
+                if check():
+                    return
+                time.sleep(.05)
+            pytest.fail(f"{what}:\n" + call("capture-pane", "-p"))
+
+        row, height = divider_row()
+        # 40 rows at 40% puts the header near row 16; watch_roster_size's 30%
+        # would put it near 12.
+        assert abs(row / height - .40) < .06, (row, height)
+        call("resize-window", "-x", "40", "-y", "12")
+        until(lambda: len(call("capture-pane", "-p").splitlines()) == 12, "never redrawn at 40×12")
+        call("resize-window", "-x", "100", "-y", "40")
+        until(lambda: divider_row() == (row, height), "the saved split did not come back at 100×40")
+        call("send-keys", "+")
+        until(lambda: divider_row()[0] > row, "+ did not move the split")
+        assert config.read_bytes() == before
+    finally:
+        subprocess.run(["tmux", "-L", name, "kill-server"], env=env, capture_output=True, timeout=5)
+        sock = Path(f"/tmp/tmux-{os.getuid()}") / name
+        until = time.monotonic() + 3
+        while sock.exists() and time.monotonic() < until:
+            if subprocess.run(["tmux", "-L", name, "list-sessions"], env=env,
+                              capture_output=True, timeout=5).returncode:
+                sock.unlink(missing_ok=True)
+            time.sleep(.05)

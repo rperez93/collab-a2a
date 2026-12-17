@@ -321,6 +321,10 @@ class _Worker:
         self.results: queue.Queue = queue.Queue()
         self.thread: threading.Thread | None = None
         self._lock = threading.Lock()
+        #: When the thread TOOK each job. A job waiting behind a slow one has
+        #: not started its exchange; timing it from submit would settle it as
+        #: «unknown» and give its draft back while it is still going to be sent.
+        self.started: dict[int, float] = {}
 
     def submit(self, job) -> bool:
         with self._lock:
@@ -341,10 +345,12 @@ class _Worker:
                 except queue.Empty:
                     self.thread = None
                     return
+                self.started[item_id] = time.monotonic()
             try:
                 receipt = self.send(**kwargs)
             except Exception as exc:  # noqa: BLE001 – see send_chat
                 receipt = Receipt(False, "not sent", f"{type(exc).__name__}: {exc}")
+            self.started.pop(item_id, None)
             self.results.put((item_id, receipt))
 
 
@@ -557,7 +563,11 @@ class Composer:
             self._give_back(item, receipt.state, receipt.detail, unknown=receipt.unknown)
         now = time.monotonic()
         for item in self.items:
-            if item.state == "sending" and now - item.since > STUCK_SECONDS:
+            began = self._worker.started.get(item.id)
+            # Only a job whose exchange has begun can be stuck. One still in
+            # the queue will be sent; giving its draft back now would invite
+            # the person to send it a second time.
+            if item.state == "sending" and began is not None and now - began > STUCK_SECONDS:
                 self._give_back(item, "outcome unknown", f"no answer in {STUCK_SECONDS:g} s", unknown=True)
                 changed = True
         return changed

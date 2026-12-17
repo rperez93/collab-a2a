@@ -767,3 +767,28 @@ def test_a_hub_that_fails_the_compatibility_check_is_not_sent(tmp_path):
     finally:
         hub.close()
     assert receipt.state == "not sent" and not receipt.unknown and "nothing was sent" in receipt.detail
+
+
+def test_a_send_waiting_behind_a_slow_one_is_not_settled_as_unknown(tmp_path, monkeypatch):
+    """Its exchange has not begun, so it will be sent: giving its draft back invites a duplicate."""
+    monkeypatch.setattr(C, "STUCK_SECONDS", 0.05)
+    gate = threading.Event()
+    send = Recorder(gate=gate)
+    composer, _ = _composer(tmp_path, send=send)
+    composer.open()
+    composer.handle(C.TAB)
+    try:
+        _type(composer, "first")
+        _enter(composer)
+        assert send.entered.wait(2)
+        _type(composer, "second")
+        _enter(composer)
+        time.sleep(.1)
+        composer.poll()
+        first, second = composer.items[-2:]
+        assert first.state == "outcome unknown"          # its exchange began and ran over
+        assert second.state == "sending" and composer.text == "first"
+    finally:
+        gate.set()
+        _settle(composer)
+    assert [c["text"] for c in send.calls] == ["first", "second"]
