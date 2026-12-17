@@ -440,3 +440,36 @@ with tempfile.TemporaryDirectory() as directory:
     assert measured["active_at_cap"] == tls.MAX_CONNECTIONS
     assert measured["cpu_seconds"] < 5
     assert measured["peak_rss_kib"] < 128 * 1024
+
+
+async def test_the_station_reads_the_session_policy_over_the_secure_local_route(
+        context, tmp_path, live_server, monkeypatch):
+    """D1: the forwarder built `HubClient(url, token)` with the default
+    verification, so on the secure local route GET /policy failed the
+    certificate check, the answer was «unreadable», and — since a legacy
+    session must be CONFIRMED by the hub — every launch and wake was refused.
+    The same route options the CLI and the daemon use are passed now."""
+    from collab import routes
+    from collab.client import station_forward
+    from collab.config import SessionProfile
+    forwarder = tls.LocalTLS(live_server['base'], '127.0.0.1', context)
+    await forwarder.start()
+    secure = f'https://127.0.0.1:{forwarder.port}'
+    monkeypatch.setenv('COLLAB_PEERS_DIR', str(tmp_path / 'isolated-peers'))
+    profile = SessionProfile(session_id='s_test', name='alice', host_name='alice',
+                             token=live_server['host_token'], url=secure,
+                             home=str(tmp_path / 'guest'), working_path=str(tmp_path))
+    profile.save()
+    assert routes.remember(profile, {'session_id': 's_test',
+        'secure_local_url': secure, 'local_certificate': tls.read_certificate(tmp_path),
+        'public_url': live_server['base']}, original_url=live_server['base'])
+    try:
+        station_forward._legacy_confirmed.discard(str(profile.dir))
+        answer = await asyncio.to_thread(station_forward.session_policy, profile)
+        assert "unreadable" not in answer, answer
+        assert answer == {"legacy": True} or {"revision", "doc"} <= set(answer)
+        with station_forward._hub(profile) as hub:       # the other two sites' client
+            assert (await asyncio.to_thread(hub._bounded_get, "/ext/collab/v1/policy",
+                                            params={}, maximum=64 * 1024, label="policy")) is not None
+    finally:
+        await forwarder.close()

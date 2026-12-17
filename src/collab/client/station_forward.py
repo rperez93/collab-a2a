@@ -139,12 +139,25 @@ def _update(profile, change) -> dict[str, Any]:
 
 # --- reporting ----------------------------------------------------------------------
 
+def _hub(profile):
+    """A client for this profile's hub, over the route the CLI and daemon use.
+
+    `routes.options` supplies the session's own certificate when `profile.url`
+    is the secure local route. Without it (review D1) every request from here
+    failed verification on that route: statuses and briefs were not sent, and
+    GET /policy answered «unreadable», so the station refused every launch.
+    """
+    from ..routes import options
+    from .hub_client import HubClient
+    return HubClient(profile.url, profile.token, **options(profile))
+
+
 def _submit(profile, status: dict[str, Any]) -> bool:
     """Submit one status, retried with the SAME op when the hub gave no answer."""
-    from .hub_client import HubClient, HubError, OpRefused
+    from .hub_client import HubError, OpRefused
     for attempt in range(SUBMIT_ATTEMPTS):
         try:
-            with HubClient(profile.url, profile.token) as hub:
+            with _hub(profile) as hub:
                 hub.submit_op(status)
             return True
         except OpRefused as exc:
@@ -164,7 +177,7 @@ def _submit(profile, status: dict[str, Any]) -> bool:
 def _report(profile, op: dict[str, Any], result: dict[str, Any]) -> None:
     """Report this request's state if it changed; on `joined`, the brief, once."""
     from ..protocol import KIND_CHAT, Envelope
-    from .hub_client import HubClient, HubError
+    from .hub_client import HubError
     state = str(result.get("state") or "failed")
     with _lock_for(f"op:{op['op_id']}"):                 # single flight per request
         data = _load(profile)
@@ -187,7 +200,7 @@ def _report(profile, op: dict[str, Any], result: dict[str, Any]) -> None:
                 # `Store.append_once` records one event per (sender, key), so a
                 # crash between the hub accepting it and the remember below,
                 # and the replay after it, still leaves ONE message.
-                with HubClient(profile.url, profile.token) as hub:
+                with _hub(profile) as hub:
                     hub.send(Envelope(kind=KIND_CHAT, text=brief, sender=profile.name,
                                       to=result.get("name") or None, to_id=target,
                                       body={"collab_worker_delivery": f"brief:{op['op_id']}"}))
@@ -339,8 +352,7 @@ def session_policy(profile) -> dict[str, Any]:
         except (OSError, ValueError):
             pass
     try:
-        from .hub_client import HubClient
-        with HubClient(profile.url, profile.token) as hub:
+        with _hub(profile) as hub:
             answer = hub._bounded_get("/ext/collab/v1/policy", params={}, maximum=64 * 1024,
                                       label="session policy")
         if not isinstance(answer, dict):

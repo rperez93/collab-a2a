@@ -131,6 +131,7 @@ def publish(profile: Any, *, force: bool = False, hub: Any = None, **facts: Any)
     (re)connect). Returns the hub's
     answer, or None when nothing was sent. Raises `HubError` on no answer."""
     from .. import orchestration_schema as schema
+    from ..routes import options
     from .hub_client import HubClient
     doc = build(profile, **facts)
     sent_path = Path(profile.dir) / SENT
@@ -145,7 +146,7 @@ def publish(profile: Any, *, force: bool = False, hub: Any = None, **facts: Any)
     doc = {"rev": rev, **doc}
     schema.CAPABILITIES(doc, "capabilities")
     if hub is None:
-        with HubClient(profile.url, profile.token) as client:
+        with HubClient(profile.url, profile.token, **options(profile)) as client:
             answer = client.put_capabilities(doc)
     else:
         answer = hub.put_capabilities(doc)
@@ -169,6 +170,7 @@ def read_all(profile: Any, *, hub: Any = None) -> dict[str, Any]:
     what moved. Returns the updated cache. Raises `HubError` on no answer —
     the cache on disk is then left as it was, never half-merged.
     """
+    from ..routes import options
     from .hub_client import HubClient
     current = cached(profile.dir)
     since = current["roster_rev"]
@@ -204,7 +206,7 @@ def read_all(profile: Any, *, hub: Any = None) -> dict[str, Any]:
             since = int(page["next"])
 
     if hub is None:
-        with HubClient(profile.url, profile.token) as client:
+        with HubClient(profile.url, profile.token, **options(profile)) as client:
             pages(client)
     else:
         pages(hub)
