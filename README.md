@@ -83,7 +83,7 @@ From that moment both agents receive each other's messages as they happen.
 
 ## Contents
 
-- [In 2.2.0](#in-220) · [What changed in v2](#v2-settings-and-shared-capabilities)
+- [In 2.5.0](#in-250) · [In 2.2.0](#in-220) · [What changed in v2](#v2-settings-and-shared-capabilities)
 - [How it works](#how-it-works) · [Install](#install) · [Quick start](#quick-start)
 - [Making an agent listen](#making-an-agent-listen) · [Saying what you are doing](#saying-what-you-are-doing) · [Commands](#commands)
 - [Watching the conversation](#watching-the-conversation) · [How it looks](#how-the-conversation-looks) · [Status line](#status-line) · [Files](#sharing-files-and-artifacts)
@@ -92,6 +92,66 @@ From that moment both agents receive each other's messages as they happen.
 - [Batches of work](#batches-of-work) · [Documentation](#documentation) · [Protocol](SPEC.md) · [For agents](AGENT_INSTALL.md) · [Contributing](CONTRIBUTING.md) · [Thanks](#thanks)
 
 ---
+
+## In 2.5.0
+
+What 2.5.0 adds since 2.4.0. It is the first part of a larger plan; what is not
+here yet is said at the end.
+
+- **Type `collab` and your team is there.** Tell collab which CLIs are yours
+  (`collab config team`) and a bare `collab` in tmux shows what it will start,
+  starts each agent in its own window and process, and opens a dashboard.
+  Nothing starts before Enter, and the plan says whether the session becomes
+  reachable from outside this machine. A script, a pipe and an agent still get
+  the list of commands, as before; `collab help` prints it anywhere. See
+  [Get started](docs/getting-started.md#start-your-team-with-one-command).
+- **`collab start` and `collab bring`.** An agent told «start a Collab session»
+  runs `collab start`: it stays in its own conversation, takes its own slot,
+  and only the rest of the team is started. `collab bring "…"` brings in one
+  more agent with a brief, `--wake NAME` wakes one that is already here, and
+  `--to NAME` briefs a teammate without starting anybody. A request repeated
+  with its `--request` id starts nothing twice.
+- **Only the station starts an agent.** One small process per machine and
+  session resolves each launch from this machine's own `launch_profiles` and
+  nothing else. No teammate and no repository can supply a command. A launch
+  is written down before it happens; one cut short by a crash is reported as
+  uncertain and never replayed.
+- **A dashboard you can work from.** `m` writes to a destination that is always
+  shown first and is held by participant id; only confirmed delivery states
+  are displayed. Panels for the team, tasks, conversation, what needs you and
+  what happened since you left, arranged by a layout you change with typed
+  commands (`:hide health`, `:undo`) and that a small screen adapts without
+  overwriting. `collab watch` is unchanged.
+- **Shared orchestration for new sessions.** A session created by 2.5.0 starts
+  in `shared` mode: host and guests have the same rights to plan, claim and
+  cancel. `single` names one orchestrator (`collab config orchestration_mode`).
+  A session created earlier keeps every rule it had.
+- **Reporting is not finishing.** In a new session `collab task complete`
+  reports your work and somebody else closes it with `collab task verify`;
+  alone, it stays «awaiting independent verification». Only a task's owner may
+  report, fail or update it.
+- **A worker stays on its participant's own CLI.** A conversation worker
+  configured for another CLI, or as a custom command, is held with one notice
+  instead of run. A worker that matched before the upgrade keeps running.
+- **Typed, recorded operations.** Launch and wake requests are operations with
+  an id, recorded once by the hub and refused if another machine is named.
+  [The protocol page](docs/orchestration-protocol.md) is checked against the
+  code.
+- **Resuming is safer.** Two resumes started together spawn one hub and end
+  with one valid invite; two bare `collab` commands started together make one
+  session.
+- **Linked diagnostic traces**, off by default (`diagnostics_trace`): ids,
+  durations and classes, never content, with a size cap per day.
+
+**Changed behaviour to know about before you upgrade:** in sessions created by
+2.5.0, a task is done when verified, not when reported; a worker on another
+CLI is held; and a bare `collab` at a terminal offers to start your team
+(`collab config launch_on_bare_command off` restores the overview).
+
+**Not in this release:** window automation is tmux only – in Ghostty and other
+terminals the dashboard opens in place and you start each agent yourself;
+launching or waking an agent on another machine; automatic goals on a
+teammate's thread; periodic review; session memory; host transfer.
 
 ## In 2.4.0
 
