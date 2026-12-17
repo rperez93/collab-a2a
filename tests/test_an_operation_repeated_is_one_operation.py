@@ -742,6 +742,8 @@ def test_a_retry_inside_the_window_is_answered_and_after_it_is_refused_expired(
     inside = _post(client, a["token"], op)
     assert inside.status_code == 200 and inside.json()["operation"] == first
     _age(store, op["op_id"], 120)                                 # now past the window
+    unswept = _post(client, a["token"], op)                       # before any prune ran
+    assert unswept.status_code == 410 and _code(unswept) == "expired"
     _post(client, a["token"], _wake(b["id"]))
     assert store.operation(op["op_id"]) is None and store.operation_retired(op["op_id"])
     after = _post(client, a["token"], op)

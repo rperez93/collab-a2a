@@ -80,10 +80,18 @@ def skills_state(row: dict[str, Any] | None, meta: dict[str, Any], *, revoked: b
     if doc is None:
         # An older client publishes its list over /stats and no capabilities:
         # its list is all there is to go on, and it is current as posted.
+        # Freshness is a property of a capability DOCUMENT, so a row without
+        # one is never «stale» — the same list today's readers already trust.
         return "shared" if meta.get("skills") else "unknown"
+    # PRIVACY BEFORE AGE. Checked the other way round, a private participant
+    # that went offline for a quarter of an hour became «stale», which is a
+    # visible state — and the leftover list an older /stats post had stored
+    # reappeared. What it said last about sharing holds however old it is.
+    if "skills" not in doc:
+        return "private"
     if not connected and now - float(row["updated_at"]) > FRESH_SECONDS:
         return "stale"
-    return "shared" if "skills" in doc else "private"
+    return "shared"
 
 
 def binding_visible(viewer_id: str, subject_id: str, viewer_meta: dict[str, Any]) -> bool:

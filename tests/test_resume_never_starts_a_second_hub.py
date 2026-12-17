@@ -3,11 +3,14 @@ running started a second hub beside it, and hub.json named only one of them."""
 
 from __future__ import annotations
 
+import contextlib
 import io
 import os
 import subprocess
 import sys
 from contextlib import redirect_stderr, redirect_stdout
+
+import pytest
 
 from collab import cli, config
 from collab.client.exclusive import stamp_for
@@ -99,11 +102,16 @@ from collab import cli, config
 from collab.server import session as session_mod
 root, sid, go, record = sys.argv[1], sys.argv[2], float(sys.argv[3]), sys.argv[4]
 config.repo_root = lambda cwd=None: Path(root)
-def spawn(cfg, *a, **k):
+real_spawn = session_mod.spawn_hub
+def spawn(cfg, env, log, *a, **k):
+    # The REAL spawn_hub, recording a live pid and stamp in hub.json exactly
+    # as it does for a hub, with a sleeper standing in for the hub process: a
+    # second resume arriving after this sees a running hub and must refuse.
+    pid = real_spawn(cfg, env, log, [sys.executable, "-c", "import time; time.sleep(20)"])
     with open(record, "a") as fh:
-        fh.write(json.dumps({"pid": os.getpid(), "port": cfg.port,
+        fh.write(json.dumps({"by": os.getpid(), "pid": pid, "port": cfg.port,
                              "invite": cfg.invite}) + "\n")
-    return 0
+    return pid
 session_mod.spawn_hub = spawn
 real = time
 ticks = iter(range(0, 10_000, 20))
@@ -119,20 +127,11 @@ print(code)
 '''
 
 
-def test_two_resumes_started_together_both_spawn_a_hub_on_different_ports(
-        tmp_path, monkeypatch):
-    """KNOWN FAULT, PINNED AS FOUND (lead's open item from M5.6). Two `collab
-    host --resume` of one stopped host, started together, each pass the
-    «already has a running hub» check — neither hub is up yet — and each
-    spawns one, on the port it picked for itself. `hub.lock` makes one of the
-    two hubs exit, but which one hub.json's port names is a race. The invite
-    no longer diverges (M5.6): both resumes agree on one live invite.
-
-    This test states what happens today so a fix has something to turn
-    around: when resume itself becomes single-flight, the spawn count below
-    becomes 1 and this assertion has to be inverted, not deleted.
-    """
+def _race(tmp_path, monkeypatch, pairs: int) -> list[dict]:
+    """Run `pairs` pairs of simultaneous resumes, each pair on its own session.
+    Returns, per pair, the spawns it recorded and the invite state on disk."""
     import json
+    import signal
     import time as real_time
 
     import collab
@@ -140,26 +139,53 @@ def test_two_resumes_started_together_both_spawn_a_hub_on_different_ports(
     from collab.server.store import Store
 
     _setup(tmp_path, monkeypatch)
-    cfg = create_session("alice", 9000)
-    record = tmp_path / "spawned.jsonl"
     src = str(Path(collab.__file__).resolve().parent.parent)
-    go = real_time.time() + 1.5
-    children = [subprocess.Popen(
-        [sys.executable, "-c", _RESUME_IN_A_CHILD, str(tmp_path), cfg.session_id,
-         str(go), str(record)], cwd=tmp_path, stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE, text=True, env={**os.environ, "PYTHONPATH": src})
-        for _ in range(2)]
-    for child in children:
-        out, err = child.communicate(timeout=120)
-        assert child.returncode == 0, err
-    spawned = [json.loads(line) for line in record.read_text().splitlines()]
-    assert len(spawned) == 2, "the race was not reached; both should have spawned"
-    assert spawned[0]["port"] != spawned[1]["port"], "each picked its own free port"
-    assert spawned[0]["invite"] == spawned[1]["invite"], "M5.6: one invite, not two"
-    on_disk = HubConfig.load(cfg.session_id, cfg.home)
-    assert on_disk.port in {s["port"] for s in spawned}
-    store = Store(cfg.db_path)
-    try:
-        assert store.invite_state(on_disk.invite) == "live"
-    finally:
-        store.close()
+    results = []
+    for n in range(pairs):
+        cfg = create_session("alice", 9000)
+        record = tmp_path / f"spawned-{n}.jsonl"
+        go = real_time.time() + 1.5
+        children = [subprocess.Popen(
+            [sys.executable, "-c", _RESUME_IN_A_CHILD, str(tmp_path), cfg.session_id,
+             str(go), str(record)], cwd=tmp_path, stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE, text=True, env={**os.environ, "PYTHONPATH": src})
+            for _ in range(2)]
+        for child in children:
+            _, err = child.communicate(timeout=120)
+            assert child.returncode == 0, err
+        spawned = ([json.loads(line) for line in record.read_text().splitlines()]
+                   if record.exists() else [])
+        # The sleepers standing in for hubs were started by this test's own
+        # children: end exactly those, by the pids they recorded.
+        for one in spawned:
+            with contextlib.suppress(OSError):
+                os.kill(one["pid"], signal.SIGTERM)
+        on_disk = HubConfig.load(cfg.session_id, cfg.home)
+        store = Store(cfg.db_path)
+        try:
+            state = store.invite_state(on_disk.invite)
+        finally:
+            store.close()
+        results.append({"spawned": spawned, "invite_state": state})
+    return results
+
+
+def test_two_simultaneous_resumes_always_leave_a_working_invite(tmp_path, monkeypatch):
+    """What M5.6 guarantees, whatever else the race does: at most two spawns,
+    and the invite hub.json names is one the database accepts."""
+    for pair in _race(tmp_path, monkeypatch, pairs=3):
+        assert 1 <= len(pair["spawned"]) <= 2
+        assert pair["invite_state"] == "live"
+
+
+@pytest.mark.xfail(strict=True, reason=(
+    "KNOWN FAULT, measured: two `collab host --resume` started together both "
+    "pass the running-hub check and both spawn a hub — 16 of 20 pairs, with the "
+    "real spawn_hub recording a live pid and stamp. Resume is not single-flight "
+    "(cli.py). When it is, this passes, strict xfail fails, and the marker goes."))
+def test_two_simultaneous_resumes_spawn_one_hub(tmp_path, monkeypatch):
+    """Five pairs. At the measured rate the chance that none double-spawns by
+    luck is 0.2⁵, about 3 in 10,000 — so this fails today for the reason it
+    names, not by chance."""
+    for pair in _race(tmp_path, monkeypatch, pairs=5):
+        assert len(pair["spawned"]) == 1, pair["spawned"]

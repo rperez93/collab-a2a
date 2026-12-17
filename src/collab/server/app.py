@@ -471,6 +471,10 @@ def create_app(
             person = await asyncio.to_thread(
                 store.rebind_participant, holder.id, token, meta=hello
             )
+            if person is not None:
+                # A rejoin may come back on another build, with another hello:
+                # readers paging the roster by revision must look again.
+                await asyncio.to_thread(store.bump_roster, person.id)
         if holder is None or person is None:
             person = await asyncio.to_thread(
                 store.add_participant, requested, token, is_host=False, meta=hello

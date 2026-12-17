@@ -218,3 +218,54 @@ def test_the_client_puts_and_pages_capabilities(live_server):
             hub.put_capabilities({"rev": 1})          # no `cli`: refused before it is sent
         paged = hub.participant_skills(since=0)
         assert paged["roster_rev"] >= put["rev"] and paged["next"] is None
+
+
+def test_a_private_list_stays_private_when_its_owner_goes_stale(client, session, monkeypatch):
+    """Privacy before age: «stale» is a visible state, and a leftover list
+    from an older /stats post must not reappear because its owner went away
+    for a quarter of an hour."""
+    from collab.server import capabilities
+    private, reader = _join(client, session, "private"), _join(client, session, "reader")
+    client.post("/ext/collab/v1/stats", headers=_headers(private["token"]),
+                json={"skills": [{"name": "leftover", "description": "old post"}]})
+    _put(client, private["token"], _doc(1, skills=False))
+    real = time.time
+    monkeypatch.setattr(capabilities.time, "time", lambda: real() + capabilities.FRESH_SECONDS + 5)
+    paged = client.get(SKILLS, headers=_headers(reader["token"]),
+                       params={"since": 0, "limit": 50}).json()["participants"]
+    entry = next(e for e in paged if e["id"] == private["id"])
+    assert entry["state"] == "private" and entry["skills"] == []
+
+
+def test_a_session_from_before_capabilities_is_whole_from_revision_zero(tmp_path):
+    """Participants stored by an older hub have skills in meta and no roster
+    rows. Opening the store gives each one a row, so a late arrival paging
+    from 0 sees them all — not an empty room."""
+    import sqlite3
+    from collab.server.store import Store
+    store = Store(tmp_path / "hub.db")
+    old = store.add_participant("old", "t1", meta={"skills": [{"name": "review",
+                                                                "description": "x"}]})
+    store.close()
+    con = sqlite3.connect(tmp_path / "hub.db")
+    con.execute("DELETE FROM capabilities")           # as a pre-S2.1 hub left it
+    con.commit()
+    con.close()
+    reopened = Store(tmp_path / "hub.db")
+    try:
+        rows = reopened.capabilities_since(0, 50)
+        assert [r["participant_id"] for r in rows] == [old.id]
+        assert reopened.roster_rev() >= 1
+        again = Store(tmp_path / "hub.db")          # idempotent on a second open
+        assert again.roster_rev() == reopened.roster_rev()
+        again.close()
+    finally:
+        reopened.close()
+
+
+def test_a_new_arrival_moves_the_roster_revision(client, session):
+    first = _join(client, session, "first")
+    _, top = _read_all(client, first["token"])
+    second = _join(client, session, "second")
+    moved, _ = _read_all(client, first["token"], since=top)
+    assert second["id"] in moved and moved[second["id"]]["state"] == "unknown"

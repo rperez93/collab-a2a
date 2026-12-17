@@ -436,6 +436,17 @@ class Store:
             # linger readable in freed pages of hub.db.
             self._db.execute("PRAGMA secure_delete=FAST")
             self._migrate()
+            # EVERY PARTICIPANT HAS A PLACE IN THE ROSTER REVISION. A session
+            # from before capabilities has participants and no rows, and a
+            # late arrival paging from 0 would see nobody — so the missing
+            # rows are made here, once, in join order. Idempotent: a
+            # participant that has a row keeps it.
+            for row in self._db.execute(
+                    "SELECT id FROM participants WHERE id NOT IN"
+                    " (SELECT participant_id FROM capabilities) ORDER BY joined_at").fetchall():
+                self._db.execute(
+                    "INSERT INTO capabilities (participant_id, doc, rev, updated_at)"
+                    " VALUES (?, NULL, ?, ?)", (row["id"], self._next_roster_rev(), time.time()))
             # Identity columns may not exist until migration of an old DB.
             # Bound skill-policy history scans by their actual routing pair.
             self._db.execute("CREATE INDEX IF NOT EXISTS idx_events_pair_seq ON events(sender_id,recipient_id,seq)")
@@ -876,13 +887,18 @@ class Store:
 
         def recorded(db: sqlite3.Connection) -> dict[str, Any] | None:
             row = db.execute(
-                "SELECT issuer_id, digest, outcome FROM operations WHERE op_id=?",
+                "SELECT issuer_id, digest, outcome, expires_at FROM operations WHERE op_id=?",
                 (op_id,)).fetchone()
             if row is None:
                 if db.execute("SELECT 1 FROM operation_ids WHERE op_id=?",
                               (op_id,)).fetchone():
                     raise OperationExpired(op_id)
                 return None
+            # Decided by the clock, not by whether a prune has run yet: a row
+            # past its window is answered the same whether or not some other
+            # submission has swept it away since.
+            if float(row["expires_at"]) < time.time() - OPERATION_RETRY_WINDOW:
+                raise OperationExpired(op_id)
             if row["issuer_id"] != issuer_id or row["digest"] != digest:
                 raise OperationConflict(op_id)
             return json.loads(row["outcome"])
@@ -1152,6 +1168,11 @@ class Store:
                 " claimed_at) VALUES (?,?,?)",
                 (final, pid, now),
             )
+            # An arrival is a roster change: a reader paging by revision learns
+            # of it, and of any skills its hello already carried.
+            self._db.execute(
+                "INSERT INTO capabilities (participant_id, doc, rev, updated_at)"
+                " VALUES (?, NULL, ?, ?)", (pid, self._next_roster_rev(), now))
             self._db.commit()
         return Participant(id=pid, name=final, is_host=is_host, joined_at=now,
                            last_seen=now, revoked=False, meta=dict(meta or {}))
