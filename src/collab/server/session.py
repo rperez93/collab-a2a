@@ -358,7 +358,9 @@ def create_session(host_name: str, port: int, bind: str = "127.0.0.1",
     # A NEW session is a shared one (4.3): planning rights are everyone's. Only
     # here — a session created before this build has no record, and stays on
     # the behaviour it was created with until somebody upgrades it.
-    store.set_policy("shared", set_by="create_session")
+    from .policy import DEFAULT_SESSION_POLICY
+    store.set_policy("shared", set_by="create_session",
+                     body={"policy": DEFAULT_SESSION_POLICY})
     store.close()
     return cfg
 

@@ -1068,6 +1068,15 @@ class Store:
         """Every participant's row, keyed by id, for the whole-roster readers."""
         return {r["participant_id"]: r for r in self.capabilities_since(0, 1 << 30)}
 
+    def count_operations(self, kind: str, issuer_id: str, since: float) -> int:
+        """How many `kind` operations `issuer_id` recorded after `since` — what
+        a per-hour policy limit is measured against. Rows live at least an
+        hour past their expiry, so an hour's window is always complete."""
+        with self._lock:
+            return int(self._db.execute(
+                "SELECT COUNT(*) FROM operations WHERE kind=? AND issuer_id=? AND created_at>?",
+                (kind, issuer_id, since)).fetchone()[0])
+
     def operation_retired(self, op_id: str) -> bool:
         """Whether `op_id` was recorded once and has since been pruned."""
         with self._lock:

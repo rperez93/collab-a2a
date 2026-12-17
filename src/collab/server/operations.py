@@ -38,6 +38,7 @@ one is the executing daemon, which acts only on what it can verify locally
 
 from __future__ import annotations
 
+import asyncio
 import json
 import time
 from typing import Any
@@ -259,6 +260,24 @@ def install(app, hub, store, session_id: str, require) -> None:
                                store.policy())
             if not decision:
                 raise Refused(403, decision.code, decision.reason)
+        # THE SESSION POLICY, the hub's one of the three layers (S2.9). The
+        # executing daemon checks all three again immediately before it acts;
+        # this refuses early what the team's own envelope already rules out —
+        # a paused session, a kind it does not permit, a launch budget spent —
+        # and refuses an op decided under an older revision outright, so it is
+        # revalidated rather than recorded against an agreement that has moved.
+        from .policy import check as policy_check, session_layer
+        layer = await asyncio.to_thread(session_layer, store)
+        if layer.revision:
+            spent = {}
+            if op["kind"] == "launch.request":
+                spent["launches_per_hour"] = await asyncio.to_thread(
+                    store.count_operations, "launch.request", user.id, time.time() - 3600)
+            verdict = policy_check(op, [layer], counts=spent,
+                                   current_revision=layer.revision)
+            if not verdict:
+                status = 409 if verdict.code in ("stale_policy", "paused") else 403
+                raise Refused(status, verdict.code, verdict.reason)
         now = time.time()
         env = Envelope(kind=KIND_OP, sender=user.name, sender_id=user.id,
                        room=DEFAULT_ROOM, body={"op": op, "issuer": user.id})
