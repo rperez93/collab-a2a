@@ -130,3 +130,17 @@ def test_concurrent_index_writes_lose_no_entry(repo):
     rows = workspace._read_index(workspace.index_path(repo))
     assert len(rows) == 16
     assert oct(os.stat(workspace.index_path(repo)).st_mode & 0o777) == "0o600"
+
+
+def test_finding_sessions_creates_no_directory(repo):
+    """Review finding 9: listing a session asked for its station record through
+    a path helper that CREATED stations/<session>/ — for every session listed,
+    dead ones included. A read is a read; so is `StationClient.connect`."""
+    _profile(repo, "k1", "s_read", host=True)
+    stations = station_ipc.stations_root()
+    before = sorted(p.name for p in stations.iterdir()) if stations.exists() else []
+    workspace.find(repo)
+    with pytest.raises(station_ipc.StationNotRunning):
+        station_ipc.StationClient.connect("s_read")
+    after = sorted(p.name for p in stations.iterdir()) if stations.exists() else []
+    assert after == before

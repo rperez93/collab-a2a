@@ -33,7 +33,18 @@ from collab.config import SessionProfile
 PACKAGE = Path(__file__).resolve().parents[1] / "src" / "collab"
 SPAWNS = ("subprocess", "Popen", "os.exec", "os.spawn", "os.posix_spawn", "respawn-pane",
           "new-window", "create_subprocess_exec", "create_subprocess_shell")
-PROFILE_NAMES = ("profile_for", "launch_profiles", "DEFAULT_PROGRAMS")
+#: `DEFAULT_PROGRAMS[...]` READ is resolution (a kind to a program); its keys
+#: used as argparse choices (cli.py) are only the list of kinds.
+PROFILE_NAMES = ("profile_for", "launch_profiles", "DEFAULT_PROGRAMS[]")
+
+
+def _settled(station, reply):
+    """Follow an asynchronous launch through `status` until it leaves flight."""
+    deadline = time.monotonic() + 20
+    while reply["state"] in ("reserved", "started") and time.monotonic() < deadline:
+        time.sleep(0.05)
+        reply = station.handle({"op": "status", "op_id": reply["op_id"]})
+    return reply
 
 
 def _names_used(source: str) -> set[str]:
@@ -51,6 +62,11 @@ def _names_used(source: str) -> set[str]:
             found.update(alias.name.split(".")[0] for alias in node.names)
             if isinstance(node, ast.ImportFrom) and node.module:
                 found.add(node.module.split(".")[-1])
+        elif isinstance(node, ast.Subscript):
+            target = node.value
+            named = target.id if isinstance(target, ast.Name) else getattr(target, "attr", "")
+            if named == "DEFAULT_PROGRAMS":
+                found.add("DEFAULT_PROGRAMS[]")
         elif isinstance(node, ast.Constant) and isinstance(node.value, str) and len(node.value) < 40:
             found.add(node.value)
     return found
@@ -140,7 +156,7 @@ def test_one_slot_one_marked_pane_running_this_machines_command(tmp_path, monkey
     monkeypatch.setattr(station_mod, "_enrol", enrol)
     op = {"op_id": schema.new_op_id(), "kind": "launch.request", "session": session,
           "body": {"slot": "builder"}}
-    result = station.handle({"op": "execute", "operation": op, "issuer_id": "p_x"})
+    result = _settled(station, station.handle({"op": "execute", "operation": op, "issuer_id": "p_x"}))
     assert result["state"] == "joined", result
     deadline = time.monotonic() + 10
     while not seen.exists() and time.monotonic() < deadline:
@@ -164,14 +180,15 @@ def test_one_slot_one_marked_pane_running_this_machines_command(tmp_path, monkey
     assert armed[armed.index("--target") + 1] == window["pane"]
     assert armed[armed.index("--expect-pid") + 1] == str(window["pid"])
     # Again, with a new op_id: the running slot is the answer; no second pane.
-    again = station.handle({"op": "execute", "issuer_id": "p_x", "operation": {
-        **op, "op_id": schema.new_op_id()}})
+    again = _settled(station, station.handle({"op": "execute", "issuer_id": "p_x", "operation": {
+        **op, "op_id": schema.new_op_id()}}))
     assert again["detail"] == "already running"
     panes = subprocess.run(["tmux", "-S", sock, "list-panes", "-a", "-F", "#{@collab_slot}"],
                            capture_output=True, text=True, timeout=10).stdout.split()
     assert panes.count("builder") == 1
     # Stopping the station closes what it opened, and only that.
-    assert station.handle({"op": "stop"})["reaped"] == ["builder"]
+    stopped = station.handle({"op": "stop"})
+    assert stopped["reaped"] == ["builder"] and stopped["orphaned"] == []
     panes = subprocess.run(["tmux", "-S", sock, "list-panes", "-a", "-F", "#{pane_id}"],
                            capture_output=True, text=True, timeout=10).stdout.split()
     assert panes == [anchor]
@@ -214,7 +231,8 @@ def test_a_flooding_or_silent_cli_costs_the_station_nothing_after_launch(
     monkeypatch.setattr(station_mod, "_enrol", enrol)
     op = {"op_id": schema.new_op_id(), "kind": "launch.request", "session": session,
           "body": {"slot": "noisy"}}
-    assert station.handle({"op": "execute", "operation": op, "issuer_id": "p"})["state"] == "joined"
+    assert _settled(station, station.handle({"op": "execute", "operation": op,
+                                             "issuer_id": "p"}))["state"] == "joined"
 
     def cpu():
         used = resource.getrusage(resource.RUSAGE_SELF)
@@ -224,5 +242,5 @@ def test_a_flooding_or_silent_cli_costs_the_station_nothing_after_launch(
     time.sleep(3)
     assert cpu() - before < 0.1
     assert (resource.getrusage(resource.RUSAGE_SELF).ru_maxrss - rss) / 1024 < 2
-    assert station.status()["slots"][0]["state"] == "running"
+    assert station.status()["slots"][0]["state"] == "joined"
     station.handle({"op": "stop"})

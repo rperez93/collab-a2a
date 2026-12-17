@@ -329,11 +329,20 @@ def stop_orphans(home: Path | str, keep: str | None = None) -> list[str]:
     return stopped
 
 
+#: How often the heartbeat retries handing over requests left behind the
+#: cursor. Fifteen seconds: a launch the CLI is waiting on has its station by
+#: then, and an idle pass is one SQLite query.
+OP_FORWARD_EVERY = 15.0
+
+
 class Daemon:
-    #: Launch and wake requests being handed to the station. A class-level
-    #: default, so the many tests that build a Daemon with `__new__` and set
-    #: only what they use do not trip over it in the feed loop.
-    _op_forwards: set = frozenset()
+    #: The catch-up pass handing this participant's requests to the station,
+    #: and whether another was asked for while it ran. Class-level defaults,
+    #: so the many tests that build a Daemon with `__new__` and set only what
+    #: they use do not trip over them in the feed loop or the heartbeat.
+    _op_forwards: Any = None
+    _op_forward_again: bool = False
+    _op_forward_at: float = 0.0
 
     def _note_operation(self, env: Envelope) -> None:
         """An op event this participant ISSUED goes to the station, off the feed.
@@ -349,12 +358,37 @@ class Daemon:
         if (not isinstance(op, dict) or op.get("kind") not in ("launch.request", "wake.request")
                 or not self.profile.participant_id or issuer != self.profile.participant_id):
             return
-        from .station_forward import forward
-        if not isinstance(self._op_forwards, set):
-            self._op_forwards = set()
-        task = asyncio.create_task(asyncio.to_thread(forward, self.profile, op, issuer))
-        self._op_forwards.add(task)
-        task.add_done_callback(self._op_forwards.discard)
+        self._forward_operations()
+
+    def _forward_operations(self) -> None:
+        """Catch up on this participant's own requests from the persisted cursor.
+
+        Not «forward this event»: the event is already in the inbox, and a
+        daemon that died between recording it and forwarding it would never
+        see it again on the feed. Catch-up reads the inbox from the cursor,
+        so a request is handed over however this process got to it — and a
+        repeat is harmless, the station's journal claims an op_id once.
+        Single-flight: one pass at a time; a pass already running picks up
+        anything new on the next trigger.
+        """
+        if not getattr(self.profile, "participant_id", ""):
+            return
+        task = self._op_forwards if isinstance(self._op_forwards, asyncio.Task) else None
+        if task is not None and not task.done():
+            self._op_forward_again = True
+            return
+
+        async def run() -> None:
+            from .station_forward import catch_up, cursor
+            while True:
+                self._op_forward_again = False
+                start = await asyncio.to_thread(cursor, self.profile)
+                events = self.inbox.after(start, limit=200, exclude=())
+                await asyncio.to_thread(catch_up, self.profile, events)
+                if not self._op_forward_again and len(events) < 200:
+                    return
+
+        self._op_forwards = asyncio.create_task(run())
 
     def __init__(self, profile: SessionProfile, *, bridge_port: int = 0) -> None:
         self.profile = profile
@@ -2698,6 +2732,11 @@ class Daemon:
                     self._follow_the_agent()
                     self._schedule_refresh("conversation", self._tick_conversation)
                     self._schedule_refresh("housekeeping", self._housekeeping_once)
+                    # A request left behind the cursor (no station yet when it
+                    # arrived) is handed over once one is running.
+                    if time.monotonic() - self._op_forward_at >= OP_FORWARD_EVERY:
+                        self._op_forward_at = time.monotonic()
+                        self._forward_operations()
                     if self.state == "live" and self._http is not None:
                         from ..runtime_settings import get
                         self._schedule_refresh("participants", lambda: self._poll_snapshot(self._http),
@@ -3256,6 +3295,9 @@ class Daemon:
                 if event.event == "ready":
                     self._request_snapshot(client)
                     self.write_status()
+                    # After every (re)connect: what arrived while this process
+                    # was away, or died before it was handed over (L1.5).
+                    self._forward_operations()
                     continue
                 if event.event != "collab":
                     continue

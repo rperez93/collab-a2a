@@ -444,3 +444,36 @@ def test_opting_out_of_automatic_workers_still_records_whose_cli_this_is(tmp_pat
     store.ensure_default()
     monkeypatch.delenv("CLAUDECODE")                 # later, from a plain shell
     assert store.configure({"scope": "Coordinate"})["agent"] == "claude"
+
+
+@pytest.mark.parametrize("markers", [
+    {"CLAUDECODE": "1"}, {"CODEX_THREAD_ID": "t-1"}, {"ANTIGRAVITY_AGENT": "1"},
+    {"CLAUDECODE": "1", "CODEX_THREAD_ID": "t-1"},          # nested: settled by ancestry
+    {}])
+def test_a_daemons_markers_and_its_agent_kind_never_name_two_different_clis(
+        tmp_path, monkeypatch, markers):
+    """Review finding 8, DISPROVED: `_identify` may record the daemon's own
+    markers as `detected`, and the worry was a daemon carrying a FOREIGN CLI's
+    environment. `onboard.spawn_daemon` builds the daemon's environment from
+    the spawning CLI's, and sets COLLAB_AGENT_KIND from `current_kind()` —
+    which is that same environment's detection. So the two sources a daemon
+    has cannot disagree: either they name the same CLI, or one names none."""
+    import subprocess
+    from collab.client import onboard
+    from collab.config import SessionProfile
+    for key, value in markers.items():
+        monkeypatch.setenv(key, value)
+    captured = {}
+
+    class FakePopen:
+        def __init__(self, argv, **kwargs):
+            captured.update(kwargs["env"])
+            self.pid = 1
+
+    monkeypatch.setattr(subprocess, "Popen", FakePopen)
+    monkeypatch.setattr(onboard, "is_running", lambda p: None, raising=False)
+    profile = SessionProfile(session_id="s_env", url="http://x", name="a", host_name="a",
+                             token="t", home=str(tmp_path / "home"))
+    onboard.spawn_daemon(profile)
+    seen = worker._detected_cli(captured), worker._agent_kind_cli(captured)
+    assert "" in seen or seen[0] == seen[1], seen

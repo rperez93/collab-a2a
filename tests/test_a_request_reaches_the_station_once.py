@@ -1,27 +1,36 @@
 """L1.5 wiring: a participant daemon hands its own launch/wake request to the station.
 
 The hub executes nothing; the op event reaches every local participant that
-advertised orchestration. Exactly one — the ISSUER's daemon — forwards it and
-reports the status, so the status is reported once. A replayed event (every
-reconnect replays) must not deliver the brief twice, and the status it reports
-again carries the SAME op_id so the hub answers it from its ledger.
+advertised orchestration. Exactly one — the ISSUER's daemon — hands it to the
+station and reports each state as it changes, so each status is reported once.
+The feed is not the journal: a daemon that dies between recording the event
+and handing it over must hand it over after it restarts, from a cursor that
+moves only once the station has the request. A replayed transition carries the
+SAME status op_id, the brief goes once, and a request found long after its
+lifetime launches nothing.
 """
 from __future__ import annotations
 
 import asyncio
-from types import SimpleNamespace
+import threading
+import time
 
 import pytest
 
 from collab import orchestration_schema as schema
 from collab.client import station_forward
+from collab.client.hub_client import HubError
+from collab.client.inbox import Inbox
 from collab.client.station_ipc import StationNotRunning
 from collab.config import SessionProfile
-from collab.protocol import KIND_OP, Envelope
+from collab.protocol import KIND_OP, Envelope, now_iso
 
 
 @pytest.fixture
-def profile(tmp_path):
+def profile(tmp_path, monkeypatch):
+    monkeypatch.setattr(station_forward, "FOLLOW_EVERY", 0.01)
+    monkeypatch.setattr(station_forward.time, "sleep", lambda s: time.monotonic() and None
+                        if s > 0.5 else _real_sleep(s))
     p = SessionProfile(session_id="s_fwd", url="http://127.0.0.1:1", name="alice",
                        host_name="alice", token="t", home=str(tmp_path / "home"),
                        participant_id="p_alice")
@@ -29,9 +38,12 @@ def profile(tmp_path):
     return p
 
 
+_real_sleep = time.sleep
+
+
 @pytest.fixture
 def hub(monkeypatch):
-    seen = {"ops": [], "sent": []}
+    seen = {"ops": [], "sent": [], "fail": 0}
 
     class FakeHub:
         def __init__(self, url, token):
@@ -45,6 +57,9 @@ def hub(monkeypatch):
 
         def submit_op(self, op):
             seen["ops"].append(op)
+            if seen["fail"]:
+                seen["fail"] -= 1
+                raise HubError("no answer")
             return {"operation": op, "replayed": False}
 
         def send(self, env):
@@ -55,72 +70,164 @@ def hub(monkeypatch):
     return seen
 
 
+class FakeStation:
+    """Replies `reserved`, then walks reserved → started → joined on status."""
+
+    def __init__(self):
+        self.executed = []
+        self.progress: dict[str, list[str]] = {}
+
+    def execute(self, op, *, issuer_id):
+        """Like the real one: a repeated op_id answers its CURRENT state."""
+        self.executed.append(op["op_id"])
+        if op["op_id"] in self.progress and self.executed.count(op["op_id"]) > 1:
+            return self.status(op["op_id"])
+        self.progress.setdefault(op["op_id"], ["started", "joined"])
+        return {"op_id": op["op_id"], "state": "reserved", "slot": "builder"}
+
+    def status(self, op_id=""):
+        steps = self.progress[op_id]
+        state = steps.pop(0) if len(steps) > 1 else steps[0]
+        return {"op_id": op_id, "state": state, "participant_id": "p_builder",
+                "name": "builder", "slot": "builder"}
+
+
 @pytest.fixture
 def station(monkeypatch):
-    calls = []
-
-    class FakeStation:
-        def execute(self, op, *, issuer_id):
-            calls.append((op["op_id"], issuer_id))
-            return {"op_id": op["op_id"], "state": "joined", "participant_id": "p_builder",
-                    "name": "builder", "slot": "builder"}
-
+    fake = FakeStation()
     monkeypatch.setattr("collab.client.station_ipc.StationClient.connect",
-                        classmethod(lambda cls, sid: FakeStation()))
-    return calls
+                        classmethod(lambda cls, sid: fake))
+    return fake
 
 
-def _launch(brief="Review PR 12"):
+def _launch(brief="Review PR 12", **extra):
+    body = {"slot": "builder", **({"brief": brief} if brief else {})}
     return {"op_id": schema.new_op_id(), "kind": "launch.request", "session": "s_fwd",
-            "body": {"slot": "builder", "brief": brief}}
+            "body": body, **extra}
 
 
-def test_only_the_issuers_daemon_forwards(profile, hub, station):
-    assert station_forward.forward(profile, _launch(), "p_somebody_else") is None
-    assert station == [] and hub["ops"] == []
+def _settle():
+    deadline = time.monotonic() + 5
+    while station_forward._following and time.monotonic() < deadline:
+        _real_sleep(0.02)
+    assert not station_forward._following
 
 
-def test_the_issuer_forwards_reports_the_status_and_sends_the_brief_once(profile, hub, station):
+def test_only_the_issuers_daemon_acts(profile, hub, station):
+    assert station_forward.forward(profile, _launch(), "p_somebody_else") == {"state": "ignored"}
+    assert station.executed == [] and hub["ops"] == []
+
+
+def test_each_transition_is_reported_once_and_the_brief_goes_once(profile, hub, station):
+    """reserved at once, then started and joined from the station's status;
+    replaying the request reports nothing new and sends no second brief."""
     op = _launch()
-    result = station_forward.forward(profile, op, "p_alice")
-    assert result["state"] == "joined"
-    (status,) = hub["ops"]
-    assert status["kind"] == "launch.status" and status["body"]["of"] == op["op_id"]
-    assert status["body"]["participant"] == "p_builder"
-    assert [e.to_id for e in hub["sent"]] == ["p_builder"]
-    assert hub["sent"][0].text == "Review PR 12"
-    station_forward.forward(profile, op, "p_alice")              # the feed replayed it
+    assert station_forward.forward(profile, op, "p_alice")["state"] == "reserved"
+    _settle()
+    states = [o["body"]["state"] for o in hub["ops"]]
+    assert states == ["reserved", "started", "joined"]
+    assert len({o["op_id"] for o in hub["ops"]}) == 3, "each state is its own status op"
+    assert [e.to_id for e in hub["sent"]] == ["p_builder"] and hub["sent"][0].text == "Review PR 12"
+    station_forward.forward(profile, op, "p_alice")             # the feed replayed it
+    _settle()
     assert len(hub["sent"]) == 1, "a replay delivered the brief twice"
-    assert hub["ops"][1]["op_id"] == status["op_id"], "a replayed status needs the same op_id"
+    assert [o["body"]["state"] for o in hub["ops"]] == states, "an unchanged state was reported again"
 
 
-def test_no_station_is_reported_as_unavailable(profile, hub, monkeypatch):
+def test_a_status_the_hub_did_not_answer_is_retried_as_the_same_op(profile, hub, station):
+    hub["fail"] = 2
+    op = _launch(brief="")
+    station.progress[op["op_id"]] = ["joined"]
+    station_forward.forward(profile, op, "p_alice")
+    _settle()
+    first = [o["op_id"] for o in hub["ops"] if o["body"]["state"] == "reserved"]
+    assert len(first) == 3 and len(set(first)) == 1
+
+
+def _record_op(inbox, seq, op, issuer="p_alice", ts=None):
+    inbox.record(Envelope(kind=KIND_OP, sender="alice", sender_id=issuer, seq=seq,
+                          ts=ts or now_iso(), body={"op": op, "issuer": issuer}))
+
+
+def test_a_request_recorded_but_never_forwarded_is_handed_over_after_a_restart(
+        profile, hub, station, tmp_path):
+    """The daemon died between `inbox.record` and the forward. The restarted
+    daemon's catch-up hands it over from the cursor, and moves the cursor."""
+    inbox = Inbox(profile.dir)
+    try:
+        op = _launch(brief="")
+        station.progress[op["op_id"]] = ["joined"]
+        inbox.record(Envelope(kind="chat", text="hi", sender="bob", sender_id="p_bob", seq=1))
+        _record_op(inbox, 2, op)
+        assert station_forward.cursor(profile) == 0
+        assert station_forward.catch_up(profile, inbox.after(0)) == 2
+        _settle()
+        assert station.executed == [op["op_id"]]
+        assert station_forward.cursor(profile) == 2
+        station_forward.catch_up(profile, inbox.after(station_forward.cursor(profile)))
+        assert station.executed == [op["op_id"]], "a pass after the cursor forwarded it again"
+    finally:
+        inbox.close()
+
+
+def test_without_a_station_the_request_waits_behind_the_cursor(profile, hub, monkeypatch):
+    """No station yet: nothing is reported (the CLI that issued it starts one),
+    and the cursor does not move past it, so a later pass hands it over."""
     def none(cls, sid):
         raise StationNotRunning(sid)
 
     monkeypatch.setattr("collab.client.station_ipc.StationClient.connect", classmethod(none))
-    op = _launch()
-    result = station_forward.forward(profile, op, "p_alice")
-    assert result["state"] == "unavailable"
-    assert hub["ops"][0]["body"]["state"] == "unavailable" and hub["sent"] == []
+    inbox = Inbox(profile.dir)
+    try:
+        op = _launch(brief="")
+        _record_op(inbox, 5, op)
+        assert station_forward.catch_up(profile, inbox.after(0)) == 0
+        assert hub["ops"] == [] and station_forward.cursor(profile) == 0
+        fake = FakeStation()
+        fake.progress[op["op_id"]] = ["joined"]
+        monkeypatch.setattr("collab.client.station_ipc.StationClient.connect",
+                            classmethod(lambda cls, sid: fake))
+        assert station_forward.catch_up(profile, inbox.after(0)) == 5
+        _settle()
+        assert fake.executed == [op["op_id"]]
+    finally:
+        inbox.close()
 
 
-def test_a_daemon_built_without_init_still_routes_its_own_request(profile, monkeypatch):
-    """Half the suite builds daemons with __new__: the class default carries it."""
+def test_a_request_found_after_its_lifetime_launches_nothing(profile, hub, station):
+    inbox = Inbox(profile.dir)
+    try:
+        op = _launch(ttl_seconds=60)
+        _record_op(inbox, 3, op, ts="2026-01-01T00:00:00Z")
+        assert station_forward.catch_up(profile, inbox.after(0)) == 3
+        assert station.executed == [] and hub["ops"] == []
+    finally:
+        inbox.close()
+
+
+def test_a_daemon_built_without_init_catches_up_on_its_own_request(profile, monkeypatch):
+    """Half the suite builds daemons with __new__: the class defaults carry it."""
     from collab.client import daemon as d
-    calls = []
-    monkeypatch.setattr(station_forward, "forward",
-                        lambda profile, op, issuer: calls.append((op["op_id"], issuer)))
+    seen = []
+    monkeypatch.setattr(station_forward, "catch_up",
+                        lambda profile, events: seen.extend(e.seq for e in events) or 0)
     daemon = d.Daemon.__new__(d.Daemon)
     daemon.profile = profile
+    inbox = Inbox(profile.dir)
+    daemon._inbox = inbox
+    monkeypatch.setattr(d.Daemon, "inbox", property(lambda self: self._inbox))
     op = _launch()
+    _record_op(inbox, 7, op)
 
     async def run():
         daemon._note_operation(Envelope(kind=KIND_OP, sender="alice", sender_id="p_alice",
                                         body={"op": op, "issuer": "p_alice"}))
         daemon._note_operation(Envelope(kind=KIND_OP, sender="bob", sender_id="p_bob",
                                         body={"op": _launch(), "issuer": "p_bob"}))
-        await asyncio.gather(*list(daemon._op_forwards))
+        await daemon._op_forwards
 
-    asyncio.run(run())
-    assert calls == [(op["op_id"], "p_alice")]
+    try:
+        asyncio.run(run())
+    finally:
+        inbox.close()
+    assert seen == [7]

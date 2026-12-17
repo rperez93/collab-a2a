@@ -41,22 +41,42 @@ class FakeBackend:
         self.closed: list[str] = []
         self.fail_with: Exception | None = None
         self.panes: list[MarkedPane] = []
+        self.children: dict = {}
+        self.arranged: list[str] = []
         self._lock = threading.Lock()
 
     def open(self, slot, argv, *, env, cwd, title=None):
+        """The «agent» is a real sleeping child, so closing can end it."""
+        import subprocess
         if self.fail_with is not None:
             raise self.fail_with
         with self._lock:
             self.opened.append((slot, list(argv), dict(env), cwd))
-        me = stamp_for()
-        return OpenResult(WindowIdentity("tmux", slot, SESSION, "", "@1", "%1", me.pid,
-                                         me.encode()), True, "opened")
+            child = subprocess.Popen(["sleep", "600"])
+            self.children[slot] = child
+        stamp = stamp_for(child.pid)
+        return OpenResult(WindowIdentity("tmux", slot, SESSION, "", "@1", "%1", child.pid,
+                                         stamp.encode()), True, "opened")
+
+    def stop_children(self):
+        for child in self.children.values():
+            if child.poll() is None:
+                child.kill()
+            child.wait()
 
     def marked(self):
         return list(self.panes)
 
     def close(self, identity):
         self.closed.append(identity.slot)
+        child = self.children.get(identity.slot)
+        if child is not None and child.pid == identity.pid:
+            child.kill()
+            child.wait()
+        return Outcome(True, "")
+
+    def arrange(self, layout, *, selected=None):
+        self.arranged.append(layout)
         return Outcome(True, "")
 
 
@@ -97,7 +117,8 @@ def station(tmp_path, monkeypatch):
     monkeypatch.setattr(station_mod, "_arm_wake", lambda *a, **k: None)
     st.fake = backend
     st.enrolled = enrolled
-    return st
+    yield st
+    backend.stop_children()
 
 
 def _launch(body, op_id=None, **extra):
@@ -105,8 +126,22 @@ def _launch(body, op_id=None, **extra):
             "body": body, **extra}
 
 
-def _execute(st, op):
-    return st.handle({"op": "execute", "operation": op, "issuer_id": "p_issuer"})
+IN_FLIGHT = ("reserved", "started")
+
+
+def _execute(st, op, *, wait=True):
+    """Execute, then (by default) follow the request through `status` until it
+    leaves `reserved`/`started` — the way the launcher polls."""
+    import time
+    reply = st.handle({"op": "execute", "operation": op, "issuer_id": "p_issuer"})
+    if not wait:
+        return reply
+    deadline = time.monotonic() + 10
+    current = reply
+    while current["state"] in IN_FLIGHT and time.monotonic() < deadline:
+        time.sleep(0.02)
+        current = st.handle({"op": "status", "op_id": op["op_id"]})
+    return current
 
 
 def test_the_same_op_id_twice_launches_once_and_returns_the_record(station):
@@ -135,7 +170,7 @@ def test_concurrent_starts_of_one_slot_create_one_process(station):
         results = list(pool.map(lambda _: _execute(station, _launch({"slot": "builder"})), range(8)))
     assert len(station.fake.opened) == 1
     assert {r["participant_id"] for r in results} == {"p_builder"}
-    assert sum(1 for r in results if r.get("detail") == "already running") == 7
+    assert {r["state"] for r in results} == {"joined"}
 
 
 def test_the_command_comes_only_from_this_machines_settings(station):
@@ -381,3 +416,107 @@ def test_a_silent_child_is_ended_at_the_deadline_with_its_whole_group(tmp_path):
     else:
         from collab.client.exclusive import is_zombie
         assert is_zombie(grandchild), "the child's own child outlived the deadline"
+
+
+# --- asynchronous execution and the review's findings ------------------------------
+
+def test_execute_replies_reserved_at_once_while_the_slow_part_runs_on_a_worker(station, monkeypatch):
+    """Review finding 1: a real join takes longer than the 5 s exchange. The
+    reply is `reserved` at once; progress is read through status, and the same
+    op_id mid-flight answers its current state and starts nothing."""
+    import time
+    gate = threading.Event()
+    real = station_mod._enrol
+
+    def slow_enrol(*args, **kwargs):
+        gate.wait(10)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(station_mod, "_enrol", slow_enrol)
+    op = _launch({"slot": "builder"})
+    began = time.monotonic()
+    reply = _execute(station, op, wait=False)
+    assert reply["state"] == "reserved" and time.monotonic() - began < 1.0
+    assert _execute(station, op, wait=False)["state"] == "reserved"
+    (row,) = station.status()["slots"]
+    assert (row["state"], row["op_id"]) == ("reserved", op["op_id"])
+    gate.set()
+    assert _execute(station, op)["state"] == "joined"
+    assert len(station.fake.opened) == 1 and len(station.enrolled) == 1
+
+
+def test_the_slot_limit_is_checked_before_any_effect(station, monkeypatch):
+    """Review finding 3: the limit used to be met at `slots.put`, after the CLI
+    had started — an untracked agent nobody would ever stop."""
+    monkeypatch.setattr(station_mod.SlotBook, "MAX_SLOTS", 1)
+    assert _execute(station, _launch({"slot": "builder"}))["state"] == "joined"
+    result = _execute(station, _launch({"agent_kind": "codex"}))
+    assert (result["state"], result["class"]) == ("failed", "capacity")
+    assert len(station.fake.opened) == 1 and len(station.enrolled) == 1
+
+
+def test_stop_without_a_terminal_keeps_the_running_agent_as_orphaned(station, monkeypatch):
+    """Review finding 4: with nothing able to close its window, stop used to
+    forget the slot, and the next launch started a second agent beside it."""
+    from collab.client.terminal_backend import InPlaceBackend
+    _execute(station, _launch({"slot": "builder"}))
+    fake = station.fake
+    monkeypatch.setattr(station, "backend", lambda: InPlaceBackend("detached"))
+    stopped = station.handle({"op": "stop"})
+    assert stopped["reaped"] == [] and stopped["orphaned"] == ["builder"]
+    (row,) = station.status()["slots"]
+    assert row["state"] == "orphaned" and "still running" in row["detail"]
+    monkeypatch.setattr(station, "backend", lambda: fake)
+    again = _execute(station, _launch({"slot": "builder"}))
+    assert again["detail"] == "already running" and len(fake.opened) == 1
+
+
+def test_an_uncertain_launch_on_another_terminal_server_is_left_uncertain(station):
+    """Review finding 5, CONFIRMED: reconciliation read the panes of whichever
+    tmux server the last CLI handed over, so a launch opened on another server
+    showed «no pane» and was resolved `failed` — retry-safe, and wrong. The
+    receipt now names its server; another server's panes prove nothing."""
+    station.fake.socket = "/tmp/server-a"
+    station.fake.fail_with = RuntimeError("crash between open and receipt")
+    op = _launch({"slot": "builder"})
+    _execute(station, op)
+    station.fake.socket = "/tmp/server-b"
+    station.fake.panes = []
+    assert station.reconcile() == []
+    assert station.journal.get(op["op_id"]).state == "uncertain"
+
+
+def test_status_gives_the_dashboard_and_the_launcher_what_they_read(station):
+    """`{slot, participant_id, name, state, op_id, identity, started_by}` per
+    slot, the terminal as handed over, and the last layout outcome."""
+    op = _launch({"slot": "builder"})
+    _execute(station, op)
+    status = station.status()
+    (row,) = status["slots"]
+    assert {k: row[k] for k in ("slot", "participant_id", "name", "state", "op_id", "started_by")} == {
+        "slot": "builder", "participant_id": "p_builder", "name": "builder", "state": "joined",
+        "op_id": op["op_id"], "started_by": "station"}
+    assert row["identity"]["pane"] == "%1" and row["identity"]["slot"] == "builder"
+    assert station.fake.arranged == ["windows"], "the layout is applied after a launch"
+    assert status["layout"]["layout"] == "windows" and status["layout"]["done"] is True
+
+
+def test_a_station_killed_mid_launch_restarts_with_the_launch_uncertain(station):
+    """What L1.11 relies on: SIGKILL between the reservation and the receipt.
+    The journal's recover() makes it `uncertain`; the slot reads `uncertain`;
+    the same op_id answers `uncertain` and starts nothing."""
+    from collab.client.dispatch_journal import DispatchJournal
+    op = _launch({"slot": "builder"})
+    digest = schema.digest(schema.validate(op, enabled_only=True))
+    station.journal.reserve(op["op_id"], digest)
+    station.journal.mark(op["op_id"], "submitted", receipt={"slot": "builder", "socket": ""})
+    with station.journal._txn() as db:                # owned by a process now dead
+        db.execute("UPDATE dispatch SET owner=? WHERE op_id=?", ("4194297\x1f1\x1fgone", op["op_id"]))
+    station.slots.put("builder", {"state": "reserved", "op_id": op["op_id"], "agent": "codex",
+                                  "started_by": "station"})
+    restarted = station_mod.Station(SESSION)
+    restarted.journal = DispatchJournal(restarted.dir / "journal")
+    restarted.backend = lambda: station.fake
+    assert [r["state"] for r in restarted.status()["slots"]] == ["uncertain"]
+    assert _execute(restarted, op)["state"] == "uncertain"
+    assert station.fake.opened == [] and station.enrolled == []

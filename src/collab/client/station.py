@@ -57,11 +57,22 @@ class Station:
         self.terminal: dict[str, Any] | None = None
         self._stopping = threading.Event()
         self._state_lock = threading.Lock()
-        #: Launches and wakes are serialised: the terminal backend's `open`
-        #: checks then creates, and two at once for one slot would both create.
+        #: Held only while a request is CHECKED and RESERVED — milliseconds —
+        #: so a reply always fits the 5 s exchange. The slow part (join, open,
+        #: arm) runs on a worker per slot, serialised per slot by `_slot_lock`:
+        #: the backend's `open` checks then creates, and two at once for one
+        #: slot would both create.
         self._acting = threading.Lock()
+        self._slot_locks: dict[str, threading.Lock] = {}
+        #: slot → op_id of the launch a worker of THIS process is carrying out.
+        #: In memory on purpose: after a crash nothing is in flight, and the
+        #: journal's recover() has already made those launches `uncertain`.
+        self._inflight: dict[str, str] = {}
         self.journal: Any = None
         self.slots = SlotBook(self.dir / "slots.json")
+        #: The outcome of the last `arrange`, for the dashboard.
+        self.layout: dict[str, Any] = {}
+        self._layout_seen: Any = None
 
     # -- lifecycle --------------------------------------------------------------
 
@@ -89,7 +100,12 @@ class Station:
             with contextlib.suppress(ValueError, OSError):
                 signal.signal(sig, lambda *_: self._stopping.set())
         try:
-            self._stopping.wait()
+            # Not a poll of anything external: one settings read every
+            # LAYOUT_EVERY seconds, so a changed `terminal_layout` (a hot
+            # setting) reaches windows already open. Measured idle cost stays
+            # at 0 CPU ticks over 10 s.
+            while not self._stopping.wait(LAYOUT_EVERY):
+                self.arrange_if_changed()
         finally:
             self.shutdown()
         return 0
@@ -126,6 +142,8 @@ class Station:
         if op == "ping":
             return {"state": "live", "pid": os.getpid(), "session": self.session_id}
         if op == "status":
+            if request.get("op_id"):
+                return op_status(self, str(request["op_id"]))
             return self.status()
         if op == "set_terminal":
             terminal = request.get("terminal")
@@ -142,11 +160,11 @@ class Station:
             reconciled = self.reconcile()
             return {"terminal": terminal, "reconciled": reconciled}
         if op == "stop":
-            reaped = self.reap()
+            reaped, orphaned = self.reap()
             self._stopping.set()
-            return {"state": "stopping", "reaped": reaped}
+            return {"state": "stopping", "reaped": reaped, "orphaned": orphaned}
         if op == "execute":
-                        return execute(self, request.get("operation"), str(request.get("issuer_id") or ""))
+            return execute(self, request.get("operation"), str(request.get("issuer_id") or ""))
         if op == "adopt":
             return self.adopt(request)
         raise StationRefused(f"unknown request {str(op)[:40]!r}", "unknown_op")
@@ -156,7 +174,8 @@ class Station:
             terminal = dict(self.terminal) if self.terminal else {}
         return {"state": "stopping" if self._stopping.is_set() else "live",
                 "pid": os.getpid(), "session": self.session_id, "terminal": terminal,
-                "slots": self.slots.describe(),
+                "slots": self.describe_slots(),
+                "layout": dict(self.layout),
                 "uncertain": [e.op_id for e in self.journal.uncertain()] if self.journal else [],
                 "refused_connections": dict(self.server.refused) if self.server else {}}
 
@@ -187,8 +206,10 @@ class Station:
             raise StationRefused("that process is not running", "stale_target")
         with self._acting:
             current = self.slots.get(slot)
-            if current and current.get("participant_id") != participant and self.slots.alive(current):
-                raise StationRefused(f"slot {slot} is taken by {current.get('name') or 'another agent'}",
+            busy = self._inflight.get(slot)
+            if busy or (current and current.get("participant_id") != participant
+                        and self.slots.alive(current)):
+                raise StationRefused(f"slot {slot} is taken by {(current or {}).get('name') or 'another agent'}",
                                      "capacity")
             self.slots.put(slot, {"participant_id": participant, "stamp": stamp.encode(),
                                   "started_by": "attached", "name": str(request.get("name") or "")[:64],
@@ -206,13 +227,82 @@ class Station:
             logger.warning("reconciliation failed (%s)", type(exc).__name__)
             return []
 
-    def reap(self) -> list[str]:
+    def reap(self) -> tuple[list[str], list[str]]:
         """Stop what this station started and can still prove is its own."""
         try:
-            return reap_owned(self)
+            with self._acting:
+                return reap_owned(self)
         except Exception as exc:                              # noqa: BLE001
             logger.warning("reaping failed (%s)", type(exc).__name__)
-            return []
+            return [], []
+
+    def slot_lock(self, slot: str) -> threading.Lock:
+        with self._state_lock:
+            return self._slot_locks.setdefault(slot, threading.Lock())
+
+    def describe_slots(self) -> list[dict[str, Any]]:
+        """Each slot as the launcher and the dashboard read it.
+
+        `{slot, agent, participant_id, name, state, op_id, identity,
+        started_by, class?, detail?}`. `state` is the launch's while one is in
+        flight (`reserved`, `started`); afterwards `joined` while its process
+        stamp is alive, `attached` for an agent that took its slot itself,
+        `orphaned` for a window stop could not close, `uncertain` for a launch
+        a crash interrupted, or the recorded failure.
+        """
+        out = []
+        with self._state_lock:
+            inflight = dict(self._inflight)
+        for slot, entry in sorted(self.slots.all().items()):
+            alive = self.slots.alive(entry)
+            recorded = entry.get("state", "")
+            if entry.get("started_by") == "attached":
+                state = "attached" if alive else "exited"
+            elif inflight.get(slot) and inflight[slot] == entry.get("op_id"):
+                state = recorded or "reserved"
+            elif recorded == "orphaned":
+                state = "orphaned"
+            elif alive:
+                state = "joined"
+            elif recorded in ("reserved", "started"):
+                state = "uncertain"         # a launch nobody is carrying out any more
+            elif recorded in ("failed", "needs_local_action", "unavailable", "uncertain"):
+                state = recorded
+            else:
+                state = "exited"
+            row = {"slot": slot, "agent": entry.get("agent", ""),
+                   "participant_id": entry.get("participant_id", ""), "name": entry.get("name", ""),
+                   "state": state, "op_id": entry.get("op_id", ""),
+                   "identity": entry.get("window") or {}, "started_by": entry.get("started_by", "station")}
+            for key in ("class", "detail"):
+                if entry.get(key) and state not in ("joined", "attached"):
+                    row[key] = entry[key]
+            # Kept for the launcher that read it before `identity` existed.
+            row["window"] = (row["identity"] or {}).get("window", "")
+            out.append(row)
+        return out
+
+    def arrange_if_changed(self, *, force: bool = False) -> None:
+        """Apply the `terminal_layout` setting to the windows this station opened."""
+        try:
+            from ..runtime_settings import get
+            backend = self.backend()
+            if not getattr(backend, "automation", False):
+                return
+            layout = (get("terminal_layout") or {}).get(backend.name, "")
+            if not layout:
+                return
+            key = (layout, tuple(sorted(e.get("stamp", "") for e in self.slots.all().values()
+                                        if e.get("started_by") == "station" and self.slots.alive(e))))
+            if not force and key == self._layout_seen:
+                return
+            self._layout_seen = key
+            outcome = backend.arrange(layout)
+            self.layout = {"layout": layout, "done": bool(outcome.done), "reason": outcome.reason,
+                           "at": round(time.time(), 3)}
+        except Exception as exc:                              # noqa: BLE001
+            self.layout = {"layout": "", "done": False, "reason": type(exc).__name__,
+                           "at": round(time.time(), 3)}
 
 
 class SlotBook:
@@ -277,18 +367,6 @@ class SlotBook:
         stamp = decode(str(entry.get("stamp") or ""))
         return bool(stamp) and stamp.alive()
 
-    def describe(self) -> list[dict[str, Any]]:
-        out = []
-        for slot, entry in sorted(self.all().items()):
-            window = entry.get("window") or {}
-            out.append({"slot": slot, "agent": entry.get("agent", ""),
-                        "state": "running" if self.alive(entry) else "exited",
-                        "participant_id": entry.get("participant_id", ""),
-                        "name": entry.get("name", ""),
-                        "window": window.get("window", "") if isinstance(window, dict) else "",
-                        "started_by": entry.get("started_by", "station")})
-        return out
-
 
 # --- launching and waking: the one place an agent CLI is started ----------------------
 #
@@ -343,21 +421,58 @@ def _reply(op_id: str, receipt: dict[str, Any]) -> dict[str, Any]:
     return {"op_id": op_id, **{k: receipt[k] for k in keep if receipt.get(k) not in (None, "")}}
 
 
-def _recorded(entry) -> dict[str, Any]:
-    """What the journal says about an op_id seen before. Starts nothing."""
+#: The longest one launch may take on its worker, step by step: the enrolling
+#: `collab join` (`JOIN_SECONDS`, which covers its own wait until the new
+#: daemon is live — `onboard.DAEMON_READY_TIMEOUT`, 20 s), the window's tmux
+#: commands (a few, `tmux_backend.COMMAND_SECONDS` each, at most two opens),
+#: and the pane settling before the wake recipe records it (`SETTLE_SECONDS`).
+#: Each step is bounded on its own; this is their sum, rounded up, and what a
+#: caller polling `status` should wait before calling a `reserved` launch stuck.
+LAUNCH_DEADLINE = 90.0
+
+#: How often the idle station rereads `terminal_layout`.
+LAYOUT_EVERY = 5.0
+
+#: How long stop waits for a closed window's process to exit before calling
+#: the slot orphaned. A killed pane's process is gone in milliseconds; three
+#: seconds allows for a CLI that handles SIGHUP slowly.
+CLOSE_WAIT = 3.0
+
+
+def op_status(station: Station, op_id: str) -> dict[str, Any]:
+    """The CURRENT state of one request, cheaply: its journal entry, and while it
+    is in flight its slot's progress. Starts nothing."""
+    entry = station.journal.get(op_id) if station.journal else None
+    if entry is None:
+        return {"op_id": op_id, "state": "unknown"}
     receipt = dict(entry.receipt or {})
+    if receipt.get("same_as"):
+        # A second request for a slot already being started reports the first.
+        return {**op_status(station, receipt["same_as"]), "op_id": op_id}
     if entry.state == "acknowledged":
-        return _reply(entry.op_id, receipt or {"state": "joined"})
+        return _reply(op_id, receipt or {"state": "joined"})
     if entry.state == "failed":
-        return _reply(entry.op_id, {**receipt, "state": receipt.get("state") or "failed",
-                                    "class": receipt.get("class") or entry.error_class})
+        return _reply(op_id, {**receipt, "state": receipt.get("state") or "failed",
+                              "class": receipt.get("class") or entry.error_class})
     if entry.state == "uncertain":
-        return _reply(entry.op_id, {"state": "uncertain", "slot": receipt.get("slot", ""),
-                                    "detail": "held for resolution; it will not be retried"})
-    return _reply(entry.op_id, {"state": "reserved", "slot": receipt.get("slot", "")})
+        return _reply(op_id, {"state": "uncertain", "slot": receipt.get("slot", ""),
+                              "detail": "held for resolution; it will not be retried"})
+    slot = receipt.get("slot", "")
+    current = station.slots.get(slot) if slot else None
+    state = (current or {}).get("state") if (current or {}).get("op_id") == op_id else ""
+    return _reply(op_id, {"state": state or "reserved", "slot": slot,
+                          "participant_id": (current or {}).get("participant_id", ""),
+                          "name": (current or {}).get("name", "")})
 
 
 def execute(station: Station, operation: Any, issuer_id: str) -> dict[str, Any]:
+    """Check, reserve, reply at once; carry the launch out on a worker.
+
+    The reply is `reserved` (or the immediate answer when there is nothing to
+    do, or the refusal when this machine does not allow it) well inside the
+    5 s exchange: the slow part is on the slot's worker and its progress is
+    read through `status`. The same op_id again returns the CURRENT state.
+    """
     from .. import orchestration_schema as schema
     from .dispatch_journal import AlreadyClaimed, DigestMismatch, JournalFull
     try:
@@ -372,39 +487,86 @@ def execute(station: Station, operation: Any, issuer_id: str) -> dict[str, Any]:
     try:
         station.journal.reserve(op["op_id"], digest)
     except AlreadyClaimed:
-        return _recorded(station.journal.get(op["op_id"]))
+        return op_status(station, op["op_id"])
     except DigestMismatch as exc:
         raise StationRefused("this op_id was used for a different operation", "digest_mismatch") from exc
     except JournalFull as exc:
         raise StationRefused("the station's journal is full", "capacity") from exc
-    progress: dict[str, Any] = {"effect": False, "slot": ""}
+    op_id = op["op_id"]
+    progress: dict[str, Any] = {"slot": ""}
     try:
         with station._acting:
-            if op["kind"] == "launch.request":
-                receipt = _launch(station, op, progress)
-            else:
-                receipt = _wake(station, op, progress)
+            plan = (_launch_plan if op["kind"] == "launch.request" else _wake_plan)(station, op, progress)
+            if "immediate" in plan:
+                receipt = plan["immediate"]
+                station.journal.mark(op_id, "submitted", receipt=receipt)
+                station.journal.mark(op_id, "acknowledged", receipt=receipt)
+                return _reply(op_id, receipt)
+            name = plan["slot"]["slot"]
+            busy = station._inflight.get(name)
+            if busy:
+                # Being started right now by another request: this one IS that
+                # one, and says so; nothing is started twice.
+                receipt = {"same_as": busy, "slot": name}
+                station.journal.mark(op_id, "submitted", receipt=receipt)
+                station.journal.mark(op_id, "acknowledged", receipt=receipt)
+                return op_status(station, op_id)
+            previous = station.slots.get(name) or {}
+            if name not in station.slots.all() and len(station.slots.all()) >= SlotBook.MAX_SLOTS:
+                raise _Outcome("failed", "capacity", "the station holds too many slots")
+            keep = {k: previous[k] for k in ("home", "participant_id", "name", "agent")
+                    if previous.get(k)}
+            station.slots.put(name, {**keep, "agent": plan["slot"]["agent"], "state": "reserved",
+                                     "op_id": op_id, "started_by": "station"})
+            with station._state_lock:
+                station._inflight[name] = op_id
     except _Outcome as outcome:
         receipt = {"state": outcome.state, "class": outcome.error_class,
                    "detail": outcome.detail[:200], "slot": progress["slot"]}
-        station.journal.mark(op["op_id"], "uncertain" if outcome.state == "uncertain" else "failed",
-                             receipt=receipt, error_class=outcome.error_class or outcome.state)
-        return _reply(op["op_id"], receipt)
+        station.journal.mark(op_id, "failed", receipt=receipt,
+                             error_class=outcome.error_class or outcome.state)
+        return _reply(op_id, receipt)
+    threading.Thread(target=_carry_out, args=(station, op_id, plan), daemon=True,
+                     name=f"collab-station-{name}").start()
+    return _reply(op_id, {"state": "reserved", "slot": name})
+
+
+def _carry_out(station: Station, op_id: str, plan: dict[str, Any]) -> None:
+    """The effect, on the slot's worker. Every ending is recorded; none raises."""
+    name = plan["slot"]["slot"]
+    progress = {"effect": False}
+    try:
+        with station.slot_lock(name):
+            receipt = _start_slot(station, plan, progress=progress, op_id=op_id)
+        station.journal.mark(op_id, "acknowledged", receipt=receipt)
+        station.arrange_if_changed(force=True)
+    except _Outcome as outcome:
+        _record_end(station, op_id, name, outcome.state, outcome.error_class, outcome.detail,
+                    effect=progress["effect"])
     except Exception as exc:                                  # noqa: BLE001
         # After an effect began, nobody can say what happened: uncertain.
         # Before it, nothing happened and a new attempt is safe: failed.
-        state = "uncertain" if progress["effect"] else "failed"
-        logger.warning("%s %s failed (%s)", op["kind"], op["op_id"], type(exc).__name__)
-        receipt = {"state": state, "class": "other", "slot": progress["slot"],
-                   "detail": type(exc).__name__}
-        station.journal.mark(op["op_id"], state, receipt=receipt, error_class="other")
-        return _reply(op["op_id"], receipt)
-    receipt.pop("effect", None)
-    if station.journal.get(op["op_id"]).state == "reserved":
-        station.journal.mark(op["op_id"], "submitted", receipt=receipt)
-    # At once: a `submitted` entry is moved to uncertain by a later recover.
-    station.journal.mark(op["op_id"], "acknowledged", receipt=receipt)
-    return _reply(op["op_id"], receipt)
+        logger.warning("launch %s failed (%s)", op_id, type(exc).__name__)
+        _record_end(station, op_id, name, "uncertain" if progress["effect"] else "failed",
+                    "other", type(exc).__name__, effect=progress["effect"])
+    finally:
+        with station._state_lock:
+            if station._inflight.get(name) == op_id:
+                del station._inflight[name]
+
+
+def _record_end(station: Station, op_id: str, slot: str, state: str, error_class: str,
+                detail: str, *, effect: bool) -> None:
+    earlier = getattr(station.journal.get(op_id), "receipt", None) or {}
+    receipt = {**{k: earlier[k] for k in ("backend", "socket") if k in earlier},
+               "state": state, "class": error_class, "detail": detail[:200], "slot": slot}
+    with contextlib.suppress(Exception):
+        station.journal.mark(op_id, "uncertain" if state == "uncertain" else "failed",
+                             receipt=receipt, error_class=error_class or state)
+    entry = station.slots.get(slot) or {}
+    if entry.get("op_id") == op_id and not station.slots.alive(entry):
+        station.slots.put(slot, {**entry, "state": state, "class": error_class,
+                                 "detail": detail[:200]})
 
 
 def _settings() -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]]]:
@@ -436,7 +598,9 @@ def _choose_slot(station: Station, body: dict[str, Any]) -> dict[str, Any]:
     # requested additional participants receive distinct identities»).
     short = team_settings.DEFAULT_PROGRAMS[kind].split("-")[0]
     taken = set(station.slots.all()) | {s["slot"] for s in team}
-    number = next(n for n in range(1, 100) if f"{short}-{n}" not in taken)
+    number = next((n for n in range(1, 100) if f"{short}-{n}" not in taken), None)
+    if number is None:
+        raise _Outcome("failed", "capacity", f"no free name for another {kind}")
     return {"slot": f"{short}-{number}", "agent": kind, "launch": "on_demand",
             "wake_on": list(team_settings.DEFAULT_WAKE_ON)}
 
@@ -585,15 +749,23 @@ def run_bounded(argv: list[str], *, env: dict[str, str], cwd: str,
 
 def _pane_command(identity: Any, socket_path: str) -> str:
     """What the pane runs now, read from its own tmux server, once it is not the trampoline."""
+    import shlex
     import subprocess
     from .. import wake
+    from ..source_command import run as run_command
     deadline = time.monotonic() + SETTLE_SECONDS
     what = ""
     while time.monotonic() < deadline:
-        done = subprocess.run(["tmux", "-S", socket_path, "display-message", "-p", "-t",
-                               identity.pane, "#{pane_current_command}"],
-                              capture_output=True, text=True, timeout=5, check=False)
-        what = (done.stdout or "").strip()
+        # Through the same bounded runner the tmux backend uses: a deadline,
+        # and a cap on what is read back.
+        try:
+            done = run_command("exec " + shlex.join(["tmux", "-S", socket_path, "display-message",
+                                                    "-p", "-t", identity.pane,
+                                                    "#{pane_current_command}"]),
+                               timeout=5, max_bytes=4096)
+            what = (done.stdout or "").strip()
+        except (OSError, subprocess.SubprocessError):
+            what = ""
         if what and what not in wake.SHELLS and what != "env":
             return what
         time.sleep(0.1)
@@ -631,13 +803,11 @@ def _open(station: Station, backend: Any, slot: str, argv: list[str], env: dict[
     return result.identity
 
 
-def _start_slot(station: Station, slot: dict[str, Any], *, profile: Any | None,
-                progress: dict[str, Any], op_id: str) -> dict[str, Any]:
-    """Enrol (unless `profile` exists), open, stamp, arm. The effect itself."""
+def _resolve(station: Station, slot: dict[str, Any]) -> dict[str, Any]:
+    """Everything a launch needs, checked BEFORE any effect: argv from this
+    machine's settings, an installed CLI, a drivable terminal, the local route."""
     import shutil
     from .. import team_settings
-    from ..worker import Store
-    from . import workspace
     _team, profiles = _settings()
     try:
         launch = team_settings.profile_for(slot, profiles)
@@ -654,10 +824,30 @@ def _start_slot(station: Station, slot: dict[str, Any], *, profile: Any | None,
     cwd = os.path.expanduser(launch.get("cwd") or repo or str(Path.home()))
     if not os.path.isdir(cwd):
         raise _Outcome("unavailable", "other", f"the slot's working directory is gone: {cwd}")
+    return {"slot": slot, "argv": argv, "cwd": cwd, "link": link, "repo": repo,
+            "backend": backend, "launch": launch}
+
+
+def _start_slot(station: Station, plan: dict[str, Any], *, progress: dict[str, Any],
+                op_id: str) -> dict[str, Any]:
+    """Enrol (unless the slot has a participant), open, stamp, arm. The effect itself."""
+    from ..config import SessionProfile
+    from ..worker import Store
+    from . import workspace
+    slot, backend = plan["slot"], plan["backend"]
     name = slot["slot"]
-    station.journal.mark(op_id, "submitted", receipt={"slot": name, "stage": "effect"})
+    previous = station.slots.get(name) or {}
+    profile = None
+    if previous.get("home"):
+        profile = SessionProfile.load_from(Path(previous["home"]) / "sessions" / station.session_id)
+    # The receipt names the slot AND the terminal server, so a reconciliation
+    # after a crash looks for the pane where it was opened, not wherever the
+    # next CLI happens to be.
+    station.journal.mark(op_id, "submitted", receipt={
+        "slot": name, "stage": "effect", "backend": getattr(backend, "name", ""),
+        "socket": getattr(backend, "socket", "")})
     progress["effect"] = True
-    home = Path(profile.home) if profile is not None else _slot_home(repo, station.session_id, name)
+    home = Path(profile.home) if profile is not None else _slot_home(plan["repo"], station.session_id, name)
     env = _child_env(home, station.session_id, name, slot["agent"])
     if profile is None:
         enrol_env = dict(env)
@@ -665,47 +855,60 @@ def _start_slot(station: Station, slot: dict[str, Any], *, profile: Any | None,
             # The participant's daemon runs the tmux wake recipe; TMUX names
             # the server that recipe must reach.
             enrol_env["TMUX"] = f"{backend.socket},0,0"
-        profile = _enrol(station, name, home, link, enrol_env, cwd)
+        profile = _enrol(station, name, home, plan["link"], enrol_env, plan["cwd"])
+    station.slots.put(name, {**(station.slots.get(name) or {}), "home": str(home),
+                             "participant_id": profile.participant_id, "name": profile.name})
     # R3.8: the new participant's worker runs on its own CLI, recorded at
     # enrolment by the one process that knows which CLI it is about to start.
     Store(profile.dir).bind_participant(slot["agent"])
-    identity = _open(station, backend, name, argv, env, cwd)
+    identity = _open(station, backend, name, plan["argv"], env, plan["cwd"])
     if not station.slots.alive({"stamp": identity.stamp}):
-        raise _Outcome("failed", "missing_cli", f"{argv[0]} exited as soon as it started")
-    station.slots.put(name, {"agent": slot["agent"], "participant_id": profile.participant_id,
-                             "name": profile.name, "home": str(home), "stamp": identity.stamp,
-                             "window": identity.to_dict(), "started_by": "station", "op_id": op_id})
+        raise _Outcome("failed", "missing_cli", f"{plan['argv'][0]} exited as soon as it started")
+    station.slots.put(name, {**(station.slots.get(name) or {}), "state": "started",
+                             "stamp": identity.stamp, "window": identity.to_dict()})
     _arm_wake(station, profile, identity)
     workspace.record(profile, source="station")
+    if plan.get("start_daemon"):
+        from .daemon_files import is_running
+        if not is_running(profile):
+            try:
+                from .onboard import spawn_daemon
+                spawn_daemon(profile, follow=False)
+            except Exception as exc:                          # noqa: BLE001
+                # The CLI runs; its listener did not start. Said, not hidden,
+                # and not «uncertain»: what happened is known.
+                station.slots.put(name, {**(station.slots.get(name) or {}), "state": "started",
+                                         "class": "other",
+                                         "detail": f"its listener did not start ({type(exc).__name__})"})
+                return {"state": "started", "participant_id": profile.participant_id,
+                        "name": profile.name, "slot": name, "class": "other",
+                        "detail": "the agent runs; its listener did not start"}
+    station.slots.put(name, {**(station.slots.get(name) or {}), "state": "joined",
+                             "class": "", "detail": ""})
     return {"state": "joined", "participant_id": profile.participant_id, "name": profile.name,
             "slot": name, "window": identity.to_dict()}
 
 
-def _launch(station: Station, op: dict[str, Any], progress: dict[str, Any]) -> dict[str, Any]:
+def _launch_plan(station: Station, op: dict[str, Any], progress: dict[str, Any]) -> dict[str, Any]:
     slot = _choose_slot(station, op["body"])
     progress["slot"] = slot["slot"]
     if slot["launch"] == "disabled":
         raise _Outcome("failed", "denied", f"slot {slot['slot']} is disabled on this machine")
     current = station.slots.get(slot["slot"])
     if current and station.slots.alive(current):
-        # Concurrent starts, a retry with a new op_id, a slot an agent adopted:
-        # the running one IS the answer. No second process, ever.
-        return {"state": "joined", "participant_id": current.get("participant_id", ""),
-                "name": current.get("name", ""), "slot": slot["slot"], "effect": False,
-                "detail": "already running"}
-    if slot["launch"] == "attach":
+        # A retry with a new op_id, a slot an agent adopted, a window stop
+        # could not close: the running one IS the answer. No second process.
+        return {"immediate": {"state": "joined", "participant_id": current.get("participant_id", ""),
+                              "name": current.get("name", ""), "slot": slot["slot"],
+                              "detail": "already running"}}
+    if slot["launch"] == "attach" and not station._inflight.get(slot["slot"]):
         raise _Outcome("needs_local_action", "",
                        f"slot {slot['slot']} is attach-only: start it yourself, then `collab start`")
-    profile = None
-    if current and current.get("home"):
-        from ..config import SessionProfile
-        profile = SessionProfile.load_from(Path(current["home"]) / "sessions" / station.session_id)
-    return _start_slot(station, slot, profile=profile, progress=progress, op_id=op["op_id"])
+    return _resolve(station, slot)
 
 
-def _wake(station: Station, op: dict[str, Any], progress: dict[str, Any]) -> dict[str, Any]:
+def _wake_plan(station: Station, op: dict[str, Any], progress: dict[str, Any]) -> dict[str, Any]:
     from .. import team_settings
-    from ..config import SessionProfile
     participant = op["target"]["participant"]
     entry = station.slots.find_participant(participant)
     if entry is None:
@@ -715,9 +918,9 @@ def _wake(station: Station, op: dict[str, Any], progress: dict[str, Any]) -> dic
                        "that participant has no slot on this machine's station")
     progress["slot"] = entry["slot"]
     if station.slots.alive(entry):
-        return {"state": "joined", "participant_id": participant, "slot": entry["slot"],
-                "name": entry.get("name", ""), "effect": False,
-                "detail": "running; the brief arrives as a direct message"}
+        return {"immediate": {"state": "joined", "participant_id": participant, "slot": entry["slot"],
+                              "name": entry.get("name", ""),
+                              "detail": "running; the brief arrives as a direct message"}}
     team, profiles = _settings()
     slot = next((s for s in team if s["slot"] == entry["slot"]), None) or {
         "slot": entry["slot"], "agent": entry.get("agent", ""), "launch": "on_demand"}
@@ -730,15 +933,9 @@ def _wake(station: Station, op: dict[str, Any], progress: dict[str, Any]) -> dic
     if not unattended:
         raise _Outcome("needs_local_action", "",
                        f"{entry['slot']} is stopped and its profile does not allow an unattended start")
-    profile = SessionProfile.load_from(Path(entry["home"]) / "sessions" / station.session_id)
-    if profile is None:
+    if not entry.get("home"):
         raise _Outcome("unavailable", "stale_target", "the slot's participant state is gone")
-    receipt = _start_slot(station, slot, profile=profile, progress=progress, op_id=op["op_id"])
-    from .daemon_files import is_running
-    if not is_running(profile):
-        from .onboard import spawn_daemon
-        spawn_daemon(profile, follow=False)
-    return receipt
+    return {**_resolve(station, slot), "start_daemon": True}
 
 
 def reconcile_uncertain(station: Station) -> list[dict[str, Any]]:
@@ -760,6 +957,12 @@ def reconcile_uncertain(station: Station) -> list[dict[str, Any]]:
         slot = (entry.receipt or {}).get("slot")
         if not slot:
             continue
+        where = (entry.receipt or {}).get("socket", "")
+        if where != getattr(backend, "socket", "") or (entry.receipt or {}).get(
+                "backend", backend.name) != backend.name:
+            # Opened on another terminal server (or one the receipt does not
+            # name): this server's panes prove nothing about it either way.
+            continue
         panes = [m for m in marked if m.session == station.session_id and m.slot == slot]
         if not panes:
             station.journal.resolve(entry.op_id, "failed",
@@ -777,17 +980,21 @@ def reconcile_uncertain(station: Station) -> list[dict[str, Any]]:
     return settled
 
 
-def reap_owned(station: Station) -> list[str]:
+def reap_owned(station: Station) -> tuple[list[str], list[str]]:
     """Close the windows and stop the daemons this station started — only those.
 
-    Each window is closed through the backend, which re-verifies its identity
-    first; an attached agent (`started_by: attached`) is never touched.
+    Returns (reaped, orphaned). Each window is closed through the backend,
+    which re-verifies its identity first; an attached agent is never touched.
+    A slot whose agent is still running and whose window could not be closed
+    — no terminal handed over, a close the backend refused — is NOT forgotten:
+    it stays, marked `orphaned`, so the next launch finds it running rather
+    than starting a second one beside it.
     """
     from ..config import SessionProfile
     from . import daemon as participant_daemon
     from .terminal_backend import WindowIdentity
     backend = station.backend()
-    reaped = []
+    reaped, orphaned = [], []
     for slot, entry in station.slots.all().items():
         if entry.get("started_by") != "station":
             continue
@@ -795,6 +1002,16 @@ def reap_owned(station: Station) -> list[str]:
         if isinstance(window, dict) and getattr(backend, "automation", False):
             with contextlib.suppress(Exception):
                 backend.close(WindowIdentity.from_dict(window))
+            # Closing a pane signals its process; the process's exit follows
+            # by a few milliseconds. Waited for, bounded, before judging it.
+            deadline = time.monotonic() + CLOSE_WAIT
+            while station.slots.alive(entry) and time.monotonic() < deadline:
+                time.sleep(0.05)
+        if station.slots.alive(entry):
+            station.slots.put(slot, {**entry, "state": "orphaned",
+                                     "detail": "stop could not close its window; it is still running"})
+            orphaned.append(slot)
+            continue
         if entry.get("home"):
             profile = SessionProfile.load_from(Path(entry["home"]) / "sessions" / station.session_id)
             if profile is not None:
@@ -802,7 +1019,7 @@ def reap_owned(station: Station) -> list[str]:
                     participant_daemon.stop(profile)
         station.slots.remove(slot)
         reaped.append(slot)
-    return reaped
+    return reaped, orphaned
 
 
 def main(session_id: str) -> int:

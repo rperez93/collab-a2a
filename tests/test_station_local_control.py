@@ -214,7 +214,10 @@ def test_another_users_connection_is_closed_unread(server, monkeypatch):
     sock.connect(str(server.path))
     sock.settimeout(5)
     try:
-        sock.sendall(b'{"v":1,"op":"ping","session":"s_bounds"}\n')
+        try:
+            sock.sendall(b'{"v":1,"op":"ping","session":"s_bounds"}\n')
+        except (BrokenPipeError, ConnectionResetError):
+            pass                                   # closed before we finished: also the point
         try:
             answered = sock.recv(100)
         except ConnectionResetError:              # closed with our line unread
@@ -382,3 +385,29 @@ def test_an_idle_station_costs_under_the_plans_budget(stations):
     rss = _proc_rss_mb(pid)
     assert spent / 3.0 < 0.002 + 0.01 / 3.0, f"idle station used {spent:.3f}s in 3s"
     assert rss < 40, f"idle station holds {rss:.1f} MB"
+
+
+def test_a_reset_from_a_busy_station_is_a_station_error_not_an_oserror(server, monkeypatch):
+    """Review finding 6: a busy station closes a connection past its cap, and
+    the client saw a raw ConnectionResetError; `ensure` handed it to the user."""
+    def reset(*args, **kwargs):
+        raise ConnectionResetError(104, "Connection reset by peer")
+
+    monkeypatch.setattr(station_ipc, "read_line", reset)
+    with pytest.raises(StationError) as caught:
+        StationClient("s_bounds")._call("ping")
+    assert caught.value.kind == "unavailable"
+    monkeypatch.undo()
+
+    class Resetting(socket.socket):
+        def recv(self, *a, **k):
+            raise ConnectionResetError(104, "Connection reset by peer")
+
+    sock = Resetting(socket.AF_UNIX, socket.SOCK_STREAM)
+    sock.connect(str(server.path))
+    try:
+        with pytest.raises(StationError) as caught:
+            station_ipc.read_line(sock, 100, time.monotonic() + 1)
+        assert caught.value.kind == "unavailable"
+    finally:
+        sock.close()

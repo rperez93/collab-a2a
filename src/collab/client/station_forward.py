@@ -3,20 +3,28 @@
 The hub records `launch.request` and `wake.request` and delivers them, as op
 events, to participants that advertised orchestration. It executes nothing. On
 the machine that owns the request, the ISSUER's own daemon — exactly one
-process, so the status is reported once — forwards the operation to this
-user's station over its private socket, and submits the resulting
-`launch.status` / `wake.status` with its own token.
+process, so each status is reported once — hands the operation to this user's
+station over its private socket and submits `launch.status` / `wake.status`
+with its own token AS THE STATE CHANGES: the station replies `reserved` at
+once and carries the launch out on a worker, and this side follows it through
+`status(op_id)` until it ends.
 
-The station decides; this only carries. It never starts the station either: a
-daemon has no terminal to hand it, and a station started without one could
-launch nothing. No station running is reported as `unavailable`.
+THE FEED IS NOT THE JOURNAL. An op event is recorded in the inbox before it is
+forwarded, and a daemon that dies in between would never forward it — the
+feed resumes after it. So forwarding runs as a CATCH-UP over the inbox from a
+persisted cursor (`station-forward.json`), on every op event, at start, after
+every reconnect and on the heartbeat. The cursor moves past an op only AFTER
+the station acknowledged its reservation; a repeat is harmless, because the
+station's journal claims an op_id once and answers a repeat from its record.
 
-REPLAYS ARE EXPECTED. A reconnecting feed replays op events, so the same
-operation reaches this code again. The station answers a repeated op_id from
-its journal without acting; the status op_id is DERIVED from the request's, so
-the hub answers the repeated status from its ledger; and the brief, the one
-thing that is not naturally idempotent, is sent at most once per request,
-remembered in `station-briefs.json`.
+It never starts the station: a daemon has no terminal to hand it. No station
+yet is not reported — the request stays behind the cursor and is handed over
+when one is running (the CLI that issued it starts it).
+
+REPLAYS ARE EXPECTED. Status op_ids are DERIVED from the request and the state,
+so a transition reported twice is answered by the hub from its ledger. The
+brief, the one effect that is not naturally idempotent, is single-flight per
+request (a lock) and remembered once sent.
 """
 from __future__ import annotations
 
@@ -24,108 +32,263 @@ import contextlib
 import hashlib
 import json
 import logging
+import threading
+import time
 from pathlib import Path
 from typing import Any
 
 logger = logging.getLogger(__name__)
 
-#: Request op_ids whose brief was delivered, kept per participant. A request
+STATUS_OF = {"launch.request": "launch.status", "wake.request": "wake.status"}
+IN_FLIGHT = ("reserved", "started", "submitted", "requested")
+
+#: Bounded state: briefed and watched requests kept per participant. A request
 #: lives at most `orchestration_schema.TTL_MAX`; 512 is far past what one
 #: participant issues in that time.
-MAX_BRIEFS = 512
+MAX_KEPT = 512
 
-STATUS_OF = {"launch.request": "launch.status", "wake.request": "wake.status"}
+#: Attempts at one status submission when the hub gave no answer. The SAME op
+#: each time (its id is derived), so a late first attempt and a retry are one.
+SUBMIT_ATTEMPTS = 3
+
+#: How often a launch in flight is asked about, and for how long in all: the
+#: station's own `LAUNCH_DEADLINE` plus a margin for the exchange itself.
+FOLLOW_EVERY = 0.5
+FOLLOW_FOR = 120.0
+
+_locks: dict[str, threading.Lock] = {}
+_locks_guard = threading.Lock()
+_following: set[str] = set()
 
 
-def status_op_id(request_op_id: str) -> str:
-    """The same status op_id for the same request, from any retry or replay."""
-    return "op_" + hashlib.sha256(f"status:{request_op_id}".encode()).hexdigest()[:32]
+def _lock_for(key: str) -> threading.Lock:
+    with _locks_guard:
+        return _locks.setdefault(key, threading.Lock())
+
+
+def status_op_id(request_op_id: str, state: str = "") -> str:
+    """The same status op_id for the same request and state, from any retry or replay."""
+    return "op_" + hashlib.sha256(f"status:{request_op_id}:{state}".encode()).hexdigest()[:32]
 
 
 def status_operation(op: dict[str, Any], result: dict[str, Any]) -> dict[str, Any]:
     from .. import orchestration_schema as schema
     body: dict[str, Any] = {"of": op["op_id"], "state": result.get("state") or "failed"}
     if body["state"] not in schema.LAUNCH_STATES:
-        body["state"] = "failed"
+        body["state"] = "reserved" if body["state"] in IN_FLIGHT else "failed"
     if result.get("participant_id"):
         body["participant"] = str(result["participant_id"])
     if result.get("class") in schema.ERROR_CLASSES:
         body["class"] = result["class"]
     if result.get("detail"):
         body["detail"] = str(result["detail"])[:200]
-    return schema.validate({"op_id": status_op_id(op["op_id"]), "kind": STATUS_OF[op["kind"]],
-                            "session": op["session"], "body": body}, enabled_only=True)
+    return schema.validate({"op_id": status_op_id(op["op_id"], body["state"]),
+                            "kind": STATUS_OF[op["kind"]], "session": op["session"],
+                            "body": body}, enabled_only=True)
 
 
-def _briefs_path(profile) -> Path:
-    return Path(profile.dir) / "station-briefs.json"
+# --- the small persisted state ------------------------------------------------------
+
+def _state_path(profile) -> Path:
+    return Path(profile.dir) / "station-forward.json"
 
 
-def _briefed(profile) -> list[str]:
+def _load(profile) -> dict[str, Any]:
     try:
-        data = json.loads(_briefs_path(profile).read_text(encoding="utf-8"))
+        data = json.loads(_state_path(profile).read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return []
-    return [x for x in data if isinstance(x, str)] if isinstance(data, list) else []
+        data = {}
+    if not isinstance(data, dict):
+        data = {}
+    return {"cursor": int(data.get("cursor") or 0) if str(data.get("cursor", "0")).isdigit() else 0,
+            "briefed": [x for x in data.get("briefed") or [] if isinstance(x, str)],
+            "watching": {k: v for k, v in (data.get("watching") or {}).items()
+                         if isinstance(k, str) and isinstance(v, dict)},
+            "reported": {k: v for k, v in (data.get("reported") or {}).items()
+                         if isinstance(k, str) and isinstance(v, str)}}
 
 
-def _remember_brief(profile, op_id: str) -> None:
+def _save(profile, data: dict[str, Any]) -> None:
     from ..atomic import discard, scratch
-    done = [x for x in _briefed(profile) if x != op_id][-(MAX_BRIEFS - 1):] + [op_id]
-    path = _briefs_path(profile)
+    data = {**data, "briefed": data["briefed"][-MAX_KEPT:],
+            "watching": dict(list(data["watching"].items())[-MAX_KEPT:]),
+            "reported": dict(list(data["reported"].items())[-MAX_KEPT:])}
+    path = _state_path(profile)
     tmp = scratch(path)
     try:
-        tmp.write_text(json.dumps(done))
+        tmp.write_text(json.dumps(data))
         tmp.chmod(0o600)
         tmp.replace(path)
     finally:
         discard(tmp)
 
 
-def forward(profile, op: dict[str, Any], issuer: str) -> dict[str, Any] | None:
-    """Forward one request this participant issued; report its status. Never raises.
+def _update(profile, change) -> dict[str, Any]:
+    with _lock_for(f"state:{profile.dir}"):
+        data = _load(profile)
+        change(data)
+        _save(profile, data)
+        return data
 
-    Returns the station's result, or None when this daemon is not the one to
-    act (another participant issued it, or it is not a request).
-    """
-    from .. import orchestration_schema as schema
+
+# --- reporting ----------------------------------------------------------------------
+
+def _submit(profile, status: dict[str, Any]) -> bool:
+    """Submit one status, retried with the SAME op when the hub gave no answer."""
+    from .hub_client import HubClient, HubError, OpRefused
+    for attempt in range(SUBMIT_ATTEMPTS):
+        try:
+            with HubClient(profile.url, profile.token) as hub:
+                hub.submit_op(status)
+            return True
+        except OpRefused as exc:
+            logger.warning("the hub refused a %s (%s)", status["kind"], exc.code)
+            return False
+        except (HubError, OSError) as exc:
+            logger.warning("reporting %s failed (%s); attempt %d", status["kind"],
+                           type(exc).__name__, attempt + 1)
+            time.sleep(min(4.0, 1.0 * (2 ** attempt)))
+    return False
+
+
+def _report(profile, op: dict[str, Any], result: dict[str, Any]) -> None:
+    """Report this request's state if it changed; on `joined`, the brief, once."""
     from ..protocol import KIND_CHAT, Envelope
     from .hub_client import HubClient, HubError
+    state = str(result.get("state") or "failed")
+    with _lock_for(f"op:{op['op_id']}"):                 # single flight per request
+        data = _load(profile)
+        if data["reported"].get(op["op_id"]) != state:
+            if _submit(profile, status_operation(op, result)):
+                _update(profile, lambda d: d["reported"].__setitem__(op["op_id"], state))
+        brief = op["body"].get("brief") or ""
+        target = result.get("participant_id") or ""
+        if (brief and target and state == "joined"
+                and op["op_id"] not in _load(profile)["briefed"]):
+            # As a direct message, so the target's existing waker types its
+            # one pointer line. No new typing code anywhere.
+            try:
+                with HubClient(profile.url, profile.token) as hub:
+                    hub.send(Envelope(kind=KIND_CHAT, text=brief, sender=profile.name,
+                                      to=result.get("name") or None, to_id=target))
+                _update(profile, lambda d: d["briefed"].append(op["op_id"]))
+            except (HubError, OSError, ValueError) as exc:
+                logger.warning("the brief for %s was not delivered (%s)", op["op_id"],
+                               type(exc).__name__)
+
+
+def _follow(profile, op: dict[str, Any]) -> None:
+    """Report each transition of a launch in flight until it ends, bounded."""
+    from .station_ipc import StationClient, StationError
+    key = f"{profile.dir}:{op['op_id']}"
+    if key in _following:
+        return
+    _following.add(key)
+    try:
+        deadline = time.monotonic() + FOLLOW_FOR
+        while time.monotonic() < deadline:
+            try:
+                result = StationClient.connect(profile.session_id).status(op_id=op["op_id"])
+            except StationError:
+                time.sleep(FOLLOW_EVERY * 4)
+                continue
+            _report(profile, op, result)
+            if result.get("state") not in IN_FLIGHT:
+                break
+            time.sleep(FOLLOW_EVERY)
+        _update(profile, lambda d: d["watching"].pop(op["op_id"], None))
+    finally:
+        _following.discard(key)
+
+
+def forward(profile, op: dict[str, Any], issuer: str) -> dict[str, Any] | None:
+    """Hand one request this participant issued to the station; report; follow.
+
+    Returns the station's first reply; `{"state": "ignored"}` when this daemon
+    is not the one to act (another participant issued it, it is not a valid
+    request for this session); None ONLY when it could not be handed over (no
+    station yet, no answer) — the caller then keeps it behind its cursor.
+    Never raises.
+    """
+    from .. import orchestration_schema as schema
     from .station_ipc import StationClient, StationError, StationNotRunning, StationRefused
+    ignored = {"state": "ignored"}
     if not isinstance(op, dict) or op.get("kind") not in STATUS_OF:
-        return None
+        return ignored
     if not profile.participant_id or issuer != profile.participant_id:
-        return None
+        return ignored
     try:
         op = schema.validate(op, enabled_only=True)
     except schema.Invalid:
-        return None
+        return ignored
     if op["session"] != profile.session_id:
-        return None
+        return ignored
     try:
         result = StationClient.connect(profile.session_id).execute(op, issuer_id=issuer)
     except StationNotRunning:
-        result = {"op_id": op["op_id"], "state": "unavailable", "class": "other",
-                  "detail": "no station is running on this machine"}
+        return None
     except StationRefused as exc:
         result = {"op_id": op["op_id"], "state": "failed", "class": "denied", "detail": str(exc)}
-    except (StationError, OSError) as exc:
-        result = {"op_id": op["op_id"], "state": "uncertain", "class": "other",
-                  "detail": f"the station did not answer ({type(exc).__name__})"}
+    except (StationError, OSError):
+        return None                     # not handed over: stays behind the cursor
     try:
-        status = status_operation(op, result)
-        with HubClient(profile.url, profile.token) as hub:
-            with contextlib.suppress(HubError):
-                hub.submit_op(status)
-            brief = op["body"].get("brief") or ""
-            target = result.get("participant_id") or ""
-            if (brief and target and result.get("state") == "joined"
-                    and op["op_id"] not in _briefed(profile)):
-                # As a direct message, so the target's existing waker types
-                # its one pointer line. No new typing code anywhere.
-                hub.send(Envelope(kind=KIND_CHAT, text=brief, sender=profile.name,
-                                  to=result.get("name") or None, to_id=target))
-                _remember_brief(profile, op["op_id"])
-    except (HubError, OSError, ValueError) as exc:
+        _report(profile, op, result)
+        if result.get("state") in IN_FLIGHT:
+            _update(profile, lambda d: d["watching"].__setitem__(op["op_id"], op))
+            threading.Thread(target=_follow, args=(profile, op), daemon=True,
+                             name="collab-station-follow").start()
+    except Exception as exc:                                  # noqa: BLE001
         logger.warning("reporting %s failed (%s)", op["kind"], type(exc).__name__)
     return result
+
+
+def catch_up(profile, events: list) -> int:
+    """Forward every request of ours in `events` past the cursor; return the new cursor.
+
+    `events` are inbox envelopes after the cursor, oldest first. The cursor
+    stops at the first request the station did not take (none running yet),
+    so it is handed over on a later pass. Also resumes following requests a
+    previous daemon was watching when it stopped.
+    """
+    from ..protocol import KIND_OP
+    data = _load(profile)
+    for op in list(data["watching"].values()):
+        key = f"{profile.dir}:{op.get('op_id')}"
+        if op.get("op_id") and key not in _following:
+            threading.Thread(target=_follow, args=(profile, op), daemon=True,
+                             name="collab-station-follow").start()
+    cursor = data["cursor"]
+    for env in events:
+        if env.seq is None or env.seq <= cursor:
+            continue
+        body = env.body if isinstance(env.body, dict) else {}
+        op, issuer = body.get("op"), body.get("issuer")
+        mine = (env.kind == KIND_OP and isinstance(op, dict) and op.get("kind") in STATUS_OF
+                and issuer == profile.participant_id)
+        if mine and not _expired(env, op) and forward(profile, op, issuer) is None:
+            break                       # not handed over: keep it behind the cursor
+        cursor = env.seq
+    if cursor != data["cursor"]:
+        _update(profile, lambda d: d.__setitem__("cursor", max(d["cursor"], cursor)))
+    return cursor
+
+
+def _expired(env, op: dict[str, Any]) -> bool:
+    """Past its own lifetime, counted from the hub's stamp on the event.
+
+    A request found by catch-up long after it was made — a daemon that was
+    down for an hour — must not launch anything now. Read from the event's
+    hub timestamp; in M1 the hub and this daemon share a machine and a clock.
+    """
+    from calendar import timegm
+    from .. import orchestration_schema as schema
+    try:
+        made = timegm(time.strptime(str(env.ts), "%Y-%m-%dT%H:%M:%SZ"))
+        ttl = int(op.get("ttl_seconds") or schema.TTL_DEFAULT)
+    except (ValueError, TypeError, OverflowError):
+        return False
+    return time.time() > made + min(max(ttl, schema.TTL_MIN), schema.TTL_MAX)
+
+
+def cursor(profile) -> int:
+    return _load(profile)["cursor"]

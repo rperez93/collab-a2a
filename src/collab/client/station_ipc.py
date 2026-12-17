@@ -174,7 +174,7 @@ def _runtime_dir() -> Path:
     return private_dir(Path("/tmp") / f"collab-{uid}")
 
 
-def socket_path(session_id: str) -> Path:
+def socket_path(session_id: str, *, create: bool = True) -> Path:
     """Where the station listens: in its directory, or a short private one.
 
     `AF_UNIX` paths have a hard length limit, and a state directory under a
@@ -183,22 +183,35 @@ def socket_path(session_id: str) -> Path:
     name derived from its real directory, so two sessions never collide and
     the client derives the same path without being told.
     """
-    directory = station_dir(session_id)
+    directory = station_dir(session_id, create=create)
     natural = directory / "station.sock"
     if len(os.fsencode(str(natural))) <= MAX_SOCKET_PATH:
         return natural
     digest = hashlib.sha256(os.fsencode(str(directory))).hexdigest()[:24]
+    if not create:
+        uid = os.getuid() if hasattr(os, "getuid") else 0
+        base = os.environ.get("XDG_RUNTIME_DIR") or ""
+        for candidate in ((Path(base) / "collab") if base and Path(base).is_absolute()
+                          and len(os.fsencode(base)) + 7 <= _RUNTIME_MAX else None,
+                          Path("/tmp") / f"collab-{uid}"):
+            if candidate is not None and (candidate / f"st-{digest}.sock").exists():
+                return candidate / f"st-{digest}.sock"
+        return Path("/tmp") / f"collab-{uid}" / f"st-{digest}.sock"
     return _runtime_dir() / f"st-{digest}.sock"
 
 
-def record_path(session_id: str) -> Path:
-    return station_dir(session_id) / "station.json"
+def record_path(session_id: str, *, create: bool = True) -> Path:
+    return station_dir(session_id, create=create) / "station.json"
 
 
 def read_record(session_id: str) -> dict[str, Any]:
-    """The station's own record of itself (pid, stamp, socket), or {}. Bounded."""
+    """The station's own record of itself (pid, stamp, socket), or {}. Bounded.
+
+    A READ: it creates nothing. `workspace.find` asks this for every session
+    it lists, dead ones included, and must leave no directory behind.
+    """
     try:
-        path = record_path(session_id)
+        path = record_path(session_id, create=False)
         fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
         with os.fdopen(fd, "rb") as fh:
             info = os.fstat(fh.fileno())
@@ -246,6 +259,12 @@ def read_line(sock: socket.socket, limit: int, deadline: float) -> bytes:
             chunk = sock.recv(min(4096, limit + 1 - len(buffer)))
         except socket.timeout as exc:
             raise StationError("the exchange took too long", "timeout") from exc
+        except OSError as exc:
+            # A reset is a busy station refusing us (its connection cap) or
+            # one going away: either way not an answer, and never a raw
+            # OSError for a caller that only knows StationError.
+            raise StationError(f"the station dropped the connection ({type(exc).__name__})",
+                               "unavailable") from exc
         if not chunk:
             raise StationError("the other end closed before a whole line", "closed")
         newline = chunk.find(b"\n")
@@ -271,6 +290,9 @@ def send_line(sock: socket.socket, value: dict[str, Any], limit: int, deadline: 
         sock.sendall(data)
     except socket.timeout as exc:
         raise StationError("the exchange took too long", "timeout") from exc
+    except OSError as exc:
+        raise StationError(f"the other end dropped the connection ({type(exc).__name__})",
+                           "unavailable") from exc
 
 
 # --- the server ---------------------------------------------------------------------
@@ -422,10 +444,16 @@ def _exchange(path: Path, request: dict[str, Any], *, deadline_s: float = EXCHAN
             if exc.errno in (errno.ENOENT, errno.ECONNREFUSED, errno.ENOTSOCK):
                 raise StationError("no station is listening", "not_running") from exc
             raise StationError(f"cannot reach the station ({type(exc).__name__})", "unreachable") from exc
-        if not _same_user(sock):
-            raise StationError("the socket is served by another user", "wrong_user")
-        send_line(sock, request, MAX_REQUEST, deadline)
-        raw = read_line(sock, MAX_REPLY, deadline)
+        try:
+            if not _same_user(sock):
+                raise StationError("the socket is served by another user", "wrong_user")
+            send_line(sock, request, MAX_REQUEST, deadline)
+            raw = read_line(sock, MAX_REPLY, deadline)
+        except OSError as exc:
+            # Whatever the socket says past connect is the station's state,
+            # not the caller's problem: one exception family for every caller.
+            raise StationError(f"the station dropped the connection ({type(exc).__name__})",
+                               "unavailable") from exc
     finally:
         with contextlib.suppress(OSError):
             sock.close()
@@ -448,8 +476,9 @@ class StationClient:
     """
 
     def __init__(self, session_id: str) -> None:
+        # Creates nothing: `connect` is a look, and a look leaves no directory.
         self.session_id = check_session_id(session_id)
-        self.path = socket_path(session_id)
+        self.path = socket_path(session_id, create=False)
 
     # -- attach / start ---------------------------------------------------------
 
@@ -475,6 +504,7 @@ class StationClient:
         automation». A detached station has no tty and must never decide it.
         """
         directory = station_dir(session_id)
+        socket_path(session_id)             # the private runtime directory, when one is needed
         try:
             client = cls.connect(session_id)
         except StationNotRunning:
@@ -529,8 +559,11 @@ class StationClient:
     def ping(self) -> dict[str, Any]:
         return self._call("ping")
 
-    def status(self) -> dict[str, Any]:
-        return self._call("status")
+    def status(self, op_id: str = "") -> dict[str, Any]:
+        """The whole station, or — with `op_id` — one request's CURRENT state,
+        cheaply: `{"op_id", "state", "slot"?, "participant_id"?, "name"?,
+        "class"?, "detail"?}`."""
+        return self._call("status", op_id=op_id) if op_id else self._call("status")
 
     def execute(self, op: dict[str, Any], *, issuer_id: str) -> dict[str, Any]:
         return self._call("execute", operation=op, issuer_id=issuer_id)
