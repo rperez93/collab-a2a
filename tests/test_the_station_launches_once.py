@@ -1177,3 +1177,50 @@ def test_the_signal_goes_through_a_pidfd_held_on_the_verified_process(station, m
     finally:
         if child.poll() is None:
             child.kill(); child.wait()
+
+
+def test_a_slow_trace_setting_read_does_not_hold_the_station_lock(station, monkeypatch):
+    """E1: a trace inside `_acting` could refresh its setting cache — a layered
+    config read — while every other request waited. Here the read takes
+    300 ms (a slow filesystem): the lock is held while a repeat is answered,
+    and a second thread must not wait for the read. Measured: the lock was
+    held 301 ms before (the read inside it), 0.9–1.1 ms after."""
+    from collab import diagnostics
+    op = _launch({"slot": "builder"})
+    _execute(station, op)
+    calls = {"n": 0}
+
+    def slow_setting():
+        calls["n"] += 1
+        if calls["n"] > 1:              # the read the duplicate's record would make
+            time.sleep(0.3)
+        return False
+
+    monkeypatch.setattr(diagnostics, "tracing_enabled", slow_setting)
+    holds = []
+    real_lock = station._acting
+
+    class Timed:
+        def __enter__(self):
+            real_lock.acquire()
+            self.at = time.monotonic()
+            return self
+
+        def __exit__(self, *exc):
+            holds.append(time.monotonic() - self.at)
+            real_lock.release()
+            return False
+
+        def acquire(self, *a, **k):
+            return real_lock.acquire(*a, **k)
+
+        def release(self):
+            return real_lock.release()
+
+    station._acting = Timed()
+    try:
+        assert _execute(station, op, wait=False)["state"] == "joined"   # answered from the record
+    finally:
+        station._acting = real_lock
+    assert calls["n"] >= 2, "the duplicate's record never asked for the setting"
+    assert max(holds) < 0.1, f"the station lock was held {max(holds) * 1000:.0f} ms"

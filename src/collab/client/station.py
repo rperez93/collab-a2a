@@ -639,109 +639,122 @@ def execute(station: Station, operation: Any, issuer_id: str, *,
     # launches used, each pass, and make 19. Everything here is fast — no
     # child, no window — so holding the lock keeps every reply within the
     # exchange deadline.
-    with station._acting:
-        try:
-            entry = station.journal.get(op_id)
-        except Exception as exc:                              # noqa: BLE001
-            return {"op_id": op_id, "state": "failed", "class": "other",
-                    "detail": f"the station's journal cannot be read ({type(exc).__name__})"}
-        if entry is not None and entry.digest != digest:
-            raise StationRefused("this op_id was used for a different operation", "digest_mismatch")
-        if entry is not None or op_id in station._abandoned:
-            receipt = (entry.receipt or {}) if entry else {}
-            refused_before_any_effect = (entry is not None and entry.state == "failed"
-                                         and not ({"backend", "window", "home"} & set(receipt)))
-            if not refused_before_any_effect:
-                op_trace.duplicate(op_id, of=op_id, kind=op["kind"])
+    # TRACES WAIT UNTIL THE LOCK IS LET GO (review E1). A trace may refresh its
+    # one-second setting cache — a layered config read — and inside `_acting`
+    # that read held every concurrent request on a slow filesystem. So the
+    # records decided inside are queued here and written after it.
+    deferred: list[tuple[Any, tuple, dict]] = []
+
+    def emit(fn, *args, **kwargs) -> None:
+        deferred.append((fn, args, kwargs))
+
+    try:
+        with station._acting:
+            try:
+                entry = station.journal.get(op_id)
+            except Exception as exc:                              # noqa: BLE001
+                return {"op_id": op_id, "state": "failed", "class": "other",
+                        "detail": f"the station's journal cannot be read ({type(exc).__name__})"}
+            if entry is not None and entry.digest != digest:
+                raise StationRefused("this op_id was used for a different operation", "digest_mismatch")
+            if entry is not None or op_id in station._abandoned:
+                receipt = (entry.receipt or {}) if entry else {}
+                refused_before_any_effect = (entry is not None and entry.state == "failed"
+                                             and not ({"backend", "window", "home"} & set(receipt)))
+                if not refused_before_any_effect:
+                    emit(op_trace.duplicate, op_id, of=op_id, kind=op["kind"])
+                    return op_status(station, op_id)
+                # A REFUSAL is not an outcome to replay. Nothing was started, so
+                # the same request asked again («retry with --request») is checked
+                # again: the listener may be up now, the slot enabled, the program
+                # installed, the pause lifted.
+            # S2.9: every layer, narrowest winning, NOW — not as it was when the
+            # hub recorded the request. A refusal here reserves nothing.
+            from .execution_policy import check_dispatch
+            consent_dir = None
+            if op["kind"] == "wake.request":
+                holder = station.slots.find_participant(op["target"]["participant"]) or {}
+                if holder.get("home"):
+                    consent_dir = Path(holder["home"]) / "sessions" / station.session_id
+            verdict = check_dispatch(op, profile_dir=consent_dir, station_dir=station.dir,
+                                     session_policy=session_policy, launches=launches_counted(station))
+            if not verdict:
+                detail = f"{verdict.code}: {verdict.reason}" + (f" ({verdict.layer})" if verdict.layer else "")
+                # A policy refusal reserves nothing and is journaled nowhere: this
+                # record IS its only trace, so there is no settle to wait for.
+                emit(op_trace.refused, op, "failed", "denied")
+                return {"op_id": op_id, "state": "failed", "class": "denied", "detail": detail[:200]}
+            try:
+                station.journal.reserve(op_id, digest, attempt=(entry.attempt + 1) if entry else 1)
+            except AlreadyClaimed:
                 return op_status(station, op_id)
-            # A REFUSAL is not an outcome to replay. Nothing was started, so
-            # the same request asked again («retry with --request») is checked
-            # again: the listener may be up now, the slot enabled, the program
-            # installed, the pause lifted.
-        # S2.9: every layer, narrowest winning, NOW — not as it was when the
-        # hub recorded the request. A refusal here reserves nothing.
-        from .execution_policy import check_dispatch
-        consent_dir = None
-        if op["kind"] == "wake.request":
-            holder = station.slots.find_participant(op["target"]["participant"]) or {}
-            if holder.get("home"):
-                consent_dir = Path(holder["home"]) / "sessions" / station.session_id
-        verdict = check_dispatch(op, profile_dir=consent_dir, station_dir=station.dir,
-                                 session_policy=session_policy, launches=launches_counted(station))
-        if not verdict:
-            detail = f"{verdict.code}: {verdict.reason}" + (f" ({verdict.layer})" if verdict.layer else "")
-            # A policy refusal reserves nothing and is journaled nowhere: this
-            # record IS its only trace, so there is no settle to wait for.
-            op_trace.refused(op, "failed", "denied")
-            return {"op_id": op_id, "state": "failed", "class": "denied", "detail": detail[:200]}
-        try:
-            station.journal.reserve(op_id, digest, attempt=(entry.attempt + 1) if entry else 1)
-        except AlreadyClaimed:
-            return op_status(station, op_id)
-        except DigestMismatch as exc:
-            raise StationRefused("this op_id was used for a different operation", "digest_mismatch") from exc
-        except JournalFull as exc:
-            raise StationRefused("the station's journal is full", "capacity") from exc
-        except Exception as exc:                              # noqa: BLE001
-            return {"op_id": op_id, "state": "failed", "class": "other",
-                    "detail": f"the station's journal cannot be written ({type(exc).__name__})"}
-        try:
-            plan = (_launch_plan if op["kind"] == "launch.request" else _wake_plan)(station, op, progress)
-            if "immediate" in plan:
-                receipt = plan["immediate"]
-                station.journal.mark(op_id, "submitted", receipt=receipt)
-                station.journal.mark(op_id, "acknowledged", receipt=receipt)
+            except DigestMismatch as exc:
+                raise StationRefused("this op_id was used for a different operation", "digest_mismatch") from exc
+            except JournalFull as exc:
+                raise StationRefused("the station's journal is full", "capacity") from exc
+            except Exception as exc:                              # noqa: BLE001
+                return {"op_id": op_id, "state": "failed", "class": "other",
+                        "detail": f"the station's journal cannot be written ({type(exc).__name__})"}
+            try:
+                plan = (_launch_plan if op["kind"] == "launch.request" else _wake_plan)(station, op, progress)
+                if "immediate" in plan:
+                    receipt = plan["immediate"]
+                    station.journal.mark(op_id, "submitted", receipt=receipt)
+                    station.journal.mark(op_id, "acknowledged", receipt=receipt)
+                    return _reply(op_id, receipt)
+                name = plan["slot"]["slot"]
+                busy = station._inflight.get(name)
+                if busy:
+                    # Being started right now by another request: this one IS that
+                    # one, and says so; nothing is started twice.
+                    emit(op_trace.duplicate, op_id, of=busy, kind=op["kind"])
+                    receipt = {"same_as": busy, "slot": name}
+                    station.journal.mark(op_id, "submitted", receipt=receipt)
+                    station.journal.mark(op_id, "acknowledged", receipt=receipt)
+                    return op_status(station, op_id)
+                previous = station.slots.get(name) or {}
+                if name not in station.slots.all() and len(station.slots.all()) >= SlotBook.MAX_SLOTS:
+                    raise _Outcome("failed", "capacity", "the station holds too many slots")
+                keep = {k: previous[k] for k in ("home", "participant_id", "name", "agent")
+                        if previous.get(k)}
+                station.slots.put(name, {**keep, "agent": plan["slot"]["agent"], "state": "reserved",
+                                         "op_id": op_id, "started_by": "station"})
+                with station._state_lock:
+                    station._inflight[name] = op_id
+            except _Outcome as outcome:
+                receipt = {"state": outcome.state, "class": outcome.error_class,
+                           "detail": outcome.detail[:200], "slot": progress["slot"]}
+                _settle(station, op_id, "failed", receipt, outcome.error_class or outcome.state)
+                # Traced only once the journal holds the ending (review a): a crash
+                # between the two must leave no failure on file for an op whose
+                # journal still says otherwise.
+                emit(op_trace.refused, op, outcome.state, outcome.error_class)
+                # Answered at once and definitively — and SHOWN where the launcher
+                # and the dashboard look, on the slot, unless a running agent holds it.
+                name = progress["slot"]
+                with contextlib.suppress(Exception):
+                    current = station.slots.get(name) if name else None
+                    if name and not (current and station.slots.alive(current)) and not station._inflight.get(name):
+                        station.slots.put(name, {**(current or {}), "state": outcome.state,
+                                                 "class": outcome.error_class, "detail": outcome.detail[:200],
+                                                 "op_id": op_id,
+                                                 "started_by": (current or {}).get("started_by", "station")})
                 return _reply(op_id, receipt)
-            name = plan["slot"]["slot"]
-            busy = station._inflight.get(name)
-            if busy:
-                # Being started right now by another request: this one IS that
-                # one, and says so; nothing is started twice.
-                op_trace.duplicate(op_id, of=busy, kind=op["kind"])
-                receipt = {"same_as": busy, "slot": name}
-                station.journal.mark(op_id, "submitted", receipt=receipt)
-                station.journal.mark(op_id, "acknowledged", receipt=receipt)
-                return op_status(station, op_id)
-            previous = station.slots.get(name) or {}
-            if name not in station.slots.all() and len(station.slots.all()) >= SlotBook.MAX_SLOTS:
-                raise _Outcome("failed", "capacity", "the station holds too many slots")
-            keep = {k: previous[k] for k in ("home", "participant_id", "name", "agent")
-                    if previous.get(k)}
-            station.slots.put(name, {**keep, "agent": plan["slot"]["agent"], "state": "reserved",
-                                     "op_id": op_id, "started_by": "station"})
-            with station._state_lock:
-                station._inflight[name] = op_id
-        except _Outcome as outcome:
-            receipt = {"state": outcome.state, "class": outcome.error_class,
-                       "detail": outcome.detail[:200], "slot": progress["slot"]}
-            _settle(station, op_id, "failed", receipt, outcome.error_class or outcome.state)
-            # Traced only once the journal holds the ending (review a): a crash
-            # between the two must leave no failure on file for an op whose
-            # journal still says otherwise.
-            op_trace.refused(op, outcome.state, outcome.error_class)
-            # Answered at once and definitively — and SHOWN where the launcher
-            # and the dashboard look, on the slot, unless a running agent holds it.
-            name = progress["slot"]
-            with contextlib.suppress(Exception):
-                current = station.slots.get(name) if name else None
-                if name and not (current and station.slots.alive(current)) and not station._inflight.get(name):
-                    station.slots.put(name, {**(current or {}), "state": outcome.state,
-                                             "class": outcome.error_class, "detail": outcome.detail[:200],
-                                             "op_id": op_id,
-                                             "started_by": (current or {}).get("started_by", "station")})
-            return _reply(op_id, receipt)
-        except Exception as exc:                              # noqa: BLE001
-            # Review F5: nothing after a successful reserve may leave the
-            # entry `reserved` under this live station's own stamp — recover()
-            # skips live owners, and every retry would answer «reserved» for
-            # the station's whole life. No effect has begun in this section,
-            # so it is `failed`, and a retry is checked again.
-            logger.warning("%s %s could not be reserved (%s)", op["kind"], op_id, type(exc).__name__)
-            receipt = {"state": "failed", "class": "other", "slot": progress["slot"],
-                       "detail": f"the station could not record it ({type(exc).__name__})"}
-            _settle(station, op_id, "failed", receipt, "other")
-            op_trace.refused(op, "failed", "other")
-            return _reply(op_id, receipt)
+            except Exception as exc:                              # noqa: BLE001
+                # Review F5: nothing after a successful reserve may leave the
+                # entry `reserved` under this live station's own stamp — recover()
+                # skips live owners, and every retry would answer «reserved» for
+                # the station's whole life. No effect has begun in this section,
+                # so it is `failed`, and a retry is checked again.
+                logger.warning("%s %s could not be reserved (%s)", op["kind"], op_id, type(exc).__name__)
+                receipt = {"state": "failed", "class": "other", "slot": progress["slot"],
+                           "detail": f"the station could not record it ({type(exc).__name__})"}
+                _settle(station, op_id, "failed", receipt, "other")
+                emit(op_trace.refused, op, "failed", "other")
+                return _reply(op_id, receipt)
+    finally:
+        for fn, args, kwargs in deferred:
+            fn(*args, **kwargs)
     try:
         threading.Thread(target=_carry_out, args=(station, op_id, plan), daemon=True,
                          name=f"collab-station-{name}").start()
