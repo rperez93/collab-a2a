@@ -89,3 +89,77 @@ def test_resuming_a_session_whose_hub_is_alive_is_refused(tmp_path, monkeypatch)
     finally:
         running.kill()
         running.wait()
+
+
+_RESUME_IN_A_CHILD = r'''
+import io, json, os, sys, time
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+from collab import cli, config
+from collab.server import session as session_mod
+root, sid, go, record = sys.argv[1], sys.argv[2], float(sys.argv[3]), sys.argv[4]
+config.repo_root = lambda cwd=None: Path(root)
+def spawn(cfg, *a, **k):
+    with open(record, "a") as fh:
+        fh.write(json.dumps({"pid": os.getpid(), "port": cfg.port,
+                             "invite": cfg.invite}) + "\n")
+    return 0
+session_mod.spawn_hub = spawn
+real = time
+ticks = iter(range(0, 10_000, 20))
+cli.time = type("T", (), {"time": staticmethod(lambda: real.time() + next(ticks)),
+                          "__getattr__": lambda self, n: getattr(real, n)})()
+while real.time() < go:
+    pass
+out = io.StringIO()
+with redirect_stdout(out), redirect_stderr(out):
+    code = cli.main(["host", "--resume", sid, "--no-daemon", "--no-update-check",
+                     "--no-tunnel"])
+print(code)
+'''
+
+
+def test_two_resumes_started_together_both_spawn_a_hub_on_different_ports(
+        tmp_path, monkeypatch):
+    """KNOWN FAULT, PINNED AS FOUND (lead's open item from M5.6). Two `collab
+    host --resume` of one stopped host, started together, each pass the
+    «already has a running hub» check — neither hub is up yet — and each
+    spawns one, on the port it picked for itself. `hub.lock` makes one of the
+    two hubs exit, but which one hub.json's port names is a race. The invite
+    no longer diverges (M5.6): both resumes agree on one live invite.
+
+    This test states what happens today so a fix has something to turn
+    around: when resume itself becomes single-flight, the spawn count below
+    becomes 1 and this assertion has to be inverted, not deleted.
+    """
+    import json
+    import time as real_time
+
+    import collab
+    from pathlib import Path
+    from collab.server.store import Store
+
+    _setup(tmp_path, monkeypatch)
+    cfg = create_session("alice", 9000)
+    record = tmp_path / "spawned.jsonl"
+    src = str(Path(collab.__file__).resolve().parent.parent)
+    go = real_time.time() + 1.5
+    children = [subprocess.Popen(
+        [sys.executable, "-c", _RESUME_IN_A_CHILD, str(tmp_path), cfg.session_id,
+         str(go), str(record)], cwd=tmp_path, stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE, text=True, env={**os.environ, "PYTHONPATH": src})
+        for _ in range(2)]
+    for child in children:
+        out, err = child.communicate(timeout=120)
+        assert child.returncode == 0, err
+    spawned = [json.loads(line) for line in record.read_text().splitlines()]
+    assert len(spawned) == 2, "the race was not reached; both should have spawned"
+    assert spawned[0]["port"] != spawned[1]["port"], "each picked its own free port"
+    assert spawned[0]["invite"] == spawned[1]["invite"], "M5.6: one invite, not two"
+    on_disk = HubConfig.load(cfg.session_id, cfg.home)
+    assert on_disk.port in {s["port"] for s in spawned}
+    store = Store(cfg.db_path)
+    try:
+        assert store.invite_state(on_disk.invite) == "live"
+    finally:
+        store.close()
