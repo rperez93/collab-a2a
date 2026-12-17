@@ -358,15 +358,16 @@ options:
 
 ```text
 usage: collab task [-h] [--id ID] [--detail DETAIL] [--project ID] [--to NAME]
-                   [--url URL] [--reviewed-sha REVIEWED_SHA]
-                   [--tested-sha TESTED_SHA] [--head-sha HEAD_SHA]
-                   [--check-head] [--number NUMBER] [--files [PATH ...]]
-                   [--room ROOM] [--open] [--json] [--session SESSION]
-                   {propose,claim,update,complete,fail,cancel,list,show,comment,pr,pr-remove,move,release,handoff}
+                   [--result {verified,rejected}] [--note NOTE] [--url URL]
+                   [--reviewed-sha REVIEWED_SHA] [--tested-sha TESTED_SHA]
+                   [--head-sha HEAD_SHA] [--check-head] [--number NUMBER]
+                   [--files [PATH ...]] [--room ROOM] [--open] [--json]
+                   [--session SESSION]
+                   {propose,claim,update,complete,fail,cancel,list,show,comment,pr,pr-remove,move,release,handoff,verify}
                    [title]
 
 positional arguments:
-  {propose,claim,update,complete,fail,cancel,list,show,comment,pr,pr-remove,move,release,handoff}
+  {propose,claim,update,complete,fail,cancel,list,show,comment,pr,pr-remove,move,release,handoff,verify}
   title                 title when proposing, or the text when commenting
 
 options:
@@ -379,6 +380,10 @@ options:
                         state, not the owner, not the batch
   --to NAME             with handoff: who to offer it to; they accept with
                         `collab task claim`
+  --result {verified,rejected}
+                        with verify: whether the reported work holds up
+  --note NOTE           with verify or complete: what you checked, or what is
+                        wrong
   --url URL             with pr/pr-remove: the pull request's url
   --reviewed-sha REVIEWED_SHA
                         with pr: full commit SHA covered by review

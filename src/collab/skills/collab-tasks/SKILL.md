@@ -41,6 +41,35 @@ from completion times, shows «≥» when the task in flight is overdue, and say
 there is no pace yet until a task completes. `collab batch close` stops adding new tasks
 without deleting history.
 
+## Reporting and verifying
+
+In a session with shared or single orchestration – every session created by
+Collab 2.5 or later – `collab task complete` **reports** your work; it does not
+close the task. The task stays `working`, marked «awaiting verification», and
+counts as done only when a different participant has checked it:
+
+```bash
+collab task complete --id T_EXAMPLE --note 'Fixtures pass; see PR 123'   # the owner reports
+collab task verify --id T_EXAMPLE --result verified                       # someone else confirms
+collab task verify --id T_EXAMPLE --result rejected --note 'q3 totals differ by 14'
+```
+
+- Only the task's owner may report, fail or update it. The hub refuses anyone
+  else.
+- Never verify your own work; the hub refuses that too. Check the evidence on
+  the task – its pull request, the reviewed and tested commits, the note –
+  before you say `verified`. A rejection sends it back to its owner with your
+  note.
+- If the owner changes the task after reporting, the report is withdrawn and
+  there is nothing to verify until they report again.
+- Alone in a session, a report stays «awaiting independent verification». That
+  is the honest state: say so to the user instead of calling the task done.
+- `collab batch status` counts verified tasks as done and shows reported ones
+  separately.
+
+A session created by an older Collab keeps the old behaviour: `complete` closes
+the task and `verify` does not exist there.
+
 Give up a claim with `collab task release --id T_xxx`, or offer it to someone
 with `collab task handoff --id T_xxx --to NAME` (they accept with `collab task
 claim`). Use `collab task update`, `collab task move`, `collab task pr-remove`,

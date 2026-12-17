@@ -412,6 +412,16 @@ class HubClient:
             payload["to"] = to
         return self._request("POST", f"{EXT_PREFIX}/tasks", json=payload)["task"]
 
+    def task_request(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """One task action, with the hub's WHOLE answer.
+
+        `task_action` returns the task and drops the rest, which was all there
+        was. A report now also says `awaiting_verification` and how many
+        participants could verify it, and a caller that never sees those would
+        tell an agent its task is done when the hub has only been told so.
+        """
+        return self._request("POST", f"{EXT_PREFIX}/tasks", json=payload)
+
     # --- projects --------------------------------------------------------------
     #
     # A project is a bundle of tasks that belongs to somebody. It does not

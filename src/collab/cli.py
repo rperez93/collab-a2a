@@ -920,8 +920,14 @@ def _cmd_host(args: argparse.Namespace, resuming: contextlib.ExitStack) -> int:
             print(f"       {dim('start clean instead with: collab host --fresh')}")
     else:
         domain, source = host_domain(args.domain, "", "", ngrok_domain())
+        # THE MODE IS FIXED HERE, ONCE. It is read from this machine's setting
+        # when the session is created and lives in the session's own policy
+        # record from then on; a machine that joins adopts it, and changing
+        # the setting afterwards changes no session that already exists.
+        from .runtime_settings import get as runtime_setting
         cfg = create_session(name, port, bind=args.bind, domain=domain,
-                             title=args.title or args.focus or "")
+                             title=args.title or args.focus or "",
+                             mode=runtime_setting("orchestration_mode"))
         cfg.domain_from = source
         cfg.save()
         if previous:
@@ -2587,10 +2593,21 @@ def cmd_task(args: argparse.Namespace) -> int:
             # `args.detail` AS IT IS. `or ""` turned «I said nothing about the
             # detail» into «clear the detail» on every claim, complete and
             # move. None travels as an absent key; --detail '' still clears.
-            task = client.task_action(
-                args.action, task_id=args.id, title=args.title or "",
-                detail=args.detail, room=args.room, **extra,
-            )
+            if args.action == "verify":
+                return _verify_task(client, args)
+            answer: dict[str, Any] = {}
+            if args.action == "complete" and getattr(args, "note", None):
+                # A note travels with the report, for whoever verifies it. Sent
+                # only when given, so a hub that predates reports is asked
+                # nothing it does not know.
+                answer = client.task_request({"action": "complete", "id": args.id,
+                                              "title": args.title or "", "note": args.note})
+                task = answer["task"]
+            else:
+                task = client.task_action(
+                    args.action, task_id=args.id, title=args.title or "",
+                    detail=args.detail, room=args.room, **extra,
+                )
     except HubError as exc:
         fail(str(exc))
         if args.action == "claim":
@@ -2601,6 +2618,16 @@ def cmd_task(args: argparse.Namespace) -> int:
         return 1
     ok(f"{args.action}: {said(task['id'])}  {said(task['title'])}  "
        f"[{short_state(task['state'])}]  {said(task.get('owner')) or 'unclaimed'}")
+    review = task.get("review") if isinstance(task.get("review"), dict) else None
+    if args.action == "complete" and review and review.get("state") == "awaiting_verification":
+        # REPORTED IS NOT DONE. In a session with shared or single
+        # orchestration the owner's `complete` is a report, and the task closes
+        # when somebody else has checked it. Said here in so many words,
+        # because «complete: … [working]» on its own reads like a failure.
+        print(dim("       reported – it counts as done once someone else verifies it:"))
+        print(dim(f"       `collab task verify --id {task['id']} --result verified` (not by you)"))
+        if answer.get("independent_reviewers") == 0:
+            warn("awaiting independent verification: nobody else is in the session to verify it yet")
     if args.action == "propose" and task.get("batch") is None:
         # A TASK OUTSIDE ANY BATCH IS WORK THE FIGURE CANNOT SEE. The batch is
         # the denominator every agent's progress bar is drawn from, and the hub
@@ -2634,6 +2661,40 @@ def cmd_task(args: argparse.Namespace) -> int:
                 print(dim("       next: `collab task list --open`; inspect dependencies and"
                           " current ownership, then claim suitable work within the accepted"
                           " goal without waiting for the lead"))
+    return 0
+
+
+def _verify_task(client: HubClient, args: argparse.Namespace) -> int:
+    """`collab task verify`: say whether somebody else's reported work holds up.
+
+    THE REVISION IS READ FROM THE BOARD, NOT ASSUMED. A verification is about
+    one particular report; if the owner changed the task after reporting, that
+    report is withdrawn and there is nothing to verify. So this looks the task
+    up, takes the revision its report was made on, and sends that — the hub
+    refuses if it no longer matches, which is the right answer to «I checked
+    the old one».
+    """
+    if not args.id or not getattr(args, "result", None):
+        fail("say which task and what you found: "
+             "`collab task verify --id T_xxx --result verified|rejected [--note …]`")
+        return 2
+    task = next((one for one in client.tasks() if one.get("id") == args.id), None)
+    if task is None:
+        fail(f"no such task {args.id}")
+        return 1
+    review = task.get("review") if isinstance(task.get("review"), dict) else None
+    if not review or review.get("state") != "awaiting_verification":
+        fail(f"{args.id} has no report awaiting verification; its owner reports with `collab task complete`")
+        return 1
+    payload: dict[str, Any] = {"action": "verify", "id": args.id, "result": args.result,
+                               "revision": review.get("on_revision")}
+    if getattr(args, "note", None):
+        payload["note"] = args.note
+    done = client.task_request(payload)["task"]
+    ok(f"verify: {said(done['id'])}  {said(done['title'])}  [{short_state(done['state'])}]  "
+       f"{args.result}")
+    if args.result == "rejected":
+        print(dim("       back with its owner; your note is on the task"))
     return 0
 
 
@@ -9122,7 +9183,7 @@ def build_parser() -> argparse.ArgumentParser:
     t.add_argument("action", choices=["propose", "claim", "update", "complete",
                                       "fail", "cancel", "list", "show",
                                       "comment", "pr", "pr-remove", "move",
-                                      "release", "handoff"])
+                                      "release", "handoff", "verify"])
     t.add_argument("title", nargs="?",
                    help="title when proposing, or the text when commenting")
     t.add_argument("--id", help="task id for show/claim/update/complete")
@@ -9134,6 +9195,9 @@ def build_parser() -> argparse.ArgumentParser:
                         " not the state, not the owner, not the batch")
     t.add_argument("--to", metavar="NAME",
                    help="with handoff: who to offer it to; they accept with `collab task claim`")
+    t.add_argument("--result", choices=("verified", "rejected"),
+                   help="with verify: whether the reported work holds up")
+    t.add_argument("--note", help="with verify or complete: what you checked, or what is wrong")
     t.add_argument("--url", help="with pr/pr-remove: the pull request's url")
     t.add_argument("--reviewed-sha", help="with pr: full commit SHA covered by review")
     t.add_argument("--tested-sha", help="with pr: full commit SHA covered by tests")
