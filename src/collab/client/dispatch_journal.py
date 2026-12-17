@@ -34,10 +34,11 @@ last committed transaction on power loss, and the last committed transaction is
 exactly the reservation that says «I may have started this»; losing it turns an
 uncertain effect into a blind replay.
 
-Bounded: at most `MAX_ENTRIES` rows. Terminal rows (acknowledged, failed) are
-pruned oldest first to make room; when every row is still live, `reserve`
-refuses with `JournalFull` rather than evicting one — an evicted live row is a
-forgotten reservation, which is the failure this file exists to prevent.
+Bounded: at most `MAX_ENTRIES` rows. `failed` rows are pruned oldest first to
+make room, and `acknowledged` ones once they are older than any operation can
+live (`TTL_MAX`); otherwise `reserve` refuses with `JournalFull` rather than
+evicting — an evicted live row is a forgotten reservation, and an acknowledged
+one forgotten too early lets a redelivery launch twice.
 """
 
 from __future__ import annotations
@@ -51,7 +52,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterator
 
-from ..orchestration_schema import DISPATCH_STATES, OP_ID
+from ..orchestration_schema import DISPATCH_STATES, OP_ID, TTL_MAX
 from .exclusive import decode, stamp_for
 
 JOURNAL_FILE = "dispatch.db"
@@ -324,15 +325,28 @@ class DispatchJournal:
         return [_entry(r) for r in rows]
 
     def _make_room(self, db: sqlite3.Connection) -> None:
+        """Delete finished rows, oldest first, until one more fits.
+
+        A `failed` row goes freely: it records an effect that did not happen,
+        so forgetting it costs nothing a redelivery could misuse. An
+        `acknowledged` row is different — it is the only thing that refuses a
+        second `reserve` of an op_id whose effect DID happen. Deleted while the
+        operation could still be redelivered, it turns that redelivery into a
+        fresh claim and a second launch, in exactly the runaway case this bound
+        exists for. So it goes only once it is older than `TTL_MAX`, the longest
+        any operation may stay valid; before that, `reserve` is refused.
+        """
         count = db.execute("SELECT COUNT(*) FROM dispatch").fetchone()[0]
         if count < self.max_entries:
             return
+        stale = time.time() - TTL_MAX
         db.execute("DELETE FROM dispatch WHERE op_id IN (SELECT op_id FROM dispatch"
-                   " WHERE state IN (?,?) ORDER BY updated_at LIMIT ?)",
-                   (*TERMINAL, count - self.max_entries + 1))
+                   " WHERE state='failed' OR (state='acknowledged' AND updated_at < ?)"
+                   " ORDER BY updated_at LIMIT ?)",
+                   (stale, count - self.max_entries + 1))
         if db.execute("SELECT COUNT(*) FROM dispatch").fetchone()[0] >= self.max_entries:
-            raise JournalFull(f"{self.max_entries} entries are all still live; "
-                              "resolve or finish some before taking more")
+            raise JournalFull(f"{self.max_entries} entries are live or finished too "
+                              "recently to forget; resolve some, or wait")
 
 
 def _check_id(op_id: str) -> None:

@@ -286,12 +286,9 @@ def test_a_chunked_flood_is_cut_at_the_cap_on_a_real_server(live_server):
 
         before_rss, before_cpu, began = (resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,
                                          _cpu(), time.monotonic())
-        try:
-            r = http.post(OPS, headers={**_headers(token), "Content-Type": "application/json"},
-                          content=flood(), timeout=30)
-            status = r.status_code
-        except httpx.HTTPError:
-            status = 413                        # the server hung up mid-upload, as it should
+        r = http.post(OPS, headers={**_headers(token), "Content-Type": "application/json"},
+                      content=flood(), timeout=30)
+        status = r.status_code
         took, spent = time.monotonic() - began, _cpu() - before_cpu
         grew = (resource.getrusage(resource.RUSAGE_SELF).ru_maxrss - before_rss) / 1024
     print(f"flood: {sent['n'] >> 20} MiB offered, {took:.2f}s, {grew:.1f} MiB, {spent:.2f} CPU-s")
@@ -443,9 +440,10 @@ def test_submit_op_returns_the_outcome_and_raises_a_refusal_with_its_code(live_s
 class _FakeHub(threading.Thread):
     """A socket that answers an operation by flooding, or by saying nothing."""
 
-    def __init__(self, mode: str) -> None:
+    def __init__(self, mode: str, answer: bytes = b"") -> None:
         super().__init__(daemon=True)
         self.mode = mode
+        self.answer = answer
         self.sock = socket.socket()
         self.sock.bind(("127.0.0.1", 0))
         self.sock.listen(4)
@@ -459,7 +457,9 @@ class _FakeHub(threading.Thread):
             return
         with conn:
             conn.recv(65536)
-            if self.mode == "flood":
+            if self.mode == "answer":
+                conn.sendall(self.answer)
+            elif self.mode == "flood":
                 conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
                              b"Transfer-Encoding: chunked\r\n\r\n")
                 chunk = b"10000\r\n" + b"x" * 65536 + b"\r\n"
@@ -613,3 +613,60 @@ def test_a_full_journal_prunes_finished_work_and_never_forgets_live_work(tmp_pat
     with pytest.raises(JournalFull):
         journal.reserve(schema.new_op_id(), "d")     # all three live: refuse
     assert all(journal.get(op_id).state == "reserved" for op_id in live)
+
+
+def _answered(status: str, body: dict) -> bytes:
+    data = json.dumps(body).encode()
+    return (f"HTTP/1.1 {status}\r\nContent-Type: application/json\r\n"
+            f"Content-Length: {len(data)}\r\nConnection: close\r\n\r\n").encode() + data
+
+
+def _submit_to(answer: bytes):
+    fake = _FakeHub("answer", answer)
+    fake.start()
+    client = HubClient(f"http://127.0.0.1:{fake.port}", "token")
+    client._verified_url = client.base_url
+    try:
+        return client.submit_op(_wake("p_x"))
+    finally:
+        fake.stop()
+        client.close()
+
+
+def test_a_server_error_is_no_answer_so_the_same_op_id_is_sent_again():
+    """A 5xx can come AFTER the commit. Read as a refusal, the caller would
+    mint a new op_id for a request that may already be recorded — two
+    launches. It must surface as «no answer», which means: send the same one."""
+    with pytest.raises(HubError) as raised:
+        _submit_to(_answered("502 Bad Gateway", {"detail": "upstream"}))
+    assert not isinstance(raised.value, OpRefused)
+
+
+def test_a_rejected_token_is_an_answer_not_a_reason_to_retry():
+    with pytest.raises(OpRefused) as raised:
+        _submit_to(_answered("401 Unauthorized", {"detail": "token revoked"}))
+    assert raised.value.code == "unauthorized" and raised.value.status == 401
+
+
+def test_a_recently_acknowledged_entry_is_never_pruned_to_make_room(tmp_path):
+    """An acknowledged row is what refuses a second reserve of an op_id whose
+    effect happened. Pruned while the operation could still be redelivered,
+    the redelivery would be a fresh claim — a second launch."""
+    journal = DispatchJournal(tmp_path, max_entries=2)
+    done = schema.new_op_id()
+    journal.reserve(done, "d")
+    journal.mark(done, "submitted")
+    journal.mark(done, "acknowledged")
+    journal.reserve(schema.new_op_id(), "d")
+    with pytest.raises(JournalFull):
+        journal.reserve(schema.new_op_id(), "d")
+    with pytest.raises(AlreadyClaimed):
+        journal.reserve(done, "d", attempt=2)        # the redelivery is still refused
+    import sqlite3
+    con = sqlite3.connect(tmp_path / "dispatch.db")
+    con.execute("UPDATE dispatch SET updated_at=updated_at-? WHERE op_id=?",
+                (schema.TTL_MAX + 1, done))
+    con.commit()
+    con.close()
+    journal.reserve(schema.new_op_id(), "d")         # old enough to forget now
+    assert journal.get(done) is None

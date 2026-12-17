@@ -268,17 +268,27 @@ class HubClient:
                 status = response.status_code
         except httpx.HTTPError as exc:
             raise HubError(f"cannot reach the hub at {self.base_url}: {exc}") from exc
+        if status >= 500:
+            # NOT A REFUSAL. A 5xx can come after the commit — a fault while
+            # answering, or a proxy in front of a hub that did record — so it
+            # says nothing about whether the operation landed. Treated as a
+            # refusal, the caller would mint a new op_id for a request that may
+            # already exist: two launches. The same op_id, sent again, asks.
+            raise HubError(f"the hub failed while answering an operation ({status})")
         try:
             parsed = json.loads(data)
         except (ValueError, UnicodeError, RecursionError) as exc:
+            # An answer nobody can read is no answer: same op_id, again.
             raise HubError(f"the hub's operation answer is not JSON ({status})") from exc
         if status >= 300:
+            # Every 3xx and 4xx is an answer the hub gave before committing
+            # anything: the token, the body, the checks. A 401 included — the
+            # same bytes will be refused the same way.
             detail = parsed.get("detail") if isinstance(parsed, dict) else None
             if isinstance(detail, dict) and isinstance(detail.get("code"), str):
                 raise OpRefused(status, detail["code"][:64], str(detail.get("detail") or "")[:500])
-            if status == 401:
-                raise HubError(str(detail or "the hub rejected this token")[:500])
-            raise OpRefused(status, "refused", str(detail or "")[:500])
+            code = "unauthorized" if status == 401 else "refused"
+            raise OpRefused(status, code, str(detail or "")[:500])
         if not isinstance(parsed, dict) or not isinstance(parsed.get("operation"), dict):
             raise HubError("the hub's operation answer has no outcome")
         return parsed

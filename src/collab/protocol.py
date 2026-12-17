@@ -408,13 +408,6 @@ def orchestration_marker(hello: dict[str, Any]) -> int:
     return ORCHESTRATION_VERSION if supports_orchestration(hello) else 0
 
 
-def visible_to_orchestration(env: "Envelope", supports: bool) -> bool:
-    """Whether this event may go to a reader, judged on operations alone. The
-    one predicate every route that hands events out applies — live delivery,
-    replay, history and the join snapshot — beside
-    `remote_requests.event_visible_to_receiver`."""
-    return supports or env.kind != KIND_OP
-
 _USERINFO = re.compile(r"://[^/\s@]*@")
 _HOME_RELATIVE = re.compile(r"(?:^|[/\\])(?:home|Users)[/\\][^/\\]+[/\\]")
 
