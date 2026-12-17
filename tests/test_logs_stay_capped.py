@@ -1294,8 +1294,11 @@ def test_a_flood_of_tiny_lines_costs_the_collector_little(tmp_path):
     # 3.00 and 2.85 s. Still far below what this guards: the per-line collector
     # with no line window (a full core, the writer slowed to 0.25 MB/s) took
     # 12.4 s on 3.12 and 16.4 s on 3.10 here, over both budgets and over the
-    # 10 s drain limit below.
-    budget = 3.0 if sys.version_info >= (3, 13) else 4.0
+    # 10 s drain limit below. 3.13 raised to 4.0 like 3.10 on 2026-12-17: it
+    # measured 3.04 s on 3.13 inside a 707-test run at load 10.6, and 2.8 s
+    # three times alone on the same tree — the machine, not a regression, and
+    # still a third of what the fault it guards costs.
+    budget = 4.0
     assert cpu < budget, f"{cpu:.2f} s of CPU for 2.5 million one-byte lines (budget {budget} s)"
     assert took < 10, f"{took:.1f} s to drain"
     assert "dropped here" in path.read_text()
