@@ -302,7 +302,31 @@ def run_bare(overview: Callable[[], None], *, terminal: str = "", prompt: Callab
     failed = start_slots(profile, [slot.slot for slot in plan.starting], context, out=out)
     if failed:
         out(f"{failed} agent(s) did not start; the others are unaffected. `collab bring --slot NAME` retries one.")
-    return cli.cmd_watch(cli.build_parser().parse_args(["watch"]))
+    return open_dashboard(profile)
+
+
+def open_dashboard(profile: Any) -> int:
+    """The dashboard, in this terminal; the plain two-pane viewer where it cannot be drawn.
+
+    The fallback is `collab watch` itself, which already knows how to degrade
+    to plain text on a terminal curses cannot drive. Falling back is said by
+    what appears, never silently swallowed into a blank screen: the reason is
+    printed first.
+    """
+    from . import cli
+
+    try:
+        import curses
+
+        from .client import tui
+    except ImportError as error:
+        print(f"the dashboard needs curses ({error}); opening the plain viewer")
+        return cli.cmd_watch(cli.build_parser().parse_args(["watch"]))
+    try:
+        return tui.run(profile, view="dashboard")
+    except curses.error as error:
+        print(f"this terminal cannot draw the dashboard ({error}); opening the plain viewer")
+        return cli.cmd_watch(cli.build_parser().parse_args(["watch"]))
 
 
 def _running_slots(profile: Any) -> dict[str, str]:
