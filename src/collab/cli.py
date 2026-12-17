@@ -766,9 +766,9 @@ def _release_own_tunnel_for_the_proxy(previous: Any, mode: str, primary: bool,
 
 @_preserve_cwd()
 def cmd_host(args: argparse.Namespace) -> int:
-    from .server.session import (HubConfig, create_session,
+    from .server.session import (HubConfig, InviteBusy, create_session,
                                  hosted_sessions, join_line,
-                                 resume_session, session_summary)
+                                 resume_session, save_keeping_invite, session_summary)
     from .config import host_domain, ngrok_domain, ngrok_domain_ignored
     from .server.tunnel import free_port, local_ip, ngrok_path, ngrok_version
 
@@ -847,11 +847,23 @@ def cmd_host(args: argparse.Namespace) -> int:
             return 1
         domain, source = host_domain(args.domain, previous[0].domain,
                                      previous[0].domain_from, ngrok_domain())
-        cfg = resume_session(previous[0], port, bind=args.bind, domain=domain)
+        try:
+            cfg = resume_session(previous[0], port, bind=args.bind, domain=domain)
+        except InviteBusy as busy:
+            # Another resume of this session holds the invite and has for
+            # longer than any rotation takes. Carrying on unlocked is the race
+            # that lock exists to close, so this stops and says so.
+            fail(str(busy))
+            return 1
         cfg.domain_from = source
         if args.title:
             cfg.title = args.title
-        cfg.save()
+        # NOT `cfg.save()`, here or below. This object was loaded a moment ago
+        # and a second resume may have rotated since; writing the whole of it
+        # back would put the invite that rotation retired into hub.json, and
+        # the join line printed from hub.json would then open nothing. Every
+        # other field is still this command's to write.
+        save_keeping_invite(cfg)
         counts = session_summary(cfg)
         title = f" · {cfg.title}" if cfg.title else ""
         ok(f"resumed {c(cfg.session_id, '36')}{title}")
@@ -879,7 +891,7 @@ def cmd_host(args: argparse.Namespace) -> int:
         # asks again, which is a no-op for the recorded primary.
         cfg.proxy_primary = True
         cfg.tunnel_mode = args.tunnel or "proxy"
-    cfg.save()
+    save_keeping_invite(cfg)
     env = {**os.environ, "COLLAB_HOME": cfg.home, **config_module_kind_env()}
     if args.no_tunnel:
         env["COLLAB_NO_TUNNEL"] = "1"
@@ -890,7 +902,7 @@ def cmd_host(args: argparse.Namespace) -> int:
     # `collab resume` restores the recorded choice instead. COLLAB_NO_TUNNEL=1
     # counts as the flag, as the README promises.
     cfg.no_tunnel = bool(args.no_tunnel) or os.environ.get("COLLAB_NO_TUNNEL") == "1"
-    cfg.save()
+    save_keeping_invite(cfg)
 
     # NAMED HERE OR NOT AT ALL. The hub is detached and reparented just as the
     # daemon is, so the agent that owns it has to be recorded by the process
@@ -5747,7 +5759,8 @@ def _readvertise(cfg: HubConfig) -> None:
 
 
 def cmd_url(args: argparse.Namespace) -> int:
-    from .server.session import HubConfig, join_line, rotate_invite
+    from .server.session import (HubConfig, InviteBusy, join_line, reconcile_invite,
+                                 rotate_invite)
 
     rotate = getattr(args, "rotate", False)
     profile = _require_profile(args)
@@ -5756,11 +5769,23 @@ def cmd_url(args: argparse.Namespace) -> int:
         fail("only the host can rotate the invite for a session" if rotate else
              "only the host can print the invite line for a session")
         return 1
-    if rotate:
-        cfg = rotate_invite(cfg)
-        _readvertise(cfg)
-        ok("new link — the old link no longer lets anyone in, and everyone "
-           "already here stays connected")
+    try:
+        if rotate:
+            cfg = rotate_invite(cfg)
+            _readvertise(cfg)
+            ok("new link — the old link no longer lets anyone in, and everyone "
+               "already here stays connected")
+        else:
+            # A rotation that died between the database and hub.json leaves
+            # hub.json naming an invite the database has deleted, and this
+            # command would print it: a link that opens nothing, repeated on
+            # every run until the next rotation. Asked here, where the link is
+            # about to be shown; it repairs only that case and leaves an
+            # expired or spent invite exactly as it is.
+            reconcile_invite(cfg)
+    except InviteBusy as busy:
+        fail(str(busy))
+        return 1
     print(join_line(cfg))
     if cfg.tunnel == "ngrok" and not cfg.domain:
         print(dim("  (a free tunnel gets a new address if it restarts — re-run this to "
