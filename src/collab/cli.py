@@ -8920,11 +8920,16 @@ def build_parser() -> argparse.ArgumentParser:
     hp = sub.add_parser("help", help="the list of commands, as a bare `collab` prints it for a script")
     hp.set_defaults(func=lambda _args: print_overview() or 0)
 
-    from . import launch_cli, team_settings
+    # The KINDS of agent, from the contract — not the programs they run as.
+    # Which program a kind is on this machine is `team_settings`' business and
+    # the station's alone; this file names nothing that could start one, and
+    # `tests/test_only_the_station_starts_a_cli.py` holds it to that.
+    from . import launch_cli
+    from .orchestration_schema import AGENT_KINDS
     st = sub.add_parser("start", help="start or find this repo's session and your team, without a dashboard")
     st.add_argument("--bring", metavar="BRIEF", help="also bring in one more agent, with this brief")
     st.add_argument("--slot", default="", help="which team slot --bring fills")
-    st.add_argument("--agent", choices=tuple(team_settings.DEFAULT_PROGRAMS),
+    st.add_argument("--agent", choices=AGENT_KINDS,
                     help="which kind of agent --bring starts when no slot is named")
     st.add_argument("--request", default="", metavar="OP_ID",
                     help="repeat an earlier --bring: the same id starts nothing twice")
@@ -8938,7 +8943,7 @@ def build_parser() -> argparse.ArgumentParser:
     br.add_argument("--wake", default="", metavar="NAME", help="wake a participant who is already in the session")
     br.add_argument("--to", default="", metavar="NAME", help="give the brief to a participant already here")
     br.add_argument("--slot", default="", help="which team slot the new agent fills")
-    br.add_argument("--agent", choices=tuple(team_settings.DEFAULT_PROGRAMS),
+    br.add_argument("--agent", choices=AGENT_KINDS,
                     help="which kind of agent to start when no slot is named")
     br.add_argument("--request", default="", metavar="OP_ID",
                     help="repeat an earlier request: the same id starts nothing twice")
