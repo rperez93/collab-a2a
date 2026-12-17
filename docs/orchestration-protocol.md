@@ -106,9 +106,11 @@ while the body streams, and waits at most 5 seconds for it.
 |---|---|---|
 | 200 | Recorded, or already recorded (`"replayed": true`) | Nothing more |
 | 4xx with a code | Refused | Never sends that operation again |
+| 403 `orchestration_not_advertised` | The participant joined with a client whose hello did not say it reads operations – it would never be shown what became of its request | Rejoins with collab 2.5 or later |
+| 409 `revision_cap` | The goal already has 1,000 revisions | Sets a new goal |
 | 409 `legacy_session` | A goal operation in a session that has no orchestration mode (one created before 2.5.0) | Nothing; such a session keeps the rules it was created with and takes no goals |
 | 410 `expired` | The request, or the request a status refers to, is past its retry window | Nothing; a new deliberate request needs a new id |
-| 429 `rate_limited` or `ledger_full` | Later, not never; `retry_after` says when | Sends the **same** operation again after that |
+| 429 `rate_limited`, `ledger_full` or `proposal_cap` | Later, not never; `retry_after` says when. `proposal_cap`: a hundred of this participant's goal edits are already kept aside as unresolved conflicts – nobody else's are ever removed to make room | Sends the **same** operation again after that |
 | 5xx, or no readable answer | No answer | Sends the **same** operation again |
 
 Each issuer may record 24 requests and 96 statuses a minute – a full team of

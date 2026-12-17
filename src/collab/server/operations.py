@@ -282,6 +282,16 @@ def install(app, hub, store, session_id: str, require) -> None:
                           exc.code, exc.detail) from None
         if op["session"] != session_id:
             raise Refused(400, "wrong_session", f"this hub serves {session_id}")
+        # ONLY FROM A CLIENT THAT READS OPERATIONS (review N2). Its own events
+        # are withheld from a participant whose hello did not say
+        # `orchestration`, so such a client could issue requests whose
+        # outcomes, conflicts and reports it would never be shown — and an old
+        # token in the hands of a script was a way to the ledger that nothing
+        # on the reading side would ever speak to.
+        if not await asyncio.to_thread(store._sees_operations, user.id):
+            raise Refused(403, "orchestration_not_advertised",
+                          "this participant joined with a client that reads no operations; "
+                          "rejoin with collab 2.5 or later")
         # After validation, so the family is known; before the transaction, so
         # a flood costs a dictionary lookup and not a write lock. NOT a
         # refusal of the operation: 429 says «not now», and `submit_op` hands

@@ -1052,6 +1052,14 @@ def create_app(
                    "complete": "task.report", "cancel": "task.cancel",
                    "release": "task.release_own", "handoff": "task.handoff_own"}[action]
             subject = {"owner_id": "" if action == "propose" else (existing.get("owner_id") or "")}
+            if action in ("update", "fail") and not subject["owner_id"]:
+                # AN UNCLAIMED TASK IS ITS PROPOSER'S to describe or to give up
+                # on (review F7): 2.4.0 let anybody, and the owner rule with no
+                # owner let nobody — not even the participant who wrote it.
+                # Only the proposer, read from the propose event by
+                # participant id, so a rename cannot hand it to whoever takes
+                # the name next. Once claimed, only the owner.
+                subject["owner_id"] = await asyncio.to_thread(store.task_proposer, task_id)
             if action == "release" and by_host:
                 # The host freeing an offline owner's claim is a transfer on
                 # silence. 4.4: «silence never authorises a second writer».

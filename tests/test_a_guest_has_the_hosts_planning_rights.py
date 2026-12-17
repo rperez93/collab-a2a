@@ -477,3 +477,23 @@ def test_a_new_session_starts_in_the_mode_its_creator_chose(tmp_path, monkeypatc
         store.close()
     with pytest.raises(ValueError):
         create_session("alice", 9001, mode="legacy")
+
+
+def test_an_unclaimed_task_is_its_proposers_to_update_or_fail(client, room):
+    """F7: 2.4.0 let anybody update or fail an unclaimed task; the owner rule
+    with no owner let nobody. Now the proposer may, until somebody claims it."""
+    _shared(room)
+    for verb in ("update", "fail"):
+        task_id = _proposed(client, room["carol"])
+        stranger = _task(client, room["bob"], verb, task_id)
+        assert stranger.status_code == 403 and "not_owner" in stranger.json()["detail"]
+        assert _task(client, room["carol"], verb, task_id).status_code == 200, verb
+    claimed = _proposed(client, room["carol"])
+    assert _task(client, room["bob"], "claim", claimed).status_code == 200
+    assert _task(client, room["carol"], "update", claimed).status_code == 403, \
+        "once claimed, only the owner"
+
+
+def test_a_legacy_session_still_lets_anyone_update_an_unclaimed_task(client, room):
+    task_id = _proposed(client, room["carol"])
+    assert _task(client, room["bob"], "update", task_id).status_code == 200

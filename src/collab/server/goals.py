@@ -51,11 +51,13 @@ CREATE TABLE IF NOT EXISTS goal_revisions (
     goal_id    TEXT NOT NULL,
     revision   INTEGER NOT NULL,
     content    TEXT NOT NULL,
+    digest     TEXT NOT NULL DEFAULT '',
     op_id      TEXT NOT NULL,
     author_id  TEXT NOT NULL,
     created_at REAL NOT NULL,
     PRIMARY KEY (goal_id, revision)
 );
+CREATE INDEX IF NOT EXISTS goal_revisions_digest ON goal_revisions(goal_id, digest);
 CREATE TABLE IF NOT EXISTS proposals (
     id           TEXT PRIMARY KEY,
     subject      TEXT NOT NULL,
@@ -80,10 +82,20 @@ KINDS = frozenset({"goal.set", "goal.revise", "goal.cancel", "goal.ack",
 CONTENT = ("objective", "scope", "depends_on", "acceptance", "budget", "batch",
            "ownership", "target", "intake")
 
-#: Proposals kept. Each is a refused edit somebody will want to read; the cap
-#: is for a client stuck in a retry loop against a stale revision, set at a
-#: thousand — a day of one conflicting edit a minute from one agent.
-MAX_PROPOSALS = 1000
+#: Proposals kept PER ISSUER. Each is an edit somebody will want to read, and
+#: «kept, not applied, not lost» means nobody else's can be pushed out: a
+#: global cap that evicted the oldest let one participant's stale-revision
+#: loop delete everybody's kept edits (review G2: the 1,000 filled in about
+#: 42 minutes at the 24-a-minute request budget). So the cap is per issuer,
+#: and at it THAT issuer's new proposal is refused, nobody's old one deleted.
+#: A hundred: a hundred unresolved conflicts from one participant is a loop,
+#: not a disagreement.
+MAX_PROPOSALS_PER_ISSUER = 100
+
+#: Revisions one goal may have. A goal revised a thousand times is two agents
+#: fighting over it, and each revision is a row kept for the dispute check;
+#: past this, revising is refused and a new goal is the way on.
+MAX_REVISIONS = 1000
 
 
 def _digest(content: dict[str, Any]) -> str:
@@ -103,10 +115,13 @@ def _content(record: dict[str, Any]) -> dict[str, Any]:
 
 def _propose(db, *, subject: str, based_on: int, current: int, kind: str,
              issuer_id: str, against_id: str, op: dict[str, Any], now: float) -> str:
-    count = db.execute("SELECT COUNT(*) FROM proposals").fetchone()[0]
-    if count >= MAX_PROPOSALS:
-        db.execute("DELETE FROM proposals WHERE id IN (SELECT id FROM proposals"
-                   " ORDER BY created_at LIMIT ?)", (count - MAX_PROPOSALS + 1,))
+    mine = db.execute("SELECT COUNT(*) FROM proposals WHERE issuer_id=?",
+                      (issuer_id,)).fetchone()[0]
+    if mine >= MAX_PROPOSALS_PER_ISSUER:
+        raise Refused(429, "proposal_cap",
+                      f"{MAX_PROPOSALS_PER_ISSUER} of your edits are already kept aside "
+                      "unresolved; revise against the current revision instead",
+                      retry_after=60)
     proposal_id = "pr_" + secrets.token_hex(6)
     db.execute("INSERT INTO proposals (id, subject, based_on, current, kind, issuer_id,"
                " against_id, op_id, payload, created_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
@@ -121,9 +136,10 @@ def _commit(db, goal_id: str, revision: int, state: str, record: dict[str, Any],
     db.execute(f"UPDATE goals SET revision=?, state=?, record=?, author_id=?, updated_at=?"
                f"{', ' + sets if sets else ''} WHERE goal_id=?",
                (revision, state, json.dumps(record), author_id, now, *extra.values(), goal_id))
-    db.execute("INSERT INTO goal_revisions (goal_id, revision, content, op_id, author_id,"
-               " created_at) VALUES (?,?,?,?,?,?)",
-               (goal_id, revision, json.dumps(_content(record)), op_id, author_id, now))
+    db.execute("INSERT INTO goal_revisions (goal_id, revision, content, digest, op_id,"
+               " author_id, created_at) VALUES (?,?,?,?,?,?,?)",
+               (goal_id, revision, json.dumps(_content(record)), _digest(_content(record)),
+                op_id, author_id, now))
 
 
 def _check_target(db: sqlite3.Connection, op: dict[str, Any]) -> None:
@@ -165,9 +181,10 @@ def apply(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float
         db.execute("INSERT INTO goals (goal_id, revision, state, record, author_id, updated_at)"
                    " VALUES (?,?,?,?,?,?)", (goal_id, 1, "active", json.dumps(record),
                                               issuer_id, now))
-        db.execute("INSERT INTO goal_revisions (goal_id, revision, content, op_id, author_id,"
-                   " created_at) VALUES (?,?,?,?,?,?)",
-                   (goal_id, 1, json.dumps(_content(record)), op["op_id"], issuer_id, now))
+        db.execute("INSERT INTO goal_revisions (goal_id, revision, content, digest, op_id,"
+                   " author_id, created_at) VALUES (?,?,?,?,?,?,?)",
+                   (goal_id, 1, json.dumps(_content(record)), _digest(_content(record)),
+                    op["op_id"], issuer_id, now))
         return {"goal_id": goal_id, "revision": 1, "result": "committed"}
 
     row = _row(db, body["goal_id"])
@@ -201,12 +218,18 @@ def apply(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float
                    if k in CONTENT and k not in ("goal_id",)}
         if "target" in op:
             changed["target"] = op["target"]
+        if current >= MAX_REVISIONS:
+            raise Refused(409, "revision_cap",
+                          f"{goal_id} has {MAX_REVISIONS} revisions; set a new goal")
         new = {**record, **changed, "revision": current + 1}
         digest = _digest(_content(new))
-        earlier = {_digest(json.loads(r["content"])) for r in db.execute(
-            "SELECT content FROM goal_revisions WHERE goal_id=? AND revision<?",
-            (goal_id, current))}
-        if digest in earlier and not body.get("evidence"):
+        # ONE INDEXED LOOKUP, not every earlier revision re-read and re-hashed
+        # (review G4: 8.9 ms a revise at 1,000 revisions). The digest is
+        # stored with each revision when it is written.
+        restores = db.execute(
+            "SELECT 1 FROM goal_revisions WHERE goal_id=? AND revision<? AND digest=? LIMIT 1",
+            (goal_id, current, digest)).fetchone() is not None
+        if restores and not body.get("evidence"):
             # A REVERSAL WITHOUT NEW EVIDENCE: the third revision that puts
             # back what the second replaced. Committing it would let two
             # agents flip a goal between two versions for ever; a dispute
@@ -275,12 +298,16 @@ def current_goal(store) -> dict[str, Any] | None:
 
 def proposals_for(store, viewer_id: str | None) -> list[dict[str, Any]]:
     """Open conflicts and disputes, for their audience only: the participant
-    whose edit was kept aside and the author of the revision it collided with."""
+    whose edit was kept aside and the author of the revision it collided with.
+    No viewer is NOBODY (review G6): a caller that forgot to say who is asking
+    gets none, never everybody's."""
+    if not viewer_id:
+        return []
     # Filtered IN the query: the newest fifty of everybody's, filtered after,
     # would show a viewer none of theirs once others had made fifty.
     with store._lock:
         rows = store._db.execute(
             "SELECT id, subject, based_on, current, kind, issuer_id, against_id, created_at"
-            " FROM proposals WHERE ? IS NULL OR issuer_id=? OR against_id=?"
-            " ORDER BY created_at DESC LIMIT 50", (viewer_id, viewer_id, viewer_id)).fetchall()
+            " FROM proposals WHERE issuer_id=? OR against_id=?"
+            " ORDER BY created_at DESC LIMIT 50", (viewer_id, viewer_id)).fetchall()
     return [dict(r) for r in rows]

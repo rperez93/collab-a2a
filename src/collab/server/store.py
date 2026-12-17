@@ -500,6 +500,12 @@ class Store:
             # Goals (S2.3) keep their schema beside the code that writes them;
             # imported here, at first use, because that module imports this one.
             from .goals import SCHEMA as GOALS_SCHEMA
+            # A goal_revisions table from a development build before digests
+            # were stored gets the column first, or the index below fails.
+            if "goal_revisions" in {r[0] for r in self._db.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table'")} and \
+                    "digest" not in self._columns("goal_revisions"):
+                self._db.execute("ALTER TABLE goal_revisions ADD COLUMN digest TEXT NOT NULL DEFAULT ''")
             self._db.executescript(SCHEMA + skill_approval_policy.SCHEMA + GOALS_SCHEMA)
             # WAL before the migration, not after: the back-fills below are DML,
             # sqlite3 opens an implicit transaction for them, and journal_mode
@@ -2027,6 +2033,17 @@ class Store:
             except ValueError:
                 pass
         return out
+
+    def task_proposer(self, task_id: str) -> str:
+        """The participant id that proposed `task_id`, from its propose event;
+        "" when no such event is kept (a task older than ids on events)."""
+        with self._lock:
+            row = self._db.execute(
+                "SELECT sender_id FROM events WHERE kind='task'"
+                " AND json_extract(payload, '$.body.id') = ?"
+                " AND json_extract(payload, '$.body.action') = 'propose'"
+                " ORDER BY seq LIMIT 1", (task_id,)).fetchone()
+        return (row["sender_id"] or "") if row else ""
 
     def get_task(self, task_id: str) -> dict[str, Any] | None:
         with self._lock:

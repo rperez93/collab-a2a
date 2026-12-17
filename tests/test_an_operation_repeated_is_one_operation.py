@@ -832,3 +832,13 @@ def test_only_a_machine_id_of_the_minted_shape_is_kept_from_a_hello():
 def schema_machine(meta: dict) -> bool:
     from collab.protocol import MACHINE_ID
     return isinstance(meta.get("machine_id"), str) and bool(MACHINE_ID.match(meta["machine_id"]))
+
+
+def test_a_client_that_reads_no_operations_cannot_submit_one(client, session, pair):
+    """N2: its own events would be withheld from it — outcomes, conflicts,
+    reports — so the ledger is closed to it too."""
+    _, b = pair
+    old = _join(client, session, "olde", orchestration=False)
+    r = _post(client, old["token"], _wake(b["id"]))
+    assert r.status_code == 403 and _code(r) == "orchestration_not_advertised"
+    assert session["store"].count_kind(KIND_OP) == 0

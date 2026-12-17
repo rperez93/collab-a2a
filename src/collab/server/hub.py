@@ -590,6 +590,7 @@ class Hub:
         connected = self.connected()
         cap_rows = self.store.capability_rows()
         now = time.time()
+        sees_ops = self.store._sees_operations(viewer) if viewer else False
         # A task in a private room is not on an outsider's board at all (S2.8).
         open_list = [t for t in self.store.tasks(open_only=True)
                      if self.store.may_read_room(t.get("room"), viewer)]
@@ -699,11 +700,14 @@ class Hub:
             "roster_rev": self.store.roster_rev(),
             # THE GOAL (S2.3), in the shape the dashboard's goal panel draws —
             # id, revision, objective, checks — or None when none is set.
-            "goal": goals.current_goal(self.store),
+            # Only to a reader that said it reads orchestration (review N1):
+            # an older client is never handed a goal, as it is never handed
+            # an operation event.
+            "goal": goals.current_goal(self.store) if sees_ops else None,
             # Edits kept aside as conflicts or disputes, shown only to the two
             # participants each one concerns (4.2 «Expose conflicts to their
             # audience»).
-            "proposals": goals.proposals_for(self.store, viewer),
+            "proposals": goals.proposals_for(self.store, viewer) if sees_ops else [],
             # The session policy a reader's queued work must be checked against
             # (S2.9): revision 0 and mode "legacy" for a session from before
             # modes. The whole record is GET /policy.

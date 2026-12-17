@@ -310,3 +310,57 @@ def test_the_snapshot_stays_cheap_with_goals_reviews_and_proposals(tmp_path):
         assert sorted(spent)[10] < 0.02, f"median {sorted(spent)[10] * 1000:.1f} ms"
     finally:
         store.close()
+
+
+# --- the independent read of goals: G2, G4, G6, N1 ------------------------------
+
+def test_one_participants_conflicts_never_evict_anothers(client, team, monkeypatch):
+    """G2: the cap is per issuer, and at it THAT issuer's new proposal is
+    refused — nobody's kept edit is deleted to make room."""
+    from collab.server import goals
+    monkeypatch.setattr(goals, "MAX_PROPOSALS_PER_ISSUER", 2)
+    goal_id = _set(client, team["bob"])
+    _outcome(_revise(client, team["bob"], goal_id, 1, objective="v2"))
+    kept = _outcome(_revise(client, team["dave"], goal_id, 1, objective="dave's"))
+    for n in range(2):
+        assert _outcome(_revise(client, team["carol"], goal_id, 1, objective=f"c{n}"))["result"] == "conflict"
+    over = _revise(client, team["carol"], goal_id, 1, objective="one too many")
+    assert over.status_code == 429 and over.json()["detail"]["code"] == "proposal_cap"
+    dave_sees = client.get("/ext/collab/v1/snapshot", headers=_headers(team["dave"]["token"])).json()
+    assert kept["proposal_id"] in [p["id"] for p in dave_sees["proposals"]]
+
+
+def test_a_revise_checks_for_a_reversal_without_rereading_every_revision(client, team, monkeypatch):
+    """G4: the digest is stored per revision and compared in SQL; revisions are
+    bounded per goal."""
+    from collab.server import goals
+    goal_id = _set(client, team["bob"], objective="A")
+    with team["store"]._lock:
+        digests = [r[0] for r in team["store"]._db.execute(
+            "SELECT digest FROM goal_revisions WHERE goal_id=?", (goal_id,))]
+    assert digests and all(len(d) == 64 for d in digests)
+    monkeypatch.setattr(goals, "MAX_REVISIONS", 2)
+    _outcome(_revise(client, team["bob"], goal_id, 1, objective="B"))
+    capped = _revise(client, team["bob"], goal_id, 2, objective="C")
+    assert capped.status_code == 409 and capped.json()["detail"]["code"] == "revision_cap"
+
+
+def test_no_viewer_sees_no_proposals(team):
+    """G6: a caller that forgot to say who is asking gets none."""
+    from collab.server import goals
+    team["store"]._db.execute(
+        "INSERT INTO proposals VALUES ('pr_x','g_1',1,2,'conflict','p_a','p_b','op','{}',1.0)")
+    assert goals.proposals_for(team["store"], None) == []
+
+
+def test_an_older_client_is_never_handed_the_goal(client, session, team):
+    """N1: the snapshot's goal and proposals reach orchestration readers only."""
+    _set(client, team["bob"])
+    old = client.post("/ext/collab/v1/join", json={
+        "protocol_major": 2, "version": "2.0.0", "invite": session["invite"],
+        "name": "olde", "hello": {}}).json()
+    shot = client.get("/ext/collab/v1/snapshot", headers=_headers(old["token"])).json()
+    assert shot["goal"] is None and shot["proposals"] == []
+    for route in ("/ext/collab/v1/history", "/ext/collab/v1/replay?after=0"):
+        events = client.get(route, headers=_headers(old["token"])).json()["events"]
+        assert not [e for e in events if e["kind"] == KIND_OP], route
