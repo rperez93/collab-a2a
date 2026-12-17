@@ -68,6 +68,11 @@ class Station:
         #: In memory on purpose: after a crash nothing is in flight, and the
         #: journal's recover() has already made those launches `uncertain`.
         self._inflight: dict[str, str] = {}
+        #: op_id → the answer for a request whose ending the journal would not
+        #: take (a full or read-only disk). Without it, the entry would stay
+        #: `reserved` under this live station's stamp and every retry would
+        #: answer «reserved» for as long as the station lives.
+        self._abandoned: dict[str, dict[str, Any]] = {}
         self.journal: Any = None
         self.slots = SlotBook(self.dir / "slots.json")
         #: The outcome of the last `arrange`, for the dashboard.
@@ -517,9 +522,42 @@ LAYOUT_EVERY = 5.0
 CLOSE_WAIT = 3.0
 
 
+def _settle(station: Station, op_id: str, state: str, receipt: dict[str, Any], error_class: str) -> None:
+    """Record a request's ending; if the journal will not take it, remember it here."""
+    try:
+        station.journal.mark(op_id, "uncertain" if state == "uncertain" else "failed",
+                             receipt=receipt, error_class=error_class or state)
+        station._abandoned.pop(op_id, None)
+    except Exception:                                         # noqa: BLE001
+        station._abandoned[op_id] = {**receipt, "state": state}
+
+
+def launches_counted(station: Station, *, now: float | None = None) -> int:
+    """Launches this station began in the last hour, or is beginning now.
+
+    Two sources, one set of op_ids (review F2): journal entries whose receipt
+    shows the effect began, and the launches in flight in this process, which
+    may not have reached that receipt yet. Counted under `_acting`, with the
+    reservation that follows it.
+    """
+    from .execution_policy import HOUR
+    now = time.time() if now is None else now
+    counted: set[str] = set()
+    with contextlib.suppress(Exception):
+        for entry in station.journal._in("reserved", "submitted", "acknowledged", "failed", "uncertain"):
+            receipt = entry.receipt or {}
+            if entry.created_at >= now - HOUR and ("backend" in receipt or "window" in receipt):
+                counted.add(entry.op_id)
+    with station._state_lock:
+        counted.update(station._inflight.values())
+    return len(counted)
+
+
 def op_status(station: Station, op_id: str) -> dict[str, Any]:
     """The CURRENT state of one request, cheaply: its journal entry, and while it
     is in flight its slot's progress. Starts nothing."""
+    if op_id in station._abandoned:
+        return _reply(op_id, station._abandoned[op_id])
     try:
         entry = station.journal.get(op_id) if station.journal else None
     except Exception as exc:                                  # noqa: BLE001
@@ -566,46 +604,57 @@ def execute(station: Station, operation: Any, issuer_id: str, *,
         raise StationRefused("the operation is for another session", "wrong_session")
     if op["kind"] not in ("launch.request", "wake.request"):
         raise StationRefused(f"{op['kind']} is reported, not executed", "not_executable")
-    # S2.9: every layer, narrowest winning, NOW — not as it was when the hub
-    # recorded the request. A refusal reserves nothing: the same request may
-    # run once the layer that refused it allows it (a pause lifted).
-    if station.journal.get(op["op_id"]) is None:
+    digest = schema.digest(op)
+    op_id = op["op_id"]
+    progress: dict[str, Any] = {"slot": ""}
+    # ONE CRITICAL SECTION from the policy check to the slot's reservation
+    # (review F2). Run apart, four requests at once could each count 15 of 16
+    # launches used, each pass, and make 19. Everything here is fast — no
+    # child, no window — so holding the lock keeps every reply within the
+    # exchange deadline.
+    with station._acting:
+        try:
+            entry = station.journal.get(op_id)
+        except Exception as exc:                              # noqa: BLE001
+            return {"op_id": op_id, "state": "failed", "class": "other",
+                    "detail": f"the station's journal cannot be read ({type(exc).__name__})"}
+        if entry is not None and entry.digest != digest:
+            raise StationRefused("this op_id was used for a different operation", "digest_mismatch")
+        if entry is not None or op_id in station._abandoned:
+            receipt = (entry.receipt or {}) if entry else {}
+            refused_before_any_effect = (entry is not None and entry.state == "failed"
+                                         and not ({"backend", "window", "home"} & set(receipt)))
+            if not refused_before_any_effect:
+                return op_status(station, op_id)
+            # A REFUSAL is not an outcome to replay. Nothing was started, so
+            # the same request asked again («retry with --request») is checked
+            # again: the listener may be up now, the slot enabled, the program
+            # installed, the pause lifted.
+        # S2.9: every layer, narrowest winning, NOW — not as it was when the
+        # hub recorded the request. A refusal here reserves nothing.
         from .execution_policy import check_dispatch
         consent_dir = None
         if op["kind"] == "wake.request":
-            entry = station.slots.find_participant(op["target"]["participant"]) or {}
-            if entry.get("home"):
-                consent_dir = Path(entry["home"]) / "sessions" / station.session_id
+            holder = station.slots.find_participant(op["target"]["participant"]) or {}
+            if holder.get("home"):
+                consent_dir = Path(holder["home"]) / "sessions" / station.session_id
         verdict = check_dispatch(op, profile_dir=consent_dir, station_dir=station.dir,
-                                 session_policy=session_policy, journal=station.journal)
+                                 session_policy=session_policy, launches=launches_counted(station))
         if not verdict:
             detail = f"{verdict.code}: {verdict.reason}" + (f" ({verdict.layer})" if verdict.layer else "")
-            return {"op_id": op["op_id"], "state": "failed", "class": "denied", "detail": detail[:200]}
-    digest = schema.digest(op)
-    try:
-        station.journal.reserve(op["op_id"], digest)
-    except AlreadyClaimed:
-        entry = station.journal.get(op["op_id"])
-        receipt = (entry.receipt or {}) if entry else {}
-        refused_before_any_effect = (entry is not None and entry.state == "failed"
-                                     and not ({"backend", "window", "home"} & set(receipt)))
-        if not refused_before_any_effect:
-            return op_status(station, op["op_id"])
-        # A REFUSAL is not an outcome to replay. Nothing was started, so the
-        # same request asked again («retry with --request») is checked again:
-        # the listener may be up now, the slot enabled, the program installed.
+            return {"op_id": op_id, "state": "failed", "class": "denied", "detail": detail[:200]}
         try:
-            station.journal.reserve(op["op_id"], digest, attempt=entry.attempt + 1)
+            station.journal.reserve(op_id, digest, attempt=(entry.attempt + 1) if entry else 1)
         except AlreadyClaimed:
-            return op_status(station, op["op_id"])
-    except DigestMismatch as exc:
-        raise StationRefused("this op_id was used for a different operation", "digest_mismatch") from exc
-    except JournalFull as exc:
-        raise StationRefused("the station's journal is full", "capacity") from exc
-    op_id = op["op_id"]
-    progress: dict[str, Any] = {"slot": ""}
-    try:
-        with station._acting:
+            return op_status(station, op_id)
+        except DigestMismatch as exc:
+            raise StationRefused("this op_id was used for a different operation", "digest_mismatch") from exc
+        except JournalFull as exc:
+            raise StationRefused("the station's journal is full", "capacity") from exc
+        except Exception as exc:                              # noqa: BLE001
+            return {"op_id": op_id, "state": "failed", "class": "other",
+                    "detail": f"the station's journal cannot be written ({type(exc).__name__})"}
+        try:
             plan = (_launch_plan if op["kind"] == "launch.request" else _wake_plan)(station, op, progress)
             if "immediate" in plan:
                 receipt = plan["immediate"]
@@ -630,21 +679,32 @@ def execute(station: Station, operation: Any, issuer_id: str, *,
                                      "op_id": op_id, "started_by": "station"})
             with station._state_lock:
                 station._inflight[name] = op_id
-    except _Outcome as outcome:
-        receipt = {"state": outcome.state, "class": outcome.error_class,
-                   "detail": outcome.detail[:200], "slot": progress["slot"]}
-        station.journal.mark(op_id, "failed", receipt=receipt,
-                             error_class=outcome.error_class or outcome.state)
-        # Answered at once and definitively — and SHOWN where the launcher
-        # and the dashboard look, on the slot, unless a running agent holds it.
-        name = progress["slot"]
-        current = station.slots.get(name) if name else None
-        if name and not (current and station.slots.alive(current)) and not station._inflight.get(name):
-            with contextlib.suppress(StationRefused):
-                station.slots.put(name, {**(current or {}), "state": outcome.state,
-                                         "class": outcome.error_class, "detail": outcome.detail[:200],
-                                         "op_id": op_id, "started_by": (current or {}).get("started_by", "station")})
-        return _reply(op_id, receipt)
+        except _Outcome as outcome:
+            receipt = {"state": outcome.state, "class": outcome.error_class,
+                       "detail": outcome.detail[:200], "slot": progress["slot"]}
+            _settle(station, op_id, "failed", receipt, outcome.error_class or outcome.state)
+            # Answered at once and definitively — and SHOWN where the launcher
+            # and the dashboard look, on the slot, unless a running agent holds it.
+            name = progress["slot"]
+            with contextlib.suppress(Exception):
+                current = station.slots.get(name) if name else None
+                if name and not (current and station.slots.alive(current)) and not station._inflight.get(name):
+                    station.slots.put(name, {**(current or {}), "state": outcome.state,
+                                             "class": outcome.error_class, "detail": outcome.detail[:200],
+                                             "op_id": op_id,
+                                             "started_by": (current or {}).get("started_by", "station")})
+            return _reply(op_id, receipt)
+        except Exception as exc:                              # noqa: BLE001
+            # Review F5: nothing after a successful reserve may leave the
+            # entry `reserved` under this live station's own stamp — recover()
+            # skips live owners, and every retry would answer «reserved» for
+            # the station's whole life. No effect has begun in this section,
+            # so it is `failed`, and a retry is checked again.
+            logger.warning("%s %s could not be reserved (%s)", op["kind"], op_id, type(exc).__name__)
+            receipt = {"state": "failed", "class": "other", "slot": progress["slot"],
+                       "detail": f"the station could not record it ({type(exc).__name__})"}
+            _settle(station, op_id, "failed", receipt, "other")
+            return _reply(op_id, receipt)
     threading.Thread(target=_carry_out, args=(station, op_id, plan), daemon=True,
                      name=f"collab-station-{name}").start()
     return _reply(op_id, {"state": "reserved", "slot": name})
@@ -678,12 +738,12 @@ def _carry_out(station: Station, op_id: str, plan: dict[str, Any]) -> None:
 
 def _record_end(station: Station, op_id: str, slot: str, state: str, error_class: str,
                 detail: str, *, effect: bool) -> None:
-    earlier = getattr(station.journal.get(op_id), "receipt", None) or {}
-    receipt = {**{k: earlier[k] for k in ("backend", "socket") if k in earlier},
-               "state": state, "class": error_class, "detail": detail[:200], "slot": slot}
+    earlier = {}
     with contextlib.suppress(Exception):
-        station.journal.mark(op_id, "uncertain" if state == "uncertain" else "failed",
-                             receipt=receipt, error_class=error_class or state)
+        earlier = getattr(station.journal.get(op_id), "receipt", None) or {}
+    receipt = {**{k: earlier[k] for k in ("backend", "socket", "home") if k in earlier},
+               "state": state, "class": error_class, "detail": detail[:200], "slot": slot}
+    _settle(station, op_id, state, receipt, error_class)
     entry = station.slots.get(slot) or {}
     if entry.get("op_id") == op_id and not station.slots.alive(entry):
         station.slots.put(slot, {**entry, "state": state, "class": error_class,
@@ -710,7 +770,11 @@ def _choose_slot(station: Station, body: dict[str, Any]) -> dict[str, Any]:
     kind = body.get("agent_kind")
     if not kind:
         raise _Outcome("failed", "denied", "a launch names a slot or an agent kind")
+    # Taken: running, or being started right now. A slot in flight is not
+    # free for ANOTHER request of the same kind — that would make two
+    # deliberate requests one launch.
     running = {name for name, entry in station.slots.all().items() if station.slots.alive(entry)}
+    running |= set(station._inflight)
     slot = team_settings.match_slot(team, kind, frozenset(running))
     if slot is not None:
         return slot

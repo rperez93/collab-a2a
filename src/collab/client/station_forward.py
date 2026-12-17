@@ -242,7 +242,7 @@ def forward(profile, op: dict[str, Any], issuer: str) -> dict[str, Any] | None:
         return ignored
     try:
         result = StationClient.connect(profile.session_id).execute(
-            op, issuer_id=issuer, session_policy=_session_policy(profile))
+            op, issuer_id=issuer, session_policy=session_policy(profile))
     except StationNotRunning:
         return None
     except StationRefused as exc:
@@ -263,41 +263,65 @@ def forward(profile, op: dict[str, Any], issuer: str) -> dict[str, Any] | None:
     return result
 
 
-def _session_policy(profile) -> dict[str, Any] | None:
-    """The hub's current session policy, `{"revision", "doc"}`, or None.
+def session_policy(profile) -> dict[str, Any] | None:
+    """The hub's current session policy for the station's re-check. THREE answers:
 
-    The snapshot carries the revision and mode (`policy_revision`, `mode`);
-    the record itself is `GET /policy`, read only when the revision moved past
-    the copy kept in `session-policy.json`. A legacy session has no envelope
-    (None); a moded one that stored no policy record has the default.
+    * None — a LEGACY session: it has no envelope to apply;
+    * `{"revision", "doc"}` — the current record;
+    * `{"unreadable": <why>, "revision"?}` — it could not be found out.
+
+    Unreadable is not legacy (review F1). Reading «could not find out» as «no
+    envelope» let one slow request to the hub remove the session layer from
+    the station's check. The station refuses an unreadable layer exactly as
+    it refuses an unreadable consent or local file.
+
+    The snapshot names the mode and revision. A copy kept in
+    `session-policy.json` is used only when its revision is the snapshot's;
+    otherwise — or with no snapshot to ask — `GET /policy` is read, and its
+    own mode decides.
     """
     from ..server.policy import DEFAULT_SESSION_POLICY
     from .daemon_files import DaemonPaths
     root = DaemonPaths(profile.dir).root
+    mode, revision = None, None
     try:
         snapshot = json.loads((root / "snapshot.json").read_text())
-    except (OSError, ValueError):
-        return None
-    if not isinstance(snapshot, dict) or snapshot.get("mode") in (None, "legacy"):
-        return None
-    revision = snapshot.get("policy_revision")
-    kept = root / "session-policy.json"
-    try:
-        cached = json.loads(kept.read_text())
-        if isinstance(cached, dict) and cached.get("revision") == revision:
-            return cached
+        if isinstance(snapshot, dict):
+            mode, revision = snapshot.get("mode"), snapshot.get("policy_revision")
     except (OSError, ValueError):
         pass
+    if mode == "legacy":
+        return None
+    kept = root / "session-policy.json"
+    if mode is not None and isinstance(revision, int):
+        try:
+            cached = json.loads(kept.read_text())
+            if isinstance(cached, dict) and cached.get("revision") == revision and "doc" in cached:
+                return cached
+        except (OSError, ValueError):
+            pass
     try:
         from .hub_client import HubClient
         with HubClient(profile.url, profile.token) as hub:
             answer = hub._bounded_get("/ext/collab/v1/policy", params={}, maximum=64 * 1024,
                                       label="session policy")
+        if not isinstance(answer, dict):
+            raise ValueError("not an object")
     except Exception as exc:                                  # noqa: BLE001
-        logger.warning("reading the session policy failed (%s)", type(exc).__name__)
+        return {"unreadable": f"the session policy could not be read ({type(exc).__name__})",
+                **({"revision": revision} if isinstance(revision, int) else {})}
+    if answer.get("mode") == "legacy":
         return None
-    doc = answer.get("policy") if isinstance(answer, dict) else None
-    current = {"revision": int(answer.get("revision") or 0),
+    try:
+        current_revision = int(answer.get("revision") or 0)
+    except (TypeError, ValueError):
+        return {"unreadable": "the hub answered a policy without a revision"}
+    if isinstance(revision, int) and current_revision < revision:
+        # Older than what the snapshot already said is current: not current.
+        return {"unreadable": f"the hub answered revision {current_revision}, the session is at {revision}",
+                "revision": revision}
+    doc = answer.get("policy")
+    current = {"revision": current_revision,
                "doc": doc if isinstance(doc, dict) else DEFAULT_SESSION_POLICY}
     with contextlib.suppress(OSError):
         from ..atomic import discard, scratch
@@ -309,6 +333,9 @@ def _session_policy(profile) -> dict[str, Any] | None:
         finally:
             discard(tmp)
     return current
+
+
+_session_policy = session_policy          # the name the earlier callers used
 
 
 def catch_up(profile, events: list) -> int:

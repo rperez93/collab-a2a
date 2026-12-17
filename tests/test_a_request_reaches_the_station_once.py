@@ -360,3 +360,39 @@ def test_a_crash_between_sending_the_brief_and_remembering_it_still_delivers_onc
     with HubClient(live_server["base"], target["token"]) as hub:
         texts = [e.text for e in hub.history(limit=200)]
     assert texts.count("exactly once please") == 1
+
+
+def test_the_session_policy_has_three_answers_and_unreadable_is_not_legacy(profile, monkeypatch):
+    """F1: legacy (None), the record, or UNREADABLE — never «unreadable» as None."""
+    import json as _json
+    from collab.client.daemon_files import DaemonPaths
+    from collab.client.hub_client import HubError
+    root = DaemonPaths(profile.dir).root
+    root.mkdir(parents=True, exist_ok=True)
+    answers = {"value": HubError("slow")}
+
+    class Hub:
+        def __init__(self, url, token):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def _bounded_get(self, path, **kwargs):
+            if isinstance(answers["value"], Exception):
+                raise answers["value"]
+            return answers["value"]
+
+    monkeypatch.setattr("collab.client.hub_client.HubClient", Hub)
+    (root / "snapshot.json").write_text(_json.dumps({"mode": "shared", "policy_revision": 3}))
+    assert "unreadable" in station_forward.session_policy(profile)
+    answers["value"] = {"revision": 2, "mode": "shared", "policy": {}}
+    assert "unreadable" in station_forward.session_policy(profile), "older than the snapshot is not current"
+    answers["value"] = {"revision": 3, "mode": "shared", "policy": {"paused": True}}
+    assert station_forward.session_policy(profile) == {"revision": 3, "doc": {"paused": True}}
+    (root / "snapshot.json").unlink()                     # no snapshot: ask the hub itself
+    answers["value"] = {"revision": 0, "mode": "legacy", "policy": None}
+    assert station_forward.session_policy(profile) is None

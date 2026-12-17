@@ -675,7 +675,7 @@ def _session_policy(profile: Any) -> dict[str, Any] | None:
     """The hub's current policy record as the station is handed it; None for a session with none."""
     from .client import station_forward
 
-    return station_forward._session_policy(profile)
+    return station_forward.session_policy(profile)
 
 
 def request(profile: Any, op: dict[str, Any], *, station: Any = None, terminal: Any = None) -> tuple[str, str]:

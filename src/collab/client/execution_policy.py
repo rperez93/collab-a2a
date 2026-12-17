@@ -103,6 +103,9 @@ def session_layer(policy: dict[str, Any] | None):
     from ..server.policy import Layer, validate_layer
     if not policy:
         return None, None
+    if policy.get("unreadable"):
+        # Could not be found out (review F1): a refusal, never «no envelope».
+        raise LayerUnreadable(str(policy["unreadable"])[:160])
     try:
         doc = validate_layer(policy.get("doc") or {}, "session policy")
         revision = int(policy.get("revision") or 0)
@@ -130,7 +133,7 @@ def launches_this_hour(journal, *, now: float | None = None) -> int:
 
 def check_dispatch(op: dict[str, Any], *, profile_dir: Path | str | None, station_dir: Path | str,
                    session_policy: dict[str, Any] | None = None, journal: Any = None,
-                   repository: str = ""):
+                   launches: int | None = None, repository: str = ""):
     """The three-layer verdict for this operation, now. Never raises."""
     from ..server.policy import Verdict, check
     try:
@@ -144,6 +147,9 @@ def check_dispatch(op: dict[str, Any], *, profile_dir: Path | str | None, statio
     except LayerUnreadable as exc:
         return Verdict(False, "layer_unreadable", str(exc)[:200])
     counts = {}
-    if journal is not None and op.get("kind") == "launch.request":
-        counts["launches_per_hour"] = launches_this_hour(journal)
+    if op.get("kind") == "launch.request":
+        if launches is not None:
+            counts["launches_per_hour"] = launches
+        elif journal is not None:
+            counts["launches_per_hour"] = launches_this_hour(journal)
     return check(op, layers, counts=counts, repository=repository, current_revision=revision)

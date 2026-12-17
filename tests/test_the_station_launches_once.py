@@ -743,3 +743,59 @@ def test_a_refused_request_is_checked_again_when_retried(station, monkeypatch):
     assert _execute(station, wake)["state"] == "unavailable"
     monkeypatch.setattr(station_mod, "_listener_running", lambda home, sid: True)
     assert _execute(station, wake)["state"] == "joined"
+
+
+# --- second review: F1, F2, F5 --------------------------------------------------------
+
+def test_an_unreadable_session_policy_refuses_and_is_not_taken_for_legacy(station):
+    """F1: «could not find out» used to read as «no envelope», so one slow
+    request to the hub removed the session layer from the station's check."""
+    result = _execute_with(station, _launch({"slot": "builder"}),
+                           {"unreadable": "the session policy could not be read (HubError)"})
+    assert result["detail"].startswith("layer_unreadable:") and station.fake.opened == []
+
+
+def test_concurrent_requests_cannot_overshoot_the_hourly_launch_limit(station):
+    """F2: the count and the reservation are one critical section, and a launch
+    in flight counts. Limit 2, six at once (each a distinct new participant):
+    exactly two start."""
+    from collab.client import execution_policy
+    execution_policy.set_local(station.dir, {"limits": {"launches_per_hour": 2}})
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        results = list(pool.map(lambda _: _execute(station, _launch({"agent_kind": "codex"})), range(6)))
+    launched = {r["participant_id"] for r in results if r["state"] == "joined"}
+    refused = [r for r in results if r.get("detail", "").startswith("limit_reached:")]
+    assert len(station.fake.opened) == 2 and len(launched) == 2, results
+    assert len(refused) == 4, results
+
+
+def test_a_failure_after_the_reservation_settles_the_request_instead_of_holding_it(station, monkeypatch):
+    """F5: an OSError from `slots.put` (a full disk) after the reserve left the
+    entry `reserved` under the live station's own stamp — recover() skips live
+    owners — and every retry answered «reserved» for the station's life."""
+    real = station.slots.put
+
+    def full_disk(*args, **kwargs):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(station.slots, "put", full_disk)
+    op = _launch({"slot": "builder"})
+    reply = _execute(station, op, wait=False)
+    assert (reply["state"], reply["class"]) == ("failed", "other")
+    assert station.journal.get(op["op_id"]).state == "failed"
+    monkeypatch.setattr(station.slots, "put", real)
+    assert _execute(station, op)["state"] == "joined", "the same request, checked again, runs"
+
+
+def test_an_ending_the_journal_will_not_take_is_still_the_answer(station, monkeypatch):
+    """F5, the disk refusing the ending itself: the answer is kept in memory
+    rather than the request reading «reserved» for ever."""
+    def broken(*args, **kwargs):
+        raise OSError(30, "Read-only file system")
+
+    real_put = station.slots.put
+    monkeypatch.setattr(station.slots, "put", broken)
+    monkeypatch.setattr(station.journal, "mark", broken)
+    op = _launch({"slot": "builder"})
+    assert _execute(station, op, wait=False)["state"] == "failed"
+    assert station.handle({"op": "status", "op_id": op["op_id"]})["state"] == "failed"
