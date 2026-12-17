@@ -528,6 +528,12 @@ def invite_state_unwritten(cfg: HubConfig) -> str | None:
     from .store import token_hash
 
     current = invite_on_disk(cfg.dir) or cfg.invite
+    if not current:
+        # NO INVITE TO ASK ABOUT is «cannot tell», never «absent». Looked up as
+        # the hash of an empty string it was absent by construction, and the
+        # caller's one repair – which WRITES, minting an invite into the
+        # database – ran for a session that had never named one.
+        return None
     try:
         db = sqlite3.connect(f"file:{quote(str(cfg.db_path))}?mode=ro", uri=True, timeout=1.0)
     except sqlite3.Error:

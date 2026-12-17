@@ -139,3 +139,22 @@ def test_a_locked_database_during_the_repair_is_said_not_raised(hosted, monkeypa
                         lambda cfg: (_ for _ in ()).throw(sqlite3.OperationalError("database is locked")))
     code, said = _url()
     assert code == 0 and "collab url --rotate" in said
+
+
+def test_a_session_that_names_no_invite_is_cannot_tell_and_nothing_is_minted(hosted):
+    """No invite in hub.json or the config: «cannot tell» (None), never «absent».
+
+    As «absent» – the hash of an empty string, found nowhere by construction –
+    it sent `collab url` into the one repair that writes, minting an invite into
+    the database for a session that had never named one (review U1, 2026-12-17).
+    """
+    import json
+    hub_json = hosted.dir / "hub.json"
+    data = json.loads(hub_json.read_text())
+    data["invite"] = ""
+    hub_json.write_text(json.dumps(data))
+    hosted.invite = ""
+    before = hosted.db_path.read_bytes() if hosted.db_path.exists() else None
+    assert invite_state_unwritten(hosted) is None
+    after = hosted.db_path.read_bytes() if hosted.db_path.exists() else None
+    assert before == after
