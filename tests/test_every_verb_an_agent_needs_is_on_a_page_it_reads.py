@@ -77,7 +77,10 @@ def _forms() -> list[str]:
     parser = build_parser()
     out: list[str] = []
     for action in parser._actions:
-        if not getattr(action, "choices", None):
+        # The subcommand table is the action whose choices map a name to a
+        # parser. An ordinary option can have choices as well – the top-level
+        # `--terminal` does – and those are values, not commands.
+        if not isinstance(getattr(action, "choices", None), dict):
             continue
         for name, sub in action.choices.items():
             verbs: list[str] = []
