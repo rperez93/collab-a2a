@@ -185,6 +185,19 @@ def trim(path: Path | str, cap: int = GENERATION_CAP, *, sacrifice: bool = False
                 with open(spare, "wb") as out:
                     fh.seek(_tail_start(fh, size, keep))
                     done = _copy(fh, out, size)
+                    # THE SLOW PART FIRST, THEN THE LATE ROUNDS, THEN AT ONCE
+                    # THE TRUNCATE. Whatever a writer appends between the last
+                    # read of the live file and the truncate is lost, so that
+                    # gap must hold nothing slow. It used to hold the `fsync`:
+                    # under a loaded machine (the full suite beside the e2e)
+                    # that took long enough for a child to write its last 82
+                    # lines and exit inside it, and they were gone — the live
+                    # file empty, `.1` ending three lines short of `last`.
+                    # Injected, a 50 ms fsync lost hundreds of lines; with the
+                    # late rounds after it, none. The bulk is durable; the few
+                    # late bytes are in the page cache, which is all a log needs.
+                    out.flush()
+                    os.fsync(out.fileno())
                     # BOUNDED: the late rounds may add at most LATE_ROUNDS ×
                     # LATE_ENOUGH to the copy, so `.1` is never more than a
                     # generation and 320 KiB — the figure the budget is
@@ -198,7 +211,6 @@ def trim(path: Path | str, cap: int = GENERATION_CAP, *, sacrifice: bool = False
                         if small:
                             break
                     out.flush()
-                    os.fsync(out.fileno())
                 copied_ok = True
             except OSError:
                 _discard(spare)

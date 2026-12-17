@@ -123,20 +123,62 @@ def test_a_child_process_holding_the_log_is_capped_too(tmp_path):
     logcap.trim(path, cap)
     data = path.read_bytes()
     assert b"\x00" not in data, "an appending writer leaves no hole"
-    # In the live file — or in `.1`, when the final trim took all of it. A
-    # loop that wakes late across the child's last ~16 KB (≈100 ms of it)
-    # leaves the live file past the cap at the end, and that trim rotates it
-    # whole: injected, a 2 s stall left «live 0» with the line in `.1`. That
-    # is where the cycle ended, not a lost write. The one failure seen (the
-    # hub lane's batch at load ≈ 7) kept no assertion line, and twelve runs
-    # beside the end-to-end file and runs at 3× the core count of CPU load did
-    # not repeat it (peak 32.7 KB of 49 KB): it is UNEXPLAINED, and this is the
-    # mechanism shown to produce it, not proof that it was this.
-    last = data or logcap.rotated(path).read_bytes()
-    assert last.endswith(b"msg=last\n"), "the child kept writing to the live file"
+    # In the live file or in `.1`: a loop that wakes late across the child's
+    # last ~16 KB leaves the live file past the cap at the end, and the final
+    # trim rotates it whole («live 0», the line in `.1`) — where the cycle
+    # ended, not a lost write. And up to a few lines may fall in a trim's
+    # copy-to-truncate gap (see the slow-fsync test), so the highest line
+    # seen must be within five of the end.
+    #
+    # CAUGHT ONCE WITH ITS ASSERTION, on collab-next beside the e2e: the live
+    # file empty, `.1` ending at n=3918 of 3999 — 82 lines lost because the
+    # spare's `fsync` sat inside that gap. A product fault, fixed in `trim`.
+    # The hub lane's earlier failure kept no assertion line; it fits this,
+    # but that is not proved.
+    import re
+    both = data + logcap.rotated(path).read_bytes()
+    seen = [int(n) for n in re.findall(rb"n=(\d{5})", both)]
+    assert (b"msg=last\n" in both or max(seen) >= 3995), \
+        f"the child kept writing to the live file; highest line seen n={max(seen)}"
     assert logcap.total(path) <= 2 * cap + 4096
     assert peak <= 3 * cap, f"peak {peak} while the child was writing"
     assert logcap.rotated(path).exists()
+
+
+def test_a_slow_fsync_loses_no_line_a_writer_appends_during_the_trim(tmp_path, monkeypatch):
+    """The copy-to-truncate gap lost every line written during the spare's
+    `fsync`. Seen under load: a child wrote its last 82 lines and exited inside
+    it, leaving the live file empty and `.1` short of `last`. Injected here as
+    a 50 ms fsync: the line after `.1`'s last must be the live file's first."""
+    import re
+    real_fsync = os.fsync
+
+    def slow(fd):
+        time.sleep(0.05)
+        return real_fsync(fd)
+
+    monkeypatch.setattr(logcap.os, "fsync", slow)
+    path = tmp_path / "child.log"
+    with open(path, "a") as fh:
+        child = subprocess.Popen(
+            [sys.executable, "-c",
+             "import sys,time\n"
+             "for i in range(3000):\n"
+             "    sys.stdout.write(f'n={i:05d}\\n'); sys.stdout.flush()\n"
+             "    time.sleep(0.0002)\n"],
+            stdout=fh, stderr=subprocess.DEVNULL)
+    while logcap.total(path) < 8 * 1024 and child.poll() is None:
+        time.sleep(0.005)
+    assert logcap.trim(path, 4 * 1024), "it was past the cap: it rotated"
+    child.wait()
+    kept = [int(n) for n in re.findall(rb"n=(\d{5})", logcap.rotated(path).read_bytes())]
+    live = [int(n) for n in re.findall(rb"n=(\d{5})", path.read_bytes())]
+    assert kept and live and live[-1] == 2999
+    # A LINE OR SO may still go: what lands between the last late read and the
+    # truncate, microseconds apart, is the price of copy-and-truncate (one
+    # line lost in three runs here). With the fsync inside that gap, 185.
+    lost = live[0] - kept[-1] - 1
+    assert lost <= 5, f"lost n={kept[-1] + 1}..{live[0] - 1} in the trim"
 
 
 @pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0,
