@@ -61,9 +61,10 @@ def fixture(skew: float = 0.0) -> list[dict]:
         rec("a", "daemon", 611, "first_reply.seen", RETRY, elapsed_since_intent_ms=134000),
     ]
     healthy = [
-        rec("b", "daemon", 200, "test.run", SLOWTEST, s, stage="test", dur_ms=1_200_000, wait="dependency",
-            outcome="ok"),
-        rec("b", "daemon", 201, "op.completed", SLOWTEST, s, outcome="ok"),
+        # The plan's vocabulary names no «test» event: a healthy long test is
+        # a wait of class dependency, then the goal it belonged to completes.
+        rec("b", "daemon", 200, "wait", SLOWTEST, s, dur_ms=1_200_000, wait="dependency", outcome="ok"),
+        rec("b", "daemon", 201, "goal.completed", SLOWTEST, s, outcome="ok"),
     ]
     return success + retry + healthy
 

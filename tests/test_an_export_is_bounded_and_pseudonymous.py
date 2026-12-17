@@ -14,7 +14,13 @@ import pytest
 
 from collab import log_export as X
 
-SECRETS = ["sk-live-4f9a8b7c6d5e4f3a2b1c", "ghp_0123456789abcdefghijklmnopqrstuv", "hunter2-password",
+#: The second review's probes (F9): each passed the old «class» pattern unchanged.
+LEAKED = ["abc-123.ngrok-free.app", "api.openai.com", "10.1.2.3:8080", "user=alice.smith", "alice.smith",
+          "payroll_2026.xlsx", "pwd=hunter2", "wJalrXUtnFEMI+K7MDENG+bPxRfiCYEXAMPLEKEY",
+          "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.sig"]
+FREE_FORM = ["build", "error_class", "event", "kind", "outcome", "phase", "proc", "profile", "reason",
+             "stage", "trigger", "verification", "wait"]
+SECRETS = LEAKED + ["sk-live-4f9a8b7c6d5e4f3a2b1c", "ghp_0123456789abcdefghijklmnopqrstuv", "hunter2-password",
            "Bearer eyJhbGciOiJIUzI1NiJ9", "/home/perez/private/notes.txt", "https://intra.example.com/x?t=1",
            "perez@example.com", "AKIAABCDEFGHIJKLMNOP", "please review my secret plan"]
 
@@ -50,7 +56,7 @@ def test_seeded_secrets_in_v1_and_v2_lines_never_leave(tmp_path):
     assert str(tmp_path) not in result.text
     first = next(r for r in result.records if r["lseq"] == 1)
     assert first["reason"] == "profile:codex" and first["who"] == "pp_4" and first["dur_ms"] == 2840
-    assert result.coverage["fields_removed"] >= len(SECRETS) * 6
+    assert result.coverage["fields_removed"] + result.coverage["values_replaced"] >= len(SECRETS) * 6
     assert result.coverage["lost"] == 3 and result.coverage["last_error"] == "other"
     assert result.coverage["v1_lines"] == len(v1)
 
@@ -166,3 +172,131 @@ def test_a_file_past_the_writers_day_cap_is_read_only_that_far_and_said(tmp_path
     source = _write(tmp_path / "s", [_v2(i) for i in range(1, 100)])
     result = X.export([source])
     assert 0 < len(result.records) < 99 and result.coverage["files_truncated"] == 1
+
+
+@pytest.mark.parametrize("field", FREE_FORM)
+def test_every_free_form_field_holds_only_its_vocabulary(tmp_path, field):
+    """Each probe in each free-form field is replaced by «other» and counted; nothing of it leaves."""
+    rows = [_v2(i, **{field: probe}) for i, probe in enumerate(LEAKED, start=1)]
+    result = X.export([_write(tmp_path / field, rows)])
+    for probe in LEAKED:
+        assert probe not in result.text, (field, probe)
+    if field != "event":
+        assert {r[field] for r in result.records} == {"other"}
+    assert result.coverage["values_replaced"] >= len(LEAKED)
+
+
+def test_values_the_writers_emit_pass_unchanged(tmp_path):
+    """The vocabulary is the writers' own: real classes survive, so the report still has data."""
+    row = _v2(1, event="launch.failed", stage="launch", proc="station", build="2.9.0", error_class="rate_limit",
+              wait="quota_reset", outcome="failed", kind="codex", profile="codex", trigger="human_request",
+              reason="skill:review,capacity_ok", verification="pending")
+    record = X.export([_write(tmp_path / "s", [row])]).records[0]
+    for name, value in row.items():
+        assert record[name] == value, name
+
+
+# --- F8: the reader is bounded as bytes arrive, measured ------------------------------------
+
+_MEASURE = r"""
+import json, resource, sys, time
+sys.path.insert(0, sys.argv[1])
+from collab import log_export as X
+before = resource.getrusage(resource.RUSAGE_SELF)
+start = time.monotonic()
+result = X.export(sys.argv[2:])
+after = resource.getrusage(resource.RUSAGE_SELF)
+print(json.dumps({"peak_mib": after.ru_maxrss / 1024, "base_mib": before.ru_maxrss / 1024,
+                  "cpu": after.ru_utime + after.ru_stime - before.ru_utime - before.ru_stime,
+                  "wall": time.monotonic() - start, "records": len(result.records),
+                  "coverage": result.coverage}))
+"""
+
+
+def _measure(*paths):
+    import subprocess
+    import sys
+    src = str(Path(__file__).resolve().parents[1] / "src")
+    done = subprocess.run([sys.executable, "-c", _MEASURE, src, *map(str, paths)], capture_output=True,
+                          text=True, timeout=120)
+    assert done.returncode == 0, done.stderr
+    return json.loads(done.stdout)
+
+
+def test_a_huge_file_with_no_newline_costs_a_bounded_read(tmp_path):
+    """400 MB, one «line»: the second review measured 794 MB peak RSS. Now a few MiB and milliseconds.
+
+    Measured here (WSL2, 2026-12-17, two runs, in a fresh process): peak RSS
+    grew by 0.0 MiB over the process's own baseline, 0.011–0.012 s CPU and
+    wall – the reader stops at the 6 MB file budget and never holds more than
+    MAX_LINE of a line.
+    """
+    flood = tmp_path / "flood" / "diagnostics"
+    flood.mkdir(parents=True)
+    with open(flood / "2026-12-17.jsonl", "wb") as fh:
+        fh.truncate(400 * 1024 * 1024)                     # sparse: 400 MB of zero bytes, no newline
+    got = _measure(flood.parent)
+    assert got["peak_mib"] - got["base_mib"] < 16, got
+    assert got["cpu"] < 1.0 and got["wall"] < 3.0, got
+    assert got["coverage"]["files_truncated"] == 1 and got["records"] == 0
+
+
+def test_a_huge_file_of_valid_lines_and_a_symlink_to_it_are_read_only_to_the_budget(tmp_path):
+    """60 MB of real records, and a link to it: both stop at MAX_FILE_BYTES, memory flat.
+
+    Measured here (WSL2, 2026-12-17, two runs): 0.78–0.79 s CPU for the two
+    6 MB reads (10,790 records kept after de-duplication), peak RSS 0.0 MiB
+    over the process's baseline – bounded by the budget, not by the 60 MB on
+    disk.
+    """
+    real = tmp_path / "real" / "diagnostics"
+    real.mkdir(parents=True)
+    line = (json.dumps(_v2(1)) + "\n").encode()
+    with open(real / "2026-12-17.jsonl", "wb") as fh:
+        for i in range(1, 60 * 1024 * 1024 // len(line)):
+            fh.write(json.dumps(_v2(i)).encode() + b"\n")
+    linked = tmp_path / "linked" / "diagnostics"
+    linked.mkdir(parents=True)
+    (linked / "2026-12-17.jsonl").symlink_to(real / "2026-12-17.jsonl")
+    got = _measure(real.parent, linked.parent)
+    assert got["coverage"]["files_truncated"] == 2, got
+    assert got["records"] <= X.MAX_FILE_BYTES // len(line) + 1
+    assert got["peak_mib"] - got["base_mib"] < 120 and got["cpu"] < 5.0, got
+
+
+def test_an_overlong_line_is_skipped_to_its_newline_and_the_next_lines_still_read(tmp_path):
+    """A 100 KB line across chunk boundaries is dropped whole; the records after it are kept."""
+    source = tmp_path / "s"
+    _write(source, [_v2(1), "x" * 100_000, _v2(2), "y" * (X.CHUNK * 2 + 7), _v2(3)])
+    result = X.export([source])
+    assert [r["lseq"] for r in result.records] == [1, 2, 3]
+    assert result.coverage["oversize_lines"] == 2
+
+
+def test_a_file_that_grows_while_it_is_read_stops_at_the_budget(tmp_path, monkeypatch):
+    """A writer appending without end cannot keep the reader reading."""
+    import threading
+    monkeypatch.setattr(X, "MAX_FILE_BYTES", 200_000)
+    source = tmp_path / "s"
+    path = _write(source, [_v2(1)]) / "diagnostics" / "2026-12-17.jsonl"
+    stop = threading.Event()
+
+    def grow():
+        with open(path, "ab") as fh:
+            n = 2
+            while not stop.is_set():
+                fh.write((json.dumps(_v2(n)) + "\n").encode())
+                fh.flush()
+                n += 1
+
+    writer = threading.Thread(target=grow, daemon=True)
+    writer.start()
+    try:
+        import time
+        started = time.monotonic()
+        result = X.export([source])
+        assert time.monotonic() - started < 5
+    finally:
+        stop.set()
+        writer.join(5)
+    assert 0 < len(result.records) <= 200_000 // 100

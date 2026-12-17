@@ -17,8 +17,8 @@ here by construction rather than inherited:
   coverage markers – `dropped`, `lost`, `cap_reached`, `cap_dropped` – and
   never exported;
 * only allowlisted fields, only scalar values, `who` only as a pseudonym,
-  ids only in their own shape, and free-form values only as CLASSES – short,
-  from a small alphabet, and nothing shaped like a credential;
+  ids only in their own shape, and free-form values only from each field's
+  CLOSED VOCABULARY (`VOCABULARY`) – anything else becomes «other», counted;
 * sources are named «source 1, 2 …», never by path.
 
 Pseudonyms (`pp_N`) are left as they are: they are session-scoped by
@@ -83,14 +83,73 @@ ID_SHAPES = {
     "who": re.compile(r"pp_[0-9]{1,6}"), "issuer": re.compile(r"pp_[0-9]{1,6}"),
     "mach": re.compile(r"m_[0-9a-f]{2,32}"), "inst": re.compile(r"i_[0-9a-f]{2,32}"),
 }
-#: Free-form values are CLASSES: «profile:codex», «skill:review,capacity_ok»,
-#: «rate_limit». No spaces, no slashes, no quotes – so no sentence, no path,
-#: no URL.
-CLASS = re.compile(r"[A-Za-z0-9_.:,=+\-]{1,80}")
-#: Things a class must never be, even when it fits the alphabet: a credential's
-#: known prefix, or one long unbroken run of the kind keys and tokens are.
-SECRET = re.compile(r"(?i)(sk-|sk_|ghp_|gho_|ghs_|github_pat_|xox[abprs]-|AKIA|ASIA|AIza|bearer|"
-                    r"password|passwd|secret|token=)|[A-Za-z0-9_\-]{24,}")
+#: FREE-FORM FIELDS ARE CHECKED AGAINST CLOSED VOCABULARIES, never a pattern.
+#: The first version accepted any «class» of a small alphabet and refused
+#: credential-shaped runs; the second review got a public ngrok host, an API
+#: host, an address with a port, a user name, a file name, `pwd=hunter2`, an
+#: AWS secret and a JWT through it unchanged. A pattern cannot make an open
+#: set safe, so each field may hold only values its writers can emit, and
+#: anything else becomes «other», counted.
+#:
+#: Where the vocabulary lives: in the code when the code has one
+#: (`orchestration_schema`); otherwise in plan section 4.12, which names the
+#: events, stages and decision factors of the trace format but no writer
+#: emits yet – those three sets are marked PLAN below and belong in
+#: `orchestration_schema` beside `TRACE_FIELDS` once a writer exists.
+from .orchestration_schema import (AGENT_KINDS, DISPATCH_STATES, ERROR_CLASSES, KINDS as OP_KINDS,
+                                   LAUNCH_STATES, WAIT_CLASSES, WAKE_REASONS)
+
+#: PLAN 4.12: the events its traces use.
+TRACE_EVENTS = frozenset({
+    "intent.received", "schedule.chosen", "op.submitted", "op.recorded", "op.received",
+    "launch.started", "launch.failed", "thread.bound", "goal.recorded", "goal.stored",
+    "goal.submitted", "first_useful", "goal.completed", "wait", "suppressed_duplicate",
+    "first_reply.seen"})
+#: PLAN 4.12: the stages its latency line names, and each event's first part.
+TRACE_STAGES = frozenset({"schedule", "transport", "launch", "goal", "thread", "intent", "op"})
+#: PLAN 4.12: decision factors, recorded as classes («never reasoning text»).
+REASON_FACTORS = frozenset({"capacity_ok", "stale_quota", "no_capacity", "skill_missing", "skill",
+                            "profile"})
+VOCABULARY: dict[str, frozenset[str]] = {
+    "event": TRACE_EVENTS,
+    "stage": TRACE_STAGES,
+    "proc": frozenset({"hub", "daemon", "station", "dashboard", "worker"}),
+    "error_class": frozenset(ERROR_CLASSES),
+    "wait": frozenset(WAIT_CLASSES),
+    "outcome": frozenset({"ok", *LAUNCH_STATES, *DISPATCH_STATES}),
+    "kind": frozenset({*AGENT_KINDS, *OP_KINDS}),
+    "profile": frozenset(AGENT_KINDS),
+    "trigger": frozenset({*WAKE_REASONS, "human_request"}),
+    "verification": frozenset({"pending"}),
+    "phase": frozenset(),
+}
+#: `build` is open by nature, so it gets a shape of its own: a version number.
+BUILD = re.compile(r"[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}(?:(?:a|b|rc|\.dev|\.post)[0-9]{1,4})?")
+#: The words a reason's factor may be paired with: `profile:codex`, `skill:review`.
+REASON_VALUES = frozenset({*AGENT_KINDS, *WAKE_REASONS})
+OTHER = "other"
+
+
+def _reason(value: str) -> str | None:
+    """`factor[:value]` tokens joined by commas, each from the vocabulary; else None."""
+    tokens = value.split(",")
+    if not 0 < len(tokens) <= 8:
+        return None
+    for token in tokens:
+        factor, _, word = token.partition(":")
+        if factor not in REASON_FACTORS or (word and word not in REASON_VALUES):
+            return None
+    return value
+
+
+def vocabulary_value(name: str, value: str) -> str | None:
+    """The value if this field's vocabulary allows it, else None."""
+    if name == "build":
+        return value if BUILD.fullmatch(value) else None
+    if name == "reason":
+        return _reason(value)
+    allowed = VOCABULARY.get(name)
+    return value if allowed is not None and value in allowed else None
 NUMERIC = ("v", "ts", "pid", "lseq", "count", "attempt", "dur_ms", "seq", "hub_seq", "retry_in_ms",
            "quota_age_s", "used_pct", "evidence", "elapsed_since_intent_ms")
 #: The v1 events that describe what is NOT on file (`diagnostics.coverage`).
@@ -117,22 +176,71 @@ def _files(source: Path) -> list[Path]:
     return []
 
 
+#: Bytes read per call. Small enough that a line past MAX_LINE is discarded
+#: within one or two chunks, large enough that a 6 MB file is ~100 reads.
+CHUNK = 65_536
+
+
 def _lines(path: Path, counts: dict[str, int]) -> Iterable[str]:
-    """Bounded: a file is read up to MAX_FILE_BYTES, a line up to MAX_LINE."""
+    """Lines of at most MAX_LINE bytes, from at most MAX_FILE_BYTES of the file.
+
+    BOUNDED AS THE BYTES ARRIVE, not after. The first version iterated the
+    file object, whose readline has no ceiling: a 400 MB file with no newline
+    became one 400 MB line held twice over – 794 MB peak RSS in 0.89 s,
+    measured by the second review – and was only then counted as truncated.
+    Now the file is read in CHUNKs, the file budget is charged per chunk, and
+    a line that outgrows MAX_LINE is dropped at once and the rest of it
+    skipped up to its newline without being kept. A symlink is followed to
+    whatever it names and held to the same budget; a file that grows while it
+    is read stops at the budget like any other.
+    """
     try:
-        with open(path, "rb") as fh:
-            budget = MAX_FILE_BYTES
-            for raw in fh:
-                budget -= len(raw)
-                if budget < 0:
-                    counts["files_truncated"] += 1
-                    return
-                if len(raw) > MAX_LINE:
-                    counts["oversize_lines"] += 1
-                    continue
-                yield raw.decode("utf-8", errors="replace")
+        fh = open(path, "rb")
     except OSError:
         counts["unreadable_files"] += 1
+        return
+    with fh:
+        budget, held, skipping = MAX_FILE_BYTES, bytearray(), False
+        while budget > 0:
+            try:
+                chunk = fh.read(min(CHUNK, budget))
+            except OSError:
+                counts["unreadable_files"] += 1
+                return
+            if not chunk:
+                break
+            budget -= len(chunk)
+            start = 0
+            while start < len(chunk):
+                newline = chunk.find(b"\n", start)
+                piece = chunk[start:] if newline < 0 else chunk[start:newline]
+                if skipping:
+                    pass
+                elif len(held) + len(piece) > MAX_LINE:
+                    counts["oversize_lines"] += 1
+                    held.clear()
+                    skipping = True
+                else:
+                    held += piece
+                if newline < 0:
+                    break
+                if not skipping:
+                    yield bytes(held).decode("utf-8", errors="replace")
+                held.clear()
+                skipping = False
+                start = newline + 1
+        if budget <= 0:
+            try:
+                more = fh.read(1)
+            except OSError:
+                more = b""
+            if more:
+                # Past the budget: what is held is half a line, and the rest
+                # of the file is not read.
+                counts["files_truncated"] += 1
+                return
+        if held and not skipping:
+            yield bytes(held).decode("utf-8", errors="replace")
 
 
 def clean(record: dict[str, Any], counts: dict[str, int]) -> dict[str, Any] | None:
@@ -159,10 +267,13 @@ def clean(record: dict[str, Any], counts: dict[str, int]) -> dict[str, Any] | No
                 out[name] = value
             else:
                 counts["fields_removed"] += 1
-        elif CLASS.fullmatch(value) and not SECRET.search(value):
-            out[name] = value
         else:
-            counts["fields_removed"] += 1
+            kept = vocabulary_value(name, value)
+            if kept is None:
+                counts["values_replaced"] += 1
+                out[name] = OTHER
+            else:
+                out[name] = kept
     if "event" not in out:
         return None
     return out
@@ -182,7 +293,7 @@ def _keep_first(record: dict[str, Any]) -> bool:
 def read(sources: Iterable[Path | str], *, since: float | None = None,
          until: float | None = None) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Allowlisted v2 records from every source, and what they say about what is missing."""
-    counts = {"fields_removed": 0, "oversize_lines": 0, "malformed_lines": 0, "unreadable_files": 0,
+    counts = {"fields_removed": 0, "values_replaced": 0, "oversize_lines": 0, "malformed_lines": 0, "unreadable_files": 0,
               "files_truncated": 0, "v1_lines": 0, "duplicates": 0, "records_over_limit": 0}
     markers: list[dict[str, Any]] = []
     carried: list[dict[str, Any]] = []
@@ -234,7 +345,7 @@ def _coverage(records, markers, carried, counts, sources) -> dict[str, Any]:
     from . import diagnostics
     written = diagnostics.coverage(markers)
     error = written.get("last_error") or ""
-    written["last_error"] = error if CLASS.fullmatch(error or "x") and not SECRET.search(error) else "other"
+    written["last_error"] = error if error in ("", *ERROR_CLASSES) else OTHER
     gaps: dict[str, list[list[int]]] = {}
     by_inst: dict[str, list[int]] = {}
     for record in records:
