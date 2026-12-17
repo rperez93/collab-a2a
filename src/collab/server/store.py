@@ -264,7 +264,10 @@ CREATE TABLE IF NOT EXISTS rooms (
     name       TEXT PRIMARY KEY,
     created_at REAL NOT NULL,
     created_by TEXT NOT NULL DEFAULT '',
-    private    INTEGER NOT NULL DEFAULT 0
+    private    INTEGER NOT NULL DEFAULT 0,
+    -- WHO MADE IT, by participant id: the name above is a label its owner can
+    -- change and somebody else can then take (review R2).
+    creator_id TEXT NOT NULL DEFAULT ''
 );
 
 -- WHO IS IN A PRIVATE ROOM (S2.8). A room with no rows here and `private` 0 —
@@ -623,6 +626,8 @@ class Store:
         if self._columns("rooms") and "private" not in self._columns("rooms"):
             # Every room an older hub made is everyone's: the default, kept.
             self._db.execute("ALTER TABLE rooms ADD COLUMN private INTEGER NOT NULL DEFAULT 0")
+        if self._columns("rooms") and "creator_id" not in self._columns("rooms"):
+            self._db.execute("ALTER TABLE rooms ADD COLUMN creator_id TEXT NOT NULL DEFAULT ''")
         if "handoff_to" not in self._columns("tasks"):
             # A task offered to a participant, who accepts it with `claim`.
             self._db.execute("ALTER TABLE tasks ADD COLUMN handoff_to TEXT")
@@ -1686,7 +1691,7 @@ class Store:
     # --- rooms ---------------------------------------------------------------
 
     def add_room(self, name: str, created_by: str = "", *, private: bool = False,
-                 members: Iterable[str] = ()) -> bool:
+                 members: Iterable[str] = (), creator_id: str = "") -> bool:
         """Create a room; False when one by that name exists (nothing changes).
 
         A PRIVATE room is created with its members — the creator among them —
@@ -1696,8 +1701,8 @@ class Store:
         now = time.time()
         with self._lock:
             cur = self._db.execute(
-                "INSERT OR IGNORE INTO rooms (name, created_at, created_by, private)"
-                " VALUES (?,?,?,?)", (name, now, created_by, int(private)))
+                "INSERT OR IGNORE INTO rooms (name, created_at, created_by, private, creator_id)"
+                " VALUES (?,?,?,?,?)", (name, now, created_by, int(private), creator_id))
             created = cur.rowcount == 1
             if created and private:
                 top = self._db.execute("SELECT COALESCE(MAX(seq), 0) FROM events").fetchone()[0]
@@ -1778,9 +1783,11 @@ class Store:
         return cur.rowcount == 1
 
     def room_creator(self, room: str) -> str:
+        """The participant ID that created `room`; "" for a room made before ids
+        were kept, whose creator therefore cannot be proved and is nobody."""
         with self._lock:
-            row = self._db.execute("SELECT created_by FROM rooms WHERE name=?", (room,)).fetchone()
-        return row["created_by"] if row else ""
+            row = self._db.execute("SELECT creator_id FROM rooms WHERE name=?", (room,)).fetchone()
+        return row["creator_id"] if row else ""
 
     def room_members(self, room: str) -> list[str]:
         with self._lock:

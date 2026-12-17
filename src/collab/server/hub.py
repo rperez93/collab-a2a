@@ -336,6 +336,14 @@ class Hub:
         """
         from ..activity import sanitise
 
+        # A PRIVATE ROOM'S TASK ID STAYS OUT of an activity (review R5): the
+        # activity is published to #general and drawn on everybody's roster,
+        # as `follow_task` already knows.
+        named = reported.get("task") if isinstance(reported, dict) else None
+        if named:
+            task = self.store.get_task(str(named))
+            if task is not None and task.get("room") in self.store.private_rooms():
+                reported = {k: v for k, v in reported.items() if k != "task"}
         with self.store.edit_meta(participant_id) as meta:
             if meta is None:
                 return {}

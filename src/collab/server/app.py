@@ -664,7 +664,7 @@ def create_app(
                 raise HTTPException(status_code=400, detail=f"no participant {who!r} to add")
             members.append(person.id)
         created = await asyncio.to_thread(store.add_room, name, user.name, private=private,
-                                          members=members)
+                                          members=members, creator_id=user.id)
         if not created and not store.may_read_room(name, user.id):
             # An existing private room this caller is not in. Its contents and
             # members stay unsaid; that the name is taken cannot be.
@@ -725,7 +725,9 @@ def create_app(
                 changed.append(("added", person))
         for who in body.get("remove") or []:
             pid = store.resolve_name(str(who)) or str(who)
-            if pid != user.id and user.name != creator:
+            # By participant ID (review R2): a name is reusable, so «the
+            # creator» by name was whoever holds that name now.
+            if pid != user.id and (not creator or user.id != creator):
                 raise HTTPException(status_code=403,
                                     detail="a member removes only themselves; the room's creator anyone")
             person = store.participant_by_id(pid)
@@ -962,10 +964,20 @@ def create_app(
                     or not all(isinstance(d, str) and 0 < len(d) <= MAX_NAME for d in raw_deps)):
                 raise HTTPException(status_code=400,
                                     detail="depends_on is a list of at most 32 task ids")
+            private = store.private_rooms()
             for dep in raw_deps:
                 seen = store.get_task(dep)
                 if seen is None or not store.may_read_room(seen.get("room"), user.id):
                     raise HTTPException(status_code=400, detail=f"no task {dep!r} to depend on")
+                # READABLE BY EVERYONE WHO READS THIS TASK (review R3): a
+                # dependency in a private room, on a task outside that room,
+                # put the private id on everybody's board — and `blocked`
+                # told everybody whether the private task was finished.
+                dep_room = seen.get("room") or DEFAULT_ROOM
+                if dep_room in private and dep_room != proposed_room:
+                    raise HTTPException(status_code=400, detail=(
+                        f"{dep!r} is in a private room this task is not in; a task depends "
+                        "only on tasks everyone who reads it can read"))
             owner = None
             # WHAT IS BEING COUNTED IS DECIDED AT PROPOSE TIME, and not by the
             # proposer: a task offered while a batch is open is part of that
@@ -1034,6 +1046,11 @@ def create_app(
                 person = store.participant_by_id(target_id) if target_id else None
                 if not target_id or target_id == user.id or person is None or getattr(person, "revoked", False):
                     raise HTTPException(status_code=400, detail=f"no other participant called {target!r} to hand {task_id} to")
+                if not store.may_read_room(existing.get("room"), target_id):
+                    # Offered to someone who cannot see it (review R4): their
+                    # accept would be 404 and the offer would hang there.
+                    raise HTTPException(status_code=400, detail=(
+                        f"{target} is not in #{existing.get('room')}; add them to the room first"))
             accepting = action == "claim" and bool(offered_to) and offered_to == user.id
             if action == "claim" and not accepting:
                 # After the finished check, because both can be true at once

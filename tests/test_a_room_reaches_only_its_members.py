@@ -246,3 +246,50 @@ def test_a_private_room_is_confirmed_explicitly(client, session):
     assert again["room"]["private"] is True, "asking again inside it confirms, changes nothing"
     open_room = _post(client, bob, "/ext/collab/v1/rooms", {"name": "lobby"})
     assert "room" not in open_room
+
+
+# --- the independent read: R2–R5 -----------------------------------------------
+
+def test_the_rooms_creator_is_a_participant_not_a_name(client, session, room):
+    """R2: bob made #secret and renames himself; somebody who takes the name
+    «bob» cannot remove members, and the real creator still can."""
+    client.post("/ext/collab/v1/rename", headers=_headers(room["bob"]["token"]),
+                json={"name": "robert"})
+    client.post("/ext/collab/v1/rename", headers=_headers(room["carol"]["token"]),
+                json={"name": "bob"})
+    _post(client, room["bob"],
+          "/ext/collab/v1/rooms/members", {"room": "secret", "add": ["dave"]})
+    impostor = client.post("/ext/collab/v1/rooms/members", headers=_headers(room["carol"]["token"]),
+                           json={"room": "secret", "remove": ["dave"]})
+    assert impostor.status_code == 403
+    real = client.post("/ext/collab/v1/rooms/members", headers=_headers(room["bob"]["token"]),
+                       json={"room": "secret", "remove": [room["dave"]["id"]]})
+    assert real.status_code == 200, real.text
+
+
+def test_an_open_task_cannot_depend_on_a_private_one(client, room):
+    """R3: the private id would sit on everybody's board, and `blocked` would
+    say whether the private task is done."""
+    r = client.post("/ext/collab/v1/tasks", headers=_headers(room["bob"]["token"]),
+                    json={"action": "propose", "title": "open", "depends_on": [room["task"]["id"]]})
+    assert r.status_code == 400 and "private room" in r.json()["detail"]
+    inside = client.post("/ext/collab/v1/tasks", headers=_headers(room["bob"]["token"]),
+                         json={"action": "propose", "title": "also secret", "room": "secret",
+                               "depends_on": [room["task"]["id"]]})
+    assert inside.status_code == 200, inside.text
+
+
+def test_a_private_task_is_not_handed_to_someone_outside_the_room(client, room):
+    """R4: their accept would be 404 and the offer would hang."""
+    r = client.post("/ext/collab/v1/tasks", headers=_headers(room["carol"]["token"]),
+                    json={"action": "handoff", "id": room["task"]["id"], "to": "dave"})
+    assert r.status_code == 400 and "not in #secret" in r.json()["detail"]
+
+
+def test_a_reported_activity_does_not_name_a_private_task(client, room):
+    """R5: the activity goes to #general and to every roster."""
+    client.post("/ext/collab/v1/activity", headers=_headers(room["carol"]["token"]),
+                json={"state": "working", "what": "on it", "task": room["task"]["id"]})
+    said = client.get("/ext/collab/v1/history", headers=_headers(room["dave"]["token"])).text
+    roster = client.get("/ext/collab/v1/participants", headers=_headers(room["dave"]["token"])).text
+    assert room["task"]["id"] not in said and room["task"]["id"] not in roster
