@@ -32,27 +32,28 @@ def display_text(value: object, *, peer: bool = True) -> str:
     return _RESERVED_LABEL.sub(lambda match: "\\u005b" + match[0][1:], text) if peer else text
 
 
-def display_label(value: object) -> str:
-    """Participant names and destinations must occupy one physical line."""
-    return display_text(value).replace("\n", "\\n")
-
-
 #: Line and paragraph separators are not category C, so `display_text` keeps
 #: them – but a terminal or a pane may end a line at either, which is the one
-#: thing a one-line label must never do.
+#: thing a one-line label must never do (hostile pass, 2026-12-17).
 _SEPARATORS = {"\u2028": "\\u2028", "\u2029": "\\u2029"}
 
 
-def display_line(value: object) -> str:
-    """`display_label`, and no Unicode line or paragraph separator either.
+def display_label(value: object) -> str:
+    """Participant names and destinations must occupy one physical line.
 
-    For every string a dashboard draws on ONE row: a peer's name, a session
-    title, a batch name, a task title, a notice that quotes any of them.
+    No newline, and no Unicode line or paragraph separator either: every
+    viewer that draws a peer's name, a title or a notice on one row relies on
+    this, the two-pane view as much as the dashboard.
     """
-    text = display_label(value)
+    text = display_text(value).replace("\n", "\\n")
     for raw, shown in _SEPARATORS.items():
         text = text.replace(raw, shown)
     return text
+
+
+#: The dashboard's name for the same rule; kept so its callers read as what
+#: they draw.
+display_line = display_label
 
 
 def hub_lines(value: object, width: int) -> list[str]:
