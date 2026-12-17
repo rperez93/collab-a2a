@@ -30,6 +30,33 @@ def _setup(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "repo_root", lambda cwd=None: tmp_path)
 
 
+def test_a_hub_that_never_comes_up_says_its_last_words(tmp_path, monkeypatch):
+    """«See the log» is no answer when the log's directory is gone before anybody looks.
+
+    A full test run failed on «the hub did not come up», once, under load, and
+    the temporary directory holding hub.log had been rotated away by the time
+    the result was read: port taken, import failed or merely slow could not be
+    told apart. The command now prints the log's last lines itself, scrubbed.
+    """
+    _setup(tmp_path, monkeypatch)
+    cfg = create_session("alice", 9000)
+    monkeypatch.setattr(session_mod, "spawn_hub", lambda *a, **k: 0)     # a hub that never answers
+    (cfg.dir / "hub.log").write_text(
+        "starting\nERROR: [Errno 98] address already in use \x1b[2J\n", encoding="utf-8")
+    import time as real_time
+    ticks = iter(range(0, 10_000, 20))
+    monkeypatch.setattr(cli, "time", type("T", (), {
+        "time": staticmethod(lambda: real_time.time() + next(ticks)),
+        "__getattr__": lambda self, name: getattr(real_time, name)})())
+    out = io.StringIO()
+    with redirect_stdout(out), redirect_stderr(out):
+        cli.main(["host", "--resume", cfg.session_id, "--no-daemon", "--no-update-check", "--no-tunnel"])
+    said = out.getvalue()
+    assert "the hub did not come up" in said
+    assert "address already in use" in said, said
+    assert "\x1b" not in said, "a log line is printed scrubbed, never raw"
+
+
 def test_a_hub_still_exiting_after_kill_does_not_block_the_resume(tmp_path, monkeypatch):
     """`collab kill`, then `collab host --resume` at once: the old hub is still
     exiting. The resume waits a bounded moment for it instead of refusing."""

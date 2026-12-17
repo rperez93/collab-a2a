@@ -993,6 +993,15 @@ def _cmd_host(args: argparse.Namespace, resuming: contextlib.ExitStack) -> int:
 
     if not reachable:
         fail("the hub did not come up — see " + str(log))
+        # ITS LAST WORDS, HERE. «See the log» is no answer when the log is in
+        # a directory that is gone by the time anybody looks: a full test run
+        # failed on exactly this line, once, under load, and the temporary
+        # directory holding hub.log had been rotated away before the result
+        # was read — so whether the port was taken, the import failed or the
+        # machine was merely slow could not be told. A person at a terminal
+        # is spared opening a file for the same few lines.
+        for line in _tail(Path(log), 8) or []:
+            print(dim("    " + scrub(line)[:300]))
         return 1
 
     if cfg.public_url:
