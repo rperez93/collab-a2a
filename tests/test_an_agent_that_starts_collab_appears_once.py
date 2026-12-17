@@ -461,9 +461,9 @@ def test_5d_a_launch_cut_short_by_a_crash_leaves_no_orphan_daemon(team):
     # WAITED FOR, NOT SAMPLED. A restarted station settles what the crash left
     # on a thread of its own, off the request path, so the command that
     # restarted it returns first. Asked the instant that command returned, this
-    # failed about one run in two on a loaded machine while the listener was
-    # being stopped; the property is that none REMAINS. Measured: gone within
-    # 2 s of the restart; thirty is the bound, not the expectation.
+    # failed in one run of two on a loaded machine while the listener was
+    # still being stopped; the property is that none REMAINS. Thirty seconds
+    # is the bound, not the expectation.
     deadline = time.monotonic() + 30
     while orphans() and time.monotonic() < deadline:
         time.sleep(0.2)
