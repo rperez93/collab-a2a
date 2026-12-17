@@ -1077,3 +1077,24 @@ def test_the_provider_wait_is_the_wait_alone(station, monkeypatch, tmp_path):
         diagnostics.flush()
         diagnostics._root, diagnostics._proc = None, ""
     assert [(r["wait"], r["dur_ms"]) for r in waits] == [("provider", 1234)]
+
+
+def test_a_worker_that_cannot_start_settles_the_request_and_frees_the_slot(station, monkeypatch):
+    """S1: `Thread.start` raising (pid or thread exhaustion) used to leave the
+    entry `reserved` for the station's life and the slot answering `same_as`
+    a launch that would never run."""
+    real_start = threading.Thread.start
+
+    def no_threads(self):
+        if self.name.startswith("collab-station-builder"):
+            raise RuntimeError("can't start new thread")
+        return real_start(self)
+
+    monkeypatch.setattr(threading.Thread, "start", no_threads)
+    op = _launch({"slot": "builder"})
+    reply = _execute(station, op, wait=False)
+    assert (reply["state"], reply["class"]) == ("failed", "other")
+    assert station.journal.get(op["op_id"]).state == "failed"
+    assert "builder" not in station._inflight and station.slots.get("builder") is None
+    monkeypatch.setattr(threading.Thread, "start", real_start)
+    assert _execute(station, _launch({"slot": "builder"}))["state"] == "joined"

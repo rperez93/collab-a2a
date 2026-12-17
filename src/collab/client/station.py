@@ -740,8 +740,30 @@ def execute(station: Station, operation: Any, issuer_id: str, *,
             _settle(station, op_id, "failed", receipt, "other")
             op_trace.refused(op, "failed", "other")
             return _reply(op_id, receipt)
-    threading.Thread(target=_carry_out, args=(station, op_id, plan), daemon=True,
-                     name=f"collab-station-{name}").start()
+    try:
+        threading.Thread(target=_carry_out, args=(station, op_id, plan), daemon=True,
+                         name=f"collab-station-{name}").start()
+    except Exception as exc:                                  # noqa: BLE001
+        # No worker («can't start new thread»: thread or pid exhaustion, a
+        # cgroup limit). Nothing was started, so the request is `failed` and
+        # its slot is put back — without this the entry stayed `reserved`
+        # under this live station's stamp, `_inflight` held the slot, and
+        # every later request for it was answered `same_as` a launch that
+        # would never run (review S1).
+        with station._acting:
+            with station._state_lock:
+                if station._inflight.get(name) == op_id:
+                    del station._inflight[name]
+            with contextlib.suppress(Exception):
+                if previous:
+                    station.slots.put(name, previous)
+                else:
+                    station.slots.remove(name)
+            receipt = {"state": "failed", "class": "other", "slot": name,
+                       "detail": f"the station could not start a worker ({type(exc).__name__})"}
+            _settle(station, op_id, "failed", receipt, "other")
+        op_trace.refused(op, "failed", "other")
+        return _reply(op_id, receipt)
     return _reply(op_id, {"state": "reserved", "slot": name})
 
 
