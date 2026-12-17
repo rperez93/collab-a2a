@@ -167,6 +167,21 @@ CREATE TABLE IF NOT EXISTS operations (
 );
 CREATE INDEX IF NOT EXISTS operations_expiry ON operations(expires_at);
 
+-- The session's policy, one row per REVISION, never updated in place: the
+-- current policy is the highest revision, and a queued action records the
+-- revision it was checked under so it can be revalidated if a newer one lands
+-- (4.3 «Mode changes»). NO ROW AT ALL is a legacy session — one created before
+-- this build — which keeps its old behaviour until upgraded on purpose.
+-- `body` is the rest of the policy record (S2.9), JSON.
+CREATE TABLE IF NOT EXISTS session_policy (
+    revision        INTEGER PRIMARY KEY,
+    mode            TEXT NOT NULL,
+    orchestrator_id TEXT NOT NULL DEFAULT '',
+    set_by          TEXT NOT NULL DEFAULT '',
+    set_at          REAL NOT NULL,
+    body            TEXT NOT NULL DEFAULT '{}'
+);
+
 -- What each participant said about itself at connection time (plan 4.6), and
 -- the session's ROSTER REVISION: `rev` is a session-wide counter, taken as
 -- MAX(rev)+1 inside the writing transaction, bumped whenever a participant's
@@ -931,6 +946,53 @@ class Store:
         event = found.pop("event", None)
         found["op"] = (json.loads(event).get("body") or {}).get("op") if event else None
         return found
+
+    # --- session policy ---------------------------------------------------------
+
+    def policy(self):
+        """The session's current policy; `Policy()` (legacy) when it has none."""
+        from .permissions import Policy
+        with self._lock:
+            row = self._db.execute("SELECT * FROM session_policy ORDER BY revision DESC"
+                                   " LIMIT 1").fetchone()
+        if row is None:
+            return Policy()
+        return Policy(mode=row["mode"], revision=int(row["revision"]),
+                      orchestrator_id=row["orchestrator_id"], set_by=row["set_by"],
+                      set_at=float(row["set_at"]), extra=json.loads(row["body"] or "{}"))
+
+    def set_policy(self, mode: str, *, orchestrator_id: str = "", set_by: str = "",
+                   body: dict[str, Any] | None = None, expected_revision: int | None = None):
+        """Write a NEW policy revision and return it.
+
+        `expected_revision`, when given, is the revision the caller decided
+        against: a policy changed in between refuses the write (`ValueError`)
+        rather than landing on top of a change its author never saw.
+        Authorisation is the caller's — a mode change is a human act, and this
+        method cannot tell a human from a token.
+        """
+        from .permissions import MODES
+        if mode not in MODES or mode == "legacy":
+            raise ValueError(f"a policy sets mode shared or single, not {mode!r}")
+        if mode == "single" and not orchestrator_id:
+            raise ValueError("single-orchestrator mode names its orchestrator")
+        with self._lock:
+            self._db.execute("BEGIN IMMEDIATE")
+            try:
+                current = int(self._db.execute(
+                    "SELECT COALESCE(MAX(revision), 0) FROM session_policy").fetchone()[0])
+                if expected_revision is not None and expected_revision != current:
+                    raise ValueError(f"the policy is at revision {current}, not {expected_revision}")
+                self._db.execute(
+                    "INSERT INTO session_policy (revision, mode, orchestrator_id, set_by,"
+                    " set_at, body) VALUES (?,?,?,?,?,?)",
+                    (current + 1, mode, orchestrator_id if mode == "single" else "",
+                     set_by, time.time(), json.dumps(body or {})))
+                self._db.commit()
+            except BaseException:
+                self._db.rollback()
+                raise
+        return self.policy()
 
     # --- capabilities and the roster revision --------------------------------
 

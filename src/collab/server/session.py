@@ -355,6 +355,10 @@ def create_session(host_name: str, port: int, bind: str = "127.0.0.1",
     store.add_invite(cfg.invite, ttl_seconds=INVITE_TTL, max_uses=INVITE_MAX_USES)
     store.add_participant(cfg.host_name, cfg.host_token, is_host=True)
     store.add_room("general", cfg.host_name)
+    # A NEW session is a shared one (4.3): planning rights are everyone's. Only
+    # here — a session created before this build has no record, and stays on
+    # the behaviour it was created with until somebody upgrades it.
+    store.set_policy("shared", set_by="create_session")
     store.close()
     return cfg
 

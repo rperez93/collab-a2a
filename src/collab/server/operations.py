@@ -249,6 +249,16 @@ def install(app, hub, store, session_id: str, require) -> None:
             raise Refused(429, "rate_limited",
                           f"too many operations from this participant; send the same "
                           f"op again in {wait} s", retry_after=wait)
+        if op["kind"] in REQUESTS:
+            # Who may ask, by session mode (4.3 «Request a launch or wake»):
+            # anyone in shared mode, the orchestrator in single mode. The
+            # target machine still decides whether to act.
+            from .permissions import OPERATION_ACTIONS, Actor, allowed
+            decision = allowed(OPERATION_ACTIONS[op["kind"]],
+                               Actor(user.id, is_host=getattr(user, "is_host", False)),
+                               store.policy())
+            if not decision:
+                raise Refused(403, decision.code, decision.reason)
         now = time.time()
         env = Envelope(kind=KIND_OP, sender=user.name, sender_id=user.id,
                        room=DEFAULT_ROOM, body={"op": op, "issuer": user.id})

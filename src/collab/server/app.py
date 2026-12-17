@@ -199,6 +199,19 @@ def _require(request: Request):
     return user
 
 
+def _permit(store, user, action: str, subject: dict[str, Any] | None = None) -> None:
+    """Refuse with 403 unless the session's mode allows `action` (S2.2).
+
+    A legacy session always passes here — its routes' own pre-M2 checks are
+    its rule — so calling this costs an old session nothing but one read.
+    """
+    from .permissions import Actor, allowed
+    decision = allowed(action, Actor(user.id, is_host=getattr(user, "is_host", False)),
+                       store.policy(), subject)
+    if not decision:
+        raise HTTPException(status_code=403, detail=f"{decision.reason} ({decision.code})")
+
+
 def tunnel_worth_recording(changed: bool, serving: int,
                            now_serving: int) -> bool:
     """Is there anything new to write down about the tunnel?
@@ -833,6 +846,28 @@ def create_app(
             if accepting or action == "release":
                 owner = user.name if accepting else None
 
+        # THE SESSION'S MODE DECIDES WHO, in a session that has one (S2.2).
+        # A legacy session — created before this build — never reaches the
+        # matrix: everything above is its rule, unchanged. In shared and
+        # single mode the 4.3 row for this verb is asked once, here, after the
+        # route's own checks have said what the request even is.
+        policy = store.policy()
+        if policy.mode != "legacy":
+            from .permissions import Actor, allowed
+            actor = Actor(user.id, is_host=user.is_host)
+            row = {"propose": "plan.propose", "move": "plan.propose",
+                   "claim": "task.claim", "update": "task.report", "fail": "task.report",
+                   "complete": "task.report", "cancel": "task.cancel",
+                   "release": "task.release_own", "handoff": "task.handoff_own"}[action]
+            subject = {"owner_id": "" if action == "propose" else (existing.get("owner_id") or "")}
+            if action == "release" and by_host:
+                # The host freeing an offline owner's claim is a transfer on
+                # silence. 4.4: «silence never authorises a second writer».
+                row, subject = "task.reassign", {"released": False}
+            decision = allowed(row, actor, policy, subject)
+            if not decision:
+                raise HTTPException(status_code=403, detail=f"{decision.reason} ({decision.code})")
+
         # THE PROJECT IS CHECKED BY THE STORE, INSIDE THE WRITE'S LOCK, and
         # not here. Checking here and then awaiting leaves a window in which a
         # `delete_project` lands, and the task is filed under a project that no
@@ -980,6 +1015,10 @@ def create_app(
                           "unarchive"):
             raise HTTPException(status_code=400,
                                 detail=f"unknown action {action!r}")
+        # Proposing or describing a project is proposing a plan; giving it an
+        # owner, retiring or deleting it changes the plan everyone works to.
+        _permit(store, user, "plan.propose" if action in ("propose", "update")
+                else "goal.change")
 
         project_id = clip(str(body.get("id") or ""), MAX_NAME)
         if action == "propose":
@@ -1249,6 +1288,9 @@ def create_app(
         action = str(body.get("action") or "start")
         if action not in ("start", "close"):
             raise HTTPException(status_code=400, detail=f"unknown action {action!r}")
+        # A batch fixes what the shared figure counts: setting the goal's
+        # scope, which in single-orchestrator mode is the orchestrator's.
+        _permit(store, user, "goal.change")
 
         if action == "start":
             name = clip(str(body.get("name") or ""), MAX_TITLE)

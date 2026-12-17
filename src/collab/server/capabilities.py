@@ -94,9 +94,19 @@ def skills_state(row: dict[str, Any] | None, meta: dict[str, Any], *, revoked: b
     return "shared"
 
 
-def binding_visible(viewer_id: str, subject_id: str, viewer_meta: dict[str, Any]) -> bool:
-    """Whether `viewer_id` may read `subject_id`'s thread binding."""
-    return viewer_id == subject_id or supports_orchestration(viewer_meta)
+def binding_visible(viewer_id: str, subject_id: str, viewer_meta: dict[str, Any],
+                    policy=None) -> bool:
+    """Whether `viewer_id` may read `subject_id`'s thread binding: the
+    participant itself, or a reader allowed to send it a goal — by session
+    mode (S2.2), and never an older client, which cannot send one at all."""
+    if viewer_id == subject_id:
+        return True
+    if not supports_orchestration(viewer_meta):
+        return False
+    if policy is None:
+        return True
+    from .permissions import Actor, allowed
+    return bool(allowed("goal.change", Actor(viewer_id), policy))
 
 
 def shown(doc: dict[str, Any] | None, *, with_binding: bool) -> dict[str, Any] | None:
@@ -154,14 +164,15 @@ def install(app, hub, store, require) -> None:
     from .auth import RateLimiter
     puts = RateLimiter(limit=PUTS_PER_MINUTE, window=60)
 
-    def cap_entry(person, row, viewer_id, viewer_meta, now):
+    def cap_entry(person, row, viewer_id, viewer_meta, now, policy=None):
         state = skills_state(row, person.meta, revoked=person.revoked,
                              connected=hub.is_connected(person.id), now=now)
         return {"id": person.id, "name": person.name, "rev": row["rev"] if row else 0,
                 "state": state, "updated_at": row["updated_at"] if row else None,
                 "capabilities": None if person.revoked else shown(
                     row.get("doc") if row else None,
-                    with_binding=binding_visible(viewer_id, person.id, viewer_meta))}
+                    with_binding=binding_visible(viewer_id, person.id, viewer_meta,
+                                                 policy if policy is not None else store.policy()))}
 
     @app.put(f"{EXT_PREFIX}/capabilities", tags=["collab"])
     async def put_capabilities(request: Request) -> dict[str, Any]:
