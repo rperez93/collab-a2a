@@ -74,6 +74,11 @@ def _dashboard_layout(value):
     except LayoutError as error:
         raise ValueError(str(error)) from None
 
+def _orchestration_mode(value):
+    if value not in ('shared', 'single'):
+        raise ValueError('expected shared or single')
+    return value
+
 def _background(value):
     if value not in ('theme', 'none', 'matrix', 'image'):
         raise ValueError('expected theme, none, matrix or image')
@@ -155,6 +160,10 @@ SPECS = (
  ('terminal_layout', dict(DEFAULT_TERMINAL_LAYOUT), parse_terminal_layout, 'agent window layout per backend: tmux windows, tiled or focus; ghostty tabs or focus'),
  ('dashboard_layout', None, _dashboard_layout, 'how the dashboard arranges its panels: a JSON tree of rows/columns splits whose sizes sum to 100, plus hidden panels; unset follows watch_layout'),
  ('launch_on_bare_command', True, _bool, 'let a bare `collab` on a terminal offer to start the configured team; off always prints the overview'),
+ # Read ONCE, when this machine CREATES a session. A session's mode then lives
+ # in the session's own policy record; changing this setting later does not
+ # change a running session, and a machine that joins adopts the session's.
+ ('orchestration_mode', 'shared', _orchestration_mode, 'how a session you create is orchestrated: shared (every participant has equal planning rights) or single (you are the orchestrator); read when the session is created'),
  ('diagnostics_trace', False, _bool, 'record linked operation traces: ids, durations and classes, never content'),
 )
 
