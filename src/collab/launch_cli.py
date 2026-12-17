@@ -317,7 +317,7 @@ def _running_slots(profile: Any) -> dict[str, str]:
 
 
 def start_slots(profile: Any, slots: list[str], context: Any, *, brief: str = "",
-                out: Callable[[str], None] = print) -> int:
+                wait: float = 30.0, out: Callable[[str], None] = print) -> int:
     """Ask for each slot through a recorded operation, and say what became of each. Returns failures.
 
     ONE OPERATION PER SLOT, COMMITTED BEFORE IT IS EXECUTED. The hub records
@@ -334,14 +334,72 @@ def start_slots(profile: Any, slots: list[str], context: Any, *, brief: str = ""
     from .client.station_ipc import StationClient
 
     station = StationClient.ensure(profile.session_id, terminal=_as_data(context))
-    failed = 0
+    asked: list[tuple[str, str, str]] = []
     for slot in slots:
         op = {"op_id": schema.new_op_id(), "kind": "launch.request", "session": profile.session_id,
               "body": {"slot": slot, **({"brief": brief} if brief else {})}}
         state, said = request(profile, op, station=station)
         out(f"  {slot}: {said}")
-        failed += state not in GOING
-    return failed
+        asked.append((slot, op["op_id"], state))
+    # ALL REQUESTED FIRST, THEN WATCHED TOGETHER. The station answers a launch
+    # at once with `reserved` and does the slow part — enrolling the agent,
+    # opening its window — on its own; asking for the slots one after another
+    # and waiting on each would make a team of four take four times as long to
+    # appear for no reason.
+    final = follow(station, {op_id: slot for slot, op_id, state in asked if state in GOING},
+                   seconds=wait, out=out)
+    return sum(1 for slot, op_id, state in asked if final.get(op_id, state) not in GOING)
+
+
+#: States after which nothing more will happen without somebody acting.
+SETTLED = ("joined", "attached", "failed", "uncertain", "unavailable", "needs_local_action", "refused")
+
+#: How long a person at the launcher is shown progress before the dashboard
+#: opens anyway. Set against the station's own budget for one launch: a join
+#: and a wait for the new agent's daemon to come up (`onboard.wait_until_live`
+#: allows 20 s), plus a window. Past this the agents are still starting — the
+#: dashboard shows them arrive — so waiting longer here would only delay it.
+FOLLOW_SECONDS = 30.0
+#: For an agent that ran `collab start`: it must get its terminal back
+#: promptly, so it is told what was requested and where to look, not made to
+#: watch.
+FOLLOW_BRIEFLY = 3.0
+
+
+def follow(station: Any, wanted: Mapping[str, str], *, seconds: float, out: Callable[[str], None] = print,
+           sleep: Callable[[float], None] | None = None, clock: Callable[[], float] | None = None) -> dict[str, str]:
+    """Print each launch's transitions until all have settled or `seconds` pass. Returns op_id → state.
+
+    Reads the station's own account (`status()`), which is where a launch's
+    progress lives; the hub's record follows it and is not asked here. A
+    station that stops answering ends the watch quietly: what it was asked is
+    recorded, and the dashboard shows the outcome.
+    """
+    import time
+
+    sleep, clock = sleep or time.sleep, clock or time.monotonic
+    seen: dict[str, str] = {}
+    if not wanted:
+        return seen
+    deadline = clock() + seconds
+    while True:
+        try:
+            slots = station.status().get("slots", ())
+        except Exception:   # noqa: BLE001 - a station that cannot answer ends the watch, not the command
+            break
+        for entry in slots:
+            op_id, state = entry.get("op_id"), str(entry.get("state", ""))
+            if op_id in wanted and state and seen.get(op_id) != state:
+                seen[op_id] = state
+                detail = "".join(f" – {entry[key]}" for key in ("class", "detail") if entry.get(key))
+                out(f"  {wanted[op_id]}: {state}{detail}")
+        if all(seen.get(op_id) in SETTLED for op_id in wanted) or clock() >= deadline:
+            break
+        sleep(0.5)
+    waiting = [slot for op_id, slot in wanted.items() if seen.get(op_id) not in SETTLED]
+    if waiting:
+        out(f"  still starting: {', '.join(waiting)} – `collab who` shows each one when it joins")
+    return seen
 
 
 #: The states that mean «this is under way or done», as against a refusal or a
@@ -452,7 +510,8 @@ def cmd_start(args: Any, *, out: Callable[[str], None] = print) -> int:
     plan = build_plan(directory=Path.cwd(), team=team, profiles=runtime_settings.get("launch_profiles"),
                       expected=[], terminal=line, automation=automation, session=profile.session_id,
                       live=True, running=running, caller_slot=mine["slot"] if mine else "")
-    failed = start_slots(profile, [slot.slot for slot in plan.starting], context, out=out)
+    failed = start_slots(profile, [slot.slot for slot in plan.starting], context,
+                         wait=FOLLOW_BRIEFLY, out=out)
     brought = ""
     if getattr(args, "bring", None):
         state, said = bring_new(profile, args.bring, request_id=getattr(args, "request", "") or "",

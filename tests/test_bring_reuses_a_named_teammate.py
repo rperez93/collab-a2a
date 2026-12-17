@@ -35,14 +35,19 @@ PROFILE = SimpleNamespace(session_id="s_1", participant_id="p_me", name="me", ur
 class Station:
     """Records what it was asked. Never starts anything, as the real one would for a repeat."""
 
-    def __init__(self, slots=(), state="started"):
+    def __init__(self, slots=(), state="started", settles_as="joined"):
         self.executed, self.adopted, self.slots, self.state = [], [], list(slots), state
+        self.settles_as = settles_as
 
     def status(self):
         return {"slots": self.slots}
 
     def execute(self, op, *, issuer_id):
         self.executed.append((op, issuer_id))
+        # As the real station does: the launch shows in its own status under the
+        # operation that asked for it, so whoever is following sees it settle.
+        self.slots.append({"slot": op["body"].get("slot", "new"), "op_id": op["op_id"],
+                           "state": self.settles_as})
         return {"op_id": op["op_id"], "state": self.state}
 
     def adopt(self, slot, participant_id, stamp):
@@ -225,3 +230,67 @@ def test_starting_twice_launches_nothing_the_station_already_runs(world, monkeyp
     args = argparse.Namespace(bring=None, slot="", agent="", request="", no_tunnel=False, terminal="")
     assert launch_cli.cmd_start(args) == 0
     assert world.hub.ops == [] and world.station.executed == [] and world.station.adopted == []
+
+
+class Progress:
+    """A station whose launch moves on each time it is asked, as a real one does over seconds."""
+
+    def __init__(self, *steps):
+        self.steps, self.asked = list(steps), 0
+
+    def status(self):
+        step = self.steps[min(self.asked, len(self.steps) - 1)]
+        self.asked += 1
+        if isinstance(step, Exception):
+            raise step
+        return {"slots": step}
+
+
+def _clock(step=1.0):
+    now = [0.0]
+
+    def tick():
+        now[0] += step
+        return now[0]
+    return tick
+
+
+def test_a_launch_is_followed_through_each_state_until_it_settles():
+    """«reserved» is where a launch starts, not how it ended; the person is shown the rest."""
+    said = []
+    station = Progress([{"slot": "codex-1", "op_id": "op_a", "state": "reserved"}],
+                       [{"slot": "codex-1", "op_id": "op_a", "state": "started"}],
+                       [{"slot": "codex-1", "op_id": "op_a", "state": "joined"}])
+    final = launch_cli.follow(station, {"op_a": "codex-1"}, seconds=30, out=said.append,
+                              sleep=lambda _s: None, clock=_clock(0.1))
+    assert final == {"op_a": "joined"}
+    assert [line.strip() for line in said] == ["codex-1: reserved", "codex-1: started", "codex-1: joined"]
+
+
+def test_a_failed_launch_says_why_and_is_not_waited_on_further():
+    """A missing program settles at once; the launcher must not sit out the whole window on it."""
+    said = []
+    station = Progress([{"slot": "codex-1", "op_id": "op_a", "state": "failed", "class": "missing_cli"}])
+    final = launch_cli.follow(station, {"op_a": "codex-1"}, seconds=30, out=said.append,
+                              sleep=lambda _s: None, clock=_clock(0.1))
+    assert final == {"op_a": "failed"} and station.asked == 1
+    assert "missing_cli" in said[0]
+
+
+def test_following_stops_at_its_deadline_and_says_what_is_still_starting():
+    """The dashboard must open even when an agent is slow; the person is told which one."""
+    said = []
+    station = Progress([{"slot": "codex-1", "op_id": "op_a", "state": "reserved"}])
+    final = launch_cli.follow(station, {"op_a": "codex-1"}, seconds=3, out=said.append,
+                              sleep=lambda _s: None, clock=_clock(1.0))
+    assert final == {"op_a": "reserved"}
+    assert "still starting: codex-1" in said[-1]
+
+
+def test_a_station_that_stops_answering_ends_the_watch_not_the_command():
+    """What was asked is recorded; a watcher that raised here would hide that from the person."""
+    said = []
+    station = Progress(RuntimeError("socket gone"))
+    assert launch_cli.follow(station, {"op_a": "codex-1"}, seconds=30, out=said.append,
+                             sleep=lambda _s: None, clock=_clock(0.1)) == {}
+    assert "still starting: codex-1" in said[-1]
