@@ -195,7 +195,7 @@ class TmuxBackend(TerminalBackend):
 
     def _rows(self) -> list[_Row]:
         out = self._run(["list-panes", "-a", "-F", FORMAT], mutating=False)
-        rows = []
+        rows, seen = [], set()
         for line in out.splitlines():
             if len(line) > MAX_LINE:
                 raise BackendError("tmux returned a malformed pane list")
@@ -203,6 +203,13 @@ class TmuxBackend(TerminalBackend):
             if len(parts) != 9 or not parts[3].isdecimal():
                 continue  # a hand-set option holding a tab; not one of ours
             pane, window, tmux_session, pid, dead, session, slot, state, stamp = parts
+            if pane in seen:
+                # A window shared by a session group is listed once per
+                # session (tmux 3.4, measured with `new-session -t main`).
+                # Counted twice, one agent became «2 marked panes» and the
+                # slot could never be opened again.
+                continue
+            seen.add(pane)
             rows.append(_Row(pane, window, tmux_session, int(pid), dead == "1",
                              session, slot, state, stamp))
         return rows
@@ -296,7 +303,7 @@ class TmuxBackend(TerminalBackend):
         else:
             pane, window = row.pane, row.window   # a pending placeholder: resume
         self._run(["set-option", "-p", "-t", pane, "@collab_state", "running"],
-                  ["rename-window", "-t", window, title or slot],
+                  ["rename-window", "-t", window, "--", title or slot],
                   ["respawn-pane", "-k", "-t", pane, "--", "/bin/sh", "-c", TRAMPOLINE,
                    "collab-launch", cwd, *(f"{k}={v}" for k, v in env.items()), *argv],
                   mutating=True)

@@ -385,3 +385,50 @@ def test_a_slot_name_that_could_forge_a_row_is_refused(slot):
     backend = TmuxBackend("/tmp/s", session=SESSION, anchor_pane="%0", executable="/bin/false")
     with pytest.raises(ValueError):
         backend.open(slot, ["/bin/true"], env={}, cwd="/")
+
+
+@native
+def test_a_window_shared_by_a_session_group_is_one_window_not_two(server, agent):
+    """list-panes -a repeats a grouped window per session; one agent must stay one slot."""
+    script, out = agent
+    server.tmux("new-session", "-d", "-s", "grouped", "-t", "main")
+    backend = _backend(server)
+    first = backend.open("agent-1", [str(script)], env=_env(out, "agent-1"), cwd="/")
+    assert backend.list_owned() == [first.identity]
+    again = backend.open("agent-1", [str(script)], env=_env(out, "agent-1"), cwd="/")
+    assert not again.created and again.identity == first.identity
+
+
+@native
+def test_a_title_that_looks_like_a_flag_is_a_title(server, agent):
+    """rename-window would read «-k» as an option and fail every open of that slot."""
+    script, out = agent
+    identity = _backend(server).open("agent-1", [str(script)], env=_env(out, "agent-1"),
+                                     cwd="/", title="-k reviewer").identity
+    name = server.tmux("display-message", "-p", "-t", identity.window, "#{window_name}").strip()
+    assert name == "-k reviewer"
+
+
+@native
+@pytest.mark.parametrize("argv,cwd", [(["/nonexistent/agent"], "/"), (None, "/nonexistent/dir")])
+def test_a_launch_that_fails_at_once_leaves_no_slot_behind(server, agent, argv, cwd):
+    """A missing CLI or directory must not leave a marked pane that blocks the slot.
+
+    The pane exits with the agent, so open either reports the exit or returns
+    an identity that stops verifying; either way the slot is free again and
+    the next open creates a fresh window.
+    """
+    script, out = agent
+    backend = _backend(server)
+    try:
+        result = backend.open("agent-1", argv or [str(script)], env=_env(out, "agent-1"), cwd=cwd)
+    except tb.BackendError:
+        result = None
+    until = time.monotonic() + 5
+    while backend.list_owned() and time.monotonic() < until:
+        time.sleep(.05)
+    assert backend.list_owned() == []
+    if result is not None:
+        assert not backend.verify(result.identity)
+    fresh = backend.open("agent-1", [str(script)], env=_env(out, "agent-1"), cwd="/")
+    assert fresh.created and backend.verify(fresh.identity)
