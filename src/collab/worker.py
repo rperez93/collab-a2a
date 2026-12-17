@@ -415,6 +415,15 @@ class Store:
         """
         from .runtime_settings import get
         if not get("worker_auto_start"):
+            # No automatic worker, but still an enrolment: a later explicit
+            # `worker start` from a plain shell must know whose CLI this is.
+            # Only into a worker.db that exists — opting out creates nothing.
+            if self.path.exists():
+                with self._db() as db:
+                    state = self._state(db)
+                    before = state.get("participant_cli")
+                    if self._enrol(state) != before:
+                        self._save(db, state)
             return
         if no_worker():
             # Scratch and test sessions: a throwaway hub spent ~287k tokens in

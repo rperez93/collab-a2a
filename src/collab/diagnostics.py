@@ -509,9 +509,15 @@ def machine_id() -> str:
     left out rather than invented per process, which would claim two
     processes on one machine were on two.
     """
-    global _mach
+    global _mach, _mach_failed_at
     if _mach:
         return _mach
+    # A failure is remembered for a while rather than retried per record: an
+    # unwritable config directory would otherwise cost every `trace` a mkdir,
+    # a temp-file create and a failed write, on the caller's thread.
+    if time.monotonic() - _mach_failed_at < RETRY_AFTER_FAILURE:
+        return ""
+    _mach_failed_at = time.monotonic()
     try:
         from .config import global_config_path
 
@@ -521,9 +527,18 @@ def machine_id() -> str:
         found = _create_once(path, "m_" + secrets.token_hex(4))
         if re.fullmatch(r"m_[0-9a-f]{8}", found):
             _mach = found
+            _mach_failed_at = -1e9
     except Exception:                                         # noqa: BLE001
         return ""
     return _mach
+
+
+#: How long a failed `machine_id` or pseudonym book is left alone before it is
+#: tried again. Five minutes: a disk that fills and empties recovers within a
+#: report's resolution, and one failed attempt per five minutes costs nothing.
+RETRY_AFTER_FAILURE = 300.0
+_mach_failed_at = -1e9
+_book_failed_at: dict[str, float] = {}
 
 
 #: A participant book holds one keyed hash per line. Past this many it stops
@@ -558,6 +573,8 @@ def pseudonym(participant_id: str, root: Path | str | None = None) -> str:
     key = (str(where), participant_id)
     if key in _pseudonyms:
         return _pseudonyms[key]
+    if time.monotonic() - _book_failed_at.get(str(where), -1e9) < RETRY_AFTER_FAILURE:
+        return ""
     try:
         directory = where / DIRNAME
         directory.mkdir(parents=True, exist_ok=True)
@@ -589,6 +606,7 @@ def pseudonym(participant_id: str, root: Path | str | None = None) -> str:
             seen = lookup()
         name = f"pp_{seen.index(digest) + 1}"
     except Exception:                                         # noqa: BLE001
+        _book_failed_at[str(where)] = time.monotonic()
         return ""
     _pseudonyms[key] = name
     return name
@@ -1072,9 +1090,19 @@ def _within_cap(path: Path, items: list[tuple[str, bool]], size: int) -> list[st
             size += cost
             continue
         if size < DAY_CAP_BYTES:
+            # PADDED TO THE CAP. The record that did not fit may be larger
+            # than the room left, so without padding the file would stay under
+            # the cap: the next batch — this process's or the other's — would
+            # see room, write ordinary records after the marker and mark it a
+            # second time. Filling the file to the cap makes «capped» a fact
+            # about the file that every writer reads from `fstat`.
             marker = _note("cap_reached", time.time(), cap_bytes=DAY_CAP_BYTES)
+            short = DAY_CAP_BYTES - size - (len(marker.encode("utf-8")) + 1)
+            if short > 0:
+                marker = _note("cap_reached", time.time(), cap_bytes=DAY_CAP_BYTES,
+                               pad=" " * max(0, short - len(', "pad": ""')))
             out.append(marker)
-            size = max(size, DAY_CAP_BYTES) + len(marker) + 1
+            size = max(size + len(marker.encode("utf-8")) + 1, DAY_CAP_BYTES)
         if priority and size + cost <= DAY_CAP_BYTES + PRIORITY_ALLOWANCE:
             out.append(line)
             size += cost

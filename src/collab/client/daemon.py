@@ -1827,6 +1827,14 @@ class Daemon:
             if self._waking is None:
                 await self._maybe_task_pickup()
             return
+        if not worker_enabled and worker_notices.hold_pending(self.profile.dir):
+            # R3.8: a worker held before it was ever configured (a
+            # `worker_agent` naming another CLI) leaves no enabled worker to
+            # ring for it, so the one notice goes out here, once; `claim`
+            # carries only the hold for a participant without a worker.
+            await self._maybe_worker_notice()
+            if self._waking is not None:
+                return
         due, why = self.waker.due(for_main_only=worker_enabled)
         self._wake_note = why
         if not due:

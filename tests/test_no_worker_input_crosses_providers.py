@@ -310,3 +310,45 @@ def test_the_doorbell_carries_a_hold_once_and_answering_it_does_not_bring_it_bac
         store.check_hold()
         store.ensure_default()
     assert _held_notices(store) == [] and store.status()["held"] == HELD
+
+
+def test_a_held_worker_agent_setting_rings_once_without_any_worker(tmp_path, monkeypatch):
+    """The migration case: `worker_agent codex` under Claude Code configures no
+    worker, so the ordinary doorbell (which rings only for an enabled worker)
+    would never carry the hold. It is carried once, alone — nothing else a
+    disabled worker left behind rings with it — and then never again."""
+    monkeypatch.setenv("CLAUDECODE", "1")
+    runtime_settings.set_value("worker_agent", "codex")
+    store = worker.Store(tmp_path)
+    store.ensure_default()
+    assert not worker_notices.enabled(tmp_path) and worker_notices.hold_pending(tmp_path)
+    notice = worker_notices.claim(tmp_path, now=1000.0, repeat=0, min_gap=0)
+    assert notice and HELD in notice["text"]
+    assert "needs recovery" not in notice["text"]
+    assert worker_notices.still_current(tmp_path, notice["token"], now=1000.0)
+    assert worker_notices.commit(tmp_path, notice["token"], now=1000.0)
+    assert not worker_notices.hold_pending(tmp_path)
+    assert worker_notices.claim(tmp_path, now=99_999.0, repeat=0, min_gap=0) is None
+
+
+def test_a_participant_without_worker_state_is_never_given_any(tmp_path):
+    """Asked on every beat of a participant without a worker: it must not
+    create worker.db (which would make the worker service think it exists)."""
+    assert worker_notices.hold_pending(tmp_path) is False
+    assert not (tmp_path / "worker.db").exists()
+
+
+def test_opting_out_of_automatic_workers_still_records_whose_cli_this_is(tmp_path, monkeypatch):
+    """With `worker_auto_start` off, host and join set no worker up, but they
+    are still enrolments: a later `worker start` from a plain shell must find
+    the participant's CLI recorded rather than refuse it as unidentified. And
+    opting out still creates nothing for a session that has no worker state."""
+    runtime_settings.set_value("worker_auto_start", False)
+    store = worker.Store(tmp_path)
+    monkeypatch.setenv("CLAUDECODE", "1")
+    store.ensure_default()
+    assert not store.path.exists()
+    store.status()                                   # worker state now exists
+    store.ensure_default()
+    monkeypatch.delenv("CLAUDECODE")                 # later, from a plain shell
+    assert store.configure({"scope": "Coordinate"})["agent"] == "claude"

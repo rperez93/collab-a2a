@@ -644,6 +644,8 @@ def _reset_trace_state():
     diag._pseudonyms.clear()
     diag._inst, diag._lseq, diag._mach = "", 0, ""
     diag._trace_read = (False, -1e9)
+    diag._mach_failed_at = -1e9
+    diag._book_failed_at.clear()
 
 
 @pytest.fixture
@@ -939,3 +941,55 @@ def test_status_reports_recording_and_tracing_apart(tracing, monkeypatch):
     assert diag.status()["recording"] and not diag.status()["tracing"]
     cfg.set_diagnostics(False)
     assert not diag.status()["recording"]
+
+
+def test_a_crossing_record_larger_than_the_headroom_still_caps_the_file_once(
+        tracing, monkeypatch):
+    """The marker is padded to the cap. Without that, a crossing record bigger
+    than the room left put the marker in but left the file under the cap, and
+    the next batch wrote ordinary records after it and marked it again."""
+    monkeypatch.setattr(diag, "DAY_CAP_BYTES", 20_000)
+    path = diag.path_for(tracing)
+    _fill_to(path, 20_000 - 300)
+    diag.log("big", blob=["x" * 150] * 4)            # ~600 bytes, past the headroom
+    diag.flush()
+    assert path.stat().st_size >= 20_000
+    for n in range(20):
+        diag.log("wake_attempt", n=n)
+    events = [r["event"] for r in _rows(tracing)]
+    assert events.count("cap_reached") == 1
+    assert "wake_attempt" not in events
+
+
+def test_an_unwritable_config_directory_costs_the_caller_one_attempt_not_one_per_record(
+        tracing, tmp_path, monkeypatch):
+    """`machine_id` lives beside the global config. Where that cannot be
+    written, the failure is remembered: retrying it per trace put a mkdir, a
+    temp-file create and a failed write on the caller's thread every time.
+    Measured here: 2,000 traces made one attempt, and the calling thread's
+    CPU stayed within the bound of the healthy case."""
+    import resource
+
+    locked = tmp_path / "locked"
+    locked.mkdir()
+    locked.chmod(0o500)
+    monkeypatch.setenv("COLLAB_CONFIG", str(locked / "sub" / "config.json"))
+    monkeypatch.setattr(cfg, "global_config_path", lambda: locked / "sub" / "config.json")
+    monkeypatch.setattr(diag, "enabled", lambda: True)
+    attempts = []
+    real = diag._create_once
+    monkeypatch.setattr(diag, "_create_once",
+                        lambda *a, **k: (attempts.append(1), real(*a, **k))[1])
+    who = getattr(resource, "RUSAGE_THREAD", resource.RUSAGE_SELF)
+    before = resource.getrusage(who)
+    try:
+        for n in range(2000):
+            diag.trace("check", op="op_1", outcome="failed", dur_ms=n)
+    finally:
+        locked.chmod(0o700)
+    after = resource.getrusage(who)
+    spent = (after.ru_utime + after.ru_stime) - (before.ru_utime + before.ru_stime)
+    assert len(attempts) <= 1, f"{len(attempts)} attempts to create the machine id"
+    assert spent < 2.0, f"the caller spent {spent:.2f}s of CPU"
+    rows = _traces(tracing)
+    assert rows and "mach" not in rows[0]

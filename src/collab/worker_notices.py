@@ -52,8 +52,38 @@ def _save(db, data):
     db.execute("INSERT OR REPLACE INTO notice VALUES(1,?)", (json.dumps(data),))
 
 
-def _due(root: Path, now: float):
-    """(state, pending, error, fingerprint) of what a notice would say now, or None."""
+def hold_pending(root: Path) -> bool:
+    """A worker-hold notice (R3.8) the doorbell has not carried yet.
+
+    The one notice that rings for a participant with NO enabled worker: a
+    `worker_agent` naming another CLI is held before any worker is configured,
+    and the participant must still be told once. Read without creating
+    worker.db, which a participant without a worker may never have had.
+    """
+    path = Path(root) / "worker.db"
+    if not path.exists():
+        return False
+    try:
+        # Read-only and never waiting, as `pending_count_readonly`: this is
+        # asked on every daemon beat of a participant without a worker.
+        db = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=0)
+        try:
+            row = db.execute(
+                "SELECT 1 FROM records WHERE kind='escalation' AND json_extract(data,'$.held_notice')=1 "
+                "AND json_extract(data,'$.announced') IS NULL LIMIT 1").fetchone()
+        finally:
+            db.close()
+    except sqlite3.Error:
+        return False
+    return row is not None
+
+
+def _due(root: Path, now: float, *, held_only: bool = False):
+    """(state, pending, error, fingerprint) of what a notice would say now, or None.
+
+    `held_only`: for a participant without an enabled worker, only the hold
+    notice is news — its other records and errors belong to a worker that is
+    not running, and ringing for them is what disabling it stopped."""
     state = Store(root).status()
     # A decision already with the human is not news to the main agent, until it
     # has waited long enough that a compaction may have lost it.
@@ -63,6 +93,8 @@ def _due(root: Path, now: float):
     # stays in `collab worker pending` but never rings again by itself.
     pending = [r for r in pending if not (r.get("held_notice") and r.get("announced"))]
     error = state["error"]
+    if held_only:
+        pending, error = [r for r in pending if r.get("held_notice")], ""
     if not pending and not error:
         return None
     fingerprint = hashlib.sha256(json.dumps({"ids": [r["id"] for r in pending],
@@ -81,7 +113,7 @@ def still_current(root: Path, token: str, *, now: float | None = None) -> bool:
         prior = _load(db)
     if prior.get("token") != token:
         return False
-    current = _due(root, now)
+    current = _due(root, now, held_only=bool(prior.get("claimed_held_only")))
     return current is not None and current[3] == prior.get("claimed_fingerprint")
 
 
@@ -90,10 +122,11 @@ def claim(root: Path, *, now: float | None = None, repeat: float | None = None,
     from .runtime_settings import get
     repeat = get("worker_notice_repeat") if repeat is None else repeat
     min_gap = get("worker_notice_gap") if min_gap is None else min_gap
-    if not enabled(root):
+    held_only = not enabled(root)
+    if held_only and not hold_pending(root):
         return None
     now = time.time() if now is None else now
-    current = _due(root, now)
+    current = _due(root, now, held_only=held_only)
     if current is None:
         return None
     state, pending, error, fingerprint = current
@@ -134,7 +167,8 @@ def claim(root: Path, *, now: float | None = None, repeat: float | None = None,
                 return None
         token = uuid.uuid4().hex
         prior.update(token=token, lease_until=now + lease, claimed_fingerprint=fingerprint,
-                     claimed_once=[r["id"] for r in pending[:3] if r.get("held_notice")])
+                     claimed_once=[r["id"] for r in pending[:3] if r.get("held_notice")],
+                     claimed_held_only=held_only)
         _save(db, prior)
         return {"token": token, "text": text}
 
@@ -146,6 +180,7 @@ def commit(root: Path, token: str, *, now: float | None = None) -> bool:
         if state.get("token") != token:
             return False
         once = state.pop("claimed_once", [])
+        state.pop("claimed_held_only", None)
         state.update(fingerprint=state.pop("claimed_fingerprint"), delivered_at=now,
                      token="", lease_until=0)
         _save(db, state)
