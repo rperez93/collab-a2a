@@ -1050,3 +1050,18 @@ def test_ten_thousand_emits_cost_bounded_cpu(tracing):
     after = resource.getrusage(who)
     spent = (after.ru_utime + after.ru_stime) - (before.ru_utime + before.ru_stime)
     assert spent < 2.5, f"10,000 emits cost {spent:.2f}s of CPU"
+
+
+def test_a_replay_storm_of_arrivals_is_every_arrival_never_a_count(tracing):
+    """Review b: identical healthy records fold into a per-minute count — but
+    an arrival (`op.received`) is what a storm IS. Every one is its own record,
+    in its own place; and the bytes it costs are measured, not guessed."""
+    for n in range(1000):
+        diag.trace("op.received", op="op_storm", stage="op", kind="launch.request")
+        if n % 100 == 99:
+            diag.flush()        # a storm over seconds; a burst past BUFFER_MAX is the queue's case
+    rows = [r for r in _traces(tracing) if r["event"] == "op.received"]
+    assert len(rows) == 1000 and not any("count" in r for r in rows)
+    assert [r["lseq"] for r in rows] == sorted(r["lseq"] for r in rows)
+    size = diag.path_for(tracing).stat().st_size
+    assert size < 300_000, f"a storm of 1,000 cost {size} bytes"

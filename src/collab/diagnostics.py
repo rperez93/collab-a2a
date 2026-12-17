@@ -169,6 +169,15 @@ SLOW_MS = 1000
 #: identical lines a minute into the file; one line with `count` says the same.
 AGGREGATE_SECONDS = 60.0
 
+#: Events that are ALWAYS one record each, never folded into a count. Each is
+#: an ARRIVAL or a request: a replay storm is precisely what a report must be
+#: able to show, with when each arrival happened, and a folded record sitting
+#: at the first one's position hides both. Measured: one `op.received` is
+#: about 250 bytes on file, so a storm of 1,000 is about 250 KB — a twentieth
+#: of the per-day cap. A burst faster than the writer drains is the queue's
+#: business, and its drops are counted as ever.
+NEVER_FOLDED = frozenset({"op.received", "intent.received", "op.submitted", "suppressed_duplicate"})
+
 #: Outcomes that are «healthy». A trace with any other outcome is a failure in
 #: the sense that matters here: kept in preference at the cap, never aggregated.
 HEALTHY = frozenset({None, "", "ok"})
@@ -743,7 +752,8 @@ def trace(event: str, *, op: str, parent: str | None = None,
             with _ready:
                 _filtered += refused
         slow = isinstance(body.get("dur_ms"), int) and body["dur_ms"] >= SLOW_MS
-        healthy = body.get("outcome") in HEALTHY and not slow
+        healthy = (body.get("outcome") in HEALTHY and not slow
+                   and body.get("event") not in NEVER_FOLDED)
         with _seq_lock:
             out = _roll_aggregates(now)
             if healthy and _fold(body, now):
