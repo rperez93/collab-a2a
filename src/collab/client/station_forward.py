@@ -283,26 +283,31 @@ def forward(profile, op: dict[str, Any], issuer: str, *, hub_seq: int | None = N
 LEGACY = {"legacy": True}
 
 #: How old the daemon's snapshot may be for its policy mode and revision to be
-#: trusted without asking the hub: the roster's own staleness bound
-#: (`participant_stale_after`, default 30 s), against which the daemon refreshes
-#: the snapshot every `participant_refresh_interval` (default 3 s). A snapshot
-#: older than that is a daemon that has stopped refreshing — offline, or its
-#: hub gone — and its word about the policy is no longer current.
+#: trusted without asking the hub. ITS OWN FIXED BOUND (review D2): it used to
+#: borrow the roster's `participant_stale_after` (default 30 s, settable to an
+#: hour), and for that long after `collab mode set` committed, a snapshot
+#: fetched just before it still said «legacy» and the session layer was
+#: skipped. 10 s is three refreshes at the default `participant_refresh_interval`
+#: (3 s), so one late refresh does not send every request to the hub, and the
+#: window in which a superseded mode can still be trusted is 10 s whatever the
+#: roster settings say. A daemon refreshing slower than that simply makes each
+#: request read GET /policy — correct, one bounded request dearer.
+POLICY_FRESH_SECONDS = 10.0
+
+
 def _fresh(fetched_at: Any, *, now: float | None = None) -> bool:
     import time as clock
-    try:
-        from ..runtime_settings import get
-        bound = float(get("participant_stale_after"))
-    except Exception:                                         # noqa: BLE001
-        bound = 30.0
     try:
         age = (clock.time() if now is None else now) - float(fetched_at)
     except (TypeError, ValueError):
         return False
-    return 0 <= age <= bound
+    return 0 <= age <= POLICY_FRESH_SECONDS
 
 
-#: Profiles whose session the hub itself has said is legacy, in this process.
+#: Profiles whose session the hub itself has said is legacy, IN THIS PROCESS —
+#: the CLI or the daemon that asks, not the station, which never reads the hub
+#: itself. So «legacy is confirmed by the hub» holds once per calling process
+#: (accepted by the lead in place of once per station start).
 _legacy_confirmed: set[str] = set()
 
 
@@ -313,6 +318,9 @@ def session_policy(profile) -> dict[str, Any]:
       apply. Said explicitly, never by absence (review P1): an absent field at
       the station is refused as unreadable, so a caller that forgets to pass
       it cannot turn the session layer off;
+      it is answered only when a FRESH snapshot (`POLICY_FRESH_SECONDS`) says
+      legacy and the hub has confirmed it once in this calling process, or
+      when the hub says so now;
     * `{"revision", "doc"}` — the current record;
     * `{"unreadable": <why>, "revision"?}` — it could not be found out.
 

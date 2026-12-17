@@ -462,3 +462,20 @@ def test_a_first_reply_is_noted_on_the_feed_without_touching_the_disk(profile, m
         assert station_forward.note_event(profile, SimpleNamespace(sender_id="p_new")) is None
     station_forward.forget_reply(profile, "p_new")
     assert station_forward._load(profile)["awaiting_reply"] == {}
+
+
+def test_policy_freshness_has_its_own_bound_whatever_the_roster_setting(profile, monkeypatch):
+    """D2: freshness borrowed `participant_stale_after`; set to 600, a «legacy»
+    snapshot fetched just before `collab mode set` was trusted for ten
+    minutes. Past `POLICY_FRESH_SECONDS` the hub is asked, whatever it says."""
+    import collab.runtime_settings as rs
+    real_get = rs.get
+    monkeypatch.setattr(rs, "get", lambda name, *a, **k: 600 if name == "participant_stale_after"
+                        else real_get(name, *a, **k))
+    station_forward._legacy_confirmed.add(str(profile.dir))          # confirmed earlier
+    reads, answers = [], {"value": {"revision": 1, "mode": "shared", "policy": {"paused": True}}}
+    _policy_hub(monkeypatch, answers, reads)
+    _snapshot(profile, "legacy", 0, age=station_forward.POLICY_FRESH_SECONDS + 5)
+    assert station_forward.session_policy(profile) == {"revision": 1, "doc": {"paused": True}}
+    assert reads == ["/ext/collab/v1/policy"]
+    assert station_forward._fresh(time.time() - station_forward.POLICY_FRESH_SECONDS + 1)
