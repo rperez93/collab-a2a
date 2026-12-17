@@ -978,7 +978,7 @@ def _cmd_host(args: argparse.Namespace, resuming: contextlib.ExitStack) -> int:
 
     # Wait for the hub to answer, and for the tunnel URL to be published.
     deadline = time.time() + 45
-    reachable = False
+    reachable = exited = False
     while time.time() < deadline:
         latest = HubConfig.load(cfg.session_id, cfg.home)
         if latest is not None:
@@ -989,10 +989,23 @@ def _cmd_host(args: argparse.Namespace, resuming: contextlib.ExitStack) -> int:
             reachable = True
             break
         except HubError:
+            # A HUB THAT HAS EXITED WILL NOT ANSWER LATER. The port is chosen
+            # here and bound over there, in another process, a moment later;
+            # on a machine starting several hubs another can take it in the
+            # gap, and the hub then exits within a second with «address
+            # already in use». This loop asked only «does it answer», so that
+            # one-second failure cost the whole 45, and said nothing but «did
+            # not come up». Asked of the process the session record names —
+            # recorded with its start stamp at spawn, so a reused pid is not
+            # mistaken for it — and only once a pid is on record.
+            if cfg.pid and not cfg.hub_stamp().alive():
+                exited = True
+                break
             time.sleep(0.4)
 
     if not reachable:
-        fail("the hub did not come up — see " + str(log))
+        fail(("the hub exited before it came up" if exited else "the hub did not come up")
+             + " — see " + str(log))
         # ITS LAST WORDS, HERE. «See the log» is no answer when the log is in
         # a directory that is gone by the time anybody looks: a full test run
         # failed on exactly this line, once, under load, and the temporary

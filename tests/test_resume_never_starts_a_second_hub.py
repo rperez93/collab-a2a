@@ -57,6 +57,38 @@ def test_a_hub_that_never_comes_up_says_its_last_words(tmp_path, monkeypatch):
     assert "\x1b" not in said, "a log line is printed scrubbed, never raw"
 
 
+def test_a_hub_that_exits_at_once_is_not_waited_on_for_forty_five_seconds(tmp_path, monkeypatch):
+    """The port is chosen here and bound in the hub, a moment later; another hub can take it in the gap.
+
+    The hub then exits within a second, and the wait asked only «does it
+    answer»: a one-second failure cost the whole 45 and said only «did not
+    come up». The clock is NOT skipped in this test – the point is that the
+    command returns promptly on its own.
+    """
+    import time as real_time
+    _setup(tmp_path, monkeypatch)
+    cfg = create_session("alice", 9000)
+    (cfg.dir / "hub.log").write_text("ERROR: [Errno 98] address already in use\n", encoding="utf-8")
+
+    def dies_at_once(config, env, log):
+        gone = subprocess.Popen([sys.executable, "-c", "pass"])
+        stamp = stamp_for(gone.pid)
+        gone.wait()
+        fresh = HubConfig.load(config.session_id, config.home)
+        fresh.pid, fresh.pid_stamp = gone.pid, (stamp.encode() if stamp else "")
+        fresh.save()
+        return gone.pid
+    monkeypatch.setattr(session_mod, "spawn_hub", dies_at_once)
+    out = io.StringIO()
+    began = real_time.monotonic()
+    with redirect_stdout(out), redirect_stderr(out):
+        cli.main(["host", "--resume", cfg.session_id, "--no-daemon", "--no-update-check", "--no-tunnel"])
+    took = real_time.monotonic() - began
+    said = out.getvalue()
+    assert "the hub exited before it came up" in said and "address already in use" in said, said
+    assert took < 15, f"waited {took:.1f} s on a hub that had already exited"
+
+
 def test_a_hub_still_exiting_after_kill_does_not_block_the_resume(tmp_path, monkeypatch):
     """`collab kill`, then `collab host --resume` at once: the old hub is still
     exiting. The resume waits a bounded moment for it instead of refusing."""
@@ -85,7 +117,10 @@ def test_a_hub_still_exiting_after_kill_does_not_block_the_resume(tmp_path, monk
         assert len(spawned) == 1, "the resume went ahead once the old hub had gone"
         # And a hub that never comes up is named, not a NameError (regression
         # from #202, which dropped the variable this message reads).
-        assert "the hub did not come up" in said and "hub.log" in said, said
+        # The stand-in records no new pid, so the record still names the old
+        # hub, which has exited: said as «exited before it came up».
+        assert ("the hub exited before it came up" in said or "the hub did not come up" in said), said
+        assert "hub.log" in said, said
     finally:
         exiting.kill()
         exiting.wait()
