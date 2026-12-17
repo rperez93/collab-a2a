@@ -250,7 +250,7 @@ def test_an_uncertain_launch_is_reconciled_against_the_panes_marks_and_stamp(sta
     me = stamp_for()
     station.fake.panes = [MarkedPane("%1", "@1", SESSION, "builder", "running", me.pid, False,
                                      me.encode())]
-    assert station.reconcile() == [{"op_id": op["op_id"], "outcome": "acknowledged"}]
+    assert station.reconcile() == [{"op_id": op["op_id"], "outcome": "acknowledged", "slot": "builder"}]
     assert station.journal.get(op["op_id"]).state == "acknowledged"
     assert station.fake.opened == []
 
@@ -260,7 +260,7 @@ def test_an_uncertain_launch_whose_window_never_opened_becomes_safely_retryable(
     op = _launch({"slot": "builder"})
     _execute(station, op)
     station.fake.panes = []
-    assert station.reconcile() == [{"op_id": op["op_id"], "outcome": "failed"}]
+    assert station.reconcile() == [{"op_id": op["op_id"], "outcome": "failed", "slot": "builder"}]
     station.fake.fail_with = None
     assert _execute(station, _launch({"slot": "builder"}))["state"] == "joined"
 
@@ -678,61 +678,163 @@ def _fake_listener(home, session_id):
     return child
 
 
-def test_a_listener_left_by_a_crashed_enrolment_is_stopped_on_restart(station, tmp_path):
-    """End-to-end 5d: the enrolling join survives a SIGKILLed station (its own
-    process group) and leaves a kept listener for an agent never started. The
-    restarted station finds the home in the journal's receipt and stops it."""
-    home = tmp_path / "state" / "agents" / "station-x" / ".collab"
+def _station_home(name):
+    """A home where the station makes them: <state>/repositories/<repo>/agents/station-<key>/.collab."""
+    from collab.config import state_root
+    return state_root() / "repositories" / "r0" / "agents" / f"station-{name}" / ".collab"
+
+
+def _uncertain_launch(station, home, *, socket=""):
+    op = _launch({"slot": "builder"})
+    digest = schema.digest(schema.validate(op, enabled_only=True))
+    station.journal.reserve(op["op_id"], digest)
+    station.journal.mark(op["op_id"], "submitted",
+                         receipt={"slot": "builder", "home": str(home), "backend": "tmux", "socket": socket})
+    station.journal.mark(op["op_id"], "uncertain")
+    station.slots.put("builder", {"state": "reserved", "op_id": op["op_id"], "started_by": "station",
+                                  "home": str(home), "stage": "enrolling"})
+    return op
+
+
+def _signals(monkeypatch):
+    """os.kill recorded — the liveness questions (signal 0) filtered out, as CLAUDE.md says."""
+    import signal
+    sent = []
+    real = os.kill
+
+    def kill(pid, sig):
+        if sig == signal.SIGTERM:        # the station's signal; the test's own cleanup is not
+            sent.append((pid, sig))
+        return real(pid, sig)
+
+    monkeypatch.setattr(station_mod.os, "kill", kill)
+    return sent
+
+
+def test_a_listener_whose_window_never_opened_is_stopped_at_start(station, monkeypatch):
+    """End-to-end 5d: the enrolling join survived the SIGKILLed station and left
+    a kept listener; reconciliation finds NO pane for the slot (the window
+    never opened), so there is no agent, and the start stops the listener."""
+    home = _station_home("x")
     child = _fake_listener(home, SESSION)
     try:
-        op = _launch({"slot": "builder"})
-        digest = schema.digest(schema.validate(op, enabled_only=True))
-        station.journal.reserve(op["op_id"], digest)
-        station.journal.mark(op["op_id"], "submitted", receipt={"slot": "builder", "home": str(home)})
-        station.journal.mark(op["op_id"], "uncertain")
-        station.slots.put("builder", {"state": "reserved", "op_id": op["op_id"], "started_by": "station",
-                                      "home": str(home), "stage": "enrolling"})
-        assert station_mod._listener_running(str(home), SESSION)
-        assert station_mod.stop_orphan_listeners(station) == ["builder"]
+        _uncertain_launch(station, home)
+        station.fake.panes = []
+        station.recover_after_restart()
         child.wait(timeout=5)
-        assert not station_mod._listener_running(str(home), SESSION)
+        assert station.status()["listener_left"] == []
     finally:
         if child.poll() is None:
             child.kill(); child.wait()
 
 
-def test_a_listener_whose_agent_runs_is_not_an_orphan(station, tmp_path):
+def test_a_listener_whose_pane_runs_unstamped_is_left_at_start_and_named(station, monkeypatch):
+    """(a) A pane marked for the slot, running, never stamped: reconciliation
+    leaves it for a person — and its agent may be at work. Its listener stays."""
+    home = _station_home("y")
+    child = _fake_listener(home, SESSION)
+    sent = _signals(monkeypatch)
+    try:
+        _uncertain_launch(station, home)
+        station.fake.panes = [MarkedPane("%1", "@1", SESSION, "builder", "running", child.pid, False, "")]
+        station.recover_after_restart()
+        assert child.poll() is None and sent == []
+        assert station.status()["listener_left"] == ["builder"]
+    finally:
+        child.kill(); child.wait()
+
+
+def test_with_no_terminal_to_see_by_the_listener_is_left_at_start(station, monkeypatch):
+    """(a) No drivable terminal: reconciliation cannot look, nothing is settled,
+    and nothing is signalled on a guess."""
+    from collab.client.terminal_backend import InPlaceBackend
+    home = _station_home("z")
+    child = _fake_listener(home, SESSION)
+    sent = _signals(monkeypatch)
+    monkeypatch.setattr(station, "backend", lambda: InPlaceBackend("no terminal"))
+    try:
+        _uncertain_launch(station, home)
+        station.recover_after_restart()
+        assert child.poll() is None and sent == []
+        assert station.status()["listener_left"] == ["builder"]
+    finally:
+        child.kill(); child.wait()
+
+
+def test_on_an_explicit_stop_every_station_listener_without_an_agent_goes(station):
+    home = _station_home("s")
+    child = _fake_listener(home, SESSION)
+    try:
+        _uncertain_launch(station, home)
+        assert station_mod.stop_orphan_listeners(station) == (["builder"], [])
+        child.wait(timeout=5)
+    finally:
+        if child.poll() is None:
+            child.kill(); child.wait()
+
+
+def test_a_listener_whose_agent_runs_is_not_an_orphan(station):
     import subprocess as sp
-    home = tmp_path / "state" / "agents" / "station-y" / ".collab"
+    home = _station_home("a")
     child = _fake_listener(home, SESSION)
     agent = sp.Popen(["sleep", "60"])
     try:
         station.slots.put("builder", {"state": "joined", "started_by": "station", "home": str(home),
                                       "stamp": stamp_for(agent.pid).encode()})
-        assert station_mod.stop_orphan_listeners(station) == []
+        assert station_mod.stop_orphan_listeners(station) == ([], [])
         assert child.poll() is None
     finally:
         for proc in (child, agent):
             proc.kill(); proc.wait()
 
 
-def test_a_listener_that_is_not_a_collab_daemon_for_that_home_is_never_signalled(station, tmp_path):
-    """The pid file is a claim; the process's argv and COLLAB_HOME decide."""
-    import subprocess as sp
-    from collab.client.daemon_files import DaemonPaths
-    home = tmp_path / "state" / "agents" / "station-z" / ".collab"
-    stranger = sp.Popen(["sleep", "60"])
+def test_a_home_the_station_did_not_make_is_never_signalled(station, tmp_path, monkeypatch):
+    """(b) The second lock: a slot record naming a home outside
+    `<state>/repositories/*/agents/station-*` is never signalled, whatever runs there."""
+    sent = _signals(monkeypatch)
+    for home in (tmp_path / "elsewhere" / ".collab",
+                 _station_home("q").parent.parent / "not-a-station" / ".collab"):
+        child = _fake_listener(home, SESSION)
+        try:
+            station.slots.put("builder", {"state": "failed", "started_by": "station", "home": str(home)})
+            assert station_mod.stop_orphan_listeners(station) == ([], [])
+            assert child.poll() is None
+        finally:
+            child.kill(); child.wait()
+    assert sent == []
+
+
+def test_an_unreadable_environment_is_never_signalled(station, monkeypatch):
+    """(c) COLLAB_HOME could not be read: not verified, so not signalled."""
+    home = _station_home("e")
+    child = _fake_listener(home, SESSION)
+    sent = _signals(monkeypatch)
+    monkeypatch.setattr("collab.client.exclusive.environ", lambda pid: {})
     try:
-        paths = DaemonPaths(home / "sessions" / SESSION)
-        paths.root.mkdir(parents=True, exist_ok=True)
-        import time as clock
-        clock.sleep(0.1)
-        paths.pid.write_text(stamp_for(stranger.pid).text())
         station.slots.put("builder", {"state": "failed", "started_by": "station", "home": str(home)})
-        assert station_mod.stop_orphan_listeners(station) == []
-        assert stranger.poll() is None
+        assert station_mod.stop_orphan_listeners(station) == ([], [])
+        assert child.poll() is None and sent == []
     finally:
-        stranger.kill(); stranger.wait()
+        child.kill(); child.wait()
+
+
+def test_a_listener_that_outlives_its_signal_is_reported_not_claimed(station, monkeypatch):
+    """(d) A refused signal is not «stopped»: it is reported as left."""
+    home = _station_home("d")
+    child = _fake_listener(home, SESSION)
+
+    def refuse(pid, sig):
+        if sig:
+            raise PermissionError(1, "Operation not permitted")
+
+    try:
+        station.slots.put("builder", {"state": "failed", "started_by": "station", "home": str(home)})
+        with monkeypatch.context() as m:
+            m.setattr(station_mod.os, "kill", refuse)
+            assert station_mod.stop_orphan_listeners(station) == ([], ["builder"])
+        assert child.poll() is None
+    finally:
+        child.kill(); child.wait()
 
 
 def test_a_refused_request_is_checked_again_when_retried(station, monkeypatch):

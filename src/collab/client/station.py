@@ -75,6 +75,9 @@ class Station:
         self._abandoned: dict[str, dict[str, Any]] = {}
         self.journal: Any = None
         self.slots = SlotBook(self.dir / "slots.json")
+        #: Slots whose listener a restart left running because their agent
+        #: could not be seen either way, or whose stop did not take.
+        self.listener_left: list[str] = []
         #: The outcome of the last `arrange`, for the dashboard.
         self.layout: dict[str, Any] = {}
         self._layout_seen: Any = None
@@ -111,10 +114,18 @@ class Station:
         return True
 
     def recover_after_restart(self) -> None:
-        self.reconcile()
+        """At START, stop a listener ONLY where reconciliation established that
+        there is no agent: no pane for the slot at all, or its pane seen dead.
+        A launch it could not see (no drivable terminal) or whose pane runs
+        but was never stamped may have an agent at work; its listener is left
+        and named in `status()["listener_left"]`."""
+        settled = self.reconcile()
+        no_agent = {row["slot"] for row in settled if row.get("outcome") == "failed" and row.get("slot")}
         with contextlib.suppress(Exception):
             with self._acting:
-                stop_orphan_listeners(self)
+                _stopped, left = stop_orphan_listeners(self, slots=no_agent)
+                self.listener_left = sorted(set(left) | set(
+                    listeners_left(self, settled={row.get("slot") for row in settled})))
 
     # -- the terminal ------------------------------------------------------------
 
@@ -258,6 +269,7 @@ class Station:
                "pid": os.getpid(), "session": self.session_id, "terminal": terminal,
                "slots": self.describe_slots(),
                "layout": dict(self.layout),
+               "listener_left": list(self.listener_left),
                "uncertain": [],
                "refused_connections": dict(self.server.refused) if self.server else {}}
         try:
@@ -584,6 +596,11 @@ def op_status(station: Station, op_id: str) -> dict[str, Any]:
     slot = receipt.get("slot", "")
     current = station.slots.get(slot) if slot else None
     state = (current or {}).get("state") if (current or {}).get("op_id") == op_id else ""
+    if state == "joined":
+        # The slot reads joined a moment before the journal says the request
+        # is done (the layout is applied in between); until it does, the
+        # request is still `started`, so a poller never stops early.
+        state = "started"
     return _reply(op_id, {"state": state or "reserved", "slot": slot,
                           "participant_id": (current or {}).get("participant_id", ""),
                           "name": (current or {}).get("name", "")})
@@ -1165,17 +1182,45 @@ def _wake_plan(station: Station, op: dict[str, Any], progress: dict[str, Any]) -
     return {**_resolve(station, slot), "start_daemon": True}
 
 
+def _station_home(home: str) -> bool:
+    """Whether `home` is a state home the STATION made — the second lock on a signal.
+
+    The home comes from the slot record or a receipt, both the station's own
+    files; a signal still deserves a check that does not trust them. A
+    station-made home is `<state>/repositories/<repo>/agents/station-<key>/.collab`:
+    its parent is named `config.STATION_AGENTS…` and it resolves under this
+    user's state root. Anything else is never signalled.
+    """
+    from ..config import STATION_AGENTS, state_root
+    if not home:
+        return False
+    try:
+        path = Path(home)
+        resolved = path.resolve()
+        relative = resolved.relative_to((state_root() / "repositories").resolve())
+    except (OSError, ValueError, RuntimeError):
+        return False
+    parts = relative.parts
+    return (path.parent.name.startswith(STATION_AGENTS) and len(parts) == 4
+            and parts[1] == "agents" and parts[2].startswith(STATION_AGENTS))
+
+
 def _listener_pid(home: str, session_id: str) -> int | None:
     """The pid of the participant daemon running for `home`, verified, or None.
 
-    Read from its pid file as a `Stamp` — profile.json may not exist yet for a
-    listener a crash left mid-enrolment — and believed only if the process is
-    still that one AND is a collab daemon whose COLLAB_HOME is this home.
+    Every check must PASS; any that cannot be made means «not verified»:
+    * the home is one the station made (`_station_home`);
+    * the pid comes from that home's own session pid file, as a `Stamp`
+      (start time and boot: a reused pid is not this process), and is alive;
+    * its argv names `collab.daemon_main`;
+    * its environment is READABLE and its COLLAB_HOME is this home. An
+      environment that cannot be read is not a match: it is unverified, and
+      an unverified process is never signalled.
     """
     from .daemon_files import DaemonPaths
     from .exclusive import argv as process_argv
     from .exclusive import environ, parse_stamp
-    if not home:
+    if not _station_home(home):
         return None
     try:
         text = DaemonPaths(Path(home) / "sessions" / session_id).pid.read_text()
@@ -1187,40 +1232,61 @@ def _listener_pid(home: str, session_id: str) -> int | None:
     if "collab.daemon_main" not in " ".join(process_argv(stamp.pid)):
         return None
     seen = environ(stamp.pid)
-    if seen and seen.get("COLLAB_HOME") != str(home):
+    if not seen or seen.get("COLLAB_HOME") != str(home):
         return None
     return stamp.pid
 
 
 def _listener_running(home: str, session_id: str) -> bool:
-    return _listener_pid(home, session_id) is not None
+    """For the wake check (8c): is there a listener for this home at all.
+
+    Asked of the pid file and liveness only — no signal follows from it, so
+    the stricter checks of `_listener_pid` do not apply.
+    """
+    from .daemon_files import DaemonPaths
+    from .exclusive import parse_stamp
+    if not home:
+        return False
+    try:
+        text = DaemonPaths(Path(home) / "sessions" / session_id).pid.read_text()
+    except OSError:
+        return False
+    stamp = parse_stamp(text)
+    return bool(stamp) and stamp.alive()
 
 
-def _stop_listener(home: str, session_id: str) -> bool:
-    """Stop the verified listener of a station-made home. True if one was stopped."""
+def _stop_listener(home: str, session_id: str) -> bool | None:
+    """Stop the verified listener of a station-made home.
+
+    None: there was nothing verified to stop. True: it was signalled and is
+    GONE. False: it was signalled and is still there — the signal was refused
+    (PermissionError) or it outlived `CLOSE_WAIT` — which the caller reports.
+    """
     import signal as signals
     pid = _listener_pid(home, session_id)
     if pid is None:
-        return False
-    with contextlib.suppress(ProcessLookupError, PermissionError):
+        return None
+    try:
         os.kill(pid, signals.SIGTERM)
+    except ProcessLookupError:
+        return True
+    except PermissionError:
+        return False
     deadline = time.monotonic() + CLOSE_WAIT
     while _listener_pid(home, session_id) == pid and time.monotonic() < deadline:
         time.sleep(0.05)
-    return True
+    return _listener_pid(home, session_id) != pid
 
 
-def stop_orphan_listeners(station: Station) -> list[str]:
-    """Stop listeners of station-made homes whose slot has no running agent.
+def stop_orphan_listeners(station: Station, *, slots: set[str] | None = None) -> tuple[list[str], list[str]]:
+    """Stop listeners of station-made homes whose slot is KNOWN to have no agent.
 
-    After a crash: the enrolling `collab join` ran in its own process group,
-    so it survived the station and left a kept listener for a participant
-    whose CLI was never started. A listener with no agent serves nobody, and
-    nothing else would ever stop it. A slot whose agent IS running (its stamp
-    alive, or adopted by reconciliation) is left alone; one with a launch in
-    flight in this process is left alone.
+    `slots` limits it to those slots (at station start: only the slots whose
+    launch reconciliation resolved as «the window never opened» or «its pane
+    is dead»). Returns (stopped, not_stopped). A slot whose agent is running,
+    or whose launch is in flight here, is never touched.
     """
-    stopped = []
+    stopped, left = [], []
     with station._state_lock:
         inflight = set(station._inflight)
     homes: dict[str, str] = {}
@@ -1229,16 +1295,37 @@ def stop_orphan_listeners(station: Station) -> list[str]:
                 and not station.slots.alive(entry)):
             homes[slot] = entry["home"]
     with contextlib.suppress(Exception):
-        for entry in station.journal.uncertain():
+        for entry in station.journal._in("uncertain", "failed"):
             receipt = entry.receipt or {}
             slot, home = receipt.get("slot"), receipt.get("home")
             current = station.slots.get(slot) if slot else None
             if slot and home and slot not in inflight and not (current and station.slots.alive(current)):
                 homes.setdefault(slot, home)
     for slot, home in homes.items():
-        if _stop_listener(home, station.session_id):
+        if slots is not None and slot not in slots:
+            continue
+        outcome = _stop_listener(home, station.session_id)
+        if outcome is True:
             stopped.append(slot)
-    return stopped
+        elif outcome is False:
+            left.append(slot)
+    return stopped, left
+
+
+def listeners_left(station: Station, *, settled: set[str]) -> list[str]:
+    """Uncertain launches whose listener runs and whose agent could not be
+    SEEN either way — no drivable terminal, or a pane running but never
+    stamped. Left alone, and named in status for a person to look at."""
+    out = []
+    with contextlib.suppress(Exception):
+        for entry in station.journal.uncertain():
+            receipt = entry.receipt or {}
+            slot, home = receipt.get("slot"), receipt.get("home")
+            current = station.slots.get(slot) if slot else None
+            if (slot and slot not in settled and not (current and station.slots.alive(current))
+                    and _listener_running(home or (current or {}).get("home", ""), station.session_id)):
+                out.append(slot)
+    return sorted(set(out))
 
 
 def reconcile_uncertain(station: Station) -> list[dict[str, Any]]:
@@ -1275,7 +1362,15 @@ def reconcile_uncertain(station: Station) -> list[dict[str, Any]]:
             if current.get("op_id") == entry.op_id and not station.slots.alive(current):
                 station.slots.put(slot, {**current, "state": "failed", "class": "other",
                                          "detail": "the window never opened"})
-            settled.append({"op_id": entry.op_id, "outcome": "failed"})
+            settled.append({"op_id": entry.op_id, "outcome": "failed", "slot": slot})
+            continue
+        if all(m.dead for m in panes):
+            # Every pane marked for the slot is dead (kept by remain-on-exit):
+            # the agent ran and is gone. As certain as «never opened».
+            station.journal.resolve(entry.op_id, "failed",
+                                    receipt={**entry.receipt, "state": "failed", "class": "other",
+                                             "detail": "its pane is dead"})
+            settled.append({"op_id": entry.op_id, "outcome": "failed", "slot": slot})
             continue
         live = [m for m in panes if m.state == "running" and not m.dead and m.stamp
                 and decode(m.stamp).alive()]
@@ -1295,7 +1390,7 @@ def reconcile_uncertain(station: Station) -> list[dict[str, Any]]:
                                                 "socket": getattr(backend, "socket", ""),
                                                 "window": pane.window, "pane": pane.pane,
                                                 "pid": pane.pid, "stamp": pane.stamp}})
-            settled.append({"op_id": entry.op_id, "outcome": "acknowledged"})
+            settled.append({"op_id": entry.op_id, "outcome": "acknowledged", "slot": slot})
     return settled
 
 

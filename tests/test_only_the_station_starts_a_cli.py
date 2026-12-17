@@ -293,7 +293,7 @@ def test_a_slot_adopted_after_a_crash_keeps_the_wake_armed_at_its_own_pane(
     restarted = station_mod.Station(session)
     restarted.journal = DispatchJournal(restarted.dir / "journal")
     restarted.terminal = restarted._load_terminal()
-    assert restarted.reconcile() == [{"op_id": op["op_id"], "outcome": "acknowledged"}]
+    assert restarted.reconcile() == [{"op_id": op["op_id"], "outcome": "acknowledged", "slot": "builder"}]
     adopted = restarted.slots.get("builder")
     from collab import wake
     from collab.client.daemon_files import DaemonPaths
