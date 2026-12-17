@@ -13,7 +13,13 @@ timeout=COMMAND_SECONDS, max_bytes=MAX_OUTPUT)``
     A ``terminal_backend.TerminalBackend``. ``session`` is the Collab session
     id the windows are marked with; ``anchor_pane`` is the caller's verified
     pane (from ``terminal_context``), whose tmux session receives new windows.
-    ``open`` needs it; the other operations do not.
+    ``open`` needs it; the other operations do not. Beyond the interface:
+    ``unsupported() -> str`` («» when this tmux can be driven, else the
+    in-place reason; asked once per instance), ``marked()`` and
+    ``release_slot(slot)``.
+
+``MINIMUM_VERSION = (3, 0)`` – below it every operation raises
+``BackendError`` before any command that could leave a half-marked pane.
 
 How ownership is known
 ----------------------
@@ -74,7 +80,7 @@ from dataclasses import dataclass
 from typing import Mapping, Sequence
 
 from .exclusive import Stamp, decode, stamp_for
-from .terminal_backend import (BackendError, OpenResult, Outcome, TerminalBackend,
+from .terminal_backend import (BackendError, MarkedPane, OpenResult, Outcome, TerminalBackend,
                                WindowIdentity, valid_name)
 
 #: The whole-call deadline. Two seconds is what watch.open_tmux_pane gives a
@@ -92,6 +98,12 @@ MAX_LINE = 4096
 #: milliseconds; fifteen seconds outlasts any honest delay and then removes a
 #: window a crashed launcher would otherwise leave behind.
 PLACEHOLDER_SECONDS = 15
+#: The oldest tmux this backend drives. Taken from tmux's CHANGES file, not
+#: guessed: pane options («Add pane options, set with set-option -p») arrived
+#: in 2.9 -> 3.0, and the marks live there; multi-argument new-window and
+#: respawn-pane date from 1.9a -> 2.0. The trailing-«\;» escape in
+#: ``_tmux_arg`` is not in CHANGES and was measured on 3.4 only.
+MINIMUM_VERSION = (3, 0)
 
 FORMAT = "\t".join(("#{pane_id}", "#{window_id}", "#{session_id}", "#{pane_pid}",
                     "#{pane_dead}", "#{@collab_session}", "#{@collab_slot}",
@@ -166,6 +178,41 @@ class TmuxBackend(TerminalBackend):
         self.executable = executable
         self.timeout = timeout
         self.max_bytes = max_bytes
+        self._unsupported: str | None = None    # None: not asked yet
+
+    def unsupported(self) -> str:
+        """Why this tmux cannot be driven, or "" if it can. Asked once per instance.
+
+        A too-old tmux accepts new-window and then refuses ``set-option -p``,
+        which would leave an agent running in an unmarked pane: invisible to
+        list_owned and to «already open», so the next open would start a
+        second one. Refusing before the first command is the only safe end.
+        """
+        if self._unsupported is None:
+            from ..source_command import run
+            minimum = ".".join(map(str, MINIMUM_VERSION))
+            try:
+                out = run("exec " + shlex.join([self.executable, "-V"]),
+                          timeout=self.timeout, max_bytes=4096).stdout.strip()
+            except (OSError, subprocess.SubprocessError):
+                out = ""
+            found = re.search(r"([0-9]+)\.([0-9]+)", out)
+            if found:
+                version = (int(found.group(1)), int(found.group(2)))
+                self._unsupported = ("" if version >= MINIMUM_VERSION else
+                                     f"in place, because {out[:40]} is older than tmux {minimum}, "
+                                     f"which Collab needs for pane options")
+            elif re.fullmatch(r"tmux (master|next)\S*", out):
+                self._unsupported = ""      # a development build, newer than any release
+            else:
+                self._unsupported = (f"in place, because the tmux version could not be read "
+                                     f"(Collab needs tmux {minimum} or newer)")
+        return self._unsupported
+
+    def _require(self) -> None:
+        problem = self.unsupported()
+        if problem:
+            raise BackendError(problem)
 
     # --- talking to the server --------------------------------------------------
 
@@ -194,6 +241,8 @@ class TmuxBackend(TerminalBackend):
         return response.stdout
 
     def _rows(self) -> list[_Row]:
+        # Every operation reads the rows first, so this one check guards them all.
+        self._require()
         out = self._run(["list-panes", "-a", "-F", FORMAT], mutating=False)
         rows, seen = [], set()
         for line in out.splitlines():
@@ -224,6 +273,40 @@ class TmuxBackend(TerminalBackend):
         return [self._identity(row) for row in self._rows()
                 if row.session == self.session and valid_name(row.slot)
                 and row.state == "running" and not row.dead]
+
+    def marked(self) -> list[MarkedPane]:
+        return [MarkedPane(r.pane, r.window, r.session, r.slot, r.state, r.pid, r.dead,
+                           _decode_stamp(r.stamp))
+                for r in self._rows() if r.session == self.session and r.slot]
+
+    def release_slot(self, slot: str) -> Outcome:
+        """Unmark ``slot``'s running panes that fail verification. Never kills.
+
+        Refuses outright if any marked pane for the slot still verifies: this
+        exists to unstick a slot whose pane was replaced, and must never be a
+        way to disown a healthy agent. Pending and dead panes are left alone,
+        because ``open`` already resumes or clears those itself. The process
+        in an unmarked pane keeps running; the person can close it.
+        """
+        if not valid_name(slot):
+            raise ValueError(f"invalid slot name {slot!r}")
+        rows = [r for r in self._rows() if r.session == self.session and r.slot == slot]
+        running = [r for r in rows if r.state == "running" and not r.dead]
+        if not running:
+            return Outcome(False, f"{slot} has no running marked pane to release")
+        failed = []
+        for row in running:
+            checked = self.verify(self._identity(row))
+            if checked:
+                return Outcome(False, f"refused: pane {row.pane} for {slot} still verifies, "
+                                      "so it is a live agent and keeps its marks")
+            failed.append((row, checked.reason))
+        for row, _reason in failed:
+            self._run(*(["set-option", "-p", "-u", "-t", row.pane, option]
+                        for option in ("@collab_session", "@collab_slot", "@collab_state", "@collab_stamp")),
+                      mutating=True)
+        detail = "; ".join(f"{row.pane} ({reason})" for row, reason in failed)
+        return Outcome(True, f"removed Collab's marks from {detail}; nothing was killed")
 
     def verify(self, identity: WindowIdentity) -> Outcome:
         if identity.backend != "tmux" or identity.socket != self.socket:

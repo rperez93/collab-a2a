@@ -113,6 +113,45 @@ class TerminalContext:
         """Nothing will be opened; the dashboard runs in this terminal."""
         return not self.automation and not self.stop
 
+    def to_dict(self) -> dict:
+        """Plain JSON, for the CLI to hand its verdict to the detached station.
+
+        The station has no terminal of its own, so it cannot decide; it can
+        only carry out what the foreground caller proved.
+        """
+        return {"backend": self.backend, "decision": self.decision, "reason": self.reason,
+                "automation": self.automation, "stop": self.stop,
+                "socket": self.socket, "pane": self.pane}
+
+    @classmethod
+    def from_dict(cls, data: Mapping) -> "TerminalContext":
+        """Rebuild a context; unknown keys are dropped, malformed values refused.
+
+        Refused rather than repaired: a context read back as «tmux, automation»
+        with a missing pane would hand the backend nothing to anchor to, and a
+        junk ``stop`` read as False would turn a conflict into a launch.
+        """
+        if not isinstance(data, Mapping):
+            raise ValueError("a terminal context must be a JSON object")
+        backend, decision = data.get("backend"), data.get("decision")
+        reason = data.get("reason")
+        automation, stop = data.get("automation", False), data.get("stop", False)
+        socket, pane = data.get("socket"), data.get("pane")
+        if backend not in BACKENDS or decision not in DECISIONS:
+            raise ValueError(f"unknown terminal backend or decision: {backend!r}, {decision!r}")
+        if not isinstance(reason, str) or not isinstance(automation, bool) or not isinstance(stop, bool):
+            raise ValueError("a terminal context needs a reason string and boolean flags")
+        for value in (socket, pane):
+            if value is not None and not isinstance(value, str):
+                raise ValueError("socket and pane must be strings or null")
+        if backend == "tmux" and automation:
+            if not socket or not os.path.isabs(socket) or not re.fullmatch(r"%[0-9]+", pane or ""):
+                raise ValueError("a tmux context needs an absolute socket and a pane id")
+        if stop and automation:
+            raise ValueError("a context cannot both stop and automate")
+        return cls(backend, decision, reason, automation=automation, stop=stop,
+                   socket=socket, pane=pane)
+
 
 def _ssh(env: Mapping[str, str]) -> bool:
     return any((env.get(name) or "").strip() for name in SSH_VARIABLES)

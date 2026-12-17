@@ -266,7 +266,8 @@ def test_an_identity_round_trips_through_json_and_still_verifies(server, agent):
 
 def _fake_tmux(tmp_path, body: str) -> Path:
     fake = tmp_path / "tmux"
-    fake.write_text("#!/bin/sh\n" + body)
+    # Every backend asks `tmux -V` once before anything else.
+    fake.write_text('#!/bin/sh\n[ "$1" = -V ] && { echo "tmux 3.4"; exit 0; }\n' + body)
     fake.chmod(0o755)
     return fake
 
@@ -432,3 +433,112 @@ def test_a_launch_that_fails_at_once_leaves_no_slot_behind(server, agent, argv, 
         assert not backend.verify(result.identity)
     fresh = backend.open("agent-1", [str(script)], env=_env(out, "agent-1"), cwd="/")
     assert fresh.created and backend.verify(fresh.identity)
+
+
+# --- reconciliation, releasing a stuck slot, the version floor ---------------------
+
+@native
+def test_marked_shows_an_unfinished_launch_that_list_owned_hides(server, agent):
+    """A restarted station must see the placeholder it left, not relaunch beside it."""
+    script, out = agent
+    backend = _backend(server)
+    done = backend.open("agent-1", [str(script)], env=_env(out, "agent-1"), cwd="/").identity
+    pane, _window = backend._placeholder("agent-2")
+    marks = {m.slot: m for m in backend.marked()}
+    assert marks["agent-1"].state == "running" and marks["agent-1"].stamp == done.stamp
+    assert marks["agent-2"].state == "pending" and marks["agent-2"].pane == pane
+    assert [i.slot for i in backend.list_owned()] == ["agent-1"]
+    assert all(m.session == SESSION for m in backend.marked())
+
+
+@native
+def test_releasing_a_healthy_slot_is_refused_and_changes_nothing(server, agent):
+    """release_slot must never be a way to disown a live agent."""
+    script, out = agent
+    backend = _backend(server)
+    identity = backend.open("agent-1", [str(script)], env=_env(out, "agent-1"), cwd="/").identity
+    outcome = backend.release_slot("agent-1")
+    assert not outcome and "still verifies" in outcome.reason
+    assert backend.verify(identity) and backend.list_owned() == [identity]
+
+
+@native
+def test_a_stuck_slot_is_released_without_killing_anything_and_opens_again(server, agent):
+    """A replaced pane blocks its slot; releasing unmarks it, leaves it running, frees the slot."""
+    script, out = agent
+    backend = _backend(server)
+    identity = backend.open("agent-1", [str(script)], env=_env(out, "agent-1"), cwd="/").identity
+    server.tmux("respawn-pane", "-k", "-t", identity.pane, "--", "/bin/sh", "-c", "sleep 600")
+    with pytest.raises(tb.BackendError, match="cannot be verified"):
+        backend.open("agent-1", [str(script)], env=_env(out, "agent-1"), cwd="/")
+    released = backend.release_slot("agent-1")
+    assert released and "nothing was killed" in released.reason
+    assert identity.pane in server.panes()                     # still running, merely unmarked
+    assert backend.marked() == []
+    fresh = backend.open("agent-1", [str(script)], env=_env(out, "agent-1b"), cwd="/")
+    assert fresh.created and fresh.identity.pane != identity.pane
+
+
+@native
+def test_close_owned_closes_every_owned_window_and_nothing_else(server, agent):
+    """The session-stop sweep is close on each verified identity, never a pattern."""
+    script, out = agent
+    backend = _backend(server)
+    for slot in ("agent-1", "agent-2"):
+        backend.open(slot, [str(script)], env=_env(out, slot), cwd="/")
+    user = server.tmux("new-window", "-d", "-P", "-F", "#{pane_id}", "-t", "main:",
+                       "--", "/bin/sh", "-c", "sleep 600").strip()
+    outcomes = backend.close_owned()
+    assert len(outcomes) == 2 and all(outcomes)
+    assert backend.list_owned() == [] and user in server.panes()
+
+
+@native
+def test_is_same_is_false_for_a_replaced_pane(server, agent):
+    """The station's yes/no question gives the same answer as verify."""
+    script, out = agent
+    backend = _backend(server)
+    identity = backend.open("agent-1", [str(script)], env=_env(out, "agent-1"), cwd="/").identity
+    assert backend.is_same(identity)
+    server.tmux("respawn-pane", "-k", "-t", identity.pane, "--", "/bin/sh", "-c", "sleep 600")
+    assert not backend.is_same(identity)
+
+
+def _old_tmux(tmp_path, version):
+    log = tmp_path / "calls"
+    fake = tmp_path / "tmux"
+    fake.write_text(f'#!/bin/sh\n[ "$1" = -V ] && {{ echo "{version}"; exit 0; }}\n'
+                    f'echo "$*" >> "{log}"\nexit 0\n')
+    fake.chmod(0o755)
+    return fake, log
+
+
+@pytest.mark.parametrize("version", ["tmux 2.9a", "tmux 1.8", "something else"])
+def test_a_tmux_too_old_for_pane_options_ends_in_place_with_the_reason(tmp_path, version):
+    """A too-old tmux would open the window and refuse the marks: an untrackable agent.
+
+    So the backend refuses before sending any command, and backend_for turns
+    it into «in place, because …».
+    """
+    fake, log = _old_tmux(tmp_path, version)
+    context = TerminalContext("tmux", "tmux", "ok", automation=True, socket="/tmp/s", pane="%0")
+    chosen = tb.backend_for(context, session=SESSION, executable=str(fake))
+    assert isinstance(chosen, tb.InPlaceBackend)
+    assert chosen.reason.startswith("in place, because") and "3.0" in chosen.reason
+    direct = TmuxBackend("/tmp/s", session=SESSION, anchor_pane="%0", executable=str(fake))
+    with pytest.raises(tb.BackendError, match="in place, because"):
+        direct.open("agent-1", ["/bin/true"], env={}, cwd="/")
+    assert not direct.verify(tb.WindowIdentity("tmux", "agent-1", SESSION, "/tmp/s"))
+    assert not log.exists(), "no tmux command may run below the minimum version"
+
+
+@pytest.mark.parametrize("version", ["tmux 3.0", "tmux 3.0a", "tmux next-3.6", "tmux master", "tmux 10.1"])
+def test_a_recent_or_development_tmux_is_accepted_and_asked_only_once(tmp_path, version):
+    """Version strings tmux really prints must not be misread as too old."""
+    fake, _log = _old_tmux(tmp_path, version)
+    counter = tmp_path / "asked"
+    fake.write_text(fake.read_text().replace('-V ] && {', f'-V ] && {{ echo x >> "{counter}";'))
+    backend = TmuxBackend("/tmp/s", session=SESSION, executable=str(fake))
+    assert backend.unsupported() == "" and backend.unsupported() == ""
+    backend.list_owned()
+    assert counter.read_text().count("x") == 1

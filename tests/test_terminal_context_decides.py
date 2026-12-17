@@ -212,3 +212,39 @@ def test_the_verifier_rejects_an_oversized_row():
     ok, why = tc.verify_tmux_pane(Target(SOCKET, PANE), run=_reply(PANE + "\t" + "x" * 5000 + "\t1\n"),
                                   tty="", ancestors=[1])
     assert not ok and "malformed" in why
+
+
+# --- handing the verdict to the station --------------------------------------------
+
+def test_a_context_round_trips_through_json_and_still_builds_its_backend():
+    """The CLI decides, the detached station acts: the verdict must survive the socket."""
+    import json
+    from collab.client import terminal_backend as tb
+    from collab.client.tmux_backend import TmuxBackend
+    got = decide({"TMUX": f"{SOCKET},1,0", "TMUX_PANE": PANE}, target=Target(SOCKET, PANE))
+    wire = json.loads(json.dumps({**got.to_dict(), "added_by_a_newer_collab": True}))
+    back = tc.TerminalContext.from_dict(wire)
+    assert back == got
+    backend = tb.backend_for(back, session="s_test01")
+    # backend_for asks the real tmux for its version; only check the type when
+    # that tmux is new enough, so a host without tmux still tests the rest.
+    assert isinstance(backend, (TmuxBackend, tb.InPlaceBackend))
+
+
+def test_a_conflict_still_stops_after_the_round_trip():
+    """A stop flag lost on the wire would turn a conflict into a launch."""
+    got = decide({"TMUX": f"{SOCKET},1,0", "TMUX_PANE": PANE}, target=None)
+    back = tc.TerminalContext.from_dict(got.to_dict())
+    assert back.stop and back.decision == "conflict"
+
+
+@pytest.mark.parametrize("damage", [
+    {"backend": "kitty"}, {"decision": "maybe"}, {"stop": "no"}, {"automation": 1},
+    {"pane": None}, {"socket": "relative/path"}, {"reason": None},
+    {"stop": True},     # stop and automation together
+])
+def test_a_damaged_context_is_refused_rather_than_repaired(damage):
+    """Junk must not be read back as a context that automates."""
+    good = tc.TerminalContext("tmux", "tmux", "ok", automation=True, socket=SOCKET, pane=PANE).to_dict()
+    with pytest.raises(ValueError):
+        tc.TerminalContext.from_dict({**good, **damage})

@@ -35,10 +35,20 @@ Public surface
 ``InPlaceBackend``
     Performs nothing and says so.
 
+``MarkedPane``
+    A pane carrying Collab's marks as the terminal reports it, including
+    unfinished launches; returned by ``marked()`` for reconciliation.
+
+Beyond the five abstract operations every backend has ``marked()``,
+``release_slot(slot)`` (unmark a stuck slot, never kills), and the
+conveniences ``is_same(identity) -> bool`` and ``close_owned()``.
+
 ``backend_for(context, *, session, **options) -> TerminalBackend``
     The backend a ``terminal_context.TerminalContext`` calls for. Anything but
     a verified tmux context gets ``InPlaceBackend``; a context that says
-    ``stop`` raises ``BackendError`` – the caller must ask the person first.
+    ``stop`` raises ``BackendError`` – the caller must ask the person first. A
+    tmux older than ``tmux_backend.MINIMUM_VERSION`` gets ``InPlaceBackend``
+    whose reason says so.
 
 Rules every backend keeps
 -------------------------
@@ -103,6 +113,30 @@ class WindowIdentity:
 
 
 @dataclass(frozen=True)
+class MarkedPane:
+    """A pane carrying Collab's marks, exactly as the terminal reports it.
+
+    Unlike ``list_owned`` this includes panes a launch never finished:
+    ``state`` ``pending`` (placeholder, agent not started), ``running``
+    without a ``stamp`` (started, never recorded), and ``dead`` panes kept by
+    remain-on-exit. It is what a restarted station reconciles its journal
+    against instead of relaunching.
+    """
+
+    pane: str
+    window: str
+    session: str
+    slot: str
+    state: str
+    pid: int
+    dead: bool
+    stamp: str
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+
+@dataclass(frozen=True)
 class OpenResult:
     identity: WindowIdentity | None
     created: bool
@@ -153,6 +187,28 @@ class TerminalBackend(ABC):
     def verify(self, identity: WindowIdentity) -> Outcome:
         """Is this still the same pane, the same process, with Collab's marks?"""
 
+    @abstractmethod
+    def marked(self) -> list[MarkedPane]:
+        """Every pane marked for this session, finished launches or not."""
+
+    @abstractmethod
+    def release_slot(self, slot: str) -> Outcome:
+        """Remove Collab's marks from ``slot``'s panes that FAIL verification.
+
+        For a stuck slot: a marked pane whose process is no longer the one
+        Collab stamped. Never kills anything, and refuses outright if any
+        marked pane for the slot still verifies, so it cannot disown a healthy
+        agent.
+        """
+
+    def is_same(self, identity: WindowIdentity) -> bool:
+        """``verify`` as a bare yes/no: False for a recycled or replaced pane."""
+        return bool(self.verify(identity))
+
+    def close_owned(self) -> list[Outcome]:
+        """Close every window this session owns, each re-verified before the kill."""
+        return [self.close(identity) for identity in self.list_owned()]
+
 
 class InPlaceBackend(TerminalBackend):
     """The backend for «in place»: it opens, focuses and closes nothing.
@@ -184,6 +240,12 @@ class InPlaceBackend(TerminalBackend):
     def verify(self, identity) -> Outcome:
         return Outcome(False, f"in place ({self.reason}); no window to verify")
 
+    def marked(self) -> list[MarkedPane]:
+        return []
+
+    def release_slot(self, slot) -> Outcome:
+        return Outcome(False, f"in place ({self.reason}); Collab marked nothing")
+
 
 def backend_for(context, *, session: str, **options) -> TerminalBackend:
     """The backend a terminal context calls for.
@@ -197,5 +259,12 @@ def backend_for(context, *, session: str, **options) -> TerminalBackend:
         raise BackendError(f"terminal not settled: {context.reason}")
     if context.backend == "tmux" and context.automation and context.socket and context.pane:
         from .tmux_backend import TmuxBackend
-        return TmuxBackend(context.socket, session=session, anchor_pane=context.pane, **options)
+        backend = TmuxBackend(context.socket, session=session, anchor_pane=context.pane, **options)
+        # Checked here, before anything is marked: a tmux too old for pane
+        # options would accept new-window and then refuse the marks, leaving
+        # an agent nobody can find. It ends in place, with the reason.
+        too_old = backend.unsupported()
+        if too_old:
+            return InPlaceBackend(too_old)
+        return backend
     return InPlaceBackend(context.reason)
