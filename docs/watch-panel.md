@@ -43,7 +43,9 @@ words, `resize <panel> n%`, `stack <panel> under <target>`, `hide <panel>`,
 `restore <panel>`, and `undo` (the last ten saved layouts of this viewer). End
 a command with `for tmux only` or `for ghostty only` to change that terminal's
 layout alone, or `for this session` to change only what this viewer shows until
-it closes. A change is checked first – an impossible one is refused with the
+it closes. The saved layout is the person's, not an agent's: every agent of
+one person on one machine shares it, and other people and machines keep their
+own. A change is checked first – an impossible one is refused with the
 panel and the reason – then drawn, then written to `dashboard_layout`, and only
 then does the line say «layout saved for …». If the write fails it says
 «layout applied, NOT saved» with the reason, and the settings file is left as
