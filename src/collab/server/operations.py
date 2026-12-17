@@ -204,8 +204,8 @@ def owning_machine(db, op: dict[str, Any], issuer_id: str, now: float) -> str:
 
     if kind in STATUSES:
         of = op["body"]["of"]
-        row = db.execute("SELECT kind, machine_id, expires_at FROM operations WHERE op_id=?",
-                         (of,)).fetchone()
+        row = db.execute("SELECT kind, machine_id, expires_at, issuer_id, seq FROM operations "
+                         "WHERE op_id=?", (of,)).fetchone()
         if row is None and db.execute("SELECT 1 FROM operation_ids WHERE op_id=?",
                                       (of,)).fetchone():
             raise Refused(410, "expired", f"{of} is too old to be reported on")
@@ -214,6 +214,27 @@ def owning_machine(db, op: dict[str, Any], issuer_id: str, now: float) -> str:
         if not here or here != row["machine_id"]:
             raise Refused(403, "not_owner",
                           "only the machine that owns a request reports on it")
+        # AND ONLY A PARTY TO IT. The machine is a routing fact each client
+        # reports about itself, and a status id is derived from the request's
+        # id, which every participant reads on the feed. Checked by machine
+        # alone, any third participant claiming that machine could record
+        # «joined» for somebody else's launch first — and the real report,
+        # arriving second under the same id with other content, was refused
+        # as a reused id. Who may speak for a request is an AUTHENTICATED
+        # identity: whoever issued it, whose daemon carries it out, or the
+        # participant it names, whose daemon is the one woken.
+        # The request itself is kept once, as the event the ledger row points at.
+        named = None
+        event = db.execute("SELECT payload FROM events WHERE seq=?", (row["seq"],)).fetchone()
+        try:
+            request = ((json.loads(event["payload"]).get("body") or {}).get("op") or {}) if event else {}
+            named = (request.get("target") or {}).get("participant")
+        except (ValueError, AttributeError, TypeError):
+            named = None            # unreadable: nobody is named, so only the issuer may report
+        if issuer_id not in (row["issuer_id"], named):
+            raise Refused(403, "not_owner",
+                          "only the participant that issued a request, or the one it names, "
+                          "reports on it")
         if now > row["expires_at"] and op["body"]["state"] not in LATE_STATES:
             raise Refused(409, "expired",
                           f"{of} expired before this report; only a failure or an "

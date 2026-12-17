@@ -231,6 +231,33 @@ def test_a_status_is_accepted_only_from_the_machine_that_owns_the_request(
     assert unknown.status_code == 404 and _code(unknown) == "unknown_operation"
 
 
+def test_a_third_participant_on_the_same_machine_cannot_report_for_somebody_elses_request(
+        client, session, pair):
+    """The status id is derivable from the request on the feed; the machine is self-reported.
+
+    Checked by machine alone, a bystander recorded «joined» for a launch that
+    was not theirs, and the issuer's real report — same derived id, other
+    content — was then refused as a reused id: the forged outcome stood.
+    """
+    a, b = pair
+    bystander = _join(client, session, "mallory", machine="m_here")     # claims the same machine
+    wake = _post(client, a["token"], _wake(b["id"])).json()["operation"]
+    forged = _post(client, bystander["token"], _status(wake["op_id"]))
+    assert forged.status_code == 403 and _code(forged) == "not_owner"
+    launch = {"op_id": schema.new_op_id(), "kind": "launch.request", "session": "s_test",
+              "target": {"machine": "m_here"}, "body": {"agent_kind": "codex", "brief": "review"}}
+    assert _post(client, a["token"], launch).status_code == 200
+    report = {"op_id": schema.new_op_id(), "kind": "launch.status", "session": "s_test",
+              "body": {"of": launch["op_id"], "state": "joined"}}
+    for stranger in (bystander, b):          # a launch names nobody: only its issuer speaks for it
+        refused = _post(client, stranger["token"], {**report, "op_id": schema.new_op_id()})
+        assert refused.status_code == 403 and _code(refused) == "not_owner", refused.text
+    assert _post(client, a["token"], report).status_code == 200
+    # The party a wake names may still report on it, and so may its issuer.
+    assert _post(client, b["token"], _status(wake["op_id"])).status_code == 200
+    assert _post(client, a["token"], _status(wake["op_id"], "started")).status_code == 200
+
+
 def test_after_expiry_only_a_failure_can_still_be_reported(client, session, pair, monkeypatch):
     """Work that began after the agreement lapsed is work nobody agreed to; a
     daemon reporting that it timed out is reporting on exactly that."""

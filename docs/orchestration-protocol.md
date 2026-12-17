@@ -135,8 +135,11 @@ remaining lifetime on a retry is still recognised as repeating itself.
 (`rate_limit`, `auth`, `missing_cli`, `no_profile`, `denied`, `capacity`,
 `stale_target`, `timeout` and so on) and never the text a program printed.
 
-A status is accepted only from a participant on the machine that owned the
-request when it was committed. Once the request has expired, only the states
+A status is accepted only from a party to the request – the participant that
+issued it, or the participant it names – and only while that party is on the
+machine that owned the request when it was committed. Anybody else is refused
+with 403 `not_owner`: the machine is something each client reports about
+itself, so it is never the only thing checked. Once the request has expired, only the states
 that close it – `failed`, `uncertain`, `unavailable`, `needs_local_action` – are
 still accepted; a late «started» for a request nobody is waiting on is refused.
 
