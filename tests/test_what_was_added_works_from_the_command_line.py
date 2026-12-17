@@ -22,11 +22,12 @@ import json
 import re
 import secrets
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
 
-from test_an_agent_that_starts_collab_appears_once import _world  # noqa: E402  (the M1 harness)
+from test_an_agent_that_starts_collab_appears_once import _add_slots, _home_of, _world  # noqa: E402  (the M1 harness)
 
 pytestmark = pytest.mark.skipif(
     not __import__("shutil").which("tmux") or not __import__("shutil").which("git"),
@@ -50,6 +51,13 @@ def world(tmp_path_factory):
     for key in ("diagnostics", "diagnostics_trace"):
         done = w.collab("config", key, "on")
         assert done.returncode == 0, done.stdout + done.stderr
+    # NO CONVERSATION WORKER. One auto-starts for every agent and runs that
+    # agent's own CLI as its reasoner; here no real CLI is on PATH (and none may
+    # run), so each worker fails every turn, and a peer's message waits for the
+    # worker rather than waking the pane – case 9's brief never arrived. The
+    # worker is not what this file tests; the agent's own wake is.
+    done = w.collab("config", "worker_auto_start", "off", "--machine")
+    assert done.returncode == 0, done.stdout + done.stderr
     w.type("main:0", "collab")
     w.wait(lambda: "nothing has started" in w.screen(), "the preview", 30)
     w.tmux("send-keys", "-t", "main:0", "Enter")
@@ -272,3 +280,69 @@ def test_6b_the_default_export_holds_the_command_the_hub_and_the_station_in_caus
     for instance in {(r.get("mach"), r.get("inst")) for r in records}:
         own = [r["lseq"] for r in ordered if (r.get("mach"), r.get("inst")) == instance]
         assert own == sorted(own), f"{instance}'s own records out of their lseq order: {own}"
+
+
+# ---- 7. bring --wake, through the real station ------------------------------------
+
+def test_7_a_wake_for_an_agent_whose_listener_is_stopped_says_unavailable(world):
+    """Catches a wake reported as delivered to an agent nobody is listening for."""
+    home, session = _home_of(world, "helper")
+    env = dict(world.env, COLLAB_HOME=str(home))
+    stop = subprocess.run([str(world.bin / "collab"), "daemon", "stop", "--session", session], env=env,
+                          cwd=world.repo, capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+    assert stop.returncode == 0, stop.stdout + stop.stderr
+    try:
+        done = world.shell("bring", "--wake", "helper", "wake-brief-" + secrets.token_hex(4), home=world.me)
+        said = done.stdout + done.stderr
+        assert "unavailable" in said, said
+    finally:
+        subprocess.run([str(world.bin / "collab"), "daemon", "start", "--session", session], env=env,
+                       cwd=world.repo, capture_output=True, timeout=60, stdin=subprocess.DEVNULL)
+
+
+# ---- 8. collab start by an agent, traced -----------------------------------------------------
+
+def test_8_an_agent_that_runs_collab_start_with_a_brief_leaves_no_brief_in_the_trace(world):
+    """Catches a brief written into a trace file on the path an agent takes: `collab start
+    --bring` typed by the builder, with diagnostics_trace on since before the session began."""
+    _add_slots(world, {"slot": "extra", "agent": "codex", "launch": "on_demand"})
+    brief = "start-brief-" + secrets.token_hex(6)
+    builder = world.marked()["builder"]
+    pid = int(builder["pid"])
+    ran = world.stub_logs()[pid].count("RAN rc=")
+    world.type(builder["pane"], f"!run collab start --slot extra --bring {brief}")
+    log = world.wait(lambda: world.stub_logs()[pid].count("RAN rc=") > ran and world.stub_logs()[pid],
+                     "the builder's collab start to return", 150)
+    last = log.rsplit("RAN rc=", 1)[1]
+    assert last.startswith("0"), last[:3000]
+    world.wait(lambda: (m := world.marked().get("extra")) and m.get("stamp"), "the extra agent", 120)
+    traces = [p for p in world.root.rglob("*.jsonl") if "diagnostics" in p.parts]
+    assert any('"v": 2' in p.read_text(errors="replace") for p in traces), "tracing recorded nothing"
+    leaked = [str(p) for p in traces if brief in p.read_text(errors="replace")]
+    assert not leaked, f"the brief was written into trace files: {leaked}"
+
+
+# ---- 9. bring --to, last: the waker paces notices ------------------------------------------
+
+def test_9_a_brief_given_with_bring_to_reaches_that_agent_once(world):
+    """Catches `collab bring --to` delivering nothing, delivering twice, or delivering to the
+    wrong agent: the builder's pane hears the brief once, the helper's not at all."""
+    brief = "to-brief-" + secrets.token_hex(6)
+    builder, helper = int(world.marked()["builder"]["pid"]), int(world.marked()["helper"]["pid"])
+    done = world.shell("bring", "--to", "builder", brief, home=world.me)
+    assert done.returncode == 0, done.stdout
+    delivered = f'"text": "{brief}'
+    # THE WAKER'S OWN PACE, read rather than guessed: one notice per `min_gap`
+    # (90 s by default) after a `settle`, counted from the agent's last wake –
+    # which was its arrival. Last in the file so most of that has passed.
+    home, session = _home_of(world, "builder")
+    wake = home / "sessions" / session / "wake"
+    config = json.loads((wake / "config.json").read_text())
+    try:            # absent until the waker has delivered once: then nothing paces it yet
+        last = json.loads((wake / "state.json").read_text()).get("delivered_at") or time.time()
+    except FileNotFoundError:
+        last = time.time()
+    bound = max(0.0, last + config["min_gap"] + config["settle"] - time.time()) + 20
+    world.wait(lambda: delivered in world.stub_logs().get(builder, ""), "the brief in the builder's pane", bound)
+    assert world.stub_logs()[builder].count(delivered) == 1, world.stub_logs()[builder][-3000:]
+    assert brief not in world.stub_logs().get(helper, "")
