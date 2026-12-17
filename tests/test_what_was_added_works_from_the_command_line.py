@@ -241,22 +241,34 @@ def test_6_a_launch_is_reported_successful_and_the_export_carries_no_brief(world
     world.facts["export"] = exported
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    "PRODUCT: with no path, `collab logs report|export` reads the session directory, and "
-    "log_export._files takes the FIRST directory holding any *.jsonl – the session's own "
-    "inbox.jsonl – so <session>/diagnostics/, where the hub, the daemon and the command "
-    "write, is never read: only the station's records arrive"))
-def test_6b_the_default_report_reads_the_command_the_hub_and_the_station(world):
-    """Catches a default report that hears only one writer of a launch.
+def test_6b_the_default_export_holds_the_command_the_hub_and_the_station_in_causal_order(world):
+    """Catches a default report that hears only one writer of a launch – it read the
+    session's inbox.jsonl instead of its diagnostics/ (fixed in log_export._files) – and
+    records whose links contradict each other: a record naming a hub seq the hub never
+    recorded, or one placed before the hub record it says it read.
 
     The command a person types records as proc `dashboard` (the closed PROCS
     vocabulary has no `cli`); the hub as `hub`; the station as `station`."""
-    procs = set()
+    from collab.log_report import causal_order
+    records = []
     for line in world.facts["export"].splitlines():
         try:
             record = json.loads(line)
         except ValueError:
             continue
         if isinstance(record, dict) and record.get("op") == world.facts["op"]:
-            procs.add(record.get("proc"))
+            records.append(record)
+    procs = {r.get("proc") for r in records}
     assert {"dashboard", "hub", "station"} <= procs, sorted(map(str, procs))
+    hub_seqs = {r["seq"] for r in records if r.get("proc") == "hub" and isinstance(r.get("seq"), int)}
+    linked = [r for r in records if r.get("proc") != "hub" and isinstance(r.get("hub_seq"), int)]
+    assert hub_seqs and linked, records
+    assert {r["hub_seq"] for r in linked} <= hub_seqs, "a record names a hub seq the hub never recorded"
+    ordered = causal_order(records)
+    position = {id(r): i for i, r in enumerate(ordered)}
+    for record in linked:
+        hub = next(r for r in records if r.get("proc") == "hub" and r.get("seq") == record["hub_seq"])
+        assert position[id(hub)] < position[id(record)], (hub, record)
+    for instance in {(r.get("mach"), r.get("inst")) for r in records}:
+        own = [r["lseq"] for r in ordered if (r.get("mach"), r.get("inst")) == instance]
+        assert own == sorted(own), f"{instance}'s own records out of their lseq order: {own}"

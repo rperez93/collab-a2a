@@ -300,3 +300,50 @@ def test_a_file_that_grows_while_it_is_read_stops_at_the_budget(tmp_path, monkey
         stop.set()
         writer.join(5)
     assert 0 < len(result.records) <= 200_000 // 100
+
+
+def _session_with_an_inbox(directory: Path, secret: str) -> Path:
+    """A session directory as a participant's home holds it: the inbox beside the traces."""
+    from collab.protocol import Envelope
+    directory.mkdir(parents=True, exist_ok=True)
+    received = Envelope(kind="chat", sender="ann", text=secret, room="design", seq=7,
+                        body={"event": secret, "note": secret})
+    with open(directory / "inbox.jsonl", "w") as fh:
+        fh.write(json.dumps(received.to_dict(), ensure_ascii=False) + "\n")
+    _write(directory, [_v2(1)])
+    return directory
+
+
+def test_a_session_directory_is_read_for_its_traces_never_its_inbox(tmp_path):
+    """The inbox holds message TEXT, and a session directory holds the inbox.
+
+    Before this, a session directory named as a source – which is what `collab
+    logs report` and `export` pass when given no path – was read for the FIRST
+    directory holding any `*.jsonl`, itself before its `diagnostics/`: the
+    inbox was read and the traces beside it were not. Now only the writer's
+    day files are read, `diagnostics/` first."""
+    secret = "inbox-secret-please-review-my-plan"
+    source = _session_with_an_inbox(tmp_path / "s_1", secret)
+    (source / "diagnostics" / "notes.jsonl").write_text(json.dumps(_v2(2, reason=secret)) + "\n")
+    (source / "feedback").mkdir()
+    (source / "feedback" / "marks.jsonl").write_text(json.dumps(_v2(3)) + "\n")
+    result = X.export([source])
+    assert secret not in result.text
+    assert [r["lseq"] for r in result.records] == [1], "only the day file's record"
+    assert result.coverage["v1_lines"] == 0, "the inbox was not even read"
+
+
+def test_an_inbox_line_read_as_a_trace_emits_nothing(tmp_path):
+    """What the earlier reader did with the inbox, proved harmless: every inbox
+    line is an `Envelope.to_dict()`, which has no top-level `v` and no
+    top-level `event`, so each was counted as version 1 and nothing of it –
+    no text, no body, no coverage marker – reached an export. Read here as a
+    file, which is how the inbox was read then."""
+    secret = "inbox-secret-please-review-my-plan"
+    source = _session_with_an_inbox(tmp_path / "s_1", secret)
+    line = json.loads((source / "inbox.jsonl").read_text())
+    assert "v" not in line and "event" not in line, sorted(line)
+    result = X.export([source / "inbox.jsonl"])
+    assert secret not in result.text
+    assert result.records == [] and result.coverage["v1_lines"] == 1
+    assert result.coverage.get("last_error", "") == ""

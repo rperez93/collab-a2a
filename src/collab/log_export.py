@@ -52,6 +52,7 @@ the coverage, for `log_report`, which reads exactly what an export holds.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import date
 import json
 from pathlib import Path
 import re
@@ -156,12 +157,37 @@ class Export:
     text: str = ""
 
 
+def _day_file(path: Path) -> bool:
+    """Named as the writer names its files – `diagnostics.path_for`: the UTC day,
+    `YYYY-MM-DD.jsonl`, and nothing else. The writer's own sweeper uses the same
+    test to tell its files from anybody else's."""
+    if path.suffix != ".jsonl" or not path.is_file():
+        return False
+    try:
+        date.fromisoformat(path.stem)
+    except ValueError:
+        return False
+    return len(path.stem) == 10
+
+
 def _files(source: Path) -> list[Path]:
+    """The trace files a source names.
+
+    A FILE is read as given: a day file someone copied, or an earlier export.
+    A DIRECTORY is read for DAY FILES ONLY, and `<source>/diagnostics/` first.
+    The first version took the first directory holding any `*.jsonl` and
+    looked at the source itself before its `diagnostics/`. A session
+    directory holds `inbox.jsonl` – the participant's received messages, text
+    and all – so `collab logs report` and `export` with no path read the
+    inbox, counted its lines as version 1, and never reached the hub's, the
+    daemon's or the command's records beside it: every launch looked like the
+    station's alone (found by the command-line acceptance test, case 6b).
+    """
     if source.is_file():
         return [source]
-    for candidate in (source, source / "diagnostics"):
+    for candidate in (source / "diagnostics", source):
         if candidate.is_dir():
-            found = sorted(p for p in candidate.glob("*.jsonl") if p.is_file())
+            found = sorted(p for p in candidate.glob("*.jsonl") if _day_file(p))
             if found:
                 return found[-MAX_FILES:]
     return []
