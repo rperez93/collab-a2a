@@ -20,6 +20,20 @@ long details. In the combined view, Tab or Shift+Tab changes panes; `1` focuses 
 and `2` focuses Conversation. Separate terminal panes use the terminal's own
 pane-switching keys. End/G in the conversation resumes live following.
 
+`m` opens the composer at the foot of the viewer. Its first line always names
+who you speak as and where the message goes – `to: room general`,
+`to: codex-1 (local) · direct`, `to: friday (REMOTE machine-3f2a91) · direct` –
+before anything can be sent. The destination is chosen in its own field (Up/Down,
+or the first letter of a name); Tab moves between it and the text, so a literal
+`@` in a message is just text. A direct message is addressed by participant id:
+if that participant is renamed the draft still goes to them, and if they have
+left the send is refused and the draft kept. Enter sends in the background; the
+line beneath shows only what was confirmed – «sending», «queued for your
+worker», «stored by hub #seq» and, for a direct message, «recipient status
+unknown» – never «delivered» or «read». A failed send gives the draft back
+(Ctrl-R restores it if you have started another). Esc closes the composer and
+keeps the draft; while it is open, every key, `q` included, is text.
+
 The legend reads «● working ○ idle ◌ unknown × offline»; the worker uses
 its own dot, with «off» when disabled. The legend abbreviates in narrow panes
 and is hidden when the roster is too short. Unknown activity is never called idle.

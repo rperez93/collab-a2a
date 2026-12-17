@@ -88,7 +88,7 @@ POLL_SECONDS = 0.25
 #: short form keeps the two that are not guessable: how to get back to the live
 #: end, and how to leave.
 CHAT_KEYS = ("wheel/tab: pane · +/-: resize · ↑↓ pgup/pgdn: scroll · [ ]: roster · "
-             "End/G: newest · Home/g: top · q: quit")
+             "End/G: newest · Home/g: top · m: message · q: quit")
 CHAT_KEYS_SHORT = "Tab: switch · End: newest · q: quit"
 ROSTER_KEYS = "Tab: switch · 1/2: pane · ↑↓: select · Enter: details · j/k/PgUp/PgDn: scroll · q: quit"
 ROSTER_KEYS_SHORT = "Tab: switch · ↑↓: pick · ↵: details"
@@ -2083,6 +2083,12 @@ class Tui:
     and move them with the keys they already know.
     """
 
+    #: The composer `m` opens (client/composer.py), made on first use. A class
+    #: default, not only an __init__ field: tests build viewers with
+    #: `Tui.__new__` and set what their case needs, and a draw that read a
+    #: missing attribute would lose every frame to the curses.error guard.
+    composer = None
+
     def __init__(self, model: Model, view: str = "both",
                  follow_layout: bool = False) -> None:
         self.model = model
@@ -2411,7 +2417,7 @@ class Tui:
 
         if self.view != "both":
             self._draw_single(win, height, width)
-            win.refresh()
+            self._present(win)
             return
 
         if height < 8:
@@ -2420,7 +2426,7 @@ class Tui:
             self.view, restore = "chat", True
             self._draw_single(win, height, width)
             self.view = "both" if restore else self.view
-            win.refresh()
+            self._present(win)
             return
 
         # --- title bar -----------------------------------------------------
@@ -2659,7 +2665,7 @@ class Tui:
 
         # --- help ----------------------------------------------------------
         self._hint(win, height, width)
-        win.refresh()
+        self._present(win)
 
     def _gutter_width(self, pane: "Pane") -> int:
         """One column, or none — by what the theme asks for.
@@ -3248,6 +3254,16 @@ class Tui:
             self.focus = "roster" if self.view == "roster" else "chat"
         if key == curses.KEY_MOUSE:
             return self.handle_mouse()
+        # WHILE THE COMPOSER IS OPEN IT HAS THE KEYBOARD. `q`, `g` and `j` are
+        # letters of a message there; quitting the viewer mid-sentence because
+        # the draft contained a «q» would be the worst possible reading of it.
+        composer = self.composer
+        if composer is not None and composer.is_open:
+            composer.handle(key)
+            return True
+        if key == ord("m"):
+            self.open_composer()
+            return True
         pane = self.roster if self.focus == "roster" else self.chat
         # Deliberately not ESC: terminals send a bare ESC as the first byte of
         # every escape sequence — focus events, bracketed paste, cursor-position
@@ -3317,6 +3333,48 @@ class Tui:
         elif pane is self.chat and key in self._FORWARD:
             self.reach_forward()
         return True
+
+    def open_composer(self) -> None:
+        """`m`: open the composer, keeping any draft from last time."""
+        if self.composer is None:
+            from .composer import Composer
+            model = self.model
+            self.composer = Composer(model.profile, snapshot=lambda: model.snapshot)
+        self.composer.open()
+
+    def _present(self, win) -> None:
+        """End a frame: the composer's rows over the foot of it, then one refresh.
+
+        Painted into the same frame rather than refreshed separately, so the
+        terminal gets one update and the composer never flickers. Finished
+        sends are collected here – the viewer's own 4 Hz loop is the only
+        clock the composer has.
+        """
+        composer = self.composer
+        if composer is not None:
+            composer.poll()
+            height, width = win.getmaxyx()
+            if composer.is_open:
+                lines = composer.lines(width - 1)
+            else:
+                # Closed: only a send still in flight keeps a line, so the
+                # person sees it settle; the rest is the conversation's.
+                lines = [line for line, item in zip(composer.lines(width - 1), composer.items)
+                         if item.state == "sending"][-1:]
+            lines = lines[-max(height - 2, 0):]
+            top = height - 1 - len(lines)
+            tones = {"dim": C_DIM, "good": C_GOOD, "bad": C_BAD, "accent": C_ACCENT, "text": C_TEXT}
+            for offset, (text, tone) in enumerate(lines):
+                try:
+                    win.move(top + offset, 0)
+                    win.clrtoeol()
+                    attr = curses.color_pair(tones.get(tone, C_TEXT))
+                    if tone == "accent":
+                        attr |= curses.A_BOLD
+                    win.addnstr(top + offset, 0, text, max(width - 1, 0), attr)
+                except curses.error:
+                    pass
+        win.refresh()
 
     def jump_to_newest(self) -> None:
         """Back to what is being said NOW, not to the end of the window.
@@ -3693,8 +3751,14 @@ def run(profile: SessionProfile, view: str = "both", limit: int = OPEN_WITH,
                     if key == 27:
                         # The tail of an escape sequence is not a command: an
                         # arrow key would otherwise scroll unbidden.
+                        tail = False
                         while win.getch() != -1:
-                            pass
+                            tail = True
+                        # A BARE Esc, with nothing behind it, is the person
+                        # closing the composer. Only then: the first byte of
+                        # a sequence must not throw their draft's view away.
+                        if not tail and tui.composer is not None and tui.composer.is_open:
+                            tui.handle(27)
                         break
                     if key == curses.KEY_RESIZE:
                         _on_resize(win)
