@@ -1016,3 +1016,46 @@ def test_a_failure_the_journal_holds_is_traced(station, monkeypatch, tmp_path):
     finally:
         diagnostics.flush()
         diagnostics._root, diagnostics._proc = None, ""
+
+
+def test_the_cli_and_the_station_are_ordered_through_the_hubs_record(station, monkeypatch, tmp_path):
+    """Review c: the CLI and the station are TWO instances; their records share
+    an op id and nothing else, so on their own they stay unordered. The hub's
+    sequence number is the edge: `op.recorded` (the hub's, `seq` S) before
+    the CLI's `op.submitted` and the station's `op.received`, both carrying
+    `hub_seq` S — the CLI from `submit_op`'s answer, the station from the
+    caller that handed it over."""
+    from collab import diagnostics, log_report
+    from collab.client import op_trace
+    where = _tracing(monkeypatch, tmp_path)
+    op = _launch({"slot": "builder"})
+    seq = 1902
+    try:
+        diagnostics._forget_instance()
+        diagnostics.begin(where, "dashboard")
+        began = time.monotonic()
+        diagnostics.trace("intent.received", op=op["op_id"], stage="intent", trigger="human_request")
+        answer = {"operation": {"op_id": op["op_id"], "seq": seq, "state": "recorded"}, "replayed": False}
+        op_trace.submitted(op, began, "ok", hub_seq=op_trace.hub_seq_of(answer))
+        diagnostics._forget_instance()                      # another process: the hub
+        diagnostics.begin(where, "hub")
+        diagnostics.trace("op.recorded", op=op["op_id"], stage="op", seq=seq)
+        diagnostics._forget_instance()                      # and the station
+        diagnostics.begin(where, "station")
+        reply = station.handle({"op": "execute", "operation": op, "issuer_id": "p", "hub_seq": seq})
+        deadline = time.monotonic() + 10
+        while reply["state"] in IN_FLIGHT and time.monotonic() < deadline:
+            time.sleep(0.02)
+            reply = station.handle({"op": "status", "op_id": op["op_id"]})
+        diagnostics.flush()
+        rows = [r for r in diagnostics.records(where) if r.get("op") == op["op_id"]]
+    finally:
+        diagnostics.flush()
+        diagnostics._root, diagnostics._proc = None, ""
+    assert len({r["inst"] for r in rows}) == 3, "three instances"
+    order = [(r["proc"], r["event"]) for r in log_report.causal_order(rows)]
+    hub = order.index(("hub", "op.recorded"))
+    assert hub < order.index(("dashboard", "op.submitted"))
+    assert hub < order.index(("station", "op.received")) < order.index(("station", "launch.started"))
+    station_rows = [r for r in rows if r["proc"] == "station"]
+    assert next(r for r in station_rows if r["event"] == "op.received")["hub_seq"] == seq

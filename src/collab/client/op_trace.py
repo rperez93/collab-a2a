@@ -13,6 +13,18 @@ ever subtracted. Every word is from `orchestration_schema`'s trace vocabulary
 
 Nothing here costs anything while `diagnostics_trace` is off: every function
 ends in `diagnostics.trace`, whose first act is the cached setting check.
+
+THE CROSS-PROCESS EDGE is the hub's sequence number. `submit_op` answers
+`{"operation": {"seq": S, …}}`; the CLI's `op.submitted` carries it as
+`hub_seq`, and so does the station's `op.received` (the CLI and the
+forwarding daemon both hand it over — the daemon has it as the op event's
+own `seq`). The hub's `op.recorded` carries `seq` S, and `log_report`
+orders every record with `hub_seq` S after it. Without it, records from two
+processes share an op id and nothing else, and stay unordered.
+
+`who` (a session pseudonym) is left unset by every emitter here: nothing that
+reads these records needs to know which participant acted yet, and an id
+that is not needed is not written.
 """
 from __future__ import annotations
 
@@ -44,13 +56,21 @@ def begin_cli(profile: Any, op: dict[str, Any]) -> float:
     return time.monotonic()
 
 
-def submitted(op: dict[str, Any], began: float, outcome: str, *, error_class: str | None = None) -> None:
+def hub_seq_of(answer: Any) -> int | None:
+    """The hub's sequence number for a recorded operation, from `submit_op`'s answer."""
+    operation = answer.get("operation") if isinstance(answer, dict) else None
+    seq = operation.get("seq") if isinstance(operation, dict) else None
+    return seq if isinstance(seq, int) and not isinstance(seq, bool) and seq > 0 else None
+
+
+def submitted(op: dict[str, Any], began: float, outcome: str, *, error_class: str | None = None,
+              hub_seq: int | None = None) -> None:
     diagnostics.trace("op.submitted", op=op["op_id"], stage="op", dur_ms=since(began),
-                      outcome=outcome, error_class=error_class, kind=op.get("kind"))
+                      outcome=outcome, error_class=error_class, kind=op.get("kind"), hub_seq=hub_seq)
 
 
-def received(op: dict[str, Any]) -> None:
-    diagnostics.trace("op.received", op=op["op_id"], stage="op", kind=op.get("kind"))
+def received(op: dict[str, Any], *, hub_seq: int | None = None) -> None:
+    diagnostics.trace("op.received", op=op["op_id"], stage="op", kind=op.get("kind"), hub_seq=hub_seq)
 
 
 def duplicate(op_id: str, *, of: str, kind: str | None = None) -> None:

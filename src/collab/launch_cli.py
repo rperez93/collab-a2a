@@ -787,12 +787,14 @@ def request(profile: Any, op: dict[str, Any], *, station: Any = None, terminal: 
 
     tag = f"[{op['op_id']}]"
     # G7.2: the first records of this operation's thread, in this process.
-    from .client.op_trace import begin_cli, submitted
+    from .client.op_trace import begin_cli, hub_seq_of, submitted
+    hub_seq = None
     began = begin_cli(profile, op)
     try:
         with _hub(profile) as client:
-            client.submit_op(op)
-        submitted(op, began, "ok")
+            answer = client.submit_op(op)
+        hub_seq = hub_seq_of(answer)
+        submitted(op, began, "ok", hub_seq=hub_seq)
     except OpRefused as refused:
         submitted(op, began, "failed", error_class="denied")
         return "refused", f"refused by the hub ({refused.code}: {str(refused.detail)[:160]})   {tag}"
@@ -821,7 +823,8 @@ def request(profile: Any, op: dict[str, Any], *, station: Any = None, terminal: 
         # the session had narrowed since the hub recorded the request was not
         # applied on exactly the path a person uses most.
         result = station.execute(op, issuer_id=profile.participant_id,
-                                 session_policy=_session_policy(profile))
+                                 session_policy=_session_policy(profile),
+                                 **({"hub_seq": hub_seq} if hub_seq is not None else {}))
     except StationRefused as no:
         # AN ANSWER OF NO IS NOT SILENCE. `StationRefused` is a `StationError`,
         # so a station that answered — journal full, digest mismatch, a

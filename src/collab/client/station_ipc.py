@@ -566,13 +566,18 @@ class StationClient:
         return self._call("status", op_id=op_id) if op_id else self._call("status")
 
     def execute(self, op: dict[str, Any], *, issuer_id: str,
-                session_policy: dict[str, Any] | None = None) -> dict[str, Any]:
+                session_policy: dict[str, Any] | None = None,
+                hub_seq: int | None = None) -> dict[str, Any]:
         """`session_policy` is the hub's current record, `{"revision", "doc"}`,
         when the caller has it: the station checks it with consent and local
         authority, narrowest winning (S2.9). It can only narrow."""
         fields: dict[str, Any] = {"operation": op, "issuer_id": issuer_id}
         if session_policy is not None:
             fields["session_policy"] = session_policy
+        if hub_seq is not None:
+            # The hub's sequence number for the op: the trace's only edge
+            # between this caller's records and the station's (G7.2).
+            fields["hub_seq"] = hub_seq
         return self._call("execute", **fields)
 
     def adopt(self, slot: str, participant_id: str, stamp: str, *, name: str = "",

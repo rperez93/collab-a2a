@@ -253,8 +253,10 @@ class Station:
             return {"state": "stopping", "reaped": reaped, "orphaned": orphaned}
         if op == "execute":
             policy = request.get("session_policy")
+            seq = request.get("hub_seq")
             return execute(self, request.get("operation"), str(request.get("issuer_id") or ""),
-                           session_policy=policy if isinstance(policy, dict) else None)
+                           session_policy=policy if isinstance(policy, dict) else None,
+                           hub_seq=seq if isinstance(seq, int) and not isinstance(seq, bool) else None)
         if op == "adopt":
             return self.adopt(request)
         raise StationRefused(f"unknown request {str(op)[:40]!r}", "unknown_op")
@@ -607,7 +609,7 @@ def op_status(station: Station, op_id: str) -> dict[str, Any]:
 
 
 def execute(station: Station, operation: Any, issuer_id: str, *,
-            session_policy: dict[str, Any] | None = None) -> dict[str, Any]:
+            session_policy: dict[str, Any] | None = None, hub_seq: int | None = None) -> dict[str, Any]:
     """Check, reserve, reply at once; carry the launch out on a worker.
 
     The reply is `reserved` (or the immediate answer when there is nothing to
@@ -629,7 +631,7 @@ def execute(station: Station, operation: Any, issuer_id: str, *,
     op_id = op["op_id"]
     progress: dict[str, Any] = {"slot": ""}
     from . import op_trace
-    op_trace.received(op)
+    op_trace.received(op, hub_seq=hub_seq)
     # ONE CRITICAL SECTION from the policy check to the slot's reservation
     # (review F2). Run apart, four requests at once could each count 15 of 16
     # launches used, each pass, and make 19. Everything here is fast — no

@@ -77,7 +77,7 @@ class FakeStation:
         self.executed = []
         self.progress: dict[str, list[str]] = {}
 
-    def execute(self, op, *, issuer_id, session_policy=None):
+    def execute(self, op, *, issuer_id, session_policy=None, hub_seq=None):
         self.policies = getattr(self, 'policies', []) + [session_policy]
         """Like the real one: a repeated op_id answers its CURRENT state."""
         self.executed.append(op["op_id"])

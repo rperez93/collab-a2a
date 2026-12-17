@@ -222,7 +222,7 @@ def _follow(profile, op: dict[str, Any]) -> None:
         _following.discard(key)
 
 
-def forward(profile, op: dict[str, Any], issuer: str) -> dict[str, Any] | None:
+def forward(profile, op: dict[str, Any], issuer: str, *, hub_seq: int | None = None) -> dict[str, Any] | None:
     """Hand one request this participant issued to the station; report; follow.
 
     Returns the station's first reply; `{"state": "ignored"}` when this daemon
@@ -246,7 +246,7 @@ def forward(profile, op: dict[str, Any], issuer: str) -> dict[str, Any] | None:
         return ignored
     try:
         result = StationClient.connect(profile.session_id).execute(
-            op, issuer_id=issuer, session_policy=session_policy(profile))
+            op, issuer_id=issuer, session_policy=session_policy(profile), hub_seq=hub_seq)
     except StationNotRunning:
         return None
     except StationRefused as exc:
@@ -365,7 +365,7 @@ def catch_up(profile, events: list) -> int:
         op, issuer = body.get("op"), body.get("issuer")
         mine = (env.kind == KIND_OP and isinstance(op, dict) and op.get("kind") in STATUS_OF
                 and issuer == profile.participant_id)
-        if mine and not _expired(env, op) and forward(profile, op, issuer) is None:
+        if mine and not _expired(env, op) and forward(profile, op, issuer, hub_seq=env.seq) is None:
             break                       # not handed over: keep it behind the cursor
         cursor = env.seq
     if cursor != data["cursor"]:
