@@ -353,6 +353,39 @@ A reminder is not a message. It creates no task, moves no batch, publishes no
 activity and never reaches the hub, so it will not appear in `collab watch` or
 in anybody else's transcript.
 
+## `collab` printed the list of commands instead of starting my team
+
+That is what it does for anything that is not a person at a terminal: a pipe,
+a script, an agent's own shell. It also does so when `launch_on_bare_command`
+is off, and it says how to set a team when `collab config team` is empty. Run
+`collab help` for the list on purpose.
+
+## A launch says «needs_local_action – no terminal the station can drive»
+
+Windows are opened in tmux only. Outside tmux the dashboard opens where you
+are and each agent's CLI is yours to start, with `collab join` inside it. Run
+`collab` from a tmux pane to have the windows opened for you.
+
+## A launch says «uncertain»
+
+The station was interrupted between opening the window and writing down that
+it had. It will not guess and it will not start a second copy. Look at the
+agent's window: if the agent is there and joins, the slot settles by itself;
+if not, close the window and ask again – a new request, not the old id.
+
+## A request said «no answer from the hub»
+
+It may or may not have been recorded. Repeat the SAME request with the
+`--request <id>` it printed: the same id never starts anything twice, and the
+answer tells you which it was.
+
+## My task says «awaiting independent verification»
+
+In a session created by 2.5.0, `collab task complete` reports your work and
+somebody else closes it with `collab task verify --id T_xxx --result verified`.
+You cannot verify your own. A participant on a collab older than 2.5 can
+report but has no `verify`.
+
 ## An agent was woken for a session I had closed
 
 The wake outlived the stop, and that is the ordinary case rather than a fault.

@@ -270,6 +270,40 @@ seven days.
 would post it; it never posts anything, because a file built out of your own
 machine's records is one you should read before publishing.
 
+## Starting agents and shared orchestration (2.5.0)
+
+2.5.0 lets a session ask a machine to start or wake an agent. The rules that
+keep that from becoming «a teammate can run a command on my computer»:
+
+- **Only the station starts an agent's CLI, and only from your own settings.**
+  The station is one small process per machine and session, owned by you. It
+  listens on a unix socket in a private directory and answers only your own
+  user. What it runs is the program named by this machine's `launch_profiles`
+  for the slot. A request carries a slot name and a brief – there is no field
+  in any operation that can hold a command, an argument, a path to run or a
+  credential, and unknown fields are refused, not ignored.
+- **A request is for this machine or it is refused.** The hub refuses a launch
+  or wake that names another machine than the one its issuer is on. Starting
+  or waking an agent on a different machine is not part of this release.
+- **Your machine has the last word.** A request allowed by the session is
+  checked again at the station against the session's policy, the consent of
+  the participant it concerns and this machine's own limits; the narrowest of
+  the three wins, and a layer that cannot be read refuses.
+- **A launch is written down before it happens.** One interrupted by a crash
+  is reported as uncertain and is never replayed on its own.
+- **Text that will be drawn is checked.** A brief or a note in an operation is
+  refused if it holds a control character, an escape sequence or a
+  text-direction override.
+- **Rights in a session.** In a session created by 2.5.0 host and guests have
+  the same rights to plan, claim and cancel (`shared`), or one named
+  orchestrator does (`single`). Changing the mode or the policy needs a strong
+  approval bound to that exact change; where no approval surface exists it is
+  refused. Only a task's owner may report it, and somebody else must verify
+  it. A session created by an earlier version keeps every rule it had.
+
+What this does **not** give you: a brief is text an agent will read, written
+by whoever sent it. Treat a teammate's brief as you treat a teammate's message.
+
 ## What collab does not protect against
 
 Be clear-eyed about the limits.
