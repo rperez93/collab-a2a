@@ -12,7 +12,6 @@ thread; a view that burns CPU while nothing happens.
 from __future__ import annotations
 
 import json
-import resource
 import threading
 import time
 import unicodedata
@@ -290,9 +289,12 @@ def test_c_against_a_station_that_never_answers_returns_the_ui_at_once(tmp_path,
     world.snapshot["participants"][1]["machine_id"] = "m_here"
     viewer = T.Tui(world, view="dashboard")
     viewer.dash.selected = "p_evil"
+    # Bounded at 1 s, not tighter: the claim is «returns before the station
+    # answers» (the station here never answers for 5 s), and under a loaded
+    # full run starting a thread alone can take tens of milliseconds.
     started = time.monotonic()
     viewer.handle(ord("c"))
-    assert time.monotonic() - started < 0.2
+    assert time.monotonic() - started < 1.0
     assert "looking up" in viewer.dash.notice
     gate.set()
     deadline = time.monotonic() + 3
@@ -304,7 +306,14 @@ def test_c_against_a_station_that_never_answers_returns_the_ui_at_once(tmp_path,
 # --- 5. idle cost ---------------------------------------------------------------------------
 
 def test_an_idle_dashboard_spends_almost_nothing_over_ten_seconds(tmp_path, monkeypatch):
-    """Forty frames at the viewer's 4 Hz with nothing changing, measured with getrusage.
+    """Forty frames at the viewer's 4 Hz with nothing changing, measured on THIS thread.
+
+    `time.thread_time()`, not `getrusage(RUSAGE_SELF)`: the process-wide
+    figure also counts every other thread alive in the pytest process – a
+    composer sender, a diagnostics writer or a station client left by an
+    earlier test – and under a loaded full run that is the one way this
+    bound could fail without the dashboard costing anything. The drawing runs
+    on this thread, so its CPU is exactly what is measured.
 
     Measured here (WSL2, 2026-12-17, two runs): 0.015–0.018 s of CPU over
     10 s – 0.15–0.18% of a core – with the 8-participant-free fake world and a
@@ -318,13 +327,12 @@ def test_an_idle_dashboard_spends_almost_nothing_over_ten_seconds(tmp_path, monk
     viewer.dash.local_machine = "m_here"
     window = Window(40, 120)
     D.draw(viewer, window, 40, 120)                     # the first frame builds; the rest must not
-    before = resource.getrusage(resource.RUSAGE_SELF)
+    before = time.thread_time()
     started = time.monotonic()
     for _ in range(40):
         window.cells.clear()
         D.draw(viewer, window, 40, 120)
         time.sleep(0.25)
-    after = resource.getrusage(resource.RUSAGE_SELF)
-    cpu = (after.ru_utime - before.ru_utime) + (after.ru_stime - before.ru_stime)
+    cpu = time.thread_time() - before
     share = cpu / (time.monotonic() - started)
     assert share <= 0.01, f"{cpu:.4f} s of CPU in {time.monotonic() - started:.1f} s ({share:.3%} of a core)"
