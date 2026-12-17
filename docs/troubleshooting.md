@@ -530,6 +530,17 @@ and the installed hook passes it to `timeout`, where `0` means no limit. A hook
 written by an older collab has a fixed number in it and ignores the variable;
 re-run `collab statusline install` to replace that hook.
 
+## tmux exited after its window was resized by hand
+
+On tmux 3.4, a server with **no client attached** that is given
+`set-option -g window-size manual` and then `resize-window` exits the next time
+a window is created – tmux prints «server exited unexpectedly», and every pane
+on that server, agents included, ends with it. This is tmux's behaviour, seen on
+a private server, not something Collab does: the agent-window backend never
+resizes a window. It measures the one it is given and, when the focus layout
+does not fit, zooms the agent instead. If you script tmux around Collab, avoid
+that sequence on a detached server, or attach a client first.
+
 ## For contributors: tests import the wrong code
 
 collab is installed as an editable package, so a bare `pytest` imports whichever

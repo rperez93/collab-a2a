@@ -20,6 +20,18 @@ long details. In the combined view, Tab or Shift+Tab changes panes; `1` focuses 
 and `2` focuses Conversation. Separate terminal panes use the terminal's own
 pane-switching keys. End/G in the conversation resumes live following.
 
+**Agent windows in tmux** (`terminal_layout`, takes effect once the launcher
+service arranges agents – it arrives with the station): `windows` gives each
+agent a tmux window of its own, named after its slot; `tiled` puts every agent
+in one window, `collab-agents`, beside the dashboard's; `focus` puts the chosen
+agent beside a compact dashboard about 40 columns wide and leaves the others in
+their own windows. Switching layouts moves the agents' panes and never restarts
+an agent – each process, and its conversation, carries on. On a window too
+narrow for both (under about 100 columns) `focus` zooms the agent to the whole
+window instead; the tmux prefix and `z` return. Windows you opened and panes you
+split beside an agent are left where they are, the pane you were in is active
+again afterwards, and asking for the layout you already have changes nothing.
+
 `m` opens the composer at the foot of the viewer. Its first line always names
 who you speak as and where the message goes – `to: room general`,
 `to: codex-1 (local) · direct`, `to: friday (REMOTE machine-3f2a91) · direct` –

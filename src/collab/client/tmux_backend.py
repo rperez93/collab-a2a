@@ -172,6 +172,12 @@ TILED_NAME = "collab-agents"
 #: Otherwise show one full-width view at a time with a return key»).
 FOCUS_DASHBOARD_COLUMNS = 40
 FOCUS_AGENT_COLUMNS = 60
+# NEVER RESIZE THE WINDOW TO MAKE ROOM. Fitting the focus layout by setting
+# `window-size manual` and `resize-window` is the obvious move and a crash:
+# on tmux 3.4 with no client attached, the next new-window after that
+# sequence killed the whole server («server exited unexpectedly»),
+# reproduced by hand (2026-12-17) – every agent in it would go with it. The
+# backend measures the window it is given and zooms when it is too narrow.
 
 
 class TmuxBackend(TerminalBackend):
