@@ -1,0 +1,179 @@
+"""`collab` with nothing after it, `collab start` and `collab bring`.
+
+THE BARE COMMAND SHOWS BEFORE IT STARTS. Typing `collab` in a project is the
+way in, and what it does is start programs and — on a machine set up for it —
+make a session reachable from the internet. Neither should be a surprise, so
+the first thing it draws is the plan: which CLIs will start and where, who is
+expected from elsewhere, and whether anything becomes public. Nothing has
+happened until Enter.
+
+AND IT IS ONLY INTERACTIVE FOR A PERSON AT A TERMINAL. A script, a pipe, a CI
+job and — above all — an agent that ran `collab` to orient itself all get the
+overview they got before, and exit 0. Every skill tells an agent that the bare
+command «lists every command»; an agent that typed it and found itself inside a
+full-screen dashboard, with the dashboard reading the agent's own input stream,
+is the failure this module's first function exists to rule out. An agent that
+WANTS a session says so: `collab start`.
+
+This module decides and draws. It starts nothing itself: every program is
+started by the station (`client.station`), the one component allowed to.
+"""
+
+from __future__ import annotations
+
+import os
+import shutil
+import sys
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Callable, Mapping
+
+from . import team_settings
+
+#: What a slot's `launch` setting becomes in the preview, in the user's words.
+_ACTIONS = {"auto": "launch", "attach": "attach if running", "on_demand": "on demand",
+            "disabled": "left alone"}
+
+
+def bare_mode(*, stdin_tty: bool, stdout_tty: bool, agent_kind: str, enabled: bool) -> str:
+    """`launch` only for a person at a terminal who has not turned it off; else `overview`.
+
+    `agent_kind` is what `hosttool.detect` says is running this command ("" for
+    none). ANY recognised agent — and `nested`, which means «an agent, we
+    cannot tell which» — gets the overview. The check is on the caller and not
+    only on the terminal because an agent's shell tool can hand its child a
+    real pty: «is this a terminal» is then true, and the reader of that
+    terminal is still a model.
+    """
+    if not enabled or not stdin_tty or not stdout_tty or agent_kind:
+        return "overview"
+    return "launch"
+
+
+@dataclass(frozen=True)
+class SlotPlan:
+    slot: str
+    agent: str
+    action: str                  # launch | attach if running | on demand | left alone | you | missing: …
+    program: str = ""
+    starts: bool = False         # a process will be started when the plan is accepted
+
+
+@dataclass(frozen=True)
+class LaunchPlan:
+    project: str
+    directory: str
+    session: str                 # "" when there is none yet
+    live: bool                   # a hub for it is already running
+    terminal: str                # one line: where windows will open, or why none will
+    slots: tuple[SlotPlan, ...] = ()
+    expected: tuple[str, ...] = ()
+    public: str = ""             # "" means local only; otherwise what becomes reachable
+    notes: tuple[str, ...] = field(default_factory=tuple)
+
+    @property
+    def starting(self) -> tuple[SlotPlan, ...]:
+        return tuple(slot for slot in self.slots if slot.starts)
+
+
+def build_plan(*, directory: Path, team: list[dict[str, Any]], profiles: Mapping[str, dict[str, Any]],
+               expected: list[dict[str, str]], terminal: str, automation: bool,
+               session: str = "", live: bool = False, public: str = "",
+               running: Mapping[str, str] | None = None, caller_slot: str = "",
+               which: Callable[[str], str | None] = shutil.which) -> LaunchPlan:
+    """What accepting would do, worked out without doing any of it.
+
+    `running` maps a slot to the participant already filling it, so a second
+    `collab` in a live session plans to start NOTHING for those — attaching
+    twice must not spawn duplicates. `caller_slot` is the slot the calling
+    agent was matched to (`collab start` from inside an agent).
+
+    A missing program is reported on its slot and never substituted: «codex is
+    not installed, so I started claude» is a different team from the one the
+    user configured, and one they did not ask for.
+    """
+    running = running or {}
+    slots, notes = [], []
+    for slot in team:
+        name, agent = slot["slot"], slot["agent"]
+        try:
+            profile = team_settings.profile_for(slot, dict(profiles))
+        except KeyError as error:
+            slots.append(SlotPlan(name, agent, f"missing: {error.args[0]}"))
+            continue
+        program = profile["argv"][0]
+        if name == caller_slot:
+            slots.append(SlotPlan(name, agent, "you", program))
+        elif name in running:
+            slots.append(SlotPlan(name, agent, f"running as {running[name]}", program))
+        elif slot["launch"] != "auto":
+            slots.append(SlotPlan(name, agent, _ACTIONS[slot["launch"]], program))
+        elif not which(program):
+            slots.append(SlotPlan(name, agent, f"missing: {program} not on PATH", program))
+        elif not automation:
+            # No window can be opened for it here. Said on the slot, with the
+            # way to do it by hand in the notes — never a silent skip, and
+            # never a quiet switch to some other terminal that could.
+            slots.append(SlotPlan(name, agent, "start it yourself (no window automation here)", program))
+        else:
+            slots.append(SlotPlan(name, agent, "launch", program, starts=True))
+    if team and not automation:
+        notes.append("open a terminal for each agent, start its CLI there and run `collab join`")
+    if not team:
+        notes.append("no team configured – `collab config team` sets one; `collab host` starts a session without one")
+    return LaunchPlan(
+        project=directory.name or str(directory), directory=str(directory), session=session,
+        live=live, terminal=terminal, slots=tuple(slots),
+        expected=tuple(entry["name"] + (f" ({entry['machine']})" if entry.get("machine") else "")
+                       for entry in expected),
+        public=public, notes=tuple(notes))
+
+
+def render_preview(plan: LaunchPlan, *, home: str | None = None) -> str:
+    """The plan as the user reads it. Plain text: it is also what a test reads."""
+    home = home if home is not None else os.path.expanduser("~")
+    where = plan.directory
+    if home and (where == home or where.startswith(home + os.sep)):
+        where = "~" + where[len(home):]
+    state = (f"session {plan.session} is running" if plan.live else
+             f"session {plan.session} is saved, not running" if plan.session else "no session yet")
+    lines = [f"collab · {plan.project} · {state}", f"  {plan.terminal}"]
+    if plan.slots:
+        lines.append("  Your team:")
+        wide = max(len(slot.slot) for slot in plan.slots)
+        for slot in plan.slots:
+            lines.append(f"    {slot.slot:<{wide}}  {slot.agent:<12} {where}   {slot.action}")
+    if plan.expected:
+        lines.append("  Expected to join:  " + ", ".join(plan.expected) + "  – not yet connected")
+    # THE ONE LINE THAT IS NEVER OMITTED. «Local only» is said as plainly as
+    # «public», so its absence can never be read as either.
+    lines.append("  Public access:     " + (plan.public + " – this makes the session reachable"
+                                            if plan.public else "none – this session stays on this machine"))
+    for note in plan.notes:
+        lines.append(f"  Note: {note}")
+    count = len(plan.starting)
+    lines.append(f"  [Enter] {'start ' + str(count) + ' agent' + ('s' if count != 1 else '') if count else 'open the dashboard'}"
+                 f"   [t] {'no tunnel' if plan.public else 'tunnel'}   [q] quit"
+                 "            nothing has started")
+    return "\n".join(lines)
+
+
+def read_choice(prompt: Callable[[str], str] = input) -> str:
+    """One line from the person: Enter accepts, `t` toggles the tunnel, anything else quits.
+
+    «Anything else quits» is deliberate. The accepting key starts programs; a
+    stray keypress, a pasted line or an EOF must land on the side that does
+    nothing.
+    """
+    try:
+        answer = prompt("").strip().lower()
+    except (EOFError, KeyboardInterrupt):
+        return "quit"
+    return {"": "start", "t": "tunnel"}.get(answer, "quit")
+
+
+def stdio_is_a_terminal() -> tuple[bool, bool]:
+    try:
+        return sys.stdin.isatty(), sys.stdout.isatty()
+    except (AttributeError, ValueError):   # a closed or replaced stream is not a terminal
+        return False, False
