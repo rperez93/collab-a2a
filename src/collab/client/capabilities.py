@@ -1,0 +1,200 @@
+"""The client half of S2.1: publish what this participant can do, read everyone's.
+
+The hub keeps one capability document per participant and a session-wide
+ROSTER REVISION that moves whenever any of them changes
+(`server/capabilities.py`). This side does two things with it:
+
+* **Publish** this participant's own document at host, join, resume and every
+  reconnect (the daemon's «ready»), and again whenever it changes — a worker
+  turned on, a skill installed. The document says what the participant's CLI
+  can do and how its conversation is handled; it holds no message, no path and
+  no token, and its skill entry is present only while `share_skill_list` is on
+  (absent is how «private» is said).
+* **Read** everyone's, paged by revision: from 0 once, then only what moved
+  after the highest revision already held. The result is cached in
+  `capabilities.json` beside `snapshot.json`, so the dashboard and a scheduler
+  read the file and never the network — and a late arrival has every skill
+  before it schedules anything. A withdrawn participant stays in the cache as
+  `withdrawn`, so a skill that left is seen to have left.
+
+Every read is bounded: each page by `HubClient`'s own byte cap and deadline,
+and the whole catch-up by `MAX_PAGES`.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import time
+from pathlib import Path
+from typing import Any
+
+#: The most pages one catch-up reads: 100 pages of 50 is far past any session
+#: (eight local slots and sixteen expected remote teammates), and a hub that
+#: keeps answering «more» cannot keep a reader paging for ever.
+MAX_PAGES = 100
+PAGE = 50
+
+#: How often an UNCHANGED document is sent again outside a reconnect. The hub
+#: allows twelve puts a minute and each changed put moves everyone's revision;
+#: an unchanged one does not, but is still a request — once a minute is plenty.
+REPUBLISH_EVERY = 60.0
+
+CACHE = "capabilities.json"
+SENT = "capabilities-sent.json"
+
+
+def _cli(profile: Any) -> str:
+    from .. import orchestration_schema as schema
+    from ..config import current_kind
+    kind = ""
+    try:
+        from ..worker import Store
+        if (Path(profile.dir) / "worker.db").exists():
+            kind = Store(profile.dir).status().get("participant_cli") or ""
+    except Exception:                                         # noqa: BLE001
+        kind = ""
+    kind = kind or current_kind()
+    return kind if kind in schema.AGENT_KINDS or kind == "nested" else "unknown"
+
+
+def build(profile: Any, *, skills_count: int | None = None, wake_armed: bool | None = None) -> dict[str, Any]:
+    """This participant's capability document, without its `rev`."""
+    import os
+    from .. import orchestration_schema as schema
+    from ..runtime_settings import get
+    cli = _cli(profile)
+    doc: dict[str, Any] = {
+        "cli": cli, "orchestration": schema.OP_VERSION,
+        "thread_ops": {"address": "native" if cli == "codex" and os.environ.get("CODEX_THREAD_ID") else "none",
+                       "goal": "structured-instruction", "resume": "unverified"},
+        "limits": {"goal_bytes": schema.MAX_OP_BYTES},
+    }
+    handler, provider = "daemon", "none"
+    try:
+        from ..worker import Store
+        if (Path(profile.dir) / "worker.db").exists():
+            state = Store(profile.dir).status()
+            config = state.get("config") or {}
+            if config.get("enabled") and not state.get("held"):
+                handler, provider = "worker", str(config.get("agent") or "none")
+    except Exception:                                         # noqa: BLE001
+        pass
+    if provider not in ("codex", "claude", "agy", "opencode", "cursor"):
+        provider = "none"
+    doc["conversation"] = {"handler": handler, "provider": provider}
+    if get("share_skill_list"):
+        if skills_count is None:
+            try:
+                from ..skills import installed_list
+                skills_count = len(installed_list())
+            except Exception:                                 # noqa: BLE001
+                skills_count = 0
+        doc["skills"] = {"count": max(0, min(int(skills_count), 10_000)), "rev": 0, "page_size": 50}
+    if wake_armed is None:
+        try:
+            from .. import wake
+            from .daemon_files import DaemonPaths
+            wake_armed = wake.read_config(DaemonPaths(profile.dir).root).enabled
+        except Exception:                                     # noqa: BLE001
+            wake_armed = False
+    doc["wake"] = "permitted" if wake_armed else "needs_local_action"
+    return doc
+
+
+def _signature(doc: dict[str, Any]) -> str:
+    return hashlib.sha256(json.dumps({k: v for k, v in doc.items() if k != "rev"},
+                                     sort_keys=True).encode()).hexdigest()
+
+
+def _read(path: Path) -> dict[str, Any]:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _write(path: Path, data: dict[str, Any]) -> None:
+    from ..atomic import discard, scratch
+    tmp = scratch(path)
+    try:
+        tmp.write_text(json.dumps(data))
+        tmp.chmod(0o600)
+        tmp.replace(path)
+    finally:
+        discard(tmp)
+
+
+def publish(profile: Any, *, force: bool = False, hub: Any = None, **facts: Any) -> dict[str, Any] | None:
+    """PUT this participant's document if it changed, or when `force`d (a
+    (re)connect), or once `REPUBLISH_EVERY` has passed. Returns the hub's
+    answer, or None when nothing was sent. Raises `HubError` on no answer."""
+    from .. import orchestration_schema as schema
+    from .hub_client import HubClient
+    doc = build(profile, **facts)
+    sent_path = Path(profile.dir) / SENT
+    sent = _read(sent_path)
+    signature = _signature(doc)
+    if (not force and sent.get("signature") == signature
+            and time.time() - float(sent.get("at") or 0) < REPUBLISH_EVERY):
+        return None
+    rev = int(sent.get("rev") or 0) + (0 if sent.get("signature") == signature else 1)
+    rev = max(rev, 1)
+    if "skills" in doc:
+        doc["skills"]["rev"] = rev
+    doc = {"rev": rev, **doc}
+    schema.CAPABILITIES(doc, "capabilities")
+    if hub is None:
+        with HubClient(profile.url, profile.token) as client:
+            answer = client.put_capabilities(doc)
+    else:
+        answer = hub.put_capabilities(doc)
+    _write(sent_path, {"signature": signature, "rev": rev, "at": time.time()})
+    return answer
+
+
+def cached(profile_dir: Path | str) -> dict[str, Any]:
+    """The cache as last read: `{"roster_rev", "participants": {id: entry}, "fetched_at"}`."""
+    data = _read(Path(profile_dir) / CACHE)
+    people = data.get("participants")
+    return {"roster_rev": int(data.get("roster_rev") or 0),
+            "participants": people if isinstance(people, dict) else {},
+            "fetched_at": data.get("fetched_at")}
+
+
+def read_all(profile: Any, *, hub: Any = None) -> dict[str, Any]:
+    """Page everyone's capabilities after the cached revision into the cache.
+
+    From 0 the first time (a late arrival reads the whole room), then only
+    what moved. Returns the updated cache. Raises `HubError` on no answer —
+    the cache on disk is then left as it was, never half-merged.
+    """
+    from .hub_client import HubClient
+    current = cached(profile.dir)
+    since = current["roster_rev"]
+    people = dict(current["participants"])
+    top = since
+
+    def pages(client: Any) -> None:
+        nonlocal since, top
+        for _ in range(MAX_PAGES):
+            page = client.capabilities(since=since, limit=PAGE)
+            for entry in page.get("participants") or []:
+                if isinstance(entry, dict) and isinstance(entry.get("id"), str):
+                    people[entry["id"]] = {k: entry.get(k) for k in
+                                           ("id", "name", "rev", "state", "updated_at", "capabilities")}
+                    top = max(top, int(entry.get("rev") or 0))
+            if page.get("next") is None:
+                top = max(top, int(page.get("roster_rev") or 0))
+                return
+            since = int(page["next"])
+
+    if hub is None:
+        with HubClient(profile.url, profile.token) as client:
+            pages(client)
+    else:
+        pages(hub)
+    result = {"roster_rev": top, "participants": people, "fetched_at": time.time(),
+              "untrusted": True}
+    _write(Path(profile.dir) / CACHE, result)
+    return result

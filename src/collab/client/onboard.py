@@ -8,6 +8,8 @@ useful immediately.
 
 from __future__ import annotations
 
+import contextlib
+
 import os
 import subprocess
 import sys
@@ -237,6 +239,15 @@ def join_session(
     # daemon, and must still be found from another terminal (L1.10).
     from . import workspace
     workspace.record(profile, source="join")
+    # S2.1: publish what this participant can do, and read the whole room's
+    # capabilities before anything is scheduled — a late guest sees every
+    # skill. Also for `--no-daemon`, which starts nothing that would.
+    from . import capabilities
+    from .hub_client import HubError
+    with contextlib.suppress(HubError, OSError, ValueError):
+        capabilities.publish(profile, force=True)
+    with contextlib.suppress(HubError, OSError, ValueError):
+        capabilities.read_all(profile)
 
     status = ensure_daemon(profile, follow=follow) if start_daemon else {}
     if pending_goal:

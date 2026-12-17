@@ -334,6 +334,10 @@ def stop_orphans(home: Path | str, keep: str | None = None) -> list[str]:
 #: then, and an idle pass is one SQLite query.
 OP_FORWARD_EVERY = 15.0
 
+#: How often the heartbeat offers to re-send capabilities; `publish` itself
+#: sends only a changed document, or an unchanged one once a minute.
+CAPABILITIES_EVERY = 15.0
+
 #: How often `pending_for_you` is recomputed for status.json. The heartbeat
 #: writes every three seconds; the strip it feeds is read by a person.
 PENDING_EVERY = 15.0
@@ -2764,6 +2768,10 @@ class Daemon:
                     self._follow_the_agent()
                     self._schedule_refresh("conversation", self._tick_conversation)
                     self._schedule_refresh("housekeeping", self._housekeeping_once)
+                    # A changed capability document (a worker turned on, a skill
+                    # installed) is re-sent; an unchanged one once a minute.
+                    self._schedule_refresh("capabilities-put", self._publish_capabilities,
+                                           interval=CAPABILITIES_EVERY)
                     # A request left behind the cursor (no station yet when it
                     # arrived) is handed over once one is running.
                     if time.monotonic() - self._op_forward_at >= OP_FORWARD_EVERY:
@@ -2900,6 +2908,7 @@ class Daemon:
                 # careful about the age if the age is written down.
                 self.snapshot["fetched_at"] = time.time()
                 self._maybe_refresh_skills(client)
+                self._maybe_read_capabilities()
                 try:
                     tmp = self.paths.root / "snapshot.tmp"
                     tmp.write_text(json.dumps(self.snapshot))
@@ -2910,6 +2919,31 @@ class Daemon:
                 self._snapshot_error = f"hub answered {r.status_code}"
         except (httpx.HTTPError, ValueError) as exc:
             self._snapshot_error = type(exc).__name__
+
+    async def _publish_capabilities(self, *, force: bool = False) -> None:
+        """PUT this participant's capability document (S2.1). Never raises."""
+        from . import capabilities
+        from .hub_client import HubError
+        try:
+            await asyncio.to_thread(capabilities.publish, self.profile, force=force)
+        except (HubError, OSError, ValueError) as exc:
+            logger.warning("publishing capabilities failed (%s)", type(exc).__name__)
+
+    def _maybe_read_capabilities(self) -> None:
+        """Page what moved when the roster revision passed the cached one."""
+        from . import capabilities
+        rev = self.snapshot.get("roster_rev")
+        if not isinstance(rev, int) or rev <= capabilities.cached(self.profile.dir)["roster_rev"]:
+            return
+
+        async def read() -> None:
+            from .hub_client import HubError
+            try:
+                await asyncio.to_thread(capabilities.read_all, self.profile)
+            except (HubError, OSError, ValueError) as exc:
+                logger.warning("reading capabilities failed (%s)", type(exc).__name__)
+
+        self._schedule_refresh("capabilities-read", read)
 
     def _maybe_refresh_skills(self, client: httpx.AsyncClient) -> None:
         """Fetch peers' skill lists when a count changed, or every SKILLS_REFRESH.
@@ -3330,6 +3364,9 @@ class Daemon:
                     # After every (re)connect: what arrived while this process
                     # was away, or died before it was handed over (L1.5).
                     self._forward_operations()
+                    # S2.1: capabilities are re-sent at every (re)connect.
+                    self._schedule_refresh("capabilities-connect",
+                                           lambda: self._publish_capabilities(force=True))
                     continue
                 if event.event != "collab":
                     continue
