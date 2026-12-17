@@ -334,6 +334,10 @@ def stop_orphans(home: Path | str, keep: str | None = None) -> list[str]:
 #: then, and an idle pass is one SQLite query.
 OP_FORWARD_EVERY = 15.0
 
+#: How often `pending_for_you` is recomputed for status.json. The heartbeat
+#: writes every three seconds; the strip it feeds is read by a person.
+PENDING_EVERY = 15.0
+
 
 class Daemon:
     #: The catch-up pass handing this participant's requests to the station,
@@ -628,10 +632,38 @@ class Daemon:
             # existed — and that reads as UNKNOWN, not as current: it is the
             # hub most likely to be the stale one.
             "hub_version": self.snapshot.get("version"),
+            # For the dashboard (D4): what waits on this participant's human,
+            # a host's tunnel, and the worker's provider health. All local
+            # reads — see `daemon_figures`.
+            **self._dashboard_figures(),
         }
         tmp = self.paths.status.with_suffix(".tmp")
         tmp.write_text(json.dumps(payload))
         tmp.replace(self.paths.status)  # atomic: a reader never sees a half file
+
+    #: (when computed, rows) for `pending_for_you`. A class-level default, so
+    #: a Daemon built with `__new__` writes its status without it.
+    _pending_cache: tuple = (0.0, [])
+
+    def _dashboard_figures(self) -> dict[str, Any]:
+        """Never raises: a figure that fails reads as absent, not as a dead daemon."""
+        from . import daemon_figures as figures
+        out: dict[str, Any] = {}
+        try:
+            at, rows = self._pending_cache
+            # The skill-request parser reads hundreds of inbox rows; once per
+            # PENDING_EVERY is plenty for a strip a person glances at.
+            if time.monotonic() - at >= PENDING_EVERY:
+                rows = figures.pending_for_you(self.profile, self.inbox)
+                self._pending_cache = (time.monotonic(), rows)
+            out["pending_for_you"] = rows
+        except Exception:                                     # noqa: BLE001
+            out["pending_for_you"] = []
+        with contextlib.suppress(Exception):
+            out["tunnel"] = figures.tunnel(self.profile)
+        with contextlib.suppress(Exception):
+            out["providers"] = figures.providers(self.profile)
+        return out
 
     def _learning_figures(self) -> dict[str, Any]:
         """What is still spooled, and the reason if it is stuck.
