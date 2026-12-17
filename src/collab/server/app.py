@@ -263,6 +263,10 @@ def create_app(
     app.state.routes = routes
     from .approval_routes import install as install_approval_routes
     install_approval_routes(app, store, session_id)
+    # Orchestration operations (L1.4): recorded here, executed only by the
+    # target machine's daemon. See `server/operations.py`.
+    from .operations import install as install_operations
+    install_operations(app, hub, store, session_id, _require)
     from .approval_alarms import install as install_approval_alarms
     app.state.approval_alarm_wake = install_approval_alarms(app, hub, app.state.approvals)
 
@@ -408,6 +412,11 @@ def create_app(
         from ..remote_requests import supports_remote_consent
         # A rejoining older client must clear any capability retained in meta.
         hello['remote_consent_version'] = 2 if supports_remote_consent(hello) else 0
+        # And the operations marker, always written for the same reason: a
+        # rejoin merges meta skipping empty values, so an absent marker would
+        # leave the 1 a newer client stored and send operations to an older one.
+        from ..protocol import orchestration_marker
+        hello['orchestration'] = orchestration_marker(hello)
 
         # A NAME CLASHES ONLY WITH SOMEBODY WHO IS HERE. Two people answering
         # to one name makes every direct message a guess, which is why this is

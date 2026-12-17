@@ -1,0 +1,221 @@
+"""`POST /ext/collab/v1/ops`: the hub's door for orchestration operations.
+
+The contract is `docs/orchestration-protocol.md` and `collab.orchestration_schema`;
+this module is the hub's half of «Hub commit» in the plan's 4.2. It RECORDS an
+operation. It never executes one: only the daemon on the machine where a CLI
+lives starts or wakes it, from that machine's own settings, after its own checks.
+
+What happens to a submission, in order:
+
+1. The body is read with three bounds — a byte cap enforced while it streams
+   (a `Content-Length` is a claim, and a chunked body makes none), a deadline
+   enforced even while nothing arrives, and the schema's own cap on the cleaned
+   operation.
+2. It is validated with `enabled_only=True`: an unknown kind, an unknown field,
+   or a kind this build does not execute is refused with the schema's code.
+3. The issuer is the authenticated participant. Never a field: the schema
+   refuses `issuer` as unknown, and nothing here reads one.
+4. In ONE transaction (`Store.append_operation`): the retry lookup, then the
+   membership and machine checks, then the operation row and its event. A retry
+   is answered before the checks on purpose — the answer to «did my request
+   land» must not change because the roster moved since it did.
+5. The event is published after commit, under the hub's publish lock, and only
+   to participants that advertised `orchestration`.
+
+M1 IS LOCAL ONLY. A launch or wake aimed at another machine is refused with
+`remote_not_enabled`, and a status is accepted only from the machine that owns
+the request it reports on.
+
+AND THAT CHECK IS A ROUTING CHECK, NOT A SECURITY BOUNDARY. «Which machine»
+here is the `machine_id` each participant reports about itself on `/stats`,
+which the hub shows in every roster (`Hub.snapshot`), so a remote participant
+can copy one and pass. What it does stop is the honest mistake: a request
+routed to a machine that is not the requester's own. What stops the dishonest
+one is the executing daemon, which acts only on what it can verify locally
+(its own registry, its own launch profiles) — `client.daemon`'s own note on
+`machine_id` says the same about the registry check there.
+"""
+
+from __future__ import annotations
+
+import json
+import time
+from typing import Any
+
+from anyio import fail_after
+from fastapi import HTTPException, Request
+from starlette.requests import ClientDisconnect
+
+from ..orchestration_schema import (MAX_OP_BYTES, Invalid, digest as op_digest,
+                                    validate)
+from ..protocol import DEFAULT_ROOM, EXT_PREFIX, KIND_OP, Envelope
+from .store import OperationConflict
+
+#: The whole request body. Twice the schema's cap on the cleaned operation,
+#: because what arrives is not yet canonical — a client may indent it, or spell
+#: a character as a six-byte escape — and the schema's own `too_large` is the
+#: precise refusal. This one exists so a megabyte is never parsed to find that
+#: out: at 64 MiB of chunked body the route used to be whatever `request.json()`
+#: cost, with no ceiling at all.
+MAX_OPS_BODY = 2 * MAX_OP_BYTES
+
+#: How long the body may take to arrive. A participant on a slow link sends 32
+#: KiB in well under a second; a client that opens the request and trickles a
+#: byte a minute would otherwise hold a hub worker for as long as it liked.
+BODY_SECONDS = 5.0
+
+#: Kinds that ask a machine to do something, and kinds that report on one.
+REQUESTS = {"launch.request", "wake.request"}
+STATUSES = {"launch.status": "launch.request", "wake.status": "wake.request"}
+
+#: Status states that say the work did not (or may not have) begun. Accepted
+#: whenever they arrive: a daemon reporting «failed: timeout» is reporting on a
+#: request that has, by definition, outlived its window. Any OTHER state after
+#: the request expired is refused — work that began after the agreement lapsed
+#: is work nobody agreed to.
+LATE_STATES = {"failed", "uncertain", "unavailable", "needs_local_action"}
+
+
+class Refused(HTTPException):
+    """A refusal with the stable code a client acts on, and a human sentence."""
+
+    def __init__(self, status: int, code: str, detail: str = "") -> None:
+        super().__init__(status_code=status, detail={"code": code, "detail": detail})
+
+
+async def read_body(request: Request) -> Any:
+    """The JSON body, or a `Refused` — never more than `MAX_OPS_BODY` read."""
+    kind = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+    if kind != "application/json":
+        raise Refused(415, "json_required", "an operation is sent as application/json")
+    length = request.headers.get("content-length")
+    if length is not None:
+        if not length.isascii() or not length.isdecimal() or len(length) > 10:
+            raise Refused(400, "invalid_length")
+        if int(length) > MAX_OPS_BODY:
+            raise Refused(413, "too_large", f"an operation is at most {MAX_OPS_BODY} bytes")
+    raw = bytearray()
+    try:
+        with fail_after(BODY_SECONDS):
+            async for chunk in request.stream():
+                # Counted as it arrives: a chunked body declares no length, so
+                # the check above is skipped for exactly the client it targets.
+                if len(raw) + len(chunk) > MAX_OPS_BODY:
+                    raise Refused(413, "too_large",
+                                  f"an operation is at most {MAX_OPS_BODY} bytes")
+                raw.extend(chunk)
+    except TimeoutError:
+        raise Refused(408, "body_timeout", f"the body took over {BODY_SECONDS:g} s") from None
+    except ClientDisconnect:
+        raise Refused(400, "body_disconnected") from None
+    try:
+        return json.loads(raw.decode("utf-8"))
+    except (UnicodeError, ValueError, RecursionError):
+        raise Refused(400, "invalid_json") from None
+
+
+def _participant(db, participant_id: str) -> dict[str, Any] | None:
+    row = db.execute("SELECT id, revoked, meta FROM participants WHERE id=?",
+                     (participant_id,)).fetchone()
+    if row is None or row["revoked"]:
+        return None
+    try:
+        meta = json.loads(row["meta"] or "{}")
+    except ValueError:
+        meta = {}
+    return meta if isinstance(meta, dict) else {}
+
+
+def _machine(meta: dict[str, Any]) -> str:
+    value = meta.get("machine_id")
+    return value if isinstance(value, str) else ""
+
+
+def owning_machine(db, op: dict[str, Any], issuer_id: str, now: float) -> str:
+    """Refuse what M1 does not allow, inside the commit; else the owner machine.
+
+    Read on the transaction's own connection, under its write lock, so a
+    participant removed or a request recorded between this read and the write
+    it permits cannot slip in between.
+    """
+    issuer = _participant(db, issuer_id)
+    if issuer is None:
+        raise Refused(403, "not_a_member", "this participant is no longer in the session")
+    here = _machine(issuer)
+    kind = op["kind"]
+
+    if kind in REQUESTS:
+        target = op.get("target") or {}
+        there = here
+        if "participant" in target:
+            aimed = _participant(db, target["participant"])
+            if aimed is None:
+                raise Refused(404, "unknown_target",
+                              f"no participant {target['participant']} in this session")
+            there = _machine(aimed)
+        if "participant" in target and target.get("machine") and target["machine"] != there:
+            # A machine named beside a participant on another: one of the two
+            # is wrong, and guessing which is how a request lands somewhere
+            # nobody meant.
+            raise Refused(409, "stale_target", "the target machine is not that participant's")
+        there = target.get("machine") or there
+        if not here or not there or here != there:
+            raise Refused(403, "remote_not_enabled",
+                          "this build launches and wakes only on the requester's own "
+                          "machine" + ("" if here and there
+                                       else " — a participant here has reported no machine"))
+        return there
+
+    if kind in STATUSES:
+        of = op["body"]["of"]
+        row = db.execute("SELECT kind, machine_id, expires_at FROM operations WHERE op_id=?",
+                         (of,)).fetchone()
+        if row is None or row["kind"] != STATUSES[kind]:
+            raise Refused(404, "unknown_operation", f"no {STATUSES[kind]} {of} in this session")
+        if not here or here != row["machine_id"]:
+            raise Refused(403, "not_owner",
+                          "only the machine that owns a request reports on it")
+        if now > row["expires_at"] and op["body"]["state"] not in LATE_STATES:
+            raise Refused(409, "expired",
+                          f"{of} expired before this report; only a failure or an "
+                          "uncertain outcome can still be reported on it")
+        return row["machine_id"]
+
+    # `validate(enabled_only=True)` has already refused everything else. Kept as
+    # a refusal rather than an assert, so a kind enabled in the schema before
+    # this route learns it is refused instead of recorded unchecked.
+    raise Refused(400, "kind_not_enabled", kind)
+
+
+def install(app, hub, store, session_id: str, require) -> None:
+    """Add the route to `app`. `require` is the app's own token check."""
+
+    @app.post(f"{EXT_PREFIX}/ops", tags=["collab"])
+    async def submit_operation(request: Request) -> dict[str, Any]:
+        user = require(request)
+        raw = await read_body(request)
+        try:
+            op = validate(raw, enabled_only=True)
+        except Invalid as exc:
+            raise Refused(413 if exc.code == "too_large" else 400,
+                          exc.code, exc.detail) from None
+        if op["session"] != session_id:
+            raise Refused(400, "wrong_session", f"this hub serves {session_id}")
+        now = time.time()
+        env = Envelope(kind=KIND_OP, sender=user.name, sender_id=user.id,
+                       room=DEFAULT_ROOM, body={"op": op, "issuer": user.id})
+        try:
+            outcome, created = await hub.publish_operation(
+                env, op=op, issuer_id=user.id, digest=op_digest(op),
+                expires_at=now + op["ttl_seconds"],
+                check=lambda db: owning_machine(db, op, user.id, now))
+        except OperationConflict:
+            # Not «yours differed» and not «someone else's»: either answer
+            # tells a participant replaying an id it read off the feed
+            # something about a request that is not theirs.
+            raise Refused(409, "op_id_reused",
+                          "that op_id is already recorded with other content; a new "
+                          "request needs a new op_id") from None
+        # The same status and the same outcome for the first answer and every
+        # retry of it; `replayed` is the only difference, and it is a hint.
+        return {"operation": outcome, "replayed": not created}

@@ -18,8 +18,9 @@ from .. import __version__
 from ..privacy import machine_label
 from ..batch import DONE_STATE, WITHDRAWN_STATE, pace, percent, tally
 from ..protocol import (DEFAULT_ROOM, Envelope, KIND_CHAT, KIND_HELLO,
-                        MessageRefused, RecipientChanged, message_refusal,
-                        KIND_PRESENCE, bounded_meta, public_stats)
+                        KIND_OP, MessageRefused, RecipientChanged, message_refusal,
+                        KIND_PRESENCE, bounded_meta, orchestration_marker,
+                        public_stats, supports_orchestration)
 from .store import Store
 from .auth import RateLimiter
 
@@ -148,9 +149,37 @@ class Hub:
                 await self._deliver(env)
         return env
 
+    async def publish_operation(self, env: Envelope, **record: Any) -> tuple[dict[str, Any], bool]:
+        """Commit an operation with its event, then deliver it — in that order.
+
+        Under the same `_publish_lock` as every other event, because the
+        operation's event takes a seq like any other: delivered outside it, a
+        later seq could reach a subscriber first and a reconnect resuming from
+        the higher one would skip this. Delivered only when it was created — a
+        retry is answered from the record and announces nothing a second time.
+        See `Store.append_operation` for what `record` carries.
+        """
+        async with self._publish_lock:
+            outcome, created = await asyncio.to_thread(
+                self.store.append_operation, env, **record)
+            if created:
+                await self._deliver(env)
+        return outcome, created
+
     async def _deliver(self, env: Envelope) -> None:
         async with self._lock:
             targets = list(self._subs.items())
+        if env.kind == KIND_OP:
+            # ONLY TO A PARTICIPANT THAT SAID IT UNDERSTANDS OPERATIONS, read
+            # from its stored hello at the moment of delivery. An older client
+            # is never sent one: it would show it as an unknown kind at best,
+            # and at worst hand it to an agent as text. Replay and history
+            # apply the same rule in the store (`Store._sees_operations`).
+            able = await asyncio.to_thread(
+                lambda: {pid for pid, _ in targets
+                         if (p := self.store.participant_by_id(pid)) is not None
+                         and supports_orchestration(p.meta)})
+            targets = [(pid, subs) for pid, subs in targets if pid in able]
         for name, subs in targets:
             if not self._entitled(env, name):
                 continue
@@ -218,6 +247,10 @@ class Hub:
             hello = bounded_meta(hello)
             from ..remote_requests import supports_remote_consent
             hello['remote_consent_version'] = 2 if supports_remote_consent(hello) else 0
+            # The same for operations, and for the same reason: an explicit 0
+            # from a hello without the marker, or a downgraded client keeps the
+            # 1 its newer self left in meta and is sent what it cannot read.
+            hello['orchestration'] = orchestration_marker(hello)
             meta.update({k: v for k, v in hello.items() if v not in ("", None)})
 
 

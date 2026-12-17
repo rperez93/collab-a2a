@@ -33,6 +33,35 @@ class HubError(RuntimeError):
     pass
 
 
+class OpRefused(HubError):
+    """The hub answered an operation and refused it, with a stable `code`.
+
+    A DIFFERENT THING FROM a plain `HubError`, and the difference is the whole
+    retry rule. A refusal is an answer: the operation was not recorded, and
+    sending the same bytes again gets the same refusal. A `HubError` from
+    `submit_op` is the absence of an answer — the request may or may not have
+    been committed — and the only safe next step is to send the SAME operation,
+    same `op_id`, again: the hub returns the recorded outcome if it landed.
+    """
+
+    def __init__(self, status: int, code: str, detail: str = "") -> None:
+        super().__init__(f"operation refused ({status}) {code}" + (f": {detail}" if detail else ""))
+        self.status = status
+        self.code = code
+        self.detail = detail
+
+
+#: The largest answer `submit_op` reads. The outcome is a handful of fields; a
+#: refusal is a code and a sentence. Sixty-four KiB is a hundred times either,
+#: and a hub — or something pretending to be one — that sends more is refused
+#: rather than buffered.
+MAX_OP_RESPONSE = 64 * 1024
+
+#: The whole exchange, enforced between chunks even while none arrive: a peer
+#: that answers one byte at a time cannot hold a dispatching daemon open.
+OP_DEADLINE = 15.0
+
+
 class HubClient:
     def __init__(self, base_url: str, token: str | None = None,
                  *, timeout: float = DEFAULT_TIMEOUT, verify=True) -> None:
@@ -199,6 +228,60 @@ class HubClient:
                 return parsed
         except httpx.HTTPError as exc:
             raise HubError(f"cannot read {label} from the hub: {exc}") from exc
+
+    def submit_op(self, op: dict[str, Any]) -> dict[str, Any]:
+        """Record one operation at the hub. Returns `{"operation", "replayed"}`.
+
+        `op` is sent as given — `op_id` included, which the CALLER made once
+        and stored before calling (see `dispatch_journal`), so that a retry
+        after a lost answer is recognised as the same request. Raises
+        `OpRefused` for an answer that refuses, and `HubError` when there was
+        no answer to be had; the two call for different things (see
+        `OpRefused`).
+
+        Read with the same three bounds as every response this client streams:
+        one response capped at `MAX_OP_RESPONSE`, the whole exchange at
+        `OP_DEADLINE` checked between chunks, and httpx's own 5 s per read so
+        a silent hub cannot hold the loop between chunks either.
+        """
+        import httpx
+        import json
+        import time
+
+        deadline = time.monotonic() + OP_DEADLINE
+        try:
+            with self._client.stream(
+                "POST", f"{self.base_url}{EXT_PREFIX}/ops", json=op,
+                headers=self._headers({"Accept-Encoding": "identity"}),
+                timeout=5.0, follow_redirects=False,
+            ) as response:
+                if response.headers.get("content-encoding", "identity") != "identity":
+                    raise HubError("hub sent a compressed operation answer")
+                data = bytearray()
+                for chunk in response.iter_raw():
+                    if time.monotonic() > deadline:
+                        raise HubError(f"the operation answer took over {OP_DEADLINE:g} s")
+                    if len(data) + len(chunk) > MAX_OP_RESPONSE:
+                        raise HubError("the operation answer exceeded "
+                                       f"{MAX_OP_RESPONSE // 1024} KiB")
+                    data.extend(chunk)
+                status = response.status_code
+        except httpx.HTTPError as exc:
+            raise HubError(f"cannot reach the hub at {self.base_url}: {exc}") from exc
+        try:
+            parsed = json.loads(data)
+        except (ValueError, UnicodeError, RecursionError) as exc:
+            raise HubError(f"the hub's operation answer is not JSON ({status})") from exc
+        if status >= 300:
+            detail = parsed.get("detail") if isinstance(parsed, dict) else None
+            if isinstance(detail, dict) and isinstance(detail.get("code"), str):
+                raise OpRefused(status, detail["code"][:64], str(detail.get("detail") or "")[:500])
+            if status == 401:
+                raise HubError(str(detail or "the hub rejected this token")[:500])
+            raise OpRefused(status, "refused", str(detail or "")[:500])
+        if not isinstance(parsed, dict) or not isinstance(parsed.get("operation"), dict):
+            raise HubError("the hub's operation answer has no outcome")
+        return parsed
 
     def publish_skill(self, publication: dict[str, Any]) -> dict[str, Any]:
         from ..skill_sharing import validate_publication

@@ -39,11 +39,13 @@ from ..protocol import (
     KIND_CHAT,
     KIND_FILE,
     KIND_HELLO,
+    KIND_OP,
     KIND_PRESENCE,
     KIND_PROJECT,
     KIND_SYSTEM,
     KIND_TASK,
     project_line,
+    op_line,
     task_line,
 )
 # THE FALLBACK IS GONE, AND IT WAS WORSE THAN DEAD. A `try`/`except
@@ -290,6 +292,8 @@ KIND_MARK = {
     # reader had to find them.
     KIND_ACTIVITY: "◉",
     KIND_SYSTEM: "!",
+    # The same mark the watch pane uses, for the reason given there.
+    KIND_OP: "⚙",
 }
 
 
@@ -1338,6 +1342,8 @@ def _body_lines(env: Envelope, width: int) -> list[str]:
         return wrap(str(env.body.get("event", "")), width)
     if env.kind == KIND_TASK:
         return wrap(task_line(env.body), width)
+    if env.kind == KIND_OP:
+        return wrap(display_label(op_line(env.body)), width)
     if env.kind == KIND_PROJECT:
         return wrap(project_line(env.body), width)
     if env.kind == KIND_FILE:

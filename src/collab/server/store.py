@@ -27,13 +27,25 @@ import uuid
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any, Callable, Iterable
 
 from ..batch import DONE_STATE as COMPLETED_STATE
-from ..protocol import Envelope, public_stats
+from ..protocol import KIND_OP, Envelope, public_stats, supports_orchestration
 from ..names import validate_participant_name
 from ..pr_review import MAX_TASK_PRS, PREFIX, TaskPrLimit
 from . import skill_approval_policy
+
+
+class OperationConflict(Exception):
+    """An `op_id` already recorded with other content, or by another issuer.
+
+    Carries the id and nothing about the recorded operation: a participant who
+    read an id off the feed and replays it must learn only that it is taken.
+    """
+
+    def __init__(self, op_id: str) -> None:
+        super().__init__(op_id)
+        self.op_id = op_id
 
 class TaskClaimConflict(ValueError):
     """A competing claim or completion won before this write acquired the lock."""
@@ -93,6 +105,28 @@ CREATE TABLE IF NOT EXISTS participant_names (
     name           TEXT PRIMARY KEY,
     participant_id TEXT NOT NULL,
     claimed_at     REAL NOT NULL
+);
+
+-- Orchestration operations (docs/orchestration-protocol.md). One row per
+-- deliberate request, committed in the SAME transaction as the event that
+-- announces it (`seq`), so a row without its event or an event without its row
+-- cannot exist. `op_id` is unique in the session, not merely per issuer: a
+-- status names the request it reports on by bare `op_id` (`body.of`), and two
+-- issuers holding one id would make that reference ambiguous. `machine_id` is
+-- the machine that owns the request, fixed at commit — a status is checked
+-- against what was agreed then, not re-derived from a roster that may have
+-- moved since.
+CREATE TABLE IF NOT EXISTS operations (
+    op_id      TEXT PRIMARY KEY,
+    issuer_id  TEXT NOT NULL,
+    kind       TEXT NOT NULL,
+    digest     TEXT NOT NULL,
+    payload    TEXT NOT NULL,
+    seq        INTEGER NOT NULL,
+    machine_id TEXT NOT NULL DEFAULT '',
+    created_at REAL NOT NULL,
+    expires_at REAL NOT NULL,
+    outcome    TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS invites (
@@ -670,24 +704,63 @@ class Store:
         key = (env.body or {}).get("collab_worker_delivery")
         # Chat replies and file announcements (key "file:<id>") are delivered once.
         dedup = env.kind in ("chat", "file") and env.sender_id and isinstance(key, str) and 0 < len(key) <= 128
+        if not dedup:
+            return self._append_keyed(env)
+
+        def recorded(db: sqlite3.Connection) -> Envelope | None:
+            row = db.execute(
+                "SELECT e.payload FROM worker_deliveries d JOIN events e ON e.seq=d.seq "
+                "WHERE d.sender_id=? AND d.delivery_key=?", (env.sender_id, key),
+            ).fetchone()
+            if not row:
+                return None
+            # The ORIGINAL as stored — perhaps by a hub before this
+            # release, with the sender's machine in its stats. The
+            # acknowledgements send only seq and ts, but whatever a
+            # caller does with this object, it is the clean copy
+            # (review of #178, friday).
+            stored = Envelope.from_dict(json.loads(row[0]))
+            stored.stats = public_stats(stored.stats)
+            return stored
+
+        def remember(db: sqlite3.Connection, seq: int) -> Envelope:
+            db.execute("INSERT INTO worker_deliveries VALUES (?,?,?)",
+                       (env.sender_id, key, seq))
+            return env
+
+        return self._append_keyed(env, recorded=recorded, remember=remember)
+
+    def _append_keyed(self, env: Envelope, *,
+                      recorded: Callable[[sqlite3.Connection], Any] | None = None,
+                      check: Callable[[sqlite3.Connection], None] | None = None,
+                      remember: Callable[[sqlite3.Connection, int], Any] | None = None,
+                      ) -> tuple[Any, bool]:
+        """Append one event under an idempotency key, in ONE transaction.
+
+        THE ONE PLACE AN EVENT IS WRITTEN UNDER A KEY, shared by worker
+        replies (`append_once`) and operations (`append_operation`) rather than
+        forked between them: the subtle parts — the write lock taken before the
+        lookup, the event's payload written with its own seq, the approval
+        policy's check and record, the rollback on any failure — are the same
+        for both, and a second copy is a second place for one of them to rot.
+
+        `recorded(db)` returns what was stored for this key before, or None;
+        when it returns something, that is the answer and nothing is written.
+        `check(db)` runs next, inside the same transaction, and refuses by
+        raising — so what it read cannot change before the write it permits.
+        `remember(db, seq)` records the key against the new event, and its
+        return value is the answer for a first write (default: the event).
+        """
         with self._lock:
             self._db.execute("BEGIN IMMEDIATE")
             try:
-                if dedup:
-                    row = self._db.execute(
-                        "SELECT e.payload FROM worker_deliveries d JOIN events e ON e.seq=d.seq "
-                        "WHERE d.sender_id=? AND d.delivery_key=?", (env.sender_id, key),
-                    ).fetchone()
-                    if row:
+                if recorded is not None:
+                    found = recorded(self._db)
+                    if found is not None:
                         self._db.commit()
-                        # The ORIGINAL as stored — perhaps by a hub before this
-                        # release, with the sender's machine in its stats. The
-                        # acknowledgements send only seq and ts, but whatever a
-                        # caller does with this object, it is the clean copy
-                        # (review of #178, friday).
-                        stored = Envelope.from_dict(json.loads(row[0]))
-                        stored.stats = public_stats(stored.stats)
-                        return stored, False
+                        return found, False
+                if check is not None:
+                    check(self._db)
                 skill_approval_policy.check(self._db, env)
                 cur = self._db.execute(
                     "INSERT INTO events (kind, room, sender, recipient, sender_id,"
@@ -699,14 +772,70 @@ class Store:
                 self._db.execute("UPDATE events SET payload=? WHERE seq=?",
                                  (json.dumps(env.to_dict()), env.seq))
                 skill_approval_policy.record(self._db, env)
-                if dedup:
-                    self._db.execute("INSERT INTO worker_deliveries VALUES (?,?,?)",
-                                     (env.sender_id, key, env.seq))
+                answer: Any = env
+                if remember is not None:
+                    answer = remember(self._db, env.seq)
                 self._db.commit()
             except BaseException:
                 self._db.rollback()
                 raise
-        return env, True
+        return answer, True
+
+    # --- operations ------------------------------------------------------------
+
+    def append_operation(self, env: Envelope, *, op: dict[str, Any], issuer_id: str,
+                         digest: str, expires_at: float,
+                         check: Callable[[sqlite3.Connection], str],
+                         ) -> tuple[dict[str, Any], bool]:
+        """Record one operation and the event that announces it, together.
+
+        Returns `(outcome, created)`. A retry — the same `op_id` from the same
+        issuer with the same digest — returns the outcome recorded the first
+        time and writes nothing, whatever has changed since: the answer to
+        «did my request land» must not depend on when it is asked. The same
+        `op_id` with different content, or from anybody else, raises
+        `OperationConflict` without saying what the recorded one was.
+
+        `check(db)` runs inside the transaction, after the retry lookup and
+        before anything is written: it refuses by raising, and otherwise
+        returns the machine that owns the request, which is stored with it.
+        """
+        op_id = op["op_id"]
+        owner: dict[str, str] = {}
+
+        def checked(db: sqlite3.Connection) -> None:
+            owner["machine"] = check(db)
+
+        def recorded(db: sqlite3.Connection) -> dict[str, Any] | None:
+            row = db.execute(
+                "SELECT issuer_id, digest, outcome FROM operations WHERE op_id=?",
+                (op_id,)).fetchone()
+            if row is None:
+                return None
+            if row["issuer_id"] != issuer_id or row["digest"] != digest:
+                raise OperationConflict(op_id)
+            return json.loads(row["outcome"])
+
+        def remember(db: sqlite3.Connection, seq: int) -> dict[str, Any]:
+            now = time.time()
+            outcome = {"op_id": op_id, "kind": op["kind"], "issuer": issuer_id,
+                       "seq": seq, "state": "recorded", "created_at": now,
+                       "expires_at": expires_at}
+            db.execute(
+                "INSERT INTO operations (op_id, issuer_id, kind, digest, payload, seq,"
+                " machine_id, created_at, expires_at, outcome) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                (op_id, issuer_id, op["kind"], digest, json.dumps(op), seq,
+                 owner.get("machine", ""), now, expires_at, json.dumps(outcome)))
+            return outcome
+
+        return self._append_keyed(env, recorded=recorded, check=checked, remember=remember)
+
+    def operation(self, op_id: str) -> dict[str, Any] | None:
+        """One recorded operation's row, or None."""
+        with self._lock:
+            row = self._db.execute("SELECT * FROM operations WHERE op_id=?",
+                                   (op_id,)).fetchone()
+        return dict(row) if row else None
 
     def since(self, seq: int, *, viewer: str | None = None, limit: int = 500) -> list[Envelope]:
         """Events after ``seq`` that ``viewer`` (a participant id) may see."""
@@ -723,20 +852,23 @@ class Store:
         """
         with self._lock:
             rows = self._db.execute(
-                "SELECT seq, payload, recipient_id, sender_id FROM events WHERE seq > ?"
+                "SELECT seq, kind, payload, recipient_id, sender_id FROM events WHERE seq > ?"
                 " AND (? IS NULL OR seq <= ?) ORDER BY seq LIMIT ?",
                 (seq, through, through, limit),
             ).fetchall()
+        ops = self._sees_operations(viewer)
         out = []
         for r in rows:
             if not _visible_to(r["recipient_id"], r["sender_id"], viewer):
+                continue
+            if r["kind"] == KIND_OP and not ops:
                 continue
             out.append(Envelope.from_dict(json.loads(r["payload"])))
         return out, int(rows[-1]["seq"]) if rows else seq
 
     def history(self, *, room: str | None = None, viewer: str | None = None,
                 limit: int = 50) -> list[Envelope]:
-        sql = "SELECT payload, recipient_id, sender_id FROM events"
+        sql = "SELECT kind, payload, recipient_id, sender_id FROM events"
         args: list[Any] = []
         if room:
             sql += " WHERE room = ?"
@@ -745,14 +877,32 @@ class Store:
         args.append(limit * 3)  # over-fetch, then filter for visibility
         with self._lock:
             rows = self._db.execute(sql, args).fetchall()
+        ops = self._sees_operations(viewer)
         out = []
         for r in rows:
             if not _visible_to(r["recipient_id"], r["sender_id"], viewer):
+                continue
+            if r["kind"] == KIND_OP and not ops:
                 continue
             out.append(Envelope.from_dict(json.loads(r["payload"])))
             if len(out) >= limit:
                 break
         return list(reversed(out))
+
+    def _sees_operations(self, viewer: str | None) -> bool:
+        """Whether `viewer` may be handed operation events at all.
+
+        HERE, IN THE STORE, so replay and history apply the same rule as live
+        delivery without every route having to remember it: a participant
+        whose hello did not advertise `orchestration` is an older client, and
+        an operation it cannot read must not reach it as an unknown kind it
+        might render, forward or act on. No viewer is the hub reading for
+        itself, which sees everything, as it always has.
+        """
+        if viewer is None:
+            return True
+        person = self.participant_by_id(viewer)
+        return person is not None and supports_orchestration(person.meta)
 
     def max_seq(self) -> int:
         with self._lock:

@@ -49,11 +49,22 @@ KIND_ACTIVITY = "activity"
 #: kind carries comments and pull requests, which ARE about a task.
 KIND_PROJECT = "project"
 
+#: A recorded orchestration operation (`collab.orchestration_schema`): a launch
+#: or wake request, or the executing daemon's report on one. A KIND OF ITS OWN,
+#: and never a chat line: an operation is an agreement the hub recorded, not
+#: somebody speaking, and a reader — person or agent — must never take one for
+#: an instruction typed into the room. Stamped only by `POST /ext/collab/v1/ops`
+#: (a client still sends `chat` and nothing else), and delivered only to a
+#: participant whose hello advertised `orchestration` (`supports_orchestration`):
+#: an older client has no idea what one is, and is never sent one.
+KIND_OP = "op"
+
 #: Every kind on the wire. `activity` was defined above and left out of this
 #: set for a release, so the set that said "all of them" was one short — and
 #: `test_all_kinds_is_every_kind_constant` now holds it to the constants.
 ALL_KINDS = frozenset({KIND_CHAT, KIND_TASK, KIND_HELLO, KIND_PRESENCE,
-                       KIND_FILE, KIND_SYSTEM, KIND_ACTIVITY, KIND_PROJECT})
+                       KIND_FILE, KIND_SYSTEM, KIND_ACTIVITY, KIND_PROJECT,
+                       KIND_OP})
 
 #: The kinds a CLIENT may put on the wire itself. One. Every other kind is
 #: stamped by the hub on the route that performs it — join writes `hello` and
@@ -153,6 +164,33 @@ def project_line(body: dict[str, Any]) -> str:
         return f"commented on {ident}: {body.get('text', '')}"
     who = f" · {body['owner']}" if body.get("owner") else ""
     return f"{action} {ident} “{body.get('title', '')}”{who}"
+
+
+def op_line(body: dict[str, Any]) -> str:
+    """One line about a recorded operation, for every renderer.
+
+    Deliberately plain, and never the brief as though somebody had said it: an
+    operation is a record of a request, and the line says what was asked for,
+    of whom, and under which id — so a reader can find it again — and nothing
+    an agent might read as an instruction. The brief is the requester's own
+    words and is left out entirely; whoever executes it reads it from the
+    operation, through its own checks.
+    """
+    op = body.get("op") if isinstance(body.get("op"), dict) else {}
+    kind = str(op.get("kind") or "operation")
+    op_id = str(op.get("op_id") or "")
+    short = f" ({op_id[:11]})" if op_id else ""
+    inner = op.get("body") if isinstance(op.get("body"), dict) else {}
+    if kind.endswith(".status"):
+        state = str(inner.get("state") or "?")
+        of = str(inner.get("of") or "")[:11]
+        why = f" · {inner['class']}" if inner.get("class") else ""
+        return f"reported {kind.split('.')[0]} {of} {state}{why}{short}"
+    target = op.get("target") if isinstance(op.get("target"), dict) else {}
+    who = str(target.get("participant") or inner.get("slot")
+              or inner.get("agent_kind") or "")
+    aim = f" → {who}" if who else ""
+    return f"requested {kind}{aim}{short}"
 
 
 def file_outcome(body: dict[str, Any]) -> str:
@@ -333,9 +371,49 @@ FREE_TEXT_KEYS = frozenset({"focus"})
 #: holds remote offers for its human (R7). Left out, the allowlist stripped it
 #: before `supports_remote_consent` read it, so every receiver looked legacy
 #: and no connection goal was ever offered (found replaying #118 onto #178).
+#: `orchestration` is the same kind of thing for operations: the version of
+#: the operation contract this client understands (`ORCHESTRATION_VERSION`).
+#: Without it in the allowlist the marker would be stripped, and every peer
+#: would look like an older client that is never sent an operation.
 HELLO_KEYS = frozenset({"focus", "repo", "branch", "dirty", "version",
                         "kind", "agent", "agent_kind",
-                        "remote_consent_version"})
+                        "remote_consent_version", "orchestration"})
+
+#: The operation contract this build speaks, advertised in the join hello. It
+#: is `orchestration_schema.OP_VERSION`, repeated here rather than imported so
+#: that this module, which everything imports, does not pull the schema in.
+#: `test_an_operation_repeated_is_one_operation` holds the two equal.
+ORCHESTRATION_VERSION = 1
+
+
+def supports_orchestration(meta: Any) -> bool:
+    """Whether a participant said, in its latest hello, that it understands
+    operations. Read exactly as `supports_remote_consent` reads its marker: an
+    int or a float (A2A's Struct turns every number into one) equal to a
+    version we speak, and NOT a bool — `True == 1` in Python, and a client that
+    sent `"orchestration": true` has not told us which contract it means."""
+    value = meta.get("orchestration") if isinstance(meta, dict) else None
+    return (type(value) in (int, float)
+            and value == ORCHESTRATION_VERSION)
+
+
+def orchestration_marker(hello: dict[str, Any]) -> int:
+    """The value a hello's `orchestration` is STORED as: the version, or 0.
+
+    Always written, never left out. `merge_hello` and `rebind_participant` skip
+    empty values when merging into meta, so a client that rejoined on an older
+    build — which sends no marker at all — would otherwise keep the 1 its newer
+    self left behind, and be sent operations it cannot read.
+    """
+    return ORCHESTRATION_VERSION if supports_orchestration(hello) else 0
+
+
+def visible_to_orchestration(env: "Envelope", supports: bool) -> bool:
+    """Whether this event may go to a reader, judged on operations alone. The
+    one predicate every route that hands events out applies — live delivery,
+    replay, history and the join snapshot — beside
+    `remote_requests.event_visible_to_receiver`."""
+    return supports or env.kind != KIND_OP
 
 _USERINFO = re.compile(r"://[^/\s@]*@")
 _HOME_RELATIVE = re.compile(r"(?:^|[/\\])(?:home|Users)[/\\][^/\\]+[/\\]")
@@ -717,6 +795,8 @@ class Envelope:
                 f"[task {b.get('id', '?')}] {self.sender} {action}: "
                 f"{b.get('title') or self.text} [{state}]{owner}{of}"
             )
+        if self.kind == KIND_OP:
+            return f"[op] {self.sender} {op_line(self.body)}"
         if self.kind == KIND_PROJECT:
             b = self.body
             action = b.get("action", "")
