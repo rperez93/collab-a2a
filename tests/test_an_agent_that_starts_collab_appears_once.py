@@ -84,10 +84,41 @@ for line in sys.stdin:
 '''
 
 
+def agent_programs() -> frozenset[str]:
+    """Every program name collab may start as an agent or as a worker's reasoner.
+
+    READ FROM COLLAB, never listed here: the team's agent programs
+    (`team_settings.DEFAULT_PROGRAMS`) and the first word of every argv the
+    conversation worker builds for each provider it supports
+    (`worker_runtime._prepare` over `worker_runtime.SUPPORTED_AGENTS`). A
+    program added to either is guarded the day it is added.
+    """
+    import tempfile
+    from collab import team_settings, worker_runtime
+    names = set(team_settings.DEFAULT_PROGRAMS.values())
+    with tempfile.TemporaryDirectory() as scratch:
+        for agent in worker_runtime.SUPPORTED_AGENTS:
+            try:
+                argv, _ = worker_runtime._prepare(agent, "stub-model", Path(scratch), {})
+            except Exception:                              # noqa: BLE001
+                continue
+            names.add(Path(argv[0]).name)
+    return frozenset(names)
+
+
+#: A reasoner that fails every turn, for a world whose case is ABOUT the worker.
+FAILING_REASONER = r"""#!{python}
+import sys
+sys.stdin.read()
+sys.stderr.write("stub reasoner: always fails\n")
+sys.exit(3)
+"""
+
+
 class World:
     """One private machine: state, settings, a tmux server, and the CLIs."""
 
-    def __init__(self, root: Path) -> None:
+    def __init__(self, root: Path, reasoner: str | None = None) -> None:
         self.root = root
         self.name = f"collab-test-{secrets.token_hex(4)}"
         self.bin, self.stubs, self.logs = root / "bin", root / "stubs", root / "logs"
@@ -104,8 +135,20 @@ class World:
             (self.stubs / program).write_text(STUB.format(python=sys.executable, kind=kind, hang=hang,
                                                           logdir=str(self.logs)))
             (self.stubs / program).chmod(0o755)
+        # A WORKER'S REASONER, only for a world whose case is about the worker:
+        # every worker program name, as a stub that fails every turn, in a
+        # directory INSIDE the stubs directory and first on PATH. Otherwise no
+        # program name resolves to anything at all (see `guard_programs`).
+        path = f"{self.bin}:/usr/bin:/bin"
+        if reasoner == "fail":
+            self.reasoners = self.stubs / "reasoner"
+            self.reasoners.mkdir()
+            for program in agent_programs():
+                (self.reasoners / program).write_text(FAILING_REASONER.format(python=sys.executable))
+                (self.reasoners / program).chmod(0o755)
+            path = f"{self.reasoners}:{path}"
         self.env = {
-            "PATH": f"{self.bin}:/usr/bin:/bin", "HOME": str(self.home),
+            "PATH": path, "HOME": str(self.home),
             "USER": os.environ.get("USER", "tester"), "LOGNAME": os.environ.get("USER", "tester"),
             "LANG": "C.UTF-8", "TERM": "xterm-256color", "PYTHONPATH": str(SRC),
             "COLLAB_CONFIG": str(root / "config.json"), "COLLAB_STATE_DIR": str(root / "state"),
@@ -116,11 +159,46 @@ class World:
 
     # -- settings, tmux, commands -------------------------------------------------
 
-    def configure(self, team: list[dict], profiles: dict | None = None) -> None:
+    def configure(self, team: list[dict], profiles: dict | None = None, *, worker: bool = False) -> None:
         profiles = profiles if profiles is not None else {
             "codex": {"argv": [str(self.stubs / "codex")]},
             "claude-code": {"argv": [str(self.stubs / "claude")]}}
-        (self.root / "config.json").write_text(json.dumps({"team": team, "launch_profiles": profiles}))
+        # NO CONVERSATION WORKER unless the case is about it. One auto-starts
+        # for every agent and runs that agent's OWN CLI as its reasoner – the
+        # real `codex` or `claude`, on a real account. What kept it from doing
+        # so in these worlds was only that ~/.local/bin is not on the World's
+        # PATH. Machine scope (the settings file's top level), so it binds
+        # every agent's daemon; a world that does want a worker gets the
+        # failing stub reasoner (`World(reasoner="fail")`), never a real one.
+        (self.root / "config.json").write_text(json.dumps(
+            {"team": team, "launch_profiles": profiles, "worker_auto_start": worker}))
+
+    def guard_programs(self) -> None:
+        """FAIL, before anything starts, if an agent or reasoner program name
+        resolves on this world's PATH to anything outside its own stubs."""
+        stubs = self.stubs.resolve()
+        found = {}
+        for program in sorted(agent_programs()):
+            where = shutil.which(program, path=self.env["PATH"])
+            if where and not Path(where).resolve().is_relative_to(stubs):
+                found[program] = where
+        if found:
+            pytest.fail(f"a real agent CLI is reachable from this test world's PATH: {found}")
+
+    def real_programs(self) -> dict[int, str]:
+        """Live processes of this world running an agent program from OUTSIDE its
+        stubs – by the first two argv words (a script is `node …/codex` or
+        `python …/codex`). Read from /proc, never signalled."""
+        stubs, names, found = str(self.stubs.resolve()), agent_programs(), {}
+        for pid, _ in self.processes().items():
+            try:
+                argv = Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0")[:2]
+            except OSError:
+                continue
+            for word in (a.decode(errors="replace") for a in argv if a):
+                if Path(word).name in names and not os.path.realpath(word).startswith(stubs):
+                    found[pid] = " ".join(a.decode(errors="replace") for a in argv)
+        return found
 
     def tmux(self, *args: str, check: bool = True) -> str:
         return subprocess.run(["tmux", "-L", self.name, "-f", "/dev/null", *args], env=self.env,
@@ -258,7 +336,12 @@ class World:
         raise AssertionError(f"timed out after {seconds:g} s waiting for {what}; last={last!r}")
 
     def teardown(self) -> list[str]:
-        """Stop the world through its own doors; REPORT, never pattern-kill, what remains."""
+        """Stop the world through its own doors; REPORT, never pattern-kill, what remains.
+
+        A real agent program this world ran is reported whether or not it is
+        still running when the rest has stopped: seen at the start of
+        teardown, named in the result."""
+        real = [f"{pid}: REAL AGENT PROGRAM {cmd}" for pid, cmd in self.real_programs().items()]
         for session in self.sessions():
             code = f"from collab.client.station_ipc import StationClient as S; S.connect({session!r}).stop()"
             subprocess.run([sys.executable, "-c", code], env=self.env, capture_output=True, timeout=30)
@@ -278,12 +361,16 @@ class World:
         while self.processes() and time.monotonic() < until:
             time.sleep(0.2)
         (Path(f"/tmp/tmux-{os.getuid()}") / self.name).unlink(missing_ok=True)
-        return [f"{pid}: {cmd}" for pid, cmd in self.processes().items()]
+        real += [f"{pid}: REAL AGENT PROGRAM {cmd}" for pid, cmd in self.real_programs().items()
+                 if f"{pid}: REAL" not in " ".join(real)]
+        return real + [f"{pid}: {cmd}" for pid, cmd in self.processes().items()]
 
 
-def _world(tmp_path_factory, name: str, team: list[dict], profiles: dict | None = None) -> World:
-    world = World(tmp_path_factory.mktemp(name))
-    world.configure(team, profiles)
+def _world(tmp_path_factory, name: str, team: list[dict], profiles: dict | None = None,
+           *, reasoner: str | None = None) -> World:
+    world = World(tmp_path_factory.mktemp(name), reasoner=reasoner)
+    world.configure(team, profiles, worker=reasoner is not None)
+    world.guard_programs()
     world.start_server()
     version = world.collab("--version")
     from collab import __version__
@@ -409,7 +496,21 @@ def test_5b_the_brought_teammates_brief_is_delivered_once(team):
     text appears there too — that is the request, not a delivery."""
     helper_pid = int(team.marked()["helper"]["pid"])
     delivered = '"text": "brief: check T1"'
-    team.wait(lambda: delivered in team.stub_logs().get(helper_pid, ""), "the brief in the helper's pane", 15)
+    # AT THE WAKER'S PACE, read from the helper's own wake configuration: a
+    # `settle` before the first notice, then at most one per `min_gap`. The
+    # earlier 15 s held only because the conversation worker, auto-started
+    # and failing at once for want of a reasoner, sent its own notice first;
+    # with the worker off in every world (`World.configure`) the agent's
+    # ordinary wake is what delivers, and it takes its settle.
+    home, session = _home_of(team, "helper")
+    wake = home / "sessions" / session / "wake"
+    pace = json.loads((wake / "config.json").read_text())
+    try:
+        last = json.loads((wake / "state.json").read_text()).get("delivered_at") or 0.0
+    except FileNotFoundError:
+        last = 0.0
+    bound = max(pace["settle"], last + pace["min_gap"] + pace["settle"] - time.time()) + 20
+    team.wait(lambda: delivered in team.stub_logs().get(helper_pid, ""), "the brief in the helper's pane", bound)
     assert team.stub_logs()[helper_pid].count(delivered) == 1
 
 

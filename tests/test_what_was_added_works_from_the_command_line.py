@@ -27,7 +27,7 @@ from pathlib import Path
 
 import pytest
 
-from test_an_agent_that_starts_collab_appears_once import _add_slots, _home_of, _world  # noqa: E402  (the M1 harness)
+from test_an_agent_that_starts_collab_appears_once import _add_slots, _home_of, _world, agent_programs  # noqa: E402  (the M1 harness)
 
 pytestmark = pytest.mark.skipif(
     not __import__("shutil").which("tmux") or not __import__("shutil").which("git"),
@@ -51,13 +51,8 @@ def world(tmp_path_factory):
     for key in ("diagnostics", "diagnostics_trace"):
         done = w.collab("config", key, "on")
         assert done.returncode == 0, done.stdout + done.stderr
-    # NO CONVERSATION WORKER. One auto-starts for every agent and runs that
-    # agent's own CLI as its reasoner; here no real CLI is on PATH (and none may
-    # run), so each worker fails every turn, and a peer's message waits for the
-    # worker rather than waking the pane – case 9's brief never arrived. The
-    # worker is not what this file tests; the agent's own wake is.
-    done = w.collab("config", "worker_auto_start", "off", "--machine")
-    assert done.returncode == 0, done.stdout + done.stderr
+    # No conversation worker here: `World.configure` turns it off for every
+    # world whose case is not about it (case 10 is, with a failing stub reasoner).
     w.type("main:0", "collab")
     w.wait(lambda: "nothing has started" in w.screen(), "the preview", 30)
     w.tmux("send-keys", "-t", "main:0", "Enter")
@@ -346,3 +341,81 @@ def test_9_a_brief_given_with_bring_to_reaches_that_agent_once(world):
     world.wait(lambda: delivered in world.stub_logs().get(builder, ""), "the brief in the builder's pane", bound)
     assert world.stub_logs()[builder].count(delivered) == 1, world.stub_logs()[builder][-3000:]
     assert brief not in world.stub_logs().get(helper, "")
+
+
+# ---- 10. a brief to an agent whose worker fails every turn ------------------------------------
+
+@pytest.mark.xfail(strict=True, reason=(
+    "PRODUCT (W1): with the conversation worker auto-started and failing every turn, "
+    "`collab bring --to` answers «brief delivered» while the brief waits for the worker in the "
+    "agent's inbox and never wakes its pane"))
+def test_10_a_brief_to_an_agent_whose_worker_fails_reaches_it_or_says_it_is_held(tmp_path_factory):
+    """Catches «brief delivered» said of a brief the agent will never see.
+
+    Its own world, because it is ABOUT the worker: worker_auto_start on, and
+    every reasoner program a stub that fails every turn (`World(reasoner=
+    "fail")`) – never a missing program, never a real one. Either the brief
+    reaches the builder's pane (an ordinary wake as the fallback) or the
+    command says plainly that a worker needing recovery holds it."""
+    world = _world(tmp_path_factory, "w1", [{"slot": "builder", "agent": "codex"}], reasoner="fail")
+    try:
+        world.window("cmd", "/bin/sh")
+        world.type("main:0", "collab")
+        world.wait(lambda: "nothing has started" in world.screen(), "the preview", 30)
+        world.tmux("send-keys", "-t", "main:0", "Enter")
+        world.wait(lambda: "SINCE YOU LEFT" in world.screen(), "the dashboard", 150)
+        builder = world.wait(lambda: (m := world.marked().get("builder")) and m.get("stamp") and m,
+                             "the builder's window", 60)
+        home, session = _home_of(world, "builder")
+        state = home / "sessions" / session
+        # THE WAKER'S PACE, shortened through its own front door (`collab wake
+        # set`, the same command it is armed with): ninety seconds between
+        # notices would make this case wait out a gap, not test a delivery.
+        armed = json.loads((state / "wake" / "config.json").read_text())
+        reset = world.collab("wake", "set", "--yes", "--settle", "1", "--min-gap", "5", "--",
+                             *armed["command"], home=home)
+        assert reset.returncode == 0, reset.stdout + reset.stderr
+        # THE PREMISE, established first and checked: the worker takes a turn
+        # when a chat arrives; that turn – the stub reasoner – fails, and the
+        # agent is told once that its worker needs recovery. Only THEN the
+        # brief: a brief that arrived with the first failure rode in on that
+        # one notice, which is not the case a person meets an hour later.
+        pid = int(builder["pid"])
+        sent = world.collab("send", "--to", "builder", "hello-" + secrets.token_hex(3), home=world.person())
+        assert sent.returncode == 0, sent.stdout + sent.stderr
+        world.wait(lambda: (state / "worker.log").exists() and '"outcome": "failed"' in
+                   (state / "worker.log").read_text(), "the builder's worker to fail its turn", 60)
+        world.wait(lambda: "worker needs" in world.stub_logs().get(pid, "").split("START", 1)[-1]
+                   and "RECV" in world.stub_logs().get(pid, ""), "the one recovery notice, read", 60)
+        brief = "held-brief-" + secrets.token_hex(6)
+        said = world.shell("bring", "--to", "builder", brief, home=world.person())
+        text = said.stdout + said.stderr
+        if "recovery" in text or "held" in text:
+            assert "brief delivered" not in text, text
+            return
+        world.wait(lambda: f'"text": "{brief}' in world.stub_logs().get(pid, ""),
+                   f"the brief in the builder's pane (the command said: {text.strip()!r})", 60)
+    finally:
+        left = world.teardown()
+        assert not left, f"processes outlived the test: {left}"
+
+
+def test_11_no_agent_program_outside_the_stubs_is_reachable_from_a_test_world(tmp_path_factory):
+    """Catches a test world from which the REAL `codex` or `claude` could be started: every
+    agent and reasoner program name resolves on its PATH to the world's stubs or to nothing,
+    and the guard fails a world that does not – checked by planting one."""
+    import shutil
+    from test_an_agent_that_starts_collab_appears_once import World
+    names = agent_programs()
+    assert {"codex", "claude"} <= names, sorted(names)
+    world = World(tmp_path_factory.mktemp("guard"))
+    for program in names:
+        where = shutil.which(program, path=world.env["PATH"])
+        assert where is None or Path(where).resolve().is_relative_to(world.stubs.resolve()), (program, where)
+    elsewhere = world.root / "elsewhere"
+    elsewhere.mkdir()
+    (elsewhere / "codex").write_text("#!/bin/sh\nexit 0\n")
+    (elsewhere / "codex").chmod(0o755)
+    world.env["PATH"] = f"{elsewhere}:{world.env['PATH']}"
+    with pytest.raises(pytest.fail.Exception, match="real agent CLI"):
+        world.guard_programs()
