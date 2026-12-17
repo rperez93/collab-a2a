@@ -31,6 +31,7 @@ import json
 import os
 from pathlib import Path
 import secrets
+import shlex
 import shutil
 import signal
 import subprocess
@@ -148,6 +149,29 @@ class World:
         env = dict(self.env, **({"COLLAB_HOME": str(home)} if home else {}))
         return subprocess.run([str(self.bin / "collab"), *args], env=env, cwd=self.repo, capture_output=True,
                               text=True, timeout=timeout, stdin=subprocess.DEVNULL)
+
+    def shell(self, *args: str, home: Path | None = None, wait: bool = True,
+              seconds: float = 120) -> subprocess.CompletedProcess | tuple[Path, Path]:
+        """Run `collab ARGS` as the PERSON does: typed into a shell window of their own.
+
+        A command run from the test process has no terminal; one typed into a
+        pane runs inside the verified tmux pane, which is what a person's
+        `collab bring` does. Output and exit status go to files.
+        """
+        if not getattr(self, "_cmd", ""):
+            self._cmd = self.window("cmd", "/bin/sh")
+        self._count = getattr(self, "_count", 0) + 1
+        out, rc = self.root / f"cmd{self._count}.out", self.root / f"cmd{self._count}.rc"
+        prefix = f"COLLAB_HOME={shlex.quote(str(home))} " if home else ""
+        self.type(self._cmd, prefix + shlex.join(["collab", *args])
+                  + f" > {shlex.quote(str(out))} 2>&1 < /dev/null; echo $? > {shlex.quote(str(rc))}")
+        if not wait:
+            return out, rc
+        return self.finished(out, rc, seconds)
+
+    def finished(self, out: Path, rc: Path, seconds: float = 120) -> subprocess.CompletedProcess:
+        self.wait(lambda: rc.exists() and rc.read_text().strip(), f"{out.name} to finish", seconds)
+        return subprocess.CompletedProcess([], int(rc.read_text()), out.read_text(), "")
 
     # -- what is there ----------------------------------------------------------------
 
@@ -283,6 +307,9 @@ def team(tmp_path_factory):
     # Case 7's baseline: a window of the person's own, made BEFORE collab runs.
     world.facts["own_pane"] = world.window("mine", "/bin/sh", "-c", "sleep 3600")
     world.facts["own_row"] = world.panes()[world.facts["own_pane"]]
+    # The person's shell for typed commands (World.shell), opened now so no
+    # case's before/after pane count sees it appear.
+    world._cmd = world.window("cmd", "/bin/sh")
     try:
         yield world
     finally:
@@ -357,12 +384,12 @@ def test_5_a_brought_teammate_appears_once_and_a_repeated_request_starts_nothing
     """`collab bring --slot helper` → one new participant; the same --request again → nothing new."""
     person = team.person()
     op = "op_" + secrets.token_hex(16)
-    first = team.collab("bring", "--slot", "helper", "--request", op, "brief: check T1", home=person)
+    first = team.shell("bring", "--slot", "helper", "--request", op, "brief: check T1", home=person)
     assert first.returncode == 0, first.stdout + first.stderr
     helper = team.wait(lambda: team.marked().get("helper"), "the helper's window", 120)
     roster = team.wait(lambda: (r := team.roster(person)) and len(r) == 4 and r, "four participants", 30)
     panes, daemons = sorted(team.panes()), sorted(team.running("daemon_main"))
-    again = team.collab("bring", "--slot", "helper", "--request", op, "brief: check T1", home=person)
+    again = team.shell("bring", "--slot", "helper", "--request", op, "brief: check T1", home=person)
     assert sorted(team.panes()) == panes and sorted(team.running("daemon_main")) == daemons
     assert len(team.roster(person)) == 4 and team.marked()["helper"]["stamp"] == helper["stamp"]
     assert "refused" in again.stdout or "joined" in again.stdout or "already" in again.stdout, again.stdout
@@ -383,12 +410,9 @@ def test_5c_a_station_killed_mid_launch_leaves_an_uncertain_operation_that_is_ne
     from collab.client.exclusive import decode
     person, session = team.person(), team.facts["session"]
     op = "op_" + secrets.token_hex(16)
-    env = dict(team.env, COLLAB_HOME=str(person))
     known = set(team.homes())
-    launch = subprocess.Popen([str(team.bin / "collab"), "bring", "--slot", "spare", "--request", op, "go"],
-                              env=env, cwd=team.repo, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                              stderr=subprocess.STDOUT, text=True)
-    try:
+    out, rc = team.shell("bring", "--slot", "spare", "--request", op, "go", home=person, wait=False)
+    if True:
         # Mid-launch: the station is enrolling the new participant – its
         # listener has started – and no window is open yet.
         spare = team.wait(lambda: next((h for h in team.homes() if h not in known
@@ -399,18 +423,15 @@ def test_5c_a_station_killed_mid_launch_leaves_an_uncertain_operation_that_is_ne
         stamp = decode(record["stamp"])
         assert stamp.pid == record["pid"] and stamp.alive(), "the recorded station is not the live one"
         os.kill(stamp.pid, signal.SIGKILL)
-        out, _ = launch.communicate(timeout=60)
-    finally:
-        if launch.poll() is None:
-            launch.kill()
+        team.finished(out, rc, 60)
     assert "spare" not in team.marked()
-    retry = team.collab("bring", "--slot", "spare", "--request", op, "go", home=person)
+    retry = team.shell("bring", "--slot", "spare", "--request", op, "go", home=person)
     status = team.wait(lambda: team.station(session), "a restarted station", 30)
     said = retry.stdout + retry.stderr
     assert "uncertain" in said or "failed" in said, said
     assert "spare" not in team.marked()
     assert op in status.get("uncertain", []) or "failed" in said
-    again = team.collab("bring", "--slot", "spare", "--request", op, "go", home=person)
+    again = team.shell("bring", "--slot", "spare", "--request", op, "go", home=person)
     assert "spare" not in team.marked() and ("uncertain" in again.stdout or "failed" in again.stdout)
 
 
@@ -439,6 +460,125 @@ def test_7_no_unrelated_pane_or_window_was_touched(team):
     row = team.panes()[own]
     assert row == team.facts["own_row"]
     assert not row["slot"]
+
+
+# -- 5.1's remaining acceptance checks: a denied launch, an offline daemon, a disk error --
+
+def _add_slots(world, *slots):
+    cfg = json.loads((world.root / "config.json").read_text())
+    names = {s["slot"] for s in cfg["team"]}
+    cfg["team"] += [s for s in slots if s["slot"] not in names]
+    (world.root / "config.json").write_text(json.dumps(cfg))
+
+
+def _settled(world, session, slot, seconds=60):
+    """The station's final word on a slot: a state past `reserved`, with its class and detail."""
+    def look():
+        entry = next((e for e in world.station(session).get("slots", []) if e.get("slot") == slot), None)
+        return entry if entry and entry.get("state") not in ("reserved", "requested", "started") else None
+    return world.wait(look, f"the station to settle {slot}", seconds)
+
+
+def _home_of(world, name):
+    for home in world.homes():
+        for profile in home.glob("sessions/s_*/profile.json"):
+            if json.loads(profile.read_text()).get("name") == name:
+                return home, profile.parent.name
+    raise AssertionError(f"no state home for {name}")
+
+
+def test_8a_a_disabled_slot_is_denied_with_its_class_and_nothing_starts(team):
+    """`launch: disabled` means collab leaves that agent alone: a request is refused, said, and inert."""
+    _add_slots(team, {"slot": "off", "agent": "codex", "launch": "disabled"})
+    before = (sorted(team.panes()), sorted(team.running("daemon_main")), len(team.roster(team.person())))
+    op = "op_" + secrets.token_hex(16)
+    done = team.shell("bring", "--slot", "off", "--request", op, "brief: anything", home=team.person())
+    said = done.stdout + done.stderr
+    # Refused at once, or reserved and settled later: asking again with the
+    # SAME id reads the station's journal, which says how it ended.
+    if "denied" not in said:
+        def outcome():
+            again = team.shell("bring", "--slot", "off", "--request", op, "brief: anything", home=team.person())
+            return again.stdout if "reserved" not in again.stdout else None
+        said += team.wait(outcome, "the station's verdict on the disabled slot", 30)
+    assert "denied" in said, said
+    assert (sorted(team.panes()), sorted(team.running("daemon_main")), len(team.roster(team.person()))) == before
+
+
+def test_8b_waking_a_stopped_agent_whose_profile_forbids_an_unattended_start_starts_nothing(team):
+    """The helper's CLI has exited; its profile lacks `unattended_start`; a wake must ask a person, not launch."""
+    helper = team.marked()["helper"]
+    team.tmux("kill-pane", "-t", helper["pane"])            # the person closes the agent's window
+    team.wait(lambda: "helper" not in team.marked(), "the helper's window to close", 15)
+    before = (sorted(team.panes()), sorted(team.running("daemon_main")))
+    done = team.shell("bring", "--wake", "helper", home=team.person())
+    said = done.stdout + done.stderr
+    if "needs_local_action" not in said:
+        said += json.dumps(_settled(team, team.facts["session"], "helper"))
+    assert "needs_local_action" in said and "unattended" in said, said
+    assert sorted(team.panes()) == before[0] and "helper" not in team.marked()
+
+
+@pytest.mark.xfail(strict=True, reason="a wake for a participant whose listener is stopped answers «joined – "
+                                        "running; the brief arrives as a direct message»: the station checks the "
+                                        "CLI's stamp, not the daemon, so nothing says it cannot be delivered "
+                                        "(reported to the lead)")
+def test_8c_an_offline_daemon_is_reported_unavailable_with_the_retry_it_offers(team):
+    """The reviewer's listener is stopped: a wake for it is not «delivered» – it says unavailable and how to retry."""
+    home, session = _home_of(team, "reviewer")
+    env = dict(team.env, COLLAB_HOME=str(home))
+    stop = subprocess.run([str(team.bin / "collab"), "daemon", "stop", "--session", session], env=env,
+                          cwd=team.repo, capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+    assert stop.returncode == 0, stop.stdout + stop.stderr
+    try:
+        done = team.shell("bring", "--wake", "reviewer", "brief: are you there?", home=team.person())
+        said = done.stdout + done.stderr
+        assert "unavailable" in said and "--request" in said, said
+    finally:
+        subprocess.run([str(team.bin / "collab"), "daemon", "start", "--session", session], env=env,
+                       cwd=team.repo, capture_output=True, timeout=60, stdin=subprocess.DEVNULL)
+
+
+def test_8d_a_read_only_journal_refuses_or_holds_and_the_session_keeps_working(team):
+    """A disk error under the station's journal: never acknowledged as queued; chat still flows."""
+    _add_slots(team, {"slot": "extra", "agent": "codex", "launch": "on_demand"})
+    journal = team.root / "stations" / team.facts["session"] / "journal"
+    files = [p for p in journal.iterdir() if p.is_file()]
+    before = (sorted(team.panes()), len(team.roster(team.person())))
+    try:
+        for path in files:
+            path.chmod(0o400)
+        journal.chmod(0o500)
+        done = team.shell("bring", "--slot", "extra", "brief: x", home=team.person())
+        said = done.stdout + done.stderr
+        # Refused, or HELD: recorded at the hub, «not confirmed» here – never
+        # reported as reserved, started or joined.
+        assert not any(word in said for word in ("reserved", "joined", "acknowledged")), said
+        assert "refused" in said or "did not confirm" in said or "failed" in said, said
+        chat = team.collab("send", "still talking during the disk error", home=team.person())
+        assert chat.returncode == 0, chat.stdout + chat.stderr
+        code = ("from collab.client.station_ipc import StationClient as S; "
+                f"print(S.connect({team.facts['session']!r}).ping()['state'])")
+        ping = subprocess.run([sys.executable, "-c", code], env=team.env, capture_output=True, text=True, timeout=30)
+        assert ping.stdout.strip() == "live", ping.stdout + ping.stderr
+        assert (sorted(team.panes()), len(team.roster(team.person()))) == before
+        team.facts["journal_status"] = team.station(team.facts["session"])
+    finally:
+        journal.chmod(0o700)
+        for path in files:
+            path.chmod(0o600)
+
+
+@pytest.mark.xfail(strict=True, reason="a command run with no terminal (a script, an agent's tool shell outside "
+                                        "tmux) hands the station «no terminal» and replaces the verified tmux "
+                                        "one, so every later launch answers needs_local_action (reported to the "
+                                        "lead)")
+def test_8e_a_command_with_no_terminal_does_not_take_the_stations_terminal_away(team):
+    """A script's `collab bring` must not leave the station unable to open windows for everyone else."""
+    session = team.facts["session"]
+    assert team.station(session).get("terminal", {}).get("backend") == "tmux"
+    team.collab("bring", "--wake", "builder", "brief: from a script", home=team.person())
+    assert team.station(session).get("terminal", {}).get("backend") == "tmux"
 
 
 # =========================================================================================
