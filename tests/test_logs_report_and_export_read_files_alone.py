@@ -72,3 +72,27 @@ def test_the_plain_command_does_not_swallow_flags_it_does_not_read(nowhere, caps
     """`collab logs --since 2h` printing the usual tail would look like an answer."""
     assert _run(["logs", "--since", "2h"]) == 2
     assert "collab logs report" in capsys.readouterr().out
+
+
+def test_with_no_path_the_stations_records_are_read_beside_the_sessions(tmp_path, monkeypatch):
+    """The station's half of a launch is what says how it ended; without it every launch looks unfinished."""
+    from collab import log_report
+    from collab.client import station_ipc
+    session, station = tmp_path / "session", tmp_path / "station"
+    session.mkdir()
+    station.mkdir()
+    profile = type("P", (), {"dir": session, "session_id": "s_1"})()
+    monkeypatch.setattr(cli, "_optional_profile", lambda args: profile)
+    monkeypatch.setattr(cli, "DaemonPaths", lambda directory: type("D", (), {"root": directory})())
+    monkeypatch.setattr(station_ipc, "station_dir", lambda session_id, create=True: station)
+    read = []
+    monkeypatch.setattr(log_report, "run", lambda paths, **kw: read.extend(paths) or 0)
+    assert _run(["logs", "report"]) == 0
+    assert read == [str(session), str(station)]
+    # A session with no station on this machine reads its own records and invents no directory.
+    read.clear()
+    absent = tmp_path / "no-station"
+    monkeypatch.setattr(station_ipc, "station_dir", lambda session_id, create=True: absent)
+    assert _run(["logs", "report"]) == 0
+    assert read == [str(session)] and not absent.exists()
+

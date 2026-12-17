@@ -7702,6 +7702,16 @@ def _logs_from_files(args: argparse.Namespace) -> int:
             warn("no session in this checkout; name the diagnostics directory or export file to read")
             return 1
         paths = [str(DaemonPaths(profile.dir).root)]
+        # AND THE STATION'S. It keeps its records in its own directory — it
+        # serves the whole machine's side of a session, not one participant —
+        # and those are the half of a launch's trace that says what happened
+        # to it. Reading this session's alone showed every launch as submitted
+        # and never finished. Looked for, never created.
+        with contextlib.suppress(Exception):
+            from .client.station_ipc import station_dir
+            beside = station_dir(profile.session_id, create=False)
+            if beside.is_dir():
+                paths.append(str(beside))
     if args.action == "export":
         return log_export.run(paths, since_seconds=since, output=args.output)
     if args.output:

@@ -153,10 +153,9 @@ here yet is said at the end.
   outcomes, latencies and ranked findings without a running session or a
   model, ordering events across machines by their causal links and never by
   comparing two clocks; `collab logs export` writes them as one bounded file
-  to hand over. The station writes its records in its own directory
-  (`stations/<session>/diagnostics/` beside the global config): give `collab
-  logs report` that path as well as the session's. Goal, review and
-  scheduling records follow with those features.
+  to hand over. With no path given, both read this session's records and
+  this machine's station's. Goal, review and scheduling records follow with
+  those features.
 
 **Changed behaviour to know about before you upgrade:** in sessions created by
 2.5.0, a task is done when verified, not when reported – and a participant
