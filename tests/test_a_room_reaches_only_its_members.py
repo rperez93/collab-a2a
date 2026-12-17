@@ -293,3 +293,17 @@ def test_a_reported_activity_does_not_name_a_private_task(client, room):
     said = client.get("/ext/collab/v1/history", headers=_headers(room["dave"]["token"])).text
     roster = client.get("/ext/collab/v1/participants", headers=_headers(room["dave"]["token"])).text
     assert room["task"]["id"] not in said and room["task"]["id"] not in roster
+
+
+
+def test_a_late_member_gets_the_rooms_files_from_their_arrival_on(client, room):
+    """Messages were filtered from a member's arrival; files were not. Now the
+    two agree: a file shared before you were let in is not yours to fetch."""
+    _post(client, room["bob"], "/ext/collab/v1/rooms/members", {"room": "secret", "add": ["dave"]})
+    files = client.get("/ext/collab/v1/files", headers=_headers(room["dave"]["token"])).text
+    assert CANARY not in files
+    later = client.post("/ext/collab/v1/files", headers=_headers(room["bob"]["token"]),
+                        params={"room": "secret"},
+                        files={"file": ("after.txt", io.BytesIO(b"y"), "text/plain")})
+    assert later.status_code == 200
+    assert "after.txt" in client.get("/ext/collab/v1/files", headers=_headers(room["dave"]["token"])).text

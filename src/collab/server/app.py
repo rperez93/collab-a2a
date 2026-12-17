@@ -1688,8 +1688,17 @@ def create_app(
     def _may_touch(record: dict[str, Any], who: str) -> bool:
         """Stored principals survive renames; unresolved private rows deny access."""
         if not record["recipient"]:
-            # A ROOM file — everyone's, unless the room is private (S2.8).
-            return store.may_read_room(record.get("room"), who)
+            # A ROOM file — everyone's, unless the room is private (S2.8). And
+            # in a private room, only from the member's arrival on, as its
+            # messages are: a member added later read none of what was said
+            # before, and could still download what was SHARED before.
+            room = record.get("room")
+            if not store.may_read_room(room, who):
+                return False
+            if room in store.private_rooms():
+                since = store.member_since(room, who)
+                return since is not None and float(record.get("created_at") or 0) >= since
+            return True
         return who in (record.get("recipient_id"), record.get("sender_id"))
 
     def _download_url(file_id: str) -> str:

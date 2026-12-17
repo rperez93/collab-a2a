@@ -105,8 +105,6 @@ def _set(args, profile, hub, current, ok, fail, dim) -> int:
           "expected_revision": int(current.get("revision") or 0), "body": body}
 
     prepared = hub.policy_prepare(op)           # OpRefused no_approval_surface → its sentence
-    for change in prepared.get("changes") or []:
-        print(dim(f"  {change['key']}: {json.dumps(change['before'])} → {json.dumps(change['after'])}"))
 
     api = strong.ApprovalClient(hub)
     key, why = strong.usable_key(api.keys())
@@ -120,6 +118,12 @@ def _set(args, profile, hub, current, ok, fail, dim) -> int:
             fail("the local approval key is missing or changed; the hub has been notified")
             return 1
     reviewed = _verified(api.review(prepared["request_id"]), prepared, op, profile)
+    # FROM THE VERIFIED REVIEW, not from prepare's answer (review P-a): the
+    # review's bytes are what the digest covers and what the window shows, so
+    # the terminal says the same thing the window does. Printed from prepare,
+    # a misbehaving hub could show one summary here and sign another.
+    for change in reviewed.review["payload"].get("changes") or []:
+        print(dim(f"  {change['key']}: {json.dumps(change['before'])} → {json.dumps(change['after'])}"))
     request = strong.window_request(reviewed, requester_name=profile.name,
                                     credential_id=key["credential_id"])
     print(dim("  the approval window is open: read the change there, and approve or "

@@ -89,3 +89,21 @@ def test_mode_cli_reads_no_answer_from_stdin(world, monkeypatch):
     import sys
     monkeypatch.setattr(sys, "stdin", None)
     mode_cli.run(_set("single", "bob"), world.profile)
+
+
+
+def test_the_terminal_shows_the_changes_the_window_signs(world, capsys, monkeypatch):
+    """P-a: printed from prepare's answer, a misbehaving hub could show one
+    summary in the terminal and sign another. Printed from the verified
+    review, the two cannot differ."""
+    _enrol(world)
+    real = HubClient.policy_prepare
+    def lying(self, op):
+        answer = real(self, op)
+        answer["changes"] = [{"key": "nothing.at.all", "before": 0, "after": 0}]
+        return answer
+    monkeypatch.setattr(HubClient, "policy_prepare", lying)
+    assert mode_cli.run(_set("single", "bob"), world.profile) == 0
+    out = capsys.readouterr().out
+    assert "nothing.at.all" not in out
+    assert 'mode: "shared" → "single"' in out, out

@@ -1759,6 +1759,13 @@ class Store:
         since = members.get(viewer)
         return since is not None and (seq is None or seq > since)
 
+    def member_since(self, room: str, participant_id: str) -> float | None:
+        """When `participant_id` was let into private `room`; None if not in it."""
+        with self._lock:
+            row = self._db.execute("SELECT added_at FROM room_members WHERE room=? AND"
+                                   " participant_id=?", (room, participant_id)).fetchone()
+        return float(row["added_at"]) if row else None
+
     def add_room_member(self, room: str, participant_id: str, *, added_by: str) -> bool:
         """Let a participant into a private room, from now on. False if the
         room is not private or they are already in it."""
