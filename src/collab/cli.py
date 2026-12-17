@@ -6802,9 +6802,10 @@ def cmd_worker(args: argparse.Namespace) -> int:
                     config["command"] = json.loads(args.worker_command)
                 except json.JSONDecodeError as exc:
                     raise ValueError("--command must be a JSON argv array") from exc
-            store.configure(config)
+            chosen = store.configure(config)
             onboard.ensure_daemon(profile)
-            ok("collaboration worker enabled; the listener owns its lifecycle")
+            ok(f"collaboration worker enabled on {chosen['agent']}, this participant's own coding agent;"
+               " the listener owns its lifecycle")
             from .worker import no_worker
             if no_worker():
                 warn("COLLAB_NO_WORKER is set: a listener started from this environment runs no worker")
@@ -6911,7 +6912,10 @@ def cmd_worker(args: argparse.Namespace) -> int:
                 return 2
             store.answer(args.decision_id, args.text, verbatim=verbatim, notify_to=to, notify_room=room)
             # Queued: the durable outbox delivers it; nothing was sent yet.
-            if record.get("local_only"):
+            if record.get("held_notice"):
+                ok("hold notice acknowledged; the worker stays held until it is started on this "
+                   "participant's own coding agent or turned off")
+            elif record.get("local_only"):
                 ok("recovery noted locally; the quarantined answer remains held and was not sent")
             else:
                 ok(f"queued for {('@' + said(to)) if to else ('#' + said(room))} verbatim" if verbatim
@@ -9451,10 +9455,19 @@ Esc cancels a draft, q quits. Editor commands run without a shell.""")
         add_session_flag(wp)
         wp.set_defaults(func=cmd_worker)
         if action == "start":
-            wp.add_argument("--agent", required=True, choices=("codex", "claude", "agy", "opencode", "cursor", "command"))
+            # R3.8: the worker runs on the participant's own coding agent. The
+            # flag may only NAME that agent's provider (omitted, it is chosen);
+            # any other is refused by Store.configure, and `command` is gone
+            # from the choices because a custom command is never the
+            # participant's own CLI. `--command` stays parseable so the
+            # refusal can say why, rather than argparse saying «unrecognized».
+            wp.add_argument("--agent", default="", choices=("codex", "claude", "agy", "opencode", "cursor"),
+                            help="this participant's own coding agent's provider; omitted, it is detected. "
+                                 "Any other provider is refused")
             wp.add_argument("--model", help="pin model id; omission follows worker_PROVIDER_model from collab config")
             wp.add_argument("--scope", required=True, help="explicit authority delegated to the conversation worker")
-            wp.add_argument("--command", dest="worker_command", help="with --agent command: JSON argv array; reads a JSON turn on stdin")
+            wp.add_argument("--command", dest="worker_command",
+                            help="retired: a custom command worker is refused; the worker runs on the participant's own coding agent")
         elif action == "reply":
             wp.add_argument("decision_id")
             wp.add_argument("text")

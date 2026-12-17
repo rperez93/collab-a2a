@@ -36,6 +36,9 @@ import pytest
 
 from collab import logcap
 
+# R3.8: the worker runs on its participant's own CLI; this participant is Claude Code.
+pytestmark = pytest.mark.usefixtures("claude_code_participant")
+
 
 @pytest.fixture(autouse=True)
 def _close_the_writers_a_test_made(monkeypatch):
@@ -438,9 +441,11 @@ def _worker_log(tmp_path) -> str:
 def _configure(service, tmp_path):
     from collab import worker
 
+    from worker_harness import claude_running
+
+    claude_running(tmp_path, [sys.executable, "-c", "print('{}')"])
     worker.Store(service.root).configure({
-        "agent": "command", "scope": "Coordinate the agreed API.",
-        "command": [sys.executable, "-c", "print('{}')"]})
+        "agent": "claude", "scope": "Coordinate the agreed API."})
 
 
 def _incoming(service, seq, text, sender="bob"):
@@ -596,8 +601,7 @@ async def test_a_turn_whose_generation_moved_is_cancelled(conversation, tmp_path
 
     async def provider(*args, **kwargs):
         worker.Store(service.root).configure({
-            "agent": "command", "scope": "A different scope.",
-            "command": [sys.executable, "-c", "print('{}')"]})
+            "agent": "claude", "scope": "A different scope."})
         return {"summary": "s", "replies": [], "escalations": []}
 
     monkeypatch.setattr("collab.worker_runtime.run_turn", provider)

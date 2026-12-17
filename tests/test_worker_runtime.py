@@ -447,7 +447,7 @@ def test_exit_patterns_do_not_misfire_and_waits_are_capped():
     assert classify_exit(b"rate limited; try again in 30 min") == ("rate_limit", 1800.0)
 
 
-def test_a_new_configuration_may_escalate_the_same_failure_again(tmp_path):
+def test_a_new_configuration_may_escalate_the_same_failure_again(tmp_path, claude_code_participant):
     from collab import worker
     store = worker.Store(tmp_path)
     store.configure({"agent": "claude", "scope": "Coordinate"})
@@ -470,7 +470,7 @@ def test_ordinary_words_containing_log_in_are_not_auth_failures():
 
 
 
-def test_answering_the_failure_decision_lets_the_next_failure_escalate(tmp_path):
+def test_answering_the_failure_decision_lets_the_next_failure_escalate(tmp_path, claude_code_participant):
     from collab import worker
     store = worker.Store(tmp_path)
     store.configure({"agent": "claude", "scope": "Coordinate"})

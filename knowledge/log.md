@@ -228,3 +228,9 @@ polling is cancellable and bounded. The pin remains unchanged.
   (#149, #200), the tmux pane and pending decisions (#115), proxy
   operation docs (#194, #199), and receiver consent for remote prompts and
   goals by strong approval (#213). The pin is unchanged.
+
+- **Update (later than the pin, R3.8)**: The conversation worker runs only on
+  its participant's own coding agent, recorded in `worker.db` at enrolment. A
+  configuration for another agent, a custom command, or a `worker_agent`
+  naming another agent is held with one notice rather than switched. Recorded
+  in [the wake page](collaboration/wake.md); the pin is unchanged.

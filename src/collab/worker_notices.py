@@ -59,6 +59,9 @@ def _due(root: Path, now: float):
     # has waited long enough that a compaction may have lost it.
     pending = [r for r in state["pending"] if not r.get("awaiting_human")
                or now - float(r.get("awaiting_since") or now) > AWAITING_REMIND]
+    # A worker hold (R3.8) is told ONCE: after the doorbell has carried it, it
+    # stays in `collab worker pending` but never rings again by itself.
+    pending = [r for r in pending if not (r.get("held_notice") and r.get("announced"))]
     error = state["error"]
     if not pending and not error:
         return None
@@ -130,7 +133,8 @@ def claim(root: Path, *, now: float | None = None, repeat: float | None = None,
             if now - prior["delivered_at"] < gap:
                 return None
         token = uuid.uuid4().hex
-        prior.update(token=token, lease_until=now + lease, claimed_fingerprint=fingerprint)
+        prior.update(token=token, lease_until=now + lease, claimed_fingerprint=fingerprint,
+                     claimed_once=[r["id"] for r in pending[:3] if r.get("held_notice")])
         _save(db, prior)
         return {"token": token, "text": text}
 
@@ -141,10 +145,13 @@ def commit(root: Path, token: str, *, now: float | None = None) -> bool:
         state = _load(db)
         if state.get("token") != token:
             return False
+        once = state.pop("claimed_once", [])
         state.update(fingerprint=state.pop("claimed_fingerprint"), delivered_at=now,
                      token="", lease_until=0)
         _save(db, state)
-        return True
+    if once:
+        Store(root).announce(once)
+    return True
 
 
 def release(root: Path, token: str) -> None:

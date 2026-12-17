@@ -267,6 +267,22 @@ class Conversation:
                     and any(not r.get("identity_quarantined") and r.get("retry_at", 0) <= time.time() for r in store.outbox())):
                 self.delivery = asyncio.create_task(self._flush_outbox_only(store, generation))
             return
+        if cfg and cfg.get("enabled") and store.check_hold():
+            # R3.8: a configuration that is not this participant's own CLI is
+            # HELD. No model runs — a turn already in flight is cancelled with
+            # its provider process — and the worker cursor stays put, so peer
+            # messages wait in order for a worker that may run. What the main
+            # agent itself queued is not model input and still goes out, as
+            # under COLLAB_NO_WORKER: stranding it would lose messages.
+            if self.task is not None:
+                await self.stop()
+            self.generation = None
+            if (self.daemon._http is not None
+                    and (self.delivery is None or self.delivery.done())
+                    and any(not r.get("identity_quarantined") and r.get("retry_at", 0) <= time.time()
+                            for r in store.outbox())):
+                self.delivery = asyncio.create_task(self._flush_outbox_only(store, generation))
+            return
         if not cfg or not cfg.get("enabled") or generation != self.generation:
             await self.stop()
             self.generation = generation
@@ -328,9 +344,10 @@ class Conversation:
             await asyncio.wait_for(self._coalescing_wake.wait(), timeout=COALESCE_SECONDS)
         except asyncio.TimeoutError:
             pass
-        state = worker.Store(self.root).snapshot()
+        store = worker.Store(self.root)
+        state = store.snapshot()
         if (state["generation"] != generation or not (state["config"] or {}).get("enabled")
-                or worker.no_worker()):
+                or worker.no_worker() or store.check_hold()):
             return
         await self.turn()
 
@@ -668,6 +685,10 @@ class Conversation:
         logged = None
         try:
             await self._flush(store, snapshot["generation"])
+            if store.check_hold():
+                # Before ANY commit: not the oversized-event escalation and not
+                # a cursor-only commit either. A held worker consumes nothing.
+                return
             names, identities = {}, {}
             for person in self.daemon.snapshot.get("participants", []):
                 name, ident = person.get("name"), person.get("id")
@@ -866,6 +887,14 @@ class Conversation:
                 usage.append(figures)
                 store.record_usage(figures)
 
+            # THE LAST LOOK before a provider process exists. The budget slot
+            # is already spent and logged, but a configuration that changed
+            # under this turn — a resumed worker, a participant enrolled
+            # again from another CLI — must not reach a model.
+            if store.check_hold() or (store.configuration() or {}).get("agent") != cfg["agent"]:
+                self._log_turn(logged, "cancelled", error="WorkerHeld")
+                store.health(running=False, expected_generation=snapshot["generation"])
+                return
             logged["phase"] = "launched"
             result = await worker_runtime.run_turn(
                 cfg["agent"], model, payload, self.root / "worker-runtime",

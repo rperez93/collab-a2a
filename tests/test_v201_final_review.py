@@ -7,6 +7,11 @@ import httpx
 from collab import worker
 from collab.client.worker_service import Conversation
 
+import pytest
+
+# R3.8: the worker runs on its participant's own CLI; this participant is Codex.
+pytestmark = pytest.mark.usefixtures("codex_participant")
+
 
 async def test_exact_handoffs_work_with_the_supported_python_310_asyncio_api(tmp_path, monkeypatch):
     """Python 3.10 has wait_for but no asyncio.timeout context manager."""

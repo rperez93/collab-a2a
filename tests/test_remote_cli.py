@@ -7,6 +7,9 @@ import pytest
 from collab import cli, wake
 from collab.remote_requests import Inbox, digest, make_offer
 
+# R3.8: the worker runs on its participant's own CLI; this participant is Claude Code.
+pytestmark = pytest.mark.usefixtures("claude_code_participant")
+
 
 @pytest.fixture
 def local(tmp_path, monkeypatch):
@@ -73,7 +76,7 @@ def test_offer_queues_exact_stable_identity_without_acceptance(local, monkeypatc
     from collab.worker import Store
     inbox, received = local
     store = Store(inbox.root.parent)
-    store.configure({'agent': 'command', 'command': ['unused-test-adapter'], 'scope': 'test'})
+    store.configure({'agent': 'claude', 'scope': 'test'})
     class Client:
         def __enter__(self): return self
         def __exit__(self, *args): pass
@@ -94,7 +97,7 @@ def test_sender_refuses_unsupported_receiver_before_queueing(local, monkeypatch,
     from collab.worker import Store
     inbox, _ = local
     store = Store(inbox.root.parent)
-    store.configure({'agent': 'command', 'command': ['unused-test-adapter'], 'scope': 'test'})
+    store.configure({'agent': 'claude', 'scope': 'test'})
     class Client:
         def __enter__(self): return self
         def __exit__(self, *args): pass

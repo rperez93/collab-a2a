@@ -7,6 +7,9 @@ import pytest
 from collab import worker
 from collab.protocol import Envelope
 
+# R3.8: the worker runs on its participant's own CLI; this participant is Claude Code.
+pytestmark = pytest.mark.usefixtures("claude_code_participant")
+
 
 def store_on(tmp_path):
     store = worker.Store(tmp_path)

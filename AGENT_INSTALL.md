@@ -197,10 +197,11 @@ while you work.
 Host and join enable a conversation worker by default on your own coding
 agent's provider (Claude Code → Haiku 5.5, Codex → Luna; none for an
 unrecognised host). While it is on, `collab send` is queued through it. After the
-session is active, supply task facts and optionally customize its provider and scope:
+session is active, supply task facts and optionally customize its scope (the
+provider is always this agent's own):
 
 ```bash
-collab worker start --agent claude --scope 'Coordinate test ownership and supplied progress; escalate API changes and blockers.'
+collab worker start --scope 'Coordinate test ownership and supplied progress; escalate API changes and blockers.'
 collab worker context 'I own the implementation; the public API must stay unchanged.'
 ```
 

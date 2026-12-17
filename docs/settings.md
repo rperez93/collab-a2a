@@ -80,10 +80,11 @@ fallback. It may make model calls as messages
 arrive. Its initial scope permits coordination using supplied facts and
 escalates missing context, decisions, blockers and conflicting edits. Supply
 actual task progress with `collab worker context` and keep a monitor or wake
-armed for decisions and hub approval-security alarms. Set `collab config worker_agent codex`, `claude` or `agy` to pin a
-provider instead of following the host (`auto`), or `collab config
+armed for decisions and hub approval-security alarms. The worker runs only on the
+participant's own coding agent: `worker_agent` set to another agent no longer pins
+it there, and such a worker is held with one notice. Set `collab config
 worker_auto_start false` to opt out of automatic setup. An untouched automatic
-worker follows the host on the next join; explicit provider choices and
+worker follows the host on the next join; an explicit scope or model and
 `collab worker off` survive reconnects and daemon starts. While the worker is
 enabled it is the participant's only voice: `collab send` queues the exact text
 on its outbox, delivered even during a model turn, instead of posting directly.
@@ -115,7 +116,7 @@ visible in `collab worker status`; there is no automatic provider fallback.
 | `task_pickup_repeat` | `300` | seconds before repeating an unchanged batch pickup notification |
 | `share_skill_list` | `True` | publish installed skill names and one-line descriptions to the session |
 | `worker_auto_start` | `True` | enable a worker on session setup unless explicitly turned off |
-| `worker_agent` | `auto` | provider for automatic worker setup; auto follows the coding agent (none when unrecognised), or codex, claude or agy |
+| `worker_agent` | `auto` | `auto` runs each worker on its participant's own coding agent (none when unrecognised); codex, claude or agy never select another agent, a participant on a different one is held with one notice |
 | `worker_turn_gap` | `5` | minimum seconds between conversation worker turns |
 | `worker_timeout` | `60` | deadline in seconds for a conversation worker call |
 | `worker_max_attempts` | `60` | maximum model calls in each worker budget window |

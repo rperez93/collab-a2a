@@ -7,10 +7,13 @@ import pytest
 from collab import stats, telemetry, worker, worker_runtime
 from collab.client.participant_metrics import metric_lines
 
+# R3.8: the worker runs on its participant's own CLI; this participant is Claude Code.
+pytestmark = pytest.mark.usefixtures("claude_code_participant")
+
 
 def test_worker_allowances_survive_the_wire_without_becoming_main_allowances(tmp_path):
     store = worker.Store(tmp_path)
-    store.configure({'agent': 'codex', 'scope': 'Coordinate the task'})
+    store.configure({'agent': 'claude', 'scope': 'Coordinate the task'})
     store.report_stats({'quotas': {'five_hour': {'used_pct': 35}}, 'quota_scope': 'independent',
         'context_tokens': 100, 'context_limit': 1000, 'context_pct': 10,
         'observed_at': 10, 'source': 'explicit local adapter'})

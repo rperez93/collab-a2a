@@ -12,6 +12,9 @@ from collab.client.inbox import Inbox
 from collab.client.worker_service import Conversation
 from collab.protocol import Envelope
 
+# R3.8: the worker runs on its participant's own CLI; this participant is Claude Code.
+pytestmark = pytest.mark.usefixtures("claude_code_participant")
+
 
 
 @pytest.fixture(autouse=True)
@@ -48,8 +51,10 @@ else:
             r["replies"].append({"text":"The agreed API stays stable.","to":"bob","room":""})
 json.dump(r,sys.stdout)
 ''')
-    worker.Store(service.root).configure({"agent": "command", "scope": "Coordinate the agreed API.",
-                                         "command": [sys.executable, str(script)]})
+    # The participant's own CLI, through the real claude adapter (R3.8).
+    from worker_harness import claude_running
+    claude_running(tmp_path, [sys.executable, str(script)])
+    worker.Store(service.root).configure({"agent": "claude", "scope": "Coordinate the agreed API."})
 
 
 def incoming(service, seq, text):
@@ -359,11 +364,12 @@ def test_worker_wake_prompt_is_a_decision_notice_not_a_standing_reminder(tmp_pat
 
 
 @pytest.mark.parametrize('agent', ['codex', 'claude'])
-async def test_idle_health_keeps_a_missing_default_model_visible_until_corrected(conversation, agent, monkeypatch):
+async def test_idle_health_keeps_a_missing_default_model_visible_until_corrected(
+        conversation, agent, monkeypatch, claude_code_participant):
     """The first idle tick must not hide a configuration error from onboarding."""
     monkeypatch.delenv('COLLAB_NO_WORKER', raising=False)  # tests automatic setup
     from collab import runtime_settings
-    runtime_settings.set_value('worker_agent', agent)
+    claude_code_participant({'codex': 'codex', 'claude': 'claude-code'}[agent])  # R3.8
     runtime_settings.set_value('worker_' + agent + '_model', '')
     store = worker.Store(conversation.root)
     store.ensure_default()
@@ -396,8 +402,9 @@ async def test_a_decision_is_routed_internally_and_answered_without_the_peer_res
         " r['replies']=[{'to':e['sender'],'room':e['room'],'text':'I will check and get back to you.'}]\n" +
         "json.dump(r,sys.stdout)\n")
     store = worker.Store(conversation.root)
-    store.configure({'agent':'command', 'scope':'Coordinate API ownership',
-                     'command':[sys.executable, str(script)]})
+    from worker_harness import claude_running
+    claude_running(tmp_path, [sys.executable, str(script)])
+    store.configure({'agent':'claude', 'scope':'Coordinate API ownership'})
     conversation.daemon.inbox.record(Envelope(seq=1, kind='chat', sender='bob',
         sender_id='p_b', room='api', text='May I change the public API?'))
     sent = []

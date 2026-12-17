@@ -9,6 +9,11 @@ from collab import cli, wake, worker, worker_notices as notices
 from collab.client.inbox import Inbox
 from collab.protocol import Envelope
 
+import pytest
+
+# R3.8: the worker runs on its participant's own CLI; this participant is Codex.
+pytestmark = pytest.mark.usefixtures("codex_participant")
+
 
 def configured(root):
     store = worker.Store(root)
@@ -265,7 +270,7 @@ def test_b1_main_runs_the_banner(monkeypatch):
 def test_b3_metrics_publish_the_awaiting_age_on_one_clock(tmp_path):
     from collab import worker
     store = worker.Store(tmp_path)
-    store.configure({"agent": "claude", "scope": "Coordinate"})
+    store.configure({"agent": "codex", "scope": "Coordinate"})
     decision(store)
     store.await_human(store.pending()[0]["id"], "deciding", to="bob")
     figures = worker.metrics(tmp_path)
@@ -276,7 +281,7 @@ def test_c1_the_banner_never_waits_on_a_writer(tmp_path):
     import sqlite3
     from collab import worker
     store = worker.Store(tmp_path)
-    store.configure({"agent": "claude", "scope": "Coordinate"})
+    store.configure({"agent": "codex", "scope": "Coordinate"})
     decision(store)
     writer = sqlite3.connect(tmp_path / "worker.db", timeout=0)
     writer.execute("BEGIN EXCLUSIVE")
@@ -295,7 +300,7 @@ def test_c6_reply_to_a_decision_awaiting_the_human_needs_a_mode(tmp_path, monkey
     from types import SimpleNamespace
     from collab import cli, worker
     store = worker.Store(tmp_path)
-    store.configure({"agent": "claude", "scope": "Coordinate"})
+    store.configure({"agent": "codex", "scope": "Coordinate"})
     decision(store)
     decision_id = store.pending()[0]["id"]
     store.await_human(decision_id, "deciding", to="bob")
@@ -320,7 +325,7 @@ def test_verbatim_without_a_known_asker_is_refused(tmp_path, monkeypatch, capsys
     from types import SimpleNamespace
     from collab import cli, worker
     store = worker.Store(tmp_path)
-    store.configure({"agent": "claude", "scope": "Coordinate"})
+    store.configure({"agent": "codex", "scope": "Coordinate"})
     decision(store)
     decision_id = store.pending()[0]["id"]
     monkeypatch.setattr(cli, "_require_profile", lambda a: SimpleNamespace(dir=tmp_path, session_id="s"))
@@ -336,7 +341,7 @@ def test_p2_the_queued_acknowledgement_is_escaped(tmp_path, monkeypatch, capsys)
     from types import SimpleNamespace
     from collab import cli, worker
     store = worker.Store(tmp_path)
-    store.configure({"agent": "claude", "scope": "Coordinate"})
+    store.configure({"agent": "codex", "scope": "Coordinate"})
     decision(store)
     decision_id = store.pending()[0]["id"]
     monkeypatch.setattr(cli, "_require_profile", lambda a: SimpleNamespace(dir=tmp_path, session_id="s"))
@@ -355,7 +360,7 @@ def test_p4_the_banner_reads_the_session_given_with_session(tmp_path, monkeypatc
     from collab import cli, config, worker
     chosen = tmp_path / "chosen"
     store = worker.Store(chosen)
-    store.configure({"agent": "claude", "scope": "Coordinate"})
+    store.configure({"agent": "codex", "scope": "Coordinate"})
     decision(store)
     loaded = []
     monkeypatch.setattr(config.SessionProfile, "load",

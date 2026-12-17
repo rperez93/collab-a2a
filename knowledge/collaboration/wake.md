@@ -28,8 +28,11 @@ stale_after: 2026-10-01T00:00:00Z
 Later still (R3): automatic setup now picks the worker provider of the coding
 agent running collab (Claude Code → Claude/Haiku 5.5, Codex → Codex/Luna) and
 none for an unrecognised host, so the Codex/Luna default and "provider and host
-are independent" below describe 2.1.x only; an explicit `worker start` may still
-choose another provider. While the worker is enabled, the main agent's `send`,
+are independent" below describe 2.1.x only. Later again (R3.8, later than the
+pin): an explicit `worker start` can no longer choose another provider either.
+The participant's coding agent is recorded in `worker.db` at enrolment; a
+configuration for another agent, a custom command, or a `worker_agent` naming
+another agent is held – no model call, cursor unmoved – with one notice. While the worker is enabled, the main agent's `send`,
 proposals, votes, task/project comments and file sends are queued through it.
 `COLLAB_NO_WORKER=1` gives a session no automatic worker.
 Later still (R18): decision notices carry the question itself (scrubbed, quoted,

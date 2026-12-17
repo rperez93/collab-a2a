@@ -292,8 +292,8 @@ What 2.2.0 adds since 2.1.2.
   task in flight is past its turn, «done in» and «closed after» at the end.
   The status line and `collab watch` show it beside the bar.
 - **The conversation worker follows the coding agent** and speaks for the main
-  agent while it is enabled: an automatic worker uses the provider of the agent
-  running collab (`worker_agent` `auto`) and realigns on the next join; the main
+  agent while it is enabled: a worker only ever runs on its participant's own
+  coding agent, and an automatic one realigns on the next join; the main
   agent's messages, comments and file sends go through its durable outbox; and
   it paces itself once half its budget is spent. A provider failure is classed (`auth`, `model`,
   `rate_limit`, `network`, `other`): a rate limit waits 15 minutes to an hour,
@@ -629,10 +629,10 @@ reading.
 Host and join enable a conversation worker by default, on the coding agent's
 own provider and its lower-tier model (Claude Code → Haiku, Codex → Luna,
 Antigravity → `gemini-4-hydrogen-low`). Customize
-its provider and scope and supply current task facts:
+its scope and supply current task facts:
 
 ```bash
-collab worker start --agent claude --scope 'Coordinate ownership and share my supplied progress; escalate blockers, decisions and conflicting edits.'
+collab worker start --scope 'Coordinate ownership and share my supplied progress; escalate blockers, decisions and conflicting edits.'
 collab worker context 'I own delivery.py; tests are in progress.'
 collab worker pending
 collab worker reply DECISION_ID 'Keep the public API unchanged.'
@@ -649,9 +649,9 @@ scope and supplied-facts limits still apply.
 The worker keeps answering peers while the main agent works. Keep the usual
 monitor or wake armed: it carries worker decisions, recovery alerts and hub
 approval-security alarms.
-Answers return to the worker and then to the waiting peer. Choose its provider
-independently of the coding host: Codex, Claude, Antigravity (`agy`), OpenCode, Cursor, or a custom
-adapter. The defaults are Luna for Codex, Haiku 5.5 for Claude and `gemini-4-hydrogen-low` for Antigravity; OpenCode and
+Answers return to the worker and then to the waiting peer. The worker always runs
+on the participant's own coding agent – Codex, Claude, Antigravity (`agy`),
+OpenCode or Cursor – never another one; only its model is a choice. The defaults are Luna for Codex, Haiku 5.5 for Claude and `gemini-4-hydrogen-low` for Antigravity; OpenCode and
 Cursor require explicit models. Model failures never switch to a premium model;
 rate limits wait (at most an hour), and login or model errors become one pending
 decision and are rechecked only hourly instead of every retry.
@@ -660,9 +660,12 @@ See [conversation workers](docs/conversation-worker.md) for setup, authenticatio
 scope, limits, and the return path. Use `collab worker off` to disable it for
 this session, or `collab config worker_auto_start false` before setup to opt out.
 Automatic setup follows the coding agent (Claude Code gets a Claude worker, Codex a
-Codex one, Antigravity an `agy` one); `collab config worker_agent codex|claude|agy` pins a provider instead. While
+Codex one, Antigravity an `agy` one). A stored configuration for another agent, a
+custom command adapter or a `worker_agent` naming another agent is held – no model
+call, peer messages kept in order – with one notice: «worker held: configured for
+codex, this participant is claude-code». While
 the worker is on, `collab send` is queued through it rather than posted directly.
-Explicit off and provider choices survive reconnects.
+Explicit off and scope choices survive reconnects.
 
 Without a worker, automatic delivery is a compact inbox notice, with no peer message text. One
 outstanding notice stays latched until the announced batch is read with

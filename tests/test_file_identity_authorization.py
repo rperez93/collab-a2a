@@ -6,6 +6,9 @@ import pytest
 
 from collab.server.store import Store
 
+# R3.8: the worker runs on its participant's own CLI; this participant is Claude Code.
+pytestmark = pytest.mark.usefixtures("claude_code_participant")
+
 PREFIX = '/ext/collab/v1'
 
 
@@ -171,7 +174,7 @@ def test_queue_time_file_target_remains_original_after_rename(live_server, tmp_p
     replacement=store.add_participant('other','file-replacement')
     payload=tmp_path/'queued.txt';payload.write_bytes(b'queued-synthetic-file')
     queue=WorkerStore(tmp_path/'worker')
-    queue.configure({'agent':'command','command':['never-executed'],'scope':'Synthetic queue only'})
+    queue.configure({'agent':'claude','scope':'Synthetic queue only'})
     with HubClient(live_server['base'],live_server['host_token']) as client:
         ident=client.resolve_recipient('bob')
         record_id=queue.queue_file(payload,to='bob',to_id=ident)

@@ -48,8 +48,13 @@ def _model(value):
     return value
 
 def _worker_agent(value):
+    # The named providers are still PARSED, and that is deliberate (R3.8): `get`
+    # answers the default for a value the parser rejects, so rejecting a stored
+    # `codex` would have quietly turned it into `auto` — a silent realignment,
+    # and the hold the participant is owed would never be noticed. They no
+    # longer choose: collab.worker holds a participant whose own CLI differs.
     if value not in ("auto", "codex", "claude", "agy"):
-        raise ValueError("expected auto, codex, claude or agy; use worker start for other providers")
+        raise ValueError("expected auto; codex, claude or agy only restrict workers to that coding agent")
     return value
 
 def _background(value):
@@ -102,7 +107,7 @@ SPECS = (
  ('task_pickup_repeat', 300, _integer(15, 86400), 'seconds before repeating an unchanged batch pickup notification'),
  ('share_skill_list', True, _bool, 'publish installed skill names and one-line descriptions to the session'),
  ('worker_auto_start', True, _bool, 'enable a worker on session setup unless explicitly turned off'),
- ('worker_agent', 'auto', _worker_agent, 'provider for automatic worker setup; auto follows the coding agent (none when unrecognised), or codex, claude or agy'),
+ ('worker_agent', 'auto', _worker_agent, 'auto runs each worker on its participant\'s own coding agent (none when unrecognised); codex, claude or agy never select another agent, a different participant is held with one notice'),
  ('worker_turn_gap', 5, _integer(1, 3600), 'minimum seconds between conversation worker turns'),
  ('worker_timeout', 60, _integer(1, 600), 'deadline in seconds for a conversation worker call'),
  ('worker_max_attempts', 60, _integer(1, 10000), 'maximum model calls in each worker budget window'),

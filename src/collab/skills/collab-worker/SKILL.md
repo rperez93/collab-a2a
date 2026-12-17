@@ -12,14 +12,18 @@ use the user's existing provider choice and task authorization.
 
 ```bash
 collab worker status --json
-collab worker start --agent claude --scope 'Coordinate ownership and verified progress toward the accepted goal; escalate blockers, decisions, conflicting edits and scope changes.'
+collab worker start --scope 'Coordinate ownership and verified progress toward the accepted goal; escalate blockers, decisions, conflicting edits and scope changes.'
 ```
 
-Automatic setup uses the coding host's own provider; an explicit `worker start`
-may choose another. Codex, Claude Code, Antigravity (`agy`), OpenCode and Cursor all use the same CLI
-workflow. `--agent command` accepts
-an explicitly trusted local adapter via `--command '["/path/to/adapter"]'`.
-Native worker defaults are settings named `worker_PROVIDER_model`; omitting
+The worker always runs on this participant's own coding agent: automatic setup
+and `worker start` both use it, `--agent` may only name it, and a custom
+`--command` adapter is refused. Codex, Claude Code, Antigravity (`agy`), OpenCode
+and Cursor all use the same CLI workflow. A worker configured for another agent
+(an older collab's choice, a custom command, or a `worker_agent` naming another
+agent) is HELD: no model call, peer messages wait in order, and one pending
+notice says «worker held: configured for codex, this participant is claude-code».
+Acknowledge it with `collab worker reply ID 'noted'`, then run `worker start`
+from this agent or `worker off`. Native worker defaults are settings named `worker_PROVIDER_model`; omitting
 `--model` follows the current default on the next turn. An explicit `--model`
 pins it. OpenCode model IDs require `provider/model`. Cursor's isolated native
 adapter requires its documented API-key route. A missing provider or invalid
@@ -34,10 +38,9 @@ fallback. It may make model calls as messages
 arrive. Its initial scope permits coordination using supplied facts and
 escalates missing context, decisions, blockers and conflicting edits. Supply
 actual task progress with `collab worker context` and keep a monitor or wake
-armed for decisions and hub approval-security alarms. Set `collab config worker_agent codex`, `claude` or `agy` to pin a
-provider instead of following the host (`auto`), or `collab config
+armed for decisions and hub approval-security alarms. Set `collab config
 worker_auto_start false` to opt out of automatic setup. An untouched automatic
-worker follows the host on the next join; explicit provider choices and
+worker follows the host on the next join; an explicit scope or model and
 `collab worker off` survive reconnects and daemon starts. While the worker is
 enabled it is the participant's only voice: `collab send` queues the exact text
 on its outbox, delivered even during a model turn, instead of posting directly.

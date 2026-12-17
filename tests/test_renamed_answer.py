@@ -11,6 +11,9 @@ from collab.client.inbox import Inbox
 from collab.client.worker_service import Conversation
 from collab.protocol import Envelope
 
+# R3.8: the worker runs on its participant's own CLI; this participant is Claude Code.
+pytestmark = pytest.mark.usefixtures("claude_code_participant")
+
 
 def roster(hub):
     return {"participants": [{"name": person.name, "id": person.id} for person in hub.participants()],
@@ -19,7 +22,7 @@ def roster(hub):
 
 def setup(tmp_path, session):
     state = worker.Store(tmp_path)
-    state.configure({"agent": "command", "command": ["never-executed"], "scope": "Synthetic only"})
+    state.configure({"agent": "claude", "scope": "Synthetic only"})
     inbox = Inbox(tmp_path)
     daemon = SimpleNamespace(profile=SimpleNamespace(
         dir=tmp_path, name="alice", participant_id=session["store"].resolve_name("alice"),
@@ -334,7 +337,7 @@ async def test_a_stale_model_result_cannot_quarantine_answers_owned_by_a_new_con
     daemon.snapshot = roster(hub)
 
     async def model(*args, **kwargs):
-        state.configure({"agent": "command", "command": ["never-executed"], "scope": "New owner configuration"})
+        state.configure({"agent": "claude", "scope": "New owner configuration"})
         return {"summary": "Stale summary", "replies": [
             {"to": "bob", "room": "", "text": "Stale answer"}], "escalations": []}
 
