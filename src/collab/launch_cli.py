@@ -21,6 +21,7 @@ started by the station (`client.station`), the one component allowed to.
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import sys
@@ -595,8 +596,9 @@ def start_slots(profile: Any, slots: list[str], context: Any, *, brief: str = ""
     station = StationClient.ensure(profile.session_id, terminal=_as_data(context))
     asked: list[tuple[str, str, str]] = []
     for slot in slots:
-        op = {"op_id": schema.new_op_id(), "kind": "launch.request", "session": profile.session_id,
-              "body": {"slot": slot, **({"brief": brief} if brief else {})}}
+        op = _with_policy(profile, {"op_id": schema.new_op_id(), "kind": "launch.request",
+                                    "session": profile.session_id,
+                                    "body": {"slot": slot, **({"brief": brief} if brief else {})}})
         state, said = request(profile, op, station=station)
         out(f"  {slot}: {said}")
         asked.append((slot, op["op_id"], state))
@@ -743,6 +745,29 @@ def _session_policy(profile: Any) -> dict[str, Any] | None:
     from .client import station_forward
 
     return station_forward.session_policy(profile)
+
+
+def _with_policy(profile: Any, op: dict[str, Any]) -> dict[str, Any]:
+    """Stamp the session policy revision this request was decided under (S2.9, F6).
+
+    `policy.check` compares revisions only for an operation that names one,
+    so a request without it could never be told «stale_policy». The revision
+    is the one the daemon's snapshot holds; a legacy session (no envelope) and
+    a snapshot that cannot be read leave it out — the hub's and the station's
+    own checks still apply. A retry with `--request` after the policy moved
+    is a different operation under the same id, and the hub refuses it as
+    such rather than running it under the newer policy.
+    """
+    try:
+        from .client.daemon_files import DaemonPaths
+        snapshot = json.loads((DaemonPaths(profile.dir).root / "snapshot.json").read_text())
+    except (OSError, ValueError, AttributeError, TypeError):
+        return op
+    revision = snapshot.get("policy_revision") if isinstance(snapshot, dict) else None
+    if (isinstance(snapshot, dict) and snapshot.get("mode") not in (None, "legacy")
+            and isinstance(revision, int) and not isinstance(revision, bool) and revision >= 0):
+        return {**op, "policy_revision": revision}
+    return op
 
 
 def request(profile: Any, op: dict[str, Any], *, station: Any = None, terminal: Any = None) -> tuple[str, str]:
@@ -970,8 +995,8 @@ def bring_new(profile: Any, brief: str, *, request_id: str = "", slot: str = "",
             return "refused", ("say which: " + (", ".join(f"--slot {name}" for name in free) if free
                                else "--agent KIND (no slot is waiting on demand)"))
         body["slot"] = free[0]
-    op = {"op_id": request_id or schema.new_op_id(), "kind": "launch.request",
-          "session": profile.session_id, "body": body}
+    op = _with_policy(profile, {"op_id": request_id or schema.new_op_id(), "kind": "launch.request",
+                                "session": profile.session_id, "body": body})
     try:
         schema.validate(op)
     except schema.Invalid as invalid:
@@ -1016,9 +1041,10 @@ def cmd_bring(args: Any, *, out: Callable[[str], None] = print) -> int:
         except Exception as error:   # noqa: BLE001 - whatever stopped it, the person needs the reason
             out(f"collab: {name}: {str(error)[:200]}")
             return 1
-        op = {"op_id": op_id, "kind": "wake.request",
-              "session": profile.session_id, "target": {"participant": target},
-              "body": {"reason": "direct" if to else "human", **({"brief": brief} if brief and wake else {})}}
+        op = _with_policy(profile, {"op_id": op_id, "kind": "wake.request",
+                                    "session": profile.session_id, "target": {"participant": target},
+                                    "body": {"reason": "direct" if to else "human",
+                                             **({"brief": brief} if brief and wake else {})}})
         state, said = request(profile, op, terminal=context)
         if to:
             # Two outcomes, said separately: the brief IS with them whatever
