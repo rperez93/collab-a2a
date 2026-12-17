@@ -346,11 +346,20 @@ options:
 ## rooms
 
 ```text
-usage: collab rooms [-h] [--create CREATE] [--session SESSION]
+usage: collab rooms [-h] [--create NAME] [--private] [--add ROOM]
+                    [--remove ROOM] [--member NAME] [--session SESSION]
 
 options:
   -h, --help         show this help message and exit
-  --create CREATE    create a room with this name
+  --create NAME      create a room with this name
+  --private          with --create: only its members read it, each from the
+                     moment they are added
+  --add ROOM         let the --member participants into a private room you are
+                     in
+  --remove ROOM      take the --member participants out of a private room:
+                     yourself, or anyone if you created it
+  --member NAME      a participant, for --create --private, --add or --remove;
+                     repeat for several (the creator is always a member)
   --session SESSION  act on this session id instead of the current one
 ```
 
@@ -361,8 +370,8 @@ usage: collab task [-h] [--id ID] [--detail DETAIL] [--project ID] [--to NAME]
                    [--result {verified,rejected}] [--note NOTE] [--url URL]
                    [--reviewed-sha REVIEWED_SHA] [--tested-sha TESTED_SHA]
                    [--head-sha HEAD_SHA] [--check-head] [--number NUMBER]
-                   [--files [PATH ...]] [--room ROOM] [--open] [--json]
-                   [--session SESSION]
+                   [--files [PATH ...]] [--room ROOM] [--depends-on ID]
+                   [--open] [--json] [--session SESSION]
                    {propose,claim,update,complete,fail,cancel,list,show,comment,pr,pr-remove,move,release,handoff,verify}
                    [title]
 
@@ -395,6 +404,9 @@ options:
   --number NUMBER       with pr: its number, if the url does not end in one
   --files [PATH ...]    with claim: the files you are about to touch
   --room ROOM
+  --depends-on ID       with propose: a task this one waits for; repeat for
+                        several. It shows as blocked until each is finished –
+                        in a session with verification, until each is verified
   --open                list only open tasks
   --json
   --session SESSION     act on this session id instead of the current one

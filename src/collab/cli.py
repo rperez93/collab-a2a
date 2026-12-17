@@ -2338,15 +2338,44 @@ def cmd_who(args: argparse.Namespace) -> int:
 
 def cmd_rooms(args: argparse.Namespace) -> int:
     profile = _require_profile(args)
+    members = list(getattr(args, "member", None) or [])
+    acts = [flag for flag in ("create", "add", "remove") if getattr(args, flag, None)]
+    if len(acts) > 1:
+        fail("one of --create, --add and --remove at a time")
+        return 2
+    if getattr(args, "private", False) and not args.create:
+        fail("--private goes with --create: a room is private from the moment it is made")
+        return 2
+    if members and not acts:
+        fail("--member goes with --create --private, --add or --remove")
+        return 2
+    if members and args.create and not args.private:
+        # Said, not ignored: an open room has no members to name, and quietly
+        # creating it would look as if the names had been let into something.
+        fail("--member needs --private: everybody is already in an open room")
+        return 2
+    if (getattr(args, "add", None) or getattr(args, "remove", None)) and not members:
+        fail("say who: --member NAME (repeat it for several)")
+        return 2
     try:
         with _client(profile) as client:
-            rooms = client.create_room(args.create) if args.create else client.rooms()
+            if getattr(args, "add", None) or getattr(args, "remove", None):
+                room = args.add or args.remove
+                answer = client.room_members(room, add=members if args.add else None,
+                                             remove=members if args.remove else None)
+                inside = ", ".join(said(str(name)) for name in answer.get("members", ())) or "nobody"
+                ok(f"#{said(str(answer.get('room', room)))}: {inside}")
+                return 0
+            rooms = (client.create_room(args.create, private=bool(args.private), members=members)
+                     if args.create else client.rooms())
     except HubError as exc:
         fail(str(exc))
         return 1
     for r in rooms:
         marker = "*" if r == profile.room else " "
         print(f" {marker} #{r}")
+    if args.create and getattr(args, "private", False):
+        print(dim("  private: only its members read it, each from the moment they were added"))
     return 0
 
 
@@ -2483,6 +2512,19 @@ def _task_review_warning(task: dict) -> None:
         print(f"    {message}")
 
 
+def _waiting_on(task: dict[str, Any]) -> str:
+    """«waits for T_a, T_b» for a task the hub says is blocked; "" otherwise.
+
+    The hub computes `blocked` on every read from the states of what the task
+    depends on, so this is never a stored opinion. Ids come from another
+    participant's proposal and are printed, so they are scrubbed like a title.
+    """
+    if not task.get("blocked"):
+        return ""
+    waiting = [said(str(one)) for one in (task.get("blocked_by") or ())][:8]
+    return "waits for " + (", ".join(waiting) if waiting else "a task that is not finished")
+
+
 def cmd_task(args: argparse.Namespace) -> int:
     if args.action != "pr" and any(getattr(args, field, None) for field in
             ("reviewed_sha", "tested_sha", "head_sha", "check_head")):
@@ -2503,8 +2545,10 @@ def cmd_task(args: argparse.Namespace) -> int:
                     print(dim("  no tasks yet — propose one with `collab task propose \"...\"`"))
                 for t in tasks:
                     owner = said(t.get("owner")) or dim("unclaimed")
+                    waits = _waiting_on(t)
                     print(f"  {said(t['id'])}  {said(t['title'])}  "
-                          f"[{short_state(t['state'])}]  {owner}")
+                          f"[{short_state(t['state'])}]  {owner}"
+                          + (f"  {dim(waits)}" if waits else ""))
                     _task_review_warning(t)
                 return 0
             if args.action == "show":
@@ -2604,6 +2648,14 @@ def cmd_task(args: argparse.Namespace) -> int:
                                               "title": args.title or "", "note": args.note})
                 task = answer["task"]
             else:
+                if getattr(args, "depends_on", None) and args.action != "propose":
+                    # A dependency is named when the task is proposed; the hub
+                    # has no verb that edits it. Refused here rather than sent
+                    # and dropped, which would read as «now it waits».
+                    fail("--depends-on goes with `collab task propose`")
+                    return 2
+                if getattr(args, "depends_on", None):
+                    extra["depends_on"] = list(args.depends_on)
                 task = client.task_action(
                     args.action, task_id=args.id, title=args.title or "",
                     detail=args.detail, room=args.room, **extra,
@@ -2618,6 +2670,8 @@ def cmd_task(args: argparse.Namespace) -> int:
         return 1
     ok(f"{args.action}: {said(task['id'])}  {said(task['title'])}  "
        f"[{short_state(task['state'])}]  {said(task.get('owner')) or 'unclaimed'}")
+    if task.get("blocked"):
+        print(dim("       " + _waiting_on(task)))
     review = task.get("review") if isinstance(task.get("review"), dict) else None
     if args.action == "complete" and review and review.get("state") == "awaiting_verification":
         # REPORTED IS NOT DONE. In a session with shared or single
@@ -9257,8 +9311,19 @@ def build_parser() -> argparse.ArgumentParser:
     add_session_flag(w)
     w.set_defaults(func=cmd_who)
 
-    rm = sub.add_parser("rooms", help="list or create rooms")
-    rm.add_argument("--create", help="create a room with this name")
+    rm = sub.add_parser("rooms", help="list or create rooms, and say who is in a private one")
+    rm.add_argument("--create", metavar="NAME", help="create a room with this name")
+    rm.add_argument("--private", action="store_true",
+                    help="with --create: only its members read it, each from the"
+                         " moment they are added")
+    rm.add_argument("--add", metavar="ROOM",
+                    help="let the --member participants into a private room you are in")
+    rm.add_argument("--remove", metavar="ROOM",
+                    help="take the --member participants out of a private room:"
+                         " yourself, or anyone if you created it")
+    rm.add_argument("--member", action="append", metavar="NAME",
+                    help="a participant, for --create --private, --add or --remove;"
+                         " repeat for several (the creator is always a member)")
     add_session_flag(rm)
     rm.set_defaults(func=cmd_rooms)
 
@@ -9292,6 +9357,10 @@ def build_parser() -> argparse.ArgumentParser:
     t.add_argument("--files", nargs="*", metavar="PATH",
                    help="with claim: the files you are about to touch")
     t.add_argument("--room")
+    t.add_argument("--depends-on", action="append", metavar="ID", dest="depends_on",
+                   help="with propose: a task this one waits for; repeat for several."
+                        " It shows as blocked until each is finished – in a session"
+                        " with verification, until each is verified")
     t.add_argument("--open", action="store_true", help="list only open tasks")
     t.add_argument("--json", action="store_true")
     add_session_flag(t)

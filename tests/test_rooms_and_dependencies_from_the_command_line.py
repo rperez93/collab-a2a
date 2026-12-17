@@ -1,0 +1,106 @@
+"""`collab rooms` says who is in a private room, and `collab task propose` what a task waits for.
+
+The hub's side of both is held by its own tests. Held here: what the command
+line SENDS, and that a flag which cannot mean anything is refused rather than
+dropped — an open room «with members», a dependency on a task that is not being
+proposed — because each of those silently did something other than what was
+typed.
+"""
+
+from __future__ import annotations
+
+from types import SimpleNamespace
+
+import pytest
+
+from collab import cli
+
+
+class Hub:
+    def __init__(self):
+        self.created, self.membership, self.tasks = [], [], []
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        return False
+
+    def rooms(self):
+        return ["general"]
+
+    def create_room(self, name, *, private=False, members=None):
+        self.created.append((name, private, members))
+        return ["general", name]
+
+    def room_members(self, room, *, add=None, remove=None):
+        self.membership.append((room, add, remove))
+        return {"room": room, "members": ["bob", "carol"]}
+
+    def task_action(self, action, **kw):
+        self.tasks.append((action, kw))
+        return {"id": "T_new", "title": kw.get("title", ""), "state": "submitted", "owner": "",
+                "batch": 1, "blocked": bool(kw.get("depends_on")), "blocked_by": kw.get("depends_on") or []}
+
+
+@pytest.fixture
+def hub(monkeypatch):
+    hub = Hub()
+    profile = SimpleNamespace(room="general", name="bob", session_id="s_1")
+    monkeypatch.setattr(cli, "_require_profile", lambda args: profile)
+    monkeypatch.setattr(cli, "_require_own_profile", lambda args: profile)
+    monkeypatch.setattr(cli, "_client", lambda profile: hub)
+    return hub
+
+
+def _run(argv):
+    args = cli.build_parser().parse_args(argv)
+    return args.func(args)
+
+
+def test_a_private_room_is_created_with_its_members(hub, capsys):
+    assert _run(["rooms", "--create", "design", "--private", "--member", "carol", "--member", "dave"]) == 0
+    assert hub.created == [("design", True, ["carol", "dave"])]
+    assert "only its members read it" in capsys.readouterr().out
+
+
+def test_an_open_room_is_created_exactly_as_before(hub):
+    assert _run(["rooms", "--create", "notes"]) == 0
+    assert hub.created == [("notes", False, [])]
+
+
+def test_adding_and_removing_name_the_room_and_the_people(hub, capsys):
+    assert _run(["rooms", "--add", "design", "--member", "erin"]) == 0
+    assert _run(["rooms", "--remove", "design", "--member", "dave"]) == 0
+    assert hub.membership == [("design", ["erin"], None), ("design", None, ["dave"])]
+    assert "#design: bob, carol" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("argv", [
+    ["rooms", "--create", "notes", "--member", "carol"],        # members of an open room: everybody already is
+    ["rooms", "--private"],                                      # private what?
+    ["rooms", "--member", "carol"],                              # into what?
+    ["rooms", "--add", "design"],                                # who?
+    ["rooms", "--create", "a", "--add", "b", "--member", "c"],   # two acts at once
+])
+def test_a_flag_that_cannot_mean_anything_is_refused_and_nothing_is_sent(argv, hub):
+    assert _run(argv) == 2
+    assert hub.created == [] and hub.membership == []
+
+
+def test_a_proposed_task_names_what_it_waits_for_and_says_it_is_blocked(hub, capsys):
+    assert _run(["task", "propose", "ship the report", "--depends-on", "T_a", "--depends-on", "T_b"]) == 0
+    (action, sent), = hub.tasks
+    assert action == "propose" and sent["depends_on"] == ["T_a", "T_b"]
+    assert "waits for T_a, T_b" in capsys.readouterr().out
+
+
+def test_a_dependency_on_anything_but_a_proposal_is_refused(hub):
+    """The hub has no verb that edits a dependency; sent and dropped, it would read as «now it waits»."""
+    assert _run(["task", "claim", "--id", "T_x", "--depends-on", "T_a"]) == 2
+    assert hub.tasks == []
+
+
+def test_a_task_without_dependencies_sends_none(hub):
+    assert _run(["task", "propose", "tidy up"]) == 0
+    assert "depends_on" not in hub.tasks[0][1]

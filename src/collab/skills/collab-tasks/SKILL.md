@@ -25,6 +25,7 @@ Project ownership groups related tasks; claiming a task records its worker.
 collab batch start 'Accepted migration'
 collab project propose 'Migration' --owner alice --detail 'Preserve the accepted public API.'
 collab task propose 'Implement migration' --project P_EXAMPLE --detail 'Acceptance: old and new readers pass the migration fixtures.'
+collab task propose 'Write the release notes' --depends-on T_EXAMPLE   # shown as waiting until T_EXAMPLE is finished
 collab task claim --id T_EXAMPLE --files src/migrate.py tests/test_migrate.py
 collab task comment --id T_EXAMPLE 'Fixtures pass; reviewer should check interrupted migration recovery.'
 collab task pr --id T_EXAMPLE --url https://example.test/pull/123

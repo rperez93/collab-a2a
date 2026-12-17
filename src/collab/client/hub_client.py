@@ -368,8 +368,25 @@ class HubClient:
     def rooms(self) -> list[str]:
         return self._request("GET", f"{EXT_PREFIX}/rooms")["rooms"]
 
-    def create_room(self, name: str) -> list[str]:
-        return self._request("POST", f"{EXT_PREFIX}/rooms", json={"name": name})["rooms"]
+    def create_room(self, name: str, *, private: bool = False,
+                    members: list[str] | None = None) -> list[str]:
+        """Create a room. `private` and `members` are sent only when asked for,
+        so an open room is requested from an older hub exactly as it always was."""
+        payload: dict[str, Any] = {"name": name}
+        if private:
+            payload["private"] = True
+            payload["members"] = list(members or [])
+        return self._request("POST", f"{EXT_PREFIX}/rooms", json=payload)["rooms"]
+
+    def room_members(self, room: str, *, add: list[str] | None = None,
+                     remove: list[str] | None = None) -> dict[str, Any]:
+        """Let participants into a private room, or take them out. `{room, members}`."""
+        payload: dict[str, Any] = {"room": room}
+        if add:
+            payload["add"] = list(add)
+        if remove:
+            payload["remove"] = list(remove)
+        return self._request("POST", f"{EXT_PREFIX}/rooms/members", json=payload)
 
     def rename(self, name: str) -> str:
         return self._request("POST", f"{EXT_PREFIX}/rename", json={"name": name})["name"]
@@ -386,8 +403,10 @@ class HubClient:
 
     def task_action(self, action: str, *, task_id: str | None = None, title: str = "",
                     detail: str | None = None, room: str | None = None,
-                    project: str | None = None, to: str | None = None) -> dict[str, Any]:
-        """One action on one task (`to`: with handoff, who it is offered to).
+                    project: str | None = None, to: str | None = None,
+                    depends_on: list[str] | None = None) -> dict[str, Any]:
+        """One action on one task (`to`: with handoff, who it is offered to;
+        `depends_on`: with propose, the tasks this one waits for).
 
         `project` is three-valued and the middle value is the useful one:
         `None` leaves the task where it is, a project id moves it into that
@@ -410,6 +429,8 @@ class HubClient:
             payload["project"] = project
         if to:
             payload["to"] = to
+        if depends_on:
+            payload["depends_on"] = list(depends_on)
         return self._request("POST", f"{EXT_PREFIX}/tasks", json=payload)["task"]
 
     def task_request(self, payload: dict[str, Any]) -> dict[str, Any]:

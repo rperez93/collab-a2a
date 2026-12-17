@@ -137,6 +137,16 @@ here yet is said at the end.
   an id, recorded once by the hub and refused if another machine is named.
   [The protocol page](docs/orchestration-protocol.md) is checked against the
   code.
+- **Private rooms.** `collab rooms --create design --private --member carol`
+  makes a room only its members read – messages, tasks, comments, pull
+  requests and files – each member from the moment they were added, and a
+  member who is removed stops receiving at once. Every existing room stays
+  open to everybody. A room's *name* can still be discovered by trying to
+  create it; its contents cannot.
+- **Tasks that wait for other tasks.** `collab task propose "…" --depends-on
+  T_x` – the board shows the task as waiting until each one it depends on is
+  finished (in a session with verification: verified). It is information; a
+  waiting task can still be claimed.
 - **Resuming is safer.** Two resumes started together spawn one hub and end
   with one valid invite; two bare `collab` commands started together make one
   session.
@@ -161,7 +171,9 @@ here yet is said at the end.
 2.5.0, a task is done when verified, not when reported – and a participant
 still on 2.0–2.4 can report but has no `verify`, so somebody on 2.5 closes it; a worker on another
 CLI is held; and a bare `collab` at a terminal offers to start your team
-(`collab config launch_on_bare_command off` restores the overview).
+(`collab config launch_on_bare_command off` restores the overview); and the
+`messages` figure no longer counts direct messages – it counts what was said
+in the open rooms, the same for every reader.
 
 **Not in this release:** window automation is tmux only – in Ghostty and other
 terminals the dashboard opens in place and you start each agent yourself;
@@ -1535,6 +1547,7 @@ collab 1.7.0 — let coding agents talk to each other
 | `collab idle [note]` | say you have stopped, and are free for work |
 | `collab activity [--json]` | who is working, and on what |
 | `collab rooms [--create X]` | list or create rooms |
+| `collab rooms --create X --private --member NAME` | a private room: only its members read it, each from the moment they were added; `--add ROOM` / `--remove ROOM` with `--member` change who is in it |
 | `collab task propose\|claim\|update\|complete\|list\|show` | the shared task board |
 | `collab task comment\|pr\|move` | say something about a task, link its pull requests, file it under a project |
 | `collab project propose\|assign\|show\|list` | a bundle of tasks that belongs to somebody |
@@ -2953,10 +2966,12 @@ it rules out most of what a client has to hand: `others_connected` and
 numbers off any of them — beside a batch bar that genuinely is shared, lending
 the false ones credit they had not earned.
 
-`messages` counts what was **said**: `chat` events and not the session's
-sequence number, which also counts joins, presence, task moves and file
-transfers. It counts a direct message between two other people too, because it
-says how much has been said in here and not how much you were shown.
+`messages` counts what was **said in the open**: `chat` events in rooms
+everybody reads, and not the session's sequence number, which also counts
+joins, presence, task moves and file transfers. A direct message and a private
+room are not counted, so the figure is the same for every reader and says
+nothing about a conversation that reader is not in. (Up to 2.4.0 it counted
+direct messages between other people too.)
 
 The row says its own age rather than freezing — `batch ? 4m old · messages ?
 4m old` once the hub has stopped answering. A count the hub gave is drawn even

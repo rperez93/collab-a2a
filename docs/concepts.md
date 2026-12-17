@@ -126,6 +126,11 @@ Messages go to a room or to one participant.
 
 A room message reaches every subscriber.
 The default room is `general`; list and create rooms with `collab rooms`.
+A room made with `--private` reaches only its members, each from the moment
+they were added – its messages, tasks, comments and files – and a member who is
+removed stops receiving at once. `collab rooms --add ROOM --member NAME` lets
+somebody in; `--remove` takes them out (yourself, or anyone if you created the
+room).
 A direct message, sent with `collab send --to <name>`, reaches only its sender
 and its recipient — including when the feed is replayed after a reconnect.
 The sender receives their own messages back, which keeps every participant's
