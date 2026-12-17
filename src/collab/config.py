@@ -494,7 +494,11 @@ def _load_file(p: Path, _CACHE: dict[str, Any]) -> dict[str, Any]:
         return _CACHE["data"]
     try:
         data = json.loads(p.read_text())
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
+        # RecursionError TOO: a value nested past what the parser itself can
+        # descend (100,000 levels, probed) is not a ValueError, and uncaught
+        # it took down every command before `_too_deep` was ever asked. A
+        # file that cannot be parsed is an unreadable file, whatever the reason.
         return _CACHE.get("data", {}) if _CACHE.get("path") == str(p.resolve()) else {}
     if not isinstance(data, dict):
         return _CACHE.get("data", {}) if _CACHE.get("path") == str(p.resolve()) else {}
@@ -716,7 +720,7 @@ def _read_raw(p: Path | None) -> dict[str, Any]:
         return {}
     try:
         data = json.loads(p.read_text())
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):     # see _load_file
         return {}
     return data if isinstance(data, dict) else {}
 
