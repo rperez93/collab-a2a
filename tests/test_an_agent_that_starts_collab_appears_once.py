@@ -569,10 +569,6 @@ def test_8d_a_read_only_journal_refuses_or_holds_and_the_session_keeps_working(t
             path.chmod(0o600)
 
 
-@pytest.mark.xfail(strict=True, reason="a command run with no terminal (a script, an agent's tool shell outside "
-                                        "tmux) hands the station «no terminal» and replaces the verified tmux "
-                                        "one, so every later launch answers needs_local_action (reported to the "
-                                        "lead)")
 def test_8e_a_command_with_no_terminal_does_not_take_the_stations_terminal_away(team):
     """A script's `collab bring` must not leave the station unable to open windows for everyone else."""
     session = team.facts["session"]
