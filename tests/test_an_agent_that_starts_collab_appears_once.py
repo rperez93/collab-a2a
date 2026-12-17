@@ -446,9 +446,28 @@ def test_5c_a_station_killed_mid_launch_leaves_an_uncertain_operation_that_is_ne
 def test_5d_a_launch_cut_short_by_a_crash_leaves_no_orphan_daemon(team):
     """Whatever the crash interrupted, no listener is left running for a launch that never completed."""
     spare = str(team.facts["spare_home"]).encode()
-    orphans = [pid for pid in team.running("daemon_main")
-               if b"COLLAB_HOME=" + spare in Path(f"/proc/{pid}/environ").read_bytes().split(b"\0")]
-    assert not orphans, f"listener(s) {orphans} still run for the interrupted spare launch"
+
+    def orphans():
+        found = []
+        for pid in team.running("daemon_main"):
+            try:
+                environ = Path(f"/proc/{pid}/environ").read_bytes().split(b"\0")
+            except OSError:
+                continue                    # gone between the listing and the read: not an orphan
+            if b"COLLAB_HOME=" + spare in environ:
+                found.append(pid)
+        return found
+
+    # WAITED FOR, NOT SAMPLED. A restarted station settles what the crash left
+    # on a thread of its own, off the request path, so the command that
+    # restarted it returns first. Asked the instant that command returned, this
+    # failed about one run in two on a loaded machine while the listener was
+    # being stopped; the property is that none REMAINS. Measured: gone within
+    # 2 s of the restart; thirty is the bound, not the expectation.
+    deadline = time.monotonic() + 30
+    while orphans() and time.monotonic() < deadline:
+        time.sleep(0.2)
+    assert not orphans(), f"listener(s) {orphans()} still run for the interrupted spare launch"
 
 
 def test_6a_a_non_interactive_bare_collab_prints_the_overview(team):
