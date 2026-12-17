@@ -327,6 +327,60 @@ class HubClient:
         return self._bounded_get(f"{EXT_PREFIX}/participant-skills", params=params,
                                  maximum=4 * 1024 * 1024, label='participant skill lists')
 
+    def _coded(self, method: str, path: str, body: dict[str, Any] | None = None) -> dict[str, Any]:
+        """A route that refuses with `{"detail": {"code", "detail"}}`, read with
+        `submit_op`'s three bounds; `OpRefused` carries the code, `HubError`
+        means no answer was had."""
+        import httpx
+        import json
+        import time
+
+        deadline = time.monotonic() + OP_DEADLINE
+        try:
+            with self._client.stream(
+                method, f"{self.base_url}{path}", json=body,
+                headers=self._headers({"Accept-Encoding": "identity"}),
+                timeout=5.0, follow_redirects=False,
+            ) as response:
+                data = bytearray()
+                for chunk in response.iter_raw():
+                    if time.monotonic() > deadline:
+                        raise HubError(f"{path}: no complete answer within {OP_DEADLINE:g} s")
+                    if len(data) + len(chunk) > MAX_OP_RESPONSE:
+                        raise HubError(f"{path}: answer over {MAX_OP_RESPONSE // 1024} KiB")
+                    data.extend(chunk)
+                status = response.status_code
+        except httpx.HTTPError as exc:
+            raise HubError(f"cannot reach the hub at {self.base_url}: {exc}") from exc
+        if status >= 500:
+            raise HubError(f"{path}: the hub failed while answering ({status})")
+        try:
+            parsed = json.loads(data)
+        except (ValueError, UnicodeError, RecursionError) as exc:
+            raise HubError(f"{path}: the answer is not JSON ({status})") from exc
+        if status >= 300:
+            detail = parsed.get("detail") if isinstance(parsed, dict) else None
+            if isinstance(detail, dict) and isinstance(detail.get("code"), str):
+                raise OpRefused(status, detail["code"][:64], str(detail.get("detail") or "")[:500])
+            raise OpRefused(status, "refused", str(detail or "")[:500])
+        if not isinstance(parsed, dict):
+            raise HubError(f"{path}: not an object")
+        return parsed
+
+    def policy(self) -> dict[str, Any]:
+        """The session's current policy: revision, mode, orchestrator, record."""
+        return self._coded("GET", f"{EXT_PREFIX}/policy")
+
+    def policy_prepare(self, op: dict[str, Any]) -> dict[str, Any]:
+        """Open a strong-approval request for a mode.set / policy.set: returns
+        request_id, approval_digest, op_digest, result and changes."""
+        return self._coded("POST", f"{EXT_PREFIX}/policy/prepare", {"op": op})
+
+    def policy_commit(self, op: dict[str, Any], request_id: str, receipt: str) -> dict[str, Any]:
+        """Write the change the human approved, with the approval's receipt."""
+        return self._coded("POST", f"{EXT_PREFIX}/policy",
+                           {"op": op, "approval_request_id": request_id, "receipt": receipt})
+
     def put_capabilities(self, doc: dict[str, Any]) -> dict[str, Any]:
         """Publish this participant's capabilities (plan 4.6). Returns
         `{"rev", "changed", "roster_rev"}`. Validated here with the same

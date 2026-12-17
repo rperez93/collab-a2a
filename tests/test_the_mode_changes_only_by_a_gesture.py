@@ -1,0 +1,91 @@
+"""`collab mode`: shown to anyone, changed only through the approval window.
+
+What `mode_cli.run` must never do is the thing that would make it easy: ask
+«are you sure? [y/N]» in the terminal, or take a flag. Where there is nothing a
+human could approve with, it prints the hub's sentence and exits 1. Where there
+is, it opens the SAME approval window the other strong requests use — here a
+software Windows Hello (`FakeHello`, from the approval client's own tests) —
+and the change lands only after that window approved it.
+"""
+
+from __future__ import annotations
+
+import time
+from types import SimpleNamespace
+
+import pytest
+
+from collab import cli, mode_cli
+from collab.client import approval as strong
+from collab.client.hub_client import HubClient
+from test_strong_approval_client import FakeHello, no_real_prompt  # noqa: F401  (fixture)
+
+
+@pytest.fixture()
+def world(live_server, monkeypatch):
+    store = live_server["store"]
+    bob = store.add_participant("bob", "bob-token", meta={"orchestration": 1})
+    store.set_policy("shared", set_by="test")
+    offset = [-601]
+    live_server["app"].state.approvals.clock = lambda: int(time.time() + offset[0])
+    hello = FakeHello()
+    monkeypatch.setattr(strong, "_hello", lambda: hello)
+    hub = HubClient(live_server["base"], "bob-token")
+    monkeypatch.setattr(cli, "_client", lambda profile: HubClient(live_server["base"], "bob-token"))
+    profile = SimpleNamespace(name="bob", participant_id=bob.id, session_id="s_test")
+    yield SimpleNamespace(store=store, bob=bob, hello=hello, hub=hub, profile=profile,
+                          offset=offset)
+    hub.close()
+
+
+def _enrol(w):
+    api = strong.ApprovalClient(w.hub)
+    name = strong.hello_key_name("s_test", w.bob.id)
+    begun = api.enrol_begin("hello")
+    api.enrol_finish(begun["challenge_id"], w.hello.enrol(name, begun["challenge"]))
+    w.offset[0] = 0
+
+
+def _set(mode, orchestrator=None):
+    return SimpleNamespace(mode_action="set", mode=mode, orchestrator=orchestrator)
+
+
+def test_without_a_key_it_prints_the_hubs_sentence_and_exits_1(world, capsys):
+    assert mode_cli.run(_set("single"), world.profile) == 1
+    said = capsys.readouterr()
+    assert "collab consent enrol" in said.out + said.err
+    assert world.hello.windows == [], "no window, no prompt"
+    assert world.store.policy().mode == "shared"
+
+
+def test_an_approved_change_lands_and_names_its_revision(world, capsys):
+    _enrol(world)
+    assert mode_cli.run(_set("single", "bob"), world.profile) == 0
+    out = capsys.readouterr().out
+    assert "the approval window is open" in out
+    assert "single mode · policy revision 2" in out
+    assert len(world.hello.windows) == 1
+    policy = world.store.policy()
+    assert (policy.mode, policy.orchestrator_id, policy.set_by) == ("single", world.bob.id, world.bob.id)
+
+
+def test_a_declined_window_changes_nothing(world, capsys):
+    _enrol(world)
+    world.hello.choice = "decline"
+    assert mode_cli.run(_set("single", "bob"), world.profile) == 0
+    assert "declined" in capsys.readouterr().out
+    assert world.store.policy().mode == "shared"
+
+
+def test_show_prints_the_mode_and_its_revision(world, capsys):
+    assert mode_cli.run(SimpleNamespace(mode_action=None), world.profile) == 0
+    assert "shared mode · policy revision 1" in capsys.readouterr().out
+
+
+def test_mode_cli_reads_no_answer_from_stdin(world, monkeypatch):
+    """No prompt, ever: reading the terminal would be a way to type «I am a
+    human» that a script can type too."""
+    monkeypatch.setattr("builtins.input", lambda *a: pytest.fail("prompted on the terminal"))
+    import sys
+    monkeypatch.setattr(sys, "stdin", None)
+    mode_cli.run(_set("single", "bob"), world.profile)
