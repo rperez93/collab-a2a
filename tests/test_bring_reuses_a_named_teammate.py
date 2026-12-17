@@ -313,6 +313,17 @@ def test_a_foreground_request_carries_the_sessions_policy_to_the_station(world):
     assert world.station.policies == [POLICY]
 
 
+def test_a_slot_that_was_already_running_is_not_reported_as_a_launch(world):
+    """«joined» for a slot nobody started reads as success, and its brief went to nobody."""
+    def already(op, *, issuer_id, session_policy=None):
+        return {"op_id": op["op_id"], "state": "joined", "name": "codex-1", "already_running": True}
+    world.station.execute = already
+    state, said = bring(world, brief="Review the open PRs")
+    assert state in launch_cli.GOING
+    assert said.startswith("already running as codex-1") and "brief was not delivered" in said
+    assert "collab bring --to codex-1" in said
+
+
 def test_an_attached_slot_is_a_slot_that_is_going():
     """`attached` is an agent sitting in its slot; counting it as a failure exits 1 on success."""
     assert set(launch_cli.FILLED) <= set(launch_cli.GOING) | {"orphaned"}

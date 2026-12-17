@@ -741,6 +741,15 @@ def request(profile: Any, op: dict[str, Any], *, station: Any = None, terminal: 
     state = str(result.get("state", "unknown"))
     detail = "".join(f" – {result[key]}" for key in ("class", "detail") if result.get(key))
     who = f" as {result['name']}" if result.get("name") else ""
+    if result.get("already_running"):
+        # NOT «joined», which reads as a launch that worked. Nobody was
+        # started, and the station gives a launch's brief only to an agent
+        # that launch caused — so a brief on this request went to nobody, and
+        # saying so is what stops a person waiting for an answer to it.
+        reach = result.get("name") or op.get("body", {}).get("slot") or "them"
+        note = (f"; the brief was not delivered – `collab bring --to {reach} \"…\"` gives it to them"
+                if op.get("body", {}).get("brief") else "")
+        return state, f"already running{who}{note}   {tag}"
     return state, f"{state}{who}{detail}   {tag}"
 
 
