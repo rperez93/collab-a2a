@@ -1,5 +1,9 @@
 # Bundle Update Log
 
+## 2026-12-17 (2.5.0: a team from one command, shared orchestration, a station that launches)
+* **Update (later than the pin)**: Recorded in [the wake page](collaboration/wake.md) that the conversation worker runs only on its participant's own coding agent, recorded in `worker.db` at enrolment: a configuration for another agent, a custom command, or a `worker_agent` naming another agent is held with one notice rather than switched. The pin and verification stamps are unchanged.
+* **Not yet in the bundle**: 2.5.0 also adds a bare `collab` that starts a configured team, `collab start` and `collab bring`, a per-machine station that alone starts agent CLIs, typed operations recorded by the hub, shared and single orchestration modes, task reports that somebody else verifies, and a dashboard view. No concept page describes these yet, and none is claimed as verified here: they are documented in `docs/getting-started.md`, `docs/orchestration-protocol.md`, `docs/watch-panel.md` and the skills. Bringing them into the bundle needs the whole bundle re-read and re-pinned against the new tree, which has not been done.
+
 ## 2026-12-10 (2.4.0: Antigravity CLI / agy support)
 * **Update (later than the pin)**: Recorded in [usage figures](collaboration/usage-figures.md) first-class support for Google Antigravity CLI (`agy`): host detection (`ANTIGRAVITY_AGENT=1`, `ANTIGRAVITY_CONVERSATION_ID`), process ownership (`agy`), session namespace keying, `~/.gemini/antigravity-cli/settings.json` status line install/uninstall/refresh, native `--provider antigravity` telemetry and `agy usage --json` quota probe, wake recipe (`--agent agy`), tmux compaction (`/compact`, `/clear`), and an isolated `agy` conversation worker (`worker_agy_model`). The pin and verification stamps are unchanged.
 
@@ -228,9 +232,3 @@ polling is cancellable and bounded. The pin remains unchanged.
   (#149, #200), the tmux pane and pending decisions (#115), proxy
   operation docs (#194, #199), and receiver consent for remote prompts and
   goals by strong approval (#213). The pin is unchanged.
-
-- **Update (later than the pin, R3.8)**: The conversation worker runs only on
-  its participant's own coding agent, recorded in `worker.db` at enrolment. A
-  configuration for another agent, a custom command, or a `worker_agent`
-  naming another agent is held with one notice rather than switched. Recorded
-  in [the wake page](collaboration/wake.md); the pin is unchanged.
