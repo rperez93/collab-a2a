@@ -1343,6 +1343,8 @@ def _stop_listener(home: str, session_id: str) -> bool | None:
     if hasattr(os, "pidfd_open") and hasattr(signals, "pidfd_send_signal"):
         try:
             pidfd = os.pidfd_open(pid)
+        except ProcessLookupError:
+            return True                   # gone since it was verified: nothing to stop
         except OSError:
             pidfd = None
         if pidfd is not None and _listener_pid(home, session_id) != pid:
