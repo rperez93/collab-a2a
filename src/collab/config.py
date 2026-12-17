@@ -193,6 +193,11 @@ def agent_key() -> str:
     return hashlib.sha256(identity.encode()).hexdigest()
 
 
+#: The directory-name prefix of a state home the station made for a team slot
+#: (`client.station` names them `station-<hash>`). See `resolve_home`.
+STATION_AGENTS = "station-"
+
+
 def base_home(cwd: Path | None = None) -> Path:
     return workspace_home(cwd) / "agents" / agent_key() / COLLAB_DIRNAME
 
@@ -350,6 +355,17 @@ def resolve_home(name: str = "", cwd: Path | None = None) -> Path:
         candidates = workspace_home(cwd).glob("agents/*/.collab*")
         found = 0
         for home in candidates:
+            # A STATION'S AGENTS ARE NOT A SHELL'S TO CHOOSE BETWEEN. The
+            # station gives each team slot a state home of its own under
+            # `agents/station-…`, and hands it to that agent alone through
+            # COLLAB_HOME. Counted here, they made the PERSON's plain shell
+            # ambiguous the moment their own team started: `collab who` and
+            # `collab kill` answered «multiple Collab agent sessions exist»
+            # about agents the person had just launched. A slot's home is
+            # reachable by its own agent and by an explicit --home, never by
+            # a guess, so it has no part in deciding whether a guess is safe.
+            if home.parent.name.startswith(STATION_AGENTS):
+                continue
             if _has_current_profile(home):
                 found += 1
                 if found > 1:
