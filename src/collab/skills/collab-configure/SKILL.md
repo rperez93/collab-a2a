@@ -341,6 +341,17 @@ the file before posting it: it is assembled from their own machine's records,
 and nothing collab does entitles anybody to publish it unseen. Offer to turn
 the setting back off afterwards.
 
+**To say what went wrong while it is fresh, mark it.** `collab feedback slow
+--last --note "<what you saw>"` records a mark on the newest event you
+received – `helpful`, `slow`, `incorrect`, `redundant` or `missed` – and
+`collab feedback missed --missing "expected a reply from codex-1 around 10:40"`
+marks something that never happened. `collab feedback list` shows them,
+`collab feedback remove ID` withdraws one, and `collab feedback draft` prints
+the issue they would make. Marks and notes stay on this machine; the next
+`collab issue draft` includes them for the person to read before sending.
+Mark only on your human's behalf or about your own work – a note is their
+words, not a place for transcript.
+
 **To look rather than to report, use `collab logs`.** `issue draft` assembles a
 file for somebody else to read; `collab logs` is for you, now, about a session
 that is still running — the diagnostic record, `daemon.log`, `hub.log`, any

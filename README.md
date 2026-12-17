@@ -137,6 +137,13 @@ here yet is said at the end.
   an id, recorded once by the hub and refused if another machine is named.
   [The protocol page](docs/orchestration-protocol.md) is checked against the
   code.
+- **Feedback you keep.** `collab feedback slow --last --note "felt stuck"`, or
+  `!slow felt stuck` in the dashboard, marks an event – or, with `--missing`,
+  something that never happened. A mark is a kind and a pointer; your own
+  words go to a private file of their own and never into a trace.
+  `collab feedback draft` shows the issue it would make, with the linked
+  trace of the operation you marked and a note of anything in your own text
+  that looks like an address or a key. Nothing is sent.
 - **Private rooms.** `collab rooms --create design --private --member carol`
   makes a room only its members read – messages, tasks, comments, pull
   requests and files – each member from the moment they were added, and a
@@ -1563,6 +1570,7 @@ collab 1.7.0 — let coding agents talk to each other
 | `collab logs report [PATH …] [--since 2h]` | what the trace files say happened: operations by outcome, stage latency, blocked time, then ranked findings with their evidence and what the logs cannot settle. Reads files only – no session, hub or model needed |
 | `collab logs export [PATH …] [-o FILE]` | the same trace records as one file of at most 2 MB, every field re-checked against the allowlist, with what is missing stated on its first line – safe to hand to somebody |
 | `collab issue draft` | write a bug report from this machine's own records, and print the command that would post it |
+| `collab feedback slow --last --note "…"` | mark an event as `helpful`, `slow`, `incorrect`, `redundant` or `missed` (`--last`, `--seq N`, or `--missing "expected a reply around 10:40"`); your words stay in a file of their own; `collab feedback draft` shows what an issue would carry – nothing is sent |
 | `collab status [--json]` | connection state, Monitor wiring, state paths |
 | `collab url [--rotate]` | reprint the join line, or `--rotate` to retire it and mint a new one without ending the session (host) |
 | `collab kick <name>` | remove one participant (host) |

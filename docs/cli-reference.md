@@ -26,6 +26,7 @@ Generated from the command parser by `scripts/gen-cli-reference.py`. Existing co
 - [wake](#wake)
 - [remind](#remind)
 - [logs](#logs)
+- [feedback](#feedback)
 - [issue](#issue)
 - [compact](#compact)
 - [new](#new)
@@ -562,6 +563,33 @@ options:
   --lines N          how many of each to show (default 40)
   --follow           keep printing what is appended, until Ctrl-C
   --session SESSION  act on this session id instead of the current one
+```
+
+## feedback
+
+```text
+usage: collab feedback [-h] [--last | --seq N | --missing TEXT] [--note NOTE]
+                       [--expected EXPECTED] [-o FILE] [--session SESSION]
+                       [{helpful,slow,incorrect,redundant,missed,list,remove,draft}]
+                       [id]
+
+positional arguments:
+  {helpful,slow,incorrect,redundant,missed,list,remove,draft}
+                        what it was: helpful, slow, incorrect, redundant,
+                        missed; or list, remove ID, draft
+  id                    with remove: the feedback id
+
+options:
+  -h, --help            show this help message and exit
+  --last                the newest event in your inbox
+  --seq N               the event with this hub sequence number
+  --missing TEXT        what you expected and did not see; a time in it
+                        (10:40) sets the window
+  --note NOTE           your own words; kept in a file of their own, never in
+                        a trace
+  --expected EXPECTED   what you expected instead
+  -o, --output FILE     with draft: write the draft here
+  --session SESSION     act on this session id instead of the current one
 ```
 
 ## issue

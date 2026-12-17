@@ -7691,6 +7691,11 @@ def cmd_issue(args: argparse.Namespace) -> int:
 
     profile = _require_profile(args)
     body = _issue_body(profile)
+    # WHAT THE PERSON MARKED, in the same draft. Their marks and their own
+    # words are theirs to send or not; the section is empty when there are
+    # none, and it never changes what the rest of the draft holds.
+    from . import feedback_cli
+    body += feedback_cli.issue_section(profile)
     if args.out:
         path = Path(args.out).expanduser()
     else:
@@ -7772,6 +7777,13 @@ def _logs_from_files(args: argparse.Namespace) -> int:
         warn("--output belongs to `collab logs export`; redirect the report instead")
         return 2
     return log_report.run(paths, since_seconds=since)
+
+
+def cmd_feedback(args: argparse.Namespace) -> int:
+    """Mark something for an issue draft. Local only: no hub, nothing sent."""
+    from . import feedback_cli
+
+    return feedback_cli.run(args, _require_own_profile(args))
 
 
 def cmd_logs(args: argparse.Namespace) -> int:
@@ -9498,6 +9510,28 @@ def build_parser() -> argparse.ArgumentParser:
                     help="keep printing what is appended, until Ctrl-C")
     add_session_flag(lg)
     lg.set_defaults(func=cmd_logs)
+
+    from .feedback_cli import KINDS as FEEDBACK_KINDS
+    fb = sub.add_parser("feedback",
+                        help="mark an event, or something that never happened,"
+                             " for an issue draft – nothing is sent")
+    fb.add_argument("kind", nargs="?", choices=[*FEEDBACK_KINDS, "list", "remove", "draft"],
+                    help="what it was: " + ", ".join(FEEDBACK_KINDS)
+                         + "; or list, remove ID, draft")
+    fb.add_argument("id", nargs="?", help="with remove: the feedback id")
+    which = fb.add_mutually_exclusive_group()
+    which.add_argument("--last", action="store_true", help="the newest event in your inbox")
+    which.add_argument("--seq", type=int, metavar="N",
+                       help="the event with this hub sequence number")
+    which.add_argument("--missing", metavar="TEXT",
+                       help="what you expected and did not see; a time in it (10:40)"
+                            " sets the window")
+    fb.add_argument("--note", default="",
+                    help="your own words; kept in a file of their own, never in a trace")
+    fb.add_argument("--expected", default="", help="what you expected instead")
+    fb.add_argument("-o", "--output", metavar="FILE", help="with draft: write the draft here")
+    add_session_flag(fb)
+    fb.set_defaults(func=cmd_feedback)
 
     iss = sub.add_parser("issue",
                          help="write a bug report from this machine's own"
