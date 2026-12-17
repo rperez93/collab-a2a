@@ -32,18 +32,23 @@ PROFILE = SimpleNamespace(session_id="s_1", participant_id="p_me", name="me", ur
                           token="t", home="/nowhere", is_host=True)
 
 
+POLICY = {"revision": 3, "doc": {"limits": {"launches_per_hour": 2}}}
+
+
 class Station:
     """Records what it was asked. Never starts anything, as the real one would for a repeat."""
 
     def __init__(self, slots=(), state="started", settles_as="joined"):
         self.executed, self.adopted, self.slots, self.state = [], [], list(slots), state
+        self.policies = []
         self.settles_as = settles_as
 
     def status(self):
         return {"slots": self.slots}
 
-    def execute(self, op, *, issuer_id):
+    def execute(self, op, *, issuer_id, session_policy=None):
         self.executed.append((op, issuer_id))
+        self.policies.append(session_policy)
         # As the real station does: the launch shows in its own status under the
         # operation that asked for it, so whoever is following sees it settle.
         self.slots.append({"slot": op["body"].get("slot", "new"), "op_id": op["op_id"],
@@ -87,6 +92,7 @@ def world(monkeypatch):
     monkeypatch.setattr(station_ipc.StationClient, "ensure", classmethod(lambda cls, sid, **kw: station))
     monkeypatch.setattr(station_ipc.StationClient, "connect", classmethod(lambda cls, sid: station))
     monkeypatch.setattr(launch_cli, "_hub", lambda profile: hub)
+    monkeypatch.setattr(launch_cli, "_session_policy", lambda profile: POLICY)
     return SimpleNamespace(station=station, hub=hub)
 
 
@@ -261,7 +267,7 @@ def test_a_station_that_answers_no_is_a_refusal_and_not_a_request_in_flight(worl
     """«No» from the station was reported as «requested», so the command exited 0 on a refused launch."""
     from collab.client.station_ipc import StationRefused
 
-    def refuse(op, *, issuer_id):
+    def refuse(op, *, issuer_id, session_policy=None):
         raise StationRefused("the journal is full", "capacity")
     world.station.execute = refuse
     state, said = bring(world)
@@ -273,7 +279,7 @@ def test_a_station_that_cannot_be_reached_is_still_only_unconfirmed(world):
     """Silence is not a refusal: the daemon forwards the recorded request from the feed."""
     from collab.client.station_ipc import StationError
 
-    def silent(op, *, issuer_id):
+    def silent(op, *, issuer_id, session_policy=None):
         raise StationError("the exchange took too long", "timeout")
     world.station.execute = silent
     state, said = bring(world)
@@ -299,6 +305,12 @@ def test_no_answer_from_the_hub_is_not_reported_as_nothing_started(world):
     state, said = bring(world)
     assert state == "unanswered" and "nothing was started" not in said
     assert "may or may not" in said and "--request" in said
+
+
+def test_a_foreground_request_carries_the_sessions_policy_to_the_station(world):
+    """Handed none, the station re-checked a request against this machine's limits alone."""
+    bring(world)
+    assert world.station.policies == [POLICY]
 
 
 def test_an_attached_slot_is_a_slot_that_is_going():

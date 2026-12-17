@@ -671,6 +671,13 @@ def _hub(profile: Any) -> Any:
     return HubClient(profile.url, profile.token, **options(profile))
 
 
+def _session_policy(profile: Any) -> dict[str, Any] | None:
+    """The hub's current policy record as the station is handed it; None for a session with none."""
+    from .client import station_forward
+
+    return station_forward._session_policy(profile)
+
+
 def request(profile: Any, op: dict[str, Any], *, station: Any = None, terminal: Any = None) -> tuple[str, str]:
     """Record one operation, hand it to the station, and return (state, one line for a person).
 
@@ -708,7 +715,15 @@ def request(profile: Any, op: dict[str, Any], *, station: Any = None, terminal: 
         # there. Only a foreground command knows its terminal, so each one
         # hands it over.
         station = station or StationClient.ensure(profile.session_id, terminal=_as_data(terminal))
-        result = station.execute(op, issuer_id=profile.participant_id)
+        # THE SESSION'S POLICY GOES WITH IT. The station checks a request
+        # again at the moment it acts — session policy, the participant's
+        # consent, this machine's own limits, narrowest wins. Handed no policy
+        # it takes the session for one that publishes none, so a foreground
+        # request was re-checked against this machine's limits alone: a limit
+        # the session had narrowed since the hub recorded the request was not
+        # applied on exactly the path a person uses most.
+        result = station.execute(op, issuer_id=profile.participant_id,
+                                 session_policy=_session_policy(profile))
     except StationRefused as no:
         # AN ANSWER OF NO IS NOT SILENCE. `StationRefused` is a `StationError`,
         # so a station that answered — journal full, digest mismatch, a
