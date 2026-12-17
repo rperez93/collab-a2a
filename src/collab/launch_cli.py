@@ -183,7 +183,7 @@ def stdio_is_a_terminal() -> tuple[bool, bool]:
 # The interactive entry. Everything above is pure; everything below acts.
 # --------------------------------------------------------------------------
 
-def bare(overview: Callable[[], None]) -> int:
+def bare(overview: Callable[[], None], *, terminal: str = "") -> int:
     """`collab` with no arguments: the launcher for a person, the overview for everybody else."""
     from . import hosttool, runtime_settings
 
@@ -193,25 +193,40 @@ def bare(overview: Callable[[], None]) -> int:
     if mode == "overview":
         overview()
         return 0
-    return run_bare(overview)
+    return run_bare(overview, terminal=terminal)
 
 
 def terminal_line(setting: str) -> tuple[str, bool, Any]:
     """(what to tell the user, whether windows can be opened, the detected context).
 
     Detection lives in `client.terminal_context`; this only words its verdict.
+    It runs HERE, in the foreground command, and never in the station: a
+    detached process has no terminal and no pane above it, so it could only
+    ever conclude «conflict». The verdict is handed to the station as data.
+
+    A VERDICT THAT SAYS STOP IS RAISED, not softened into «in place». `stop`
+    means the signals disagree — `TMUX` set and no such pane, or an override
+    naming a terminal that cannot be proven — and opening the dashboard here
+    anyway would be guessing which of two terminals the user meant.
+
     A detector that cannot be imported or that raises is reported as «no
     automation» — the launcher then offers the same-terminal path — because the
     alternative is a traceback as the first thing a new user sees.
     """
     try:
         from .client import terminal_context
-        found = terminal_context.detect(override=None if setting == "auto" else setting)
+        found = terminal_context.decide(None if setting == "auto" else setting)
     except Exception as error:   # noqa: BLE001 - any failure here means «open nothing»
         return f"Dashboard opens here (terminal not detected: {type(error).__name__})", False, None
+    if found.stop:
+        raise TerminalUnclear(found.reason)
     if found.backend == "none" or not found.automation:
         return f"Dashboard opens here ({found.reason})", False, found
     return f"Agent windows open in {found.backend} ({found.reason})", True, found
+
+
+class TerminalUnclear(RuntimeError):
+    """The terminal could not be identified without guessing. The message says why."""
 
 
 def public_line(*, no_tunnel: bool, saved_no_tunnel: bool, which: Callable[[str], str | None] = shutil.which) -> str:
@@ -232,7 +247,7 @@ def public_line(*, no_tunnel: bool, saved_no_tunnel: bool, which: Callable[[str]
     return ("shared tunnel" if shared else "tunnel") + (f" on {domain}" if domain else "")
 
 
-def run_bare(overview: Callable[[], None], *, prompt: Callable[[str], str] = input,
+def run_bare(overview: Callable[[], None], *, terminal: str = "", prompt: Callable[[str], str] = input,
              out: Callable[[str], None] = print) -> int:
     """Show the plan; on Enter host if needed, ask the station for each slot, open the dashboard."""
     from . import cli, runtime_settings
@@ -253,7 +268,11 @@ def run_bare(overview: Callable[[], None], *, prompt: Callable[[str], str] = inp
         overview()
         out("  no team configured – `collab config team` sets the CLIs a bare `collab` starts\n")
         return 0
-    line, automation, context = terminal_line(runtime_settings.get("terminal_backend"))
+    try:
+        line, automation, context = terminal_line(terminal or runtime_settings.get("terminal_backend"))
+    except TerminalUnclear as unclear:
+        out(f"collab: {unclear}\n  nothing was started – `collab --terminal none` keeps everything in this terminal")
+        return 1
     no_tunnel = False
     while True:
         plan = build_plan(
