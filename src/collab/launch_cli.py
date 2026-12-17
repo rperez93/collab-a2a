@@ -665,14 +665,39 @@ def follow(station: Any, wanted: Mapping[str, str], *, seconds: float, out: Call
 IN_FLIGHT = ("requested", "reserved", "started", "submitted")
 
 
-def _settle(profile: Any, op_id: str, label: str, out: Callable[[str], None]) -> str:
-    """Watch one request briefly; its last known state, or "" when the station cannot be asked."""
+def _settle(profile: Any, op_id: str, label: str, out: Callable[[str], None], *,
+            seconds: float | None = None, sleep: Callable[[float], None] | None = None,
+            clock: Callable[[], float] | None = None) -> str:
+    """Watch ONE request briefly; its last known state, or "" when the station cannot be asked.
+
+    Asked of the request itself (`status(op_id=…)`), not read off the slots: a
+    refusal always reaches the request's own record, but it is written on a
+    slot only when no running agent holds that slot — so the wake of an agent
+    that IS running, refused because its listener is down, shows nowhere else.
+    """
+    import time
+
+    sleep, clock = sleep or time.sleep, clock or time.monotonic
     try:
         from .client.station_ipc import StationClient
         station = StationClient.connect(profile.session_id)
     except Exception:   # noqa: BLE001 - no station to ask: the first answer stands
         return ""
-    return follow(station, {op_id: label}, seconds=FOLLOW_BRIEFLY, out=out).get(op_id, "")
+    deadline, last = clock() + (FOLLOW_BRIEFLY if seconds is None else seconds), ""
+    while True:
+        try:
+            answer = station.status(op_id=op_id)
+        except Exception:   # noqa: BLE001 - a station that stops answering ends the watch, not the command
+            break
+        state = str(answer.get("state", ""))
+        if state and state != last:
+            last = state
+            detail = "".join(f" – {answer[key]}" for key in ("class", "detail") if answer.get(key))
+            out(f"  {label}: {state}{detail}")
+        if last in SETTLED or clock() >= deadline:
+            break
+        sleep(0.25)
+    return last
 
 
 #: A slot in one of these has an agent in it or on its way, so it is never

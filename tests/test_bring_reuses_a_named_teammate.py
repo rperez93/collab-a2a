@@ -43,7 +43,10 @@ class Station:
         self.policies = []
         self.settles_as = settles_as
 
-    def status(self):
+    def status(self, op_id=""):
+        if op_id:       # one request's own record, as the real station answers `status(op_id=…)`
+            return next(({"op_id": op_id, "state": slot["state"], "detail": slot.get("detail", "")}
+                         for slot in self.slots if slot.get("op_id") == op_id), {"op_id": op_id, "state": "unknown"})
         return {"slots": self.slots}
 
     def execute(self, op, *, issuer_id, session_policy=None):
