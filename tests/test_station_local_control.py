@@ -411,3 +411,15 @@ def test_a_reset_from_a_busy_station_is_a_station_error_not_an_oserror(server, m
         assert caught.value.kind == "unavailable"
     finally:
         sock.close()
+
+
+def test_an_adopted_slot_shows_who_holds_it(stations):
+    """L3: a preview names the agent that took its slot itself."""
+    from collab.client.exclusive import stamp_for
+    stations.append("s_adopt")
+    client = StationClient.ensure("s_adopt")
+    reply = client.adopt("builder", "p_me", stamp_for().encode(), name="claude-1", agent="claude-code")
+    assert (reply["state"], reply["name"]) == ("attached", "claude-1")
+    (row,) = client.status()["slots"]
+    assert (row["slot"], row["name"], row["state"], row["started_by"]) == (
+        "builder", "claude-1", "attached", "attached")

@@ -575,8 +575,12 @@ class StationClient:
             fields["session_policy"] = session_policy
         return self._call("execute", **fields)
 
-    def adopt(self, slot: str, participant_id: str, stamp: str) -> dict[str, Any]:
-        return self._call("adopt", slot=slot, participant_id=participant_id, stamp=stamp)
+    def adopt(self, slot: str, participant_id: str, stamp: str, *, name: str = "",
+              agent: str = "") -> dict[str, Any]:
+        """An already-running agent takes `slot`. `name` is the participant's
+        display name, kept on the slot so a preview can show who holds it."""
+        return self._call("adopt", slot=slot, participant_id=participant_id, stamp=stamp,
+                          name=name, agent=agent)
 
     def stop(self) -> None:
         self._call("stop")

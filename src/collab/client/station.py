@@ -292,8 +292,8 @@ class Station:
             self.slots.put(slot, {"participant_id": participant, "stamp": stamp.encode(),
                                   "started_by": "attached", "name": str(request.get("name") or "")[:64],
                                   "agent": str(request.get("agent") or "")[:32]})
-        return {"slot": slot, "state": "joined", "participant_id": participant,
-                "started_by": "attached"}
+        return {"slot": slot, "state": "attached", "participant_id": participant,
+                "name": str(request.get("name") or "")[:64], "started_by": "attached"}
 
     # -- reconciliation and reaping --------------------------------------------
 
