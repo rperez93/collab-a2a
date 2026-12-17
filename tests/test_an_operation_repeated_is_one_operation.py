@@ -909,3 +909,35 @@ def test_tracing_off_costs_one_check(client, session, pair, monkeypatch):
     monkeypatch.setattr(diagnostics, "pseudonym", lambda *x, **k: pytest.fail("built a record"))
     _post(client, a["token"], _wake(b["id"]))
     assert asked == [1]
+
+
+def test_a_host_whose_hello_never_arrived_can_still_submit_and_read_operations(
+        tmp_path, monkeypatch):
+    """Review G-c: the host never passes through /join, and its marker came
+    only from a best-effort hello sent after the hub was up. A failed send
+    locked it out of /ops and its feed for the session's life. The host row
+    is created with the marker and the machine id."""
+    from collab.protocol import supports_orchestration
+    from collab.server.session import create_session
+    from collab.server.store import Store
+    monkeypatch.setenv("COLLAB_HOME", str(tmp_path / ".collab"))
+    cfg = create_session("alice", 9000)
+    store = Store(cfg.db_path)
+    try:
+        host = store.participant_for_token(cfg.host_token)
+        assert supports_orchestration(host.meta)
+        assert host.meta.get("machine_id", "").startswith("m_")
+        assert store._sees_operations(host.id)
+    finally:
+        store.close()
+
+
+def test_a_hello_without_the_marker_does_not_switch_a_participant_off(client, session, pair):
+    """Within one client's life its marker only rises: a hello built without
+    `gather()` cannot cut it off from its own operations. A re-join through
+    /join is how an older build lowers it — tested elsewhere."""
+    from collab.protocol import supports_orchestration
+    a, _ = pair
+    hub = session["app"].state.hub
+    hub.merge_hello(a["id"], {"focus": "a plain hello"})
+    assert supports_orchestration(session["store"].participant_by_id(a["id"]).meta)

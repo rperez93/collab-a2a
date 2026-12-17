@@ -362,7 +362,20 @@ def create_session(host_name: str, port: int, bind: str = "127.0.0.1",
     # An unlimited-use invite, valid for a day; the host can always mint another
     # with `collab url --rotate`, without ending the session.
     store.add_invite(cfg.invite, ttl_seconds=INVITE_TTL, max_uses=INVITE_MAX_USES)
-    host = store.add_participant(cfg.host_name, cfg.host_token, is_host=True)
+    # THE HOST IS THIS BUILD, and its row says so from the start (review G-c).
+    # The host never passes through /join: its marker used to come only from
+    # the one best-effort hello `collab host` sends afterwards, and if that
+    # send failed every operation from the host was refused and its daemon was
+    # never sent one, for the life of the session. The machine id too, so its
+    # first launch is placed before any /stats.
+    from ..protocol import ORCHESTRATION_VERSION
+    host_meta: dict[str, Any] = {"orchestration": ORCHESTRATION_VERSION}
+    try:
+        from ..peers import machine_id
+        host_meta["machine_id"] = machine_id()
+    except OSError:
+        pass                        # an unwritable registry: /stats says later
+    host = store.add_participant(cfg.host_name, cfg.host_token, is_host=True, meta=host_meta)
     store.add_room("general", cfg.host_name)
     # A NEW session records its mode (4.3), shared unless the creator chose
     # single. Only here — a session created before this build has no record,

@@ -264,10 +264,20 @@ class Hub:
             hello = bounded_meta(hello)
             from ..remote_requests import supports_remote_consent
             hello['remote_consent_version'] = 2 if supports_remote_consent(hello) else 0
-            # The same for operations, and for the same reason: an explicit 0
-            # from a hello without the marker, or a downgraded client keeps the
-            # 1 its newer self left in meta and is sent what it cannot read.
-            hello['orchestration'] = orchestration_marker(hello)
+            # The operations marker here only RISES (review G-c). This door
+            # is an A2A hello from a participant already in, on a token it
+            # already holds — the host's announcement, a daemon's reconnect —
+            # and a hello built without `gather()` (no marker at all) used to
+            # write 0 over the marker the same client had sent a moment before,
+            # silently cutting it off from its own operations. A DOWNGRADE is
+            # a different act: an older client re-joins through /join, which
+            # writes the marker it sends, 0 included, so an older build is
+            # still never sent what it cannot read.
+            marker = orchestration_marker(hello)
+            if marker or 'orchestration' not in meta:
+                hello['orchestration'] = marker
+            else:
+                hello.pop('orchestration', None)
             meta.update({k: v for k, v in hello.items() if v not in ("", None)})
 
 
