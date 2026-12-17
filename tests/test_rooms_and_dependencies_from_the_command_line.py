@@ -81,6 +81,17 @@ def test_a_private_room_over_an_existing_open_name_is_reported_as_not_private(hu
     assert "is NOT private" in said and "confirmed" not in said and "only its members" not in said
 
 
+def test_the_hubs_own_refusal_is_said_in_plain_words(hub, capsys, monkeypatch):
+    """A route and a dictionary is not something a person can act on."""
+    def refused(name, *, private=False, members=None):
+        raise cli.HubError("POST /ext/collab/v1/rooms failed (409): {'code': 'room_exists_open', 'detail': '…'}")
+    monkeypatch.setattr(hub, "create_room", refused)
+    assert _run(["rooms", "--create", "general", "--private"]) == 1
+    captured = capsys.readouterr()
+    said = captured.out + captured.err
+    assert "#general is NOT private" in said and "POST /ext" not in said
+
+
 def test_a_hub_that_cannot_confirm_a_private_room_is_not_believed(hub, capsys, monkeypatch):
     """An older hub ignores the flag and has no membership route: no confirmation, no claim."""
     def missing(room, *, add=None, remove=None):

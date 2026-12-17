@@ -1201,7 +1201,14 @@ def create_app(
                 text=f"{task_id} {'was offered to you' if who == target_id else 'is no longer yours'}",
                 body={"action": "ownership", "id": task_id, "change": "accept" if accepting else action, **change},
             ))
-        return {"task": record}
+        # WHAT IT WAITS FOR, IN THE ANSWER TOO. The write returns the bare
+        # row; `depends_on`, `blocked` and `blocked_by` are computed on read
+        # and were added only by the board's reads. So the one moment a
+        # person is told about the task they just proposed — «propose: T_x …»
+        # — never said it was waiting, and they read that on the board later
+        # or not at all. Only tasks that have dependencies gain the keys.
+        waits = await asyncio.to_thread(lambda: store._dependency_fields().get(task_id, {}))
+        return {"task": {**record, **waits}}
 
     # --- extension: projects ------------------------------------------------------
     #

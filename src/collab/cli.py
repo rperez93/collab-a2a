@@ -2383,6 +2383,12 @@ def cmd_rooms(args: argparse.Namespace) -> int:
                 except HubError:
                     confirmed = None
     except HubError as exc:
+        if args.create and getattr(args, "private", False) and "room_exists_open" in str(exc):
+            # The hub's own refusal of the same thing, said in the words a
+            # person needs and not as a route and a dictionary.
+            fail(f"#{said(args.create)} is NOT private: a room with that name already exists and is "
+                 "open to everybody. No private room was made. Choose a name that is not in use.")
+            return 1
         fail(str(exc))
         return 1
     if args.create and getattr(args, "private", False) and not (
@@ -7594,8 +7600,14 @@ def _issue_header(profile: SessionProfile) -> list[str]:
     status = read_status(profile)
     paths = DaemonPaths(profile.dir)
     pid = is_running(profile)
+    # WHEN THE DAEMON BEGAN is when it wrote its pid file. The file's second
+    # line is NOT a time: it is the kernel's start-time token for the process
+    # (clock ticks since boot, as text), kept to tell a reused pid from the
+    # original. Subtracted from the wall clock it raised TypeError, so
+    # `collab issue draft` crashed for every session whose daemon was running
+    # — which is the only time anybody runs it.
     try:
-        _pid, began = exclusive.parse(paths.pid.read_text())
+        began = paths.pid.stat().st_mtime
     except OSError:
         began = 0.0
     config = wake.read_config(paths.root)

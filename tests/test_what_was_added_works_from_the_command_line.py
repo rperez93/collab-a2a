@@ -174,11 +174,6 @@ def test_3_a_dependent_task_says_what_it_waits_for_until_that_is_verified(world)
     world.wait(lambda: "waits for" not in _line_of(world, second), "the board to stop saying «waits for»", 15)
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    "PRODUCT: the propose answer is the bare task row (Store.upsert_task returns "
-    "`SELECT * FROM tasks`), without the depends_on/blocked/blocked_by fields "
-    "Store.get_task adds, so cli.py's `if task.get(\"blocked\")` after propose never "
-    "prints «waits for»"))
 def test_3b_proposing_a_dependent_task_says_at_once_what_it_waits_for(world):
     """Catches a proposer told nothing about the dependency they just declared."""
     assert "waits for" in world.facts["dependency_proposal"], world.facts["dependency_proposal"]
@@ -214,10 +209,6 @@ def test_5_a_feedback_mark_is_listed_drafted_as_the_persons_and_kept_out_of_trac
     assert not leaked, f"the person's note was written into trace files: {leaked}"
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    "PRODUCT: `collab issue draft` crashes – cli.py _issue_header computes "
-    "`time.time() - began` with `began` from exclusive.parse(pid file), a str: "
-    "TypeError: unsupported operand type(s) for -: 'float' and 'str'"))
 def test_5b_the_issue_draft_carries_the_feedback_section(world):
     """Catches an issue draft that fails, or that leaves out the person's marks."""
     issue = run(world, "issue", "draft")
