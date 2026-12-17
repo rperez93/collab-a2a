@@ -29,7 +29,9 @@ collided with – live, in history, on replay and in the snapshot; the room does
 not see the losing text. A reversal is excused only by evidence no earlier
 revision of that goal has cited: one item excuses one flip. Each participant
 may have at most a hundred edits kept aside; past that its new one is refused
-with `proposal_cap`, and nobody else's is removed to make room.
+with `proposal_cap`, and nobody else's is removed to make room. A kept-aside
+edit ends when the goal moves past the revision it was made against, or when
+either of its two parties withdraws it.
 
 ## Who does what
 
@@ -118,7 +120,8 @@ while the body streams, and waits at most 5 seconds for it.
 | 409 `revision_cap` | The goal already has 1,000 revisions | Sets a new goal |
 | 409 `legacy_session` | A goal operation in a session that has no orchestration mode (one created before 2.5.0) | Nothing; such a session keeps the rules it was created with and takes no goals |
 | 410 `expired` | The request, or the request a status refers to, is past its retry window | Nothing; a new deliberate request needs a new id |
-| 429 `rate_limited`, `ledger_full` or `proposal_cap` | Later, not never; `retry_after` says when. `proposal_cap`: a hundred of this participant's goal edits are already kept aside as unresolved conflicts – nobody else's are ever removed to make room | Sends the **same** operation again after that |
+| 409 `proposal_cap` | A hundred of this participant's goal edits are already kept aside unresolved; nobody else's are ever removed to make room | Withdraws some (`DELETE /ext/collab/v1/proposals/{id}`), or revises against the current revision; an edit also ends by itself when the goal moves past the revision it was against |
+| 429 `rate_limited` or `ledger_full` | Later, not never; `retry_after` says when | Sends the **same** operation again after that |
 | 5xx, or no readable answer | No answer | Sends the **same** operation again |
 
 Each issuer may record 24 requests and 96 statuses a minute – a full team of

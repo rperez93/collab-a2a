@@ -126,10 +126,12 @@ def _propose(db, *, subject: str, based_on: int, current: int, kind: str,
     mine = db.execute("SELECT COUNT(*) FROM proposals WHERE issuer_id=?",
                       (issuer_id,)).fetchone()[0]
     if mine >= MAX_PROPOSALS_PER_ISSUER:
-        raise Refused(429, "proposal_cap",
+        # A REFUSAL, not «later» (review G-a): waiting changes nothing by
+        # itself, and a 429 told the client to resend the same op for ever.
+        # What frees room is the goal moving on, or a withdrawal.
+        raise Refused(409, "proposal_cap",
                       f"{MAX_PROPOSALS_PER_ISSUER} of your edits are already kept aside "
-                      "unresolved; revise against the current revision instead",
-                      retry_after=60)
+                      "unresolved; withdraw some, or revise against the current revision")
     proposal_id = "pr_" + secrets.token_hex(6)
     db.execute("INSERT INTO proposals (id, subject, based_on, current, kind, issuer_id,"
                " against_id, op_id, payload, created_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
@@ -140,6 +142,10 @@ def _propose(db, *, subject: str, based_on: int, current: int, kind: str,
 
 def _commit(db, goal_id: str, revision: int, state: str, record: dict[str, Any],
             *, author_id: str, op_id: str, now: float, **extra: str) -> None:
+    # A KEPT-ASIDE EDIT ENDS WHEN THE GOAL MOVES PAST IT (review G-a): it was
+    # an edit against a revision that is now history, and nothing could ever
+    # apply it. Kept, it would count against its author's cap for ever.
+    db.execute("DELETE FROM proposals WHERE subject=? AND current < ?", (goal_id, revision))
     sets = ", ".join(f"{k}=?" for k in extra)
     db.execute(f"UPDATE goals SET revision=?, state=?, record=?, author_id=?, updated_at=?"
                f"{', ' + sets if sets else ''} WHERE goal_id=?",
@@ -328,3 +334,16 @@ def proposals_for(store, viewer_id: str | None) -> list[dict[str, Any]]:
             " FROM proposals WHERE issuer_id=? OR against_id=?"
             " ORDER BY created_at DESC LIMIT 50", (viewer_id, viewer_id)).fetchall()
     return [dict(r) for r in rows]
+
+
+def withdraw(store, proposal_id: str, by_id: str) -> bool:
+    """End a kept-aside edit: by the participant who sent it, or by the author
+    of the revision it collided with — its two parties, and nobody else.
+    False when there is no such proposal for this participant (the same answer
+    whether it never existed or is somebody else's)."""
+    with store._lock:
+        cur = store._db.execute(
+            "DELETE FROM proposals WHERE id=? AND (issuer_id=? OR against_id=?)",
+            (proposal_id, by_id, by_id))
+        store._db.commit()
+    return cur.rowcount == 1

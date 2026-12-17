@@ -327,7 +327,7 @@ def test_one_participants_conflicts_never_evict_anothers(client, team, monkeypat
     for n in range(2):
         assert _outcome(_revise(client, team["carol"], goal_id, 1, objective=f"c{n}"))["result"] == "conflict"
     over = _revise(client, team["carol"], goal_id, 1, objective="one too many")
-    assert over.status_code == 429 and over.json()["detail"]["code"] == "proposal_cap"
+    assert over.status_code == 409 and over.json()["detail"]["code"] == "proposal_cap"
     dave_sees = client.get("/ext/collab/v1/snapshot", headers=_headers(team["dave"]["token"])).json()
     assert kept["proposal_id"] in [p["id"] for p in dave_sees["proposals"]]
 
@@ -412,3 +412,21 @@ def test_one_piece_of_evidence_excuses_one_reversal(client, team):
     fresh = _outcome(_revise(client, team["carol"], goal_id, 3, objective="B",
                              evidence=[{"id": "tr_93", "kind": "test"}]))
     assert fresh["result"] == "committed"
+
+
+
+def test_a_kept_aside_edit_ends_when_the_goal_moves_or_a_party_withdraws_it(client, team):
+    """G-a: nothing used to end a proposal, so the per-issuer cap filled for
+    good. Now one ends when the goal moves past the revision it was against,
+    or when either of its two parties withdraws it — nobody else may."""
+    goal_id = _set(client, team["bob"])
+    _outcome(_revise(client, team["bob"], goal_id, 1, objective="v2"))
+    kept = _outcome(_revise(client, team["carol"], goal_id, 1, objective="lost"))["proposal_id"]
+    stranger = client.delete(f"/ext/collab/v1/proposals/{kept}", headers=_headers(team["dave"]["token"]))
+    assert stranger.status_code == 404
+    gone = client.delete(f"/ext/collab/v1/proposals/{kept}", headers=_headers(team["bob"]["token"]))
+    assert gone.status_code == 200
+    second = _outcome(_revise(client, team["carol"], goal_id, 1, objective="lost again"))["proposal_id"]
+    _outcome(_revise(client, team["bob"], goal_id, 2, objective="v3"))
+    shot = client.get("/ext/collab/v1/snapshot", headers=_headers(team["carol"]["token"])).json()
+    assert second not in [p["id"] for p in shot["proposals"]], "a stale edit outlived its revision"

@@ -329,6 +329,15 @@ def install(app, hub, store, session_id: str, require) -> None:
         import threading
         threading.Thread(target=write, daemon=True, name="collab-op-trace").start()
 
+    @app.delete(f"{EXT_PREFIX}/proposals/{{proposal_id}}", tags=["collab"])
+    async def withdraw_proposal(request: Request, proposal_id: str) -> dict[str, Any]:
+        """Withdraw a kept-aside goal edit: its sender or the author it collided with."""
+        user = require(request)
+        from . import goals
+        if not await asyncio.to_thread(goals.withdraw, store, proposal_id[:40], user.id):
+            raise Refused(404, "unknown_proposal", "no kept-aside edit of yours by that id")
+        return {"withdrawn": proposal_id}
+
     async def _submit(user, raw: Any) -> dict[str, Any]:
         try:
             op = validate(raw, enabled_only=True)
