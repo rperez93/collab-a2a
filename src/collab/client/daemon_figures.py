@@ -139,6 +139,13 @@ def providers(profile: Any) -> dict[str, Any]:
         worker["state"] = "failing"
         worker["error_class"] = _class_of(error)
         worker["retry_at"] = state.get("retry_at") or None
+    worker["failures"] = int(state.get("failures") or 0)
+    # W1: who reads peer messages now. «direct» while a failing worker has
+    # released the inbox — the dashboard says «worker failing; messages
+    # delivered directly», so a person is not told messages are handled.
+    worker["delivery"] = "direct" if state.get("released") else "worker"
+    if state.get("released"):
+        worker["said"] = "worker failing; messages delivered directly"
     worker["last_progress"] = state.get("last_progress") or None
     return {"worker": worker}
 

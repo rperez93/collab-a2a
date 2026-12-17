@@ -26,6 +26,15 @@ def enabled(root: Path) -> bool:
     return bool(config and config.get("enabled"))
 
 
+def released(root: Path) -> bool:
+    """An enabled worker that has failed enough turns to let go of the inbox
+    (`worker.RELEASE_AFTER`): peer messages go to the main agent directly."""
+    try:
+        return Store(root).released()
+    except Exception:                                         # noqa: BLE001
+        return False
+
+
 @contextmanager
 def _db(root, filename="worker-notices.db", *, timeout=10):
     path = Path(root) / filename
@@ -156,6 +165,8 @@ def claim(root: Path, *, now: float | None = None, repeat: float | None = None,
                  " ask them and meanwhile `collab worker reply ID --awaiting-human 'note to the peer'`. ")
     if error:
         text += "The conversation worker needs recovery. Run `collab worker status` to inspect the error. "
+        if released(root):
+            text += "Until it recovers, peer messages come to you directly. "
     text += "Continue your task; resolve this at the next safe boundary."
     with _db(root) as db:
         prior = _load(db)

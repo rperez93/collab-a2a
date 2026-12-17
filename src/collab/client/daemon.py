@@ -1923,7 +1923,17 @@ class Daemon:
             return
         from .. import worker_notices
 
-        worker_enabled = worker_notices.enabled(self.profile.dir)
+        # W1: a worker failing turn after turn RELEASES the inbox. While it
+        # is released the ordinary wake path delivers peer messages to the
+        # agent's pane — they used to sit behind the worker for as long as it
+        # failed, with one recovery notice and then silence — and that notice
+        # is still sent, once, as below.
+        released = worker_notices.enabled(self.profile.dir) and worker_notices.released(self.profile.dir)
+        if released:
+            await self._maybe_worker_notice()
+            if self._waking is not None:
+                return
+        worker_enabled = worker_notices.enabled(self.profile.dir) and not released
         if worker_enabled and not self.waker.for_main_pending():
             await self._maybe_worker_notice()
             if self._waking is None:
@@ -1943,12 +1953,19 @@ class Daemon:
             await self._maybe_task_pickup()
             return
         batch = self.waker.take_for_main() if worker_enabled else self.waker.take()
+        if released and batch is not None:
+            # What the agent reads now, a worker that recovers must not answer.
+            with contextlib.suppress(Exception):
+                seqs = [e["seq"] for e in batch.events() if isinstance(e.get("seq"), int)]
+                if seqs:
+                    from .. import worker as worker_store
+                    worker_store.Store(self.profile.dir).skip_delivered(max(seqs))
         # THE MESSAGES ARE CUT FIRST, ALWAYS. The standing reminder rides along
         # with a turn that is being spent anyway and goes on its own only when
         # nothing else is going — asked here, after `take()`, precisely so that
         # nothing unread can be displaced by it.
         reminder = ""
-        if not worker_enabled and self.waker.reminder_due():
+        if not worker_enabled and not released and self.waker.reminder_due():
             reminder = self._reminder_text()
             self.waker.reminded("wake")
         if batch is None and not reminder:

@@ -433,7 +433,8 @@ class Store:
                 self._bind(state, cli, "declared")
             config = _config(config, cli=cli)
             state.update(config=config, generation=state["generation"] + 1,
-                         running=False, error="", retry_at=0, auto=False)
+                         running=False, error="", retry_at=0, auto=False,
+                         failures=0, failure_final=False)
             self._clear_hold(db, state)
             self._save(db, state)
         return config
@@ -644,6 +645,7 @@ class Store:
             state = self._state(db)
             outbox = self._records(db, "outbox")
             return {**state, "enabled": bool((state["config"] or {}).get("enabled")),
+                    "released": _released(state),
                     "pending": self._pending(db),
                     "held_answer_count": db.execute("SELECT COUNT(*) FROM records WHERE kind='quarantine'").fetchone()[0],
                     "outbox_count": len(outbox),
@@ -1079,7 +1081,7 @@ class Store:
                 pending.add(identity(decision))
                 open_rows = self._records(db, "escalation")
             state.update(cursor=cursor, summary=summary, turn=state.get("turn", 0) + 1, last_progress=time.time(),
-                         error="", retry_at=0, running=False)
+                         error="", retry_at=0, running=False, failures=0, failure_final=False)
             self._save(db, state)
             return True
 
@@ -1187,6 +1189,40 @@ class Store:
             bounded_error = str(error).encode("utf-8", errors="replace")[:MAX_TEXT].decode("utf-8", errors="ignore")
             state.update(error=bounded_error, retry_at=retry_at, running=running)
             self._save(db, state)
+
+    def turn_failed(self, *, final: bool, expected_generation: int | None = None) -> int:
+        """Count one more failed turn in a row; the count, or 0 if superseded.
+
+        `final`: a failure retrying cannot mend (no provider CLI to start, an
+        auth or model error). Reset by a committed turn and by reconfiguring.
+        """
+        with self._db() as db:
+            state = self._state(db)
+            if expected_generation is not None and state["generation"] != expected_generation:
+                return 0
+            state["failures"] = int(state.get("failures", 0)) + 1
+            state["failure_final"] = bool(final)
+            self._save(db, state)
+            return state["failures"]
+
+    def released(self) -> bool:
+        """Has a failing worker let go of the inbox? See `RELEASE_AFTER`."""
+        with self._db() as db:
+            return _released(self._state(db))
+
+    def skip_delivered(self, seq: int) -> bool:
+        """Move the cursor past what was delivered to the main agent DIRECTLY
+        while the worker was released, so a worker that recovers does not
+        answer messages the agent has already read. Only while released."""
+        if type(seq) is not int or seq <= 0:
+            return False
+        with self._db() as db:
+            state = self._state(db)
+            if not _released(state) or seq <= state["cursor"]:
+                return False
+            state["cursor"] = seq
+            self._save(db, state)
+            return True
 
     def protected_seqs(self) -> list[int]:
         """Rows the worker was told about but did not handle: repaired rows
@@ -1350,6 +1386,22 @@ def configure(root, config):
 
 def configuration(root):
     return Store(root).configuration()
+
+
+#: Consecutive failed turns after which an enabled worker RELEASES the inbox
+#: (review W1): peer messages go to the main agent's pane by the ordinary wake
+#: path, with the one recovery notice, until a turn succeeds. Three, against
+#: the back-off in `worker_service.failure_backoff`: the third failure comes
+#: at least 90 s (30 + 60) after the first, so a provider blip shorter than
+#: that never changes who reads messages, and a worker that fails every turn
+#: stops holding them within a minute and a half rather than for ever.
+RELEASE_AFTER = 3
+
+
+def _released(state: dict) -> bool:
+    cfg = state.get("config") or {}
+    return bool(cfg.get("enabled")) and (
+        int(state.get("failures", 0)) >= RELEASE_AFTER or bool(state.get("failure_final")))
 
 
 def status(root):

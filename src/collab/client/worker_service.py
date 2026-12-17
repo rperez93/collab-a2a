@@ -200,6 +200,19 @@ def turn_record(*, phase: str, outcome: str, attempt: str, agent: str = "",
     return json.dumps(line, ensure_ascii=False)
 
 
+#: The longest a failing worker waits between turns. It used to retry every
+#: `worker_retry_delay` (30 s; 33 s measured with the tick) for as long as it
+#: failed — 109 provider launches an hour with no reasoner CLI on PATH (W1).
+#: Doubling from the base to this cap: 30, 60, 120, 240, 480, then every 900 s
+#: — eight launches in the first hour, four an hour after it.
+FAILURE_BACKOFF_CAP = 900.0
+
+
+def failure_backoff(base: float, failures: int) -> float:
+    """Seconds before the next turn after `failures` failed turns in a row."""
+    return min(FAILURE_BACKOFF_CAP, base * (2 ** max(0, min(failures, 16) - 1)))
+
+
 def provider_backoff(kind: str, said: float, base: float) -> float:
     """Seconds before the next model call, by why the provider failed."""
     if kind == "rate_limit":
@@ -1128,9 +1141,18 @@ class Conversation:
             label = f"({kind.replace('_', ' ')})"
             if kind and kind != "other" and label not in detail:  # the runtime may have named it already
                 detail = f"{detail} {label}"
-            self.next_at = time.time() + provider_backoff(kind, getattr(exc, "retry_after", 0.0),
-                                                          setting("worker_retry_delay"))
             decision = kind in ("auth", "model")
+            preflight = (isinstance(exc, worker_runtime.WorkerRuntimeError)
+                         and str(exc).startswith(_PREFLIGHT))
+            # W1: counted, so a worker that keeps failing backs off and lets
+            # go of the inbox (`worker.RELEASE_AFTER`). A failure retrying
+            # cannot mend — no CLI to start, auth, model — releases at once.
+            failures = store.turn_failed(final=decision or preflight,
+                                         expected_generation=snapshot["generation"])
+            base = setting("worker_retry_delay")
+            self.next_at = time.time() + max(
+                provider_backoff(kind, getattr(exc, "retry_after", 0.0), base),
+                failure_backoff(base, failures))
             if decision:
                 # Retrying cannot fix these; the main agent (and its human) can.
                 store.escalate_once(f"provider-{kind}", (
