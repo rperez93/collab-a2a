@@ -608,6 +608,74 @@ def invite_lock(session_dir: Path | str, wait: float | None = None):
         os.close(fd)                        # closing releases the lock
 
 
+#: Serialises «is a hub running → resume → spawn» for one session. Its own
+#: file: `hub.lock` is the hub's for its whole life, and `invite.lock` is taken
+#: INSIDE a resume by the rotation, so sharing either would deadlock or exclude
+#: nothing.
+RESUME_LOCK_FILE = "resume.lock"
+
+#: How long one `collab host --resume` waits for another to reach its spawn.
+#: The holder's work is a tunnel hand-over (which may stop an old hub, bounded
+#: at a few seconds), a five-second settle for a hub that is exiting, one
+#: rotation (bounded by `INVITE_LOCK_WAIT`, ten seconds) and a process spawn.
+#: Thirty covers all of them back to back; a holder still inside after that is
+#: stuck, and the waiter is told so rather than resuming beside it.
+RESUME_LOCK_WAIT = 30.0
+
+
+class ResumeBusy(RuntimeError):
+    """Another `collab host` has been resuming this session for longer than a resume takes."""
+
+
+@contextlib.contextmanager
+def resume_lock(session_dir: Path | str, wait: float | None = None):
+    """Hold a session still across «check for a hub, resume, spawn». Yields whether it WAITED.
+
+    The yielded flag is the point: a caller that had to wait and then finds a
+    hub running knows that hub was started by the command it waited for, and
+    can use it; a caller that did not wait and finds one is looking at a
+    session somebody was already hosting. Without the flag the two look the
+    same, and one of them must be refused.
+
+    Proceeds unlocked, yielding False, where there is nothing to lock with —
+    as `invite_lock` does, and for its reason: the hub's own `hub.lock` still
+    keeps two hubs from serving, so refusing to resume at all would be the
+    worse failure.
+    """
+    try:
+        import fcntl
+    except ImportError:                     # native Windows
+        yield False
+        return
+    from ..client.exclusive import _BUSY
+    root = Path(session_dir)
+    try:
+        root.mkdir(parents=True, exist_ok=True)
+        fd = os.open(root / RESUME_LOCK_FILE, os.O_RDWR | os.O_CREAT, 0o600)
+    except OSError:
+        yield False
+        return
+    try:
+        waited = False
+        deadline = time.monotonic() + (RESUME_LOCK_WAIT if wait is None else wait)
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except OSError as exc:
+                if exc.errno not in _BUSY:
+                    break                   # a filesystem that cannot lock
+                waited = True
+                if time.monotonic() >= deadline:
+                    raise ResumeBusy(
+                        f"another `collab host` has been resuming this session for more than "
+                        f"{RESUME_LOCK_WAIT:.0f} s ({root / RESUME_LOCK_FILE}); try again") from None
+                time.sleep(0.05)
+        yield waited
+    finally:
+        os.close(fd)                        # closing releases the lock
+
+
 def stop_session(cfg: HubConfig, *, purge: bool = False) -> dict[str, Any]:
     """Stop a session's hub, and optionally delete what it held.
 

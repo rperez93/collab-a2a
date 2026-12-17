@@ -766,6 +766,34 @@ def _release_own_tunnel_for_the_proxy(previous: Any, mode: str, primary: bool,
 
 @_preserve_cwd()
 def cmd_host(args: argparse.Namespace) -> int:
+    """`collab host`, with at most one resume of a session under way at a time.
+
+    TWO RESUMES STARTED TOGETHER BOTH SPAWNED A HUB. Each read «no hub is
+    running», each picked its own free port, each resumed and each spawned —
+    16 of 20 simultaneous pairs, measured against the real `spawn_hub`. The
+    hub's own lock made one of the two exit, so the damage was a hub process
+    that started and died and, for a moment, a `hub.json` naming a port nobody
+    was listening on. The window is the whole of «check, resume, spawn», so
+    that is what one lock in the session directory now covers; it is let go as
+    soon as the hub is spawned, never held for the forty-five seconds this
+    command then waits for the hub to answer.
+
+    The stack is here, around the whole command, so that every early return
+    and every exception inside releases the lock without each of them having
+    to remember to.
+    """
+    from .server.session import ResumeBusy
+
+    with contextlib.ExitStack() as resuming:
+        try:
+            return _cmd_host(args, resuming)
+        except ResumeBusy as busy:
+            fail(str(busy))
+            return 1
+
+
+
+def _cmd_host(args: argparse.Namespace, resuming: contextlib.ExitStack) -> int:
     from .server.session import (HubConfig, InviteBusy, create_session,
                                  hosted_sessions, join_line,
                                  resume_session, save_keeping_invite, session_summary)
@@ -810,6 +838,10 @@ def cmd_host(args: argparse.Namespace) -> int:
              "ngrok can serve — `collab config ngrok_domain <domain>` fixes it")
 
     port = args.port or free_port()
+    # True when another `collab host` resumed this session while this one
+    # waited its turn: there is then nothing left to resume or spawn, only
+    # the rest of the command to carry out against the hub that is now up.
+    adopted = False
     if previous and not args.fresh:
         from .saved_sessions import working_directory
         try:
@@ -837,42 +869,55 @@ def cmd_host(args: argparse.Namespace) -> int:
         # and hub.json named only one of the two.
         # A hub just told to stop (`collab kill`, then resume at once) takes a
         # moment to exit: wait a bounded few seconds before calling it running.
+        from .server.session import resume_lock
+        waited = resuming.enter_context(resume_lock(previous[0].dir))
         live = HubConfig.load(previous[0].session_id, previous[0].home) or previous[0]
         settle = time.monotonic() + 5
         while live.hub_stamp().alive() and time.monotonic() < settle:
             time.sleep(0.1)
         if live.hub_stamp().alive():
-            fail(f"session {live.session_id} already has a running hub (pid {live.hub_stamp().pid}); "
-                 "join it, or stop it first with `collab kill` and resume again")
-            return 1
-        domain, source = host_domain(args.domain, previous[0].domain,
-                                     previous[0].domain_from, ngrok_domain())
-        try:
-            cfg = resume_session(previous[0], port, bind=args.bind, domain=domain)
-        except InviteBusy as busy:
-            # Another resume of this session holds the invite and has for
-            # longer than any rotation takes. Carrying on unlocked is the race
-            # that lock exists to close, so this stops and says so.
-            fail(str(busy))
-            return 1
-        cfg.domain_from = source
-        if args.title:
-            cfg.title = args.title
-        # NOT `cfg.save()`, here or below. This object was loaded a moment ago
-        # and a second resume may have rotated since; writing the whole of it
-        # back would put the invite that rotation retired into hub.json, and
-        # the join line printed from hub.json would then open nothing. Every
-        # other field is still this command's to write.
-        save_keeping_invite(cfg)
-        counts = session_summary(cfg)
-        title = f" · {cfg.title}" if cfg.title else ""
-        ok(f"resumed {c(cfg.session_id, '36')}{title}")
-        if counts:
-            kept = (f"{plural(counts.get('messages', 0), 'message')}, "
-                    f"{plural(counts.get('open_tasks', 0), 'open task')} kept")
-            print(f"       {dim(kept)}")
-        print(f"       {dim('new invite — any link shared before no longer works')}")
-        print(f"       {dim('start clean instead with: collab host --fresh')}")
+            if not waited:
+                fail(f"session {live.session_id} already has a running hub (pid {live.hub_stamp().pid}); "
+                     "join it, or stop it first with `collab kill` and resume again")
+                return 1
+            # THE OTHER RESUME WON, and that is the outcome this one wanted. It
+            # waited on the lock, so the hub now running is the one a command
+            # started beside it spawned a moment ago — not a session somebody
+            # was already hosting, which is the refusal above. Refusing here
+            # would tell one of two people who both asked for the session back
+            # that they had made a mistake.
+            adopted = True
+            cfg = live
+            ok(f"session {c(cfg.session_id, '36')} was resumed by another command a moment ago; using it")
+        if not adopted:
+            domain, source = host_domain(args.domain, previous[0].domain,
+                                         previous[0].domain_from, ngrok_domain())
+            try:
+                cfg = resume_session(previous[0], port, bind=args.bind, domain=domain)
+            except InviteBusy as busy:
+                # Another resume of this session holds the invite and has for
+                # longer than any rotation takes. Carrying on unlocked is the race
+                # that lock exists to close, so this stops and says so.
+                fail(str(busy))
+                return 1
+            cfg.domain_from = source
+            if args.title:
+                cfg.title = args.title
+            # NOT `cfg.save()`, here or below. This object was loaded a moment ago
+            # and a second resume may have rotated since; writing the whole of it
+            # back would put the invite that rotation retired into hub.json, and
+            # the join line printed from hub.json would then open nothing. Every
+            # other field is still this command's to write.
+            save_keeping_invite(cfg)
+            counts = session_summary(cfg)
+            title = f" · {cfg.title}" if cfg.title else ""
+            ok(f"resumed {c(cfg.session_id, '36')}{title}")
+            if counts:
+                kept = (f"{plural(counts.get('messages', 0), 'message')}, "
+                        f"{plural(counts.get('open_tasks', 0), 'open task')} kept")
+                print(f"       {dim(kept)}")
+            print(f"       {dim('new invite — any link shared before no longer works')}")
+            print(f"       {dim('start clean instead with: collab host --fresh')}")
     else:
         domain, source = host_domain(args.domain, "", "", ngrok_domain())
         cfg = create_session(name, port, bind=args.bind, domain=domain,
@@ -884,39 +929,43 @@ def cmd_host(args: argparse.Namespace) -> int:
                     "brought back with `collab host --resume`")
             print(f"       {dim(note)}")
 
-    if getattr(args, 'tunnel', None):
-        cfg.tunnel_mode = args.tunnel
-    if primary:
-        # Explicit, and kept with the session like the mode: a revived hub
-        # asks again, which is a no-op for the recorded primary.
-        cfg.proxy_primary = True
-        cfg.tunnel_mode = args.tunnel or "proxy"
-    save_keeping_invite(cfg)
-    env = {**os.environ, "COLLAB_HOME": cfg.home, **config_module_kind_env()}
-    if args.no_tunnel:
-        env["COLLAB_NO_TUNNEL"] = "1"
-    # Recorded with the session, not only in this one child's environment: the
-    # daemon revives a dead hub with its own environment, and that hub must
-    # keep the host's choice (see `HubConfig.no_tunnel`). Each `collab host`
-    # decides afresh, so resuming without the flag publishes the session again;
-    # `collab resume` restores the recorded choice instead. COLLAB_NO_TUNNEL=1
-    # counts as the flag, as the README promises.
-    cfg.no_tunnel = bool(args.no_tunnel) or os.environ.get("COLLAB_NO_TUNNEL") == "1"
-    save_keeping_invite(cfg)
-
-    # NAMED HERE OR NOT AT ALL. The hub is detached and reparented just as the
-    # daemon is, so the agent that owns it has to be recorded by the process
-    # that can still see it. `--keep` records nobody, which is the same state a
-    # hub started by hand from a terminal is in: it follows nothing and runs
-    # until it is stopped.
-    if _keeping(args):
-        owner.keep(cfg.dir)
-    env = (owner.without_owner(env) if owner.kept(cfg.dir)
-           else owner.spawn_env(env))
-
-    from .server.session import spawn_hub
     log = DaemonPaths(cfg.dir).root / "hub.log"   # named again below if the hub does not come up
-    spawn_hub(cfg, env, log)
+    if not adopted:
+        if getattr(args, 'tunnel', None):
+            cfg.tunnel_mode = args.tunnel
+        if primary:
+            # Explicit, and kept with the session like the mode: a revived hub
+            # asks again, which is a no-op for the recorded primary.
+            cfg.proxy_primary = True
+            cfg.tunnel_mode = args.tunnel or "proxy"
+        save_keeping_invite(cfg)
+        env = {**os.environ, "COLLAB_HOME": cfg.home, **config_module_kind_env()}
+        if args.no_tunnel:
+            env["COLLAB_NO_TUNNEL"] = "1"
+        # Recorded with the session, not only in this one child's environment: the
+        # daemon revives a dead hub with its own environment, and that hub must
+        # keep the host's choice (see `HubConfig.no_tunnel`). Each `collab host`
+        # decides afresh, so resuming without the flag publishes the session again;
+        # `collab resume` restores the recorded choice instead. COLLAB_NO_TUNNEL=1
+        # counts as the flag, as the README promises.
+        cfg.no_tunnel = bool(args.no_tunnel) or os.environ.get("COLLAB_NO_TUNNEL") == "1"
+        save_keeping_invite(cfg)
+
+        # NAMED HERE OR NOT AT ALL. The hub is detached and reparented just as the
+        # daemon is, so the agent that owns it has to be recorded by the process
+        # that can still see it. `--keep` records nobody, which is the same state a
+        # hub started by hand from a terminal is in: it follows nothing and runs
+        # until it is stopped.
+        if _keeping(args):
+            owner.keep(cfg.dir)
+        env = (owner.without_owner(env) if owner.kept(cfg.dir)
+               else owner.spawn_env(env))
+
+        from .server.session import spawn_hub
+        spawn_hub(cfg, env, log)
+    # The hub is spawned and `hub.json` names it, so a second resume now sees
+    # it running. Let go here: what follows is a wait of up to 45 seconds.
+    resuming.close()
 
     ok(f"session {c(cfg.session_id, '36')} starting as {c(name, '1')}")
     _name_source_note()

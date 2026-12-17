@@ -178,14 +178,20 @@ def test_two_simultaneous_resumes_always_leave_a_working_invite(tmp_path, monkey
         assert pair["invite_state"] == "live"
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    "KNOWN FAULT, measured: two `collab host --resume` started together both "
-    "pass the running-hub check and both spawn a hub — 16 of 20 pairs, with the "
-    "real spawn_hub recording a live pid and stamp. Resume is not single-flight "
-    "(cli.py). When it is, this passes, strict xfail fails, and the marker goes."))
 def test_two_simultaneous_resumes_spawn_one_hub(tmp_path, monkeypatch):
-    """Five pairs. At the measured rate the chance that none double-spawns by
-    luck is 0.2⁵, about 3 in 10,000 — so this fails today for the reason it
-    names, not by chance."""
+    """Two `collab host --resume` of one stopped session, started together, spawn ONE hub.
+
+    This was a known fault, measured before it was fixed: both resumes passed
+    the «already has a running hub» check and both spawned — 16 of 20 pairs,
+    with the real `spawn_hub` recording a live pid and stamp. The hub's own
+    lock made one exit, so what a person saw was a hub that started and died.
+    `cli.cmd_host` now holds `session.resume_lock` across «check, resume,
+    spawn»; the second command waits, finds the hub the first one spawned, and
+    uses it.
+
+    Five pairs. At the measured rate the chance that an unfixed resume passes
+    all five by luck is 0.2⁵, about 3 in 10,000 — so a regression fails here
+    for the reason this names, not by chance.
+    """
     for pair in _race(tmp_path, monkeypatch, pairs=5):
         assert len(pair["spawned"]) == 1, pair["spawned"]
