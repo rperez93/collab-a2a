@@ -342,6 +342,23 @@ def test_a_wake_still_in_flight_is_watched_to_where_it_settles(world, monkeypatc
     assert "friday: reserved" in said and "needs_local_action" in said
 
 
+def test_a_retry_refused_because_the_policy_moved_says_so(world, monkeypatch):
+    """The hub answers «id reused» and nothing else; the person cannot see that the policy changed."""
+    monkeypatch.setattr(launch_cli, "_with_policy", lambda profile, op: {**op, "policy_revision": 4},
+                        raising=False)
+    world.hub.answer = OpRefused(409, "op_id_reused", "that op_id is already recorded with other content")
+    op = {"op_id": schema.new_op_id(), "kind": "launch.request", "session": "s_1",
+          "target": {"machine": "m_here"}, "body": {"slot": "spare", "agent_kind": "antigravity"},
+          "policy_revision": 4}
+    state, said = launch_cli.request(PROFILE, op)
+    assert state == "refused" and "policy may have changed" in said and "revision 4" in said
+    assert "without --request" in said and world.station.executed == []
+    # Without a stamped revision there is nothing to infer, and the hub's own words are shown.
+    plain = {key: value for key, value in op.items() if key != "policy_revision"}
+    state, said = launch_cli.request(PROFILE, {**plain, "op_id": schema.new_op_id()})
+    assert state == "refused" and "op_id_reused" in said and "policy may have changed" not in said
+
+
 def test_an_attached_slot_is_a_slot_that_is_going():
     """`attached` is an agent sitting in its slot; counting it as a failure exits 1 on success."""
     assert set(launch_cli.FILLED) <= set(launch_cli.GOING) | {"orphaned"}

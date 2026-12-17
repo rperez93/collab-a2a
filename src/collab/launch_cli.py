@@ -815,6 +815,17 @@ def request(profile: Any, op: dict[str, Any], *, station: Any = None, terminal: 
         submitted(op, began, "ok", hub_seq=hub_seq)
     except OpRefused as refused:
         submitted(op, began, "failed", error_class="denied")
+        if refused.code == "op_id_reused" and op.get("policy_revision") is not None:
+            # THE ID WAS RIGHT AND THE CONTENT MOVED UNDER IT. A request is
+            # stamped with the policy revision it was decided under, so the
+            # same `--request <id>` typed after the session's policy changed
+            # is, to the hub, that id with other content — refused, correctly,
+            # and without saying why. The likeliest reason is the one a person
+            # cannot see from here, so it is said.
+            return "refused", (f"not run: that id is already recorded with different content – the "
+                               f"session's policy may have changed since (this request was built under "
+                               f"revision {op['policy_revision']}). Make a new request, without "
+                               f"--request   {tag}")
         return "refused", f"refused by the hub ({refused.code}: {str(refused.detail)[:160]})   {tag}"
     except HubError as error:
         submitted(op, began, "uncertain", error_class="network")
