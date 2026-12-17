@@ -386,7 +386,12 @@ def test_5_a_brought_teammate_appears_once_and_a_repeated_request_starts_nothing
     op = "op_" + secrets.token_hex(16)
     first = team.shell("bring", "--slot", "helper", "--request", op, "brief: check T1", home=person)
     assert first.returncode == 0, first.stdout + first.stderr
-    helper = team.wait(lambda: team.marked().get("helper"), "the helper's window", 120)
+    # WITH ITS STAMP, not merely marked. A window is marked for its slot the
+    # moment it opens and stamped once the agent's process is known; captured
+    # in between, the «before» stamp was "" and the comparison below failed on
+    # a launch that had gone exactly right (seen with the machine under load).
+    helper = team.wait(lambda: (mark := team.marked().get("helper")) and mark.get("stamp") and mark,
+                       "the helper's window, stamped", 120)
     roster = team.wait(lambda: (r := team.roster(person)) and len(r) == 4 and r, "four participants", 30)
     panes, daemons = sorted(team.panes()), sorted(team.running("daemon_main"))
     again = team.shell("bring", "--slot", "helper", "--request", op, "brief: check T1", home=person)
