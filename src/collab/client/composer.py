@@ -46,8 +46,10 @@ from __future__ import annotations
 import codecs
 import curses
 import itertools
+import os
 import queue
 import threading
+import time
 from dataclasses import dataclass
 from typing import Any, Callable, Mapping
 
@@ -85,6 +87,8 @@ class Receipt:
     ok: bool
     state: str
     detail: str = ""
+    #: The request may have been stored: say so, and never call it «not sent».
+    unknown: bool = False
 
 
 @dataclass
@@ -96,6 +100,8 @@ class Sent:
     state: str = "sending"
     detail: str = ""
     failed: bool = False
+    unknown: bool = False
+    since: float = 0.0
 
 
 def _people(snapshot: Mapping) -> list[dict]:
@@ -142,44 +148,101 @@ def label(destination: Destination | None, snapshot: Mapping, local_machine: str
 
 # --- the send path -------------------------------------------------------------
 
-def _ack_seq(result: Any, depth: int = 0) -> int | None:
-    """The `seq` of the hub's ack inside an A2A reply, looked for, not assumed.
+#: The hub's answer to a send is ``{"seq": n, "ts": "…"}`` – a few dozen bytes.
+#: 64 KiB is a thousand times that; a hub writing more is broken or hostile
+#: and is cut off before the viewer's memory pays for it.
+MAX_RECEIPT = 64 * 1024
+#: The whole exchange, even while bytes trickle in. A local hub answers in
+#: milliseconds; fifteen seconds is what HubClient._bounded_request allows.
+SEND_SECONDS = 15.0
+#: The longest silence between two reads before the exchange is abandoned.
+READ_SECONDS = 5.0
+#: How long an item may say «sending» before the composer itself settles it
+#: as «outcome unknown». The thread's own bounds end every exchange well
+#: inside this; it is the backstop that keeps a stuck line from lying.
+STUCK_SECONDS = SEND_SECONDS + READ_SECONDS + 5.0
 
-    The A2A answer wraps the executor's ``{"kind": "ack", "seq": n}`` in a
-    message whose exact nesting is the SDK's; a bounded walk finds it without
-    hard-coding that shape.
+
+class _Unknown(Exception):
+    """The request may have reached the hub; whether it was stored is unproven."""
+
+
+class _Refused(Exception):
+    """The hub answered and did not store it, or the request never left."""
+
+
+def _post(client, path: str, body: dict) -> dict:
+    """POST and read the answer under three bounds: size, total time, silence.
+
+    The send path's own reader, rather than HubClient.send: that one buffers
+    the whole response and has only httpx's per-read timeout, so a hub that
+    floods would cost the viewer its memory and one that trickles would hold
+    the send thread for ever.
     """
-    if depth > 8:
-        return None
-    if isinstance(result, dict):
-        if result.get("kind") == "ack" and isinstance(result.get("seq"), int):
-            return result["seq"]
-        if "seq" in result and isinstance(result.get("seq"), int) and "ts" in result:
-            return result["seq"]
-        values = result.values()
-    elif isinstance(result, list):
-        values = result[:32]
-    else:
-        return None
-    for value in values:
-        found = _ack_seq(value, depth + 1)
-        if found is not None:
-            return found
-    return None
+    import json
+    import time
+    import httpx
+    from .hub_client import HubError
+    try:
+        # The host compatibility check happens here, before any bearer or
+        # message leaves; a failure in it is therefore «not sent».
+        headers = client._headers({"Accept-Encoding": "identity"})
+    except HubError as exc:
+        raise _Refused(f"{exc}; nothing was sent") from exc
+    deadline = time.monotonic() + SEND_SECONDS
+    try:
+        with client._client.stream("POST", f"{client.base_url}{path}", json=body,
+                                   headers=headers,
+                                   timeout=httpx.Timeout(READ_SECONDS, connect=READ_SECONDS),
+                                   follow_redirects=False) as response:
+            data = bytearray()
+            for chunk in response.iter_raw():
+                if time.monotonic() > deadline:
+                    raise _Unknown(f"the hub's answer took longer than {SEND_SECONDS:g} s")
+                if len(data) + len(chunk) > MAX_RECEIPT:
+                    raise _Unknown(f"the hub's answer exceeded {MAX_RECEIPT // 1024} KiB")
+                data.extend(chunk)
+            status = response.status_code
+    except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
+        raise _Refused(f"cannot reach the hub: {exc}") from exc
+    except httpx.HTTPError as exc:
+        raise _Unknown(f"the connection failed after the request was sent: {exc}") from exc
+    try:
+        parsed = json.loads(data) if data else {}
+    except (ValueError, UnicodeError, RecursionError):
+        parsed = {}
+    if 400 <= status < 500:
+        detail = parsed.get("detail") if isinstance(parsed, dict) else ""
+        raise _Refused(f"the hub refused it ({status}): {str(detail or 'no reason given')[:300]}")
+    if status >= 300 or not isinstance(parsed, dict):
+        # A 5xx can follow a store that succeeded; an unreadable 2xx is a
+        # store whose number we do not know. Neither is proof of «not sent».
+        raise _Unknown(f"the hub answered {status} without a readable receipt")
+    return parsed
 
 
 def send_chat(profile, text: str, *, to: str = "", to_id: str = "", room: str = "",
               client=None) -> Receipt:
     """Send one chat message the way `collab send` does, and say what was proven.
 
-    Mirrors ``cli.cmd_send`` step for step: the local refusal first, in the
-    hub's own words; while a worker is enabled, the exact text goes to its
-    durable outbox instead of racing it; otherwise the hub. A direct message
-    goes by participant id (``/messages/by-id``), so the hub delivers to that
-    principal whatever it is called by then.
+    Follows ``cli.cmd_send``: the local refusal first, in the hub's own words;
+    while a worker is enabled, the exact text goes to its durable outbox
+    instead of racing it; otherwise the hub. Two deliberate differences, both
+    to be shared with `collab send` once the lead extracts one function:
+
+    * a direct message goes BY PARTICIPANT ID (``/messages/by-id``), so the hub
+      delivers to that principal whatever it is called by then; ``collab send``
+      addresses by name;
+    * it posts to the hub's ``/messages`` routes (the same fan-out as A2A
+      SendMessage) through a bounded reader, because their answer carries the
+      sequence number the receipt line shows.
+
+    A failure is told apart from an unknown outcome: a refusal or an
+    unreachable hub is «not sent»; a connection lost after the request left
+    is «outcome unknown», because the hub may have stored it and a resend
+    would say it twice.
     """
-    from ..protocol import KIND_CHAT, Envelope, message_refusal
-    from .hub_client import HubError
+    from ..protocol import EXT_PREFIX, message_refusal
 
     text = (text or "").strip()
     if not text:
@@ -194,14 +257,16 @@ def send_chat(profile, text: str, *, to: str = "", to_id: str = "", room: str = 
         worker = False
     if worker:
         try:
-            record_id = store.send(text, to=to, to_id=to_id, room="" if to else room)
+            # Keyed on the id, not the name: an id whose name is empty would
+            # otherwise be queued as a ROOM message.
+            record_id = store.send(text, to=to, to_id=to_id, room="" if to_id else room)
         except (OSError, ValueError) as exc:
             return Receipt(False, "not sent", str(exc))
         try:
             from . import onboard
             onboard.ensure_daemon(profile, wait=False)
-        except (OSError, RuntimeError, HubError):
-            pass    # queued durably; the listener delivers it when it is back
+        except Exception:  # noqa: BLE001 – queued durably; the listener delivers it when it is back
+            pass
         return Receipt(True, f"queued for your worker {record_id}",
                        "your worker delivers it; `collab worker status` shows delivery")
     from ..config import share_stats_enabled
@@ -209,26 +274,32 @@ def send_chat(profile, text: str, *, to: str = "", to_id: str = "", room: str = 
     if share_stats_enabled():
         try:
             from ..stats import read_stats
-            stats = read_stats(profile)
+            stats = read_stats(profile) or {}
         except (OSError, ValueError):
             stats = {}
-    env = Envelope(kind=KIND_CHAT, text=text, sender=profile.name,
-                   room=None if to_id else (room or profile.room), to=to or None,
-                   to_id=to_id, stats=stats)
+    body = {"kind": "chat", "text": text, "stats": stats}
+    if to_id:
+        path = f"{EXT_PREFIX}/messages/by-id"
+        body.update(to=to or None, to_id=to_id)
+    else:
+        path = f"{EXT_PREFIX}/messages"
+        body["room"] = room or profile.room
     try:
         if client is None:
             from ..routes import options
             from .hub_client import HubClient
             with HubClient(profile.url, profile.token, **options(profile)) as hub:
-                result = hub.send(env)
+                answer = _post(hub, path, body)
         else:
-            result = client.send(env)
-    except HubError as exc:
+            answer = _post(client, path, body)
+    except _Refused as exc:
         return Receipt(False, "not sent", str(exc))
-    except Exception as exc:  # noqa: BLE001 – a network fault must reach the person, not the thread's grave
-        return Receipt(False, "not sent", f"{type(exc).__name__}: {exc}")
-    seq = _ack_seq(result)
-    stored = f"stored by hub #{seq}" if seq is not None else "stored by hub"
+    except _Unknown as exc:
+        return Receipt(False, "outcome unknown", str(exc), unknown=True)
+    except Exception as exc:  # noqa: BLE001 – whatever it was, the request may have left
+        return Receipt(False, "outcome unknown", f"{type(exc).__name__}: {exc}", unknown=True)
+    seq = answer.get("seq")
+    stored = f"stored by hub #{seq}" if isinstance(seq, int) else "stored by hub"
     return Receipt(True, stored + (" · recipient status unknown" if to_id else ""))
 
 
@@ -296,6 +367,7 @@ class Composer:
         self._ids = itertools.count(1)
         self._worker = _Worker(lambda **kw: send(self.profile, **kw))
         self._utf8 = codecs.getincrementaldecoder("utf-8")(errors="replace")
+        self._enter = False
 
     # -- what is around it --------------------------------------------------------
 
@@ -323,6 +395,9 @@ class Composer:
         """
         if not getattr(self.profile, "token", ""):
             return "this viewer has no participant credentials, so it cannot send"
+        stranger = _stranger()
+        if stranger:
+            return stranger
         mine = getattr(self.profile, "participant_id", "")
         hub_says = str(self.snapshot.get("you_id") or "")
         if mine and hub_says and mine != hub_says:
@@ -348,6 +423,7 @@ class Composer:
         if not self.is_open:
             return False
         if key == ESC:
+            self._enter = False
             self.close()
             return True
         if key in (TAB, curses.KEY_BTAB):
@@ -381,8 +457,19 @@ class Composer:
 
     def _text_key(self, key: int) -> None:
         if key in ENTER:
-            self.submit()
-        elif key in BACKSPACE:
+            # NOT SENT YET. A paste arrives as one burst of keys, its newlines
+            # as Enters; sending on each would turn one pasted paragraph into
+            # several messages. The Enter waits for the end of the burst: if
+            # more text follows in the same burst it was a line break, and
+            # poll() – the next frame – sends whatever is still pending.
+            self._enter = True
+            return
+        if self._enter and key not in BACKSPACE:
+            self._enter = False
+            if 32 <= key < 256 and len(self.text) < MAX_DRAFT:
+                self.text = self.text[:self.cursor] + "\n" + self.text[self.cursor:]
+                self.cursor += 1
+        if key in BACKSPACE:
             if self.cursor:
                 self.text = self.text[:self.cursor - 1] + self.text[self.cursor:]
                 self.cursor -= 1
@@ -431,41 +518,66 @@ class Composer:
                 return False
             to, to_id = str(person.get("name") or ""), self.destination.key
         shown = label(self.destination, self.snapshot, self.local_machine)
-        item = Sent(next(self._ids), self.destination, text, shown)
+        item = Sent(next(self._ids), self.destination, text, shown, since=time.monotonic())
         if not self._worker.submit((item.id, {"text": text, "to": to, "to_id": to_id, "room": room})):
             self.notice = "too many sends are waiting for the hub; not sent, draft kept"
             return False
-        self.items = (self.items + [item])[-KEEP_ITEMS:]
+        self.items.append(item)
+        # Settled lines scroll away; an item still sending never does, or
+        # its draft could not be given back if it fails.
+        settled = [i for i in self.items if i.state != "sending"]
+        drop = {id(i) for i in settled[:max(len(settled) - KEEP_ITEMS, 0)]}
+        self.items = [i for i in self.items if id(i) not in drop]
         self.text, self.cursor, self.notice = "", 0, ""
         return True
 
     def poll(self) -> bool:
-        """Take finished sends from the thread; called once per frame. True if any."""
+        """Once per frame: send a pending Enter, collect answers, settle stuck sends."""
         changed = False
+        if self._enter:
+            self._enter = False
+            self.submit()
+            changed = True
         while True:
             try:
                 item_id, receipt = self._worker.results.get_nowait()
             except queue.Empty:
-                return changed
+                break
             changed = True
             item = next((i for i in self.items if i.id == item_id), None)
-            if receipt.ok:
-                if item is not None:
-                    item.state, item.detail = receipt.state, receipt.detail
+            if item is None:
                 continue
-            text = item.text if item is not None else ""
-            destination = item.destination if item is not None else self.destination
-            if item is not None:
-                item.state, item.detail, item.failed = "not sent", receipt.detail, True
-            # THE DRAFT COMES BACK. Into the editor if it is empty; otherwise
-            # it waits in `unsent` (Ctrl-R) rather than overwrite what the
-            # person has started typing since.
-            if text and not self.text:
-                self.text, self.cursor, self.destination = text, len(text), destination
-                self.notice = f"not sent: {receipt.detail} · draft restored"
-            elif text:
-                self.unsent.append((destination, text))
-                self.notice = f"not sent: {receipt.detail} · draft kept (Ctrl-R restores it)"
+            if receipt.ok:
+                late = item.unknown
+                item.state, item.detail, item.failed, item.unknown = receipt.state, receipt.detail, False, False
+                if late:
+                    self.notice = (f"the message settled as unknown was {receipt.state} after all; "
+                                   "do not resend it")
+                continue
+            self._give_back(item, receipt.state, receipt.detail, unknown=receipt.unknown)
+        now = time.monotonic()
+        for item in self.items:
+            if item.state == "sending" and now - item.since > STUCK_SECONDS:
+                self._give_back(item, "outcome unknown", f"no answer in {STUCK_SECONDS:g} s", unknown=True)
+                changed = True
+        return changed
+
+    def _give_back(self, item: Sent, state: str, detail: str, *, unknown: bool) -> None:
+        """Mark a send as not proven, and return its draft without losing a newer one."""
+        if item.state != "sending":
+            return      # already settled (a late failure after the backstop)
+        item.state, item.detail, item.failed, item.unknown = state, detail, True, unknown
+        what = ("outcome unknown – check the conversation before resending" if unknown
+                else "not sent")
+        # THE DRAFT COMES BACK. Into the editor if it is empty; otherwise it
+        # waits in `unsent` (Ctrl-R) rather than overwrite what the person has
+        # started typing since.
+        if not self.text:
+            self.text, self.cursor, self.destination = item.text, len(item.text), item.destination
+            self.notice = f"{what}: {detail} · draft restored"
+        else:
+            self.unsent.append((item.destination, item.text))
+            self.notice = f"{what}: {detail} · draft kept (Ctrl-R restores it)"
 
     @property
     def busy(self) -> bool:
@@ -476,15 +588,16 @@ class Composer:
     def lines(self, width: int) -> list[tuple[str, str]]:
         """The rows to paint, top to bottom, each with a tone name.
 
-        Tones: ``dim``, ``good``, ``bad``, ``accent``, ``text``. The viewer maps
-        them to its own colours.
+        Tones: ``dim``, ``good``, ``bad``, ``accent``, ``text``; the viewer maps
+        them to its colours. Closed, only what still needs the person's eyes
+        is returned – a send in flight, one that failed or whose outcome is
+        unknown, and the notice – so a failure after Esc is not invisible.
         """
         width = max(width, 10)
+        items = self.items if self.is_open else [i for i in self.items if i.state == "sending" or i.failed]
         out: list[tuple[str, str]] = []
-        for item in self.items:
-            said = item.text.replace("\n", " ")
-            if len(said) > 40:
-                said = said[:39] + "…"
+        for item in items:
+            said = _clip(item.text.replace("\n", " ⏎ "), 40)
             state = item.state + (f": {item.detail}" if item.failed and item.detail else "")
             tone = "bad" if item.failed else "dim" if item.state == "sending" else "good"
             out.append((_fit(f"  {item.label} «{said}» → {state}", width), tone))
@@ -498,18 +611,61 @@ class Composer:
         hint = "↑↓/letter: choose · Tab: text · Esc: keep draft" if self.field == "destination" \
             else "Enter: send · Tab: destination · Esc: keep draft"
         head = f"{marker}from {sender} · {label(self.destination, snapshot, self.local_machine)}"
-        out.append((_fit(f"{head}   {hint}" if len(head) + len(hint) + 3 <= width else head, width), "accent"))
-        marker = "›" if self.field == "text" else " "
-        room = width - 3
-        start = max(0, self.cursor - room + 1)
-        shown = self.text[start:start + room]
-        caret = self.cursor - start
-        line = f"{marker} {shown[:caret]}▏{shown[caret:]}" if self.field == "text" else f"{marker} {shown}"
-        out.append((_fit(line, width), "text"))
+        if _width(head) + _width(hint) + 3 < width:
+            head = f"{head}   {hint}"
+        out.append((_fit(head, width), "accent"))
+        out.append((_fit(self._edit_line(width), width), "text"))
         return out
+
+    def _edit_line(self, width: int) -> str:
+        """The draft, windowed by COLUMNS so the caret stays on screen.
+
+        Measured in display columns, not characters: one CJK character is two
+        columns, and a character-count window ran the line off the pane.
+        """
+        shown = self.text.replace("\n", "⏎")
+        if self.field != "text":
+            return "  " + _clip(shown, width - 3)
+        room = max(width - 4, 4)
+        before, after = shown[:self.cursor], shown[self.cursor:]
+        while before and _width(before) > room - 1:
+            before = before[1:]
+        after = _clip(after, max(room - _width(before), 0))
+        return f"› {before}▏{after}"
+
+
+def _width(text: str) -> int:
+    from ..columns import width
+    return width(text)
+
+
+def _clip(text: str, limit: int) -> str:
+    from ..columns import clip
+    return clip(text, max(limit, 0))
+
+
+def _stranger() -> str:
+    """The guard `collab send` applies (cli._acting_as_a_stranger), asked here.
+
+    `collab watch` opens with the laxer profile lookup, which falls back to
+    the repository's default state directory. With two live agents in one
+    repository that can be the OTHER agent's directory, and a composer there
+    would put words in a colleague's mouth. Same conditions, same refusal.
+    """
+    try:
+        from ..config import bound_home, claimed_home, held_homes
+        if os.environ.get("COLLAB_HOME") or bound_home() is not None or claimed_home() is not None:
+            return ""
+        if len(held_homes()) >= 2:
+            return ("two or more agents hold collab state here and nothing proves which one this "
+                    "viewer is; reopen it with COLLAB_HOME set")
+    except (OSError, ValueError):
+        return "cannot establish which agent this viewer speaks for"
+    return ""
 
 
 def _fit(text: str, width: int) -> str:
+    """One row: control characters neutralised, cut to the pane in COLUMNS."""
     from ..terminal_text import display_text
     clean = display_text(text).replace("\n", " ")
-    return clean if len(clean) < width else clean[:max(width - 2, 1)] + "…"
+    return _clip(clean, width - 1)

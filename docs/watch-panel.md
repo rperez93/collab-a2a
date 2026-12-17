@@ -27,12 +27,18 @@ before anything can be sent. The destination is chosen in its own field (Up/Down
 or the first letter of a name); Tab moves between it and the text, so a literal
 `@` in a message is just text. A direct message is addressed by participant id:
 if that participant is renamed the draft still goes to them, and if they have
-left the send is refused and the draft kept. Enter sends in the background; the
-line beneath shows only what was confirmed – «sending», «queued for your
-worker», «stored by hub #seq» and, for a direct message, «recipient status
-unknown» – never «delivered» or «read». A failed send gives the draft back
-(Ctrl-R restores it if you have started another). Esc closes the composer and
-keeps the draft; while it is open, every key, `q` included, is text.
+left the send is refused and the draft kept. Enter sends in the background; a
+pasted line break stays in the message rather than sending half of it. The line
+beneath shows only what was confirmed – «sending», «queued for your worker»,
+«stored by hub #seq» and, for a direct message, «recipient status unknown» –
+never «delivered» or «read». A refusal or an unreachable hub is «not sent»; a
+connection lost after the message left is «outcome unknown», because the hub
+may have stored it – check the conversation before resending. Either way the
+draft comes back (Ctrl-R restores it if you have started another), and the
+result stays on screen after the composer is closed. Esc closes the composer
+and keeps the draft; while it is open, every key, `q` included, is text. In a
+repository where two agents hold state and nothing says which one the viewer
+is, the composer refuses to send, as `collab send` does.
 
 The legend reads «● working ○ idle ◌ unknown × offline»; the worker uses
 its own dot, with «off» when disabled. The legend abbreviates in narrow panes

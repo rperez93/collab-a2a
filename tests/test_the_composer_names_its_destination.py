@@ -77,6 +77,12 @@ def _type(composer, text):
         composer.handle(byte)
 
 
+def _enter(composer):
+    """Enter, then the frame that follows it: a send happens at the next poll."""
+    composer.handle(10)
+    composer.poll()
+
+
 def _settle(composer, seconds=3.0):
     until = time.monotonic() + seconds
     while (composer.busy or composer._worker.thread is not None) and time.monotonic() < until:
@@ -153,7 +159,7 @@ def test_a_draft_without_a_destination_is_not_sent(tmp_path):
     composer.destination = None
     composer.field = "text"
     _type(composer, "hello")
-    composer.handle(10)
+    _enter(composer)
     assert not send.calls and composer.text == "hello"
     assert "choose a destination" in composer.notice
 
@@ -183,7 +189,7 @@ def test_a_renamed_participant_does_not_redirect_the_draft(tmp_path):
     state["snap"] = _snapshot(participants=people)
     head = next(text for text, _ in composer.lines(200) if "to:" in text)
     assert "to: codex-2 (local, was codex-1) · direct" in head
-    composer.handle(10)
+    _enter(composer)
     _settle(composer)
     assert send.calls == [{"text": "rerun the test", "to": "codex-2", "to_id": "p_codex", "room": ""}]
 
@@ -198,7 +204,7 @@ def test_a_recipient_who_left_is_refused_and_the_draft_kept(tmp_path):
     _type(composer, "still there?")
     state["snap"] = _snapshot(participants=[p for p in _snapshot()["participants"] if p["id"] != "p_friday"]
                               + [{"id": "p_other", "name": "friday"}])
-    composer.handle(10)
+    _enter(composer)
     assert not send.calls and composer.text == "still there?"
     assert "no longer in the roster" in composer.notice
 
@@ -210,7 +216,7 @@ def test_a_sender_the_hub_does_not_confirm_is_refused(tmp_path):
     composer.open()
     composer.handle(C.TAB)
     _type(composer, "hi")
-    composer.handle(10)
+    _enter(composer)
     assert not send.calls and composer.text == "hi" and "identity" in composer.notice
 
 
@@ -225,7 +231,7 @@ def test_sending_returns_at_once_and_the_network_runs_on_another_thread(tmp_path
     composer.handle(C.TAB)
     _type(composer, "hello")
     started = time.monotonic()
-    composer.handle(10)
+    _enter(composer)
     assert time.monotonic() - started < 0.5      # the gate holds the send for up to 5 s
     assert composer.text == "" and composer.items[-1].state == "sending"
     gate.set()
@@ -242,7 +248,7 @@ def test_no_state_claims_delivery_or_reading(tmp_path):
         composer.open()
         composer.handle(C.TAB)
         _type(composer, "x")
-        composer.handle(10)
+        _enter(composer)
         _settle(composer)
         shown = " ".join(text for text, _ in composer.lines(200)).lower()
         assert "delivered" not in shown and " read" not in shown and "seen" not in shown
@@ -255,7 +261,7 @@ def test_a_failed_send_restores_the_draft_and_says_why(tmp_path):
     _choose(composer, "p_codex")
     composer.handle(C.TAB)
     _type(composer, "important")
-    composer.handle(10)
+    _enter(composer)
     _settle(composer)
     assert composer.text == "important" and composer.destination.key == "p_codex"
     assert "hub unreachable" in composer.notice and composer.items[-1].failed
@@ -268,7 +274,7 @@ def test_a_failure_does_not_overwrite_a_new_draft_but_keeps_the_old_one(tmp_path
     composer.open()
     composer.handle(C.TAB)
     _type(composer, "first")
-    composer.handle(10)
+    _enter(composer)
     _type(composer, "second")
     gate.set()
     _settle(composer)
@@ -473,10 +479,15 @@ raise SystemExit(tui.run(m.profile, view="chat", model=m))
         call("send-keys", "Tab")
         call("send-keys", "-l", "ping @x q")
         expect("ping @x q")
+        # A pasted line break arrives in the same burst as the text after it:
+        # it must become part of the message, not send half of it.
+        call("send-keys", "-l", " and\nmore")
+        expect("ping @x q and⏎more")
+        assert not (tmp_path / "sent.txt").exists()
         call("send-keys", "Enter")
         expect("stored by hub #42")
         sent = (tmp_path / "sent.txt").read_text()
-        assert "'to_id': 'p_codex'" in sent and "'text': 'ping @x q'" in sent
+        assert "'to_id': 'p_codex'" in sent and "'text': 'ping @x q and\\nmore'" in sent
         call("send-keys", "Escape")
         time.sleep(.3)
         assert "to: codex-1" not in call("capture-pane", "-p")    # closed, viewer still alive
@@ -489,3 +500,270 @@ raise SystemExit(tui.run(m.profile, view="chat", model=m))
                               capture_output=True, timeout=5).returncode:
                 sock.unlink(missing_ok=True)
             time.sleep(.05)
+
+
+# --- bursts, closed view, unknown outcomes ------------------------------------------------------
+
+def test_a_pasted_paragraph_is_one_message_not_one_per_line(tmp_path):
+    """A paste's newlines arrive as Enters in one burst; only a final Enter sends."""
+    send = Recorder()
+    composer, _ = _composer(tmp_path, send=send)
+    composer.open()
+    composer.handle(C.TAB)
+    _type(composer, "line one")
+    composer.handle(10)                      # same burst: more text follows
+    _type(composer, "line two")
+    assert composer.text == "line one\nline two" and not send.calls
+    _enter(composer)
+    _settle(composer)
+    assert [c["text"] for c in send.calls] == ["line one\nline two"]
+
+
+def test_a_failure_after_escape_is_still_on_screen(tmp_path):
+    """Closing the composer must not hide that the message did not go."""
+    gate = threading.Event()
+    composer, _ = _composer(tmp_path, send=Recorder(C.Receipt(False, "not sent", "hub unreachable"), gate=gate))
+    composer.open()
+    composer.handle(C.TAB)
+    _type(composer, "important")
+    _enter(composer)
+    composer.handle(C.ESC)
+    gate.set()
+    _settle(composer)
+    shown = " ".join(text for text, _ in composer.lines(200))
+    assert not composer.is_open and "not sent" in shown and "draft restored" in shown
+
+
+def test_a_send_with_no_answer_settles_as_unknown_and_a_late_receipt_corrects_it(tmp_path, monkeypatch):
+    """«sending» may not stay on screen for ever; and unknown is never called «not sent»."""
+    monkeypatch.setattr(C, "STUCK_SECONDS", 0.05)
+    gate = threading.Event()
+    composer, _ = _composer(tmp_path, send=Recorder(C.Receipt(True, "stored by hub #9"), gate=gate))
+    composer.open()
+    composer.handle(C.TAB)
+    _type(composer, "maybe")
+    _enter(composer)
+    time.sleep(.1)
+    composer.poll()
+    item = composer.items[-1]
+    assert item.state == "outcome unknown" and composer.text == "maybe"
+    assert "check the conversation before resending" in composer.notice
+    gate.set()
+    _settle(composer)
+    assert item.state == "stored by hub #9" and "after all" in composer.notice
+
+
+def test_a_viewer_in_a_repository_two_agents_share_refuses_to_speak(tmp_path, monkeypatch):
+    """The guard `collab send` applies: nothing proves which agent this viewer is."""
+    from collab import config
+    monkeypatch.delenv("COLLAB_HOME", raising=False)
+    monkeypatch.setattr(config, "bound_home", lambda cwd=None: None)
+    monkeypatch.setattr(config, "claimed_home", lambda cwd=None: None)
+    monkeypatch.setattr(config, "held_homes", lambda cwd=None: [(tmp_path / "a", 1), (tmp_path / "b", 2)])
+    send = Recorder()
+    composer, _ = _composer(tmp_path, send=send)
+    composer.open()
+    composer.handle(C.TAB)
+    _type(composer, "hi")
+    _enter(composer)
+    assert not send.calls and composer.text == "hi" and "COLLAB_HOME" in composer.notice
+
+
+def test_wide_characters_never_run_past_a_narrow_pane(tmp_path):
+    """Columns, not characters: twenty kanji are forty columns."""
+    from collab.columns import width
+    composer, _ = _composer(tmp_path)
+    composer.open()
+    composer.handle(C.TAB)
+    _type(composer, "漢字" * 20)
+    for cols in (12, 20, 33):
+        for text, _tone in composer.lines(cols):
+            assert width(text) < cols, (cols, text)
+    assert composer.lines(20)[-1][0].endswith("▏")
+
+
+def test_a_worker_send_to_an_id_with_no_name_is_still_direct(tmp_path, monkeypatch):
+    """Keyed on to_id: an empty name must not turn a direct message into a room one."""
+    from collab import worker
+    from collab.client import onboard
+    sent = []
+    monkeypatch.setattr(worker.Store, "enabled", lambda self: True)
+    monkeypatch.setattr(worker.Store, "send", lambda self, text, **kw: sent.append(kw) or "wo_1")
+    monkeypatch.setattr(onboard, "ensure_daemon", lambda *a, **k: None)
+    C.send_chat(_profile(tmp_path), "x", to="", to_id="p_codex", room="general", client=object())
+    assert sent == [{"to": "", "to_id": "p_codex", "room": ""}]
+
+
+def test_a_room_message_on_a_real_hub_carries_the_seq_it_was_stored_under(live_server, tmp_path):
+    """The receipt's number is the hub's, checked against what the hub stored."""
+    from collab.client.hub_client import HubClient
+    profile = SessionProfile(session_id="s_test", url=live_server["base"], name="alice",
+                             host_name="alice", token=live_server["host_token"], home=str(tmp_path))
+    with HubClient(live_server["base"], live_server["host_token"]) as client:
+        receipt = C.send_chat(profile, "for everyone", room="general", client=client)
+    seq = int(receipt.state.split("#")[1])
+    stored = [e for e in live_server["store"].history(limit=50) if e.seq == seq]
+    assert stored and stored[0].text == "for everyone" and stored[0].room == "general"
+
+
+# --- the send path's bounds, against misbehaving hubs ---------------------------------------------
+
+class FakeHub:
+    """A loopback socket that answers a POST the way it is told to."""
+
+    def __init__(self, behave):
+        import socket
+        self.sock = socket.socket()
+        self.sock.bind(("127.0.0.1", 0))
+        self.sock.listen(4)
+        self.sock.settimeout(10)
+        self.base = f"http://127.0.0.1:{self.sock.getsockname()[1]}"
+        self.stop = threading.Event()
+        self.thread = threading.Thread(target=self._serve, args=(behave,), daemon=True)
+        self.thread.start()
+
+    def _serve(self, behave):
+        try:
+            conn, _ = self.sock.accept()
+        except OSError:
+            return
+        with conn:
+            conn.settimeout(10)
+            data = b""
+            while b"\r\n\r\n" not in data:
+                data += conn.recv(65536)
+            head, _, rest = data.partition(b"\r\n\r\n")
+            length = int(next((l.split(b":")[1] for l in head.split(b"\r\n")
+                               if l.lower().startswith(b"content-length")), b"0"))
+            while len(rest) < length:
+                rest += conn.recv(65536)
+            try:
+                behave(conn, self.stop)
+            except OSError:
+                pass
+
+    def close(self):
+        self.stop.set()
+        self.sock.close()
+        self.thread.join(5)
+
+
+def _measure(base, monkeypatch, tmp_path, **bounds):
+    from collab.client.hub_client import HubClient
+    import resource
+    for name, value in bounds.items():
+        monkeypatch.setattr(C, name, value)
+    before = [resource.getrusage(w) for w in (resource.RUSAGE_SELF, resource.RUSAGE_CHILDREN)]
+    peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    started = time.monotonic()
+    with HubClient(base, "t") as client:
+        # The compatibility probe is HubClient's own bounded reader, tested
+        # with it; these fakes exercise the send's reader alone.
+        client._verified_url = client.base_url
+        receipt = C.send_chat(_profile(tmp_path), "x", to="bob", to_id="p_bob", client=client)
+    wall = time.monotonic() - started
+    after = [resource.getrusage(w) for w in (resource.RUSAGE_SELF, resource.RUSAGE_CHILDREN)]
+    cpu = sum(a.ru_utime + a.ru_stime - b.ru_utime - b.ru_stime for a, b in zip(after, before))
+    growth = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss - peak
+    return receipt, wall, cpu, growth
+
+
+def test_a_silent_hub_is_an_unknown_outcome_within_the_read_bound(tmp_path, monkeypatch):
+    """The request left; the hub never answered. Unknown, not «not sent», and bounded.
+
+    Measured here (WSL2, 2026-12-17, three runs) with READ_SECONDS at 0.5:
+    0.524–0.527 s wall and 0.024–0.026 s CPU.
+    """
+    hub = FakeHub(lambda conn, stop: stop.wait(10))
+    try:
+        receipt, wall, cpu, _ = _measure(hub.base, monkeypatch, tmp_path, READ_SECONDS=0.5)
+    finally:
+        hub.close()
+    assert receipt.unknown and receipt.state == "outcome unknown" and not receipt.ok
+    assert wall < 2.0, wall
+    assert cpu < 0.5, cpu
+
+
+def test_a_trickling_hub_is_cut_off_at_the_whole_exchange_deadline(tmp_path, monkeypatch):
+    """A byte every 0.1 s never trips the silence bound; the total deadline ends it.
+
+    Measured here (WSL2, 2026-12-17, three runs) with SEND_SECONDS at 1.0:
+    1.007–1.009 s wall and 0.007–0.008 s CPU.
+    """
+    def trickle(conn, stop):
+        conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 100000\r\n\r\n")
+        while not stop.wait(.1):
+            conn.sendall(b" ")
+    hub = FakeHub(trickle)
+    try:
+        receipt, wall, _cpu, _ = _measure(hub.base, monkeypatch, tmp_path, READ_SECONDS=0.5, SEND_SECONDS=1.0)
+    finally:
+        hub.close()
+    assert receipt.unknown and "longer than" in receipt.detail
+    assert wall < 2.5, wall
+
+
+def test_a_flooding_hub_is_cut_off_at_the_receipt_cap(tmp_path, monkeypatch):
+    """A hub writing without end costs a few milliseconds and no memory growth.
+
+    Measured here (WSL2, 2026-12-17, three runs): 0.006–0.007 s wall,
+    0.005–0.006 s CPU, 768–1,024 KiB peak-RSS growth – the reader stops at
+    64 KiB plus one chunk, where a buffered read would grow without end.
+    """
+    def flood(conn, stop):
+        conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n")
+        block = b"x" * 65536
+        while not stop.is_set():
+            conn.sendall(block)
+    hub = FakeHub(flood)
+    try:
+        receipt, wall, cpu, growth = _measure(hub.base, monkeypatch, tmp_path)
+    finally:
+        hub.close()
+    assert receipt.unknown and "exceeded" in receipt.detail
+    assert wall < 1.0, wall
+    assert cpu < 0.5, cpu
+    assert growth < 8 * 1024, growth
+
+
+@pytest.mark.parametrize("status,unknown", [(409, False), (413, False), (500, True), (503, True)])
+def test_a_refusal_is_not_sent_but_a_server_error_is_unknown(tmp_path, monkeypatch, status, unknown):
+    """A 4xx was not stored; a 5xx may follow a store that succeeded."""
+    def answer(conn, stop):
+        body = b'{"detail": "recipient changed"}'
+        conn.sendall(b"HTTP/1.1 %d X\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n%s"
+                     % (status, len(body), body))
+    hub = FakeHub(answer)
+    try:
+        receipt, *_ = _measure(hub.base, monkeypatch, tmp_path)
+    finally:
+        hub.close()
+    assert receipt.unknown is unknown and not receipt.ok
+    assert receipt.state == ("outcome unknown" if unknown else "not sent")
+    if not unknown:
+        assert "recipient changed" in receipt.detail
+
+
+def test_an_unreachable_hub_is_not_sent(tmp_path, monkeypatch):
+    """Nothing left this machine, so the draft may be resent safely."""
+    import socket
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    receipt, *_ = _measure(f"http://127.0.0.1:{port}", monkeypatch, tmp_path)
+    assert receipt.state == "not sent" and not receipt.unknown
+
+
+def test_a_hub_that_fails_the_compatibility_check_is_not_sent(tmp_path):
+    """The check runs before any bearer or message leaves, so its failure is «not sent»."""
+    from collab.client.hub_client import HubClient
+
+    def not_a_hub(conn, stop):
+        conn.sendall(b"HTTP/1.1 404 Not Found\r\nContent-Length: 2\r\n\r\n{}")
+    hub = FakeHub(not_a_hub)
+    try:
+        with HubClient(hub.base, "t") as client:
+            receipt = C.send_chat(_profile(tmp_path), "x", to="bob", to_id="p_bob", client=client)
+    finally:
+        hub.close()
+    assert receipt.state == "not sent" and not receipt.unknown and "nothing was sent" in receipt.detail

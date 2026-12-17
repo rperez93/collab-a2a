@@ -3354,14 +3354,10 @@ class Tui:
         if composer is not None:
             composer.poll()
             height, width = win.getmaxyx()
-            if composer.is_open:
-                lines = composer.lines(width - 1)
-            else:
-                # Closed: only a send still in flight keeps a line, so the
-                # person sees it settle; the rest is the conversation's.
-                lines = [line for line, item in zip(composer.lines(width - 1), composer.items)
-                         if item.state == "sending"][-1:]
-            lines = lines[-max(height - 2, 0):]
+            # Closed, the composer returns only what still needs attention: a
+            # send in flight, a failure, the notice. Open, it covers the
+            # newest rows of the conversation while it is in use.
+            lines = composer.lines(width - 1)[-max(height - 2, 0):]
             top = height - 1 - len(lines)
             tones = {"dim": C_DIM, "good": C_GOOD, "bad": C_BAD, "accent": C_ACCENT, "text": C_TEXT}
             for offset, (text, tone) in enumerate(lines):
