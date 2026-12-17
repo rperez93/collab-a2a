@@ -167,6 +167,28 @@ def test_a_refused_change_leaves_no_operation_and_no_event(client, team):
     assert (store.count_kind(KIND_OP), store.max_seq()) == before
 
 
+def test_a_session_without_a_mode_takes_no_goal_at_all(client, session):
+    """A legacy session's permission matrix allows everything, because each legacy route has its own check.
+
+    Goals have none: there, anybody changed anybody's goal and the participant
+    who reported one done verified it themselves. Refused outright, so an older
+    session does not gain a feature that would arrive with no rules.
+    """
+    bob = _join(client, session, "bob")                      # no set_policy: the session has no mode
+    assert session["store"].policy().mode == "legacy"
+    before = session["store"].max_seq()
+    for kind, body in (("goal.set", {"objective": "ship the report"}),
+                       ("goal.cancel", {"goal_id": "g_x", "reason": "no"}),
+                       ("goal.verify", {"goal_id": "g_x", "revision": {"id": "r1", "seq": 1}, "result": "verified"})):
+        refused = _send(client, bob, _op(kind, body))
+        if refused.status_code == 400:                       # a body this build's schema shapes differently
+            continue
+        assert refused.status_code == 409 and refused.json()["detail"]["code"] == "legacy_session", refused.text
+    assert session["store"].max_seq() == before, "a refused goal left an event behind"
+    asked = _send(client, bob, _op("goal.set", {"objective": "ship the report"}))
+    assert asked.status_code == 409 and asked.json()["detail"]["code"] == "legacy_session"
+
+
 def test_single_mode_leaves_goal_changes_to_the_orchestrator(client, team):
     team["store"].set_policy("single", orchestrator_id=team["bob"]["id"], set_by="test")
     refused = _send(client, team["carol"], _op("goal.set", {"objective": "mine"}))

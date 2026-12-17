@@ -336,6 +336,19 @@ def install(app, hub, store, session_id: str, require) -> None:
             env.to_id, env.to = other.id, other.name
         apply = None
         if op["kind"].startswith("goal."):
+            # NO GOALS IN A SESSION WITHOUT A MODE. In a legacy session the
+            # permission matrix answers «allowed» to everything, on purpose:
+            # each legacy route has its own older check and a second rule for
+            # the same thing would be wrong. Goals have NO older check — they
+            # did not exist — so there the matrix was the only rule and it
+            # said yes: anybody set, revised or cancelled anybody's goal, and
+            # whoever reported one done could verify it themselves. «A session
+            # created by an earlier version keeps every rule it had» also means
+            # it does not gain a feature that arrives with no rules.
+            if getattr(decided, "mode", "legacy") == "legacy":
+                raise Refused(409, "legacy_session",
+                              "goals need a session that has an orchestration mode; this one "
+                              "keeps the rules it was created with")
             from . import goals
             from .permissions import Actor, allowed
             actor = Actor(user.id, is_host=getattr(user, "is_host", False))

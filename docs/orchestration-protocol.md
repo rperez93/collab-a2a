@@ -106,6 +106,7 @@ while the body streams, and waits at most 5 seconds for it.
 |---|---|---|
 | 200 | Recorded, or already recorded (`"replayed": true`) | Nothing more |
 | 4xx with a code | Refused | Never sends that operation again |
+| 409 `legacy_session` | A goal operation in a session that has no orchestration mode (one created before 2.5.0) | Nothing; such a session keeps the rules it was created with and takes no goals |
 | 410 `expired` | The request, or the request a status refers to, is past its retry window | Nothing; a new deliberate request needs a new id |
 | 429 `rate_limited` or `ledger_full` | Later, not never; `retry_after` says when | Sends the **same** operation again after that |
 | 5xx, or no readable answer | No answer | Sends the **same** operation again |
