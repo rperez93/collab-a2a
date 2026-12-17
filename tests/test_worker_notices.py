@@ -132,6 +132,44 @@ def test_compact_monitor_delivers_only_worker_decisions_and_leaves_inbox_unread(
     assert not thread.is_alive()
 
 
+def test_the_monitor_hears_ordinary_messages_again_once_a_failing_worker_has_let_go(profile, monkeypatch):
+    """A worker that keeps failing releases the inbox, and the daemon then wakes the pane directly.
+
+    An agent that follows by `collab listen` asked only «is a worker
+    configured», was told yes, and went on hearing nothing behind a worker that
+    was answering nobody.
+    """
+    from collab import runtime_settings
+    configured(profile.dir)
+    inbox = Inbox(profile.dir)
+    printed = []
+    alive = threading.Event()
+    alive.set()
+    real = runtime_settings.get
+    monkeypatch.setattr(runtime_settings, "get",
+                        lambda name: {"attention_settle": 0, "attention_gap": 1}.get(name, real(name)))
+    monkeypatch.setattr(notices, "released", lambda root: True)
+    monkeypatch.setattr(cli, "_require_profile", lambda args: profile)
+    monkeypatch.setattr(cli, "is_running", lambda p: 1 if alive.is_set() else None)
+    monkeypatch.setattr(cli, "print", lambda *args, **kwargs: printed.append(str(args[0])), raising=False)
+    args = argparse.Namespace(follow=True, delivery="notice", replay=0, json=False,
+                              room=None, mine_too=False, exit_when_idle=True, limit=50)
+    thread = threading.Thread(target=cli.cmd_listen, args=(args,), daemon=True)
+    thread.start()
+    try:
+        time.sleep(0.3)
+        inbox.record(Envelope(kind="chat", sender="peer", text="are you there", seq=1))
+        deadline = time.monotonic() + 6
+        while not printed and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert printed, "a released worker still silenced the monitor"
+    finally:
+        alive.clear()
+        thread.join(timeout=4)
+        inbox.close()
+    assert not thread.is_alive()
+
+
 def test_check_distinguishes_worker_consumption_from_missing_decision_route(profile, monkeypatch):
     store = configured(profile.dir)
     (profile.dir / "status.json").write_text(json.dumps({"state": "live", "heartbeat": time.time(), "unread_messages": 20}))

@@ -2129,15 +2129,25 @@ def cmd_listen(args: argparse.Namespace) -> int:
             if compact and now - worker_checked >= 1.0:
                 worker_checked = now
                 previously_enabled = worker_enabled
-                worker_enabled = worker_notices.enabled(root)
+                # WHO READS ORDINARY MESSAGES, not merely whether a worker is
+                # configured. A worker that has failed enough turns lets go of
+                # the inbox (`worker_notices.released`) and the daemon then
+                # wakes the agent's pane directly — but an agent following by
+                # `collab listen` asked this line, was told «a worker owns
+                # them», and went on hearing nothing behind a worker that was
+                # answering nobody. `worker_enabled` below means «a working
+                # worker owns ordinary events»; its notices are still claimed
+                # while it is released, so the recovery notice goes out.
+                configured = worker_notices.enabled(root)
+                worker_enabled = configured and not worker_notices.released(root)
                 # A HELD WORKER IS NOT AN ENABLED ONE, and its participant must
                 # still hear about it once. A `worker_agent` naming another CLI
                 # is held before any worker exists, so «claim only when
                 # enabled» would have left that participant with messages
                 # queueing behind a hold nobody told it about. `claim` restricts
                 # itself to the hold notice when the worker is not enabled.
-                held = not worker_enabled and worker_notices.hold_pending(root)
-                if worker_enabled or held:
+                held = not configured and worker_notices.hold_pending(root)
+                if configured or held:
                     # The conversation owner consumes ordinary events. Only
                     # decisions and failures need a turn in the coding agent.
                     if worker_enabled and not previously_enabled:
