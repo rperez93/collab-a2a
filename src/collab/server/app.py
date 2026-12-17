@@ -669,11 +669,37 @@ def create_app(
             # An existing private room this caller is not in. Its contents and
             # members stay unsaid; that the name is taken cannot be.
             raise HTTPException(status_code=409, detail=f"a room called #{name} already exists")
-        await hub.publish(Envelope(
-            kind=KIND_PRESENCE, sender=user.name, sender_id=user.id, room=name,
-            body={"event": f"created room #{name}" + (" (private)" if private and created else "")},
-        ))
-        return {"rooms": store.rooms(user.id)}
+        is_private = name in store.private_rooms()
+        if private and not is_private:
+            # ASKED FOR PRIVATE, GOT AN OPEN ROOM (review R1). The name was
+            # already an open room: INSERT OR IGNORE kept it open, the member
+            # list was dropped, and the answer was 200 — so everything then
+            # said «in private» went to everybody. Refused with a code of its
+            # own, and nothing is published into the open room.
+            raise HTTPException(status_code=409, detail={
+                "code": "room_exists_open",
+                "detail": f"#{name} already exists and is open to everybody; no private room "
+                          "was made — choose a name that is not in use"})
+        if created:
+            await hub.publish(Envelope(
+                kind=KIND_PRESENCE, sender=user.name, sender_id=user.id, room=name,
+                body={"event": f"created room #{name}" + (" (private)" if private else "")},
+            ))
+        elif not private:
+            # An open room asked for again: announced as before (unchanged
+            # behaviour for every client that never asks for privacy).
+            await hub.publish(Envelope(
+                kind=KIND_PRESENCE, sender=user.name, sender_id=user.id, room=name,
+                body={"event": f"created room #{name}"},
+            ))
+        answer: dict[str, Any] = {"rooms": store.rooms(user.id)}
+        if private:
+            # THE CONFIRMATION a client prints «private» on, and nothing else:
+            # this room, private, with exactly these members.
+            names = {p.id: p.name for p in store.participants()}
+            answer["room"] = {"name": name, "private": True,
+                              "members": [names.get(pid, pid) for pid in store.room_members(name)]}
+        return answer
 
     @app.post(f"{EXT_PREFIX}/rooms/members", tags=["collab"])
     async def room_members(request: Request) -> dict[str, Any]:

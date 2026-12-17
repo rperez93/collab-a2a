@@ -219,3 +219,30 @@ def test_a_room_from_an_older_hub_reads_as_everyones(tmp_path):
         assert store.rooms("p_anyone") == ["backend"]
     finally:
         store.close()
+
+
+
+def test_asking_for_a_private_room_by_an_open_rooms_name_is_refused_and_says_nothing(
+        client, session):
+    """Review R1: INSERT OR IGNORE kept the open room open, dropped the member
+    list and answered 200 — so what was then said «in private» went to
+    everybody. Refused with a code of its own, and nothing published."""
+    bob, carol = _join(client, session, "bob"), _join(client, session, "carol")
+    _post(client, bob, "/ext/collab/v1/rooms", {"name": "backend"})
+    before = session["store"].max_seq()
+    r = client.post("/ext/collab/v1/rooms", headers=_headers(carol["token"]),
+                    json={"name": "backend", "private": True, "members": ["bob"]})
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "room_exists_open"
+    assert session["store"].max_seq() == before, "something was announced into the open room"
+    assert "backend" not in session["store"].private_rooms()
+
+
+def test_a_private_room_is_confirmed_explicitly(client, session):
+    bob, carol = _join(client, session, "bob"), _join(client, session, "carol")
+    made = _post(client, bob, "/ext/collab/v1/rooms",
+                 {"name": "quiet", "private": True, "members": ["carol"]})
+    assert made["room"] == {"name": "quiet", "private": True, "members": ["bob", "carol"]}
+    again = _post(client, bob, "/ext/collab/v1/rooms", {"name": "quiet", "private": True})
+    assert again["room"]["private"] is True, "asking again inside it confirms, changes nothing"
+    open_room = _post(client, bob, "/ext/collab/v1/rooms", {"name": "lobby"})
+    assert "room" not in open_room
