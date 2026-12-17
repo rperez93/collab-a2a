@@ -47,7 +47,7 @@ from anyio import fail_after
 from fastapi import HTTPException, Request
 from starlette.requests import ClientDisconnect
 
-from ..orchestration_schema import (MAX_OP_BYTES, Invalid, digest as op_digest,
+from ..orchestration_schema import (KINDS, MAX_OP_BYTES, Invalid, digest as op_digest,
                                     validate)
 from ..protocol import DEFAULT_ROOM, EXT_PREFIX, KIND_OP, Envelope
 from .store import (OperationConflict, OperationExpired, OperationLedgerFull,
@@ -226,6 +226,23 @@ def owning_machine(db, op: dict[str, Any], issuer_id: str, now: float) -> str:
     raise Refused(400, "kind_not_enabled", kind)
 
 
+def _audience_peer(store, op: dict[str, Any], issuer_id: str):
+    """The one other participant a `target`-audience operation is for: the
+    named target, or — for a goal's own report, issued BY its target — the
+    goal's issuer; the issuer itself when there is nobody else."""
+    target = (op.get("target") or {}).get("participant")
+    if not target and op["kind"].startswith("goal.") and op["body"].get("goal_id"):
+        with store._lock:
+            row = store._db.execute("SELECT record FROM goals WHERE goal_id=?",
+                                    (op["body"]["goal_id"],)).fetchone()
+        if row is not None:
+            target = json.loads(row["record"]).get("issuer")
+    peer = store.participant_by_id(target) if target and target != issuer_id else None
+    # Nobody else (or a target that is gone): addressed to the issuer itself,
+    # which keeps it as private as the audience says — never room-wide.
+    return peer if peer is not None and not peer.revoked else store.participant_by_id(issuer_id)
+
+
 def install(app, hub, store, session_id: str, require) -> None:
     """Add the route to `app`. `require` is the app's own token check."""
     from .auth import RateLimiter
@@ -289,6 +306,13 @@ def install(app, hub, store, session_id: str, require) -> None:
         now = time.time()
         env = Envelope(kind=KIND_OP, sender=user.name, sender_id=user.id,
                        room=DEFAULT_ROOM, body={"op": op, "issuer": user.id})
+        # THE KIND'S AUDIENCE, from the contract (`Spec.audience`), not
+        # room-wide by default. A `target`-audience kind reaches its issuer and
+        # the other party only — delivered, replayed and listed as a direct
+        # event is, which every reader already enforces by recipient id.
+        if KINDS[op["kind"]].audience == "target":
+            other = await asyncio.to_thread(_audience_peer, store, op, user.id)
+            env.to_id, env.to = other.id, other.name
         apply = None
         if op["kind"].startswith("goal."):
             from . import goals

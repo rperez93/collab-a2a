@@ -347,3 +347,25 @@ def test_the_snapshot_says_which_policy_revision_applies(client, session, member
     _set(session)
     shot = client.get("/ext/collab/v1/snapshot", headers=_headers(member["token"])).json()
     assert (shot["policy_revision"], shot["mode"]) == (1, "shared")
+
+
+def test_a_policy_change_touches_only_what_it_names(client, session, member, signer, clock):
+    """Changing who must approve a push must not unpause a paused session or
+    widen its narrowed limits: policy.set patches the current record."""
+    narrowed = {**DEFAULT_SESSION_POLICY, "paused": True,
+                "limits": {**DEFAULT_SESSION_POLICY["limits"], "launches_per_hour": 2}}
+    session["store"].set_policy("shared", set_by="test", body={"policy": narrowed})
+    _enrol(client, session, session["host_token"], signer)
+    clock[0] += 601
+    op = {"op_id": schema.new_op_id(), "kind": "policy.set", "session": "s_test",
+          "expected_revision": 1, "body": {"needs_human": ["push_to_main"]}}
+    prepared = client.post("/ext/collab/v1/policy/prepare", headers=_headers(session["host_token"]),
+                           json={"op": op})
+    assert prepared.status_code == 200, prepared.text
+    receipt = _approve(client, session["host_token"], signer, prepared.json()["request_id"])
+    done = client.post("/ext/collab/v1/policy", headers=_headers(session["host_token"]), json={
+        "op": op, "approval_request_id": prepared.json()["request_id"], "receipt": receipt})
+    assert done.status_code == 200, done.text
+    after = session["store"].policy().extra["policy"]
+    assert after["needs_human"] == ["push_to_main"]
+    assert after["paused"] is True and after["limits"]["launches_per_hour"] == 2

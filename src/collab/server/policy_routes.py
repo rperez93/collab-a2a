@@ -172,7 +172,14 @@ def install(app, hub, store, session_id: str, require) -> None:
         else:
             mode = current.mode if current.mode != "legacy" else "shared"
             orchestrator = current.orchestrator_id
-            policy_doc = validate_layer({**DEFAULT_SESSION_POLICY, **body})
+            # A PATCH OF THE CURRENT RECORD, never of the defaults. Built on
+            # the defaults, a change to one field quietly reset every other:
+            # a paused session came back unpaused (`paused` is not a field of
+            # policy.set — pausing is its own operation) and narrowed limits
+            # came back wide. Only what the operation names changes.
+            base = (current.extra.get("policy") if isinstance(current.extra, dict) else None) \
+                or DEFAULT_SESSION_POLICY
+            policy_doc = validate_layer({**base, **body})
         try:
             written = await asyncio.to_thread(
                 store.set_policy, mode, orchestrator_id=orchestrator, set_by=user.id,

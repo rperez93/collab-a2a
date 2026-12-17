@@ -954,8 +954,10 @@ def create_app(
         # on work that moved underneath it. The server-side read below
         # (`expected_updated_at`) closes the read-to-write race; this closes
         # the stale INTENT formed before that read. Optional, so a client that
-        # sends none is answered as it always was.
-        if action != "propose" and "revision" in body and body["revision"] != existing["updated_at"]:
+        # sends none is answered as it always was; and a legacy session reads
+        # no new fields at all.
+        if (action != "propose" and "revision" in body and store.policy().mode != "legacy"
+                and body["revision"] != existing["updated_at"]):
             raise HTTPException(status_code=409, detail=(
                 f"{task_id} changed since revision {body['revision']}; refresh the "
                 "board and act on the current one (stale_revision)"))

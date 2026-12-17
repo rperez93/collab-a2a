@@ -186,6 +186,13 @@ def op_line(body: dict[str, Any]) -> str:
         of = str(inner.get("of") or "")[:11]
         why = f" · {inner['class']}" if inner.get("class") else ""
         return f"reported {kind.split('.')[0]} {of} {state}{why}{short}"
+    outcome = body.get("outcome") if isinstance(body.get("outcome"), dict) else {}
+    if kind.startswith("goal."):
+        goal = str(outcome.get("goal_id") or inner.get("goal_id") or "")
+        rev = f" r{outcome['revision']}" if outcome.get("revision") else ""
+        result = str(outcome.get("result") or "")
+        said = f" · {result}" if result else ""
+        return f"{kind} {goal}{rev}{said}{short}"
     target = op.get("target") if isinstance(op.get("target"), dict) else {}
     who = str(target.get("participant") or inner.get("slot")
               or inner.get("agent_kind") or "")

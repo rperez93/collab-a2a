@@ -961,6 +961,18 @@ class Store:
                        "seq": seq, "state": "recorded", "created_at": now,
                        "expires_at": expires_at,
                        **(apply(db) if apply is not None else {})}
+            if apply is not None:
+                # WHAT HAPPENED, IN THE EVENT. The event was written before
+                # `apply` ran, so it carried only the request — and a reader of
+                # the feed could not tell a committed revision from a conflict
+                # kept aside, nor learn the goal id the hub minted. Rewritten
+                # here, in the same transaction, so the stored event, the
+                # delivered one and the ledger's outcome all say the same.
+                env.body = {**(env.body or {}), "outcome": {
+                    k: outcome[k] for k in ("result", "goal_id", "revision", "proposal_id",
+                                            "by", "stage") if k in outcome}}
+                db.execute("UPDATE events SET payload=? WHERE seq=?",
+                           (json.dumps(env.to_dict()), seq))
             db.execute(
                 "INSERT INTO operations (op_id, issuer_id, kind, digest, payload, seq,"
                 " machine_id, created_at, expires_at, outcome) VALUES (?,?,?,?,?,?,?,?,?,?)",

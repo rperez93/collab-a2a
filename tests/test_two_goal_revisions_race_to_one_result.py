@@ -198,3 +198,93 @@ def test_a_task_verb_may_name_its_revision_and_a_stale_one_is_refused(client, te
     ok = client.post("/ext/collab/v1/tasks", headers=_headers(team["bob"]["token"]),
                      json={"action": "claim", "id": task["id"], "revision": task["updated_at"]})
     assert ok.status_code == 200, ok.text
+
+
+# --- what the feed says, and to whom ------------------------------------------
+
+def test_the_event_says_what_happened_live_and_on_replay(client, session, team):
+    """A reader of the feed must tell a committed revision from a conflict
+    kept aside, and learn the goal id the hub minted — from the event itself,
+    live and on replay, not only from the HTTP answer the issuer got."""
+    hub = session["app"].state.hub
+    sub = client.portal.call(hub.subscribe, team["dave"]["id"])
+    goal_id = _set(client, team["bob"])
+    _outcome(_revise(client, team["bob"], goal_id, 1, objective="newer"))
+    _outcome(_revise(client, team["carol"], goal_id, 1, objective="other"))
+    live = []
+    while not sub.queue.empty():
+        live.append(sub.queue.get_nowait())
+    results = [e.body["outcome"]["result"] for e in live if e.kind == KIND_OP]
+    assert results == ["committed", "committed", "conflict"]
+    assert live[-1].body["outcome"]["goal_id"] == goal_id
+    replay = client.get("/ext/collab/v1/replay?after=0",
+                        headers=_headers(team["dave"]["token"])).json()["events"]
+    stored = [e["body"]["outcome"]["result"] for e in replay if e["kind"] == KIND_OP]
+    assert stored == ["committed", "committed", "conflict"]
+    line = live[-1].render_line()
+    assert goal_id in line and "conflict" in line
+
+
+def test_a_target_audience_kind_reaches_only_its_two_parties(client, session, team):
+    """`goal.ack` is declared audience=target: the goal's issuer and the target
+    that acknowledged it. Not the room — live, replay or history."""
+    assert {k for k in schema.ENABLED if schema.KINDS[k].audience == "target"} == {"goal.ack"}, \
+        "a new target-audience kind needs its own test here"
+    hub = session["app"].state.hub
+    outsider = client.portal.call(hub.subscribe, team["dave"]["id"])
+    issuer = client.portal.call(hub.subscribe, team["bob"]["id"])
+    goal_id = _outcome(_send(client, team["bob"], _op(
+        "goal.set", {"objective": "x"}, target={"participant": team["carol"]["id"]})))["goal_id"]
+    for q in (outsider.queue, issuer.queue):
+        while not q.empty():
+            q.get_nowait()
+    _outcome(_send(client, team["carol"], _op("goal.ack", {"goal_id": goal_id, "revision": 1,
+                                                           "stage": "stored"})))
+    assert outsider.queue.empty(), "the room heard an acknowledgement meant for two"
+    assert not issuer.queue.empty()
+    for who, sees in (("dave", False), ("bob", True), ("carol", True)):
+        for route in ("/ext/collab/v1/history", "/ext/collab/v1/replay?after=0"):
+            events = client.get(route, headers=_headers(team[who]["token"])).json()["events"]
+            acks = [e for e in events if e["kind"] == KIND_OP
+                    and e["body"]["op"]["kind"] == "goal.ack"]
+            assert bool(acks) is sees, (who, route)
+
+
+def test_a_goal_for_someone_who_cannot_receive_it_is_refused(client, session, team):
+    old = client.post("/ext/collab/v1/join", json={
+        "protocol_major": 2, "version": "2.0.0", "invite": session["invite"],
+        "name": "olde", "hello": {}}).json()
+    r = _send(client, team["bob"], _op("goal.set", {"objective": "x"},
+                                       target={"participant": old["id"]}))
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "target_cannot_read"
+    gone = _send(client, team["bob"], _op("goal.set", {"objective": "x"},
+                                          target={"participant": "p_nobody"}))
+    assert gone.status_code == 404 and gone.json()["detail"]["code"] == "unknown_target"
+
+
+def test_the_snapshot_stays_cheap_with_goals_reviews_and_proposals(tmp_path):
+    """The snapshot gained the goal, proposals, policy and per-task reviews —
+    each a query on every roster read. Measured with 500 tasks and five
+    participants: 1.0 ms median, 1.6 ms worst over 50 reads (WSL2). The bound
+    is twenty times that, so a regression to a per-task query shows."""
+    import time
+    from collab.server.hub import Hub
+    from collab.server.store import Store
+    store = Store(tmp_path / "hub.db")
+    try:
+        people = [store.add_participant(f"p{i}", f"t{i}", meta={"orchestration": 1})
+                  for i in range(5)]
+        for i in range(500):
+            store.upsert_task(f"T_{i}", title="t", state="TASK_STATE_SUBMITTED", owner=None,
+                              room=None, created_by="p0")
+        store.set_policy("shared", set_by="test")
+        hub = Hub(store, session_id="s", host_name="p0")
+        hub.snapshot(people[0].id)
+        spent = []
+        for _ in range(20):
+            began = time.perf_counter()
+            hub.snapshot(people[0].id)
+            spent.append(time.perf_counter() - began)
+        assert sorted(spent)[10] < 0.02, f"median {sorted(spent)[10] * 1000:.1f} ms"
+    finally:
+        store.close()

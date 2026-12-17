@@ -126,6 +126,21 @@ def _commit(db, goal_id: str, revision: int, state: str, record: dict[str, Any],
                (goal_id, revision, json.dumps(_content(record)), op_id, author_id, now))
 
 
+def _check_target(db: sqlite3.Connection, op: dict[str, Any]) -> None:
+    """A goal aimed at somebody who cannot receive it is refused, not stored:
+    nobody would ever report on it, and it would sit «active» for ever."""
+    target = (op.get("target") or {}).get("participant")
+    if not target:
+        return
+    row = db.execute("SELECT revoked, meta FROM participants WHERE id=?", (target,)).fetchone()
+    if row is None or row["revoked"]:
+        raise Refused(404, "unknown_target", f"no participant {target} in this session")
+    from ..protocol import supports_orchestration
+    if not supports_orchestration(json.loads(row["meta"] or "{}")):
+        raise Refused(409, "target_cannot_read",
+                      f"{target} runs a client that reads no goals; offer it a task instead")
+
+
 def apply(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float,
           *, may_change, may_verify) -> dict[str, Any]:
     """Apply a goal operation inside its commit; return what the outcome adds.
@@ -142,6 +157,7 @@ def apply(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float
             raise Refused(409, "goal_exists",
                           f"{goal_id} exists; revise it against its current revision")
         may_change(None)
+        _check_target(db, op)
         record = {**{k: v for k, v in body.items() if k != "goal_id"},
                   "goal_id": goal_id, "revision": 1, "issuer": issuer_id,
                   **({"target": op["target"]} if "target" in op else {}),
@@ -180,6 +196,7 @@ def apply(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float
             _commit(db, goal_id, current + 1, "cancelled", record, author_id=issuer_id,
                     op_id=op["op_id"], now=now, closed_by=issuer_id)
             return {"goal_id": goal_id, "revision": current + 1, "result": "cancelled"}
+        _check_target(db, op)
         changed = {k: v for k, v in body.items()
                    if k in CONTENT and k not in ("goal_id",)}
         if "target" in op:
@@ -259,9 +276,11 @@ def current_goal(store) -> dict[str, Any] | None:
 def proposals_for(store, viewer_id: str | None) -> list[dict[str, Any]]:
     """Open conflicts and disputes, for their audience only: the participant
     whose edit was kept aside and the author of the revision it collided with."""
+    # Filtered IN the query: the newest fifty of everybody's, filtered after,
+    # would show a viewer none of theirs once others had made fifty.
     with store._lock:
         rows = store._db.execute(
             "SELECT id, subject, based_on, current, kind, issuer_id, against_id, created_at"
-            " FROM proposals ORDER BY created_at DESC LIMIT 50").fetchall()
-    return [dict(r) for r in rows
-            if viewer_id is None or viewer_id in (r["issuer_id"], r["against_id"])]
+            " FROM proposals WHERE ? IS NULL OR issuer_id=? OR against_id=?"
+            " ORDER BY created_at DESC LIMIT 50", (viewer_id, viewer_id, viewer_id)).fetchall()
+    return [dict(r) for r in rows]
