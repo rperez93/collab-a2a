@@ -175,7 +175,8 @@ class Verdict:
 
 def check(op: Any, layers: list[Layer], *, counts: dict[str, int] | None = None,
           repository: str = "", paths: tuple[str, ...] = (), tags: tuple[str, ...] = (),
-          human_verified: bool = False, current_revision: int | None = None) -> Verdict:
+          human_verified: bool = False, current_revision: int | None = None,
+          committed: bool = False) -> Verdict:
     """Whether this operation may proceed under every layer at once.
 
     `op` must be an operation: anything that does not validate is refused as
@@ -196,7 +197,12 @@ def check(op: Any, layers: list[Layer], *, counts: dict[str, int] | None = None,
         return Verdict(False, "stale_policy",
                        f"decided under policy {clean['policy_revision']}; policy "
                        f"{current_revision} applies now — check it again", "session policy")
-    if kind in GOAL_KINDS and "intake" not in clean:
+    # `committed` is the CALLER's knowledge, never the payload's: the hub
+    # committing a goal through its authenticated, permission-checked route,
+    # or a daemon checking a goal record it read back from the hub. Until
+    # intakes exist (4.1.1) that commit is the team's agreement; anything else
+    # calling itself a goal needs the ready intake it came from.
+    if kind in GOAL_KINDS and "intake" not in clean and not committed:
         return Verdict(False, "no_ready_intake",
                        "a goal names the committed ready intake it came from; text "
                        "relabelled as a goal is not one")

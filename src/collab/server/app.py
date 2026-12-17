@@ -948,6 +948,18 @@ def create_app(
             if accepting or action == "release":
                 owner = user.name if accepting else None
 
+        # A CLIENT REVISION (S2.3, «the same client revision for tasks»): any
+        # verb on an existing task may name the revision it was decided
+        # against, and one decided against another refuses rather than landing
+        # on work that moved underneath it. The server-side read below
+        # (`expected_updated_at`) closes the read-to-write race; this closes
+        # the stale INTENT formed before that read. Optional, so a client that
+        # sends none is answered as it always was.
+        if action != "propose" and "revision" in body and body["revision"] != existing["updated_at"]:
+            raise HTTPException(status_code=409, detail=(
+                f"{task_id} changed since revision {body['revision']}; refresh the "
+                "board and act on the current one (stale_revision)"))
+
         # THE SESSION'S MODE DECIDES WHO, in a session that has one (S2.2).
         # A legacy session — created before this build — never reaches the
         # matrix: everything above is its rule, unchanged. In shared and
@@ -978,14 +990,6 @@ def create_app(
                         f"only when they release it or are removed from the session "
                         f"(`collab kick {held_by}`) ({decision.code})"))
                 raise HTTPException(status_code=403, detail=f"{decision.reason} ({decision.code})")
-            # «Against the claimed revision» (4.3): a report may name the
-            # revision it is about, and one about another refuses rather than
-            # landing on work that has moved underneath it.
-            if action in ("complete", "fail", "update") and "revision" in body \
-                    and body["revision"] != existing["updated_at"]:
-                raise HTTPException(status_code=409, detail=(
-                    f"{task_id} changed since revision {body['revision']}; refresh the "
-                    "board and report against the current one (stale_revision)"))
             if action == "complete":
                 return await _report(user, existing, body, policy)
 

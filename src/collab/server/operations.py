@@ -175,6 +175,10 @@ def owning_machine(db, op: dict[str, Any], issuer_id: str, now: float) -> str:
         raise Refused(403, "not_a_member", "this participant is no longer in the session")
     here = _machine(issuer)
     kind = op["kind"]
+    if kind.startswith("goal."):
+        # A goal belongs to the session, not to a machine: where it runs is
+        # the target daemon's to decide (4.6). Its own rules are `goals.apply`.
+        return ""
 
     if kind in REQUESTS:
         target = op.get("target") or {}
@@ -245,7 +249,8 @@ def install(app, hub, store, session_id: str, require) -> None:
         # refusal of the operation: 429 says «not now», and `submit_op` hands
         # it back as no answer, to be sent again — same op_id — after
         # `retry_after`.
-        family = budgets["status" if op["kind"] in STATUSES else "request"]
+        reports = set(STATUSES) | {"goal.ack", "goal.progress", "goal.complete"}
+        family = budgets["status" if op["kind"] in reports else "request"]
         if not family.allow(user.id):
             wait = family.retry_after(user.id) or 60
             raise Refused(429, "rate_limited",
@@ -270,23 +275,47 @@ def install(app, hub, store, session_id: str, require) -> None:
         # revalidated rather than recorded against an agreement that has moved.
         from .policy import check as policy_check, session_layer
         layer = await asyncio.to_thread(session_layer, store)
-        if layer.revision:
+        if layer.revision and op["kind"] in REQUESTS | {"goal.set", "goal.revise"}:
             spent = {}
             if op["kind"] == "launch.request":
                 spent["launches_per_hour"] = await asyncio.to_thread(
                     store.count_operations, "launch.request", user.id, time.time() - 3600)
+            # `committed`: this IS the hub committing it (see policy.check).
             verdict = policy_check(op, [layer], counts=spent,
-                                   current_revision=layer.revision)
+                                   current_revision=layer.revision, committed=True)
             if not verdict:
                 status = 409 if verdict.code in ("stale_policy", "paused") else 403
                 raise Refused(status, verdict.code, verdict.reason)
         now = time.time()
         env = Envelope(kind=KIND_OP, sender=user.name, sender_id=user.id,
                        room=DEFAULT_ROOM, body={"op": op, "issuer": user.id})
+        apply = None
+        if op["kind"].startswith("goal."):
+            from . import goals
+            from .permissions import Actor, allowed
+            actor = Actor(user.id, is_host=getattr(user, "is_host", False))
+
+            def may_change(_row) -> None:
+                decision = allowed("goal.change", actor, decided)
+                if not decision:
+                    raise Refused(403, decision.code, decision.reason)
+
+            def may_verify(row) -> None:
+                import json as _json
+                record = _json.loads(row["record"])
+                owner = (record.get("target") or {}).get("participant") or record.get("issuer")
+                decision = allowed("task.verify", actor, decided,
+                                   {"owner_id": owner or "", "reporter_id": row["reported_by"]})
+                if not decision:
+                    raise Refused(403, decision.code, decision.reason)
+
+            def apply(db):
+                return goals.apply(db, op, user.id, now, may_change=may_change,
+                                   may_verify=may_verify)
         try:
             outcome, created = await hub.publish_operation(
                 env, op=op, issuer_id=user.id, digest=op_digest(op),
-                expires_at=now + op["ttl_seconds"],
+                expires_at=now + op["ttl_seconds"], apply=apply,
                 check=lambda db: (store._require_policy(decided.revision),
                                   owning_machine(db, op, user.id, now))[1])
         except PolicyChanged as exc:

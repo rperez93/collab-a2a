@@ -11,8 +11,17 @@ what the hub accepts.
 
 It describes the whole design. **What a given build accepts is narrower**: the
 hub refuses a kind that is not in `ENABLED`, with `kind_not_enabled`. In this
-build that is `launch.request`, `launch.status`, `wake.request` and
-`wake.status`, and a launch or wake aimed at another machine is refused.
+build that is `launch.request`, `launch.status`, `wake.request`,
+`wake.status` and the goal kinds – `goal.set`, `goal.revise`, `goal.cancel`,
+`goal.ack`, `goal.progress`, `goal.complete` and `goal.verify` – and a launch
+or wake aimed at another machine is refused.
+
+A goal changes only against the revision its author saw. A revision decided
+against an older one is not applied: it is kept as a proposal and answered
+`conflict`, and a revision that puts back an earlier version without new
+evidence is answered `dispute`. Competing cancellations cancel once; the second
+is answered `already_cancelled`. Only a goal's target reports on it
+(`goal.ack`, `goal.progress`, `goal.complete`), and somebody else verifies it.
 
 ## Who does what
 

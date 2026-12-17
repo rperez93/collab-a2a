@@ -1,0 +1,200 @@
+"""Two revisions of one goal race to ONE result, and the loser is kept (S2.3).
+
+4.2's conflict table, held through the real operations route: the first edit
+against revision n commits as n+1; the second, still against n, is not applied
+over it and not lost either — it becomes a proposal both authors can see. Two
+cancellations cancel once. A revision that only puts back what an earlier one
+replaced, with no new evidence, opens a dispute instead of flipping the goal.
+
+And the state, the operation and its event are one: a refused goal change is
+not in the ledger, and a committed one is in all three.
+"""
+
+from __future__ import annotations
+
+import threading
+
+import pytest
+
+from collab import orchestration_schema as schema
+from collab.protocol import KIND_OP
+
+OPS = "/ext/collab/v1/ops"
+
+
+def _headers(token: str) -> dict[str, str]:
+    return {"Collab-Protocol-Major": "2", "Collab-Version": "2.0.0",
+            "Authorization": f"Bearer {token}"}
+
+
+def _join(client, session, name: str) -> dict:
+    r = client.post("/ext/collab/v1/join", json={
+        "protocol_major": 2, "version": "2.0.0", "invite": session["invite"],
+        "name": name, "hello": {"orchestration": 1, "machine_id": "m_00000000000000aa"}})
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+@pytest.fixture()
+def team(client, session):
+    session["store"].set_policy("shared", set_by="test")
+    return {"bob": _join(client, session, "bob"), "carol": _join(client, session, "carol"),
+            "dave": _join(client, session, "dave"), "store": session["store"]}
+
+
+def _op(kind: str, body: dict, **extra) -> dict:
+    return {"op_id": schema.new_op_id(), "kind": kind, "session": "s_test", "body": body, **extra}
+
+
+def _send(client, who, op):
+    return client.post(OPS, headers=_headers(who["token"]), json=op)
+
+
+def _outcome(response) -> dict:
+    assert response.status_code == 200, response.text
+    return response.json()["operation"]
+
+
+def _set(client, who, **body) -> str:
+    out = _outcome(_send(client, who, _op("goal.set", {"objective": "ship the report",
+                                                       **body})))
+    assert out["result"] == "committed" and out["revision"] == 1
+    return out["goal_id"]
+
+
+def _revise(client, who, goal_id, expected, **body):
+    return _send(client, who, _op("goal.revise", {"goal_id": goal_id, **body},
+                                  expected_revision=expected))
+
+
+def test_the_second_of_two_edits_on_one_revision_becomes_a_proposal(client, team):
+    goal_id = _set(client, team["bob"])
+    first = _outcome(_revise(client, team["bob"], goal_id, 1, objective="ship the q3 report"))
+    second = _outcome(_revise(client, team["carol"], goal_id, 1, objective="ship the q4 report"))
+    assert first["result"] == "committed" and first["revision"] == 2
+    assert second["result"] == "conflict" and second["revision"] == 2
+    shot = client.get("/ext/collab/v1/snapshot", headers=_headers(team["bob"]["token"])).json()
+    assert shot["goal"]["objective"] == "ship the q3 report", "the loser was applied"
+    assert [p["id"] for p in shot["proposals"]] == [second["proposal_id"]]
+
+
+def test_a_conflict_is_shown_to_its_two_authors_and_nobody_else(client, team):
+    goal_id = _set(client, team["bob"])
+    _outcome(_revise(client, team["bob"], goal_id, 1, objective="a"))
+    _outcome(_revise(client, team["carol"], goal_id, 1, objective="b"))
+    for who, sees in (("bob", True), ("carol", True), ("dave", False)):
+        shot = client.get("/ext/collab/v1/snapshot", headers=_headers(team[who]["token"])).json()
+        assert bool(shot["proposals"]) is sees, who
+
+
+def test_racing_revisions_from_threads_commit_exactly_one(client, team):
+    """Eight revisions against revision 1 at once: one revision 2, seven
+    proposals, whichever wins."""
+    goal_id = _set(client, team["bob"])
+    gate = threading.Barrier(8)
+    results: list[dict] = []
+
+    def go(n):
+        gate.wait()
+        results.append(_outcome(_revise(client, team["carol"], goal_id, 1,
+                                        objective=f"version {n}")))
+    threads = [threading.Thread(target=go, args=(n,)) for n in range(8)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=30)
+    assert sorted(r["result"] for r in results) == ["committed"] + ["conflict"] * 7
+    assert client.get("/ext/collab/v1/snapshot",
+                      headers=_headers(team["bob"]["token"])).json()["goal"]["revision"] == 2
+
+
+def test_competing_cancellations_cancel_once(client, team):
+    goal_id = _set(client, team["bob"])
+    first = _outcome(_send(client, team["bob"], _op("goal.cancel", {"goal_id": goal_id},
+                                                    expected_revision=1)))
+    second = _outcome(_send(client, team["carol"], _op("goal.cancel", {"goal_id": goal_id},
+                                                       expected_revision=1)))
+    assert first["result"] == "cancelled"
+    assert second["result"] == "already_cancelled" and second["by"] == team["bob"]["id"]
+    late = _revise(client, team["carol"], goal_id, 2, objective="revive it")
+    assert late.status_code == 409 and late.json()["detail"]["code"] == "goal_cancelled"
+
+
+def test_a_reversal_without_new_evidence_opens_a_dispute(client, team):
+    goal_id = _set(client, team["bob"], objective="A")
+    _outcome(_revise(client, team["carol"], goal_id, 1, objective="B"))
+    back = _outcome(_revise(client, team["bob"], goal_id, 2, objective="A"))
+    assert back["result"] == "dispute" and back["revision"] == 2
+    with_evidence = _outcome(_revise(client, team["bob"], goal_id, 2, objective="A",
+                                     evidence=[{"id": "tr_88", "kind": "test"}]))
+    assert with_evidence["result"] == "committed" and with_evidence["revision"] == 3
+
+
+def test_only_the_target_reports_and_someone_else_verifies(client, team):
+    goal_id = _outcome(_send(client, team["bob"], _op(
+        "goal.set", {"objective": "fix totals", "acceptance": ["q3 totals unchanged"]},
+        target={"participant": team["carol"]["id"]})))["goal_id"]
+    report = {"goal_id": goal_id, "revision": 1, "evidence": [{"id": "tr_1", "kind": "test"}]}
+    stranger = _send(client, team["dave"], _op("goal.complete", report))
+    assert stranger.status_code == 403 and stranger.json()["detail"]["code"] == "not_target"
+    assert _outcome(_send(client, team["carol"], _op("goal.complete", report)))["result"] == "reported"
+    own = _send(client, team["carol"], _op("goal.verify", {"goal_id": goal_id, "revision": 1,
+                                                           "result": "verified"}))
+    assert own.status_code == 403 and own.json()["detail"]["code"] == "not_independent"
+    done = _outcome(_send(client, team["dave"], _op("goal.verify", {
+        "goal_id": goal_id, "revision": 1, "result": "verified"})))
+    assert done["result"] == "verified"
+    goal = client.get("/ext/collab/v1/snapshot", headers=_headers(team["bob"]["token"])).json()["goal"]
+    assert goal == {"id": goal_id, "revision": 1, "objective": "fix totals", "state": "verified",
+                    "stage": "", "checks": [{"text": "q3 totals unchanged", "passed": True}]}
+
+
+def test_a_report_about_an_older_revision_is_refused(client, team):
+    goal_id = _set(client, team["bob"])
+    _outcome(_revise(client, team["bob"], goal_id, 1, objective="newer"))
+    stale = _send(client, team["bob"], _op("goal.progress", {"goal_id": goal_id, "revision": 1,
+                                                             "stage": "working"}))
+    assert stale.status_code == 409 and stale.json()["detail"]["code"] == "stale_revision"
+
+
+def test_a_refused_change_leaves_no_operation_and_no_event(client, team):
+    """State, operation and event are one transaction: the refusal rolls all
+    three back."""
+    store = team["store"]
+    before = (store.count_kind(KIND_OP), store.max_seq())
+    missing = _revise(client, team["bob"], "g_nothere", 1, objective="x")
+    assert missing.status_code == 404
+    assert (store.count_kind(KIND_OP), store.max_seq()) == before
+
+
+def test_single_mode_leaves_goal_changes_to_the_orchestrator(client, team):
+    team["store"].set_policy("single", orchestrator_id=team["bob"]["id"], set_by="test")
+    refused = _send(client, team["carol"], _op("goal.set", {"objective": "mine"}))
+    assert refused.status_code == 403 and refused.json()["detail"]["code"] == "not_orchestrator"
+    assert _send(client, team["bob"], _op("goal.set", {"objective": "ours"})).status_code == 200
+
+
+def test_a_paused_session_takes_no_new_goal_but_still_takes_reports(client, team):
+    from collab.server.policy import DEFAULT_SESSION_POLICY
+    goal_id = _set(client, team["bob"])
+    team["store"].set_policy("shared", set_by="test",
+                             body={"policy": {**DEFAULT_SESSION_POLICY, "paused": True}})
+    paused = _send(client, team["carol"], _op("goal.set", {"objective": "more"}))
+    assert paused.status_code == 409 and paused.json()["detail"]["code"] == "paused"
+    progress = _send(client, team["bob"], _op("goal.progress", {
+        "goal_id": goal_id, "revision": 1, "stage": "working"}))
+    assert progress.status_code == 200, progress.text
+
+
+def test_a_task_verb_may_name_its_revision_and_a_stale_one_is_refused(client, team):
+    """The same client revision for tasks: any verb on an existing task."""
+    r = client.post("/ext/collab/v1/tasks", headers=_headers(team["bob"]["token"]),
+                    json={"action": "propose", "title": "t"})
+    task = r.json()["task"]
+    for verb in ("claim", "cancel"):
+        stale = client.post("/ext/collab/v1/tasks", headers=_headers(team["bob"]["token"]),
+                            json={"action": verb, "id": task["id"], "revision": task["updated_at"] - 1})
+        assert stale.status_code == 409 and "stale_revision" in stale.json()["detail"], verb
+    ok = client.post("/ext/collab/v1/tasks", headers=_headers(team["bob"]["token"]),
+                     json={"action": "claim", "id": task["id"], "revision": task["updated_at"]})
+    assert ok.status_code == 200, ok.text

@@ -468,7 +468,10 @@ class Store:
         self._db = sqlite3.connect(self.path, check_same_thread=False)
         self._db.row_factory = sqlite3.Row
         with self._lock:
-            self._db.executescript(SCHEMA + skill_approval_policy.SCHEMA)
+            # Goals (S2.3) keep their schema beside the code that writes them;
+            # imported here, at first use, because that module imports this one.
+            from .goals import SCHEMA as GOALS_SCHEMA
+            self._db.executescript(SCHEMA + skill_approval_policy.SCHEMA + GOALS_SCHEMA)
             # WAL before the migration, not after: the back-fills below are DML,
             # sqlite3 opens an implicit transaction for them, and journal_mode
             # cannot change inside one.  Run after, the pragma quietly does
@@ -906,6 +909,7 @@ class Store:
     def append_operation(self, env: Envelope, *, op: dict[str, Any], issuer_id: str,
                          digest: str, expires_at: float,
                          check: Callable[[sqlite3.Connection], str],
+                         apply: Callable[[sqlite3.Connection], dict[str, Any]] | None = None,
                          ) -> tuple[dict[str, Any], bool]:
         """Record one operation and the event that announces it, together.
 
@@ -919,6 +923,10 @@ class Store:
         `check(db)` runs inside the transaction, after the retry lookup and
         before anything is written: it refuses by raising, and otherwise
         returns the machine that owns the request, which is stored with it.
+        `apply(db)`, when given, makes the state change the operation stands
+        for (a goal revision, say) in the same transaction, and what it
+        returns is added to the outcome; it refuses by raising, which rolls the
+        operation back with it.
         """
         op_id = op["op_id"]
         owner: dict[str, str] = {}
@@ -951,7 +959,8 @@ class Store:
             now = time.time()
             outcome = {"op_id": op_id, "kind": op["kind"], "issuer": issuer_id,
                        "seq": seq, "state": "recorded", "created_at": now,
-                       "expires_at": expires_at}
+                       "expires_at": expires_at,
+                       **(apply(db) if apply is not None else {})}
             db.execute(
                 "INSERT INTO operations (op_id, issuer_id, kind, digest, payload, seq,"
                 " machine_id, created_at, expires_at, outcome) VALUES (?,?,?,?,?,?,?,?,?,?)",

@@ -177,8 +177,8 @@ def test_an_unknown_kind_is_refused(client, pair):
 
 def test_a_kind_this_build_does_not_execute_is_refused(client, pair):
     a, _ = pair
-    op = {"op_id": schema.new_op_id(), "kind": "goal.cancel", "session": "s_test",
-          "expected_revision": 1, "body": {"goal_id": "g_1"}}
+    op = {"op_id": schema.new_op_id(), "kind": "task.cancel", "session": "s_test",
+          "expected_revision": 1, "body": {"task_id": "T_1"}}
     assert schema.validate(op)  # a real kind, just not enabled
     r = _post(client, a["token"], op)
     assert r.status_code == 400 and _code(r) == "kind_not_enabled"

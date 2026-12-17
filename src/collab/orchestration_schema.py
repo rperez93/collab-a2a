@@ -382,7 +382,11 @@ KINDS: dict[str, Spec] = {
 #: because remote launch needs the policy and capability checks that arrive
 #: with shared orchestration.
 ENABLED: frozenset[str] = frozenset({"launch.request", "launch.status",
-                                     "wake.request", "wake.status"})
+                                     "wake.request", "wake.status",
+                                     # S2.3: versioned goals (server/goals.py).
+                                     "goal.set", "goal.revise", "goal.cancel",
+                                     "goal.ack", "goal.progress", "goal.complete",
+                                     "goal.verify"})
 
 _ENVELOPE = {"v", "op_id", "kind", "session", "term", "policy_revision", "expected_revision",
              "intake", "target", "body", "ttl_seconds"}

@@ -64,11 +64,13 @@ def test_an_unknown_kind_is_refused_not_guessed():
 
 def test_a_kind_the_build_has_not_enabled_is_refused_by_name():
     """An accepted operation nobody executes would be recorded as agreed work."""
-    goal = {"op_id": "op_" + "cd" * 16, "kind": "goal.set", "session": "s_1",
-            "body": {"objective": "Make the reporting job pass"}}
-    assert schema.validate(goal)["kind"] == "goal.set"
+    # A real kind this build does not execute. It was goal.set until S2.3
+    # enabled goals; task.propose has no executor yet.
+    task = {"op_id": "op_" + "cd" * 16, "kind": "task.propose", "session": "s_1",
+            "body": {"title": "Make the reporting job pass"}}
+    assert schema.validate(task)["kind"] == "task.propose"
     with pytest.raises(schema.Invalid) as refused:
-        schema.validate(goal, enabled_only=True)
+        schema.validate(task, enabled_only=True)
     assert refused.value.code == "kind_not_enabled"
     assert schema.ENABLED <= set(schema.KINDS)
 

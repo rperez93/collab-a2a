@@ -565,6 +565,7 @@ class Hub:
         from ..activity import as_seen
         from ..remote_requests import event_visible_to_receiver
         from .capabilities import skills_state
+        from . import goals
         connected = self.connected()
         cap_rows = self.store.capability_rows()
         now = time.time()
@@ -666,6 +667,13 @@ class Hub:
             # The session's roster revision (S2.1): a reader holding a lower
             # one pages /capabilities from it, and holds everything after.
             "roster_rev": self.store.roster_rev(),
+            # THE GOAL (S2.3), in the shape the dashboard's goal panel draws —
+            # id, revision, objective, checks — or None when none is set.
+            "goal": goals.current_goal(self.store),
+            # Edits kept aside as conflicts or disputes, shown only to the two
+            # participants each one concerns (4.2 «Expose conflicts to their
+            # audience»).
+            "proposals": goals.proposals_for(self.store, viewer),
             # The session policy a reader's queued work must be checked against
             # (S2.9): revision 0 and mode "legacy" for a session from before
             # modes. The whole record is GET /policy.
