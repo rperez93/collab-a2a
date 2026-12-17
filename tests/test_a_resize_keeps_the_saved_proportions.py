@@ -379,3 +379,45 @@ def test_a_real_viewer_resized_small_and_back_leaves_the_saved_layout_byte_ident
                               capture_output=True, timeout=5).returncode:
                 sock.unlink(missing_ok=True)
             time.sleep(.05)
+
+
+def test_a_stale_tmux_variable_does_not_pick_the_tmux_tree(tmp_path, monkeypatch):
+    """TMUX left over in a Ghostty window names no live pane: decide() says stop, the default applies.
+
+    Choosing the tree from the raw variable would have drawn the tmux layout
+    in a terminal that is not tmux at all.
+    """
+    from collab.client import tui as T
+    stored = {"default": {"panel": "conversation"},
+              "tmux": {"split": "rows", "sizes": [40, 60], "children": [
+                  {"panel": "team"}, {"panel": "conversation"}]}}
+    path = tmp_path / "config.json"
+    path.write_text(json.dumps({"dashboard_layout": stored}))
+    monkeypatch.setenv("COLLAB_CONFIG", str(path))
+    monkeypatch.setenv("TMUX", f"{tmp_path / 'gone.sock'},4242,0")   # a server that does not exist
+    monkeypatch.setenv("TMUX_PANE", "%7")
+    monkeypatch.setenv("TERM_PROGRAM", "ghostty")
+    monkeypatch.setattr(T, "_LAYOUT_BACKEND", [None])
+    monkeypatch.setattr(T, "ROSTER_SHARE_PINNED", None)
+    T._LAYOUT_CACHE.clear()
+    assert T.layout_backend() == ""
+    assert T.layout_reading() == ("chat", None)          # the default tree, not tmux's 40/60
+    T._LAYOUT_CACHE.clear()
+
+
+def test_a_verified_tmux_verdict_picks_the_tmux_tree(tmp_path, monkeypatch):
+    """The same record under a tmux verdict draws the tmux entry."""
+    from collab.client import tui as T
+    from collab.client import terminal_context
+    stored = {"default": {"panel": "conversation"},
+              "tmux": {"split": "rows", "sizes": [40, 60], "children": [
+                  {"panel": "team"}, {"panel": "conversation"}]}}
+    path = tmp_path / "config.json"
+    path.write_text(json.dumps({"dashboard_layout": stored}))
+    monkeypatch.setenv("COLLAB_CONFIG", str(path))
+    monkeypatch.setattr(terminal_context, "decide", lambda *a, **k: terminal_context.TerminalContext(
+        "tmux", "tmux", "verified", automation=True, socket="/tmp/s", pane="%1"))
+    monkeypatch.setattr(T, "_LAYOUT_BACKEND", [None])
+    T._LAYOUT_CACHE.clear()
+    assert T.layout_reading() == ("both", .40)
+    T._LAYOUT_CACHE.clear()

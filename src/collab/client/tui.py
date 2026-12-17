@@ -638,8 +638,11 @@ def layout_reading() -> tuple[str | None, float | None]:
     from ..config import load_config
     from . import layout
     stored = load_config().get("dashboard_layout")
-    backend = "tmux" if os.environ.get("TMUX") else (
-        "ghostty" if (os.environ.get("TERM_PROGRAM") or "").lower() == "ghostty" else "")
+    # Asked only when the record HAS a per-terminal tree: otherwise every
+    # terminal gets the default and there is nothing to decide.
+    per_terminal = isinstance(stored, dict) and (stored.get("tmux") is not None
+                                                 or stored.get("ghostty") is not None)
+    backend = layout_backend() if per_terminal else ""
     key = repr((stored, backend))
     if _LAYOUT_CACHE.get("key") != key:
         reading, problem = (None, None), ""
@@ -651,6 +654,29 @@ def layout_reading() -> tuple[str | None, float | None]:
                 problem = f"dashboard_layout ignored: {exc}"
         _LAYOUT_CACHE.update(key=key, reading=reading, problem=problem)
     return _LAYOUT_CACHE["reading"]
+
+
+#: The terminal verdict, decided once per viewer process (None: not yet).
+_LAYOUT_BACKEND: list[str | None] = [None]
+
+
+def layout_backend() -> str:
+    """Which per-terminal tree applies: «tmux», «ghostty» or «» for the default.
+
+    From terminal_context.decide(), not from raw variables: a stale TMUX
+    exported into a Ghostty window would otherwise pick the tmux tree. A
+    verdict of none, or one that says stop, uses the default tree. Decided
+    once per viewer start – the viewer is a foreground process, so it may
+    decide, and it costs a bounded tmux query that must not run per frame.
+    """
+    if _LAYOUT_BACKEND[0] is None:
+        try:
+            from .terminal_context import decide
+            verdict = decide()
+            _LAYOUT_BACKEND[0] = "" if verdict.stop or verdict.backend == "none" else verdict.backend
+        except Exception:  # noqa: BLE001 – an unreadable terminal means the default tree, never no viewer
+            _LAYOUT_BACKEND[0] = ""
+    return _LAYOUT_BACKEND[0]
 
 
 def layout_problem() -> str:

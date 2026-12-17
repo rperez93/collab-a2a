@@ -313,6 +313,12 @@ For persistent proportions through either configuration interface:
 collab config watch_roster_size 45
 ```
 
+`dashboard_layout` overrides those proportions when it holds a tree the viewer
+can draw – participants above the conversation, or either alone; then `+`/`-`
+change the split for this viewer only and save nothing. A refused record is
+named on screen with the node and the reason. `collab config dashboard_layout
+--unset` returns to the watch settings. See `docs/watch-panel.md`.
+
 Theme-file appearance keys `roster_spacing` (0–2), `roster_indent` (0–4) and
 `roster_columns` (`auto`, `one`, `two`) refine participant cards. Two columns
 still fall back to one when the pane is narrow. These are theme-file keys,

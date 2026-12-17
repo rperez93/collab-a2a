@@ -127,6 +127,21 @@ the completed gesture writes configuration. In a tmux split, use tmux's native
 pane resize controls. Layouts are cached independently of scroll offsets, and
 mouse motion is requested only during a drag.
 
+`dashboard_layout`, when set, arranges the panels instead. It is a tree of
+`rows`/`columns` splits whose sizes sum to 100 per split, plus `hidden` panels;
+`needs_you` is always pinned outside the tree. A record with its own `tmux` or
+`ghostty` entry uses that entry only where Collab verifies the terminal is tmux
+or Ghostty – a stale `TMUX` variable gets the `default` tree. This viewer draws
+three of its shapes: the conversation alone, the participants alone, or
+participants above the conversation, which then follows the stored share
+instead of `watch_roster_size`; any other tree leaves the watch settings in
+charge until the full dashboard draws it. While a stored layout governs the
+split, `+`/`-` and the divider change it for this viewer only and save
+nothing. A smaller window adapts the proportions on screen and never writes
+them back. A record that is refused is named on screen with the node and the
+reason, and the viewer carries on with the watch settings. `collab config
+dashboard_layout --unset` returns to them.
+
 `v` toggles all participant details; `f` cycles the saved fields, usage fields,
 and identity fields. The matching `[v details]` and `[f saved]` controls on
 the participant heading also respond to clicks; narrow panes use `[v]` / `[f]`.
