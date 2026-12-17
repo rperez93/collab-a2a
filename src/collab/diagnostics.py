@@ -28,6 +28,16 @@ does arrive.
 exception handler and a shutdown path, and a diagnostic that can take down the
 process it is diagnosing is worse than no diagnostic at all.
 
+Version 2 (plan 4.12) adds LINKED records through `trace`: the same file,
+queue and writer, a `v: 2` key old readers ignore, and the fields that let one
+operation be followed across processes — an instance and its own sequence, a
+pseudonymous machine and participant, causal `op`/`parent` links and a locally
+measured duration. Those are opt-in on top of the record (`tracing_enabled`),
+allowlisted field by field, and folded into a count when they are healthy
+repeats. Every day file is capped (`DAY_CAP_BYTES`), and what the record failed
+to keep — queue overflow, a full disk, the cap — is counted in `status()` and
+said on the disk as soon as the disk will take it (`coverage`).
+
 The daemon and the hub write to the same file — one per day, in the session's
 own directory — distinguished by `proc`. One short line appended with `O_APPEND`
 is written atomically by the kernel, which is what makes two processes on one
@@ -119,6 +129,68 @@ WRITE_CAP = 8192
 #: survivable exception from a fatal one, and the caller always can.
 URGENT = frozenset({"stop"})
 
+#: The largest a day file may grow before ordinary records stop being written
+#: to it. Set against what a week of this costs on the worst session seen: a
+#: busy daemon and hub together wrote about 1.1 MB of v1 records in a day, and
+#: the detailed v2 trace roughly doubles the record count. Five megabytes is
+#: twice that with room to spare, so a healthy day never meets it; a day that
+#: does is a loop writing the same thing forever, and seven of them (35 MB) is
+#: still a sum nobody has to be asked about. The retention rule alone bounded
+#: the NUMBER of files and nothing bounded their size.
+DAY_CAP_BYTES = 5_000_000
+
+#: What failures and slow operations may still add to a day file that has met
+#: `DAY_CAP_BYTES`. They are the records a report is made of, so a flood of
+#: healthy repeats must not be what silences them, but they are not allowed to
+#: grow the file without limit either: a crash loop is also a flood.
+PRIORITY_ALLOWANCE = 512_000
+
+#: The largest one v2 trace record may be, encoded. The record is a dozen
+#: classified fields; the 4.12 example is about 330 bytes. A record past this
+#: is carrying something it should not — a list, a long string a caller passed
+#: by mistake — and is dropped and counted rather than cut, because a cut
+#: record is one somebody would read as complete.
+TRACE_RECORD_MAX = 1024
+
+#: The longest string one trace field may hold. Every legitimate trace value is
+#: a class, an id or a short label; eighty characters is a generous ceiling for
+#: those and keeps twelve fields well inside `TRACE_RECORD_MAX`.
+TRACE_FIELD_MAX = 80
+
+#: A trace whose caller measured at least this many milliseconds is SLOW, and
+#: is kept in preference to healthy repeats at the cap and never folded into
+#: a per-minute count. One second is past every local step in the 4.12 example
+#: except a launch or a provider call, which are exactly the stages somebody
+#: asks about.
+SLOW_MS = 1000
+
+#: The window in which identical healthy traces are counted rather than
+#: written. A check that runs every two seconds would otherwise put thirty
+#: identical lines a minute into the file; one line with `count` says the same.
+AGGREGATE_SECONDS = 60.0
+
+#: Outcomes that are «healthy». A trace with any other outcome is a failure in
+#: the sense that matters here: kept in preference at the cap, never aggregated.
+HEALTHY = frozenset({None, "", "ok"})
+
+#: v1 events that are kept in preference at the cap, for the same reason.
+PRIORITY_EVENTS = frozenset({"error", "crash", "stop"})
+
+#: The fields `trace` accepts beyond its named arguments. ALLOWLISTED, not
+#: filtered: a field not named here is dropped and counted, never written. The
+#: names are those of the 4.12 examples. What is excluded is everything that
+#: could carry content — a message, a prompt, code, provider output, a path or
+#: a URL — and so none of those has a name here to arrive under.
+TRACE_FIELDS = frozenset({
+    "seq", "hub_seq", "child", "wait", "error_class", "retry_in_ms",
+    "quota_age_s", "used_pct", "evidence", "verification", "of", "issuer",
+    "elapsed_since_intent_ms", "profile", "kind", "phase",
+})
+
+#: The form a `who` value must take. Anything else is a real identifier that
+#: reached the call by mistake, and is dropped rather than written.
+_PSEUDONYM = re.compile(r"pp_[0-9]{1,6}")
+
 #: Which process is writing, and where. Set once by `begin`; until then every
 #: call is a no-op, so a module that imports this and never attaches costs
 #: nothing.
@@ -144,6 +216,44 @@ _writer: threading.Thread | None = None
 _writer_lock = threading.Lock()
 _registered = False
 _closing = False
+
+#: What was lost, and why, for `status()`. Guarded by `_ready` like the queue.
+#: `_lost` is records the writer could not put on the disk and has not yet
+#: said so on the disk; `_lost_total` never goes down. A full disk cannot carry
+#: its own loss record, so the first write that succeeds afterwards carries it.
+_cap_dropped = 0
+_filtered = 0
+_lost = 0
+_lost_total = 0
+_last_error = ""
+_queue_dropped_total = 0
+_oversize = 0
+#: When this process last wrote a `cap_dropped` note into each capped day file.
+_cap_noted: dict[Path, float] = {}
+
+#: This process instance and its record sequence (4.12 `inst`, `lseq`). Made
+#: on first use rather than at import, and remade in a forked child, which is
+#: a different instance whatever its memory says.
+_inst = ""
+_lseq = 0
+_mach = ""
+_seq_lock = threading.Lock()
+
+#: Identical healthy traces waiting to be written as one counted record.
+_aggregate: dict[str, dict[str, Any]] = {}
+_aggregate_from = 0.0
+
+#: participant id -> `pp_<n>`, per session directory, for this process.
+_pseudonyms: dict[tuple[str, str], str] = {}
+
+
+def _forget_instance() -> None:
+    global _inst, _lseq
+    _inst, _lseq = "", 0
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_forget_instance)
 
 
 def begin(root: Path | str, proc: str) -> None:
@@ -255,7 +365,8 @@ def log(event: str, **fields: Any) -> None:
         for name, value in list(fields.items())[:MAX_FIELDS]:
             record[str(name)[:40]] = _safe(value)
         _enqueue(path_for(_root, now),
-                 json.dumps(record, ensure_ascii=False, default=str))
+                 json.dumps(record, ensure_ascii=False, default=str),
+                 priority=str(event) in PRIORITY_EVENTS)
         if str(event) in URGENT:
             # A process that is stopping or has just crashed may not be here
             # when the writer next wakes, and those are the two records
@@ -287,6 +398,433 @@ def exception(where: str, exc: BaseException, *, event: str = "error",
         traceback=[line.strip() for line
                    in traceback.format_tb(exc.__traceback__)[-6:]],
         **fields)
+
+
+def tracing_enabled() -> bool:
+    """Whether the detailed v2 trace was asked for, on top of the record.
+
+    OPT-IN AND SEPARATE. The v1 record is on by default (`config.py`'s
+    `DIAGNOSTICS_DEFAULT`) and the user's choice about it is kept as it is; the
+    correlation fields a trace adds — an instance, a machine, a pseudonymous
+    participant, causal links — are a further step somebody has to take, so a
+    default left as it was cannot have turned them on.
+
+    Through `runtime_settings.get` with every failure meaning OFF, because the
+    setting (`diagnostics_trace`) is added to the registry separately and
+    `get` raises `KeyError` for a name it does not know: before it exists,
+    this answers «no», and nothing here breaks waiting for it.
+    """
+    global _trace_read
+    now = time.monotonic()
+    if now - _trace_read[1] < TRACE_SETTING_TTL:
+        return _trace_read[0]
+    try:
+        from .runtime_settings import get
+
+        value = get("diagnostics_trace") is True
+    except Exception:                                         # noqa: BLE001
+        value = False
+    _trace_read = (value, now)
+    return value
+
+
+#: How long one reading of the trace setting is trusted. Reading the config is
+#: the dearest part of a record — measured at about 450 µs a call while the
+#: file's stamp is still distrusted after a write, against about 35 µs for the
+#: rest of the record — and `log` already pays it once per record for the
+#: record's own setting. A second means a change still reaches a running
+#: daemon within one heartbeat, which is what «hot reload» promises.
+TRACE_SETTING_TTL = 1.0
+_trace_read: tuple[bool, float] = (False, -1e9)
+
+
+def _instance() -> str:
+    """This process instance's id, made once (4.12 `inst`). Caller holds `_seq_lock`."""
+    global _inst
+    if not _inst:
+        import secrets
+
+        _inst = "i_" + secrets.token_hex(4)
+    return _inst
+
+
+def _build() -> str:
+    try:
+        from . import __version__
+
+        return str(__version__)[:20]
+    except Exception:                                         # noqa: BLE001
+        return ""
+
+
+def _create_once(path: Path, content: str) -> str:
+    """Write `content` to `path` unless it exists; return what is there.
+
+    WHOLE OR NOT AT ALL, which `O_EXCL` alone is not: it creates the name
+    before the content is in it, and a second process reading in between got
+    an empty salt — measured, one in a few dozen under eight threads. So the
+    content goes into a private file first and is LINKED into place, which
+    either creates the name with the content already in it or fails because
+    somebody else did. A filesystem without hard links falls back to a rename
+    when the name is absent (a narrow race there, between two first starts,
+    costs one session a second salt, never a torn one) and a short re-read.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    import secrets
+
+    temp = path.with_name(f".{path.name}.{os.getpid()}.{secrets.token_hex(4)}")
+    fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="ascii") as fh:
+            fh.write(content + "\n")
+        try:
+            os.link(temp, path)
+        except FileExistsError:
+            pass
+        except OSError:
+            try:
+                os.rename(temp, path) if not path.exists() else None
+            except OSError:
+                pass
+    finally:
+        with _quiet():
+            temp.unlink()
+    for _ in range(20):
+        found = path.read_text(encoding="ascii", errors="replace").strip()
+        if found:
+            return found
+        time.sleep(0.005)
+    return ""
+
+
+def machine_id() -> str:
+    """A stable pseudonymous id for this machine (4.12 `mach`), or ''.
+
+    RANDOM, NOT DERIVED. A hash of the hostname is the hostname to anybody who
+    can guess candidates, and hostnames are guessable; a random id made once
+    says only «the same machine as that other record». It lives beside the
+    global config, linked into place whole (`_create_once`) so two processes
+    starting together agree on one id rather than each writing its own. Any failure — a read-only
+    home, a missing directory that cannot be made — gives '' and the field is
+    left out rather than invented per process, which would claim two
+    processes on one machine were on two.
+    """
+    global _mach
+    if _mach:
+        return _mach
+    try:
+        from .config import global_config_path
+
+        import secrets
+
+        path = global_config_path().parent / "machine-id"
+        found = _create_once(path, "m_" + secrets.token_hex(4))
+        if re.fullmatch(r"m_[0-9a-f]{8}", found):
+            _mach = found
+    except Exception:                                         # noqa: BLE001
+        return ""
+    return _mach
+
+
+#: A participant book holds one keyed hash per line. Past this many it stops
+#: growing and answers `pp_0`: no session has had a thousand participants,
+#: and a book that grows with whatever a caller passes is unbounded.
+PSEUDONYM_MAX = 1000
+
+
+def pseudonym(participant_id: str, root: Path | str | None = None) -> str:
+    """`pp_<n>` for a participant id, stable within one session directory.
+
+    THE REAL ID NEVER REACHES THE DISK. The book under the session's
+    `diagnostics/` holds, one per line, a keyed hash of each id seen — keyed
+    with a random salt made once per session, so the book cannot be reversed
+    by hashing the roster, and two sessions give the same participant
+    unrelated numbers. `n` is the line on which that hash first appears.
+
+    Concurrent processes (the daemon and the hub) converge without a lock:
+    each appends its hash with `O_APPEND`, which writes one short line whole,
+    and then re-reads the book and takes the FIRST line holding it. Two that
+    raced to add the same id both read the same first line.
+
+    Never raises: '' when no session is attached or the book cannot be read,
+    and `trace` drops a `who` that is not a pseudonym.
+    """
+    import hashlib
+    import hmac
+
+    where = Path(root) if root is not None else _root
+    if where is None or not isinstance(participant_id, str) or not participant_id:
+        return ""
+    key = (str(where), participant_id)
+    if key in _pseudonyms:
+        return _pseudonyms[key]
+    try:
+        directory = where / DIRNAME
+        directory.mkdir(parents=True, exist_ok=True)
+        import secrets
+
+        salt = _create_once(directory / ".pseudonym-salt",
+                            secrets.token_hex(16)).encode()
+        if len(salt) < 32:
+            return ""
+        digest = hmac.new(salt, participant_id.encode("utf-8"),
+                          hashlib.sha256).hexdigest()[:16]
+        book = directory / "pseudonyms"
+
+        def lookup() -> list[str]:
+            try:
+                return book.read_text(encoding="ascii", errors="replace").split()
+            except FileNotFoundError:
+                return []
+
+        seen = lookup()
+        if digest not in seen:
+            if len(seen) >= PSEUDONYM_MAX:
+                return "pp_0"
+            fd = os.open(book, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+            try:
+                os.write(fd, (digest + "\n").encode("ascii"))
+            finally:
+                os.close(fd)
+            seen = lookup()
+        name = f"pp_{seen.index(digest) + 1}"
+    except Exception:                                         # noqa: BLE001
+        return ""
+    _pseudonyms[key] = name
+    return name
+
+
+#: Marks a value `trace` refuses; distinct from None, which means «not given».
+_REFUSED = object()
+
+
+def _trace_value(value: Any) -> Any:
+    """A scalar, scrubbed and short, or `_REFUSED` for anything else.
+
+    Scalars only: a dict or a list is how a payload, a prompt or a provider's
+    output would arrive, and no field here has a reason to hold one.
+    """
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        safe = _safe(value)
+        return _REFUSED if safe is None else safe
+    if isinstance(value, str):
+        return _safe(value)[:TRACE_FIELD_MAX]
+    return _REFUSED
+
+
+def trace(event: str, *, op: str, parent: str | None = None,
+          attempt: int | None = None, stage: str | None = None,
+          dur_ms: float | None = None, trigger: str | None = None,
+          reason: str | None = None, outcome: str | None = None,
+          who: str | None = None, **fields: Any) -> None:
+    """Record one linked v2 trace (plan 4.12), or do nothing at all.
+
+    Nothing at all unless a process has attached, the record is on, AND the
+    trace was asked for (`tracing_enabled`): turning diagnostics off silences
+    this too, whatever the trace setting says. Never raises, never blocks: the
+    caller's share is building one small dict and a queue append, exactly as
+    for `log`.
+
+    The record carries `v: 2`, this process's `inst` and its own sequence
+    `lseq`, the `build`, a pseudonymous `mach`, and the fields named here.
+    `dur_ms` is a duration the caller measured on a MONOTONIC clock in this
+    process; nothing here ever subtracts two machines' times. `who` must be a
+    `pseudonym()`. Other fields are ALLOWLISTED (`TRACE_FIELDS`): one not named
+    there, a `who` that is not a pseudonym, or a value that is not a scalar is
+    dropped and counted (`status()['filtered_fields']`), never written.
+
+    A healthy record — outcome ok or unset, and quicker than `SLOW_MS` — that
+    repeats an identical one inside `AGGREGATE_SECONDS` is not written again;
+    the repeats are written once a minute as one record with `count`.
+    """
+    global _filtered, _oversize, _lseq
+    if _root is None or not enabled() or not tracing_enabled():
+        return
+    try:
+        now = time.time()
+        refused = 0
+        body: dict[str, Any] = {"event": str(event)[:40]}
+        named = {"op": op, "parent": parent, "attempt": attempt, "stage": stage,
+                 "dur_ms": dur_ms, "trigger": trigger, "reason": reason,
+                 "outcome": outcome}
+        for name, value in list(named.items()) + list(fields.items()):
+            if value is None:
+                continue
+            if name not in named and name not in TRACE_FIELDS:
+                refused += 1
+                continue
+            safe = _trace_value(value)
+            if safe is _REFUSED:
+                refused += 1
+                continue
+            body[name] = safe
+        if who is not None:
+            if isinstance(who, str) and _PSEUDONYM.fullmatch(who):
+                body["who"] = who
+            else:
+                refused += 1
+        if isinstance(body.get("dur_ms"), (int, float)):
+            body["dur_ms"] = max(0, int(round(body["dur_ms"])))
+        if refused:
+            with _ready:
+                _filtered += refused
+        slow = isinstance(body.get("dur_ms"), int) and body["dur_ms"] >= SLOW_MS
+        healthy = body.get("outcome") in HEALTHY and not slow
+        with _seq_lock:
+            out = _roll_aggregates(now)
+            if healthy and _fold(body, now):
+                pass
+            else:
+                out.append((body, now, not healthy))
+            lines = [(_stamp(rec, when), prio) for rec, when, prio in out]
+        for line, prio in lines:
+            if len(line.encode("utf-8")) > TRACE_RECORD_MAX:
+                with _ready:
+                    _oversize += 1
+                continue
+            _enqueue(path_for(_root, now), line, priority=prio)
+    except Exception:                                         # noqa: BLE001
+        return
+
+
+#: How many distinct healthy traces may be being counted at once. Past it a
+#: new one is simply written: the table is bounded, and an aggregate that
+#: stops aggregating costs lines, never memory.
+AGGREGATE_KEYS = 256
+
+
+def _fold(body: dict[str, Any], now: float) -> bool:
+    """Count `body` into its aggregate. False means «write it now». Holds `_seq_lock`."""
+    key = json.dumps({k: v for k, v in body.items() if k != "dur_ms"},
+                     sort_keys=True, default=str)
+    entry = _aggregate.get(key)
+    if entry is None:
+        if len(_aggregate) >= AGGREGATE_KEYS:
+            return False
+        # The first of its kind is written at once, so a reader sees that it
+        # is happening; only the repeats wait for the minute.
+        _aggregate[key] = {"body": body, "since": now, "count": 0, "dur_ms": None}
+        return False
+    entry["count"] += 1
+    dur = body.get("dur_ms")
+    if isinstance(dur, int):
+        entry["dur_ms"] = dur if entry["dur_ms"] is None else max(entry["dur_ms"], dur)
+    return True
+
+
+def _roll_aggregates(now: float, *, force: bool = False) -> list:
+    """Counted repeats whose minute is over, as records to write. Holds `_seq_lock`.
+
+    An entry with no repeats in its minute is forgotten, so a check that stops
+    leaves nothing behind; one with repeats writes ONE record with their
+    `count` and the longest `dur_ms` among them, and keeps counting.
+    """
+    out = []
+    for key, entry in list(_aggregate.items()):
+        if not force and now - entry["since"] < AGGREGATE_SECONDS:
+            continue
+        if entry["count"]:
+            record = {**entry["body"], "count": entry["count"]}
+            if entry["dur_ms"] is not None:
+                record["dur_ms"] = entry["dur_ms"]
+            else:
+                record.pop("dur_ms", None)
+            out.append((record, now, False))
+            entry.update(since=now, count=0, dur_ms=None)
+        else:
+            del _aggregate[key]
+    return out
+
+
+def _drain_aggregates() -> None:
+    """Write every counted repeat now (`flush`, `close`). Never raises."""
+    try:
+        if _root is None or not _aggregate:
+            return
+        now = time.time()
+        with _seq_lock:
+            lines = [_stamp(rec, when) for rec, when, _ in
+                     _roll_aggregates(now, force=True)]
+        for line in lines:
+            _enqueue(path_for(_root, now), line)
+    except Exception:                                         # noqa: BLE001
+        return
+
+
+def _stamp(body: dict[str, Any], now: float) -> str:
+    """The full v2 line for `body`: its header, and the next `lseq`. Holds `_seq_lock`."""
+    global _lseq
+    _lseq += 1
+    header = {"v": 2, "ts": round(now, 3), "proc": _proc, "pid": os.getpid(),
+              "inst": _instance(), "build": _build()}
+    mach = machine_id()
+    if mach:
+        header["mach"] = mach
+    header["lseq"] = _lseq
+    return json.dumps({**header, **body}, ensure_ascii=False, default=str)
+
+
+def status() -> dict[str, Any]:
+    """What this process's record is doing, and what it has failed to keep.
+
+    PER PROCESS. The figures are this process's own since it started — the
+    daemon's in the daemon, the hub's in the hub — so another process asking
+    gets its own zeros. What outlives the process is on the disk: the
+    `dropped`, `lost`, `cap_reached` and `cap_dropped` notes, which `coverage`
+    reads back for any process.
+    """
+    recording = _root is not None and enabled()
+    tracing = recording and tracing_enabled()
+    with _ready:
+        return {"recording": recording, "tracing": tracing,
+                "queue_dropped": _queue_dropped_total,
+                "cap_dropped": _cap_dropped,
+                "lost": _lost_total,
+                "lost_unreported": _lost,
+                "filtered_fields": _filtered,
+                "oversize": _oversize,
+                "last_error": _last_error}
+
+
+def coverage(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """What the records on file say about the records that are NOT on file.
+
+    For `collab logs` and the issue draft: the queue's `dropped` notes, the
+    writer's `lost` notes (with the last error class), and the days a cap was
+    reached. A lost record on a disk that never recovered cannot be on that
+    disk; for that case, `status()` in the process itself is the answer.
+    """
+    out = {"queue_dropped": 0, "lost": 0, "last_error": "",
+           "capped_days": 0, "cap_dropped": 0}
+    capped_by: dict[tuple[str, str], int] = {}
+    days: set[str] = set()
+    for row in rows:
+        event = row.get("event")
+        try:
+            count = int(row.get("records") or 0)
+        except (TypeError, ValueError):
+            count = 0
+        if event == "dropped":
+            out["queue_dropped"] += count
+        elif event == "lost":
+            out["lost"] += count
+            out["last_error"] = str(row.get("error") or "")[:40]
+        elif event == "cap_reached":
+            # By day, not by marker: two processes sharing the file can each
+            # see it under the cap and both mark it.
+            try:
+                days.add(datetime.fromtimestamp(float(row.get("ts")),
+                                                timezone.utc).date().isoformat())
+            except (TypeError, ValueError, OverflowError, OSError):
+                days.add("?")
+        elif event == "cap_dropped":
+            # A running total per process, so only its latest counts.
+            capped_by[(str(row.get("proc")), str(row.get("pid")))] = count
+    out["cap_dropped"] = sum(capped_by.values())
+    out["capped_days"] = len(days)
+    return out
 
 
 class Handler(logging.Handler):
@@ -322,7 +860,7 @@ class Handler(logging.Handler):
             return
 
 
-def _enqueue(path: Path, line: str) -> None:
+def _enqueue(path: Path, line: str, *, priority: bool = False) -> None:
     """Put one line in the queue, dropping the oldest if nobody is draining.
 
     BOUNDED, because the alternative is a queue that grows without limit while
@@ -330,13 +868,19 @@ def _enqueue(path: Path, line: str) -> None:
     reporting turns into a second, larger one. What is dropped is counted and
     the count is written out with the next batch, so a gap in the record says
     it is a gap.
+
+    `priority` marks a failure or a slow operation, which the writer still
+    puts on a day file that has met `DAY_CAP_BYTES`. It is the third element of
+    the queued tuple, so a two-element item (a test's, or one queued before
+    this existed) reads as an ordinary record.
     """
-    global _dropped, _queued
+    global _dropped, _queued, _queue_dropped_total
     with _ready:
         if len(_pending) >= BUFFER_MAX:
             _pending.popleft()
             _dropped += 1
-        _pending.append((path, line))
+            _queue_dropped_total += 1
+        _pending.append((path, line, True) if priority else (path, line))
         _queued += 1
         _ready.notify()
     _start_writer()
@@ -433,25 +977,49 @@ def _writer_loop() -> None:
             _ready.notify_all()
 
 
-def _write(batch: list[tuple[Path, str]], dropped: int = 0) -> None:
-    """One batch on to the disk, grouped so a file is opened once per flush."""
-    by_file: dict[Path, list[str]] = {}
-    for path, line in batch:
-        by_file.setdefault(path, []).append(line)
+def _note(event: str, now: float, **fields: Any) -> str:
+    """A record the writer itself adds: v1-shaped, so every reader reads it."""
+    return json.dumps({"ts": round(now, 3), "proc": _proc, "pid": os.getpid(),
+                       "event": event, **fields})
+
+
+def _write(batch: list[tuple], dropped: int = 0) -> None:
+    """One batch on to the disk, grouped so a file is opened once per flush.
+
+    THREE THINGS BESIDES WRITING, each so that a gap in the record says it is
+    a gap. Records the queue dropped are counted in a `dropped` note, as they
+    always were. Records a failed write lost — a full disk, a read-only mount —
+    are counted and said on the disk by the first write that succeeds after
+    them, in a `lost` note carrying the error's class. And a day file that has
+    met `DAY_CAP_BYTES` takes only failures and slow operations from then on,
+    with one `cap_reached` marker where ordinary records stopped.
+    """
+    global _lost, _lost_total, _last_error
+    by_file: dict[Path, list[tuple[str, bool]]] = {}
+    for item in batch:
+        by_file.setdefault(item[0], []).append(
+            (item[1], len(item) > 2 and bool(item[2])))
+    now = time.time()
+    # THE FILE THIS MOMENT BELONGS IN, not the last record's. A batch
+    # straddling a UTC midnight put the marker in the day that had no gap
+    # and left the day that did looking complete.
+    where = path_for(_root, now) if _root is not None else (
+        batch[-1][0] if batch else None)
+    if where is None:
+        return
     if dropped:
-        now = time.time()
-        note = json.dumps({"ts": round(now, 3), "proc": _proc,
-                           "pid": os.getpid(), "event": "dropped",
-                           "records": dropped})
-        # THE FILE THIS MOMENT BELONGS IN, not the last record's. A batch
-        # straddling a UTC midnight put the marker in the day that had no gap
-        # and left the day that did looking complete.
-        where = path_for(_root, now) if _root is not None else batch[-1][0]
-        by_file.setdefault(where, []).append(note)
-    for path, lines in by_file.items():
+        by_file.setdefault(where, []).append(
+            (_note("dropped", now, records=dropped), True))
+    with _ready:
+        unreported, error = _lost, _last_error
+    if unreported:
+        by_file.setdefault(where, []).append(
+            (_note("lost", now, records=unreported, error=error), True))
+    for path, items in by_file.items():
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
             with open(path, "a", encoding="utf-8") as fh:
+                lines = _within_cap(path, items, os.fstat(fh.fileno()).st_size)
                 for chunk in _chunks(lines):
                     fh.write(chunk)
                     # FLUSHED PER CHUNK. Without this the buffered writer
@@ -461,8 +1029,68 @@ def _write(batch: list[tuple[Path, str]], dropped: int = 0) -> None:
                     # where the buffer broke rather than by the rule this cap
                     # states, and a 9p mount is exactly where that luck runs out.
                     fh.flush()
-        except Exception:                                     # noqa: BLE001
+            if unreported and path == where:
+                with _ready:
+                    _lost -= unreported
+        except Exception as exc:                              # noqa: BLE001
+            # COUNTED, where it used to vanish. A full disk stops the record
+            # and nothing else — the caller never sees this — but the next
+            # reader must be able to tell a quiet hour from a lost one. The
+            # notes are not counted as lost records: the dropped count they
+            # carried is, and the lost count simply stays owed.
+            notes = (1 if dropped and path == where else 0) + (
+                1 if unreported and path == where else 0)
+            with _ready:
+                count = len(items) - notes + (dropped if path == where else 0)
+                _lost += count
+                _lost_total += count
+                _last_error = type(exc).__name__[:40]
             continue
+
+
+def _within_cap(path: Path, items: list[tuple[str, bool]], size: int) -> list[str]:
+    """The lines of one batch that the day file's cap lets through.
+
+    `size` is the file's size as `fstat` read it on the handle about to be
+    written, which is the only figure that includes what the OTHER process on
+    this file has written — the daemon and the hub share it, so a count kept
+    here would see half the file. Below the cap everything goes. The record
+    that would cross it is the moment of crossing: this process writes the
+    one `cap_reached` marker, and the other, seeing a file already over the
+    cap, never does. After that only priority records are kept, up to
+    `PRIORITY_ALLOWANCE` more, and every other one is counted in `status()`
+    and, at most once an hour, in a `cap_dropped` note that is itself a
+    priority record.
+    """
+    global _cap_dropped
+    out: list[str] = []
+    dropped_here = 0
+    for line, priority in items:
+        cost = len(line.encode("utf-8")) + 1
+        if size + cost <= DAY_CAP_BYTES:
+            out.append(line)
+            size += cost
+            continue
+        if size < DAY_CAP_BYTES:
+            marker = _note("cap_reached", time.time(), cap_bytes=DAY_CAP_BYTES)
+            out.append(marker)
+            size = max(size, DAY_CAP_BYTES) + len(marker) + 1
+        if priority and size + cost <= DAY_CAP_BYTES + PRIORITY_ALLOWANCE:
+            out.append(line)
+            size += cost
+        else:
+            dropped_here += 1
+    if dropped_here:
+        with _ready:
+            _cap_dropped += dropped_here
+            total = _cap_dropped
+        last = _cap_noted.get(path, 0.0)
+        if time.time() - last >= 3600.0:
+            note = _note("cap_dropped", time.time(), records=total)
+            if size + len(note) + 1 <= DAY_CAP_BYTES + PRIORITY_ALLOWANCE:
+                out.append(note)
+                _cap_noted[path] = time.time()
+    return out
 
 
 def _chunks(lines: list[str], cap: int = WRITE_CAP) -> list[str]:
@@ -508,7 +1136,12 @@ def flush(timeout: float = FLUSH_WAIT) -> None:
     something it may not survive. Bounded by `timeout` and silent about failing
     to meet it: this is a diagnostic, and a diagnostic that can hang the
     shutdown it is describing is worse than an incomplete file.
+
+    Counted repeats of healthy traces are written first, whatever their minute:
+    a flush is a process saying «what I know should be on the disk now», and a
+    count held in memory is part of what it knows.
     """
+    _drain_aggregates()
     with _ready:
         target = _queued
         if _written >= target:
