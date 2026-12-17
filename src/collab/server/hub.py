@@ -526,6 +526,13 @@ class Hub:
             "opened_at": batch["opened_at"],
             "closed_at": batch["closed_at"],
             **figures,
+            # «2 done · 1 awaiting verification», not a bar that looks stalled:
+            # in a shared or single session `done` counts VERIFIED work only,
+            # and a report waiting for a second pair of eyes is counted here.
+            # Absent in a legacy session, which never reports.
+            **({"reported": sum(1 for t in tasks if t["id"] in reviews)}
+               if (reviews := self.store.task_reviews()) or self.store.policy().mode != "legacy"
+               else {}),
             "percent": percent(figures["done"], figures["total"]),
             "complete": figures["total"] > 0 and figures["done"] >= figures["total"],
             "counted_at": counted_at,

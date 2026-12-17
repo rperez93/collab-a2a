@@ -167,6 +167,24 @@ CREATE TABLE IF NOT EXISTS operations (
 );
 CREATE INDEX IF NOT EXISTS operations_expiry ON operations(expires_at);
 
+-- A task's owner said it is done; nobody independent has checked yet (S2.2,
+-- 4.3 «Verify and close»). Its own table rather than a column on `tasks`, so a
+-- legacy session — which never reports, only completes — reads exactly the
+-- rows it always read. `on_revision` is the task's `updated_at` written by the
+-- report: a verification is of THAT revision, and any later change to the task
+-- deletes this row (`upsert_task`), because what was reported is no longer
+-- what is there.
+CREATE TABLE IF NOT EXISTS task_reviews (
+    task_id          TEXT PRIMARY KEY,
+    state            TEXT NOT NULL,
+    reported_by      TEXT NOT NULL,
+    reported_by_name TEXT NOT NULL DEFAULT '',
+    on_revision      REAL NOT NULL,
+    evidence         TEXT NOT NULL DEFAULT '[]',
+    note             TEXT NOT NULL DEFAULT '',
+    reported_at      REAL NOT NULL
+);
+
 -- The session's policy, one row per REVISION, never updated in place: the
 -- current policy is the highest revision, and a queued action records the
 -- revision it was checked under so it can be revalidated if a newer one lands
@@ -1676,10 +1694,91 @@ class Store:
                       project if project is not None else existing["project"]),
                      completed_at, owner_id, task_id),
                 )
+            # Whatever was reported is not what is there any more.
+            self._db.execute("DELETE FROM task_reviews WHERE task_id=?", (task_id,))
             self._task_rev += 1
             self._db.commit()
             row = self._db.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone()
         return dict(row)
+
+    # --- report and verify (S2.2) -------------------------------------------------
+
+    def report_task(self, task_id: str, *, by_id: str, by_name: str,
+                    expected_updated_at: float, evidence: list[Any] | None = None,
+                    note: str = "") -> dict[str, Any]:
+        """The owner says the task is done. It stays WORKING, awaiting an
+        independent verification of exactly this revision.
+
+        Checked inside the write lock: the task must still be the revision the
+        caller inspected and still be this participant's. The batch's figure
+        does not move — a report is a claim about the work, not a check of it.
+        """
+        with self._lock:
+            row = self._db.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone()
+            if row is None or row["updated_at"] != expected_updated_at:
+                raise TaskClaimConflict("Task changed; refresh the board before retrying")
+            if row["owner_id"] != by_id:
+                raise TaskClaimConflict("Task is no longer yours; refresh the board")
+            now = max(time.time(), math.nextafter(row["updated_at"], math.inf))
+            self._db.execute("UPDATE tasks SET updated_at=? WHERE id=?", (now, task_id))
+            self._db.execute(
+                "INSERT OR REPLACE INTO task_reviews (task_id, state, reported_by,"
+                " reported_by_name, on_revision, evidence, note, reported_at)"
+                " VALUES (?,?,?,?,?,?,?,?)",
+                (task_id, "awaiting_verification", by_id, by_name, now,
+                 json.dumps(evidence or []), note, now))
+            self._task_rev += 1
+            self._db.commit()
+        return self.get_task(task_id)
+
+    def verify_task(self, task_id: str, *, by_id: str, verified: bool, revision: float,
+                    note: str = "") -> dict[str, Any]:
+        """Settle a report: VERIFIED completes the task, REJECTED sends it back
+        to WORKING with the note and clears the report.
+
+        Raises `TaskClaimConflict` when there is no report awaiting, when the
+        task has changed since it was reported, or when `revision` is not the
+        reported one — a verification is of what was reported, never of
+        whatever the task has become since. Who may verify is the caller's
+        (`permissions`); this checks only that the reporter is not verifying
+        their own report, which no rule may allow.
+        """
+        with self._lock:
+            row = self._db.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone()
+            review = self._db.execute("SELECT * FROM task_reviews WHERE task_id=?",
+                                      (task_id,)).fetchone()
+            if row is None or review is None or review["state"] != "awaiting_verification":
+                raise TaskClaimConflict("Nothing is awaiting verification on that task")
+            if review["on_revision"] != revision or row["updated_at"] != review["on_revision"]:
+                raise TaskClaimConflict("Task changed since it was reported; verify the current report")
+            if review["reported_by"] == by_id:
+                raise TaskClaimConflict("A report is verified by someone other than its reporter")
+            now = max(time.time(), math.nextafter(row["updated_at"], math.inf))
+            if verified:
+                self._db.execute("UPDATE tasks SET state=?, updated_at=?, completed_at=?"
+                                 " WHERE id=?", (COMPLETED_STATE, now, now, task_id))
+                detail = row["detail"]
+            else:
+                detail = row["detail"]
+                if note:
+                    detail = (detail + "\n\n" if detail else "") + f"verification rejected: {note}"
+                self._db.execute("UPDATE tasks SET state='TASK_STATE_WORKING', updated_at=?,"
+                                 " detail=? WHERE id=?", (now, detail, task_id))
+            self._db.execute("DELETE FROM task_reviews WHERE task_id=?", (task_id,))
+            self._task_rev += 1
+            self._db.commit()
+        return self.get_task(task_id)
+
+    def task_reviews(self) -> dict[str, dict[str, Any]]:
+        """Every open report, by task id."""
+        with self._lock:
+            rows = self._db.execute("SELECT * FROM task_reviews").fetchall()
+        out = {}
+        for r in rows:
+            item = dict(r)
+            item["evidence"] = json.loads(item["evidence"] or "[]")
+            out[item.pop("task_id")] = item
+        return out
 
     def last_spoke_all(self) -> dict[str, float]:
         """Participant id -> when they last sent a message or a task change,
@@ -1702,7 +1801,14 @@ class Store:
     def get_task(self, task_id: str) -> dict[str, Any] | None:
         with self._lock:
             row = self._db.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone()
-        return dict(row) if row else None
+        if not row:
+            return None
+        task = dict(row)
+        # ONLY WHEN THERE IS ONE: a legacy session never reports, so its rows
+        # read exactly as before, without even an empty `review` key.
+        if review := self.task_reviews().get(task_id):
+            task["review"] = review
+        return task
 
     def tasks(self, *, open_only: bool = False) -> list[dict[str, Any]]:
         sql = "SELECT * FROM tasks"
@@ -1718,11 +1824,13 @@ class Store:
         for pr in self._task_query("SELECT * FROM task_prs ORDER BY added_at", ()):
             by_task.setdefault(pr["task_id"], []).append(pr)
         names = self._reporter_names()
+        reviews = self.task_reviews()
         out = []
         for row in self._task_query(sql, ()):
             prs = by_task.get(row["id"], [])
             out.append(dict(row, prs=self._bounded_prs(prs, names),
-                            **({"prs_total": len(prs)} if len(prs) > MAX_TASK_PRS else {})))
+                            **({"prs_total": len(prs)} if len(prs) > MAX_TASK_PRS else {}),
+                            **({"review": reviews[row["id"]]} if row["id"] in reviews else {})))
         return out
 
     def _reporter_names(self) -> dict[str, str]:

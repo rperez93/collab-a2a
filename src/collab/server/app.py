@@ -733,12 +733,87 @@ def create_app(
         _require(request)
         return {"tasks": store.tasks(open_only=open_only)}
 
+    async def _report(user, existing: dict[str, Any], body: dict[str, Any]) -> dict[str, Any]:
+        """`complete` by the owner in a shared or single session: a REPORT.
+
+        The task stays WORKING with a `review` awaiting an independent check
+        of this exact revision; the batch's done figure does not move until
+        somebody else verifies it (4.3 «Verify and close»).
+        """
+        task_id = existing["id"]
+        evidence = body.get("evidence") if isinstance(body.get("evidence"), list) else []
+        try:
+            record = await asyncio.to_thread(
+                store.report_task, task_id, by_id=user.id, by_name=user.name,
+                expected_updated_at=existing["updated_at"], evidence=evidence[:16],
+                note=clip(str(body.get("note") or ""), MAX_TITLE))
+        except TaskClaimConflict as conflict:
+            raise HTTPException(status_code=409, detail=str(conflict))
+        others = [p for p in store.participants() if p.id != user.id]
+        await hub.publish(Envelope(
+            kind=KIND_TASK, sender=user.name, sender_id=user.id,
+            room=existing.get("room") or DEFAULT_ROOM, text=existing["title"],
+            body={"action": "report", "id": task_id, "title": existing["title"],
+                  "state": record["state"], "owner": record["owner"],
+                  "project": record.get("project"),
+                  "review": {"state": "awaiting_verification",
+                             "on_revision": record["review"]["on_revision"]}}))
+        return {"task": record, "awaiting_verification": True,
+                # A sole participant's report waits for somebody to arrive;
+                # saying so beats a bar that looks stalled for no reason.
+                "independent_reviewers": len(others)}
+
+    async def _verify(user, body: dict[str, Any]) -> dict[str, Any]:
+        """`verify`: an independent participant settles an owner's report."""
+        task_id = clip(str(body.get("id") or ""), MAX_NAME)
+        existing = store.get_task(task_id)
+        if existing is None:
+            raise HTTPException(status_code=404, detail=f"no such task {task_id!r}")
+        result = body.get("result")
+        if result not in ("verified", "rejected"):
+            raise HTTPException(status_code=400,
+                                detail="verify needs result: verified or rejected")
+        revision = body.get("revision")
+        if type(revision) not in (int, float):
+            raise HTTPException(status_code=400, detail=(
+                "verify names the revision it checked: the task's review.on_revision"))
+        review = existing.get("review")
+        if review is None:
+            raise HTTPException(status_code=409, detail=(
+                f"{task_id} has no report awaiting verification (nothing_reported)"))
+        from .permissions import Actor, may_verify
+        decision = may_verify(Actor(user.id, is_host=user.is_host), store.policy(),
+                              existing, review)
+        if not decision:
+            raise HTTPException(status_code=403, detail=f"{decision.reason} ({decision.code})")
+        note = clip(str(body.get("note") or ""), MAX_TITLE)
+        try:
+            record = await asyncio.to_thread(
+                store.verify_task, task_id, by_id=user.id, verified=result == "verified",
+                revision=float(revision), note=note)
+        except TaskClaimConflict as conflict:
+            raise HTTPException(status_code=409, detail=str(conflict))
+        await hub.publish(Envelope(
+            kind=KIND_TASK, sender=user.name, sender_id=user.id,
+            room=existing.get("room") or DEFAULT_ROOM, text=existing["title"],
+            body={"action": "verify", "result": result, "id": task_id,
+                  "title": existing["title"], "state": record["state"],
+                  "owner": record["owner"], "project": record.get("project"),
+                  **({"note": note} if note else {})}))
+        if result == "verified":
+            await asyncio.to_thread(hub.follow_task, record, "complete", "")
+        return {"task": record}
+
     @app.post(f"{EXT_PREFIX}/tasks", tags=["collab"])
     async def task_action(request: Request) -> dict[str, Any]:
         """propose / claim / update / complete / fail / cancel a shared task."""
         user = _require(request)
         body = await request.json()
         action = str(body.get("action") or "propose")
+        if action == "verify" and store.policy().mode != "legacy":
+            # A verb a legacy session does not have: there it still falls
+            # through to «unknown action», exactly as before.
+            return await _verify(user, body)
         if action not in TASK_STATES:
             raise HTTPException(status_code=400, detail=f"unknown action {action!r}")
 
@@ -863,10 +938,29 @@ def create_app(
             if action == "release" and by_host:
                 # The host freeing an offline owner's claim is a transfer on
                 # silence. 4.4: «silence never authorises a second writer».
-                row, subject = "task.reassign", {"released": False}
+                # In M2 exactly one thing confirms the former owner's write
+                # authority has ended: it was removed from the session.
+                gone = store.participant_by_id(previous_id) if previous_id else None
+                row, subject = "task.reassign", {"released": gone is None or gone.revoked}
             decision = allowed(row, actor, policy, subject)
             if not decision:
+                if decision.code == "not_released":
+                    held_by = existing.get("owner") or "its owner"
+                    raise HTTPException(status_code=403, detail=(
+                        f"{task_id} is still {held_by}'s: an offline owner's claim is freed "
+                        f"only when they release it or are removed from the session "
+                        f"(`collab kick {held_by}`) ({decision.code})"))
                 raise HTTPException(status_code=403, detail=f"{decision.reason} ({decision.code})")
+            # «Against the claimed revision» (4.3): a report may name the
+            # revision it is about, and one about another refuses rather than
+            # landing on work that has moved underneath it.
+            if action in ("complete", "fail", "update") and "revision" in body \
+                    and body["revision"] != existing["updated_at"]:
+                raise HTTPException(status_code=409, detail=(
+                    f"{task_id} changed since revision {body['revision']}; refresh the "
+                    "board and report against the current one (stale_revision)"))
+            if action == "complete":
+                return await _report(user, existing, body)
 
         # THE PROJECT IS CHECKED BY THE STORE, INSIDE THE WRITE'S LOCK, and
         # not here. Checking here and then awaiting leaves a window in which a

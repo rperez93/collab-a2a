@@ -216,3 +216,17 @@ def allowed(action: str, actor: Actor, policy: Policy,
     if how == "deferred":
         return Decision(False, "not_available", "not available in this build")
     raise ValueError(f"unknown rule {how!r}")
+
+
+def may_verify(actor: Actor, policy: Policy, task: dict[str, Any],
+               review: dict[str, Any]) -> Decision:
+    """Who may verify this task's report. THE ONE FUNCTION R3.2 NARROWS.
+
+    In M2 there is no reviewer assignment, so «independent assigned reviewer»
+    is read as its first half: anyone but the task's owner and its reporter.
+    When R3.2 assigns reviewers, this is where «and is the assigned one» is
+    added — the route and the tests ask here and nowhere else.
+    """
+    return allowed("task.verify", actor, policy,
+                   {"owner_id": task.get("owner_id") or "",
+                    "reporter_id": review.get("reported_by") or ""})

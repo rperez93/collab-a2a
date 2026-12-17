@@ -328,3 +328,152 @@ def test_a_legacy_session_puts_no_one_in_charge_of_the_batch(client, room):
                            json={"action": "start", "name": who}).status_code == 200
         client.post("/ext/collab/v1/batch", headers=_headers(room[who]["token"]),
                     json={"action": "close"})
+
+
+# --- closing a task: report, then an independent verification ----------------
+
+def _batch(client, who):
+    r = client.get("/ext/collab/v1/batch", headers=_headers(who["token"]))
+    return r.json()["batch"]
+
+
+def test_the_owners_complete_is_a_report_that_waits_for_someone_else(client, room):
+    """4.3: the owner reports; somebody independent verifies and closes. The
+    batch counts verified work only, and says what is waiting so the bar does
+    not look stalled."""
+    _shared(room)
+    client.post("/ext/collab/v1/batch", headers=_headers(room["bob"]["token"]),
+                json={"action": "start", "name": "sprint"})
+    task_id = _claimed(client, room["bob"])
+    r = _task(client, room["bob"], "complete", task_id, note="tests green")
+    assert r.status_code == 200, r.text
+    reported = r.json()
+    assert reported["awaiting_verification"] is True and reported["independent_reviewers"] == 2
+    task = reported["task"]
+    assert task["state"] == "TASK_STATE_WORKING"
+    assert task["review"]["state"] == "awaiting_verification"
+    assert task["review"]["reported_by"] == room["bob"]["id"]
+    figures = _batch(client, room["bob"])
+    assert figures["done"] == 0 and figures["reported"] == 1
+
+    own = _task(client, room["bob"], "verify", task_id, result="verified",
+                revision=task["review"]["on_revision"])
+    assert own.status_code == 403 and "not_independent" in own.json()["detail"]
+    stale = _task(client, room["carol"], "verify", task_id, result="verified",
+                  revision=task["review"]["on_revision"] - 1)
+    assert stale.status_code == 409
+    ok = _task(client, room["carol"], "verify", task_id, result="verified",
+               revision=task["review"]["on_revision"])
+    assert ok.status_code == 200, ok.text
+    assert ok.json()["task"]["state"] == "TASK_STATE_COMPLETED"
+    assert "review" not in ok.json()["task"]
+    figures = _batch(client, room["bob"])
+    assert figures["done"] == 1 and figures["reported"] == 0
+
+
+def test_a_rejected_report_goes_back_to_work_with_the_note(client, room):
+    _single(room, "bob")
+    task_id = _claimed(client, room["carol"])
+    revision = _task(client, room["carol"], "complete", task_id).json()["task"]["review"]["on_revision"]
+    r = _task(client, room["host"], "verify", task_id, result="rejected",
+              revision=revision, note="the q3 totals moved")
+    assert r.status_code == 200, r.text
+    task = r.json()["task"]
+    assert task["state"] == "TASK_STATE_WORKING" and "review" not in task
+    assert "verification rejected: the q3 totals moved" in task["detail"]
+
+
+def test_a_sole_participants_report_stays_awaiting_independent_verification(
+        client, session):
+    session["store"].set_policy("shared", set_by="test")
+    host = {"token": session["host_token"]}
+    task_id = _claimed(client, host)
+    r = _task(client, host, "complete", task_id)
+    assert r.status_code == 200 and r.json()["independent_reviewers"] == 0
+    assert r.json()["task"]["state"] == "TASK_STATE_WORKING"
+
+
+def test_work_after_a_report_withdraws_it(client, room):
+    """A report is about one revision. The owner changing the task afterwards
+    means what was reported is no longer what is there."""
+    _shared(room)
+    task_id = _claimed(client, room["bob"])
+    revision = _task(client, room["bob"], "complete", task_id).json()["task"]["review"]["on_revision"]
+    assert _task(client, room["bob"], "update", task_id, detail="one more fix").status_code == 200
+    r = _task(client, room["carol"], "verify", task_id, result="verified", revision=revision)
+    assert r.status_code == 409 and "nothing_reported" in r.json()["detail"]
+
+
+def test_a_report_against_an_old_revision_is_refused(client, room):
+    _shared(room)
+    task_id = _claimed(client, room["bob"])
+    for verb in ("complete", "fail"):
+        r = _task(client, room["bob"], verb, task_id, revision=1.0)
+        assert r.status_code == 409 and "stale_revision" in r.json()["detail"], verb
+
+
+def test_failing_is_the_owners_too(client, room):
+    _single(room, "bob")
+    task_id = _claimed(client, room["carol"])
+    assert _task(client, room["bob"], "fail", task_id).status_code == 403
+    assert _task(client, room["carol"], "fail", task_id).status_code == 200
+
+
+def test_a_legacy_session_completes_as_before_and_has_no_verify(client, room):
+    task_id = _claimed(client, room["bob"])
+    r = _task(client, room["bob"], "verify", task_id, result="verified", revision=1.0)
+    assert r.status_code == 400 and r.json()["detail"] == "unknown action 'verify'"
+    done = _task(client, room["bob"], "complete", task_id)
+    assert done.json()["task"]["state"] == "TASK_STATE_COMPLETED"
+    assert "review" not in done.json()["task"] and "awaiting_verification" not in done.json()
+    client.post("/ext/collab/v1/batch", headers=_headers(room["bob"]["token"]),
+                json={"action": "start", "name": "legacy"})
+    assert "reported" not in _batch(client, room["bob"])
+
+
+def test_an_offline_owners_claim_is_freed_once_the_owner_is_removed(client, room, host_headers):
+    """Decision 2: in M2 the one proof that a former owner's write authority
+    has ended is that it was removed. The refusal says so."""
+    _shared(room)
+    task_id = _claimed(client, room["bob"])
+    refused = _task(client, room["host"], "release", task_id)
+    assert refused.status_code == 403
+    assert "removed from the session" in refused.json()["detail"]
+    assert "collab kick bob" in refused.json()["detail"]
+    assert client.post("/ext/collab/v1/revoke", headers=host_headers,
+                       json={"name": "bob"}).status_code == 200
+    assert _task(client, room["host"], "release", task_id).status_code == 200
+
+
+def test_who_may_verify_is_asked_in_one_place(monkeypatch, client, room):
+    """R3.2 narrows verification to the assigned reviewer by changing
+    `permissions.may_verify` alone; the route must not decide it elsewhere."""
+    from collab.server import permissions
+    _shared(room)
+    task_id = _claimed(client, room["bob"])
+    revision = _task(client, room["bob"], "complete", task_id).json()["task"]["review"]["on_revision"]
+    monkeypatch.setattr(permissions, "may_verify",
+                        lambda *a, **k: permissions.Decision(False, "not_assigned", "assigned only"))
+    r = _task(client, room["carol"], "verify", task_id, result="verified", revision=revision)
+    assert r.status_code == 403 and "not_assigned" in r.json()["detail"]
+
+
+def test_a_new_session_starts_in_the_mode_its_creator_chose(tmp_path, monkeypatch):
+    """`orchestration_mode` is read once, at creation, by `cmd_host`; in
+    `single` the host is the orchestrator. Not an approval: nobody else has
+    joined a session that is only now being created."""
+    from collab.server.session import create_session
+    from collab.server.store import Store
+    monkeypatch.setenv("COLLAB_HOME", str(tmp_path / ".collab"))
+    cfg = create_session("alice", 9000, mode="single")
+    store = Store(cfg.db_path)
+    try:
+        policy = store.policy()
+        host = store.participant_for_token(cfg.host_token)
+        assert policy.mode == "single" and policy.orchestrator_id == host.id
+        assert policy.set_by == host.id
+        assert policy.extra["policy"]["permissions_profile"] == "single-v1"
+    finally:
+        store.close()
+    with pytest.raises(ValueError):
+        create_session("alice", 9001, mode="legacy")

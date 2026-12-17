@@ -333,8 +333,17 @@ def new_session_id() -> str:
 
 
 def create_session(host_name: str, port: int, bind: str = "127.0.0.1",
-                   domain: str = "", title: str = "") -> HubConfig:
-    """Mint a session with fresh credentials and seed its store."""
+                   domain: str = "", title: str = "", mode: str = "shared") -> HubConfig:
+    """Mint a session with fresh credentials and seed its store.
+
+    `mode` is the creating machine's `orchestration_mode` setting, `shared`
+    (default) or `single`; in `single` the host — the participant creating the
+    session — is the orchestrator. The initial mode is not an approval: it is
+    the creator's choice for a session nobody else has joined yet. Every later
+    change is a human act through `POST /policy`.
+    """
+    if mode not in ("shared", "single"):
+        raise ValueError(f"a new session is shared or single, not {mode!r}")
     ensure_home()
     cfg = HubConfig(
         session_id=new_session_id(),
@@ -353,14 +362,16 @@ def create_session(host_name: str, port: int, bind: str = "127.0.0.1",
     # An unlimited-use invite, valid for a day; the host can always mint another
     # with `collab url --rotate`, without ending the session.
     store.add_invite(cfg.invite, ttl_seconds=INVITE_TTL, max_uses=INVITE_MAX_USES)
-    store.add_participant(cfg.host_name, cfg.host_token, is_host=True)
+    host = store.add_participant(cfg.host_name, cfg.host_token, is_host=True)
     store.add_room("general", cfg.host_name)
-    # A NEW session is a shared one (4.3): planning rights are everyone's. Only
-    # here — a session created before this build has no record, and stays on
-    # the behaviour it was created with until somebody upgrades it.
+    # A NEW session records its mode (4.3), shared unless the creator chose
+    # single. Only here — a session created before this build has no record,
+    # and stays on the behaviour it was created with until somebody upgrades it.
     from .policy import DEFAULT_SESSION_POLICY
-    store.set_policy("shared", set_by="create_session",
-                     body={"policy": DEFAULT_SESSION_POLICY})
+    store.set_policy(mode, orchestrator_id=host.id if mode == "single" else "",
+                     set_by=host.id,
+                     body={"policy": {**DEFAULT_SESSION_POLICY,
+                                      "permissions_profile": f"{mode}-v1"}})
     store.close()
     return cfg
 
