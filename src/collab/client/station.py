@@ -164,7 +164,9 @@ class Station:
             self._stopping.set()
             return {"state": "stopping", "reaped": reaped, "orphaned": orphaned}
         if op == "execute":
-            return execute(self, request.get("operation"), str(request.get("issuer_id") or ""))
+            policy = request.get("session_policy")
+            return execute(self, request.get("operation"), str(request.get("issuer_id") or ""),
+                           session_policy=policy if isinstance(policy, dict) else None)
         if op == "adopt":
             return self.adopt(request)
         raise StationRefused(f"unknown request {str(op)[:40]!r}", "unknown_op")
@@ -465,7 +467,8 @@ def op_status(station: Station, op_id: str) -> dict[str, Any]:
                           "name": (current or {}).get("name", "")})
 
 
-def execute(station: Station, operation: Any, issuer_id: str) -> dict[str, Any]:
+def execute(station: Station, operation: Any, issuer_id: str, *,
+            session_policy: dict[str, Any] | None = None) -> dict[str, Any]:
     """Check, reserve, reply at once; carry the launch out on a worker.
 
     The reply is `reserved` (or the immediate answer when there is nothing to
@@ -483,6 +486,21 @@ def execute(station: Station, operation: Any, issuer_id: str) -> dict[str, Any]:
         raise StationRefused("the operation is for another session", "wrong_session")
     if op["kind"] not in ("launch.request", "wake.request"):
         raise StationRefused(f"{op['kind']} is reported, not executed", "not_executable")
+    # S2.9: every layer, narrowest winning, NOW — not as it was when the hub
+    # recorded the request. A refusal reserves nothing: the same request may
+    # run once the layer that refused it allows it (a pause lifted).
+    if station.journal.get(op["op_id"]) is None:
+        from .execution_policy import check_dispatch
+        consent_dir = None
+        if op["kind"] == "wake.request":
+            entry = station.slots.find_participant(op["target"]["participant"]) or {}
+            if entry.get("home"):
+                consent_dir = Path(entry["home"]) / "sessions" / station.session_id
+        verdict = check_dispatch(op, profile_dir=consent_dir, station_dir=station.dir,
+                                 session_policy=session_policy, journal=station.journal)
+        if not verdict:
+            detail = f"{verdict.code}: {verdict.reason}" + (f" ({verdict.layer})" if verdict.layer else "")
+            return {"op_id": op["op_id"], "state": "failed", "class": "denied", "detail": detail[:200]}
     digest = schema.digest(op)
     try:
         station.journal.reserve(op["op_id"], digest)
@@ -538,8 +556,10 @@ def _carry_out(station: Station, op_id: str, plan: dict[str, Any]) -> None:
     try:
         with station.slot_lock(name):
             receipt = _start_slot(station, plan, progress=progress, op_id=op_id)
-        station.journal.mark(op_id, "acknowledged", receipt=receipt)
+        # Arranged BEFORE the request reads as done, so whoever sees `joined`
+        # also sees the layout it was put in. Never raises.
         station.arrange_if_changed(force=True)
+        station.journal.mark(op_id, "acknowledged", receipt=receipt)
     except _Outcome as outcome:
         _record_end(station, op_id, name, outcome.state, outcome.error_class, outcome.detail,
                     effect=progress["effect"])

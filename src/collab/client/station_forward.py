@@ -224,13 +224,17 @@ def forward(profile, op: dict[str, Any], issuer: str) -> dict[str, Any] | None:
     if op["session"] != profile.session_id:
         return ignored
     try:
-        result = StationClient.connect(profile.session_id).execute(op, issuer_id=issuer)
+        result = StationClient.connect(profile.session_id).execute(
+            op, issuer_id=issuer, session_policy=_session_policy(profile))
     except StationNotRunning:
         return None
     except StationRefused as exc:
         result = {"op_id": op["op_id"], "state": "failed", "class": "denied", "detail": str(exc)}
     except (StationError, OSError):
         return None                     # not handed over: stays behind the cursor
+    except Exception as exc:                                  # noqa: BLE001
+        logger.warning("handing %s to the station failed (%s)", op["kind"], type(exc).__name__)
+        return None
     try:
         _report(profile, op, result)
         if result.get("state") in IN_FLIGHT:
@@ -240,6 +244,18 @@ def forward(profile, op: dict[str, Any], issuer: str) -> dict[str, Any] | None:
     except Exception as exc:                                  # noqa: BLE001
         logger.warning("reporting %s failed (%s)", op["kind"], type(exc).__name__)
     return result
+
+
+def _session_policy(profile) -> dict[str, Any] | None:
+    """The hub's current session policy as the daemon's snapshot carries it,
+    `{"revision", "doc"}`, or None when the hub publishes none."""
+    try:
+        from .daemon_files import DaemonPaths
+        snapshot = json.loads((DaemonPaths(profile.dir).root / "snapshot.json").read_text())
+    except (OSError, ValueError):
+        return None
+    policy = snapshot.get("policy") if isinstance(snapshot, dict) else None
+    return policy if isinstance(policy, dict) and "doc" in policy else None
 
 
 def catch_up(profile, events: list) -> int:

@@ -1,0 +1,149 @@
+"""S2.9, the executing side: check every layer immediately before acting.
+
+The hub checks the SESSION policy when it records an operation
+(`server/policy.py`). State moves between that moment and the moment a
+station acts on it — consent withdrawn, a pause, a narrower local limit — so
+the station checks again, all three layers at once, narrowest winning:
+
+1. **session policy** — what the team agreed. The hub's record, carried to the
+   station with the operation by the forwarding daemon (from its snapshot) or
+   by the CLI. It can only NARROW: `narrowest` takes the smaller of everything,
+   so a layer that arrived from elsewhere cannot widen what this machine allows.
+2. **participant consent** — what THIS participant accepts. Kept locally, in
+   the participant's own `policy-consent.json` (0600), set by its own human;
+   withdrawing consent is `{"kinds": []}`.
+3. **local authority** — what this machine permits, from this machine's own
+   settings: `launch_profiles`, `team`, `delegation_max_children`, and a local
+   pause (`policy-local.json` beside the station's journal).
+
+Each layer is validated with `policy.validate_layer` — the same shape the hub
+uses — and the decision is `policy.check`, a pure function, so both sides
+compute the same answer from the same facts. A layer that cannot be read is a
+refusal, never «no restriction»: a consent file a person wrote and this code
+could not parse must not be read as consent to everything.
+"""
+from __future__ import annotations
+
+import json
+import time
+from pathlib import Path
+from typing import Any
+
+CONSENT = "policy-consent.json"
+LOCAL = "policy-local.json"
+
+#: The window `launches_per_hour` counts over.
+HOUR = 3600.0
+
+
+class LayerUnreadable(ValueError):
+    """A layer exists and is not valid: refuse rather than assume."""
+
+
+def _load(path: Path, name: str) -> dict[str, Any]:
+    from ..server.policy import validate_layer
+    try:
+        raw = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return {}
+    except OSError as exc:
+        raise LayerUnreadable(f"{name} cannot be read ({type(exc).__name__})") from exc
+    try:
+        return validate_layer(json.loads(raw), name)
+    except ValueError as exc:
+        raise LayerUnreadable(f"{name} is not a valid policy layer: {exc}") from exc
+
+
+def _save(path: Path, doc: dict[str, Any], name: str) -> dict[str, Any]:
+    from ..atomic import discard, scratch
+    from ..server.policy import validate_layer
+    clean = validate_layer(doc, name)
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    tmp = scratch(path)
+    try:
+        tmp.write_text(json.dumps(clean))
+        tmp.chmod(0o600)
+        tmp.replace(path)
+    finally:
+        discard(tmp)
+    return clean
+
+
+def consent_layer(profile_dir: Path | str):
+    """This participant's consent, as a `policy.Layer`."""
+    from ..server.policy import Layer
+    return Layer("participant consent", _load(Path(profile_dir) / CONSENT, "participant consent"))
+
+
+def set_consent(profile_dir: Path | str, doc: dict[str, Any]) -> dict[str, Any]:
+    return _save(Path(profile_dir) / CONSENT, doc, "participant consent")
+
+
+def local_layer(station_dir: Path | str):
+    """What this machine permits, from its own settings and local pause."""
+    from ..runtime_settings import get
+    from ..server.policy import LIMITS, Layer
+    doc = dict(_load(Path(station_dir) / LOCAL, "local authority"))
+    children = get("delegation_max_children")
+    if children:
+        limits = dict(doc.get("limits") or {})
+        limits["children_per_agent"] = min(int(children), LIMITS["children_per_agent"],
+                                           int(limits.get("children_per_agent", children)))
+        doc["limits"] = limits
+    return Layer("local authority", doc)
+
+
+def set_local(station_dir: Path | str, doc: dict[str, Any]) -> dict[str, Any]:
+    return _save(Path(station_dir) / LOCAL, doc, "local authority")
+
+
+def session_layer(policy: dict[str, Any] | None):
+    """The session policy as forwarded: `{"revision", "doc"}`, or None for a
+    session that publishes none (legacy: no envelope to apply)."""
+    from ..server.policy import Layer, validate_layer
+    if not policy:
+        return None, None
+    try:
+        doc = validate_layer(policy.get("doc") or {}, "session policy")
+        revision = int(policy.get("revision") or 0)
+    except (ValueError, TypeError) as exc:
+        raise LayerUnreadable(f"the session policy is not valid: {exc}") from exc
+    return Layer("session policy", doc, revision), revision
+
+
+def launches_this_hour(journal, *, now: float | None = None) -> int:
+    """Launches whose EFFECT began in the last hour: an entry whose receipt
+    names the terminal it opened on (`backend`) or the window it opened.
+    Refusals and «already running» answers started nothing and do not count.
+
+    Reads the journal's rows through its own `_in`: the journal has no public
+    «since» query yet (asked of the hub lane, which owns the file).
+    """
+    now = time.time() if now is None else now
+    count = 0
+    for entry in journal._in("submitted", "acknowledged", "failed", "uncertain"):
+        receipt = entry.receipt or {}
+        if entry.created_at >= now - HOUR and ("backend" in receipt or "window" in receipt):
+            count += 1
+    return count
+
+
+def check_dispatch(op: dict[str, Any], *, profile_dir: Path | str | None, station_dir: Path | str,
+                   session_policy: dict[str, Any] | None = None, journal: Any = None,
+                   repository: str = ""):
+    """The three-layer verdict for this operation, now. Never raises."""
+    from ..server.policy import Verdict, check
+    try:
+        layers = []
+        session, revision = session_layer(session_policy)
+        if session is not None:
+            layers.append(session)
+        if profile_dir is not None:
+            layers.append(consent_layer(profile_dir))
+        layers.append(local_layer(station_dir))
+    except LayerUnreadable as exc:
+        return Verdict(False, "layer_unreadable", str(exc)[:200])
+    counts = {}
+    if journal is not None and op.get("kind") == "launch.request":
+        counts["launches_per_hour"] = launches_this_hour(journal)
+    return check(op, layers, counts=counts, repository=repository, current_revision=revision)

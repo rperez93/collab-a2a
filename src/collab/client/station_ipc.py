@@ -565,8 +565,15 @@ class StationClient:
         "class"?, "detail"?}`."""
         return self._call("status", op_id=op_id) if op_id else self._call("status")
 
-    def execute(self, op: dict[str, Any], *, issuer_id: str) -> dict[str, Any]:
-        return self._call("execute", operation=op, issuer_id=issuer_id)
+    def execute(self, op: dict[str, Any], *, issuer_id: str,
+                session_policy: dict[str, Any] | None = None) -> dict[str, Any]:
+        """`session_policy` is the hub's current record, `{"revision", "doc"}`,
+        when the caller has it: the station checks it with consent and local
+        authority, narrowest winning (S2.9). It can only narrow."""
+        fields: dict[str, Any] = {"operation": op, "issuer_id": issuer_id}
+        if session_policy is not None:
+            fields["session_policy"] = session_policy
+        return self._call("execute", **fields)
 
     def adopt(self, slot: str, participant_id: str, stamp: str) -> dict[str, Any]:
         return self._call("adopt", slot=slot, participant_id=participant_id, stamp=stamp)

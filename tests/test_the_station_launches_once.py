@@ -520,3 +520,65 @@ def test_a_station_killed_mid_launch_restarts_with_the_launch_uncertain(station)
     assert [r["state"] for r in restarted.status()["slots"]] == ["uncertain"]
     assert _execute(restarted, op)["state"] == "uncertain"
     assert station.fake.opened == [] and station.enrolled == []
+
+
+# --- S2.9: every layer again, at dispatch -------------------------------------------
+
+def _execute_with(st, op, policy):
+    import time
+    reply = st.handle({"op": "execute", "operation": op, "issuer_id": "p_issuer",
+                       "session_policy": policy})
+    deadline = time.monotonic() + 10
+    while reply["state"] in IN_FLIGHT and time.monotonic() < deadline:
+        time.sleep(0.02)
+        reply = st.handle({"op": "status", "op_id": op["op_id"]})
+    return reply
+
+
+def test_a_paused_session_refuses_queued_work_and_the_same_request_runs_once_resumed(station):
+    """The hub recorded the launch; the session was paused before it ran. The
+    station refuses it then — and reserves nothing, so once resumed the same
+    request runs."""
+    op = _launch({"slot": "builder"})
+    paused = {"revision": 4, "doc": {"paused": True}}
+    refused = _execute_with(station, op, paused)
+    assert (refused["state"], refused["class"]) == ("failed", "denied")
+    assert refused["detail"].startswith("paused:") and "session policy" in refused["detail"]
+    assert station.journal.get(op["op_id"]) is None and station.fake.opened == []
+    assert _execute_with(station, op, {"revision": 5, "doc": {"paused": False}})["state"] == "joined"
+
+
+def test_work_decided_under_an_older_policy_is_checked_again_not_run(station):
+    op = _launch({"slot": "builder"}, policy_revision=3)
+    result = _execute_with(station, op, {"revision": 4, "doc": {}})
+    assert result["detail"].startswith("stale_policy:") and station.fake.opened == []
+
+
+def test_a_narrower_local_limit_wins_over_the_sessions(station):
+    """The session allows 16 launches an hour; this machine allows one."""
+    from collab.client import execution_policy
+    execution_policy.set_local(station.dir, {"limits": {"launches_per_hour": 1}})
+    session = {"revision": 1, "doc": {"limits": {"launches_per_hour": 16}}}
+    assert _execute_with(station, _launch({"slot": "builder"}), session)["state"] == "joined"
+    second = _execute_with(station, _launch({"agent_kind": "codex"}), session)
+    assert second["detail"].startswith("limit_reached:") and "local authority" in second["detail"]
+    assert len(station.fake.opened) == 1
+
+
+def test_withdrawn_consent_refuses_a_wake_of_that_participant(station):
+    from collab.client import execution_policy
+    _execute(station, _launch({"slot": "builder"}))
+    profile_dir = station.enrolled[0]["home"] / "sessions" / SESSION
+    execution_policy.set_consent(profile_dir, {"kinds": []})
+    wake = {"op_id": schema.new_op_id(), "kind": "wake.request", "session": SESSION,
+            "target": {"participant": "p_builder"}, "body": {"reason": "direct"}}
+    refused = _execute(station, wake)
+    assert refused["detail"].startswith("kind_not_permitted:") and "participant consent" in refused["detail"]
+
+
+def test_an_unreadable_layer_is_a_refusal_never_an_open_door(station):
+    """A local policy a person wrote and this code cannot parse is not consent
+    to everything."""
+    (station.dir / "policy-local.json").write_text('{"kinds": "everything"}')
+    result = _execute(station, _launch({"slot": "builder"}))
+    assert result["detail"].startswith("layer_unreadable:") and station.fake.opened == []

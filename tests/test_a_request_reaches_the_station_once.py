@@ -77,7 +77,8 @@ class FakeStation:
         self.executed = []
         self.progress: dict[str, list[str]] = {}
 
-    def execute(self, op, *, issuer_id):
+    def execute(self, op, *, issuer_id, session_policy=None):
+        self.policies = getattr(self, 'policies', []) + [session_policy]
         """Like the real one: a repeated op_id answers its CURRENT state."""
         self.executed.append(op["op_id"])
         if op["op_id"] in self.progress and self.executed.count(op["op_id"]) > 1:
