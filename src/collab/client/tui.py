@@ -614,7 +614,49 @@ def roster_share() -> float:
     """
     if ROSTER_SHARE_PINNED is not None:
         return ROSTER_SHARE_PINNED
+    _view, share = layout_reading()
+    if share is not None:
+        return max(.05, min(share, .90))
     return max(5, min(int(watch_settings()["roster_size"]), 90)) / 100
+
+
+#: The last `dashboard_layout` value read and what it meant. The config is
+#: re-read only when its file moves (load_config), but parsing and validating
+#: the tree each frame would still be work done four times a second for a
+#: value that changes when somebody edits a setting.
+_LAYOUT_CACHE: dict[str, Any] = {}
+
+
+def layout_reading() -> tuple[str | None, float | None]:
+    """What a stored `dashboard_layout` says this viewer should show.
+
+    (None, None) when there is none, or when it is invalid – the viewer then
+    follows the watch settings exactly as before, and `layout_problem()` says
+    why the stored record was ignored. The tree for this terminal is used:
+    tmux when the viewer runs in tmux, Ghostty in Ghostty, else the default.
+    """
+    from ..config import load_config
+    from . import layout
+    stored = load_config().get("dashboard_layout")
+    backend = "tmux" if os.environ.get("TMUX") else (
+        "ghostty" if (os.environ.get("TERM_PROGRAM") or "").lower() == "ghostty" else "")
+    key = repr((stored, backend))
+    if _LAYOUT_CACHE.get("key") != key:
+        reading, problem = (None, None), ""
+        if stored is not None:
+            try:
+                tree = layout.LayoutRecord.from_dict(stored).tree_for(backend)
+                reading = layout.two_pane(tree)
+            except layout.LayoutError as exc:
+                problem = f"dashboard_layout ignored: {exc}"
+        _LAYOUT_CACHE.update(key=key, reading=reading, problem=problem)
+    return _LAYOUT_CACHE["reading"]
+
+
+def layout_problem() -> str:
+    """Why a stored `dashboard_layout` is not in effect, or ""."""
+    layout_reading()
+    return _LAYOUT_CACHE.get("problem", "")
 
 
 def _fmt_pct(value: Any, label: str) -> str:
@@ -3080,7 +3122,8 @@ class Tui:
         """
         if not self.follow_layout:
             return False
-        wanted = layout_view(watch_settings()["layout"], "both")
+        governed, _share = layout_reading()
+        wanted = governed or layout_view(watch_settings()["layout"], "both")
         if wanted == self.view:
             return False
         self.view = wanted
@@ -3105,6 +3148,14 @@ class Tui:
         share = max(.05, min(.90, share))
         if not save:
             self._split_preview = share
+            return
+        if layout_reading()[1] is not None:
+            # A stored dashboard_layout governs the split, so writing
+            # watch_roster_size would save a value nothing reads – and say
+            # nothing about it. Kept for this viewer; saving a layout is the
+            # layout command's job (D4.4), which validates before it writes.
+            self._split_override = share
+            self._split_preview = None
             return
         from ..config import save_watch_settings
         try:
