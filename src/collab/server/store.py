@@ -93,6 +93,10 @@ class PolicyChanged(Exception):
         self.current = current
 
 
+class UnknownDependency(ValueError):
+    """A task named as a dependency does not exist."""
+
+
 class TaskClaimConflict(ValueError):
     """A competing claim or completion won before this write acquired the lock."""
 
@@ -194,6 +198,16 @@ CREATE TABLE IF NOT EXISTS task_reviews (
     evidence         TEXT NOT NULL DEFAULT '[]',
     note             TEXT NOT NULL DEFAULT '',
     reported_at      REAL NOT NULL
+);
+
+-- What a task waits for (S2.3 / dashboard). Its own table, so a task with no
+-- dependencies — every task before this build — reads exactly as it did.
+-- Written once, at propose, inside the insert's lock: a dependency can only
+-- name a task that already exists, so no cycle can be formed.
+CREATE TABLE IF NOT EXISTS task_deps (
+    task_id    TEXT NOT NULL,
+    depends_on TEXT NOT NULL,
+    PRIMARY KEY (task_id, depends_on)
 );
 
 -- The session's policy, one row per REVISION, never updated in place: the
@@ -1794,7 +1808,8 @@ class Store:
                     owner_id: str | None = None, claim_owner_id: str | None = None,
                     expected_updated_at: float | None = None,
                     project: str | None = None,
-                    expected_policy: int | None = None) -> dict[str, Any]:
+                    expected_policy: int | None = None,
+                    depends_on: list[str] | None = None) -> dict[str, Any]:
         """Create or update one task.
 
         `join_open_batch` resolves the open batch HERE, inside the same lock as
@@ -1851,6 +1866,14 @@ class Store:
                 completed_at = existing["completed_at"]
             else:
                 completed_at = now
+            if existing is None and depends_on:
+                # INSIDE THE LOCK, like the project check: a dependency deleted
+                # between a caller's look and this write is not depended on.
+                known = {r[0] for r in self._db.execute(
+                    f"SELECT id FROM tasks WHERE id IN ({','.join('?' * len(depends_on))})",
+                    tuple(depends_on))}
+                if missing := [d for d in depends_on if d not in known]:
+                    raise UnknownDependency(missing[0])
             if existing is None:
                 batch = None
                 if join_open_batch:
@@ -1866,6 +1889,9 @@ class Store:
                     (task_id, title, state, owner, room, created_by, now, now,
                      detail or "", batch, project, completed_at, owner_id),
                 )
+                for dep in dict.fromkeys(depends_on or ()):
+                    self._db.execute("INSERT INTO task_deps (task_id, depends_on) VALUES (?,?)",
+                                     (task_id, dep))
             else:
                 # `batch` is deliberately absent from this list. Which batch a
                 # task belongs to is settled when it is proposed and never
@@ -2012,7 +2038,29 @@ class Store:
         # read exactly as before, without even an empty `review` key.
         if review := self.task_reviews().get(task_id):
             task["review"] = review
+        task.update(self._dependency_fields().get(task_id, {}))
         return task
+
+    def _dependency_fields(self) -> dict[str, dict[str, Any]]:
+        """task id → {depends_on, blocked, blocked_by}, for tasks that have
+        dependencies only. BLOCKED is computed here, by the hub, from the
+        dependencies' states: a dependency blocks until it is COMPLETED —
+        which in a shared session means verified — and a cancelled dependency
+        blocks too, because the work it stood for was never done. A flag on
+        the task row would go stale the moment a dependency moved."""
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT d.task_id, d.depends_on, t.state FROM task_deps d"
+                " LEFT JOIN tasks t ON t.id = d.depends_on ORDER BY d.task_id, d.depends_on").fetchall()
+        out: dict[str, dict[str, Any]] = {}
+        for row in rows:
+            entry = out.setdefault(row["task_id"], {"depends_on": [], "blocked": False,
+                                                    "blocked_by": []})
+            entry["depends_on"].append(row["depends_on"])
+            if row["state"] != COMPLETED_STATE:
+                entry["blocked"] = True
+                entry["blocked_by"].append(row["depends_on"])
+        return out
 
     def tasks(self, *, open_only: bool = False) -> list[dict[str, Any]]:
         sql = "SELECT * FROM tasks"
@@ -2029,12 +2077,14 @@ class Store:
             by_task.setdefault(pr["task_id"], []).append(pr)
         names = self._reporter_names()
         reviews = self.task_reviews()
+        deps = self._dependency_fields()
         out = []
         for row in self._task_query(sql, ()):
             prs = by_task.get(row["id"], [])
             out.append(dict(row, prs=self._bounded_prs(prs, names),
                             **({"prs_total": len(prs)} if len(prs) > MAX_TASK_PRS else {}),
-                            **({"review": reviews[row["id"]]} if row["id"] in reviews else {})))
+                            **({"review": reviews[row["id"]]} if row["id"] in reviews else {}),
+                            **deps.get(row["id"], {})))
         return out
 
     def _reporter_names(self) -> dict[str, str]:

@@ -71,8 +71,8 @@ from .events import event_stream
 from .executor import CollabAgentExecutor, OneShotRequestHandler
 from .hub import Hub
 from .roster_transport import roster_response
-from .store import (ArchivedProject, PolicyChanged, Store, UnknownProject,
-                    TaskClaimConflict)
+from .store import (ArchivedProject, PolicyChanged, Store, UnknownDependency,
+                    UnknownProject, TaskClaimConflict)
 
 #: How often to confirm the tunnel is still forwarding.
 TUNNEL_CHECK_SECONDS = 15.0
@@ -927,6 +927,19 @@ def create_app(
             title = clip(str(body.get("title") or ""), MAX_TITLE)
             if not title:
                 raise HTTPException(status_code=400, detail="a task needs a title")
+            # WHAT IT WAITS FOR: existing task ids, at most 32 — the goal
+            # schema's own bound on `depends_on`. Checked again inside the
+            # insert's lock; a dependency on a task this caller cannot see is
+            # refused like one that does not exist.
+            raw_deps = body.get("depends_on") or []
+            if (not isinstance(raw_deps, list) or len(raw_deps) > 32
+                    or not all(isinstance(d, str) and 0 < len(d) <= MAX_NAME for d in raw_deps)):
+                raise HTTPException(status_code=400,
+                                    detail="depends_on is a list of at most 32 task ids")
+            for dep in raw_deps:
+                seen = store.get_task(dep)
+                if seen is None or not store.may_read_room(seen.get("room"), user.id):
+                    raise HTTPException(status_code=400, detail=f"no task {dep!r} to depend on")
             owner = None
             # WHAT IS BEING COUNTED IS DECIDED AT PROPOSE TIME, and not by the
             # proposer: a task offered while a batch is open is part of that
@@ -1097,11 +1110,14 @@ def create_app(
                 expected_updated_at=existing["updated_at"] if action != "propose" else None,
                 project=(project or None) if action == "propose" else project,
                 expected_policy=policy.revision,
+                depends_on=(body.get("depends_on") or None) if action == "propose" else None,
             )
         except PolicyChanged as exc:
             raise _policy_changed(exc) from None
         except TaskClaimConflict as conflict:
             raise HTTPException(status_code=409, detail=str(conflict))
+        except UnknownDependency as gone:
+            raise HTTPException(status_code=400, detail=f"no task {str(gone)!r} to depend on") from gone
         except UnknownProject as gone:
             raise HTTPException(
                 status_code=404,
