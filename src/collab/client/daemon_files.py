@@ -79,6 +79,15 @@ LOG_CAP = logcap.GENERATION_CAP
 #: WARNING keeps the failures, which is the half a log is kept for.
 NOISY = ("httpx", "httpcore")
 
+#: Loggers held at WARNING whatever the process's own level, because at DEBUG
+#: they write MESSAGE CONTENT. The A2A SDK's JSON-RPC dispatcher logs every
+#: request body at DEBUG — an accepted message's text, and a refused one's
+#: whole 8,001 characters (measured: one 8,178-character record). No collab
+#: process runs at DEBUG today, so none of it reaches hub.log; pinned here so
+#: that a future debug switch cannot put people's messages into a file that
+#: `collab logs` prints and a person may paste anywhere.
+CONTENT_LOGGERS = ("a2a",)
+
 #: How many log records may wait for the writing thread. A thousand lines of a
 #: few hundred bytes is well under a megabyte, and a daemon that has queued a
 #: thousand lines without the disk taking one has a larger problem than its log.
@@ -267,7 +276,7 @@ def setup_logging(level: int = logging.INFO) -> None:
     # callers own their whole process — they are `__main__` — so saying it
     # outright is the honest version of what the line above was assumed to do.
     logging.getLogger().setLevel(level)
-    for name in NOISY:
+    for name in NOISY + CONTENT_LOGGERS:
         logging.getLogger(name).setLevel(logging.WARNING)
     # AND EVERY WARNING INTO THE STRUCTURED RECORD. The plain log holds what was
     # said; the record holds that it was said, which is the half that answers
