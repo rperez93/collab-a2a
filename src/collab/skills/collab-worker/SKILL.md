@@ -49,10 +49,13 @@ into a pending decision, so the question still reaches the main agent.
 `--no-daemon` prepares the worker but does not run it. Provider failures remain
 visible in `collab worker status`; there is no automatic provider fallback.
 A failed provider exit is classified: a rate limit waits for the stated retry
-time (15 minutes to one hour); network and other failures use the normal delay
-and ignore stated waits; an authentication or model error stops the normal retries (it rechecks hourly) and
+time (15 minutes to one hour); network and other failures start at the normal delay,
+double per failed turn up to 15 minutes, and ignore stated waits; an authentication or model error stops the normal retries (it rechecks hourly) and
 raises one decision per worker configuration, re-armed once answered. A
-decision anchored outside its turn is kept unanchored.
+decision anchored outside its turn is kept unanchored. After three failed turns
+in a row (or one that retrying cannot mend, such as a missing provider CLI) the
+worker releases the inbox: peer messages come to you directly, with one recovery
+notice, until a turn succeeds.
 
 Peers interact with one participant. The worker speaks in that participant's
 voice without introducing itself as a worker or referring peers to a separate

@@ -80,8 +80,17 @@ decision already with the human is never reused. There is no fuzzy matching.
 
 Provider failures are classified. A rate limit waits for the provider's
 stated retry time, at least 15 minutes and at most one hour, and status shows
-`(rate limit)`. Network and other failures use the normal retry delay; a wait
-stated in their output is ignored, since provider output can echo peer text.
+`(rate limit)`. Network and other failures start at the normal retry delay and
+double with each failed turn in a row, up to 15 minutes; a wait stated in their
+output is ignored, since provider output can echo peer text.
+
+A worker that fails three turns in a row – or once, when retrying cannot mend
+it: no provider CLI to start, an authentication or model error – **releases
+the inbox**. Peer messages then reach the coding agent by the ordinary wake,
+with the one recovery notice («Until it recovers, peer messages come to you
+directly»), and the dashboard reads «worker failing; messages delivered
+directly». The first successful turn takes the inbox back; what the agent has
+already read is never handed to the recovered worker.
 An authentication or model error stops retrying (it rechecks hourly) and
 raises one pending decision per worker configuration; answering it re-arms
 it, and a turn launched under an older configuration never raises one. A
