@@ -1,0 +1,168 @@
+"""`collab logs export`: bounded, allowlisted on the way out, pseudonyms intact, coverage stated.
+
+Plan 4.12 and row G7.5. The faults: a secret that reached a diagnostics
+file – through an old build, a v1 record, or a free-form field – leaving in an
+export; an export that grows without bound; an export that silently lacks
+records and so reads as «nothing happened»; a source named by its path.
+"""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from collab import log_export as X
+
+SECRETS = ["sk-live-4f9a8b7c6d5e4f3a2b1c", "ghp_0123456789abcdefghijklmnopqrstuv", "hunter2-password",
+           "Bearer eyJhbGciOiJIUzI1NiJ9", "/home/perez/private/notes.txt", "https://intra.example.com/x?t=1",
+           "perez@example.com", "AKIAABCDEFGHIJKLMNOP", "please review my secret plan"]
+
+
+def _v2(lseq, event="launch.started", inst="i_a1b2c3d4", mach="m_b7b7b7b7", **fields):
+    return {"v": 2, "ts": 1766000000.0 + lseq, "proc": "station", "pid": 4411, "inst": inst,
+            "build": "2.9.0", "mach": mach, "lseq": lseq, "event": event,
+            "op": "op_7f3a9c21", **fields}
+
+
+def _write(directory: Path, rows, name="2026-12-17.jsonl"):
+    (directory / "diagnostics").mkdir(parents=True, exist_ok=True)
+    with open(directory / "diagnostics" / name, "a") as fh:
+        for row in rows:
+            fh.write((row if isinstance(row, str) else json.dumps(row)) + "\n")
+    return directory
+
+
+def test_seeded_secrets_in_v1_and_v2_lines_never_leave(tmp_path):
+    """Every way a secret could sit in a file – v1 fields, unknown v2 fields, allowed fields – stays home."""
+    v1 = [{"ts": 1766000000.0, "proc": "daemon", "pid": 1, "event": "error", "text": s, "path": s}
+          for s in SECRETS]
+    v1.append({"ts": 1766000001.0, "proc": "daemon", "pid": 1, "event": "lost", "records": 3,
+               "error": SECRETS[0]})
+    v2 = [_v2(1, reason="profile:codex", who="pp_4", dur_ms=2840, outcome="ok")]
+    for i, secret in enumerate(SECRETS, start=2):
+        v2.append(_v2(i, reason=secret, trigger=secret, message=secret, who=secret, op=secret,
+                      prompt=secret, kind=secret))
+    source = _write(tmp_path / "s1", v1 + v2)
+    result = X.export([source])
+    for secret in SECRETS:
+        assert secret not in result.text, secret
+    assert str(tmp_path) not in result.text
+    first = next(r for r in result.records if r["lseq"] == 1)
+    assert first["reason"] == "profile:codex" and first["who"] == "pp_4" and first["dur_ms"] == 2840
+    assert result.coverage["fields_removed"] >= len(SECRETS) * 6
+    assert result.coverage["lost"] == 3 and result.coverage["last_error"] == "other"
+    assert result.coverage["v1_lines"] == len(v1)
+
+
+def test_only_allowlisted_fields_and_scalar_values_are_exported(tmp_path):
+    """The writer's allowlist, applied again: whatever an older build wrote, only TRACE_FIELDS leave."""
+    from collab.orchestration_schema import TRACE_FIELDS
+    source = _write(tmp_path / "s", [_v2(1, extra_field="x", nested={"a": 1}, listed=[1, 2],
+                                         reason={"text": "a dict"}, dur_ms="12", wait="provider")])
+    record = X.export([source]).records[0]
+    assert set(record) <= TRACE_FIELDS
+    assert record["wait"] == "provider" and "reason" not in record and "dur_ms" not in record
+
+
+def test_the_export_is_bounded_at_two_megabytes_and_keeps_failures_first(tmp_path):
+    """Thirty thousand records: under 2 MB, every failure and slow record kept, the rest counted out."""
+    rows = []
+    for i in range(1, 30_001):
+        failing = i % 1000 == 0
+        rows.append(_v2(i, event="launch.failed" if failing else "check.ok",
+                        outcome="failed" if failing else "ok", reason="rate_limit" if failing else "fine",
+                        dur_ms=5 if not failing else 600, quota_age_s=240, used_pct=96))
+    # Five day files of 6,000 records: each under the writer's 5 MB day cap,
+    # as real files are.
+    for day in range(5):
+        source = _write(tmp_path / "big", rows[day * 6000:(day + 1) * 6000], name=f"2026-12-1{day}.jsonl")
+    result = X.export([source])
+    assert result.coverage["files_truncated"] == 0
+    assert len(result.text.encode()) <= X.MAX_EXPORT_BYTES
+    assert result.coverage["left_out_for_size"] > 0
+    assert sum(1 for r in result.records if r.get("outcome") == "failed") == 30
+    header = json.loads(result.text.splitlines()[0])
+    assert header["collab_export"] == 1 and header["coverage"]["left_out_for_size"] == result.coverage["left_out_for_size"]
+
+
+def test_two_machines_merge_with_their_pseudonyms_as_they_are(tmp_path):
+    """Records from two sources interleave by instance and lseq; pp_N is never rewritten."""
+    a = _write(tmp_path / "a", [_v2(i, inst="i_aaaaaaaa", mach="m_a3a3a3a3", who="pp_2") for i in (1, 2, 3)])
+    b = _write(tmp_path / "b", [_v2(i, inst="i_bbbbbbbb", mach="m_b7b7b7b7", who="pp_2") for i in (77, 78)])
+    result = X.export([a, b, a])                   # a named twice: counted once
+    keys = [(r["mach"], r["lseq"]) for r in result.records]
+    assert keys == [("m_a3a3a3a3", 1), ("m_a3a3a3a3", 2), ("m_a3a3a3a3", 3), ("m_b7b7b7b7", 77), ("m_b7b7b7b7", 78)]
+    assert {r["who"] for r in result.records} == {"pp_2"}
+    assert result.coverage["duplicates"] == 3 and result.coverage["sources"] == 3
+
+
+def test_coverage_names_gaps_drops_caps_and_damaged_lines(tmp_path):
+    """What is NOT in the export is said: lseq holes, queue drops, capped days, bad lines."""
+    rows = [_v2(i) for i in (1, 2, 5, 6, 9)]
+    rows += [{"ts": 1766000000.0, "proc": "station", "pid": 1, "event": "dropped", "records": 12},
+             {"ts": 1766000000.0, "proc": "station", "pid": 1, "event": "cap_reached"},
+             {"ts": 1766000001.0, "proc": "station", "pid": 1, "event": "cap_dropped", "records": 40},
+             "{not json", "x" * 5000]
+    cov = X.export([_write(tmp_path / "s", rows)]).coverage
+    assert cov["lseq_gaps"] == {"m_b7b7b7b7/i_a1b2c3d4": [[3, 4], [7, 8]]}
+    assert cov["records_missing_in_gaps"] == 4
+    assert cov["queue_dropped"] == 12 and cov["capped_days"] == 1 and cov["cap_dropped"] == 40
+    assert cov["malformed_lines"] == 1 and cov["oversize_lines"] == 1
+
+
+def test_an_export_read_back_as_a_source_carries_its_coverage(tmp_path):
+    """Merging an export from another machine keeps that machine's drop counts."""
+    other = X.export([_write(tmp_path / "remote", [_v2(1, mach="m_b7b7b7b7"),
+                                                   {"ts": 1.0, "proc": "d", "pid": 1, "event": "dropped",
+                                                    "records": 7}])])
+    received = tmp_path / "remote-export.jsonl"
+    received.write_text(other.text)
+    mine = _write(tmp_path / "local", [_v2(1, inst="i_cccccccc", mach="m_a3a3a3a3")])
+    merged = X.export([mine, received])
+    assert {r["mach"] for r in merged.records} == {"m_a3a3a3a3", "m_b7b7b7b7"}
+    assert merged.coverage["queue_dropped"] == 7
+
+
+def test_the_window_filters_on_each_writers_own_clock(tmp_path):
+    """--since selects records; it never reorders them."""
+    source = _write(tmp_path / "s", [_v2(i) for i in range(1, 11)])
+    result = X.export([source], since=1766000005.0)
+    assert [r["lseq"] for r in result.records] == [5, 6, 7, 8, 9, 10]
+
+
+def test_records_from_the_real_writer_survive_the_export(tmp_path, monkeypatch):
+    """What diagnostics.trace writes is exactly what export keeps: no field the writer allowed is lost."""
+    from collab import diagnostics
+    monkeypatch.setattr(diagnostics, "enabled", lambda: True)
+    monkeypatch.setattr(diagnostics, "tracing_enabled", lambda: True)
+    diagnostics.begin(tmp_path, "station")
+    try:
+        diagnostics.trace("launch.started", op="op_7f3a9c21", attempt=1, stage="launch", dur_ms=2840,
+                          trigger="human_request", reason="profile:codex", outcome="ok", wait="provider")
+        diagnostics.trace("launch.failed", op="op_7f3a9c21", attempt=1, outcome="failed",
+                          error_class="rate_limit", retry_in_ms=90000)
+        diagnostics.flush()
+    finally:
+        diagnostics.close()
+        diagnostics._root = None
+    records = X.export([tmp_path]).records
+    events = {r["event"]: r for r in records}
+    assert events["launch.started"]["reason"] == "profile:codex" and events["launch.started"]["dur_ms"] == 2840
+    assert events["launch.failed"]["error_class"] == "rate_limit"
+
+
+def test_run_writes_a_file_and_says_what_it_holds(tmp_path):
+    source = _write(tmp_path / "s", [_v2(1), _v2(3)])
+    said = []
+    assert X.run([str(source)], output=str(tmp_path / "out.jsonl"), out=said.append) == 0
+    assert "2 records from 1 source" in said[0] and "1 missing in lseq gaps" in said[0]
+    assert (tmp_path / "out.jsonl").read_text().startswith('{"collab_export": 1')
+
+
+def test_a_file_past_the_writers_day_cap_is_read_only_that_far_and_said(tmp_path, monkeypatch):
+    """A file grown past what the writer allows is damage; reading stops, and coverage says so."""
+    monkeypatch.setattr(X, "MAX_FILE_BYTES", 2000)
+    source = _write(tmp_path / "s", [_v2(i) for i in range(1, 100)])
+    result = X.export([source])
+    assert 0 < len(result.records) < 99 and result.coverage["files_truncated"] == 1

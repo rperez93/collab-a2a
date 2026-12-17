@@ -1,0 +1,297 @@
+"""`collab logs export`: the v2 trace records of one or more sessions, bounded and allowlisted.
+
+Plan section 4.12 and row G7.5. What leaves this machine is what a maintainer
+asked to see and nothing else: the version-2 trace records (`diagnostics.trace`),
+each re-checked against the SAME allowlist the writer applied
+(`orchestration_schema.TRACE_FIELDS`), merged from as many session
+diagnostics directories – or earlier exports – as were named, and capped at
+`MAX_EXPORT_BYTES`.
+
+WHY CHECK AGAIN ON THE WAY OUT. The writer filters, but the files on disk
+are older than the writer that reads them, may have been written by another
+build, and are plain text anybody can append to. An export is the one place
+the promise «events, never content» is made to someone else, so it is kept
+here by construction rather than inherited:
+
+* only `v: 2` records; version-1 lines (`diagnostics.log`) are read for their
+  coverage markers – `dropped`, `lost`, `cap_reached`, `cap_dropped` – and
+  never exported;
+* only allowlisted fields, only scalar values, `who` only as a pseudonym,
+  ids only in their own shape, and free-form values only as CLASSES – short,
+  from a small alphabet, and nothing shaped like a credential;
+* sources are named «source 1, 2 …», never by path.
+
+Pseudonyms (`pp_N`) are left as they are: they are session-scoped by
+construction (`diagnostics.pseudonym`), so they link a session's records to
+one another and to nothing outside it.
+
+COVERAGE IS PART OF EVERY EXPORT, in its first line: per process instance,
+the gaps in `lseq` (records written and not on file, or not exported), the
+queue's dropped markers, lost writes, capped days, how many records were
+left out to keep under the cap and how many fields were removed. An export
+that silently lacked records would read as «nothing happened».
+
+Public surface
+--------------
+
+``export(sources, *, since=None, until=None, limit=MAX_EXPORT_BYTES) -> Export``
+    ``sources`` are diagnostics directories, session directories holding one,
+    or export files. ``since``/``until`` are Unix seconds on the WRITING
+    machine's clock – a window, never an ordering.
+
+``Export.text`` – JSON lines: a header ``{"collab_export": 1, "coverage": …}``
+then the records, grouped by process instance in ``lseq`` order.
+``Export.records`` / ``Export.coverage`` – the same, as data.
+
+``read(sources, …) -> tuple[list[dict], dict]`` – the allowlisted records and
+the coverage, for `log_report`, which reads exactly what an export holds.
+
+``run(paths, *, since_seconds=None, output=None, out=print) -> int``
+    The `collab logs export` entry point for cli.py.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+import json
+from pathlib import Path
+import re
+import time
+from typing import Any, Callable, Iterable
+
+from .orchestration_schema import TRACE_FIELDS
+
+#: The whole export, header included. Plan 4.12 «export bounded at 2 MB».
+MAX_EXPORT_BYTES = 2_000_000
+#: One line read from a file. A v2 record is at most 1 KiB at the writer
+#: (`diagnostics.TRACE_RECORD_MAX`); v1 records are a few hundred bytes. A
+#: line past this is damage or forgery and is skipped, counted.
+MAX_LINE = 4096
+#: One file. A day file is capped at 5 MB by the writer
+#: (`diagnostics.DAY_CAP_BYTES`); reading stops a little past that.
+MAX_FILE_BYTES = 6_000_000
+#: Files per source: seven retained days, with room for exports and strays.
+MAX_FILES = 64
+#: Records held in memory while merging, across all sources.
+MAX_RECORDS = 200_000
+#: Sources per export.
+MAX_SOURCES = 32
+
+#: Fields whose values are identifiers, each with its own shape.
+ID_SHAPES = {
+    "op": re.compile(r"op_[0-9a-f]{4,32}"), "parent": re.compile(r"op_[0-9a-f]{4,32}"),
+    "child": re.compile(r"op_[0-9a-f]{4,32}"), "of": re.compile(r"op_[0-9a-f]{4,32}"),
+    "who": re.compile(r"pp_[0-9]{1,6}"), "issuer": re.compile(r"pp_[0-9]{1,6}"),
+    "mach": re.compile(r"m_[0-9a-f]{2,32}"), "inst": re.compile(r"i_[0-9a-f]{2,32}"),
+}
+#: Free-form values are CLASSES: «profile:codex», «skill:review,capacity_ok»,
+#: «rate_limit». No spaces, no slashes, no quotes – so no sentence, no path,
+#: no URL.
+CLASS = re.compile(r"[A-Za-z0-9_.:,=+\-]{1,80}")
+#: Things a class must never be, even when it fits the alphabet: a credential's
+#: known prefix, or one long unbroken run of the kind keys and tokens are.
+SECRET = re.compile(r"(?i)(sk-|sk_|ghp_|gho_|ghs_|github_pat_|xox[abprs]-|AKIA|ASIA|AIza|bearer|"
+                    r"password|passwd|secret|token=)|[A-Za-z0-9_\-]{24,}")
+NUMERIC = ("v", "ts", "pid", "lseq", "count", "attempt", "dur_ms", "seq", "hub_seq", "retry_in_ms",
+           "quota_age_s", "used_pct", "evidence", "elapsed_since_intent_ms")
+#: The v1 events that describe what is NOT on file (`diagnostics.coverage`).
+COVERAGE_EVENTS = ("dropped", "lost", "cap_reached", "cap_dropped")
+#: Records the writer keeps first when it must drop; kept first here too.
+SLOW_MS = 1000
+
+
+@dataclass
+class Export:
+    records: list[dict[str, Any]]
+    coverage: dict[str, Any]
+    text: str = ""
+
+
+def _files(source: Path) -> list[Path]:
+    if source.is_file():
+        return [source]
+    for candidate in (source, source / "diagnostics"):
+        if candidate.is_dir():
+            found = sorted(p for p in candidate.glob("*.jsonl") if p.is_file())
+            if found:
+                return found[-MAX_FILES:]
+    return []
+
+
+def _lines(path: Path, counts: dict[str, int]) -> Iterable[str]:
+    """Bounded: a file is read up to MAX_FILE_BYTES, a line up to MAX_LINE."""
+    try:
+        with open(path, "rb") as fh:
+            budget = MAX_FILE_BYTES
+            for raw in fh:
+                budget -= len(raw)
+                if budget < 0:
+                    counts["files_truncated"] += 1
+                    return
+                if len(raw) > MAX_LINE:
+                    counts["oversize_lines"] += 1
+                    continue
+                yield raw.decode("utf-8", errors="replace")
+    except OSError:
+        counts["unreadable_files"] += 1
+
+
+def clean(record: dict[str, Any], counts: dict[str, int]) -> dict[str, Any] | None:
+    """The record as it may leave: allowlisted fields, scalar values, ids in shape, classes only."""
+    if record.get("v") != 2 or not isinstance(record.get("event"), str):
+        return None
+    out: dict[str, Any] = {}
+    for name, value in record.items():
+        if name not in TRACE_FIELDS:
+            counts["fields_removed"] += 1
+            continue
+        if isinstance(value, bool):
+            out[name] = value
+        elif name in NUMERIC:
+            if isinstance(value, (int, float)) and not isinstance(value, bool) and value == value \
+                    and abs(value) < 1e15:
+                out[name] = value
+            else:
+                counts["fields_removed"] += 1
+        elif not isinstance(value, str):
+            counts["fields_removed"] += 1
+        elif name in ID_SHAPES:
+            if ID_SHAPES[name].fullmatch(value):
+                out[name] = value
+            else:
+                counts["fields_removed"] += 1
+        elif CLASS.fullmatch(value) and not SECRET.search(value):
+            out[name] = value
+        else:
+            counts["fields_removed"] += 1
+    if "event" not in out:
+        return None
+    return out
+
+
+def _key(record: dict[str, Any]) -> tuple:
+    return (record.get("mach", ""), record.get("inst", ""), record.get("lseq", 0))
+
+
+def _keep_first(record: dict[str, Any]) -> bool:
+    """A failure or a slow record: what the writer keeps first when it must drop."""
+    outcome = record.get("outcome")
+    return (outcome not in (None, "", "ok")) or (record.get("dur_ms") or 0) >= SLOW_MS \
+        or record.get("event") in ("suppressed_duplicate", "wait")
+
+
+def read(sources: Iterable[Path | str], *, since: float | None = None,
+         until: float | None = None) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Allowlisted v2 records from every source, and what they say about what is missing."""
+    counts = {"fields_removed": 0, "oversize_lines": 0, "malformed_lines": 0, "unreadable_files": 0,
+              "files_truncated": 0, "v1_lines": 0, "duplicates": 0, "records_over_limit": 0}
+    markers: list[dict[str, Any]] = []
+    carried: list[dict[str, Any]] = []
+    seen: dict[tuple, dict[str, Any]] = {}
+    sources = [Path(s) for s in sources][:MAX_SOURCES]
+    for source in sources:
+        for path in _files(source):
+            for line in _lines(path, counts):
+                try:
+                    raw = json.loads(line)
+                except ValueError:
+                    counts["malformed_lines"] += 1
+                    continue
+                if not isinstance(raw, dict):
+                    counts["malformed_lines"] += 1
+                    continue
+                if "collab_export" in raw:
+                    # An earlier export: its coverage travels with it.
+                    if isinstance(raw.get("coverage"), dict):
+                        carried.append(raw["coverage"])
+                    continue
+                if raw.get("v") != 2:
+                    counts["v1_lines"] += 1
+                    if raw.get("event") in COVERAGE_EVENTS:
+                        markers.append({k: raw.get(k) for k in ("event", "records", "ts", "proc", "pid",
+                                                                "error")})
+                    continue
+                ts = raw.get("ts")
+                if isinstance(ts, (int, float)) and ((since and ts < since) or (until and ts > until)):
+                    continue
+                record = clean(raw, counts)
+                if record is None:
+                    counts["malformed_lines"] += 1
+                    continue
+                key = _key(record)
+                if key in seen:
+                    counts["duplicates"] += 1
+                    continue
+                if len(seen) >= MAX_RECORDS:
+                    counts["records_over_limit"] += 1
+                    continue
+                seen[key] = record
+    records = sorted(seen.values(), key=_key)
+    coverage = _coverage(records, markers, carried, counts, len(sources))
+    return records, coverage
+
+
+def _coverage(records, markers, carried, counts, sources) -> dict[str, Any]:
+    from . import diagnostics
+    written = diagnostics.coverage(markers)
+    error = written.get("last_error") or ""
+    written["last_error"] = error if CLASS.fullmatch(error or "x") and not SECRET.search(error) else "other"
+    gaps: dict[str, list[list[int]]] = {}
+    by_inst: dict[str, list[int]] = {}
+    for record in records:
+        if isinstance(record.get("lseq"), int) and record.get("inst"):
+            by_inst.setdefault(f"{record.get('mach', '?')}/{record['inst']}", []).append(record["lseq"])
+    missing = 0
+    for inst, seqs in by_inst.items():
+        seqs.sort()
+        holes = [[a + 1, b - 1] for a, b in zip(seqs, seqs[1:]) if b - a > 1]
+        if holes:
+            gaps[inst] = holes[:20]
+            missing += sum(b - a + 1 for a, b in holes)
+    for earlier in carried:
+        for name in ("queue_dropped", "lost", "cap_dropped", "capped_days"):
+            if isinstance(earlier.get(name), int):
+                written[name] = written.get(name, 0) + earlier[name]
+    return {"sources": sources, "records": len(records), "instances": len(by_inst),
+            "lseq_gaps": gaps, "records_missing_in_gaps": missing,
+            "queue_dropped": written["queue_dropped"], "lost": written["lost"],
+            "last_error": written["last_error"], "capped_days": written["capped_days"],
+            "cap_dropped": written["cap_dropped"], **counts,
+            "excluded": "raw messages, prompts, code, credentials, provider output, paths and URLs "
+                        "are never recorded; version-1 records are not exported"}
+
+
+def export(sources: Iterable[Path | str], *, since: float | None = None, until: float | None = None,
+           limit: int = MAX_EXPORT_BYTES) -> Export:
+    """Merge, re-check and bound. Over the cap, failures and slow records are kept first."""
+    records, coverage = read(sources, since=since, until=until)
+    lines = {id(r): json.dumps(r, ensure_ascii=False, sort_keys=True) for r in records}
+    header_room = 4096
+    budget = limit - header_room
+    chosen: set[int] = set()
+    for record in sorted(records, key=lambda r: not _keep_first(r)):
+        size = len(lines[id(record)].encode("utf-8")) + 1
+        if size <= budget:
+            chosen.add(id(record))
+            budget -= size
+    kept = [r for r in records if id(r) in chosen]
+    coverage = {**coverage, "records": len(kept), "left_out_for_size": len(records) - len(kept)}
+    header = json.dumps({"collab_export": 1, "made_at": round(time.time()), "coverage": coverage},
+                        ensure_ascii=False, sort_keys=True)
+    text = "\n".join([header, *(lines[id(r)] for r in kept)]) + "\n"
+    return Export(kept, coverage, text)
+
+
+def run(paths: list[str], *, since_seconds: float | None = None, output: str | None = None,
+        out: Callable[[str], None] = print) -> int:
+    """`collab logs export [PATH …] [--since 2h] [-o FILE]`: write or print the export."""
+    since = time.time() - since_seconds if since_seconds else None
+    result = export([Path(p) for p in paths], since=since)
+    if output:
+        Path(output).write_text(result.text, encoding="utf-8")
+        cov = result.coverage
+        out(f"wrote {output}: {cov['records']} records from {cov['sources']} source(s)"
+            f"{' · ' + str(cov['left_out_for_size']) + ' left out for size' if cov['left_out_for_size'] else ''}"
+            f"{' · ' + str(cov['records_missing_in_gaps']) + ' missing in lseq gaps' if cov['records_missing_in_gaps'] else ''}")
+    else:
+        out(result.text.rstrip("\n"))
+    return 0
