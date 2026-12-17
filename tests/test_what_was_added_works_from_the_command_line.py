@@ -419,3 +419,65 @@ def test_11_no_agent_program_outside_the_stubs_is_reachable_from_a_test_world(tm
     world.env["PATH"] = f"{elsewhere}:{world.env['PATH']}"
     with pytest.raises(pytest.fail.Exception, match="real agent CLI"):
         world.guard_programs()
+
+
+# ---- 12. a launch requested by a participant on the hub's SECURE local route -----------------
+
+def test_12_a_participant_on_the_secure_local_route_can_bring_a_teammate(tmp_path_factory):
+    """Catches D1: a participant whose route is the hub's secure local URL – https on
+    loopback with the hub's own certificate – having every launch it requests refused,
+    because the session-policy read went out without the route's TLS options.
+
+    The STATION cannot be put on that route: it accepts only the host's record
+    in the private peers registry (`station._local_route`), and the same record
+    makes every slot it joins prefer plain http (`routes.trusted_local`). A
+    PARTICIPANT can: ann joins by the link from a registry that holds the same
+    machine id and no host record, so `routes.after_join` takes the secure URL.
+    Her `collab bring` then reads the session policy over TLS (launch_cli →
+    station_forward.session_policy) before handing the request to the station
+    the host's side already runs."""
+    import shutil
+    world = _world(tmp_path_factory, "tls", [{"slot": "builder", "agent": "codex"},
+                                             {"slot": "solo", "agent": "codex", "launch": "on_demand"}])
+    try:
+        world._cmd = world.window("cmd", "/bin/sh")
+        world.type("main:0", "collab")
+        world.wait(lambda: "nothing has started" in world.screen(), "the preview", 30)
+        world.tmux("send-keys", "-t", "main:0", "Enter")
+        world.wait(lambda: "SINCE YOU LEFT" in world.screen(), "the dashboard", 150)
+        world.wait(lambda: "builder" in world.marked(), "the builder", 60)
+        link = world.collab("url", home=world.person())
+        assert link.returncode == 0, link.stdout + link.stderr
+        found = re.search(r"https?://\S+#\S+", link.stdout)
+        assert found, link.stdout
+        other = world.root / "peers-without-the-host"
+        other.mkdir(mode=0o700)
+        shutil.copy2(world.root / "peers" / "machine-id", other / "machine-id")
+        ann = world.root / "people" / "ann" / ".collab"
+        ann.mkdir(parents=True)
+        env = dict(world.env, COLLAB_PEERS_DIR=str(other), COLLAB_HOME=str(ann))
+        joined = subprocess.run([str(world.bin / "collab"), "join", found.group(0), "--name", "ann",
+                                 "--home", str(ann), "--no-update-check"], env=env, cwd=world.repo,
+                                capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL)
+        assert joined.returncode == 0, joined.stdout + joined.stderr
+        profile = next(ann.glob("sessions/s_*/profile.json"))
+        url = json.loads(profile.read_text()).get("url", "")
+        assert url.startswith("https://127.0.0.1:"), f"ann is not on the secure route: {url}"
+        out, rc = world.root / "bring.out", world.root / "bring.rc"
+        world.type(world._cmd, f"COLLAB_PEERS_DIR={other} COLLAB_HOME={ann} collab bring --slot solo"
+                               f" 'brief: over tls' > {out} 2>&1 < /dev/null; echo $? > {rc}")
+        brought = world.finished(out, rc, 150)
+        assert "unreadable" not in brought.stdout and "could not be read" not in brought.stdout, brought.stdout
+        assert brought.returncode == 0, brought.stdout
+        world.wait(lambda: (m := world.marked().get("solo")) and m.get("stamp"), "the solo agent", 120)
+    finally:
+        for session in sorted((world.root / "people" / "ann" / ".collab" / "sessions").glob("s_*")):
+            env = dict(world.env, COLLAB_HOME=str(world.root / "people" / "ann" / ".collab"))
+            subprocess.run([str(world.bin / "collab"), "kill", "--all"], env=env, cwd=world.repo,
+                           capture_output=True, timeout=60, stdin=subprocess.DEVNULL)
+            if (session / "daemon.pid").exists():
+                subprocess.run([str(world.bin / "collab"), "daemon", "stop", "--session", session.name],
+                               env=env, cwd=world.repo, capture_output=True, timeout=60,
+                               stdin=subprocess.DEVNULL)
+        left = world.teardown()
+        assert not left, f"processes outlived the test: {left}"
