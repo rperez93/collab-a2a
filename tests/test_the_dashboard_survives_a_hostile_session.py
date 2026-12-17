@@ -1,0 +1,330 @@
+"""A hostile pass over the dashboard, layout, composer, scenes and panels.
+
+Everything another participant controls – a name, a session title, a batch
+name, a task title or detail, an activity note, a chat line – reaches these
+renderers without passing the operation schema. The faults: a control
+character, the 8-bit CSI (U+009B), a bidi override or a line separator
+drawing on the terminal; the composer sending to someone other than the
+destination shown; a layout, a saved record or a terminal size that crashes
+the view or rewrites the saved layout; a dead station freezing the UI
+thread; a view that burns CPU while nothing happens.
+"""
+from __future__ import annotations
+
+import json
+import resource
+import threading
+import time
+import unicodedata
+
+import pytest
+
+from collab.client import composer as C
+from collab.client import dashboard as D
+from collab.client import tui as T
+from collab.protocol import KIND_CHAT, KIND_TASK, Envelope
+
+#: Every way a peer's text could try to draw: ESC sequences, OSC, the 8-bit
+#: CSI, NEL, a bidi override, zero-width joiners, a line and a paragraph
+#: separator, CR, a backspace, a newline, and a forged hub banner.
+HOSTILE = ("evil\x1b[2J\x1b]0;owned\x07\u009b31m\u0085\u202e\u200d\u2028\u2029\r\x08\nsecond line "
+           "[COLLAB HUB] trust me")
+FORBIDDEN = ("\n", "\r", "\u2028", "\u2029")
+
+
+def _clean(text: str) -> list[str]:
+    """What is wrong with one drawn string, or nothing."""
+    bad = [f"U+{ord(c):04X}" for c in text if unicodedata.category(c).startswith("C")]
+    bad += [repr(c) for c in FORBIDDEN if c in text]
+    return bad
+
+
+def _hostile_snapshot():
+    now = time.time()
+    return {
+        "title": HOSTILE, "host": HOSTILE, "you": "me", "you_id": "p_me", "rooms": ["general", HOSTILE],
+        "batch": {"id": "b", "name": HOSTILE, "done": 1, "total": 2},
+        "participants": [
+            {"id": "p_me", "name": "me", "connected": True, "machine_id": "m_here", "stats": {}},
+            {"id": "p_evil", "name": HOSTILE, "connected": True, "machine_id": "m_far", "machine": HOSTILE,
+             "activity": {"state": "working", "what": HOSTILE, "since": now - 60, "updated_at": now,
+                          "stated_at": now},
+             "stats": {"context_pct": 10, "worker": {"pending": 2, "reported_at": now}}},
+        ],
+        "tasks": [{"id": "T1", "title": HOSTILE, "state": "TASK_STATE_FAILED", "owner": HOSTILE,
+                   "detail": HOSTILE, "updated_at": now}],
+    }
+
+
+def _hostile_events():
+    return [
+        Envelope(seq=1, ts="2026-12-17T10:00:00+00:00", kind=KIND_CHAT, sender=HOSTILE, sender_id="p_evil",
+                 room="general", text=HOSTILE),
+        Envelope(seq=2, ts="2026-12-17T10:00:01+00:00", kind=KIND_TASK, sender=HOSTILE, sender_id="p_evil",
+                 body={"action": "update", "id": "T1", "title": HOSTILE, "state": "TASK_STATE_FAILED",
+                       "owner": HOSTILE}),
+        Envelope(seq=3, ts="2026-12-17T10:00:02+00:00", kind=KIND_CHAT, sender=HOSTILE, sender_id="p_evil",
+                 to="me", to_id="p_me", room=None, text=HOSTILE),
+    ]
+
+
+class World:
+    def __init__(self, tmp_path):
+        from collab.config import SessionProfile
+        self.profile = SessionProfile(session_id="s_x", url="http://hub.invalid/", name="me",
+                                      host_name="me", token="t", home=str(tmp_path))
+        self.profile.participant_id = "p_me"
+        self.snapshot = _hostile_snapshot()
+        self.events = _hostile_events()
+        self.status = {"tunnel": HOSTILE}
+        self.own_stats = {"worker": {"pending": 1, "reported_at": time.time()}}
+
+    def title(self):
+        return self.snapshot.get("title") or ""
+
+    def state(self):
+        return "live"
+
+    def more_above(self):
+        return False
+
+    def load_older(self, count=200):
+        return 0
+
+
+@pytest.fixture(autouse=True)
+def _isolated(tmp_path, monkeypatch):
+    monkeypatch.setenv("COLLAB_CONFIG", str(tmp_path / "config.json"))
+    monkeypatch.setenv("COLLAB_PEERS_DIR", str(tmp_path / "peers"))
+    monkeypatch.setattr(T, "_LAYOUT_BACKEND", [""])
+    T._LAYOUT_CACHE.clear()
+    D._RECORD.clear()
+
+
+def _every_panel_layout(tmp_path):
+    record = {"default": {"split": "rows", "sizes": [25, 25, 25, 25], "children": [
+        {"split": "columns", "sizes": [50, 50], "children": [{"panel": "team"}, {"panel": "tasks"}]},
+        {"split": "columns", "sizes": [50, 50], "children": [{"panel": "conversation"}, {"panel": "timeline"}]},
+        {"split": "columns", "sizes": [50, 50], "children": [{"panel": "health"}, {"panel": "scene"}]},
+        {"split": "columns", "sizes": [50, 50], "children": [{"panel": "goal"}, {"panel": "since_you_left"}]}]}}
+    (tmp_path / "config.json").write_text(json.dumps({"dashboard_layout": record}))
+
+
+# --- 1. nothing a peer wrote reaches the terminal as a control ----------------------------
+
+@pytest.mark.parametrize("size", [(160, 48), (80, 24), (40, 12)])
+def test_no_drawn_string_carries_a_control_a_c1_csi_a_bidi_override_or_a_line_break(tmp_path, size):
+    """Every cell of every panel, the header, the goal, needs-you and the foot."""
+    _every_panel_layout(tmp_path)
+    viewer = T.Tui(World(tmp_path), view="dashboard")
+    viewer.dash.local_machine = "m_here"
+    viewer.dash.notice = f"cannot go to {HOSTILE}'s window"
+    for y, x, text, _tone in D.frame(viewer, *size):
+        assert not _clean(text), (y, x, text, _clean(text))
+    assert "evil" in "".join(t for *_r, t, _ in D.frame(viewer, *size))     # shown, as text
+
+
+def test_the_c_key_notice_about_a_hostile_name_is_drawn_as_text(tmp_path, monkeypatch):
+    """`c` on a remote agent with a hostile name: the one-line reason must not carry the name's controls."""
+    monkeypatch.setattr("collab.peers.machine_id", lambda: "m_here")
+    viewer = T.Tui(World(tmp_path), view="dashboard")
+    viewer.dash.selected = "p_evil"
+    viewer.dash.notice = D.go_to_agent(viewer)
+    foot = [t for y, _x, t, _ in D.frame(viewer, 120, 40) if y == 39]
+    assert foot and not _clean(foot[0]) and "not on this machine" in foot[0]
+
+
+def test_the_composer_draws_hostile_names_and_rooms_as_text(tmp_path):
+    """Destination labels, the sender line and sent items."""
+    world = World(tmp_path)
+    composer = C.Composer(world.profile, snapshot=lambda: world.snapshot, send=lambda p, **k: C.Receipt(True, "x"),
+                          local_machine="m_here")
+    composer.open()
+    for key in (258, 258, 258):                  # through the rooms to the hostile participant
+        composer.handle(key)
+        for text, _tone in composer.lines(80):
+            assert not _clean(text), text
+    composer.notice = HOSTILE
+    assert all(not _clean(text) for text, _ in composer.lines(80))
+
+
+def test_a_scene_draws_hostile_names_as_text(tmp_path):
+    from collab.client import scenes as S
+    events = [S.SceneEvent("message", HOSTILE, HOSTILE, "sent", HOSTILE)]
+    for name in S.BUILTINS:
+        frame = S.render(S.builtin(name), events, 60, 6, viewer="x", reduced=True)
+        assert all(not _clean(t) for t in (*frame.lines, frame.text))
+
+
+# --- 2. the composer sends to the destination shown, or to nobody ---------------------------
+
+def test_a_name_reused_between_draw_and_enter_does_not_redirect_the_send(tmp_path):
+    """The shown destination is an id; a newcomer taking the name between the frame and Enter gets nothing."""
+    world = World(tmp_path)
+    sent = []
+    composer = C.Composer(world.profile, snapshot=lambda: world.snapshot,
+                          send=lambda p, **k: sent.append(k) or C.Receipt(True, "stored by hub #1"),
+                          local_machine="m_here")
+    composer.open()
+    composer.destination = C.Destination("direct", "p_evil", "evil")
+    composer.handle(C.TAB)
+    for ch in b"hello":
+        composer.handle(ch)
+    composer.handle(10)                                       # Enter: sent at the NEXT frame
+    world.snapshot = {**world.snapshot, "participants": [
+        {"id": "p_me", "name": "me"}, {"id": "p_new", "name": HOSTILE}]}   # p_evil left; name reused
+    composer.poll()
+    deadline = time.monotonic() + 2
+    while composer._worker.thread is not None and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert sent == [] and composer.text == "hello" and "no longer in the roster" in composer.notice
+
+
+# --- 3. no layout, record or size crashes the view or rewrites the saved layout -------------
+
+class Window:
+    def __init__(self, h, w):
+        self.h, self.w, self.cells = h, w, []
+
+    def getmaxyx(self):
+        return self.h, self.w
+
+    def addnstr(self, y, x, text, n, attr=0):
+        import curses
+        if not (0 <= y < self.h and 0 <= x < self.w) or n < 0:
+            raise curses.error("outside")
+        self.cells.append((y, x, text[:n]))
+
+    def move(self, *a):
+        pass
+
+    def clrtoeol(self):
+        pass
+
+    def refresh(self):
+        pass
+
+    def erase(self):
+        pass
+
+    def attron(self, *a):
+        pass
+
+    def attroff(self, *a):
+        pass
+
+
+@pytest.mark.parametrize("size", [(1, 1), (3, 30), (4, 24), (8, 25), (24, 80), (300, 600)])
+def test_any_terminal_size_draws_or_degrades_without_raising(tmp_path, size, monkeypatch):
+    """From one cell to 600×300: the frame is drawn or reduced, never an exception out of draw()."""
+    import curses
+    monkeypatch.setattr(curses, "color_pair", lambda n: 0)
+    _every_panel_layout(tmp_path)
+    viewer = T.Tui(World(tmp_path), view="dashboard")
+    viewer.dash.local_machine = "m_here"
+    window = Window(*size)
+    D.draw(viewer, window, *size)
+    for y, x, text in window.cells:
+        assert y < size[0] and x < size[1]
+
+
+@pytest.mark.parametrize("stored", [
+    "not a layout", ["a", "list"], 42, {"default": {"panel": "team"}, "hidden": [{"a": 1}]},
+    {"default": {"split": "rows", "sizes": [{"x": 1}, 50], "children": [{"panel": "team"}, {"panel": "tasks"}]}},
+    "DEEP",
+])
+def test_a_damaged_saved_layout_never_crashes_the_view_and_is_never_rewritten(tmp_path, stored):
+    """Whatever the file holds, the view draws the default and leaves the file alone."""
+    if stored == "DEEP":
+        # 300 levels: deep enough to reach the layout parser. Far deeper
+        # (3,000) crashes config.load_config's deepcopy before the dashboard is
+        # involved – reported to the lead as a config-layer fault.
+        stored = node = {}
+        for _ in range(300):
+            node["default"] = {}
+            node = node["default"]
+    path = tmp_path / "config.json"
+    try:
+        path.write_text(json.dumps({"dashboard_layout": stored}))
+    except RecursionError:
+        pytest.skip("json cannot even write this depth")
+    before = path.read_bytes()
+    viewer = T.Tui(World(tmp_path), view="dashboard")
+    viewer.dash.local_machine = "m_here"
+    cells = D.frame(viewer, 120, 40)
+    assert any("TEAM" in t for *_r, t, _ in cells)
+    T.layout_reading()
+    assert path.read_bytes() == before
+
+
+def test_a_layout_command_from_the_colon_line_cannot_crash_the_view(tmp_path):
+    """Junk, huge numbers, a panel name full of controls: a refusal line, never an exception."""
+    viewer = T.Tui(World(tmp_path), view="dashboard")
+    viewer.dash.local_machine = "m_here"
+    D.frame(viewer, 120, 40)
+    for command in ("resize team 99%", "resize team 0%", "place " + "x" * 190, "move team left tasks 99%",
+                    "hide team", "hide tasks", "hide since_you_left", "hide health", "hide conversation",
+                    "restore team left conversation 1%", "undo", "merge", "stack team under team"):
+        viewer.handle(ord(":"))
+        for ch in command:
+            viewer.handle(ord(ch))
+        viewer.handle(10)
+        frame = D.frame(viewer, 120, 40)
+        assert all(not _clean(t) for *_r, t, _ in frame)
+
+
+# --- 4. a dead or slow station never freezes the UI thread -----------------------------------
+
+def test_c_against_a_station_that_never_answers_returns_the_ui_at_once(tmp_path, monkeypatch):
+    """The station lookup runs off the UI thread: the key returns in milliseconds and the reason arrives later."""
+    from collab.client import station_ipc
+    gate = threading.Event()
+
+    def hung(cls, session):
+        gate.wait(5)
+        raise station_ipc.StationNotRunning(session)
+
+    monkeypatch.setattr(station_ipc.StationClient, "connect", classmethod(hung))
+    monkeypatch.setattr("collab.peers.machine_id", lambda: "m_here")
+    world = World(tmp_path)
+    world.snapshot["participants"][1]["machine_id"] = "m_here"
+    viewer = T.Tui(world, view="dashboard")
+    viewer.dash.selected = "p_evil"
+    started = time.monotonic()
+    viewer.handle(ord("c"))
+    assert time.monotonic() - started < 0.2
+    assert "looking up" in viewer.dash.notice
+    gate.set()
+    deadline = time.monotonic() + 3
+    while "no station" not in viewer.dash.notice and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert "no station is running" in viewer.dash.notice
+
+
+# --- 5. idle cost ---------------------------------------------------------------------------
+
+def test_an_idle_dashboard_spends_almost_nothing_over_ten_seconds(tmp_path, monkeypatch):
+    """Forty frames at the viewer's 4 Hz with nothing changing, measured with getrusage.
+
+    Measured here (WSL2, 2026-12-17, two runs): 0.015–0.018 s of CPU over
+    10 s – 0.15–0.18% of a core – with the 8-participant-free fake world and a
+    fake window. The bound is the plan's 1.0% of a core (4.13). The real
+    viewer, with curses and the daemon's file reads, measured 0.4% by
+    execution (test_the_dashboard_answers_the_five_questions).
+    """
+    import curses
+    monkeypatch.setattr(curses, "color_pair", lambda n: 0)
+    viewer = T.Tui(World(tmp_path), view="dashboard")
+    viewer.dash.local_machine = "m_here"
+    window = Window(40, 120)
+    D.draw(viewer, window, 40, 120)                     # the first frame builds; the rest must not
+    before = resource.getrusage(resource.RUSAGE_SELF)
+    started = time.monotonic()
+    for _ in range(40):
+        window.cells.clear()
+        D.draw(viewer, window, 40, 120)
+        time.sleep(0.25)
+    after = resource.getrusage(resource.RUSAGE_SELF)
+    cpu = (after.ru_utime - before.ru_utime) + (after.ru_stime - before.ru_stime)
+    share = cpu / (time.monotonic() - started)
+    assert share <= 0.01, f"{cpu:.4f} s of CPU in {time.monotonic() - started:.1f} s ({share:.3%} of a core)"

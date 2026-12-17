@@ -204,6 +204,8 @@ class LayoutRecord:
             raise LayoutError("dashboard_layout: must be an object")
         try:
             size = len(json.dumps(data))
+        except RecursionError as exc:
+            raise LayoutError("dashboard_layout: nested too deeply to be a layout") from exc
         except (TypeError, ValueError) as exc:
             raise LayoutError(f"dashboard_layout: not plain JSON ({exc})") from exc
         if size > MAX_RECORD_BYTES:

@@ -37,6 +37,24 @@ def display_label(value: object) -> str:
     return display_text(value).replace("\n", "\\n")
 
 
+#: Line and paragraph separators are not category C, so `display_text` keeps
+#: them – but a terminal or a pane may end a line at either, which is the one
+#: thing a one-line label must never do.
+_SEPARATORS = {"\u2028": "\\u2028", "\u2029": "\\u2029"}
+
+
+def display_line(value: object) -> str:
+    """`display_label`, and no Unicode line or paragraph separator either.
+
+    For every string a dashboard draws on ONE row: a peer's name, a session
+    title, a batch name, a task title, a notice that quotes any of them.
+    """
+    text = display_label(value)
+    for raw, shown in _SEPARATORS.items():
+        text = text.replace(raw, shown)
+    return text
+
+
 def hub_lines(value: object, width: int) -> list[str]:
     """Repeat the origin even across long URLs and wide-character wrapping.
 

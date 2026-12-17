@@ -79,8 +79,8 @@ def visible(ctx: Context) -> list[Any]:
 
 def fit(text: str, width: int) -> str:
     from ...columns import clip
-    from ...terminal_text import display_label
-    return clip(display_label(text), max(width, 0))
+    from ...terminal_text import display_line
+    return clip(display_line(text), max(width, 0))
 
 
 def render(name: str, ctx: Context, width: int, height: int) -> list[Line]:

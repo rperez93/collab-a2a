@@ -684,6 +684,5 @@ def _stranger() -> str:
 
 def _fit(text: str, width: int) -> str:
     """One row: control characters neutralised, cut to the pane in COLUMNS."""
-    from ..terminal_text import display_text
-    clean = display_text(text).replace("\n", " ")
-    return _clip(clean, width - 1)
+    from ..terminal_text import display_line
+    return _clip(display_line(text), width - 1)

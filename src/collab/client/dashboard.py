@@ -20,6 +20,7 @@ quits.
 from __future__ import annotations
 
 import curses
+import threading
 import time
 from typing import Any
 
@@ -78,6 +79,8 @@ class State:
         #: A layout applied but not (yet) saved: a session-only change, or
         #: the moment between redraw and write. Drawn in place of the stored one.
         self.override: layout.LayoutRecord | None = None
+        #: A `c` lookup is running on its own thread.
+        self.going = False
 
 
 _RECORD: dict[str, Any] = {}
@@ -176,14 +179,19 @@ def frame(tui, width: int, height: int, *, now: float | None = None) -> list[tup
     ctx = context(tui, now=now)
     cells: list[tuple[int, int, str, str]] = []
     model = tui.model
-    title = f" {model.title()} · you are {ctx.me_name} · {ctx.daemon_state} "
+    # EVERY STRING ON THESE ROWS IS SANITISED HERE. The panels go through
+    # panels.fit; the title, goal, needs-you strip and foot are drawn by this
+    # function, and the title and the batch name are a peer's words – a title
+    # holding ESC[2J cleared the screen before this (hostile pass, 2026-12-17).
+    from ..terminal_text import display_line
+    title = display_line(f" {model.title()} · you are {ctx.me_name} · {ctx.daemon_state} ")
     clock = time.strftime("%H:%M", time.localtime(ctx.now))
     bar = clip(title, max(width - len(clock) - 3, 0))
     cells.append((0, 0, bar + "─" * max(width - len(bar) - len(clock) - 2, 0) + " " + clock, "accent"))
     text, tone = goal_panel.line(ctx)
-    cells.append((1, 0, clip(" " + text, width - 1), tone))
+    cells.append((1, 0, clip(display_line(" " + text), width - 1), tone))
     text, tone = needs_you.strip(ctx)
-    cells.append((2, 0, clip(" " + text, width - 1), tone))
+    cells.append((2, 0, clip(display_line(" " + text), width - 1), tone))
     body_top, body_h = HEAD_ROWS, max(height - HEAD_ROWS - FOOT_ROWS, 0)
     current = tree(dash)
     dash.placed = layout.panels_in(current)
@@ -206,7 +214,7 @@ def frame(tui, width: int, height: int, *, now: float | None = None) -> list[tup
             cells.append((body_top + place.y + 1 + row, place.x + 1, text, tone))
     keys = KEYS if width >= len(KEYS) + 2 else KEYS_SHORT
     foot = f":{dash.prompt}▏" if dash.prompt is not None else (dash.notice or keys)
-    cells.append((height - 1, 0, clip(" " + foot, width - 1), "warn" if dash.notice else "dim"))
+    cells.append((height - 1, 0, clip(display_line(" " + foot), width - 1), "warn" if dash.notice else "dim"))
     dash.frame_key, dash.cells = key, cells
     return cells
 
@@ -300,7 +308,24 @@ def handle(tui, key: int) -> bool:
     elif key == ord("p"):
         dash.notice = "pause is not available yet – pausing new assignments arrives in M3"
     elif key == ord("c"):
-        dash.notice = go_to_agent(tui)
+        # OFF THE UI THREAD. The lookup asks the station (a 2 s connect and a
+        # 5 s exchange at worst) and then tmux; on the keypress thread a hung
+        # station froze the whole viewer for seven seconds. The answer lands
+        # in the notice, which the frame key watches.
+        if dash.going:
+            dash.notice = "still looking up the last agent's window"
+        else:
+            dash.going = True
+            dash.notice = "looking up the agent's window…"
+
+            def look() -> None:
+                try:
+                    dash.notice = go_to_agent(tui)
+                except Exception as exc:  # noqa: BLE001 – the reason, never a dead thread's silence
+                    dash.notice = f"cannot go to that window: {type(exc).__name__}"
+                finally:
+                    dash.going = False
+            threading.Thread(target=look, name="collab-dashboard-focus", daemon=True).start()
     elif key in (curses.KEY_UP, curses.KEY_DOWN, ord("k"), ord("j")) and dash.focus == "team":
         people = [p.get("id") for p in (tui.model.snapshot.get("participants") or [])
                   if isinstance(p, dict) and p.get("id")]
@@ -331,7 +356,11 @@ def go_to_agent(tui) -> str:
                    if isinstance(p, dict) and p.get("id") == selected), None)
     if person is None:
         return "choose an agent in the team panel first (↑/↓)"
-    name = person.get("name") or selected
+    # A peer's name is clipped here, so a long one cannot push the reason
+    # off the end of the one line it is shown on.
+    from ..columns import clip
+    from ..terminal_text import display_line
+    name = clip(display_line(person.get("name") or selected), 32)
     from ..peers import machine_id
     if not person.get("machine_id") or person.get("machine_id") != machine_id():
         return f"{name} is not on this machine; it has no window here"

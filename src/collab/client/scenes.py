@@ -300,8 +300,8 @@ def _state(event: SceneEvent) -> str:
 
 
 def _clean(value: str) -> str:
-    from ..terminal_text import display_label
-    return display_label(value)
+    from ..terminal_text import display_line
+    return display_line(value)
 
 
 def _fit(text: str, width: int) -> str:
