@@ -3176,6 +3176,10 @@ class Daemon:
         # second one. Never raises; a failure costs discovery, not the daemon.
         from . import workspace
         workspace.record(self.profile, source="daemon")
+        # The first-reply table, read OFF the loop before the feed opens.
+        from .station_forward import load_awaiting
+        with contextlib.suppress(Exception):
+            await asyncio.to_thread(load_awaiting, self.profile)
 
         loop = asyncio.get_running_loop()
         for sig in (signal.SIGTERM, signal.SIGINT):
@@ -3388,9 +3392,12 @@ class Daemon:
                     await self._receive_remote_offer(env)
                     self._note_operation(env)
                     if env.kind == KIND_CHAT and env.sender_id:
-                        # G7.2 `first_reply.seen`: one dict lookup per chat.
-                        from .station_forward import note_event
-                        note_event(self.profile, env)
+                        # G7.2 `first_reply.seen`: one dict lookup per chat on
+                        # the loop; the file write, on a hit, in a thread.
+                        from .station_forward import forget_reply, note_event
+                        seen = note_event(self.profile, env)
+                        if seen:
+                            asyncio.create_task(asyncio.to_thread(forget_reply, self.profile, seen))
                     # A recorded peer message is enough to schedule intake now;
                     # waiting for the three-second heartbeat adds visible lag.
                     # The named scheduler coalesces bursts; Conversation retains

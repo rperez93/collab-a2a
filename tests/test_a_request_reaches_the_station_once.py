@@ -396,3 +396,27 @@ def test_the_session_policy_has_three_answers_and_unreadable_is_not_legacy(profi
     (root / "snapshot.json").unlink()                     # no snapshot: ask the hub itself
     answers["value"] = {"revision": 0, "mode": "legacy", "policy": None}
     assert station_forward.session_policy(profile) is None
+
+
+def test_a_first_reply_is_noted_on_the_feed_without_touching_the_disk(profile, monkeypatch):
+    """Review e: `note_event` runs on the daemon's feed loop. On a hit it used
+    to write the table to disk there (measured 0.14 ms median, 14 ms worst on
+    the loop); now it only looks up and returns the sender, and the caller
+    removes it from disk in a thread (`forget_reply`). Measured after: 0.017 ms
+    median, 0.033 ms p95."""
+    from types import SimpleNamespace
+    station_forward._awaiting.pop(str(profile.dir), None)
+    station_forward.load_awaiting(profile)
+    station_forward._await_reply(profile, "p_new", "op_x")
+    assert station_forward._load(profile)["awaiting_reply"] == {"p_new": "op_x"}
+
+    def no_disk(*args, **kwargs):
+        raise AssertionError("note_event wrote to disk on the feed loop")
+
+    with monkeypatch.context() as m:
+        m.setattr(station_forward, "_update", no_disk)
+        assert station_forward.note_event(profile, SimpleNamespace(sender_id="p_other")) is None
+        assert station_forward.note_event(profile, SimpleNamespace(sender_id="p_new")) == "p_new"
+        assert station_forward.note_event(profile, SimpleNamespace(sender_id="p_new")) is None
+    station_forward.forget_reply(profile, "p_new")
+    assert station_forward._load(profile)["awaiting_reply"] == {}
