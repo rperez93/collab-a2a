@@ -71,7 +71,8 @@ from .events import event_stream
 from .executor import CollabAgentExecutor, OneShotRequestHandler
 from .hub import Hub
 from .roster_transport import roster_response
-from .store import ArchivedProject, Store, UnknownProject, TaskClaimConflict
+from .store import (ArchivedProject, PolicyChanged, Store, UnknownProject,
+                    TaskClaimConflict)
 
 #: How often to confirm the tunnel is still forwarding.
 TUNNEL_CHECK_SECONDS = 15.0
@@ -206,10 +207,20 @@ def _permit(store, user, action: str, subject: dict[str, Any] | None = None) -> 
     its rule — so calling this costs an old session nothing but one read.
     """
     from .permissions import Actor, allowed
+    policy = store.policy()
     decision = allowed(action, Actor(user.id, is_host=getattr(user, "is_host", False)),
-                       store.policy(), subject)
+                       policy, subject)
     if not decision:
         raise HTTPException(status_code=403, detail=f"{decision.reason} ({decision.code})")
+    # The revision decided under, for the write to check again inside its
+    # own lock (`Store._require_policy`).
+    return policy
+
+
+def _policy_changed(exc) -> HTTPException:
+    return HTTPException(status_code=409, detail=(
+        f"the session's policy changed while this was being decided (now revision "
+        f"{exc.current}); refresh and try again (policy_changed)"))
 
 
 def tunnel_worth_recording(changed: bool, serving: int,
@@ -283,6 +294,10 @@ def create_app(
     # Capabilities at connection time (S2.1). See `server/capabilities.py`.
     from .capabilities import install as install_capabilities
     install_capabilities(app, hub, store, _require)
+    # Mode and policy changes, proved by a human gesture (S2.9). After the
+    # approval routes, whose store (`app.state.approvals`) they consume.
+    from .policy_routes import install as install_policy_routes
+    install_policy_routes(app, hub, store, session_id, _require)
     from .approval_alarms import install as install_approval_alarms
     app.state.approval_alarm_wake = install_approval_alarms(app, hub, app.state.approvals)
 
@@ -733,7 +748,8 @@ def create_app(
         _require(request)
         return {"tasks": store.tasks(open_only=open_only)}
 
-    async def _report(user, existing: dict[str, Any], body: dict[str, Any]) -> dict[str, Any]:
+    async def _report(user, existing: dict[str, Any], body: dict[str, Any],
+                      policy) -> dict[str, Any]:
         """`complete` by the owner in a shared or single session: a REPORT.
 
         The task stays WORKING with a `review` awaiting an independent check
@@ -746,7 +762,9 @@ def create_app(
             record = await asyncio.to_thread(
                 store.report_task, task_id, by_id=user.id, by_name=user.name,
                 expected_updated_at=existing["updated_at"], evidence=evidence[:16],
-                note=clip(str(body.get("note") or ""), MAX_TITLE))
+                note=clip(str(body.get("note") or ""), MAX_TITLE), expected_policy=policy.revision)
+        except PolicyChanged as exc:
+            raise _policy_changed(exc) from None
         except TaskClaimConflict as conflict:
             raise HTTPException(status_code=409, detail=str(conflict))
         others = [p for p in store.participants() if p.id != user.id]
@@ -782,15 +800,17 @@ def create_app(
             raise HTTPException(status_code=409, detail=(
                 f"{task_id} has no report awaiting verification (nothing_reported)"))
         from .permissions import Actor, may_verify
-        decision = may_verify(Actor(user.id, is_host=user.is_host), store.policy(),
-                              existing, review)
+        policy = store.policy()
+        decision = may_verify(Actor(user.id, is_host=user.is_host), policy, existing, review)
         if not decision:
             raise HTTPException(status_code=403, detail=f"{decision.reason} ({decision.code})")
         note = clip(str(body.get("note") or ""), MAX_TITLE)
         try:
             record = await asyncio.to_thread(
                 store.verify_task, task_id, by_id=user.id, verified=result == "verified",
-                revision=float(revision), note=note)
+                revision=float(revision), note=note, expected_policy=policy.revision)
+        except PolicyChanged as exc:
+            raise _policy_changed(exc) from None
         except TaskClaimConflict as conflict:
             raise HTTPException(status_code=409, detail=str(conflict))
         await hub.publish(Envelope(
@@ -960,7 +980,7 @@ def create_app(
                     f"{task_id} changed since revision {body['revision']}; refresh the "
                     "board and report against the current one (stale_revision)"))
             if action == "complete":
-                return await _report(user, existing, body)
+                return await _report(user, existing, body, policy)
 
         # THE PROJECT IS CHECKED BY THE STORE, INSIDE THE WRITE'S LOCK, and
         # not here. Checking here and then awaiting leaves a window in which a
@@ -1000,7 +1020,10 @@ def create_app(
                 claim_owner_id=user.id if action == "claim" and not accepting else None,
                 expected_updated_at=existing["updated_at"] if action != "propose" else None,
                 project=(project or None) if action == "propose" else project,
+                expected_policy=policy.revision,
             )
+        except PolicyChanged as exc:
+            raise _policy_changed(exc) from None
         except TaskClaimConflict as conflict:
             raise HTTPException(status_code=409, detail=str(conflict))
         except UnknownProject as gone:
@@ -1384,7 +1407,7 @@ def create_app(
             raise HTTPException(status_code=400, detail=f"unknown action {action!r}")
         # A batch fixes what the shared figure counts: setting the goal's
         # scope, which in single-orchestrator mode is the orchestrator's.
-        _permit(store, user, "goal.change")
+        decided = _permit(store, user, "goal.change")
 
         if action == "start":
             name = clip(str(body.get("name") or ""), MAX_TITLE)
@@ -1396,8 +1419,12 @@ def create_app(
             # saw the same figure — the one thing this feature exists to
             # prevent. The store refuses the insert as well, so a genuine race
             # between two agents loses here rather than slipping past a check.
-            record = await asyncio.to_thread(
-                store.add_batch, new_id("B"), name=name, opened_by=user.name)
+            try:
+                record = await asyncio.to_thread(
+                    store.add_batch, new_id("B"), name=name, opened_by=user.name,
+                    expected_policy=decided.revision)
+            except PolicyChanged as exc:
+                raise _policy_changed(exc) from None
             if record is None:
                 # LOOK, RATHER THAN ASSUME. Every constraint on that table
                 # raises the same IntegrityError, so «refused» is not by itself
@@ -1426,7 +1453,11 @@ def create_app(
                     detail=(f"no such batch {batch_id!r}" if batch_id
                             else "no batch is open"),
                 )
-            record = await asyncio.to_thread(store.close_batch, str(current["id"]))
+            try:
+                record = await asyncio.to_thread(store.close_batch, str(current["id"]),
+                                                 expected_policy=decided.revision)
+            except PolicyChanged as exc:
+                raise _policy_changed(exc) from None
             if record is None:
                 # This call closed nothing — it was already closed, here or by
                 # somebody else a moment ago. Answering 200 published «closed

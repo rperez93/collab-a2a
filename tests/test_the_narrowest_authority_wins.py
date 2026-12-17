@@ -188,3 +188,150 @@ def test_a_legacy_session_has_no_envelope_to_apply(client, session, member):
     for _ in range(3):
         assert client.post("/ext/collab/v1/ops", headers=_headers(member["token"]),
                            json=_launch()).status_code == 200
+
+
+# --- changing the mode: a human gesture, bound to the exact operation ---------
+
+from test_approval_store import proof, signer, spki  # noqa: E402,F401  (fixtures)
+
+APPROVAL = "/ext/collab/v1/approval"
+
+
+def _enrol(client, session, token, key, credential="hello.key"):
+    """Enrol a strong-approval key for `token`, and let its cool-down pass."""
+    headers = _headers(token)
+    begin = client.post(APPROVAL + "/enrol/begin", headers=headers, json={"method": "hello"}).json()
+    r = client.post(APPROVAL + "/enrol/finish", headers=headers, json={
+        "challenge_id": begin["challenge_id"], "credential_id": credential, "algorithm": -257,
+        "public_key_spki": spki(key), "proof": proof(key, begin)})
+    assert r.status_code == 200, r.text
+
+
+def _approve(client, token, key, request_id, credential="hello.key") -> str:
+    """The human's gesture: a challenge signed with the enrolled key."""
+    headers = _headers(token)
+    path = f"{APPROVAL}/requests/{request_id}"
+    c = client.post(path + "/challenge", headers=headers, json={"credential_id": credential})
+    assert c.status_code == 200, c.text
+    c = c.json()
+    r = client.post(path + "/approve", headers=headers, json={
+        "challenge_id": c["challenge_id"], "credential_id": credential, "proof": proof(key, c)})
+    assert r.status_code == 200, r.text
+    return r.json()["receipt"]
+
+
+def _mode_op(mode: str, revision: int, orchestrator: str = "") -> dict:
+    body = {"mode": mode, **({"orchestrator": orchestrator} if orchestrator else {})}
+    return {"op_id": schema.new_op_id(), "kind": "mode.set", "session": "s_test",
+            "expected_revision": revision, "body": body}
+
+
+@pytest.fixture()
+def clock(session):
+    """The approval store's clock, moved past a new key's cool-down on demand."""
+    import time as real_time
+    now = [real_time.time()]
+    session["app"].state.approvals.clock = lambda: now[0]
+    return now
+
+
+def test_without_an_approval_surface_the_change_is_refused_and_says_why(
+        client, session, member):
+    """Headless Linux, WSL without the Hello bridge: no key, no gesture. The
+    refusal names what is missing — never a prompt, never a flag."""
+    _set(session)
+    r = client.post("/ext/collab/v1/policy/prepare", headers=_headers(member["token"]),
+                    json={"op": _mode_op("single", 1, member["id"])})
+    assert r.status_code == 409
+    detail = r.json()["detail"]
+    assert detail["code"] == "no_approval_surface"
+    assert "collab consent enrol" in detail["detail"] and "WSL" in detail["detail"]
+
+
+def test_an_approved_mode_change_writes_a_revision_set_by_its_approver(
+        client, session, member, signer, clock):
+    _set(session)
+    host = session["store"].participant_for_token(session["host_token"])
+    _enrol(client, session, session["host_token"], signer)
+    clock[0] += 601
+    op = _mode_op("single", 1, member["id"])
+    prepared = client.post("/ext/collab/v1/policy/prepare", headers=_headers(session["host_token"]),
+                           json={"op": op})
+    assert prepared.status_code == 200, prepared.text
+    assert prepared.json()["op_digest"] == schema.digest(op)
+    receipt = _approve(client, session["host_token"], signer, prepared.json()["request_id"])
+    done = client.post("/ext/collab/v1/policy", headers=_headers(session["host_token"]), json={
+        "op": op, "approval_request_id": prepared.json()["request_id"], "receipt": receipt})
+    assert done.status_code == 200, done.text
+    policy = session["store"].policy()
+    assert (policy.mode, policy.revision, policy.orchestrator_id, policy.set_by) == \
+        ("single", 2, member["id"], host.id)
+    assert policy.extra["approved"]["op_digest"] == schema.digest(op)
+    current = client.get("/ext/collab/v1/policy", headers=_headers(member["token"])).json()
+    assert current["revision"] == 2 and current["mode"] == "single"
+
+
+def test_a_receipt_for_one_change_does_not_buy_another(client, session, member, signer, clock):
+    """Approve «single, bob orchestrates»; submit «single, the host
+    orchestrates» with that receipt. The digests differ, so it is refused."""
+    _set(session)
+    host = session["store"].participant_for_token(session["host_token"])
+    _enrol(client, session, session["host_token"], signer)
+    clock[0] += 601
+    approved_op = _mode_op("single", 1, member["id"])
+    prepared = client.post("/ext/collab/v1/policy/prepare", headers=_headers(session["host_token"]),
+                           json={"op": approved_op}).json()
+    receipt = _approve(client, session["host_token"], signer, prepared["request_id"])
+    swapped = {**approved_op, "body": {"mode": "single", "orchestrator": host.id}}
+    r = client.post("/ext/collab/v1/policy", headers=_headers(session["host_token"]), json={
+        "op": swapped, "approval_request_id": prepared["request_id"], "receipt": receipt})
+    assert r.status_code == 403 and r.json()["detail"]["code"] == "receipt_binding"
+    assert session["store"].policy().revision == 1
+
+
+def test_a_change_decided_against_an_old_revision_is_refused(client, session, member):
+    _set(session)
+    _set(session)
+    r = client.post("/ext/collab/v1/policy/prepare", headers=_headers(member["token"]),
+                    json={"op": _mode_op("shared", 1)})
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "stale_policy"
+
+
+def test_only_the_human_who_set_single_mode_may_change_it(client, session, member):
+    host = session["store"].participant_for_token(session["host_token"])
+    session["store"].set_policy("single", orchestrator_id=member["id"], set_by=host.id)
+    r = client.post("/ext/collab/v1/policy/prepare", headers=_headers(member["token"]),
+                    json={"op": _mode_op("shared", 1)})
+    assert r.status_code == 403 and r.json()["detail"]["code"] == "human_required"
+
+
+def test_a_legacy_session_is_upgraded_only_by_its_hosts_human(client, session, member):
+    assert session["store"].policy().mode == "legacy"
+    r = client.post("/ext/collab/v1/policy/prepare", headers=_headers(member["token"]),
+                    json={"op": _mode_op("shared", 0)})
+    assert r.status_code == 403 and r.json()["detail"]["code"] == "human_required"
+
+
+def test_a_policy_change_between_the_check_and_the_write_refuses_the_write(
+        client, session, member, monkeypatch):
+    """The race a mode route makes possible: the route checks under revision
+    1, the policy moves to 2, the write lands. It must not — the write checks
+    the revision again inside its own lock."""
+    from collab.server.store import PolicyChanged
+    _set(session)
+    store = session["store"]
+    stale = store.policy()
+    store.set_policy("single", orchestrator_id=member["id"], set_by="test")   # revision 2
+    with monkeypatch.context() as patched:
+        patched.setattr(store, "policy", lambda: stale)                       # the route's view
+        r = client.post("/ext/collab/v1/tasks", headers=_headers(member["token"]),
+                        json={"action": "propose", "title": "raced"})
+        assert r.status_code == 409 and "policy_changed" in r.json()["detail"]
+        ops = client.post("/ext/collab/v1/ops", headers=_headers(member["token"]), json=_launch())
+        assert ops.status_code == 409 and ops.json()["detail"]["code"] == "policy_changed"
+        batch = client.post("/ext/collab/v1/batch", headers=_headers(member["token"]),
+                            json={"action": "start", "name": "raced"})
+        assert batch.status_code == 409
+    with pytest.raises(PolicyChanged):
+        store.upsert_task("T_x", title="x", state="TASK_STATE_SUBMITTED", owner=None,
+                          room=None, created_by="bob", expected_policy=1)

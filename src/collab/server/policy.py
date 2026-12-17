@@ -77,7 +77,7 @@ _LAYER = record({
     "needs_human": many(choice(*HUMAN_TAGS), len(HUMAN_TAGS)),
     "limits": record({name: integer(0, ceiling) for name, ceiling in LIMITS.items()}),
     "escalate": record({"after_failed_reassignments": integer(0, 99),
-                        "on_unknown_capacity": choice("ask_human", "send_small_budget", "defer")}),
+                        "on_unknown_capacity": choice("ask_human", "small_budget")}),
     "stop": many(choice(*STOP_CONDITIONS), len(STOP_CONDITIONS)),
     "paused": flag,
 })

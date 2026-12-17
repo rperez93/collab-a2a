@@ -50,7 +50,8 @@ from starlette.requests import ClientDisconnect
 from ..orchestration_schema import (MAX_OP_BYTES, Invalid, digest as op_digest,
                                     validate)
 from ..protocol import DEFAULT_ROOM, EXT_PREFIX, KIND_OP, Envelope
-from .store import OperationConflict, OperationExpired, OperationLedgerFull
+from .store import (OperationConflict, OperationExpired, OperationLedgerFull,
+                    PolicyChanged)
 
 #: The whole request body. Twice the schema's cap on the cleaned operation,
 #: because what arrives is not yet canonical — a client may indent it, or spell
@@ -250,6 +251,7 @@ def install(app, hub, store, session_id: str, require) -> None:
             raise Refused(429, "rate_limited",
                           f"too many operations from this participant; send the same "
                           f"op again in {wait} s", retry_after=wait)
+        decided = await asyncio.to_thread(store.policy)
         if op["kind"] in REQUESTS:
             # Who may ask, by session mode (4.3 «Request a launch or wake»):
             # anyone in shared mode, the orchestrator in single mode. The
@@ -257,7 +259,7 @@ def install(app, hub, store, session_id: str, require) -> None:
             from .permissions import OPERATION_ACTIONS, Actor, allowed
             decision = allowed(OPERATION_ACTIONS[op["kind"]],
                                Actor(user.id, is_host=getattr(user, "is_host", False)),
-                               store.policy())
+                               decided)
             if not decision:
                 raise Refused(403, decision.code, decision.reason)
         # THE SESSION POLICY, the hub's one of the three layers (S2.9). The
@@ -285,7 +287,14 @@ def install(app, hub, store, session_id: str, require) -> None:
             outcome, created = await hub.publish_operation(
                 env, op=op, issuer_id=user.id, digest=op_digest(op),
                 expires_at=now + op["ttl_seconds"],
-                check=lambda db: owning_machine(db, op, user.id, now))
+                check=lambda db: (store._require_policy(decided.revision),
+                                  owning_machine(db, op, user.id, now))[1])
+        except PolicyChanged as exc:
+            # Checked inside the commit: a mode change landing between the
+            # permission check above and this write refuses the write.
+            raise Refused(409, "policy_changed",
+                          f"the session's policy is now revision {exc.current}; check "
+                          "again and resend") from None
         except OperationExpired:
             # Its record is gone, so this cannot be answered as a retry — and
             # must not be recorded as new, which would execute it again.

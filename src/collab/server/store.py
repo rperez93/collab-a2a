@@ -82,6 +82,17 @@ class OperationConflict(Exception):
         super().__init__(op_id)
         self.op_id = op_id
 
+class PolicyChanged(Exception):
+    """The session's policy moved between a route's permission check and its
+    write. Raised INSIDE the write's lock, so a mode change can never land
+    between the two and leave an action applied under rules that no longer
+    hold (4.3 «Mode changes»)."""
+
+    def __init__(self, current: int) -> None:
+        super().__init__(current)
+        self.current = current
+
+
 class TaskClaimConflict(ValueError):
     """A competing claim or completion won before this write acquired the lock."""
 
@@ -967,6 +978,16 @@ class Store:
 
     # --- session policy ---------------------------------------------------------
 
+    def _require_policy(self, expected: int | None) -> None:
+        """Inside a held lock: refuse unless the policy is still at `expected`.
+        None means the caller checked nothing and asks nothing."""
+        if expected is None:
+            return
+        current = int(self._db.execute(
+            "SELECT COALESCE(MAX(revision), 0) FROM session_policy").fetchone()[0])
+        if current != expected:
+            raise PolicyChanged(current)
+
     def policy(self):
         """The session's current policy; `Policy()` (legacy) when it has none."""
         from .permissions import Policy
@@ -1593,7 +1614,8 @@ class Store:
                     join_open_batch: bool = False, claim_owner: str | None = None,
                     owner_id: str | None = None, claim_owner_id: str | None = None,
                     expected_updated_at: float | None = None,
-                    project: str | None = None) -> dict[str, Any]:
+                    project: str | None = None,
+                    expected_policy: int | None = None) -> dict[str, Any]:
         """Create or update one task.
 
         `join_open_batch` resolves the open batch HERE, inside the same lock as
@@ -1606,6 +1628,7 @@ class Store:
         """
         now = time.time()
         with self._lock:
+            self._require_policy(expected_policy)
             # INSIDE THE LOCK, with the write. See `UnknownProject`: a check
             # the caller made before awaiting is a check about a moment that
             # has passed.
@@ -1705,7 +1728,7 @@ class Store:
 
     def report_task(self, task_id: str, *, by_id: str, by_name: str,
                     expected_updated_at: float, evidence: list[Any] | None = None,
-                    note: str = "") -> dict[str, Any]:
+                    note: str = "", expected_policy: int | None = None) -> dict[str, Any]:
         """The owner says the task is done. It stays WORKING, awaiting an
         independent verification of exactly this revision.
 
@@ -1714,6 +1737,7 @@ class Store:
         does not move — a report is a claim about the work, not a check of it.
         """
         with self._lock:
+            self._require_policy(expected_policy)
             row = self._db.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone()
             if row is None or row["updated_at"] != expected_updated_at:
                 raise TaskClaimConflict("Task changed; refresh the board before retrying")
@@ -1732,7 +1756,7 @@ class Store:
         return self.get_task(task_id)
 
     def verify_task(self, task_id: str, *, by_id: str, verified: bool, revision: float,
-                    note: str = "") -> dict[str, Any]:
+                    note: str = "", expected_policy: int | None = None) -> dict[str, Any]:
         """Settle a report: VERIFIED completes the task, REJECTED sends it back
         to WORKING with the note and clears the report.
 
@@ -1744,6 +1768,7 @@ class Store:
         their own report, which no rule may allow.
         """
         with self._lock:
+            self._require_policy(expected_policy)
             row = self._db.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone()
             review = self._db.execute("SELECT * FROM task_reviews WHERE task_id=?",
                                       (task_id,)).fetchone()
@@ -2199,7 +2224,8 @@ class Store:
     # every client run the same lines over the same counts. See that module for
     # why the figure is counted rather than reported.
 
-    def add_batch(self, batch_id: str, *, name: str, opened_by: str) -> dict[str, Any] | None:
+    def add_batch(self, batch_id: str, *, name: str, opened_by: str,
+                  expected_policy: int | None = None) -> dict[str, Any] | None:
         """Open a batch, or return None because one already is.
 
         None rather than an exception reaching the request: two agents opening
@@ -2220,6 +2246,7 @@ class Store:
         happened to commit it — on a quiet hub, indefinitely.
         """
         with self._lock:
+            self._require_policy(expected_policy)
             try:
                 self._db.execute(
                     "INSERT INTO batches (id, name, state, opened_by, opened_at)"
@@ -2267,7 +2294,8 @@ class Store:
                 "SELECT * FROM batches WHERE id=?", (batch_id,)).fetchone()
         return dict(row) if row else None
 
-    def close_batch(self, batch_id: str) -> dict[str, Any] | None:
+    def close_batch(self, batch_id: str, *,
+                    expected_policy: int | None = None) -> dict[str, Any] | None:
         """Close it, or return None because this call closed nothing.
 
         The `AND state='open'` guard already protected `closed_at` from being
@@ -2278,6 +2306,7 @@ class Store:
         statement about now, built out of something that was true before.
         """
         with self._lock:
+            self._require_policy(expected_policy)
             cur = self._db.execute(
                 "UPDATE batches SET state='closed', closed_at=?"
                 " WHERE id=? AND state='open'",
