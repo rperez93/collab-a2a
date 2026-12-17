@@ -2136,6 +2136,8 @@ class Tui:
     #: `Tui.__new__` and set what their case needs, and a draw that read a
     #: missing attribute would lose every frame to the curses.error guard.
     composer = None
+    #: Set when Esc closed the composer over an unsent draft; see handle().
+    _quit_guard = False
 
     def __init__(self, model: Model, view: str = "both",
                  follow_layout: bool = False) -> None:
@@ -3317,6 +3319,16 @@ class Tui:
         composer = self.composer
         if composer is not None and composer.is_open:
             composer.handle(key)
+            # A DRAFT LEFT BEHIND ESC IS ONE KEY FROM BEING LOST. A bare ESC
+            # split from a key sequence can close the composer unasked, and
+            # the `q` the person types next would then quit the viewer and
+            # take the draft with it. So after Esc over a draft, `q` must be
+            # pressed twice; any other key disarms the guard.
+            self._quit_guard = key == 27 and not composer.is_open and bool(composer.text.strip())
+            return True
+        guarded, self._quit_guard = self._quit_guard, False
+        if guarded and key in (ord("q"), ord("Q")):
+            composer.notice = "press q again to quit – the unsent draft is lost when the viewer closes"
             return True
         if key == ord("m"):
             self.open_composer()

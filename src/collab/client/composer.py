@@ -227,15 +227,23 @@ def send_chat(profile, text: str, *, to: str = "", to_id: str = "", room: str = 
 
     Follows ``cli.cmd_send``: the local refusal first, in the hub's own words;
     while a worker is enabled, the exact text goes to its durable outbox
-    instead of racing it; otherwise the hub. Two deliberate differences, both
-    to be shared with `collab send` once the lead extracts one function:
+    instead of racing it; otherwise the hub.
 
-    * a direct message goes BY PARTICIPANT ID (``/messages/by-id``), so the hub
-      delivers to that principal whatever it is called by then; ``collab send``
-      addresses by name;
-    * it posts to the hub's ``/messages`` routes (the same fan-out as A2A
-      SendMessage) through a bounded reader, because their answer carries the
-      sequence number the receipt line shows.
+    THREE DELIBERATE DIFFERENCES FROM ``cmd_send`` – do not «unify» them.
+    ``collab send`` stays on standard A2A ``SendMessage`` by name: that surface
+    is pinned by tests/test_the_a2a_client_surface_is_not_dead_code.py and is
+    what the plan's A2A review (M9) judges, so moving it here is out of scope,
+    and moving this onto it would lose what the composer needs:
+
+    1. a direct message goes BY PARTICIPANT ID (``/messages/by-id``), so the
+       hub delivers to that principal whatever it is called by then – a
+       rename while the draft was open must not redirect it;
+    2. it posts to the hub's ``/messages`` routes (the same fan-out as A2A
+       SendMessage) through ``_post``, a reader bounded in size, total time
+       and silence, because the viewer must not hang or balloon on a bad hub
+       and because that answer carries the sequence number the receipt shows;
+    3. with a worker enabled, «room or direct» is decided by ``to_id``, not by
+       the name, so an id whose name is empty is never queued as a room message.
 
     A failure is told apart from an unknown outcome: a refusal or an
     unreachable hub is «not sent»; a connection lost after the request left

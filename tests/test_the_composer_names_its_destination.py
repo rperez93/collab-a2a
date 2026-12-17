@@ -792,3 +792,30 @@ def test_a_send_waiting_behind_a_slow_one_is_not_settled_as_unknown(tmp_path, mo
         gate.set()
         _settle(composer)
     assert [c["text"] for c in send.calls] == ["first", "second"]
+
+
+def test_after_escape_over_a_draft_q_must_be_pressed_twice(tmp_path):
+    """A stray ESC closes the composer; the next «q» must not quit and lose the draft."""
+    tui = T.Tui(FakeModel(tmp_path))
+    tui.handle(ord("m"))
+    tui.handle(C.TAB)
+    _type(tui.composer, "half written")
+    tui.handle(C.ESC)
+    assert tui.handle(ord("q")) is True                 # first q: warned, not quit
+    assert "press q again" in tui.composer.notice
+    assert tui.handle(ord("q")) is False                # second q: quits
+
+
+def test_the_quit_guard_is_disarmed_by_any_other_key_and_absent_without_a_draft(tmp_path):
+    """The guard covers exactly the key after Esc over a draft, nothing more."""
+    tui = T.Tui(FakeModel(tmp_path))
+    tui.handle(ord("m"))
+    tui.handle(C.TAB)
+    _type(tui.composer, "draft")
+    tui.handle(C.ESC)
+    tui.handle(ord("x"))                                # any key that is not q
+    assert tui.handle(ord("q")) is False
+    empty = T.Tui(FakeModel(tmp_path))
+    empty.handle(ord("m"))
+    empty.handle(C.ESC)
+    assert empty.handle(ord("q")) is False
