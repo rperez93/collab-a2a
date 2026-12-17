@@ -1,0 +1,271 @@
+"""What was added this cycle, run the way a person runs it: from the command line.
+
+Everything pushed for private rooms, report-then-verify, task dependencies,
+the session mode, feedback marks and traces is held by unit tests and by
+fakes at the command line. None of it had been run end to end. This file does:
+a real hub, station and daemons in a private tmux, stub agent CLIs, and the
+`collab` commands a person types – through the M1 World harness
+(`test_an_agent_that_starts_collab_appears_once.World`), imported, not copied.
+
+One module-scoped team: the person types a bare `collab` (one autostarted
+codex stub, one on-demand slot for case 6), and two more people – ann and
+bob – join it from their own state homes with `collab join --local`. Each case
+names the fault it would catch. Where the PRODUCT is wrong the case is a
+strict xfail with the reason, never a bent assertion.
+
+Nothing is killed by pattern: the joined homes are stopped through
+`collab kill --all` and `collab daemon stop`, then the World's own teardown.
+"""
+from __future__ import annotations
+
+import json
+import re
+import secrets
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from test_an_agent_that_starts_collab_appears_once import _world  # noqa: E402  (the M1 harness)
+
+pytestmark = pytest.mark.skipif(
+    not __import__("shutil").which("tmux") or not __import__("shutil").which("git"),
+    reason="needs tmux and git")
+
+TEAM = [{"slot": "builder", "agent": "codex"},
+        {"slot": "helper", "agent": "codex", "launch": "on_demand"}]
+
+#: Text that must never leave the person's own files: the brief (case 6) and
+#: the free-text note (case 5).
+BRIEF = "brief-text-" + secrets.token_hex(6)
+NOTE = "my-own-words-" + secrets.token_hex(6)
+
+
+@pytest.fixture(scope="module")
+def world(tmp_path_factory):
+    w = _world(tmp_path_factory, "added", TEAM)
+    w._cmd = w.window("cmd", "/bin/sh")
+    # TRACES ON BEFORE ANYTHING STARTS (case 6): a writer reads the setting
+    # when it starts, so turning it on afterwards would test nothing.
+    for key in ("diagnostics", "diagnostics_trace"):
+        done = w.collab("config", key, "on")
+        assert done.returncode == 0, done.stdout + done.stderr
+    w.type("main:0", "collab")
+    w.wait(lambda: "nothing has started" in w.screen(), "the preview", 30)
+    w.tmux("send-keys", "-t", "main:0", "Enter")
+    w.wait(lambda: "SINCE YOU LEFT" in w.screen(), "the dashboard", 150)
+    w.wait(lambda: "builder" in w.marked(), "the builder's window", 60)
+    w.session = w.sessions()[0]
+    w.me = w.person()
+    w.people = {}
+    w.facts = {}
+    try:
+        for name in ("ann", "bob"):
+            home = w.root / "people" / name / ".collab"
+            home.mkdir(parents=True)
+            joined = w.collab("join", "--local", w.session, "--name", name, "--home", str(home),
+                              "--no-update-check", home=home)
+            assert joined.returncode == 0, joined.stdout + joined.stderr
+            w.people[name] = home
+        w.wait(lambda: {"ann", "bob"} <= {p["name"] for p in w.roster(w.me)}, "ann and bob on the roster", 30)
+        yield w
+    finally:
+        for home in w.people.values():
+            subprocess.run([str(w.bin / "collab"), "kill", "--all"], env=dict(w.env, COLLAB_HOME=str(home)),
+                           cwd=w.repo, capture_output=True, timeout=60, stdin=subprocess.DEVNULL)
+            for session in sorted((home / "sessions").glob("s_*")):
+                if (session / "daemon.pid").exists():
+                    subprocess.run([str(w.bin / "collab"), "daemon", "stop", "--session", session.name],
+                                   env=dict(w.env, COLLAB_HOME=str(home)), cwd=w.repo,
+                                   capture_output=True, timeout=60, stdin=subprocess.DEVNULL)
+        left = w.teardown()
+        assert not left, f"processes outlived the test: {left}"
+
+
+def run(world, *args, who=None, ok=True):
+    """`collab ARGS` as `who` (None: the person who typed `collab`)."""
+    home = world.me if who is None else world.people[who]
+    done = world.collab(*args, home=home)
+    if ok:
+        assert done.returncode == 0, f"collab {' '.join(args)} → {done.returncode}\n{done.stdout}{done.stderr}"
+    return done
+
+
+def task_id(output: str) -> str:
+    found = re.findall(r"\bT_[0-9a-f]{6,}\b", output)
+    assert found, output
+    return found[0]
+
+
+def tasks(world, who=None) -> dict[str, dict]:
+    data = json.loads(run(world, "task", "list", "--json", who=who).stdout)
+    rows = data.get("tasks", data) if isinstance(data, dict) else data
+    return {t["id"]: t for t in rows}
+
+
+def inbox(world, who=None) -> str:
+    return run(world, "recv", "--peek", "--json", who=who).stdout
+
+
+# ---- 1. private room ----------------------------------------------------------------------
+
+def test_1_a_private_room_is_read_by_its_members_and_by_nobody_else(world):
+    """Catches a private room whose lines, tasks or very name reach a non-member through the
+    commands a person reads with, and a `--private` that silently made an OPEN room (R1)."""
+    made = run(world, "rooms", "--create", "design", "--private", "--member", "ann")
+    assert "design" in made.stdout and "NOT private" not in made.stdout, made.stdout
+    secret = "design-secret-" + secrets.token_hex(4)
+    run(world, "send", "--room", "design", secret)
+    title = "design-task-" + secrets.token_hex(4)
+    run(world, "task", "propose", title, "--room", "design")
+    world.wait(lambda: secret in inbox(world, "ann"), "the line in ann's inbox", 30)
+    # bob is in the session and hears the open room: a marker sent AFTER the
+    # private line, so «bob has caught up» is known before «bob did not get it».
+    marker = "open-marker-" + secrets.token_hex(4)
+    run(world, "send", "--room", "general", marker)
+    world.wait(lambda: marker in inbox(world, "bob"), "the open marker in bob's inbox", 30)
+    assert secret not in inbox(world, "bob")
+    repaired = run(world, "recv", "--repair", "--peek", "--json", who="bob")
+    assert secret not in repaired.stdout, "the hub's history handed bob a private line"
+    assert title in json.dumps(tasks(world, "ann")) and title not in json.dumps(tasks(world, "bob"))
+    assert title not in run(world, "task", "list", who="bob").stdout
+    assert "design" in run(world, "rooms").stdout and "design" in run(world, "rooms", who="ann").stdout
+    assert "design" not in run(world, "rooms", who="bob").stdout
+    taken = run(world, "rooms", "--create", "general", "--private", "--member", "ann", ok=False)
+    assert taken.returncode == 1, taken.stdout + taken.stderr
+    assert "is NOT private" in taken.stdout + taken.stderr
+
+
+# ---- 2. report then verify ----------------------------------------------------------------
+
+def test_2_completing_reports_and_only_someone_else_can_verify(world):
+    """Catches `complete` closing a task on its owner's word alone, an owner verifying their
+    own report, and a verification by someone else that does not close it."""
+    tid = task_id(run(world, "task", "propose", "verify-me-" + secrets.token_hex(3), who="ann").stdout)
+    run(world, "task", "claim", "--id", tid, who="ann")
+    done = run(world, "task", "complete", "--id", tid, who="ann")
+    assert "reported" in done.stdout, done.stdout
+    assert tid in run(world, "task", "list", who="ann").stdout
+    assert tasks(world, "ann")[tid]["state"] != "TASK_STATE_COMPLETED"
+    own = run(world, "task", "verify", "--id", tid, "--result", "verified", who="ann", ok=False)
+    assert own.returncode != 0, own.stdout
+    assert tasks(world, "ann")[tid]["state"] != "TASK_STATE_COMPLETED"
+    run(world, "task", "verify", "--id", tid, "--result", "verified", who="bob")
+    world.wait(lambda: tasks(world, "ann")[tid]["state"] == "TASK_STATE_COMPLETED", "the task to close", 15)
+
+
+# ---- 3. dependencies ----------------------------------------------------------------------
+
+def _line_of(world, tid):
+    return next((ln for ln in run(world, "task", "list", who="ann").stdout.splitlines() if tid in ln), "")
+
+
+def test_3_a_dependent_task_says_what_it_waits_for_until_that_is_verified(world):
+    """Catches a dependency the board does not show, and one it goes on showing after the
+    task it named is verified."""
+    first = task_id(run(world, "task", "propose", "first-" + secrets.token_hex(3), who="ann").stdout)
+    proposed = run(world, "task", "propose", "second-" + secrets.token_hex(3), "--depends-on", first, who="ann")
+    second = task_id(proposed.stdout.replace(first, ""))
+    world.facts["dependency_proposal"] = proposed.stdout
+    assert "waits for" in _line_of(world, second), _line_of(world, second)
+    run(world, "task", "claim", "--id", first, who="ann")
+    run(world, "task", "complete", "--id", first, who="ann")
+    run(world, "task", "verify", "--id", first, "--result", "verified", who="bob")
+    world.wait(lambda: "waits for" not in _line_of(world, second), "the board to stop saying «waits for»", 15)
+
+
+@pytest.mark.xfail(strict=True, reason=(
+    "PRODUCT: the propose answer is the bare task row (Store.upsert_task returns "
+    "`SELECT * FROM tasks`), without the depends_on/blocked/blocked_by fields "
+    "Store.get_task adds, so cli.py's `if task.get(\"blocked\")` after propose never "
+    "prints «waits for»"))
+def test_3b_proposing_a_dependent_task_says_at_once_what_it_waits_for(world):
+    """Catches a proposer told nothing about the dependency they just declared."""
+    assert "waits for" in world.facts["dependency_proposal"], world.facts["dependency_proposal"]
+
+
+# ---- 4. mode --------------------------------------------------------------------------------
+
+def test_4_the_mode_is_shown_and_cannot_be_changed_without_an_approval_surface(world):
+    """Catches a mode change that goes through without a human gesture, and a refusal that
+    still moves the policy revision."""
+    shown = run(world, "mode")
+    found = re.search(r"shared mode · policy revision (\d+)", shown.stdout)
+    assert found, shown.stdout
+    refused = run(world, "mode", "set", "single", ok=False)
+    assert refused.returncode == 1, refused.stdout + refused.stderr
+    assert "no strong-approval key is enrolled" in refused.stdout + refused.stderr
+    assert f"shared mode · policy revision {found.group(1)}" in run(world, "mode").stdout
+
+
+# ---- 5. feedback ----------------------------------------------------------------------------
+
+def test_5_a_feedback_mark_is_listed_drafted_as_the_persons_and_kept_out_of_traces(world):
+    """Catches a mark that is not listed, a draft without the person's note marked as theirs,
+    and a note copied into a trace file."""
+    world.wait(lambda: inbox(world).strip(), "an event in the person's inbox", 30)
+    run(world, "feedback", "slow", "--last", "--note", NOTE)
+    assert "slow" in run(world, "feedback", "list").stdout.lower()
+    draft = run(world, "feedback", "draft").stdout
+    assert "SLOW" in draft and f"Note (yours, free text): «{NOTE}»" in draft, draft
+    traces = [p for p in world.root.rglob("*.jsonl") if "diagnostics" in p.parts]
+    assert traces, "no trace files to check"
+    leaked = [str(p) for p in traces if NOTE in p.read_text(errors="replace")]
+    assert not leaked, f"the person's note was written into trace files: {leaked}"
+
+
+@pytest.mark.xfail(strict=True, reason=(
+    "PRODUCT: `collab issue draft` crashes – cli.py _issue_header computes "
+    "`time.time() - began` with `began` from exclusive.parse(pid file), a str: "
+    "TypeError: unsupported operand type(s) for -: 'float' and 'str'"))
+def test_5b_the_issue_draft_carries_the_feedback_section(world):
+    """Catches an issue draft that fails, or that leaves out the person's marks."""
+    issue = run(world, "issue", "draft")
+    text = issue.stdout
+    written = re.findall(r"(/\S+\.md)", text)
+    if written and Path(written[-1]).exists():
+        text += Path(written[-1]).read_text()
+    assert "Feedback: SLOW" in text, text[-2000:]
+
+
+# ---- 6. traces ------------------------------------------------------------------------------
+
+def test_6_a_launch_is_reported_successful_and_the_export_carries_no_brief(world):
+    """Catches a launch whose operation has no successful outcome in the report, and a
+    brief copied into the report or the export."""
+    op = world.facts["op"] = "op_" + secrets.token_hex(16)
+    brought = world.shell("bring", "--slot", "helper", "--request", op, BRIEF, home=world.me)
+    assert brought.returncode == 0, brought.stdout
+    world.wait(lambda: (m := world.marked().get("helper")) and m.get("stamp"), "the helper's window", 120)
+    report = run(world, "logs", "report")
+    found = re.search(r"Operations (\d+) \(success (\d+), failed (\d+)", report.stdout)
+    assert found and int(found.group(2)) >= 1, report.stdout
+    out = world.root / "export.jsonl"
+    run(world, "logs", "export", "-o", str(out))
+    exported = out.read_text()
+    assert BRIEF not in exported and BRIEF not in report.stdout
+    traced = [str(p) for p in world.root.rglob("*.jsonl")
+              if "diagnostics" in p.parts and BRIEF in p.read_text(errors="replace")]
+    assert not traced, f"the brief was written into trace files: {traced}"
+    world.facts["export"] = exported
+
+
+@pytest.mark.xfail(strict=True, reason=(
+    "PRODUCT: with no path, `collab logs report|export` reads the session directory, and "
+    "log_export._files takes the FIRST directory holding any *.jsonl – the session's own "
+    "inbox.jsonl – so <session>/diagnostics/, where the hub, the daemon and the command "
+    "write, is never read: only the station's records arrive"))
+def test_6b_the_default_report_reads_the_command_the_hub_and_the_station(world):
+    """Catches a default report that hears only one writer of a launch.
+
+    The command a person types records as proc `dashboard` (the closed PROCS
+    vocabulary has no `cli`); the hub as `hub`; the station as `station`."""
+    procs = set()
+    for line in world.facts["export"].splitlines():
+        try:
+            record = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(record, dict) and record.get("op") == world.facts["op"]:
+            procs.add(record.get("proc"))
+    assert {"dashboard", "hub", "station"} <= procs, sorted(map(str, procs))
