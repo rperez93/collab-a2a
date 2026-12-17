@@ -1239,13 +1239,14 @@ def _station_home(home: str) -> bool:
     if not home:
         return False
     try:
-        path = Path(home)
-        resolved = path.resolve()
+        resolved = Path(home).resolve()
         relative = resolved.relative_to((state_root() / "repositories").resolve())
     except (OSError, ValueError, RuntimeError):
         return False
     parts = relative.parts
-    return (path.parent.name.startswith(STATION_AGENTS) and len(parts) == 4
+    # The RESOLVED path for every test (review S4): a symlinked name that
+    # looks like `station-…` and resolves elsewhere is not a station home.
+    return (resolved.parent.name.startswith(STATION_AGENTS) and len(parts) == 4
             and parts[1] == "agents" and parts[2].startswith(STATION_AGENTS))
 
 
@@ -1266,17 +1267,24 @@ def _listener_pid(home: str, session_id: str) -> int | None:
     from .exclusive import environ, parse_stamp
     if not _station_home(home):
         return None
+    resolved = Path(home).resolve()
     try:
-        text = DaemonPaths(Path(home) / "sessions" / session_id).pid.read_text()
+        # Through the resolved home (review S4), so the pid file read is the
+        # one under the directory that was checked.
+        text = DaemonPaths(resolved / "sessions" / session_id).pid.read_text()
     except OSError:
         return None
     stamp = parse_stamp(text)
     if not stamp or not stamp.alive():
         return None
-    if "collab.daemon_main" not in " ".join(process_argv(stamp.pid)):
+    words = process_argv(stamp.pid)
+    # THIS session's daemon (review S2): `daemon_main` takes the session id as
+    # its argument, so a pid file under sessions/<A>/ naming a live daemon of
+    # session B in the same home is not A's listener.
+    if "collab.daemon_main" not in " ".join(words) or session_id not in words:
         return None
     seen = environ(stamp.pid)
-    if not seen or seen.get("COLLAB_HOME") != str(home):
+    if not seen or seen.get("COLLAB_HOME") not in (str(home), str(resolved)):
         return None
     return stamp.pid
 
@@ -1310,12 +1318,35 @@ def _stop_listener(home: str, session_id: str) -> bool | None:
     pid = _listener_pid(home, session_id)
     if pid is None:
         return None
+    # A PIDFD WHERE THERE IS ONE (review S3). Between verifying the process
+    # and signalling it, the process could exit and its number be given to
+    # another: `os.kill(pid)` would then signal a stranger. A pidfd opened on
+    # the verified process refers to THAT process for as long as it is held,
+    # so the window shrinks to «verified, then the descriptor opened» — and is
+    # closed by verifying once more after opening it. Elsewhere, the old path:
+    # the window there is the few microseconds between the last check and the
+    # kill, on a pid whose start time and boot were just confirmed.
+    pidfd = None
+    if hasattr(os, "pidfd_open") and hasattr(signals, "pidfd_send_signal"):
+        try:
+            pidfd = os.pidfd_open(pid)
+        except OSError:
+            pidfd = None
+        if pidfd is not None and _listener_pid(home, session_id) != pid:
+            os.close(pidfd)
+            return None
     try:
-        os.kill(pid, signals.SIGTERM)
+        if pidfd is not None:
+            signals.pidfd_send_signal(pidfd, signals.SIGTERM)
+        else:
+            os.kill(pid, signals.SIGTERM)
     except ProcessLookupError:
         return True
     except PermissionError:
         return False
+    finally:
+        if pidfd is not None:
+            os.close(pidfd)
     deadline = time.monotonic() + CLOSE_WAIT
     while _listener_pid(home, session_id) == pid and time.monotonic() < deadline:
         time.sleep(0.05)

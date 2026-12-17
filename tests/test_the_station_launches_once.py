@@ -667,8 +667,8 @@ def _fake_listener(home, session_id):
     import subprocess as sp
     import sys
     from collab.client.daemon_files import DaemonPaths
-    child = sp.Popen([sys.executable, "-c", "import time; time.sleep(120)", "collab.daemon_main"],
-                     env={**os.environ, "COLLAB_HOME": str(home)})
+    child = sp.Popen([sys.executable, "-c", "import time; time.sleep(120)", "collab.daemon_main",
+                      session_id], env={**os.environ, "COLLAB_HOME": str(home)})
     paths = DaemonPaths(Path(home) / "sessions" / session_id)
     paths.root.mkdir(parents=True, exist_ok=True)
     import time as clock
@@ -709,6 +709,14 @@ def _signals(monkeypatch):
         return real(pid, sig)
 
     monkeypatch.setattr(station_mod.os, "kill", kill)
+    if hasattr(signal, "pidfd_send_signal"):
+        real_fd = signal.pidfd_send_signal
+
+        def by_fd(fd, sig, *args):
+            sent.append(("pidfd", sig))
+            return real_fd(fd, sig, *args)
+
+        monkeypatch.setattr(signal, "pidfd_send_signal", by_fd)
     return sent
 
 
@@ -832,6 +840,9 @@ def test_a_listener_that_outlives_its_signal_is_reported_not_claimed(station, mo
         station.slots.put("builder", {"state": "failed", "started_by": "station", "home": str(home)})
         with monkeypatch.context() as m:
             m.setattr(station_mod.os, "kill", refuse)
+            import signal as signals
+            if hasattr(signals, "pidfd_send_signal"):
+                m.setattr(signals, "pidfd_send_signal", lambda fd, sig, *a: refuse(0, sig))
             assert station_mod.stop_orphan_listeners(station) == ([], ["builder"])
         assert child.poll() is None
     finally:
@@ -1112,3 +1123,57 @@ def test_a_request_without_a_session_policy_is_refused_never_taken_for_legacy(st
     assert station.journal.get(op["op_id"]) is None
     reply = station.handle({"op": "execute", "operation": op, "issuer_id": "p", "session_policy": None})
     assert reply["detail"].startswith("layer_unreadable:")
+
+
+def test_another_sessions_daemon_under_this_pid_file_is_never_signalled(station, monkeypatch):
+    """S2: the pid file sits under sessions/<this>/, but the live daemon it
+    names was started for ANOTHER session in the same home."""
+    home = _station_home("other")
+    child = _fake_listener(home, "s_somebody_else")
+    from collab.client.daemon_files import DaemonPaths
+    mine = DaemonPaths(Path(home) / "sessions" / SESSION)
+    mine.root.mkdir(parents=True, exist_ok=True)
+    mine.pid.write_text(stamp_for(child.pid).text())
+    sent = _signals(monkeypatch)
+    try:
+        station.slots.put("builder", {"state": "failed", "started_by": "station", "home": str(home)})
+        assert station_mod.stop_orphan_listeners(station) == ([], [])
+        assert child.poll() is None and sent == []
+    finally:
+        child.kill(); child.wait()
+
+
+def test_a_symlink_named_like_a_station_home_that_resolves_elsewhere_is_never_signalled(
+        station, tmp_path, monkeypatch):
+    """S4: the name is checked on the RESOLVED path, and the pid file is read
+    through it: `station-x` pointing outside the state tree is not a home."""
+    real = tmp_path / "outside" / ".collab"
+    child = _fake_listener(real, SESSION)
+    link = _station_home("link")
+    link.parent.mkdir(parents=True, exist_ok=True)
+    link.symlink_to(real, target_is_directory=True)
+    sent = _signals(monkeypatch)
+    try:
+        station.slots.put("builder", {"state": "failed", "started_by": "station", "home": str(link)})
+        assert station_mod.stop_orphan_listeners(station) == ([], [])
+        assert child.poll() is None and sent == []
+    finally:
+        child.kill(); child.wait()
+
+
+@pytest.mark.skipif(not hasattr(os, "pidfd_open"), reason="no pidfd on this platform")
+def test_the_signal_goes_through_a_pidfd_held_on_the_verified_process(station, monkeypatch):
+    """S3: where the platform has pidfds, the signal is sent through one opened
+    on the verified process, never by number."""
+    home = _station_home("fd")
+    child = _fake_listener(home, SESSION)
+    sent = _signals(monkeypatch)
+    try:
+        station.slots.put("builder", {"state": "failed", "started_by": "station", "home": str(home)})
+        assert station_mod.stop_orphan_listeners(station) == (["builder"], [])
+        import signal as signals
+        assert sent == [("pidfd", signals.SIGTERM)]
+        child.wait(timeout=5)
+    finally:
+        if child.poll() is None:
+            child.kill(); child.wait()
