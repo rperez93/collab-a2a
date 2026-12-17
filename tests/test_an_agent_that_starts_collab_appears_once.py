@@ -634,6 +634,59 @@ def test_4b_an_agent_with_no_slot_of_its_kind_still_gets_one_membership(tmp_path
         assert not left, f"processes outlived the test: {left}"
 
 
+def test_4c_a_person_arriving_at_a_session_an_agent_hosted_joins_only_on_enter_and_hosts_nothing(tmp_path_factory):
+    """An agent hosted the session. The person's bare `collab`: the plan shows the team, `q` joins nobody, Enter joins once.
+
+    Two faults lived here. The plan was drawn AFTER the person had been enrolled,
+    so `q` left a new participant and a listener behind under «nothing has
+    started»; and after joining, the command asked whether its OWN new listener
+    was up yet, could be told «not yet», and hosted a second session beside the
+    one it had just joined.
+    """
+    world = _world(tmp_path_factory, "m1-arrive", [{"slot": "builder", "agent": "codex"},
+                                                  {"slot": "reviewer", "agent": "claude-code"}])
+    try:
+        pane = world.window("agent", str(world.stubs / "codex"))
+        agent_pid = int(world.panes()[pane]["pid"])
+        world.wait(lambda: agent_pid in world.stub_logs(), "the stub agent to start", 15)
+        world.type(pane, "!run collab start")
+        log = world.wait(lambda: "RAN rc=" in world.stub_logs()[agent_pid] and world.stub_logs()[agent_pid],
+                         "collab start to return", 150)
+        assert "RAN rc=0" in log, log
+        world.wait(lambda: "reviewer" in world.marked(), "the reviewer", 60)
+        home = next(h for h in world.homes() if not h.parent.name.startswith("station-"))
+        world.wait(lambda: len(world.roster(home)) == 2, "the agent and the reviewer in the roster", 60)
+
+        def state():
+            return (len(world.roster(home)), sorted(world.running("daemon_main")),
+                    sorted(world.running("hub_main")), sorted(world.running("station_main")), world.sessions())
+        before = state()
+
+        world.type("main:0", "collab")
+        preview = world.wait(lambda: "nothing has started" in world.screen() and world.screen(), "the preview", 30)
+        assert "Enter joins it from this terminal" in preview, preview
+        assert "join the session" in preview and "start 1 agent" not in preview and "start 2 agents" not in preview, preview
+        assert state() == before, "drawing the plan changed the session"
+        world.type("main:0", "q")
+        world.wait(lambda: "nothing was started" in world.screen(), "the command to decline", 30)
+        assert state() == before, "declining the plan left something behind"
+
+        world.type("main:0", "clear")
+        world.wait(lambda: "nothing has started" not in world.screen(), "a clear screen", 15)
+        world.type("main:0", "collab")
+        world.wait(lambda: "nothing has started" in world.screen(), "the preview again", 30)
+        world.tmux("send-keys", "-t", "main:0", "Enter")
+        world.wait(lambda: "SINCE YOU LEFT" in world.screen(), "the dashboard", 150)
+        world.wait(lambda: len(world.roster(home)) == 3, "the person in the roster, once", 30)
+        after = state()
+        assert after[2] == before[2] and after[3] == before[3] and after[4] == before[4], (before, after)
+        assert len(after[1]) == len(before[1]) + 1, "exactly one new listener: the person's"
+        assert sorted(world.marked()) == ["reviewer"], "no agent was started a second time"
+    finally:
+        left = world.teardown()
+        assert not left, f"processes outlived the test: {left}"
+
+
 # =========================================================================================
 # Case 6: two bare `collab` at once, a missing program, a hung CLI.
 # =========================================================================================

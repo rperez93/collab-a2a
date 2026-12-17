@@ -11,6 +11,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+from types import SimpleNamespace
 
 from collab import launch_cli, team_settings
 
@@ -183,4 +184,74 @@ def test_the_plan_says_that_enter_joins_and_a_running_session_offers_no_tunnel_k
     assert "[t]" not in drawn and "nothing has started" in drawn
     fresh = launch_cli.render_preview(plan())
     assert "[t]" in fresh and "joins" not in fresh
+
+
+# --- the whole command, for a person arriving at a session somebody else hosted -------
+
+@pytest.fixture
+def arriving(monkeypatch):
+    """A bare `collab` in a terminal that is in no session, in a repository where one is running."""
+    from collab import cli, config, runtime_settings
+    from collab.client import station_ipc, workspace
+    world = SimpleNamespace(joined=[], hosted=[], started=[], said=[], listening=False,
+                            slots=[{"slot": "claude-1", "state": "joined", "name": "claude-1"},
+                                   {"slot": "codex-1", "state": "attached", "name": "codex"}])
+    me = SimpleNamespace(session_id="s_9", participant_id="p_new", name="me", home="/nowhere/me", is_host=False)
+    world.current = None
+
+    def join(args):
+        world.joined.append(args.target if hasattr(args, "target") else args)
+        world.current = me
+        return 0
+    monkeypatch.setattr(config.SessionProfile, "current", classmethod(lambda cls: world.current))
+    monkeypatch.setattr(workspace, "find", lambda cwd: [
+        {"session_id": "s_9", "role": "host", "name": "codex", "home": "/nowhere/agent", "daemon": "live"}])
+    monkeypatch.setattr(cli, "cmd_join", join)
+    monkeypatch.setattr(cli, "cmd_host", lambda args: world.hosted.append(args) or 0)
+    monkeypatch.setattr(cli, "_is_listening", lambda profile, status: world.listening)
+    monkeypatch.setattr(cli, "read_status", lambda profile: {})
+    monkeypatch.setattr(runtime_settings, "get", lambda name: {
+        "team": TEAM, "launch_profiles": {}, "team_remote": [], "terminal_backend": "auto"}[name])
+    monkeypatch.setattr(launch_cli, "terminal_line", lambda setting: ("tmux (%3)", True, None))
+    monkeypatch.setattr(launch_cli.shutil, "which", EVERYTHING_INSTALLED)
+    monkeypatch.setattr(launch_cli, "repository_lock", lambda wait=None: __import__("contextlib").nullcontext())
+    monkeypatch.setattr(station_ipc.StationClient, "connect",
+                        classmethod(lambda cls, sid: SimpleNamespace(status=lambda: {"slots": world.slots})))
+    monkeypatch.setattr(launch_cli, "start_slots",
+                        lambda profile, slots, context, **kw: world.started.extend(slots) or 0)
+    monkeypatch.setattr(launch_cli, "open_dashboard", lambda profile: 0)
+    world.run = lambda key: launch_cli.run_bare(lambda: None, prompt=lambda text: key, out=world.said.append)
+    return world
+
+
+def test_q_at_a_running_session_joins_nobody_and_says_who_is_already_there(arriving):
+    """The plan shows the team that is running, and declining it leaves the roster as it was."""
+    assert arriving.run("q") == 0
+    drawn = "\n".join(arriving.said)
+    assert arriving.joined == [] and arriving.hosted == [] and arriving.started == []
+    assert "Enter joins it from this terminal" in drawn and "nothing was started" in drawn
+    assert "start 2 agents" not in drawn          # claude-1 and codex-1 are running: they are not offered again
+
+
+def test_enter_joins_once_and_never_hosts_even_before_the_new_listener_is_up(arriving):
+    """Straight after joining, «is my listener up» can be «not yet». That must not start a second session."""
+    arriving.listening = False
+    assert arriving.run("") == 0
+    assert len(arriving.joined) == 1 and arriving.hosted == []
+    assert arriving.started == []                 # the team was already running
+
+
+def test_a_session_that_ended_while_the_plan_was_on_screen_is_not_replaced_by_a_new_one(arriving, monkeypatch):
+    """Enter accepted «join». Hosting instead — perhaps publicly — is a different act nobody approved."""
+    from collab.client import workspace
+    rows = workspace.find(None)
+    calls = {"n": 0}
+
+    def find(cwd):
+        calls["n"] += 1
+        return rows if calls["n"] == 1 else []      # there at the look, gone at Enter
+    monkeypatch.setattr(workspace, "find", find)
+    assert arriving.run("") == 1
+    assert arriving.joined == [] and arriving.hosted == []
+    assert "ended while you were deciding" in "\n".join(arriving.said)
 

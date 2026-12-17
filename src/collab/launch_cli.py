@@ -457,7 +457,11 @@ def run_bare(overview: Callable[[], None], *, terminal: str = "", prompt: Callab
             # not offered, because pressing it would change nothing.
             public=(("its public address" if cfg is not None and cfg.public_url else "") if live
                     else public_line(no_tunnel=no_tunnel, saved_no_tunnel=bool(cfg and cfg.no_tunnel))),
-            running=_running_slots(profile) if live and profile is not None else {},
+            # WHO IS RUNNING is the station's to say, and it is asked by session
+            # id — which a terminal about to join already has. Asked only of a
+            # profile, a person arriving at a session drew a plan with nobody
+            # in it: «start 2 agents» for two agents that were already there.
+            running=_running_slots(profile if profile is not None else _Session(joining)) if live else {},
             joining=bool(joining))
         out(render_preview(plan))
         choice = read_choice(prompt)
@@ -476,10 +480,27 @@ def run_bare(overview: Callable[[], None], *, terminal: str = "", prompt: Callab
                 # started this repository's session; hosting now would make a
                 # second one. This is also where a terminal that is not yet in
                 # a running session joins it — after Enter, never before.
-                profile, code = enter_existing(out, as_launcher=True) if profile is None else (profile, 0)
-                if code:
-                    return code
-                if profile is None or not cli._is_listening(profile, cli.read_status(profile)):
+                entered = None
+                if profile is None:
+                    entered, code = enter_existing(out, as_launcher=True)
+                    if code:
+                        return code
+                    profile = entered
+                if joining and entered is None:
+                    # The plan said «join», and joining is what was accepted.
+                    # The session ended while it was on screen; hosting a new
+                    # one now — perhaps a public one — is not what Enter meant.
+                    out("collab: that session ended while you were deciding; nothing was started. "
+                        "Run `collab` again to start one.")
+                    return 1
+                # ENTERED MEANS NEVER HOST. Whether this terminal's own listener
+                # is up yet says nothing about whether the SESSION is — it was
+                # found running a moment ago, under this lock. Asked «is my
+                # listener up» straight after joining, the answer could be «not
+                # yet», and the command went on to host a second session beside
+                # the one it had just joined.
+                if entered is None and (profile is None
+                                        or not cli._is_listening(profile, cli.read_status(profile))):
                     host = ["host"] + (["--no-tunnel"] if not plan.public else [])
                     code = cli.cmd_host(cli.build_parser().parse_args(host))
                     profile = SessionProfile.current()
@@ -530,6 +551,13 @@ def _mark_launcher(profile: Any) -> None:
         # Without the mark a second terminal joins as a new participant instead
         # of taking this identity back: an extra roster row, not a second session.
         pass
+
+
+@dataclass(frozen=True)
+class _Session:
+    """Just enough of a profile to ask a station about a session this terminal is not in yet."""
+
+    session_id: str
 
 
 def _station_slots(profile: Any) -> list[dict[str, Any]]:
