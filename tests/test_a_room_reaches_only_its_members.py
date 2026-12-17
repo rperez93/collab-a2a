@@ -1,0 +1,221 @@
+"""A private room reaches its members, and nobody else learns what is in it (S2.8).
+
+The test plants one unmistakable token — the CANARY — in everything a private
+room can hold: a message, a task title, a comment, a file name. Then it reads
+every GET route the hub has, raw, as an outsider, a removed member, a member
+who joined late (for what came before them) and an older client, and requires
+the canary to be absent from every byte. It checks live delivery the same way.
+
+Rooms without privacy — every room before this build — stay everyone's, which
+is the last group: today's behaviour is not reinterpreted.
+"""
+
+from __future__ import annotations
+
+import io
+
+import pytest
+
+CANARY = "zq7canaryx41"
+
+
+def _headers(token: str) -> dict[str, str]:
+    return {"Collab-Protocol-Major": "2", "Collab-Version": "2.0.0",
+            "Authorization": f"Bearer {token}"}
+
+
+def _join(client, session, name: str, hello=None) -> dict:
+    r = client.post("/ext/collab/v1/join", json={
+        "protocol_major": 2, "version": "2.0.0", "invite": session["invite"],
+        "name": name, "hello": {"orchestration": 1} if hello is None else hello})
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def _post(client, who, path, body):
+    r = client.post(path, headers=_headers(who["token"]), json=body)
+    assert r.status_code == 200, (path, r.text)
+    return r.json()
+
+
+@pytest.fixture()
+def room(client, session):
+    """bob and carol in private #secret, with the canary in everything it can hold."""
+    bob, carol = _join(client, session, "bob"), _join(client, session, "carol")
+    outsider = _join(client, session, "dave")
+    older = _join(client, session, "olde", hello={})
+    _post(client, bob, "/ext/collab/v1/rooms",
+          {"name": "secret", "private": True, "members": ["carol"]})
+    _post(client, bob, "/ext/collab/v1/messages",
+          {"text": f"the plan is {CANARY}", "room": "secret"})
+    task = _post(client, bob, "/ext/collab/v1/tasks",
+                 {"action": "propose", "title": f"build {CANARY}", "room": "secret"})["task"]
+    _post(client, carol, "/ext/collab/v1/tasks", {"action": "claim", "id": task["id"]})
+    _post(client, carol, "/ext/collab/v1/comments",
+          {"subject": "task", "id": task["id"], "text": f"note {CANARY}"})
+    up = client.post("/ext/collab/v1/files", headers=_headers(bob["token"]),
+                     params={"room": "secret"},
+                     files={"file": (f"{CANARY}.txt", io.BytesIO(b"x"), "text/plain")})
+    assert up.status_code == 200, up.text
+    return {"bob": bob, "carol": carol, "dave": outsider, "olde": older, "task": task,
+            "file": up.json(), "session": session}
+
+
+GET_ROUTES = ["/ext/collab/v1/history", "/ext/collab/v1/replay?after=0", "/ext/collab/v1/rooms",
+              "/ext/collab/v1/participants", "/ext/collab/v1/snapshot", "/ext/collab/v1/tasks",
+              "/ext/collab/v1/projects", "/ext/collab/v1/batch", "/ext/collab/v1/files?all=true",
+              "/ext/collab/v1/participant-skills", "/ext/collab/v1/capabilities",
+              "/ext/collab/v1/policy", "/ext/collab/v1/shared-skills"]
+
+
+def _every_get_says(client, who, room) -> str:
+    """Every GET route, raw bytes concatenated — including the ones that take
+    an id, asked about the private task and file."""
+    bodies = [client.get(route, headers=_headers(who["token"])).text for route in GET_ROUTES]
+    task_id = room["task"]["id"]
+    bodies.append(client.get("/ext/collab/v1/comments", params={"subject": "task", "id": task_id},
+                             headers=_headers(who["token"])).text)
+    bodies.append(client.get("/ext/collab/v1/task-prs", params={"id": task_id},
+                             headers=_headers(who["token"])).text)
+    file_id = room["file"].get("id") or room["file"].get("file", {}).get("id", "")
+    if file_id:
+        bodies.append(client.get(f"/ext/collab/v1/files/{file_id}/content",
+                                 headers=_headers(who["token"])).text)
+    return "\n".join(bodies)
+
+
+def test_every_get_route_is_listed_here(client, session):
+    """A new GET route must be added to the canary sweep, or this fails."""
+    app = session["app"]
+    present = {r.path for r in app.routes
+               if "GET" in (getattr(r, "methods", None) or ()) and r.path.startswith("/ext/collab/v1/")}
+    swept = {route.split("?")[0] for route in GET_ROUTES} | {
+        "/ext/collab/v1/comments", "/ext/collab/v1/task-prs",
+        "/ext/collab/v1/files/{file_id}/content"}
+    # Not about room content: the version handshake, health, the feed (tested
+    # live below), and two routes keyed by an id the outsider would need first.
+    exempt = {"/ext/collab/v1/compatibility", "/ext/collab/v1/health", "/ext/collab/v1/events",
+              "/ext/collab/v1/task-pr-capabilities", "/ext/collab/v1/projects/{project_id}",
+              "/ext/collab/v1/shared-skills/{skill_id}"}
+    assert present - swept - exempt == set()
+
+
+def test_members_read_everything_in_the_room(client, room):
+    said = _every_get_says(client, room["carol"], room)
+    assert CANARY in said
+
+
+@pytest.mark.parametrize("who", ["dave", "olde"])
+def test_an_outsider_or_an_older_client_reads_none_of_it(client, room, who):
+    assert CANARY not in _every_get_says(client, room[who], room)
+
+
+def test_a_removed_member_reads_none_of_it(client, room):
+    _post(client, room["bob"], "/ext/collab/v1/rooms/members",
+          {"room": "secret", "remove": ["carol"]})
+    assert CANARY not in _every_get_says(client, room["carol"], room)
+
+
+def test_a_late_member_sees_the_room_from_the_moment_they_joined(client, room):
+    _post(client, room["bob"], "/ext/collab/v1/rooms/members", {"room": "secret", "add": ["dave"]})
+    before = client.get("/ext/collab/v1/history", headers=_headers(room["dave"]["token"])).text
+    assert CANARY not in before, "a late member read what was said before they came in"
+    _post(client, room["bob"], "/ext/collab/v1/messages",
+          {"text": "welcome dave", "room": "secret"})
+    after = client.get("/ext/collab/v1/history", headers=_headers(room["dave"]["token"])).json()
+    assert any(e.get("text") == "welcome dave" for e in after["events"])
+
+
+def test_live_delivery_reaches_members_and_stops_on_removal(client, room):
+    hub = room["session"]["app"].state.hub
+    queues = {who: client.portal.call(hub.subscribe, room[who]["id"]).queue
+              for who in ("carol", "dave")}
+    _post(client, room["bob"], "/ext/collab/v1/messages", {"text": CANARY, "room": "secret"})
+    assert not queues["carol"].empty() and queues["dave"].empty()
+    while not queues["carol"].empty():
+        queues["carol"].get_nowait()
+    _post(client, room["bob"], "/ext/collab/v1/rooms/members",
+          {"room": "secret", "remove": ["carol"]})
+    while not queues["carol"].empty():
+        queues["carol"].get_nowait()
+    _post(client, room["bob"], "/ext/collab/v1/messages", {"text": "after", "room": "secret"})
+    assert queues["carol"].empty(), "an open feed went on hearing a room it was removed from"
+
+
+def test_an_outsider_cannot_post_into_a_private_room_by_any_door(client, room):
+    for path, body in (("/ext/collab/v1/messages", {"text": "hi", "room": "secret"}),
+                       ("/ext/collab/v1/tasks", {"action": "propose", "title": "x",
+                                                 "room": "secret"})):
+        r = client.post(path, headers=_headers(room["dave"]["token"]), json=body)
+        assert r.status_code == 403, (path, r.text)
+    from test_chat_is_the_only_kind_a_client_sends import A2A
+    store = room["session"]["store"]
+    before = store.max_seq()
+    a2a = client.post("/a2a", headers={**_headers(room["dave"]["token"]), **A2A}, json={
+        "jsonrpc": "2.0", "id": 1, "method": "SendMessage", "params": {
+            "message": {"messageId": "m1", "role": "ROLE_USER", "parts": [{
+                "data": {"collab": "v1", "kind": "chat", "text": "in by the side door",
+                         "room": "secret"}, "mediaType": "application/json"}]}}}).json()
+    assert "error" in a2a and "secret" in str(a2a["error"]), a2a
+    assert store.max_seq() == before, "the A2A door let an outsider into the room"
+    acts = client.post("/ext/collab/v1/tasks", headers=_headers(room["dave"]["token"]),
+                       json={"action": "cancel", "id": room["task"]["id"]})
+    assert acts.status_code == 404 and acts.json()["detail"] == f"no such task {room['task']['id']!r}"
+
+
+def test_the_message_count_says_nothing_about_private_conversations(client, room):
+    """The snapshot's `messages` counted everyone's chat, other people's direct
+    messages and private rooms included. Now it counts what is said in the
+    open — the same for every reader, member or not."""
+    count = lambda who: client.get("/ext/collab/v1/snapshot",
+                                   headers=_headers(room[who]["token"])).json()["messages"]
+    before = count("dave")
+    _post(client, room["bob"], "/ext/collab/v1/messages", {"text": "dm", "to": "carol"})
+    _post(client, room["bob"], "/ext/collab/v1/messages", {"text": "more", "room": "secret"})
+    assert count("dave") == count("carol") == count("bob") == before
+    _post(client, room["bob"], "/ext/collab/v1/messages", {"text": "open"})
+    assert count("dave") == count("carol") == before + 1
+
+
+def test_a_private_task_never_enters_the_shared_batch(client, room):
+    bob = room["bob"]
+    _post(client, bob, "/ext/collab/v1/batch", {"action": "start", "name": "sprint"})
+    _post(client, bob, "/ext/collab/v1/tasks", {"action": "propose", "title": f"also {CANARY}",
+                                                "room": "secret"})
+    _post(client, bob, "/ext/collab/v1/tasks", {"action": "propose", "title": "public"})
+    figures = client.get("/ext/collab/v1/batch", headers=_headers(room["dave"]["token"])).json()
+    assert figures["batch"]["total"] == 1
+
+
+def test_the_roster_does_not_name_a_private_task(client, room):
+    people = client.get("/ext/collab/v1/participants",
+                        headers=_headers(room["dave"]["token"])).text
+    assert CANARY not in people and "private work" in people
+
+
+# --- rooms without privacy are everyone's, as before --------------------------
+
+def test_an_ordinary_room_is_still_everyones(client, session):
+    bob, dave = _join(client, session, "bob"), _join(client, session, "dave")
+    _post(client, bob, "/ext/collab/v1/rooms", {"name": "backend"})
+    _post(client, bob, "/ext/collab/v1/messages", {"text": f"open {CANARY}", "room": "backend"})
+    assert CANARY in client.get("/ext/collab/v1/history", headers=_headers(dave["token"])).text
+    _post(client, dave, "/ext/collab/v1/messages", {"text": "me too", "room": "backend"})
+
+
+def test_a_room_from_an_older_hub_reads_as_everyones(tmp_path):
+    import sqlite3
+    from collab.server.store import Store
+    con = sqlite3.connect(tmp_path / "hub.db")
+    con.execute("CREATE TABLE rooms (name TEXT PRIMARY KEY, created_at REAL NOT NULL,"
+                " created_by TEXT NOT NULL DEFAULT '')")
+    con.execute("INSERT INTO rooms VALUES ('backend', 1.0, 'alice')")
+    con.commit()
+    con.close()
+    store = Store(tmp_path / "hub.db")
+    try:
+        assert store.private_rooms() == {}
+        assert store.may_read_room("backend", "p_anyone")
+        assert store.rooms("p_anyone") == ["backend"]
+    finally:
+        store.close()

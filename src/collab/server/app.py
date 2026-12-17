@@ -640,8 +640,9 @@ def create_app(
 
     @app.get(f"{EXT_PREFIX}/rooms", tags=["collab"])
     async def list_rooms(request: Request) -> dict[str, Any]:
-        _require(request)
-        return {"rooms": store.rooms() or [DEFAULT_ROOM]}
+        user = _require(request)
+        # A private room's name is listed to its members only (S2.8).
+        return {"rooms": store.rooms(user.id) or [DEFAULT_ROOM]}
 
     @app.post(f"{EXT_PREFIX}/rooms", tags=["collab"])
     async def create_room(request: Request) -> dict[str, Any]:
@@ -650,12 +651,65 @@ def create_app(
         name = clip(str(body.get("name") or ""), MAX_ROOM)
         if not name:
             raise HTTPException(status_code=400, detail="room name is required")
-        await asyncio.to_thread(store.add_room, name, user.name)
+        private = body.get("private") is True
+        # PRIVATE: the creator and the participants named, resolved by id or
+        # name now; anyone unknown is refused rather than silently left out,
+        # because a member who thinks they invited somebody they did not is
+        # how a conversation ends up with the wrong audience.
+        members = [user.id]
+        for who in body.get("members") or []:
+            pid = str(who) if store.participant_by_id(str(who)) else store.resolve_name(str(who))
+            person = store.participant_by_id(pid) if pid else None
+            if person is None or person.revoked:
+                raise HTTPException(status_code=400, detail=f"no participant {who!r} to add")
+            members.append(person.id)
+        created = await asyncio.to_thread(store.add_room, name, user.name, private=private,
+                                          members=members)
+        if not created and not store.may_read_room(name, user.id):
+            # An existing private room this caller is not in. Its contents and
+            # members stay unsaid; that the name is taken cannot be.
+            raise HTTPException(status_code=409, detail=f"a room called #{name} already exists")
         await hub.publish(Envelope(
             kind=KIND_PRESENCE, sender=user.name, sender_id=user.id, room=name,
-            body={"event": f"created room #{name}"},
+            body={"event": f"created room #{name}" + (" (private)" if private and created else "")},
         ))
-        return {"rooms": store.rooms()}
+        return {"rooms": store.rooms(user.id)}
+
+    @app.post(f"{EXT_PREFIX}/rooms/members", tags=["collab"])
+    async def room_members(request: Request) -> dict[str, Any]:
+        """Add participants to a private room, or leave it / remove someone.
+
+        Any member may add; a member may remove only themselves, and the
+        room's creator anyone. A non-member is told the room is not there,
+        which is what it looks like from outside.
+        """
+        user = _require(request)
+        body = await request.json()
+        room = clip(str(body.get("room") or ""), MAX_ROOM)
+        if not store.may_read_room(room, user.id) or room not in store.private_rooms():
+            raise HTTPException(status_code=404, detail=f"no private room #{room} you are in")
+        creator = next((r for r in [store.room_creator(room)] if r), "")
+        changed = []
+        for who in body.get("add") or []:
+            pid = store.resolve_name(str(who)) or str(who)
+            person = store.participant_by_id(pid)
+            if person is None or person.revoked:
+                raise HTTPException(status_code=400, detail=f"no participant {who!r} to add")
+            if await asyncio.to_thread(store.add_room_member, room, person.id, added_by=user.name):
+                changed.append(("added", person))
+        for who in body.get("remove") or []:
+            pid = store.resolve_name(str(who)) or str(who)
+            if pid != user.id and user.name != creator:
+                raise HTTPException(status_code=403,
+                                    detail="a member removes only themselves; the room's creator anyone")
+            person = store.participant_by_id(pid)
+            if person and await asyncio.to_thread(store.remove_room_member, room, person.id):
+                changed.append(("removed", person))
+        for what, person in changed:
+            await hub.publish(Envelope(
+                kind=KIND_PRESENCE, sender=user.name, sender_id=user.id, room=room,
+                body={"event": f"{what} {person.name} {'to' if what == 'added' else 'from'} #{room}"}))
+        return {"room": room, "members": store.room_members(room)}
 
     @app.get(f"{EXT_PREFIX}/participants", tags=["collab"])
     async def participants(request: Request) -> Response:
@@ -752,8 +806,9 @@ def create_app(
 
     @app.get(f"{EXT_PREFIX}/tasks", tags=["collab"])
     async def list_tasks(request: Request, open_only: bool = False) -> dict[str, Any]:
-        _require(request)
-        return {"tasks": store.tasks(open_only=open_only)}
+        user = _require(request)
+        return {"tasks": [t for t in store.tasks(open_only=open_only)
+                          if store.may_read_room(t.get("room"), user.id)]}
 
     async def _report(user, existing: dict[str, Any], body: dict[str, Any],
                       policy) -> dict[str, Any]:
@@ -792,7 +847,7 @@ def create_app(
         """`verify`: an independent participant settles an owner's report."""
         task_id = clip(str(body.get("id") or ""), MAX_NAME)
         existing = store.get_task(task_id)
-        if existing is None:
+        if existing is None or not store.may_read_room(existing.get("room"), user.id):
             raise HTTPException(status_code=404, detail=f"no such task {task_id!r}")
         result = body.get("result")
         if result not in ("verified", "rejected"):
@@ -866,6 +921,9 @@ def create_app(
                             " claim/update/complete"),
                 )
             task_id = task_id or new_id("T")
+            proposed_room = body.get("room") or DEFAULT_ROOM
+            if not store.may_read_room(proposed_room, user.id):
+                raise HTTPException(status_code=403, detail=f"you are not in #{proposed_room}")
             title = clip(str(body.get("title") or ""), MAX_TITLE)
             if not title:
                 raise HTTPException(status_code=400, detail="a task needs a title")
@@ -880,10 +938,15 @@ def create_app(
             # insert. Reading it here and passing the id down left an `await`
             # between the read and the write, and a close landing in that
             # window put the task into a batch that had already closed.
-            joins_a_batch = True
+            # NOT INTO A BATCH from a private room: a batch's figures are
+            # everyone's, and a private task counted there would tell the room
+            # it exists — and that it is done — without saying what it is.
+            joins_a_batch = proposed_room not in store.private_rooms()
         else:
             existing = store.get_task(task_id)
-            if existing is None:
+            # A private room's task does not exist for an outsider: the same
+            # answer as a task that does not exist at all.
+            if existing is None or not store.may_read_room(existing.get("room"), user.id):
                 raise HTTPException(status_code=404, detail=f"no such task {task_id!r}")
             title = clip(str(body.get("title") or existing["title"]), MAX_TITLE)
             owner = existing["owner"]
@@ -1063,7 +1126,11 @@ def create_app(
                       "by_host": bool(action == "release" and by_host)}
         await hub.publish(Envelope(
             kind=KIND_TASK, sender=user.name, sender_id=user.id,
-            room=body.get("room") or DEFAULT_ROOM,
+            # THE TASK'S OWN ROOM, not the request's: a claim carries no room,
+            # and announcing it in #general told everyone the title of a task
+            # in a private room (found by the S2.8 canary sweep).
+            room=(body.get("room") or DEFAULT_ROOM) if action == "propose"
+            else (existing.get("room") or DEFAULT_ROOM),
             text=title,
             body={"action": "accept" if accepting else action, "id": task_id, "title": title,
                   "state": record["state"], "owner": record["owner"],
@@ -1271,10 +1338,12 @@ def create_app(
     @app.get(f"{EXT_PREFIX}/comments", tags=["collab"])
     async def list_comments(request: Request, subject: str,
                             id: str) -> dict[str, Any]:
-        _require(request)
+        user = _require(request)
         if subject not in ("project", "task"):
             raise HTTPException(status_code=400,
                                 detail="subject is 'project' or 'task'")
+        if subject == "task" and not store.may_read_room(_task_room(store, id), user.id):
+            return {"comments": []}      # what a task with no comments looks like
         return {"comments": store.comments(subject, id)}
 
     @app.post(f"{EXT_PREFIX}/comments", tags=["collab"])
@@ -1297,6 +1366,8 @@ def create_app(
         # ever sweep it, which is worse than the task case.
         exists = (store.get_project(subject_id) if subject == "project"
                   else store.get_task(subject_id)) or {}
+        if subject == "task" and not store.may_read_room(exists.get("room"), user.id):
+            raise HTTPException(status_code=404, detail=f"no such task {subject_id!r}")
         # THE TASK'S OWN ROOM. A comment on a task in `backend` announced in
         # `general` reaches the people not working on it and misses the people
         # who are. A project has no room of its own, so it keeps the default.
@@ -1331,7 +1402,9 @@ def create_app(
 
     @app.get(f"{EXT_PREFIX}/task-prs", tags=["collab"])
     async def list_task_prs(request: Request, id: str) -> dict[str, Any]:
-        _require(request)
+        user = _require(request)
+        if not store.may_read_room(_task_room(store, id), user.id):
+            return {"prs": []}
         return {"prs": store.task_prs(id)}
 
     @app.post(f"{EXT_PREFIX}/task-prs", tags=["collab"])
@@ -1344,6 +1417,8 @@ def create_app(
             raise HTTPException(status_code=400,
                                 detail=f"unknown action {action!r}")
         task_id = clip(str(body.get("id") or ""), MAX_NAME)
+        if not store.may_read_room(_task_room(store, task_id), user.id):
+            raise HTTPException(status_code=404, detail=f"no such task {task_id!r}")
         url = clip(str(body.get("url") or ""), MAX_TITLE)
         if not url:
             raise HTTPException(status_code=400,
@@ -1539,7 +1614,8 @@ def create_app(
     def _may_touch(record: dict[str, Any], who: str) -> bool:
         """Stored principals survive renames; unresolved private rows deny access."""
         if not record["recipient"]:
-            return True
+            # A ROOM file — everyone's, unless the room is private (S2.8).
+            return store.may_read_room(record.get("room"), who)
         return who in (record.get("recipient_id"), record.get("sender_id"))
 
     def _download_url(file_id: str) -> str:
@@ -1611,9 +1687,14 @@ def create_app(
         # someone removed with `collab kick` before collecting drops out of
         # the count (see Store.file_progress). A file addressed to one person
         # has no audience: their single ack is what ends it, as it always was.
+        target_room = room or DEFAULT_ROOM
+        if not to_id and not store.may_read_room(target_room, user.id):
+            raise HTTPException(status_code=403, detail=f"you are not in #{target_room}")
+        # A private room's file waits for its members, not for the session.
+        members = store.private_rooms().get(target_room)
         audience = () if to_id else [
             p.id for p in await asyncio.to_thread(store.participants)
-            if p.id != user.id]
+            if p.id != user.id and (members is None or p.id in members)]
         try:
             record = await asyncio.to_thread(
                 store.add_file, file_id, name=name, size=size, sha256=digest.hexdigest(),

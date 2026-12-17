@@ -249,7 +249,22 @@ CREATE TABLE IF NOT EXISTS invites (
 CREATE TABLE IF NOT EXISTS rooms (
     name       TEXT PRIMARY KEY,
     created_at REAL NOT NULL,
-    created_by TEXT NOT NULL DEFAULT ''
+    created_by TEXT NOT NULL DEFAULT '',
+    private    INTEGER NOT NULL DEFAULT 0
+);
+
+-- WHO IS IN A PRIVATE ROOM (S2.8). A room with no rows here and `private` 0 —
+-- every room before this build, and every room created without asking for
+-- privacy — is everyone's, which is today's behaviour. `since_seq` is the
+-- log position at which the member was added: a member sees the room from
+-- there on, never what was said in it before they were let in.
+CREATE TABLE IF NOT EXISTS room_members (
+    room           TEXT NOT NULL,
+    participant_id TEXT NOT NULL,
+    since_seq      INTEGER NOT NULL,
+    added_by       TEXT NOT NULL DEFAULT '',
+    added_at       REAL NOT NULL,
+    PRIMARY KEY (room, participant_id)
 );
 
 CREATE TABLE IF NOT EXISTS files (
@@ -585,6 +600,9 @@ class Store:
         # shared event, never from today's mutable name map. Missing/conflicting
         # evidence stays NULL and private authorization fails closed. Do not
         # retry this migration at each open after names have changed again.
+        if self._columns("rooms") and "private" not in self._columns("rooms"):
+            # Every room an older hub made is everyone's: the default, kept.
+            self._db.execute("ALTER TABLE rooms ADD COLUMN private INTEGER NOT NULL DEFAULT 0")
         if "handoff_to" not in self._columns("tasks"):
             # A task offered to a participant, who accepts it with `claim`.
             self._db.execute("ALTER TABLE tasks ADD COLUMN handoff_to TEXT")
@@ -1158,27 +1176,45 @@ class Store:
         """
         with self._lock:
             rows = self._db.execute(
-                "SELECT seq, kind, payload, recipient_id, sender_id FROM events WHERE seq > ?"
+                "SELECT seq, kind, room, payload, recipient_id, sender_id FROM events WHERE seq > ?"
                 " AND (? IS NULL OR seq <= ?) ORDER BY seq LIMIT ?",
                 (seq, through, through, limit),
             ).fetchall()
         ops = self._sees_operations(viewer)
+        # IN PYTHON, NOT SQL, on purpose: the cursor is the last row READ, and
+        # filtering private rooms in the query would make a page of nothing
+        # but other people's room look like the end of the log.
+        private = self.private_rooms() if viewer is not None else {}
         out = []
         for r in rows:
             if not _visible_to(r["recipient_id"], r["sender_id"], viewer):
                 continue
             if r["kind"] == KIND_OP and not ops:
                 continue
+            if r["room"] in private and not (viewer in private[r["room"]]
+                                             and int(r["seq"]) > private[r["room"]][viewer]):
+                continue
             out.append(Envelope.from_dict(json.loads(r["payload"])))
         return out, int(rows[-1]["seq"]) if rows else seq
 
     def history(self, *, room: str | None = None, viewer: str | None = None,
                 limit: int = 50) -> list[Envelope]:
-        sql = "SELECT kind, payload, recipient_id, sender_id FROM events"
+        sql = "SELECT kind, payload, recipient_id, sender_id FROM events e"
         args: list[Any] = []
+        clauses = []
         if room:
-            sql += " WHERE room = ?"
+            clauses.append("room = ?")
             args.append(room)
+        if viewer is not None:
+            # A private room's lines, only to its members and only from the
+            # moment each joined. In the query, so the over-fetch below is not
+            # eaten by rows nobody here may read.
+            clauses.append("(e.room IS NULL OR e.room NOT IN (SELECT name FROM rooms WHERE"
+                           " private = 1) OR EXISTS (SELECT 1 FROM room_members m WHERE"
+                           " m.room = e.room AND m.participant_id = ? AND m.since_seq < e.seq))")
+            args.append(viewer)
+        if clauses:
+            sql += " WHERE " + " AND ".join(clauses)
         sql += " ORDER BY seq DESC LIMIT ?"
         args.append(limit * 3)  # over-fetch, then filter for visibility
         with self._lock:
@@ -1461,6 +1497,11 @@ class Store:
                 # Revoked owners cannot withdraw their publications. Keeping
                 # invisible entries would permanently consume the room budget.
                 self._db.execute("DELETE FROM shared_skills WHERE owner_id=?", (participant_id,))
+                # Out of every private room too: a removed participant's
+                # membership must not outlive their access.
+                self._db.execute("DELETE FROM room_members WHERE participant_id=?",
+                                 (participant_id,))
+                self._rooms_rev = getattr(self, "_rooms_rev", 0) + 1
                 # A WITHDRAWAL IS A CHANGE. Without the bump a reader paging by
                 # revision never learns this participant left, and goes on
                 # scheduling work to skills nobody can run any more.
@@ -1609,18 +1650,135 @@ class Store:
 
     # --- rooms ---------------------------------------------------------------
 
-    def add_room(self, name: str, created_by: str = "") -> None:
-        with self._lock:
-            self._db.execute(
-                "INSERT OR IGNORE INTO rooms (name, created_at, created_by) VALUES (?,?,?)",
-                (name, time.time(), created_by),
-            )
-            self._db.commit()
+    def add_room(self, name: str, created_by: str = "", *, private: bool = False,
+                 members: Iterable[str] = ()) -> bool:
+        """Create a room; False when one by that name exists (nothing changes).
 
-    def rooms(self) -> list[str]:
+        A PRIVATE room is created with its members — the creator among them —
+        in one transaction: there is no moment at which it exists and nobody,
+        or everybody, can read it.
+        """
+        now = time.time()
         with self._lock:
-            rows = self._db.execute("SELECT name FROM rooms ORDER BY created_at").fetchall()
+            cur = self._db.execute(
+                "INSERT OR IGNORE INTO rooms (name, created_at, created_by, private)"
+                " VALUES (?,?,?,?)", (name, now, created_by, int(private)))
+            created = cur.rowcount == 1
+            if created and private:
+                top = self._db.execute("SELECT COALESCE(MAX(seq), 0) FROM events").fetchone()[0]
+                for pid in dict.fromkeys(members):
+                    self._db.execute(
+                        "INSERT OR IGNORE INTO room_members (room, participant_id, since_seq,"
+                        " added_by, added_at) VALUES (?,?,?,?,?)", (name, pid, top, created_by, now))
+            self._rooms_rev = getattr(self, "_rooms_rev", 0) + 1
+            self._db.commit()
+        return created
+
+    def rooms(self, viewer: str | None = None) -> list[str]:
+        """Room names, oldest first. Given a viewer, a private room is listed
+        only to its members: its name is metadata too."""
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT name FROM rooms r WHERE ? IS NULL OR r.private = 0 OR EXISTS"
+                " (SELECT 1 FROM room_members m WHERE m.room = r.name AND m.participant_id = ?)"
+                " ORDER BY created_at", (viewer, viewer)).fetchall()
         return [r["name"] for r in rows]
+
+    def private_rooms(self) -> dict[str, dict[str, int]]:
+        """Every private room → {member id: since_seq}, from a cache.
+
+        ASKED ON EVERY DELIVERY of every room event, so it must cost next to
+        nothing: read fresh, two queries and a thread hop each, it put a
+        10,000-event flood (`test_a_slow_subscriber_is_disconnected…`) past
+        its three-second budget on a loaded machine. Kept until THIS
+        connection writes a room or a membership (`_rooms_rev`) or ANY
+        connection commits (`PRAGMA data_version`) — the same rule as the task
+        cache. Callers get a copy, never the cached dicts.
+        """
+        with self._lock:
+            stamp = (getattr(self, "_rooms_rev", 0),
+                     int(self._db.execute("PRAGMA data_version").fetchone()[0]))
+            cached = getattr(self, "_rooms_cache", None)
+            if cached is None or cached[0] != stamp:
+                rooms = {r["name"]: {} for r in self._db.execute(
+                    "SELECT name FROM rooms WHERE private = 1")}
+                for row in self._db.execute(
+                        "SELECT room, participant_id, since_seq FROM room_members"):
+                    if row["room"] in rooms:
+                        rooms[row["room"]][row["participant_id"]] = int(row["since_seq"])
+                cached = self._rooms_cache = (stamp, rooms)
+        return {room: dict(members) for room, members in cached[1].items()}
+
+    def may_read_room(self, room: str | None, viewer: str | None, seq: int | None = None) -> bool:
+        """Whether `viewer` may see `room` (at log position `seq`, if given)."""
+        if viewer is None or not room:
+            return True
+        members = self.private_rooms().get(room)
+        if members is None:
+            return True
+        since = members.get(viewer)
+        return since is not None and (seq is None or seq > since)
+
+    def add_room_member(self, room: str, participant_id: str, *, added_by: str) -> bool:
+        """Let a participant into a private room, from now on. False if the
+        room is not private or they are already in it."""
+        with self._lock:
+            if not self._db.execute("SELECT 1 FROM rooms WHERE name=? AND private=1",
+                                    (room,)).fetchone():
+                return False
+            top = self._db.execute("SELECT COALESCE(MAX(seq), 0) FROM events").fetchone()[0]
+            cur = self._db.execute(
+                "INSERT OR IGNORE INTO room_members (room, participant_id, since_seq, added_by,"
+                " added_at) VALUES (?,?,?,?,?)", (room, participant_id, top, added_by, time.time()))
+            self._rooms_rev = getattr(self, "_rooms_rev", 0) + 1
+            self._db.commit()
+        return cur.rowcount == 1
+
+    def remove_room_member(self, room: str, participant_id: str) -> bool:
+        with self._lock:
+            cur = self._db.execute("DELETE FROM room_members WHERE room=? AND participant_id=?",
+                                   (room, participant_id))
+            self._rooms_rev = getattr(self, "_rooms_rev", 0) + 1
+            self._db.commit()
+        return cur.rowcount == 1
+
+    def room_creator(self, room: str) -> str:
+        with self._lock:
+            row = self._db.execute("SELECT created_by FROM rooms WHERE name=?", (room,)).fetchone()
+        return row["created_by"] if row else ""
+
+    def room_members(self, room: str) -> list[str]:
+        with self._lock:
+            return [r[0] for r in self._db.execute(
+                "SELECT participant_id FROM room_members WHERE room=? ORDER BY added_at", (room,))]
+
+    def count_public(self, kind: str) -> int:
+        """`kind` events said in the OPEN: no direct messages, no private
+        rooms. The same number for every reader — the roster row's promise —
+        and one that says nothing about conversations a reader is not in."""
+        with self._lock:
+            row = self._db.execute(
+                "SELECT COUNT(*) AS n FROM events e WHERE e.kind = ? AND e.recipient_id IS NULL"
+                " AND (e.room IS NULL OR e.room NOT IN (SELECT name FROM rooms WHERE private = 1))",
+                (kind,)).fetchone()
+        return int(row["n"])
+
+    def count_visible(self, kind: str, viewer: str | None) -> int:
+        """How many `kind` events `viewer` may see: direct messages only at
+        their two ends, private rooms only from a member's join on. The
+        session-wide `count_kind` is a figure about the log; this is the one a
+        reader is shown, and it must not count what they cannot read."""
+        if viewer is None:
+            return self.count_kind(kind)
+        with self._lock:
+            row = self._db.execute(
+                "SELECT COUNT(*) AS n FROM events e WHERE e.kind = ?"
+                " AND (e.recipient_id IS NULL OR e.recipient_id = ? OR e.sender_id = ?)"
+                " AND (e.room IS NULL OR e.room NOT IN (SELECT name FROM rooms WHERE private = 1)"
+                "      OR EXISTS (SELECT 1 FROM room_members m WHERE m.room = e.room"
+                "                 AND m.participant_id = ? AND m.since_seq < e.seq))",
+                (kind, viewer, viewer, viewer)).fetchone()
+        return int(row["n"])
 
     # --- shared task board ----------------------------------------------------
 

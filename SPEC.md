@@ -173,7 +173,8 @@ All of these require `Authorization: Bearer <participant token>` except
 | `POST` | `/ext/collab/v1/files/by-id` | upload to an explicit active participant ID; unsupported hubs refuse without a name-based retry |
 | `GET` | `/ext/collab/v1/history` | recent visible history, `?room=&limit=` |
 | `GET` | `/ext/collab/v1/replay` | bounded visible replay, `?after=&through=&limit=`; cursor advances across hidden DMs |
-| `GET`/`POST` | `/ext/collab/v1/rooms` | list / create rooms |
+| `GET`/`POST` | `/ext/collab/v1/rooms` | list / create rooms. `{"private": true, "members": [...]}` creates a private room: its messages, tasks, comments, pull requests and files reach its members only, each from the moment they were added, and its name is listed to members only. Rooms are everyone's unless created private |
+| `POST` | `/ext/collab/v1/rooms/members` | `{room, add: [...], remove: [...]}`: any member adds; a member removes themselves, the room's creator anyone |
 | `GET` | `/ext/collab/v1/participants` | roster; private ETag validation with `If-None-Match` may return 304 |
 | `GET` | `/ext/collab/v1/snapshot` | roster + tasks + recent messages; negotiated gzip for finite JSON |
 | `POST` | `/ext/collab/v1/rename` | change your display name. `409` if it is taken |

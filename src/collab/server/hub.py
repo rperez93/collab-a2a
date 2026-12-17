@@ -18,7 +18,8 @@ from .. import __version__
 from ..privacy import machine_label
 from ..batch import DONE_STATE, WITHDRAWN_STATE, pace, percent, tally
 from ..protocol import (DEFAULT_ROOM, Envelope, KIND_CHAT, KIND_HELLO,
-                        KIND_OP, MessageRefused, RecipientChanged, message_refusal,
+                        KIND_OP, MessageRefused, RecipientChanged, RoomRefused,
+                        message_refusal,
                         KIND_PRESENCE, bounded_meta, orchestration_marker,
                         public_stats, supports_orchestration)
 from .store import Store
@@ -102,6 +103,12 @@ class Hub:
             raise RecipientChanged("recipient identity changed; review the destination before retrying")
         if env.kind == KIND_CHAT and (reason := message_refusal(env.text or "")):
             raise MessageRefused(reason)
+        # A PRIVATE ROOM TAKES WORDS ONLY FROM ITS MEMBERS (S2.8), whichever
+        # door they came through — REST and A2A both arrive here. The hub's own
+        # notices (no sender id) are the hub's to place.
+        if env.room and env.sender_id and not await asyncio.to_thread(
+                self.store.may_read_room, env.room, env.sender_id):
+            raise RoomRefused(f"you are not in #{env.room}")
         from ..remote_requests import OFFER_PREFIX, supports_remote_consent
         if env.kind == KIND_CHAT and (expected_id is not None or (env.text or '').startswith(OFFER_PREFIX)):
             recipient = self.store.participant_by_id(env.to_id) if env.to_id else None
@@ -169,6 +176,16 @@ class Hub:
     async def _deliver(self, env: Envelope) -> None:
         async with self._lock:
             targets = list(self._subs.items())
+        if env.room:
+            # A PRIVATE ROOM'S LINE reaches its members only, checked NOW: a
+            # member removed a moment ago has a feed still open, and must not
+            # go on hearing the room through it.
+            # Cached in the store (see `Store.private_rooms`): no thread hop
+            # and no query per delivery unless a room changed.
+            members = self.store.private_rooms().get(env.room)
+            if members is not None:
+                targets = [(pid, subs) for pid, subs in targets
+                           if pid in members and (env.seq or 0) > members[pid]]
         if env.kind == KIND_OP:
             # ONLY TO A PARTICIPANT THAT SAID IT UNDERSTANDS OPERATIONS, read
             # from its stored hello at the moment of delivery. An older client
@@ -327,7 +344,11 @@ class Hub:
         from ..activity import IDLE, WORKING
         task_id, owner = record.get("id", ""), record.get("owner_id") or ""
         if action in ("claim", "accept") and owner:
-            self.set_activity(owner, {"state": WORKING, "what": record.get("title", ""), "task": task_id})
+            # The roster is everyone's; a private room's task title is not.
+            private = record.get("room") in self.store.private_rooms()
+            self.set_activity(owner, {"state": WORKING,
+                                      "what": "private work" if private else record.get("title", ""),
+                                      **({} if private else {"task": task_id})})
         if action in ("complete", "fail", "cancel"):
             self._idle_if_on(owner, task_id)
         elif previous_id and previous_id != owner:  # released, handed off, or taken over
@@ -569,7 +590,9 @@ class Hub:
         connected = self.connected()
         cap_rows = self.store.capability_rows()
         now = time.time()
-        open_list = self.store.tasks(open_only=True)
+        # A task in a private room is not on an outsider's board at all (S2.8).
+        open_list = [t for t in self.store.tasks(open_only=True)
+                     if self.store.may_read_room(t.get("room"), viewer)]
         open_tasks = {t["id"]: t for t in open_list}
         if self._last_spoke is None:
             self._last_spoke = self.store.last_spoke_all()
@@ -660,7 +683,14 @@ class Hub:
             # transfers — and labelling it «messages» would repeat, one panel
             # lower, the confusion between activity and conversation that
             # `unread_messages` had to be split off from `unread` to fix.
-            "messages": self.store.count_kind(KIND_CHAT),
+            # SAID IN THE OPEN (S2.8): no direct messages and no private
+            # rooms. The session-wide count told every reader how much had
+            # been said where they could not see — a statement about other
+            # people's DMs — and a per-reader count would break the roster
+            # row's promise that every reader sees the same number. Counting
+            # only what is everybody's keeps both: identical, and silent about
+            # what is not theirs.
+            "messages": self.store.count_public(KIND_CHAT),
             "recent": [e.to_dict() for e in self.store.history(viewer=viewer, limit=history)
                        if event_visible_to_receiver(e, remote_consent)],
             "seq": self.store.max_seq(),

@@ -332,6 +332,12 @@ class MessageRefused(ValueError):
     """A message the hub will not carry, and why — in the sender's terms."""
 
 
+class RoomRefused(MessageRefused):
+    """A post to a private room by somebody who is not in it."""
+
+    status_code = 403
+
+
 class RecipientChanged(MessageRefused):
     """An explicit stable recipient assertion no longer matches routing."""
 
