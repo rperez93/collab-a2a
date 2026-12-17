@@ -37,6 +37,19 @@ recorded one (otherwise it says why), and `p` says that pausing assignments is
 not available yet. A direct message between two other participants appears
 nowhere – not its text, its time, its endpoints or its count.
 
+**Changing the dashboard's layout.** `:` opens a command line at its foot:
+`place <panel> left|right|above|below <target> [n%]`, `move …` with the same
+words, `resize <panel> n%`, `stack <panel> under <target>`, `hide <panel>`,
+`restore <panel>`, and `undo` (the last ten saved layouts of this viewer). End
+a command with `for tmux only` or `for ghostty only` to change that terminal's
+layout alone, or `for this session` to change only what this viewer shows until
+it closes. A change is checked first – an impossible one is refused with the
+panel and the reason – then drawn, then written to `dashboard_layout`, and only
+then does the line say «layout saved for …». If the write fails it says
+«layout applied, NOT saved» with the reason, and the settings file is left as
+it was. If another terminal saved a layout since this one read it, nothing is
+overwritten: `:reload` takes theirs, `:merge` applies yours on top of it.
+
 **Agent windows in tmux** (`terminal_layout`, takes effect once the launcher
 service arranges agents – it arrives with the station): `windows` gives each
 agent a tmux window of its own, named after its slot; `tiled` puts every agent

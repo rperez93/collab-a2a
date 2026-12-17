@@ -46,8 +46,8 @@ HEAD_ROWS = 3
 FOOT_ROWS = 1
 FOCUS_KEYS = {ord("1"): "team", ord("2"): "conversation", ord("3"): "tasks",
               ord("4"): "timeline", ord("5"): "health"}
-KEYS = "Tab panel · 1 team 2 chat 3 tasks 4 timeline 5 health · m message · b blocked · z zoom · c agent · q quit"
-KEYS_SHORT = "m msg · b blocked · z zoom · Tab panel · c agent · q quit"
+KEYS = "Tab panel · 1 team 2 chat 3 tasks 4 timeline 5 health · m message · : layout · b blocked · z zoom · c agent · q quit"
+KEYS_SHORT = "m msg · : layout · b blocked · z zoom · Tab panel · q quit"
 TONES = {"accent": "C_ACCENT", "dim": "C_DIM", "good": "C_GOOD", "bad": "C_BAD",
          "warn": "C_WARN", "text": "C_TEXT"}
 
@@ -71,6 +71,13 @@ class State:
         self.cells: list = []
         self.conversation_key: tuple = ()
         self.conversation_rows: list = []
+        #: The `:` line while it is open (text), else None; and the layout
+        #: commands behind it, made on first use (client/layout_commands.py).
+        self.prompt: str | None = None
+        self.commands: Any = None
+        #: A layout applied but not (yet) saved: a session-only change, or
+        #: the moment between redraw and write. Drawn in place of the stored one.
+        self.override: layout.LayoutRecord | None = None
 
 
 _RECORD: dict[str, Any] = {}
@@ -92,9 +99,9 @@ def record() -> layout.LayoutRecord:
     return _RECORD["record"]
 
 
-def tree() -> layout.Node:
+def tree(dash: "State | None" = None) -> layout.Node:
     from .tui import layout_backend
-    rec = record()
+    rec = dash.override if dash is not None and dash.override is not None else record()
     per_terminal = rec.tmux is not None or rec.ghostty is not None
     return rec.tree_for(layout_backend() if per_terminal else "")
 
@@ -178,7 +185,7 @@ def frame(tui, width: int, height: int, *, now: float | None = None) -> list[tup
     text, tone = needs_you.strip(ctx)
     cells.append((2, 0, clip(" " + text, width - 1), tone))
     body_top, body_h = HEAD_ROWS, max(height - HEAD_ROWS - FOOT_ROWS, 0)
-    current = tree()
+    current = tree(dash)
     dash.placed = layout.panels_in(current)
     if dash.focus not in dash.placed and dash.placed:
         dash.focus = dash.placed[0]
@@ -198,7 +205,7 @@ def frame(tui, width: int, height: int, *, now: float | None = None) -> list[tup
         for row, (text, tone) in enumerate(panels.render(name, ctx, place.width - 2, place.height - 1)):
             cells.append((body_top + place.y + 1 + row, place.x + 1, text, tone))
     keys = KEYS if width >= len(KEYS) + 2 else KEYS_SHORT
-    foot = dash.notice or keys
+    foot = f":{dash.prompt}▏" if dash.prompt is not None else (dash.notice or keys)
     cells.append((height - 1, 0, clip(" " + foot, width - 1), "warn" if dash.notice else "dim"))
     dash.frame_key, dash.cells = key, cells
     return cells
@@ -217,11 +224,11 @@ def _frame_key(tui, width: int, height: int, now: float | None) -> tuple:
     model, dash = tui.model, tui.dash
     events = model.events
     now = time.time() if now is None else now
-    scene = "scene" in layout.panels_in(tree())
+    scene = "scene" in layout.panels_in(tree(dash))
     return (width, height, dash.focus, dash.zoom, dash.blocked_only, dash.selected, dash.notice,
             id(model.snapshot), id(getattr(model, "own_stats", None)), id(dash.recap),
             events[-1].seq if events else None, len(events),
-            repr(load_config().get("dashboard_layout")),
+            repr(load_config().get("dashboard_layout")), id(dash.override), dash.prompt,
             model.state() if hasattr(model, "state") else "", int(now // 30),
             frame_tick(time.monotonic(), 2, dash.started) if scene else 0)
 
@@ -239,10 +246,41 @@ def draw(tui, win, height: int, width: int) -> None:
             pass
 
 
+def commands(dash: State):
+    if dash.commands is None:
+        from .layout_commands import Commands
+
+        def applied(record):
+            dash.override = record
+        dash.commands = Commands(default=DEFAULT, on_apply=applied)
+    return dash.commands
+
+
+def handle_prompt(tui, key: int) -> None:
+    """The `:` line: typed layout commands. Every key is text here; Esc closes it."""
+    dash = tui.dash
+    if key == 27:
+        dash.prompt = None
+    elif key in (10, 13, curses.KEY_ENTER):
+        text, dash.prompt = dash.prompt or "", None
+        if text.strip():
+            dash.notice = commands(dash).run(text)
+    elif key in (8, 127, curses.KEY_BACKSPACE):
+        dash.prompt = (dash.prompt or "")[:-1]
+    elif 32 <= key < 127 and len(dash.prompt or "") < 200:
+        dash.prompt = (dash.prompt or "") + chr(key)
+
+
 def handle(tui, key: int) -> bool:
     """Dashboard keys. True when the key was the dashboard's."""
     dash = tui.dash
+    if dash.prompt is not None:
+        handle_prompt(tui, key)
+        return True
     dash.notice = ""
+    if key == ord(":"):
+        dash.prompt = ""
+        return True
     placed = dash.placed or ["team"]
     if key in (9, curses.KEY_BTAB):
         index = placed.index(dash.focus) if dash.focus in placed else 0

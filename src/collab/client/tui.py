@@ -3371,11 +3371,11 @@ class Tui:
         if guarded and key in (ord("q"), ord("Q")):
             composer.notice = "press q again to quit – the unsent draft is lost when the viewer closes"
             return True
-        if key == ord("m"):
+        if key == ord("m") and not (self.dash is not None and self.dash.prompt is not None):
             self.open_composer()
             return True
         if self.view == "dashboard":
-            if key in (ord("q"), ord("Q")):
+            if key in (ord("q"), ord("Q")) and self.dash.prompt is None:
                 return False
             from . import dashboard
             dashboard.handle(self, key)
