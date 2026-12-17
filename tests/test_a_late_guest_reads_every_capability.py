@@ -269,3 +269,44 @@ def test_a_new_arrival_moves_the_roster_revision(client, session):
     second = _join(client, session, "second")
     moved, _ = _read_all(client, first["token"], since=top)
     assert second["id"] in moved and moved[second["id"]]["state"] == "unknown"
+
+
+
+def test_a_capability_document_raises_the_operations_marker_and_never_lowers_it(client, session):
+    """The daemon PUTs its capabilities on every connect, and only a build that
+    reads operations sends one — so the document is the second lock behind
+    create_session: a participant whose marker was lost (0) gets it back, and
+    can then submit and receive operations. Never above the hub's own version,
+    and never lowered here."""
+    from collab import orchestration_schema as schema
+    from collab.protocol import ORCHESTRATION_VERSIONS
+    lost = _join(client, session, "lost", orchestration=False)
+    other = _join(client, session, "other")
+    for who in (lost, other):
+        client.post("/ext/collab/v1/stats", headers=_headers(who["token"]),
+                    json={"machine_id": "m_00000000000000aa"})
+    wake = {"op_id": schema.new_op_id(), "kind": "wake.request", "session": "s_test",
+            "target": {"participant": other["id"]}, "body": {"reason": "review"}}
+    refused = client.post("/ext/collab/v1/ops", headers=_headers(lost["token"]), json=wake)
+    assert refused.status_code == 403
+    assert _put(client, lost["token"], {**_doc(1), "orchestration": 1}).status_code == 200
+    assert client.post("/ext/collab/v1/ops", headers=_headers(lost["token"]), json=wake).status_code == 200
+    feed = client.get("/ext/collab/v1/ops/feed", headers=_headers(lost["token"])).json()
+    assert [i["event"]["body"]["op"]["op_id"] for i in feed["operations"]] == [wake["op_id"]]
+    meta = lambda: session["store"].participant_by_id(lost["id"]).meta
+    assert meta()["orchestration"] == max(ORCHESTRATION_VERSIONS)
+    _put(client, lost["token"], {**_doc(2), "orchestration": 0})
+    assert meta()["orchestration"] == max(ORCHESTRATION_VERSIONS), "a document lowered it"
+
+
+def test_a_document_stating_a_newer_version_never_raises_past_the_hubs_own(client, session):
+    """Two guards, both tested: the capability schema bounds `orchestration`
+    at this build's contract version, so a larger number is refused outright;
+    and the marker is set through `negotiate`, which never answers above the
+    hub's own highest version."""
+    from collab.protocol import ORCHESTRATION_VERSIONS, negotiate
+    lost = _join(client, session, "lost", orchestration=False)
+    newer = _put(client, lost["token"], {**_doc(1), "orchestration": max(ORCHESTRATION_VERSIONS) + 8})
+    assert newer.status_code == 400
+    assert session["store"].participant_by_id(lost["id"]).meta.get("orchestration") == 0
+    assert negotiate(max(ORCHESTRATION_VERSIONS) + 8) == max(ORCHESTRATION_VERSIONS)

@@ -46,7 +46,7 @@ from typing import Any
 from fastapi import Request
 
 from ..orchestration_schema import CAPABILITIES, MAX_CAPABILITIES_BYTES, Invalid, encode
-from ..protocol import EXT_PREFIX, supports_orchestration
+from ..protocol import EXT_PREFIX, negotiate, supports_orchestration
 from .operations import Refused, read_body
 
 #: How long a capability document vouches for itself without its owner being
@@ -189,6 +189,19 @@ def install(app, hub, store, require) -> None:
             raise Refused(413, "too_large",
                           f"capabilities are at most {MAX_CAPABILITIES_BYTES} bytes")
         rev, changed = await asyncio.to_thread(store.put_capabilities, user.id, doc)
+        # THE SECOND LOCK on the orchestration marker (behind create_session's
+        # for the host): only a build that reads operations sends a capability
+        # document, and the daemon sends one on every connect. So the document's
+        # `orchestration` RAISES the stored marker — to the version negotiated
+        # from it, never past what this hub speaks — and never lowers it:
+        # lowering is a re-join's, through /join, where a downgrade shows.
+        offered = negotiate(doc.get("orchestration"))
+        if offered:
+            def raise_marker() -> None:
+                with store.edit_meta(user.id) as meta:
+                    if meta is not None and int(meta.get("orchestration") or 0) < offered:
+                        meta["orchestration"] = offered
+            await asyncio.to_thread(raise_marker)
         return {"rev": rev, "changed": changed, "roster_rev": store.roster_rev()}
 
     @app.get(f"{EXT_PREFIX}/capabilities", tags=["collab"])
