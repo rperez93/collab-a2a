@@ -666,6 +666,8 @@ def execute(station: Station, operation: Any, issuer_id: str, *,
                                  session_policy=session_policy, launches=launches_counted(station))
         if not verdict:
             detail = f"{verdict.code}: {verdict.reason}" + (f" ({verdict.layer})" if verdict.layer else "")
+            # A policy refusal reserves nothing and is journaled nowhere: this
+            # record IS its only trace, so there is no settle to wait for.
             op_trace.refused(op, "failed", "denied")
             return {"op_id": op_id, "state": "failed", "class": "denied", "detail": detail[:200]}
         try:
@@ -708,8 +710,11 @@ def execute(station: Station, operation: Any, issuer_id: str, *,
         except _Outcome as outcome:
             receipt = {"state": outcome.state, "class": outcome.error_class,
                        "detail": outcome.detail[:200], "slot": progress["slot"]}
-            op_trace.refused(op, outcome.state, outcome.error_class)
             _settle(station, op_id, "failed", receipt, outcome.error_class or outcome.state)
+            # Traced only once the journal holds the ending (review a): a crash
+            # between the two must leave no failure on file for an op whose
+            # journal still says otherwise.
+            op_trace.refused(op, outcome.state, outcome.error_class)
             # Answered at once and definitively — and SHOWN where the launcher
             # and the dashboard look, on the slot, unless a running agent holds it.
             name = progress["slot"]
@@ -731,6 +736,7 @@ def execute(station: Station, operation: Any, issuer_id: str, *,
             receipt = {"state": "failed", "class": "other", "slot": progress["slot"],
                        "detail": f"the station could not record it ({type(exc).__name__})"}
             _settle(station, op_id, "failed", receipt, "other")
+            op_trace.refused(op, "failed", "other")
             return _reply(op_id, receipt)
     threading.Thread(target=_carry_out, args=(station, op_id, plan), daemon=True,
                      name=f"collab-station-{name}").start()
@@ -756,16 +762,18 @@ def _carry_out(station: Station, op_id: str, plan: dict[str, Any]) -> None:
         op_trace.started(op_id, op_trace.since(began), profile=plan["slot"].get("agent", ""),
                          attempt=attempt)
     except _Outcome as outcome:
-        op_trace.failed(op_id, op_trace.since(began), outcome.state, outcome.error_class, attempt=attempt)
         _record_end(station, op_id, name, outcome.state, outcome.error_class, outcome.detail,
                     effect=progress["effect"])
+        # After the journal settled it (review a), as launch.started follows
+        # mark(acknowledged): the trace never runs ahead of the record.
+        op_trace.failed(op_id, op_trace.since(began), outcome.state, outcome.error_class, attempt=attempt)
     except Exception as exc:                                  # noqa: BLE001
         # After an effect began, nobody can say what happened: uncertain.
         # Before it, nothing happened and a new attempt is safe: failed.
         logger.warning("launch %s failed (%s)", op_id, type(exc).__name__)
         state = "uncertain" if progress["effect"] else "failed"
-        op_trace.failed(op_id, op_trace.since(began), state, "other", attempt=attempt)
         _record_end(station, op_id, name, state, "other", type(exc).__name__, effect=progress["effect"])
+        op_trace.failed(op_id, op_trace.since(began), state, "other", attempt=attempt)
     finally:
         with station._state_lock:
             if station._inflight.get(name) == op_id:

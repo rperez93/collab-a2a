@@ -943,3 +943,76 @@ def test_one_launch_is_one_thread_of_records_the_report_reads_in_causal_order(
     assert events == ["intent.received", "op.submitted", "op.received", "thread.bound", "wait",
                       "launch.started", "op.received"], events
     assert all(r.get("event") != "other" for r in diagnostics.records(record_dir))
+
+
+# --- review of G7.2, a: a failure is traced only after the journal holds it ------------
+
+def _tracing(monkeypatch, tmp_path):
+    from collab import diagnostics
+    monkeypatch.setattr(diagnostics, "tracing_enabled", lambda: True)
+    diagnostics._record_read = (False, -1e9)
+    diagnostics.begin(tmp_path / "trace", "station")
+    return tmp_path / "trace"
+
+
+def _failures(where):
+    from collab import diagnostics
+    diagnostics.flush()
+    return [r for r in diagnostics.records(where) if r.get("event") == "launch.failed"]
+
+
+class _Killed(BaseException):
+    """Stands for the process dying: nothing after it runs."""
+
+
+def test_a_refusal_whose_journal_write_dies_leaves_no_failure_record(station, monkeypatch, tmp_path):
+    from collab import diagnostics
+    where = _tracing(monkeypatch, tmp_path)
+    try:
+        def dies(*args, **kwargs):
+            raise _Killed()
+        monkeypatch.setattr(station_mod, "_settle", dies)
+        with pytest.raises(_Killed):
+            _execute(station, _launch({"slot": "off"}), wait=False)
+        assert _failures(where) == []
+    finally:
+        diagnostics.flush()
+        diagnostics._root, diagnostics._proc = None, ""
+
+
+@pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")
+def test_a_failed_launch_whose_ending_dies_on_its_way_to_the_journal_leaves_no_failure_record(
+        station, monkeypatch, tmp_path):
+    from collab import diagnostics
+    where = _tracing(monkeypatch, tmp_path)
+    try:
+        station.fake.fail_with = RuntimeError("the window would not open")
+        died = threading.Event()
+
+        def dies(*args, **kwargs):
+            died.set()
+            raise _Killed()
+
+        monkeypatch.setattr(station_mod, "_record_end", dies)
+        op = _launch({"slot": "builder"})
+        _execute(station, op, wait=False)
+        assert died.wait(5)
+        time.sleep(0.2)
+        assert _failures(where) == []
+    finally:
+        diagnostics.flush()
+        diagnostics._root, diagnostics._proc = None, ""
+
+
+def test_a_failure_the_journal_holds_is_traced(station, monkeypatch, tmp_path):
+    from collab import diagnostics
+    where = _tracing(monkeypatch, tmp_path)
+    try:
+        station.fake.fail_with = RuntimeError("the window would not open")
+        op = _launch({"slot": "builder"})
+        _execute(station, op)
+        (row,) = _failures(where)
+        assert row["op"] == op["op_id"] and station.journal.get(op["op_id"]).state in ("failed", "uncertain")
+    finally:
+        diagnostics.flush()
+        diagnostics._root, diagnostics._proc = None, ""
