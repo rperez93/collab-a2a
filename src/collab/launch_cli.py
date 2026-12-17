@@ -592,10 +592,20 @@ GOING = ("requested", "reserved", "started", "joined", "acknowledged", "submitte
 
 
 def _as_data(context: Any) -> dict[str, Any] | None:
-    """The foreground terminal verdict as the plain data the station is sent."""
+    """The foreground terminal verdict as the plain data the station is sent — or None.
+
+    ONLY A TERMINAL THAT CAN BE DRIVEN IS HANDED OVER. A `collab bring` typed
+    in a plain shell, outside tmux, knows only that IT has no window to offer;
+    sent to the station, that verdict replaced the tmux pane the team's
+    launcher had handed over, and the next launch answered «no terminal the
+    station can drive» in a session whose agents were sitting in tmux windows.
+    «I cannot help» is not news to a station that already has a terminal, so
+    it is not sent: None leaves whatever the station holds untouched.
+    """
     if context is None:
         return None
-    return context.to_dict() if hasattr(context, "to_dict") else dict(context)
+    data = context.to_dict() if hasattr(context, "to_dict") else dict(context)
+    return data if data.get("automation") and not data.get("stop") else None
 
 
 def _hub(profile: Any) -> Any:

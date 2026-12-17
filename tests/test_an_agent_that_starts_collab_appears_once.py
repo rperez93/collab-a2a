@@ -346,9 +346,6 @@ def test_3_quitting_the_dashboard_leaves_the_team_and_collab_again_starts_nothin
     assert sorted(team.running("daemon_main")) == before["daemons"]
 
 
-@pytest.mark.xfail(strict=True, reason="launch_cli._running_slots keeps slots whose state is started/joined/"
-                                        "attached, but SlotBook.describe reports running/exited, so a second "
-                                        "`collab` plans to launch agents that are running (reported to the lead)")
 def test_3b_the_second_preview_says_the_agents_are_running_and_offers_only_the_dashboard(team):
     """Attaching twice must not even PROPOSE a launch: the plan names who is already there."""
     preview = team.facts["second_preview"]
@@ -428,10 +425,6 @@ def test_5d_a_launch_cut_short_by_a_crash_leaves_no_orphan_daemon(team):
     assert not orphans, f"listener(s) {orphans} still run for the interrupted spare launch"
 
 
-@pytest.mark.xfail(strict=True, reason="after a team launch the repository holds the station's agent homes "
-                                        "too, so a bare `collab` from the person's plain shell prints the "
-                                        "overview and then fails «multiple Collab agent sessions exist» "
-                                        "(exit 1) – reported to the lead")
 def test_6a_a_non_interactive_bare_collab_prints_the_overview(team):
     """A script, a pipe, an agent: the overview, exit 0, nothing started."""
     before = sorted(team.panes())
@@ -539,8 +532,6 @@ def test_6c_a_missing_cli_is_reported_on_its_slot_and_a_hung_one_blocks_nobody(t
         assert not left, f"processes outlived the test: {left}"
 
 
-@pytest.mark.xfail(strict=True, reason="two bare `collab` typed at once in two panes of one repository each "
-                                        "host a session: two hubs, two stations (reported to the lead)")
 def test_6b_two_bare_collabs_at_once_make_one_session_and_one_station(tmp_path_factory):
     """Two terminals, one repository, Enter in both within a moment: one session, one station."""
     world = _race_world(tmp_path_factory, "m1-race")
