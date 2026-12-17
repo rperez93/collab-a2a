@@ -332,6 +332,18 @@ def test_a_policy_change_between_the_check_and_the_write_refuses_the_write(
         batch = client.post("/ext/collab/v1/batch", headers=_headers(member["token"]),
                             json={"action": "start", "name": "raced"})
         assert batch.status_code == 409
+        project = client.post("/ext/collab/v1/projects", headers=_headers(member["token"]),
+                              json={"action": "propose", "title": "raced"})
+        assert project.status_code == 409 and "policy_changed" in project.json()["detail"]
     with pytest.raises(PolicyChanged):
         store.upsert_task("T_x", title="x", state="TASK_STATE_SUBMITTED", owner=None,
                           room=None, created_by="bob", expected_policy=1)
+
+
+def test_the_snapshot_says_which_policy_revision_applies(client, session, member):
+    """A daemon holding queued work checks it against this revision."""
+    shot = client.get("/ext/collab/v1/snapshot", headers=_headers(member["token"])).json()
+    assert (shot["policy_revision"], shot["mode"]) == (0, "legacy")
+    _set(session)
+    shot = client.get("/ext/collab/v1/snapshot", headers=_headers(member["token"])).json()
+    assert (shot["policy_revision"], shot["mode"]) == (1, "shared")

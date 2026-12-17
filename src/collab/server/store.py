@@ -1908,7 +1908,8 @@ class Store:
     def upsert_project(self, project_id: str, *, title: str,
                        detail: str | None = None,
                        owner: str | None, created_by: str,
-                       owner_id: str | None = None, created_by_id: str | None = None) -> dict[str, Any]:
+                       owner_id: str | None = None, created_by_id: str | None = None,
+                       expected_policy: int | None = None) -> dict[str, Any]:
         """Create a project, or change the one that is there.
 
         `owner` is not `or existing` on update, unlike `title` and `detail`.
@@ -1926,6 +1927,7 @@ class Store:
         """
         now = time.time()
         with self._lock:
+            self._require_policy(expected_policy)
             existing = self._db.execute(
                 "SELECT * FROM projects WHERE id=?", (project_id,)).fetchone()
             if existing is None:
@@ -1996,7 +1998,8 @@ class Store:
             rows = self._db.execute(sql, tuple(params)).fetchall()
         return [dict(r) for r in rows]
 
-    def archive_project(self, project_id: str, *, archived: bool) -> dict[str, Any] | None:
+    def archive_project(self, project_id: str, *, archived: bool,
+                        expected_policy: int | None = None) -> dict[str, Any] | None:
         """Retire a project, or bring it back. Nothing it holds is touched.
 
         The tasks stay exactly where they are — on the board, in their batch,
@@ -2007,6 +2010,7 @@ class Store:
         """
         now = time.time()
         with self._lock:
+            self._require_policy(expected_policy)
             found = self._db.execute(
                 "SELECT archived_at FROM projects WHERE id=?",
                 (project_id,)).fetchone()
@@ -2053,7 +2057,8 @@ class Store:
                 (project_id,)).fetchall()
         return [dict(r) for r in rows]
 
-    def delete_project(self, project_id: str) -> list[str] | None:
+    def delete_project(self, project_id: str, *,
+                       expected_policy: int | None = None) -> list[str] | None:
         """Remove a project. Its tasks survive it, belonging to none.
 
         NOT A CASCADE FOR THE TASKS, and deliberately. The tasks are the work;
@@ -2075,6 +2080,7 @@ class Store:
         project that has gone.
         """
         with self._lock:
+            self._require_policy(expected_policy)
             found = self._db.execute(
                 "SELECT id FROM projects WHERE id=?", (project_id,)).fetchone()
             if found is None:

@@ -666,6 +666,11 @@ class Hub:
             # The session's roster revision (S2.1): a reader holding a lower
             # one pages /capabilities from it, and holds everything after.
             "roster_rev": self.store.roster_rev(),
+            # The session policy a reader's queued work must be checked against
+            # (S2.9): revision 0 and mode "legacy" for a session from before
+            # modes. The whole record is GET /policy.
+            **(lambda pol: {"policy_revision": pol.revision, "mode": pol.mode,
+                            "orchestrator_id": pol.orchestrator_id})(self.store.policy()),
             "server_time": time.time(),
             "slow_subscriber_disconnects": self.slow_subscriber_disconnects,
             # WHICH COLLAB THIS HUB RUNS. The hub is its own process, and an

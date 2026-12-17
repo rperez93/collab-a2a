@@ -292,6 +292,13 @@ def create_app(
     from .operations import install as install_operations
     install_operations(app, hub, store, session_id, _require)
     # Capabilities at connection time (S2.1). See `server/capabilities.py`.
+    # A write that found the policy moved under it (`Store._require_policy`)
+    # is a 409 wherever it was raised — the project routes rely on this rather
+    # than each catching it — never a 500.
+    @app.exception_handler(PolicyChanged)
+    async def _policy_moved(request: Request, exc: PolicyChanged) -> JSONResponse:
+        return JSONResponse(status_code=409, content={"detail": _policy_changed(exc).detail})
+
     from .capabilities import install as install_capabilities
     install_capabilities(app, hub, store, _require)
     # Mode and policy changes, proved by a human gesture (S2.9). After the
@@ -1134,8 +1141,8 @@ def create_app(
                                 detail=f"unknown action {action!r}")
         # Proposing or describing a project is proposing a plan; giving it an
         # owner, retiring or deleting it changes the plan everyone works to.
-        _permit(store, user, "plan.propose" if action in ("propose", "update")
-                else "goal.change")
+        decided = _permit(store, user, "plan.propose" if action in ("propose", "update")
+                          else "goal.change")
 
         project_id = clip(str(body.get("id") or ""), MAX_NAME)
         if action == "propose":
@@ -1178,7 +1185,7 @@ def create_app(
                 )
             if action in ("archive", "unarchive"):
                 record = await asyncio.to_thread(
-                    store.archive_project, project_id,
+                    store.archive_project, project_id, expected_policy=decided.revision,
                     archived=(action == "archive"))
                 # ONLY WHEN SOMETHING CHANGED. The store is idempotent — a
                 # second archive writes nothing — and the route published
@@ -1198,7 +1205,7 @@ def create_app(
                 return {"project": record}
             if action == "delete":
                 released = await asyncio.to_thread(
-                    store.delete_project, project_id) or []
+                    store.delete_project, project_id, expected_policy=decided.revision) or []
                 # THE RELEASED TASKS ARE NAMED ON THE WIRE. Every other agent's
                 # board is still showing them inside a project that has gone,
                 # and a delete that only told the caller left those boards
@@ -1241,7 +1248,7 @@ def create_app(
         detail = (_content(str(body["detail"]), "detail")
                   if "detail" in body else None)
         record = await asyncio.to_thread(
-            store.upsert_project, project_id, title=title,
+            store.upsert_project, project_id, title=title, expected_policy=decided.revision,
             detail=detail, owner=owner, owner_id=owner_id,
             created_by=user.name, created_by_id=user.id,
         )
