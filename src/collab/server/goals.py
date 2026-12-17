@@ -58,6 +58,14 @@ CREATE TABLE IF NOT EXISTS goal_revisions (
     PRIMARY KEY (goal_id, revision)
 );
 CREATE INDEX IF NOT EXISTS goal_revisions_digest ON goal_revisions(goal_id, digest);
+-- Every evidence item a committed revision of a goal has cited (review G5):
+-- an item may excuse a reversal once. Cited again, it is not new evidence.
+CREATE TABLE IF NOT EXISTS goal_evidence (
+    goal_id     TEXT NOT NULL,
+    evidence_id TEXT NOT NULL,
+    revision    INTEGER NOT NULL,
+    PRIMARY KEY (goal_id, evidence_id)
+);
 CREATE TABLE IF NOT EXISTS proposals (
     id           TEXT PRIMARY KEY,
     subject      TEXT NOT NULL,
@@ -229,7 +237,13 @@ def apply(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float
         restores = db.execute(
             "SELECT 1 FROM goal_revisions WHERE goal_id=? AND revision<? AND digest=? LIMIT 1",
             (goal_id, current, digest)).fetchone() is not None
-        if restores and not body.get("evidence"):
+        # NEW evidence only (review G5): an item any earlier revision of this
+        # goal already cited has been weighed, and cannot excuse a second flip.
+        cited = [e["id"] for e in body.get("evidence") or []]
+        fresh = [eid for eid in cited if not db.execute(
+            "SELECT 1 FROM goal_evidence WHERE goal_id=? AND evidence_id=?",
+            (goal_id, eid)).fetchone()]
+        if restores and not fresh:
             # A REVERSAL WITHOUT NEW EVIDENCE: the third revision that puts
             # back what the second replaced. Committing it would let two
             # agents flip a goal between two versions for ever; a dispute
@@ -241,6 +255,9 @@ def apply(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float
                     "proposal_id": proposal}
         _commit(db, goal_id, current + 1, "active", new, author_id=issuer_id,
                 op_id=op["op_id"], now=now, reported_by="")
+        for eid in dict.fromkeys(cited):
+            db.execute("INSERT OR IGNORE INTO goal_evidence (goal_id, evidence_id, revision)"
+                       " VALUES (?,?,?)", (goal_id, eid, current + 1))
         return {"goal_id": goal_id, "revision": current + 1, "result": "committed"}
 
     # From here on: reports about the work, checked against the revision they

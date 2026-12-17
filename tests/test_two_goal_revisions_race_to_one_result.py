@@ -229,7 +229,9 @@ def test_the_event_says_what_happened_live_and_on_replay(client, session, team):
     kept aside, and learn the goal id the hub minted — from the event itself,
     live and on replay, not only from the HTTP answer the issuer got."""
     hub = session["app"].state.hub
-    sub = client.portal.call(hub.subscribe, team["dave"]["id"])
+    # Read as bob: the conflict is addressed to him (the author it collided
+    # with) and to carol, and to nobody else — see the G3 test below.
+    sub = client.portal.call(hub.subscribe, team["bob"]["id"])
     goal_id = _set(client, team["bob"])
     _outcome(_revise(client, team["bob"], goal_id, 1, objective="newer"))
     _outcome(_revise(client, team["carol"], goal_id, 1, objective="other"))
@@ -240,7 +242,7 @@ def test_the_event_says_what_happened_live_and_on_replay(client, session, team):
     assert results == ["committed", "committed", "conflict"]
     assert live[-1].body["outcome"]["goal_id"] == goal_id
     replay = client.get("/ext/collab/v1/replay?after=0",
-                        headers=_headers(team["dave"]["token"])).json()["events"]
+                        headers=_headers(team["bob"]["token"])).json()["events"]
     stored = [e["body"]["outcome"]["result"] for e in replay if e["kind"] == KIND_OP]
     assert stored == ["committed", "committed", "conflict"]
     line = live[-1].render_line()
@@ -364,3 +366,49 @@ def test_an_older_client_is_never_handed_the_goal(client, session, team):
     for route in ("/ext/collab/v1/history", "/ext/collab/v1/replay?after=0"):
         events = client.get(route, headers=_headers(old["token"])).json()["events"]
         assert not [e for e in events if e["kind"] == KIND_OP], route
+
+
+# --- G3, G5 ----------------------------------------------------------------------
+
+def test_a_losing_revision_reaches_only_its_two_parties(client, session, team):
+    """G3: the plan's «shown only to the two participants each one concerns».
+    The kept-aside text is in the issuer's and the collided author's history,
+    replay, snapshot and live queue — and in nobody else's."""
+    hub = session["app"].state.hub
+    queues = {who: client.portal.call(hub.subscribe, team[who]["id"]).queue
+              for who in ("bob", "carol", "dave")}
+    goal_id = _set(client, team["bob"])
+    _outcome(_revise(client, team["bob"], goal_id, 1, objective="bob's version"))
+    for q in queues.values():
+        while not q.empty():
+            q.get_nowait()
+    losing = "carol's losing text zq3"
+    assert _outcome(_revise(client, team["carol"], goal_id, 1,
+                            objective=losing))["result"] == "conflict"
+    live = {who: [] for who in queues}
+    for who, q in queues.items():
+        while not q.empty():
+            live[who].append(q.get_nowait())
+    for who, sees in (("bob", True), ("carol", True), ("dave", False)):
+        token = team[who]["token"]
+        said = "".join([
+            client.get("/ext/collab/v1/history", headers=_headers(token)).text,
+            client.get("/ext/collab/v1/replay?after=0", headers=_headers(token)).text,
+            str(client.get("/ext/collab/v1/snapshot", headers=_headers(token)).json()["recent"]),
+            str([e.to_dict() for e in live[who]])])
+        assert (losing in said) is sees, who
+
+
+def test_one_piece_of_evidence_excuses_one_reversal(client, team):
+    """G5: an evidence item an earlier revision already cited is not new, and
+    cannot excuse a second flip back."""
+    goal_id = _set(client, team["bob"], objective="A")
+    _outcome(_revise(client, team["carol"], goal_id, 1, objective="B"))
+    proof = [{"id": "tr_88", "kind": "test"}]
+    back = _outcome(_revise(client, team["bob"], goal_id, 2, objective="A", evidence=proof))
+    assert back["result"] == "committed" and back["revision"] == 3
+    again = _outcome(_revise(client, team["carol"], goal_id, 3, objective="B", evidence=proof))
+    assert again["result"] == "dispute", "the same evidence excused a second flip"
+    fresh = _outcome(_revise(client, team["carol"], goal_id, 3, objective="B",
+                             evidence=[{"id": "tr_93", "kind": "test"}]))
+    assert fresh["result"] == "committed"

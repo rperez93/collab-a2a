@@ -999,6 +999,21 @@ class Store:
                        "seq": seq, "state": "recorded", "created_at": now,
                        "expires_at": expires_at,
                        **(apply(db) if apply is not None else {})}
+            if outcome.get("result") in ("conflict", "dispute") and outcome.get("proposal_id"):
+                # A KEPT-ASIDE EDIT IS FOR ITS TWO PARTIES (review G3, plan:
+                # «shown only to the two participants each one concerns»):
+                # the issuer, who sends it, and the author of the revision it
+                # collided with. Addressed to that author here, in the same
+                # transaction, so history, replay, the snapshot and live
+                # delivery all treat it as the direct event it now is — the
+                # losing text never reaches the room.
+                other = db.execute(
+                    "SELECT p.against_id, pa.name FROM proposals p LEFT JOIN participants pa"
+                    " ON pa.id = p.against_id WHERE p.id=?", (outcome["proposal_id"],)).fetchone()
+                if other is not None:
+                    env.to_id, env.to = other["against_id"], other["name"] or other["against_id"]
+                    db.execute("UPDATE events SET recipient_id=?, recipient=? WHERE seq=?",
+                               (env.to_id, env.to, seq))
             if apply is not None:
                 # WHAT HAPPENED, IN THE EVENT. The event was written before
                 # `apply` ran, so it carried only the request — and a reader of
