@@ -842,3 +842,70 @@ def test_a_client_that_reads_no_operations_cannot_submit_one(client, session, pa
     r = _post(client, old["token"], _wake(b["id"]))
     assert r.status_code == 403 and _code(r) == "orchestration_not_advertised"
     assert session["store"].count_kind(KIND_OP) == 0
+
+
+def test_recent_counts_effects_that_began_in_the_window_and_nothing_else(tmp_path):
+    """`recent(since)` is what a per-hour launch limit is measured by: each
+    reservation in the window, including an uncertain one (it may have
+    happened), never a failure (known not to have) or one from before."""
+    import sqlite3
+    journal = DispatchJournal(tmp_path)
+    old, done, failed, unsure = (schema.new_op_id() for _ in range(4))
+    for op_id in (old, done, failed, unsure):
+        journal.reserve(op_id, "d")
+    con = sqlite3.connect(tmp_path / "dispatch.db")
+    con.execute("UPDATE dispatch SET reserved_at = reserved_at - 7200 WHERE op_id=?", (old,))
+    con.commit()
+    con.close()
+    journal.mark(done, "submitted")
+    journal.mark(done, "acknowledged")
+    journal.mark(failed, "failed", error_class="missing_cli")
+    journal.mark(unsure, "uncertain")
+    window = time.time() - 3600
+    assert sorted(e.op_id for e in journal.recent(window)) == sorted([done, unsure])
+    assert all(e.reserved_at >= window for e in journal.recent(window))
+    assert len(journal.recent(window, limit=1)) == 1
+
+
+def test_a_recorded_operation_leaves_one_trace_carrying_its_hub_seq(
+        client, session, pair, tmp_path, monkeypatch):
+    """G7.2's hub half: the commit writes `op.recorded` with the seq its event
+    got — the number the daemon's `op.submitted` carries as `hub_seq` — and a
+    retry is `suppressed_duplicate` of it, never a second `op.recorded`."""
+    from collab import diagnostics
+    a, b = pair
+    monkeypatch.setattr(diagnostics, "tracing_enabled", lambda: True)
+    diagnostics._record_read = (False, -1e9)
+    record_dir = tmp_path / "trace"
+    op = _wake(b["id"])
+    try:
+        diagnostics.begin(record_dir, "hub")
+        seq = _post(client, a["token"], op).json()["operation"]["seq"]
+        _post(client, a["token"], op)                       # a retry
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            diagnostics.flush()
+            records = list(diagnostics.records(record_dir))
+            if any(r.get("event") == "suppressed_duplicate" for r in records):
+                break
+            time.sleep(0.05)
+    finally:
+        diagnostics.flush()
+        diagnostics._root, diagnostics._proc = None, ""
+    recorded = [r for r in records if r.get("event") == "op.recorded"]
+    assert len(recorded) == 1 and recorded[0]["op"] == op["op_id"]
+    assert recorded[0]["seq"] == seq and recorded[0]["kind"] == "wake.request"
+    assert recorded[0]["proc"] == "hub" and recorded[0]["who"].startswith("pp_")
+    dup = [r for r in records if r.get("event") == "suppressed_duplicate"]
+    assert len(dup) == 1 and dup[0]["of"] == op["op_id"]
+    assert a["id"] not in str(records) and "bob" not in str(records)
+
+
+def test_tracing_off_costs_one_check(client, session, pair, monkeypatch):
+    from collab import diagnostics
+    a, b = pair
+    asked = []
+    monkeypatch.setattr(diagnostics, "tracing_enabled", lambda: asked.append(1) or False)
+    monkeypatch.setattr(diagnostics, "pseudonym", lambda *x, **k: pytest.fail("built a record"))
+    _post(client, a["token"], _wake(b["id"]))
+    assert asked == [1]

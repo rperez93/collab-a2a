@@ -92,7 +92,8 @@ CREATE TABLE IF NOT EXISTS dispatch (
     receipt     TEXT NOT NULL DEFAULT '',
     error_class TEXT NOT NULL DEFAULT '',
     created_at  REAL NOT NULL,
-    updated_at  REAL NOT NULL
+    updated_at  REAL NOT NULL,
+    reserved_at REAL NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS dispatch_state ON dispatch(state, updated_at);
 """
@@ -129,6 +130,9 @@ class Entry:
     error_class: str
     created_at: float
     updated_at: float
+    #: When the effect began (the reservation); 0 for a row from before
+    #: this field. A default, so code building an Entry by hand still works.
+    reserved_at: float = 0.0
 
 
 def _entry(row: sqlite3.Row) -> Entry:
@@ -140,7 +144,8 @@ def _entry(row: sqlite3.Row) -> Entry:
                  attempt=int(row["attempt"]), owner=row["owner"],
                  receipt=receipt if isinstance(receipt, dict) else {},
                  error_class=row["error_class"], created_at=float(row["created_at"]),
-                 updated_at=float(row["updated_at"]))
+                 updated_at=float(row["updated_at"]),
+                 reserved_at=float(row["reserved_at"]) if "reserved_at" in row.keys() else 0.0)
 
 
 class DispatchJournal:
@@ -170,6 +175,11 @@ class DispatchJournal:
             db.execute("BEGIN IMMEDIATE")
             for statement in filter(None, (s.strip() for s in _SCHEMA.split(";"))):
                 db.execute(statement)
+            # A journal written before `reserved_at` existed gets the column
+            # (0: «began at some unknown time before this build», which no
+            # `recent(since)` with a real time will count).
+            if "reserved_at" not in {r[1] for r in db.execute("PRAGMA table_info(dispatch)")}:
+                db.execute("ALTER TABLE dispatch ADD COLUMN reserved_at REAL NOT NULL DEFAULT 0")
             yield db
             db.execute("COMMIT")
         except BaseException:
@@ -223,8 +233,8 @@ class DispatchJournal:
             if row is None:
                 self._make_room(db)
                 db.execute("INSERT INTO dispatch (op_id, digest, state, attempt, owner,"
-                           " created_at, updated_at) VALUES (?,?,?,?,?,?,?)",
-                           (op_id, digest, "reserved", attempt, owner, now, now))
+                           " created_at, updated_at, reserved_at) VALUES (?,?,?,?,?,?,?,?)",
+                           (op_id, digest, "reserved", attempt, owner, now, now, now))
             else:
                 if row["digest"] != digest:
                     raise DigestMismatch(op_id)
@@ -232,8 +242,8 @@ class DispatchJournal:
                 if row["state"] != "queued" and not again:
                     raise AlreadyClaimed(f"{op_id} is {row['state']} (attempt {row['attempt']})")
                 db.execute("UPDATE dispatch SET state='reserved', attempt=?, owner=?,"
-                           " receipt='', error_class='', updated_at=? WHERE op_id=?",
-                           (attempt, owner, now, op_id))
+                           " receipt='', error_class='', updated_at=?, reserved_at=? WHERE op_id=?",
+                           (attempt, owner, now, now, op_id))
             return _entry(db.execute("SELECT * FROM dispatch WHERE op_id=?", (op_id,)).fetchone())
 
     # --- moving -----------------------------------------------------------------
@@ -316,6 +326,24 @@ class DispatchJournal:
     def uncertain(self) -> list[Entry]:
         """Entries held for resolution, oldest first. Nothing retries them."""
         return self._in("uncertain")
+
+    def recent(self, since: float, *, limit: int = MAX_ENTRIES) -> list[Entry]:
+        """Entries whose effect BEGAN at or after `since`, oldest first.
+
+        «Began» is the reservation — the moment before any effect, written
+        durably — and a `failed` entry is left out: failure is recorded only
+        where the effect is known not to have happened, so it spent nothing a
+        per-hour limit counts. Reserved, submitted, acknowledged and uncertain
+        all count, uncertain included because it may have happened. Read-only,
+        and at most `limit` rows (never more than the journal holds).
+        """
+        limit = max(1, min(int(limit), self.max_entries))
+        with self._txn() as db:
+            rows = db.execute(
+                "SELECT * FROM dispatch WHERE reserved_at >= ? AND reserved_at > 0"
+                " AND state IN ('reserved', 'submitted', 'acknowledged', 'uncertain')"
+                " ORDER BY reserved_at, op_id LIMIT ?", (float(since), limit)).fetchall()
+        return [_entry(r) for r in rows]
 
     def _in(self, *states: str) -> list[Entry]:
         marks = ",".join("?" * len(states))

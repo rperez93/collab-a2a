@@ -100,6 +100,12 @@ REQUESTS_PER_MINUTE = 24
 STATUSES_PER_MINUTE = 96
 
 
+#: A refusal's HTTP status as the trace's error class
+#: (`orchestration_schema.ERROR_CLASSES`): the words a diagnostic may use.
+_REFUSAL_CLASS = {401: "auth", 403: "denied", 404: "stale_target", 409: "stale_target",
+                  410: "timeout", 429: "rate_limit", 413: "other", 400: "other"}
+
+
 class Refused(HTTPException):
     """A refusal with the stable code a client acts on, and a human sentence."""
 
@@ -275,6 +281,55 @@ def install(app, hub, store, session_id: str, require) -> None:
     async def submit_operation(request: Request) -> dict[str, Any]:
         user = require(request)
         raw = await read_body(request)
+        try:
+            answer = await _submit(user, raw)
+        except Refused as exc:
+            _trace(raw, user.id, refused=exc.status_code)
+            raise
+        _trace(raw, user.id, outcome=answer["operation"], replayed=answer["replayed"])
+        return answer
+
+    def _trace(raw: Any, issuer_id: str, *, refused: int = 0,
+               outcome: dict[str, Any] | None = None, replayed: bool = False) -> None:
+        """The hub's record of the commit (G7.2): `op.recorded` with the hub
+        `seq` the operation's event got — the number the daemon's
+        `op.submitted` carries as `hub_seq` — or `suppressed_duplicate` when a
+        retry was answered from the record, or a refusal as `failed` with its
+        class.
+
+        OFF COSTS ONE CALL: `tracing_enabled` answers from its one-second
+        cache before anything is built. ON, the work runs on a worker thread,
+        AFTER the commit and outside the store's lock: `pseudonym` touches the
+        session's pseudonym book on disk, and nothing that can block may sit
+        in the write's critical section.
+        """
+        from .. import diagnostics
+        if not diagnostics.tracing_enabled():
+            return
+        op_id = raw.get("op_id") if isinstance(raw, dict) and isinstance(raw.get("op_id"), str) else None
+        kind = raw.get("kind") if isinstance(raw, dict) and isinstance(raw.get("kind"), str) else None
+        if op_id is None:
+            return
+        attempt = (raw.get("body") or {}).get("attempt") if isinstance(raw.get("body"), dict) else None
+
+        def write() -> None:
+            who = diagnostics.pseudonym(issuer_id) or None
+            if refused:
+                diagnostics.trace("op.recorded", op=op_id, stage="op", kind=kind, who=who,
+                                  outcome="failed", error_class=_REFUSAL_CLASS.get(refused, "other"),
+                                  attempt=attempt if isinstance(attempt, int) else None)
+            elif replayed:
+                from ..orchestration_schema import new_op_id
+                diagnostics.trace("suppressed_duplicate", op=new_op_id(), of=op_id, kind=kind,
+                                  seq=outcome.get("seq"), who=who)
+            else:
+                diagnostics.trace("op.recorded", op=op_id, stage="op", kind=kind, who=who,
+                                  seq=outcome.get("seq"), outcome="ok",
+                                  attempt=attempt if isinstance(attempt, int) else None)
+        import threading
+        threading.Thread(target=write, daemon=True, name="collab-op-trace").start()
+
+    async def _submit(user, raw: Any) -> dict[str, Any]:
         try:
             op = validate(raw, enabled_only=True)
         except Invalid as exc:
