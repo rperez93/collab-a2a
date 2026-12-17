@@ -154,15 +154,28 @@ class OneShotRequestHandler(DefaultRequestHandler):
         active_task, request_context = await super()._setup_active_task(params, context)
         opened = _OPENED.get()
         if opened is not None:
-            opened.append(active_task)
+            opened.append((active_task, request_context.task_id, context))
         return active_task, request_context
 
     async def _close(self, opened: list) -> None:
-        for active_task in opened:
+        for active_task, task_id, context in opened:
             try:
                 await active_task.aclose()
             except Exception:                       # noqa: BLE001
                 logger.warning("could not close an answered A2A task", exc_info=True)
+            # AND ITS STORED TASK, answered or REFUSED (review R6). A send the
+            # executor refused — 8,001 characters, a kind a client may not
+            # send — ends as a failed Task that the SDK saves in the task
+            # store with the whole message, and nothing ever removed it:
+            # measured, 100 refused 8,001-character sends kept 10.5 MB and
+            # 20 refused 1 MB sends 81.5 MB, for the hub's whole life, from
+            # any participant. Nothing in Collab reads a task back — every
+            # exchange is one-shot — so each is dropped once answered.
+            if task_id:
+                try:
+                    await self.task_store.delete(task_id, context)
+                except Exception:                   # noqa: BLE001
+                    logger.warning("could not drop an answered A2A task", exc_info=True)
 
     async def on_message_send(self, params, context):
         opened: list = []
