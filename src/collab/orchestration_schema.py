@@ -1,0 +1,579 @@
+"""The contracts of shared orchestration: what may be asked, and in what shape.
+
+One module, no I/O, nothing imported from the rest of collab. The hub validates
+with it before it commits an operation, the daemon validates with it again
+before it performs one, and a reasoner's reply is held to it before anything is
+dispatched — three readers that must not drift, which is the reason this is one
+file rather than a schema beside each of them.
+
+THE LIST OF KINDS IS CLOSED, AND SO IS EVERY BODY. An operation is a request
+that another machine do something, so the question this module answers is not
+"is this well formed" but "could this be a command in disguise". The answer is
+structural: a kind that is not in `KINDS` does not validate, and a field that
+is not in a kind's spec does not validate either. There is deliberately no
+free-form `extra`, no `options` map and no pass-through: a peer cannot name an
+executable, a working directory, an environment or a credential because there
+is no field to put one in. `test_no_operation_can_carry_a_command` holds that
+by walking every spec for the names a command would need.
+
+WHAT IS HERE IS A CONTRACT, NOT A PROMISE THAT IT RUNS. `KINDS` describes the
+whole plan; `ENABLED` is the subset this build's hub accepts. A kind moves into
+`ENABLED` in the change that implements and tests it, never before — an
+accepted operation nobody executes would be recorded as agreed work and then
+sit there, which is worse than a refusal.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+import secrets
+from dataclasses import dataclass
+from typing import Any, Callable
+
+#: The wire version of the operation envelope. Bumped only for a change an
+#: older reader would misread; a new optional field is not one.
+OP_VERSION = 1
+
+#: One operation, encoded. Set against the hub's existing 8,000-character
+#: message cap (`protocol.MAX_MESSAGE`): a goal with its acceptance checks and
+#: scope fits in half of this, and nothing that needs more belongs in an
+#: operation — evidence travels as a pointer, not as a payload.
+MAX_OP_BYTES = 16_384
+
+#: How long an operation may ask to stay valid. The floor keeps a zero or
+#: negative lifetime from meaning "never expires" by accident; the ceiling is
+#: the hub's own longest offer (`remote_requests.MAX_TTL`), so an operation
+#: never outlives the longest thing a human was already asked to tolerate.
+TTL_MIN, TTL_MAX, TTL_DEFAULT = 1, 3600, 300
+
+OP_ID = re.compile(r"op_[0-9a-f]{32}\Z")
+_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}\Z")
+
+
+class Invalid(ValueError):
+    """A refusal with a stable code, so a caller can act on it without parsing prose."""
+
+    def __init__(self, code: str, detail: str = "") -> None:
+        super().__init__(f"{code}: {detail}" if detail else code)
+        self.code = code
+        self.detail = detail
+
+
+def new_op_id() -> str:
+    """An id for one deliberate request.
+
+    Made once by whoever decides to ask, persisted before the request leaves,
+    and reused for every retry of that same decision. A second, deliberate
+    request — even with identical text — gets a new one; that is the whole
+    difference between "try again" and "do it again".
+    """
+    return "op_" + secrets.token_hex(16)
+
+
+# --------------------------------------------------------------------------
+# Field validators. Each returns the cleaned value or raises `Invalid`.
+# --------------------------------------------------------------------------
+
+Check = Callable[[Any, str], Any]
+
+
+def text(limit: int, *, empty: bool = False) -> Check:
+    def check(value: Any, where: str) -> str:
+        if type(value) is not str:
+            raise Invalid("wrong_type", f"{where} must be text")
+        if len(value) > limit:
+            raise Invalid("too_long", f"{where} is over {limit} characters")
+        if not empty and not value.strip():
+            raise Invalid("empty", f"{where} is empty")
+        # Control characters are how a string stops being data: a newline in a
+        # one-line field, an escape sequence in something a terminal will draw.
+        # Newlines and tabs are allowed only because a brief is prose.
+        if any(ord(c) < 32 and c not in "\n\t" for c in value) or "\x7f" in value:
+            raise Invalid("control_character", where)
+        return value
+    return check
+
+
+def ident(value: Any, where: str) -> str:
+    if type(value) is not str or not _ID.match(value):
+        raise Invalid("bad_id", f"{where} is not an id")
+    return value
+
+
+def op_ref(value: Any, where: str) -> str:
+    if type(value) is not str or not OP_ID.match(value):
+        raise Invalid("bad_op_id", where)
+    return value
+
+
+def integer(low: int, high: int) -> Check:
+    def check(value: Any, where: str) -> int:
+        # bool is an int subclass; `True` as a revision would compare equal to 1.
+        if type(value) is not int or not low <= value <= high:
+            raise Invalid("out_of_range", f"{where} must be an integer in {low}..{high}")
+        return value
+    return check
+
+
+def choice(*allowed: str) -> Check:
+    def check(value: Any, where: str) -> str:
+        if type(value) is not str or value not in allowed:
+            raise Invalid("not_allowed", f"{where} must be one of {', '.join(allowed)}")
+        return value
+    return check
+
+
+def flag(value: Any, where: str) -> bool:
+    if type(value) is not bool:
+        raise Invalid("wrong_type", f"{where} must be true or false")
+    return value
+
+
+def many(item: Check, limit: int) -> Check:
+    def check(value: Any, where: str) -> list[Any]:
+        if type(value) is not list or len(value) > limit:
+            raise Invalid("bad_list", f"{where} must be a list of at most {limit}")
+        return [item(entry, f"{where}[{index}]") for index, entry in enumerate(value)]
+    return check
+
+
+def record(fields: dict[str, Check], required: tuple[str, ...] = ()) -> Check:
+    def check(value: Any, where: str) -> dict[str, Any]:
+        if type(value) is not dict:
+            raise Invalid("wrong_type", f"{where} must be an object")
+        unknown = sorted(set(value) - set(fields))
+        if unknown:
+            raise Invalid("unknown_field", f"{where}.{unknown[0]}")
+        missing = [name for name in required if name not in value]
+        if missing:
+            raise Invalid("missing_field", f"{where}.{missing[0]}")
+        return {name: fields[name](value[name], f"{where}.{name}") for name in value}
+    return check
+
+
+REVISION = integer(0, 2**31 - 1)
+GENERATION = integer(0, 2**31 - 1)
+
+#: Where an operation is aimed. `thread` is the SCOPED HANDLE the receiving
+#: daemon issued (`th_…`), never a provider's own thread id — that never leaves
+#: the machine it belongs to. `generation` travels with the handle so a binding
+#: replaced while the operation was queued is refused rather than redirected.
+TARGET = record({"participant": ident, "thread": ident, "generation": GENERATION,
+                 "machine": ident})
+INTAKE = record({"id": ident, "revision": REVISION}, ("id", "revision"))
+
+#: Evidence is a pointer. The kinds are the things a participant can already
+#: report today (a commit, a test run, a pull request) plus a hub event.
+EVIDENCE = record({"id": ident, "kind": choice("commit", "test", "pr", "event", "review"),
+                   "result": choice("passed", "failed", "unknown"),
+                   "sha": text(64), "seq": integer(0, 2**53)}, ("id", "kind"))
+
+SCOPE = record({"repositories": many(text(200), 16), "paths": many(text(300), 64),
+                "paths_excluded": many(text(300), 64)})
+BUDGET = record({"turns": integer(1, 10_000), "deadline": text(40)})
+
+GOAL_FIELDS: dict[str, Check] = {
+    "goal_id": ident, "objective": text(2000), "scope": SCOPE,
+    "depends_on": many(ident, 32), "acceptance": many(text(300), 16),
+    "budget": BUDGET, "batch": ident,
+    # A label the receiver resolves to a worktree of its own. Not a path: the
+    # sender does not know, and may not choose, where work happens.
+    "ownership": record({"worktree": ident, "files": many(text(300), 64)}),
+}
+
+DISPATCH_STATES = ("queued", "reserved", "submitted", "acknowledged", "failed", "uncertain")
+INTAKE_STATES = ("received", "refining", "awaiting_clarification", "ready", "committed",
+                 "dispatched", "cancelled")
+LAUNCH_STATES = ("requested", "reserved", "started", "joined", "failed", "uncertain",
+                 "unavailable", "needs_local_action")
+#: The classes the worker runtime already sorts a provider failure into
+#: (`worker_runtime.classify_exit`), plus the ones a launch can add.
+ERROR_CLASSES = ("rate_limit", "auth", "model", "network", "missing_cli", "no_profile",
+                 "denied", "capacity", "stale_target", "timeout", "other")
+AGENT_KINDS = ("claude-code", "codex", "antigravity", "gemini", "opencode", "cursor",
+               "copilot", "goose", "amp")
+WAKE_REASONS = ("goal", "direct", "mention", "blocker", "review", "human")
+
+
+@dataclass(frozen=True)
+class Spec:
+    """What one kind of operation is allowed to be.
+
+    `actor` is who may issue it: any `participant`; only the `target` machine's
+    own daemon (a status about work it was asked to do); or a `human`, which a
+    token alone never proves — see the plan's 4.3, "human identity".
+    `audience` is who may see the committed record: the whole `session`, the
+    `intake`'s requester and handler, or the `target` and the issuer.
+    """
+
+    body: Check
+    actor: str = "participant"
+    audience: str = "session"
+    target: str = "none"          # none | optional | participant | thread
+    revisioned: bool = False      # requires `expected_revision`
+    milestone: str = "M2"
+
+
+def _body(fields: dict[str, Check], required: tuple[str, ...] = ()) -> Check:
+    return record(fields, required)
+
+
+_STATUS = _body({"of": op_ref, "state": choice(*LAUNCH_STATES), "participant": ident,
+                 "class": choice(*ERROR_CLASSES), "detail": text(200), "attempt": integer(1, 99)},
+                ("of", "state"))
+
+KINDS: dict[str, Spec] = {
+    # ---- launch and wake: the only kinds a first build executes ------------
+    # The peer names WHO and WHY. Which program, with which arguments, in which
+    # directory, is decided on the target machine from its own launch profile.
+    "launch.request": Spec(_body({
+        "slot": ident, "agent_kind": choice(*AGENT_KINDS), "brief": text(4000),
+        "goal_id": ident, "reply_room": text(64), "reply_to": ident}),
+        target="optional", milestone="M1"),
+    "launch.status": Spec(_STATUS, actor="target", milestone="M1"),
+    "wake.request": Spec(_body({"reason": choice(*WAKE_REASONS), "brief": text(4000),
+                                "goal_id": ident}, ("reason",)),
+                         target="participant", milestone="M1"),
+    "wake.status": Spec(_STATUS, actor="target", milestone="M1"),
+
+    # ---- intake: a request being refined, private until it is ready --------
+    "intake.create": Spec(_body({"text": text(4000), "reply_room": text(64)}, ("text",)),
+                          audience="intake", target="optional"),
+    "intake.claim": Spec(_body({"intake": INTAKE}, ("intake",)), audience="intake"),
+    "intake.clarify": Spec(_body({"intake": INTAKE, "question": text(1000),
+                                  "known": text(1000), "recommendation": text(500)},
+                                 ("intake", "question")), audience="intake"),
+    "intake.respond": Spec(_body({"intake": INTAKE, "answer": text(2000)},
+                                 ("intake", "answer")), audience="intake"),
+    "intake.ready": Spec(_body({"intake": INTAKE}, ("intake",)), audience="intake"),
+    "intake.cancel": Spec(_body({"intake": INTAKE, "reason": text(300)}, ("intake",)),
+                          audience="intake"),
+
+    # ---- goals -------------------------------------------------------------
+    "goal.set": Spec(_body(GOAL_FIELDS, ("objective",)), target="optional"),
+    "goal.revise": Spec(_body({**GOAL_FIELDS, "reason": text(500),
+                               "evidence": many(EVIDENCE, 16)}, ("goal_id",)),
+                        target="optional", revisioned=True),
+    "goal.cancel": Spec(_body({"goal_id": ident, "reason": text(300)}, ("goal_id",)),
+                        revisioned=True),
+    "goal.ack": Spec(_body({"goal_id": ident, "revision": REVISION,
+                            "stage": choice("stored", "submitted"), "of": op_ref},
+                           ("goal_id", "revision", "stage")), actor="target", audience="target"),
+    "goal.progress": Spec(_body({"goal_id": ident, "revision": REVISION,
+                                 "stage": choice("started", "working", "blocked", "stopped",
+                                                 "finished_anyway", "uncertain"),
+                                 "note": text(500), "evidence": many(EVIDENCE, 16)},
+                                ("goal_id", "revision", "stage")), actor="target"),
+    "goal.complete": Spec(_body({"goal_id": ident, "revision": REVISION,
+                                 "evidence": many(EVIDENCE, 16)},
+                                ("goal_id", "revision", "evidence")), actor="target"),
+    "goal.verify": Spec(_body({"goal_id": ident, "revision": REVISION,
+                               "result": choice("verified", "rejected"),
+                               "evidence": many(EVIDENCE, 16), "note": text(500)},
+                              ("goal_id", "revision", "result"))),
+
+    # ---- tasks: the board's existing actions, now with a client revision ---
+    "task.propose": Spec(_body({"task_id": ident, "title": text(200), "detail": text(2000),
+                                "goal_id": ident, "depends_on": many(ident, 32)}, ("title",))),
+    "task.claim": Spec(_body({"task_id": ident}, ("task_id",)), revisioned=True),
+    "task.update": Spec(_body({"task_id": ident, "detail": text(2000)}, ("task_id",)),
+                        revisioned=True),
+    "task.report": Spec(_body({"task_id": ident, "result": choice("done", "failed"),
+                               "evidence": many(EVIDENCE, 16), "note": text(500)},
+                              ("task_id", "result")), revisioned=True),
+    "task.verify": Spec(_body({"task_id": ident, "result": choice("verified", "rejected"),
+                               "evidence": many(EVIDENCE, 16), "note": text(500)},
+                              ("task_id", "result")), revisioned=True),
+    "task.release": Spec(_body({"task_id": ident, "reason": text(300)}, ("task_id",)),
+                         revisioned=True),
+    "task.handoff": Spec(_body({"task_id": ident, "to": ident, "note": text(500)},
+                               ("task_id", "to")), revisioned=True),
+    "task.cancel": Spec(_body({"task_id": ident, "reason": text(300)}, ("task_id",)),
+                        revisioned=True),
+
+    # ---- review, follow-up, decisions --------------------------------------
+    "checkpoint.promise": Spec(_body({"goal_id": ident, "revision": REVISION,
+                                      "evidence_kind": choice("commit", "test", "pr", "review"),
+                                      "due_in_seconds": integer(30, 86_400), "note": text(300)},
+                                     ("goal_id", "revision", "evidence_kind", "due_in_seconds")),
+                               actor="target", milestone="M3"),
+    "review.assign": Spec(_body({"subject": ident, "reviewer": ident,
+                                 "roster_generation": GENERATION, "scope": choice("participant", "thread")},
+                                ("subject", "reviewer", "roster_generation")), milestone="M3"),
+    "review.finding": Spec(_body({"subject": ident, "condition": ident, "evidence_revision": REVISION,
+                                  "severity": choice("info", "attention", "blocker"),
+                                  "note": text(500), "evidence": many(EVIDENCE, 8)},
+                                 ("subject", "condition", "evidence_revision")), milestone="M3"),
+    "followup.sent": Spec(_body({"subject": ident, "condition": ident, "evidence_revision": REVISION,
+                                 "question": text(500)}, ("subject", "condition", "evidence_revision")),
+                          target="participant", milestone="M3"),
+    "decision.record": Spec(_body({"dispute": ident, "revision": REVISION, "chosen": text(300),
+                                   "evidence": many(EVIDENCE, 16), "dissent": many(ident, 16),
+                                   "rationale": text(1000), "next_owner": ident,
+                                   "next_action": text(300), "verify": text(300)},
+                                  ("dispute", "revision", "chosen", "rationale")), milestone="M3"),
+    "decision.reopen": Spec(_body({"dispute": ident, "revision": REVISION, "reason": text(500),
+                                   "evidence": many(EVIDENCE, 16)},
+                                  ("dispute", "revision", "reason")), milestone="M3"),
+
+    # ---- policy and mode: human decisions ----------------------------------
+    "policy.set": Spec(_body({"permissions_profile": ident, "scope": SCOPE,
+                              "needs_human": many(ident, 32),
+                              "limits": record({name: integer(0, 100_000) for name in (
+                                  "reasoning_turns_per_hour", "concurrent_goals_per_agent",
+                                  "launches_per_hour", "retries_per_task", "reassignments_per_task",
+                                  "children_per_agent", "delegation_depth")}),
+                              "escalate": record({"after_failed_reassignments": integer(0, 100),
+                                                  "on_unknown_capacity": choice("ask_human", "small_budget")}),
+                              "stop": many(ident, 16)}), actor="human", revisioned=True),
+    "mode.set": Spec(_body({"mode": choice("shared", "single"), "orchestrator": ident}, ("mode",)),
+                     actor="human", revisioned=True),
+    "assignments.pause": Spec(_body({"reason": text(300)})),
+    "assignments.resume": Spec(_body({"reason": text(300)})),
+
+    # ---- delegation, recovery, layout --------------------------------------
+    "delegate.request": Spec(_body({"goal_id": ident, "brief": text(4000),
+                                    "acceptance": text(300), "evidence": many(EVIDENCE, 16),
+                                    "ownership": GOAL_FIELDS["ownership"], "budget": BUDGET},
+                                   ("goal_id", "brief", "acceptance")),
+                             target="participant", milestone="M3"),
+    "delegate.result": Spec(_body({"of": op_ref, "state": choice("done", "failed", "cancelled",
+                                                                 "unsupported", "uncertain"),
+                                   "note": text(1000), "evidence": many(EVIDENCE, 16)},
+                                  ("of", "state")), actor="target", milestone="M3"),
+    "delegate.cancel": Spec(_body({"of": op_ref, "reason": text(300)}, ("of",)),
+                            target="participant", milestone="M3"),
+    "recovery.attempt": Spec(_body({"subject": ident, "condition": ident,
+                                    "evidence_revision": REVISION, "note": text(500)},
+                                   ("subject", "condition", "evidence_revision")), milestone="M3"),
+    # A layout is one user's own. This kind carries a PROPOSAL to that user's
+    # dashboard; it changes nothing until they apply it locally.
+    "layout.propose": Spec(_body({"layout": text(4000), "note": text(300)}, ("layout",)),
+                           audience="target", target="participant", milestone="M4"),
+}
+
+#: What this build's hub accepts. Launch and wake requests are LOCAL ONLY in
+#: the first milestone: the hub refuses one whose target is another machine,
+#: because remote launch needs the policy and capability checks that arrive
+#: with shared orchestration.
+ENABLED: frozenset[str] = frozenset({"launch.request", "launch.status",
+                                     "wake.request", "wake.status"})
+
+_ENVELOPE = {"v", "op_id", "kind", "session", "term", "policy_revision", "expected_revision",
+             "intake", "target", "body", "ttl_seconds"}
+
+
+def validate(op: Any, *, enabled_only: bool = False) -> dict[str, Any]:
+    """The operation, cleaned — or `Invalid`. Never a partial acceptance.
+
+    Who issued it and when are NOT fields: the hub takes the issuer from the
+    authenticated request and stamps the sequence and time itself. A client
+    that sends `issuer` is refused as an unknown field rather than believed.
+    """
+    if type(op) is not dict:
+        raise Invalid("wrong_type", "an operation is an object")
+    unknown = sorted(set(op) - _ENVELOPE)
+    if unknown:
+        raise Invalid("unknown_field", unknown[0])
+    for name in ("op_id", "kind", "session", "body"):
+        if name not in op:
+            raise Invalid("missing_field", name)
+    kind = op["kind"]
+    spec = KINDS.get(kind) if type(kind) is str else None
+    if spec is None:
+        raise Invalid("unknown_kind", str(kind)[:40])
+    if enabled_only and kind not in ENABLED:
+        raise Invalid("kind_not_enabled", kind)
+    clean: dict[str, Any] = {
+        "v": integer(OP_VERSION, OP_VERSION)(op.get("v", OP_VERSION), "v"),
+        "op_id": op_ref(op["op_id"], "op_id"), "kind": kind,
+        "session": ident(op["session"], "session"),
+        "term": integer(1, 2**31 - 1)(op.get("term", 1), "term"),
+        "ttl_seconds": integer(TTL_MIN, TTL_MAX)(op.get("ttl_seconds", TTL_DEFAULT), "ttl_seconds"),
+        "body": spec.body(op["body"], "body"),
+    }
+    if "policy_revision" in op:
+        clean["policy_revision"] = REVISION(op["policy_revision"], "policy_revision")
+    if "intake" in op:
+        clean["intake"] = INTAKE(op["intake"], "intake")
+    if spec.revisioned:
+        if "expected_revision" not in op:
+            raise Invalid("missing_field", "expected_revision")
+        clean["expected_revision"] = REVISION(op["expected_revision"], "expected_revision")
+    elif "expected_revision" in op:
+        raise Invalid("unknown_field", "expected_revision")
+    target = op.get("target")
+    if spec.target == "none":
+        if target is not None:
+            raise Invalid("unknown_field", "target")
+    else:
+        if target is None and spec.target != "optional":
+            raise Invalid("missing_field", "target")
+        if target is not None:
+            clean["target"] = TARGET(target, "target")
+            if spec.target in ("participant", "thread") and "participant" not in clean["target"]:
+                raise Invalid("missing_field", "target.participant")
+            # A generation without a handle would be a number about nothing,
+            # and a handle without one could not be refused when stale.
+            if ("thread" in clean["target"]) != ("generation" in clean["target"]):
+                raise Invalid("missing_field", "target.thread and target.generation travel together")
+    if len(encode(clean)) > MAX_OP_BYTES:
+        raise Invalid("too_large", f"an operation is at most {MAX_OP_BYTES} bytes")
+    return clean
+
+
+def encode(value: Any) -> bytes:
+    """Canonical JSON: sorted keys, no spaces, UTF-8. One spelling per value."""
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+
+
+def digest(op: dict[str, Any]) -> str:
+    """What a retry is compared by.
+
+    The SAME `op_id` with a DIFFERENT digest is an error, not a retry: the id
+    says "this is the request I already made" and the content says otherwise.
+    `ttl_seconds` is left out so a client that recomputes a remaining lifetime
+    on retry is still recognised as repeating itself.
+    """
+    clean = validate(op)
+    clean.pop("ttl_seconds", None)
+    return hashlib.sha256(encode(clean)).hexdigest()
+
+
+# --------------------------------------------------------------------------
+# Records that are not operations.
+# --------------------------------------------------------------------------
+
+#: A committed goal as the hub returns it. `issuer` is here, and only here: the
+#: hub wrote it from authentication.
+GOAL_RECORD = record({**GOAL_FIELDS, "revision": REVISION, "issuer": ident, "intake": INTAKE,
+                      "target": TARGET, "state": choice("open", "cancelled", "completed", "verified"),
+                      "native": choice("native", "structured-instruction", "task-board")},
+                     ("goal_id", "revision", "issuer", "objective"))
+
+#: What a participant says about itself at join, resume and reconnect. Bounded
+#: at `MAX_CAPABILITIES_BYTES`; the skill catalogue is fetched by revision.
+MAX_CAPABILITIES_BYTES = 4096
+CAPABILITIES = record({
+    "rev": REVISION, "cli": choice(*AGENT_KINDS, "nested", "unknown"), "cli_version": text(40),
+    "orchestration": integer(0, OP_VERSION),
+    "thread_ops": record({"address": choice("native", "none"),
+                          "goal": choice("native", "structured-instruction", "task-board"),
+                          "resume": choice("native", "unverified", "none")}),
+    "binding": record({"handle": ident, "generation": GENERATION}, ("handle", "generation")),
+    "conversation": record({"handler": choice("worker", "daemon", "none"),
+                            "provider": choice("codex", "claude", "agy", "opencode", "cursor", "none")}),
+    "delegation": record({"native": flag, "max_children": integer(0, 64)}),
+    "limits": record({"goal_bytes": integer(0, MAX_OP_BYTES)}),
+    "skills": record({"count": integer(0, 10_000), "rev": REVISION, "page_size": integer(1, 200)}),
+    "share_threads": choice("none", "work", "excerpt"),
+    "wake": choice("permitted", "needs_local_action", "none"),
+}, ("rev", "cli"))
+
+#: The fields a version-2 diagnostic record may carry (plan 4.12). Anything
+#: else is dropped at the writer, so a caller cannot leak a message, a path or
+#: a prompt by passing it as a keyword.
+TRACE_FIELDS = frozenset({
+    "v", "ts", "proc", "pid", "inst", "build", "mach", "lseq", "op", "parent", "attempt",
+    "event", "stage", "dur_ms", "trigger", "reason", "outcome", "who", "wait", "class",
+    "seq", "child", "of", "count", "retry_in", "evidence", "verification", "quota_age_s",
+    "used_pct", "elapsed_since_intent_ms", "issuer"})
+WAIT_CLASSES = ("quota_reset", "clarification", "approval", "provider", "dependency", "tunnel")
+
+# ---- the reasoner exchange: JSON lines over stdio (plan 4.9) ---------------
+
+REASONER_VERSION = 1
+#: One line from a reasoner. Set against the worker's result-file cap
+#: (`worker_runtime.MAX_RESULT_BYTES`, 64 KiB): a reply is typed actions and a
+#: sentence of reason, and a line longer than this is not a longer answer but
+#: a different thing — a transcript, or a flood.
+MAX_REASONER_LINE = 65_536
+MAX_REASONER_OUTPUT = 262_144
+REASONER_DEADLINE_MS = 45_000
+MAX_ACTIONS = 4
+
+_ACTION_ENVELOPE = {"action_id", "kind", "target", "expected_revision", "intake"}
+
+
+def validate_action(action: Any) -> dict[str, Any]:
+    """One action a reasoner proposed, as the operation it would become.
+
+    A reasoner's reply is flat — `{"action_id", "kind", …body fields}` — because
+    that is what a model writes reliably. Everything that is not envelope is
+    the body, and the body is held to the same closed spec as an operation, so
+    a proposal can no more name a command than a peer can.
+    """
+    if type(action) is not dict:
+        raise Invalid("wrong_type", "an action is an object")
+    for name in ("action_id", "kind"):
+        if name not in action:
+            raise Invalid("missing_field", name)
+    spec = KINDS.get(action["kind"]) if type(action["kind"]) is str else None
+    if spec is None:
+        raise Invalid("unknown_kind", str(action["kind"])[:40])
+    body = {name: value for name, value in action.items() if name not in _ACTION_ENVELOPE}
+    clean: dict[str, Any] = {"action_id": ident(action["action_id"], "action_id"),
+                             "kind": action["kind"], "body": spec.body(body, "action")}
+    for name, check in (("target", TARGET), ("expected_revision", REVISION), ("intake", INTAKE)):
+        if name in action:
+            clean[name] = check(action[name], name)
+    return clean
+
+
+_REASONER_MESSAGES: dict[str, Check] = {
+    "hello": record({"v": integer(1, 1), "type": choice("hello"), "session": ident,
+                     "term": integer(1, 2**31 - 1), "capabilities": many(ident, 16),
+                     "name": text(64), "accepts": many(ident, 16)}, ("v", "type")),
+    "progress": record({"v": integer(1, 1), "type": choice("progress"), "request_id": ident,
+                        "note": text(300)}, ("v", "type", "request_id")),
+    "cancel": record({"v": integer(1, 1), "type": choice("cancel"), "request_id": ident},
+                     ("v", "type", "request_id")),
+    "error": record({"v": integer(1, 1), "type": choice("error"), "request_id": ident,
+                     "code": ident, "detail": text(300)}, ("v", "type", "request_id", "code")),
+}
+
+
+def validate_reasoner_message(message: Any) -> dict[str, Any]:
+    """One line of the exchange, in either direction, cleaned — or `Invalid`.
+
+    `turn` and `ack` are written by the daemon and `result` by the reasoner;
+    all of them are checked here so the simulator and the real adapter hold a
+    plugin to the same shape. A `turn`'s `context` is the one open object in
+    this module, and it is open in the safe direction only: it is data the
+    daemon SENDS, never something the daemon acts on.
+    """
+    if type(message) is not dict or type(message.get("type")) is not str:
+        raise Invalid("wrong_type", "a message is an object with a type")
+    kind = message["type"]
+    if kind in _REASONER_MESSAGES:
+        return _REASONER_MESSAGES[kind](message, kind)
+    if kind == "turn":
+        clean = record({"v": integer(1, 1), "type": choice("turn"), "request_id": ident,
+                        "state_version": integer(0, 2**53), "deadline_ms": integer(1, 600_000),
+                        "reason": ident, "context": lambda value, where: value,
+                        "limits": record({"output_tokens": integer(1, 100_000),
+                                          "actions": integer(0, MAX_ACTIONS)})},
+                       ("v", "type", "request_id", "state_version", "context"))(message, "turn")
+        if type(clean["context"]) is not dict:
+            raise Invalid("wrong_type", "turn.context must be an object")
+        return clean
+    if kind == "result":
+        clean = record({"v": integer(1, 1), "type": choice("result"), "request_id": ident,
+                        "reason": text(500), "actions": lambda value, where: value},
+                       ("v", "type", "request_id", "actions"))(message, "result")
+        actions = clean["actions"]
+        if type(actions) is not list or len(actions) > MAX_ACTIONS:
+            raise Invalid("bad_list", f"result.actions holds at most {MAX_ACTIONS}")
+        clean["actions"] = [validate_action(action) for action in actions]
+        if len({action["action_id"] for action in clean["actions"]}) != len(clean["actions"]):
+            raise Invalid("duplicate", "result.actions repeats an action_id")
+        return clean
+    if kind == "ack":
+        return record({"v": integer(1, 1), "type": choice("ack"), "request_id": ident,
+                       "accepted": many(ident, MAX_ACTIONS),
+                       "refused": many(record({"action_id": ident, "code": ident,
+                                               "detail": text(300)}, ("action_id", "code")),
+                                       MAX_ACTIONS)}, ("v", "type", "request_id"))(message, "ack")
+    raise Invalid("unknown_kind", kind[:40])

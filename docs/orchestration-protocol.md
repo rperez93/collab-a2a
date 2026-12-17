@@ -1,0 +1,212 @@
+# Orchestration protocol
+
+How one participant asks another machine to do something, and what stops that
+from being a way to run a command there.
+
+This page is the contract. The code that enforces it is
+`src/collab/orchestration_schema.py`, and every example below is validated
+against that module by `tests/test_every_operation_kind_has_a_schema.py` – an
+example that stops validating fails the suite, so this page cannot drift from
+what the hub accepts.
+
+It describes the whole design. **What a given build accepts is narrower**: the
+hub refuses a kind that is not in `ENABLED`, with `kind_not_enabled`. In this
+build that is `launch.request`, `launch.status`, `wake.request` and
+`wake.status`, and a launch or wake aimed at another machine is refused.
+
+## Who does what
+
+- **Anyone may propose.** A human, an agent or a reasoner decides something
+  should happen and writes an operation.
+- **The hub records.** It checks who is asking, the session's policy and the
+  revision the request was made against, then commits the operation, the state
+  it changes and the event that announces it together, in one order.
+- **The target machine executes.** Only the daemon on the machine where a CLI
+  lives starts it, wakes it or delivers anything to it – from that machine's own
+  settings.
+
+A recorded operation is an agreement that something should happen. It is not
+proof that it did: the executing daemon reports that separately, and where it
+cannot tell – a crash after starting a process and before writing that down –
+the honest state is `uncertain`, which is held for reconciliation and never
+retried blindly.
+
+## An operation
+
+<!-- validate: op -->
+```json
+{"op_id": "op_7f3a9c2170814c25be66eef1130897ad",
+ "kind": "wake.request",
+ "session": "s_793f",
+ "target": {"participant": "p_friday"},
+ "body": {"reason": "review", "brief": "Review the open pull requests in this repository and report findings to the room."},
+ "ttl_seconds": 300}
+```
+
+| Field | Meaning |
+|---|---|
+| `op_id` | Made once by whoever decides to ask, stored before the request leaves, reused for every retry of that decision. A second deliberate request gets a new one, even with the same text |
+| `kind` | One of a closed list. An unknown kind is refused |
+| `session` | The session it belongs to |
+| `term` | The hub's leadership term the request was made under. Defaults to 1 |
+| `expected_revision` | Required by the kinds that change a revisioned record. A stale one is kept as a proposal, never applied over newer work |
+| `intake` | The request this came from, once that request is ready (`id`, `revision`) |
+| `target` | `participant`, and for an exact thread `thread` plus `generation` – the scoped handle the receiving daemon issued, never a provider's own id |
+| `body` | Fields of that kind, and only those |
+| `ttl_seconds` | How long it stays valid: 1 to 3,600, default 300 |
+
+**The issuer is not a field.** The hub takes it from the authenticated request,
+and stamps the sequence number and the time itself. A request that names its
+own issuer is refused.
+
+**Every body is closed.** A field the kind does not define is refused, so there
+is nowhere to put an executable, a working directory, an environment or a
+credential. A launch names a team slot or a kind of agent and a brief:
+
+<!-- validate: op -->
+```json
+{"op_id": "op_11be4c9d2f3a4b6c8d7e6f5a4b3c2d1e",
+ "kind": "launch.request",
+ "session": "s_793f",
+ "body": {"agent_kind": "codex", "brief": "Review the open pull requests and report findings.", "reply_room": "general"}}
+```
+
+Which program that is, with which arguments, in which directory and with which
+permissions is decided on the target machine from its own launch profile.
+
+## Retrying
+
+The hub keys an operation by session, authenticated issuer and `op_id`, and
+compares a digest of its content.
+
+| Sent again | Result |
+|---|---|
+| Same `op_id`, same content | The recorded outcome, returned again. Nothing happens twice |
+| Same `op_id`, different content | Refused. The id says «the request I already made» and the content disagrees |
+| New `op_id`, same content | A second deliberate request |
+
+`ttl_seconds` is left out of the digest, so a client that recomputes the
+remaining lifetime on a retry is still recognised as repeating itself.
+
+## What the executing daemon reports
+
+<!-- validate: op -->
+```json
+{"op_id": "op_8421aa02c0de4f1e9b7a6c5d4e3f2a1b",
+ "kind": "launch.status",
+ "session": "s_793f",
+ "body": {"of": "op_11be4c9d2f3a4b6c8d7e6f5a4b3c2d1e", "state": "joined", "participant": "p_codex2", "attempt": 1}}
+```
+
+`state` is one of `requested`, `reserved`, `started`, `joined`, `failed`,
+`uncertain`, `unavailable` and `needs_local_action`. A failure carries a `class`
+(`rate_limit`, `auth`, `missing_cli`, `no_profile`, `denied`, `capacity`,
+`stale_target`, `timeout` and so on) and never the text a program printed.
+
+Locally the daemon keeps a journal entry per operation with its own states:
+`queued`, `reserved`, `submitted`, `acknowledged`, `failed` and `uncertain`. It
+reserves the entry durably **before** it calls anything, and rechecks the term,
+cancellation, revision, expiry, target and local permission immediately before
+it acts.
+
+## Goals
+
+A goal revision, as an operation and as the committed record the hub returns:
+
+<!-- validate: op -->
+```json
+{"op_id": "op_c41d9e8f7a6b5c4d3e2f1a0b9c8d7e6f",
+ "kind": "goal.revise",
+ "session": "s_793f",
+ "term": 4,
+ "policy_revision": 3,
+ "intake": {"id": "in_23", "revision": 2},
+ "expected_revision": 1,
+ "target": {"participant": "p_codex1", "thread": "th_4c", "generation": 5},
+ "body": {"goal_id": "g_02", "objective": "Check reporting totals", "acceptance": ["Attach the test result"]},
+ "ttl_seconds": 300}
+```
+
+<!-- validate: goal -->
+```json
+{"goal_id": "g_02", "revision": 3, "issuer": "p_friday",
+ "intake": {"id": "in_23", "revision": 3},
+ "target": {"participant": "p_codex1", "thread": "th_4c", "generation": 5},
+ "objective": "Make the reporting job pass against the ledger tables",
+ "scope": {"paths": ["reports/**", "tests/reports/**"]},
+ "depends_on": ["g_01"],
+ "ownership": {"worktree": "wt-reports"},
+ "acceptance": ["tests/reports green", "q3 totals unchanged"],
+ "budget": {"turns": 20, "deadline": "2026-12-17T12:00Z"},
+ "native": "structured-instruction"}
+```
+
+`ownership.worktree` is a label the receiver resolves to a place of its own. It
+is not a path: the sender does not know, and may not choose, where work happens.
+
+## Capabilities
+
+What a participant says about itself at join, resume and reconnect, at most
+4 KiB. The skill catalogue is fetched by revision, not carried here.
+
+<!-- validate: capabilities -->
+```json
+{"rev": 7, "cli": "codex", "cli_version": "example", "orchestration": 1,
+ "thread_ops": {"address": "native", "goal": "structured-instruction", "resume": "unverified"},
+ "binding": {"handle": "th_9a", "generation": 2},
+ "conversation": {"handler": "worker", "provider": "codex"},
+ "delegation": {"native": true, "max_children": 2},
+ "limits": {"goal_bytes": 8000},
+ "skills": {"count": 41, "rev": 12, "page_size": 20},
+ "share_threads": "work"}
+```
+
+A peer that publishes no `orchestration` version is an older client. It keeps
+chatting and using the task board, is shown as «no orchestration (older
+client)», and is never sent an operation as an instruction.
+
+## The reasoner exchange
+
+A reasoner – the participant's own CLI in a bounded turn, or a program the user
+configured – speaks JSON lines over standard input and output. It proposes; the
+daemon checks every action against this same contract and against current state
+before anything is dispatched. Nothing it writes is ever run as a command.
+
+A line is at most 64 KiB, a whole reply at most 256 KiB, and a turn at most
+45 seconds, each enforced even when nothing arrives.
+
+<!-- validate: reasoner -->
+```json
+{"v": 1, "type": "result", "request_id": "rq_51",
+ "reason": "second failure; claude-1 has headroom and the skill",
+ "actions": [
+   {"action_id": "ac_1", "kind": "task.handoff", "task_id": "T3", "to": "p_claude1", "expected_revision": 7}]}
+```
+
+<!-- validate: reasoner -->
+```json
+{"v": 1, "type": "ack", "request_id": "rq_51",
+ "accepted": ["ac_1"],
+ "refused": [{"action_id": "ac_2", "code": "stale_state", "detail": "goal g_02 is now revision 4"}]}
+```
+
+## Kinds
+
+| Family | Kinds | Issued by |
+|---|---|---|
+| Launch and wake | `launch.request`, `wake.request` | Any participant |
+| | `launch.status`, `wake.status` | The target machine's daemon |
+| Intake | `intake.create`, `intake.claim`, `intake.clarify`, `intake.respond`, `intake.ready`, `intake.cancel` | The requester and its one handler; private to them |
+| Goals | `goal.set`, `goal.revise`, `goal.cancel`, `goal.verify` | Any participant within policy |
+| | `goal.ack`, `goal.progress`, `goal.complete` | The target machine's daemon |
+| Tasks | `task.propose`, `task.claim`, `task.update`, `task.report`, `task.verify`, `task.release`, `task.handoff`, `task.cancel` | Per the permissions of the session's mode |
+| Review | `checkpoint.promise`, `review.assign`, `review.finding`, `followup.sent`, `recovery.attempt` | Daemons, one current handler per condition |
+| Decisions | `decision.record`, `decision.reopen` | The selected eligible peer |
+| Policy | `policy.set`, `mode.set` | A human, through a verified control surface |
+| Assignments | `assignments.pause`, `assignments.resume` | Any participant in shared mode |
+| Delegation | `delegate.request`, `delegate.cancel` | Any participant; the executing daemon decides |
+| | `delegate.result` | The executing daemon |
+| Layout | `layout.propose` | Any participant; only its recipient can apply it |
+
+A human-only kind is not proved by a participant's token. It needs a verified
+control surface bound to that exact operation.
