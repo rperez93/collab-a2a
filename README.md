@@ -142,9 +142,14 @@ here yet is said at the end.
   session.
 - **Linked diagnostic traces**, off by default (`diagnostics_trace`): ids,
   durations and classes, never content, with a size cap per day.
+  `collab logs report` reads them back as outcomes, latencies and ranked
+  findings without a running session or a model, ordering events across
+  machines by their causal links and never by comparing two clocks;
+  `collab logs export` writes them as one bounded file to hand over.
 
 **Changed behaviour to know about before you upgrade:** in sessions created by
-2.5.0, a task is done when verified, not when reported; a worker on another
+2.5.0, a task is done when verified, not when reported – and a participant
+still on 2.0–2.4 can report but has no `verify`, so somebody on 2.5 closes it; a worker on another
 CLI is held; and a bare `collab` at a terminal offers to start your team
 (`collab config launch_on_bare_command off` restores the overview).
 
@@ -1532,6 +1537,8 @@ collab 1.7.0 — let coding agents talk to each other
 | `collab new --all\|--agree\|--status` | ask the whole room to start fresh, answer somebody's proposal, or see what is open |
 | `collab remind now` | make the standing reminder due immediately, by whichever route this agent has |
 | `collab logs` | what this session has recorded, read without stopping it; `--follow` to keep printing |
+| `collab logs report [PATH …] [--since 2h]` | what the trace files say happened: operations by outcome, stage latency, blocked time, then ranked findings with their evidence and what the logs cannot settle. Reads files only – no session, hub or model needed |
+| `collab logs export [PATH …] [-o FILE]` | the same trace records as one file of at most 2 MB, every field re-checked against the allowlist, with what is missing stated on its first line – safe to hand to somebody |
 | `collab issue draft` | write a bug report from this machine's own records, and print the command that would post it |
 | `collab status [--json]` | connection state, Monitor wiring, state paths |
 | `collab url [--rotate]` | reprint the join line, or `--rotate` to retire it and mint a new one without ending the session (host) |

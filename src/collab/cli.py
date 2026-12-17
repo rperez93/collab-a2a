@@ -7646,6 +7646,48 @@ def cmd_issue(args: argparse.Namespace) -> int:
 LOG_LINES = 40
 
 
+#: What `--since` accepts. A bare number is seconds.
+_DURATION_UNITS = {"s": 1.0, "m": 60.0, "h": 3600.0, "d": 86400.0}
+
+
+def _duration_seconds(text: str) -> float:
+    """`90s`, `30m`, `2h`, `1d` or a bare number of seconds → seconds. ValueError otherwise."""
+    text = text.strip().lower()
+    unit = _DURATION_UNITS.get(text[-1:], None)
+    seconds = float(text[:-1] if unit else text) * (unit or 1.0)
+    if not (0 < seconds < float("inf")):       # also refuses nan
+        raise ValueError(text)
+    return seconds
+
+
+def _logs_from_files(args: argparse.Namespace) -> int:
+    """`collab logs report` and `collab logs export`: trace files in, text out, nothing else touched."""
+    from . import log_export, log_report
+
+    since = None
+    if args.since is not None:      # an empty `--since=` is a mistake to name, not «no window»
+        try:
+            since = _duration_seconds(args.since)
+        except ValueError:
+            warn(f"--since {args.since!r} is not a duration; write 90s, 30m, 2h or 1d")
+            return 2
+    paths = list(args.paths)
+    if not paths:
+        # Only now is a session needed, and only to find its files: a path
+        # given on the command line is read on a machine with no session at all.
+        profile = _optional_profile(args)
+        if profile is None:
+            warn("no session in this checkout; name the diagnostics directory or export file to read")
+            return 1
+        paths = [str(DaemonPaths(profile.dir).root)]
+    if args.action == "export":
+        return log_export.run(paths, since_seconds=since, output=args.output)
+    if args.output:
+        warn("--output belongs to `collab logs export`; redirect the report instead")
+        return 2
+    return log_report.run(paths, since_seconds=since)
+
+
 def cmd_logs(args: argparse.Namespace) -> int:
     """What this session has recorded, read while it keeps running.
 
@@ -7672,6 +7714,15 @@ def cmd_logs(args: argparse.Namespace) -> int:
     """
     from . import diagnostics as diag
     from .statusline import watchdog
+
+    if getattr(args, "action", None):
+        return _logs_from_files(args)
+    if (getattr(args, "paths", None) or getattr(args, "since", None) is not None
+            or getattr(args, "output", None)):
+        # Said, not ignored: `collab logs --since 2h` printing the usual tail
+        # would look like an answer to a question it never read.
+        warn("--since, --output and paths belong to `collab logs report` and `collab logs export`")
+        return 2
 
     lines = max(0, int(args.lines or 0))
 
@@ -9323,6 +9374,23 @@ def build_parser() -> argparse.ArgumentParser:
     lg = sub.add_parser("logs",
                         help="what this session has recorded, read without"
                              " stopping it")
+    # `report` AND `export` READ FILES AND NOTHING ELSE. No hub, no daemon, no
+    # model: they are for the hour after something went wrong, on a machine
+    # where the session may be gone, and for records a teammate sent over.
+    lg.add_argument("action", nargs="?", choices=["report", "export"],
+                    help="report: what the trace files say happened, with ranked"
+                         " findings; export: the same records as one bounded"
+                         " file safe to hand to somebody. Neither needs a"
+                         " running session")
+    lg.add_argument("paths", nargs="*", metavar="PATH",
+                    help="for report and export: diagnostics directories,"
+                         " session directories or earlier exports to read"
+                         " (default: this session's)")
+    lg.add_argument("--since", metavar="DURATION",
+                    help="for report and export: only the last 90s, 30m, 2h"
+                         " or 1d, by each writer's own clock")
+    lg.add_argument("-o", "--output", metavar="FILE",
+                    help="for export: write here instead of printing")
     lg.add_argument("--lines", type=int, default=LOG_LINES, metavar="N",
                     help=f"how many of each to show (default {LOG_LINES})")
     lg.add_argument("--follow", action="store_true",

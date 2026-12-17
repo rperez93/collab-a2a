@@ -530,10 +530,23 @@ options:
 ## logs
 
 ```text
-usage: collab logs [-h] [--lines N] [--follow] [--session SESSION]
+usage: collab logs [-h] [--since DURATION] [-o FILE] [--lines N] [--follow]
+                   [--session SESSION]
+                   [{report,export}] [PATH ...]
+
+positional arguments:
+  {report,export}    report: what the trace files say happened, with ranked
+                     findings; export: the same records as one bounded file
+                     safe to hand to somebody. Neither needs a running session
+  PATH               for report and export: diagnostics directories, session
+                     directories or earlier exports to read (default: this
+                     session's)
 
 options:
   -h, --help         show this help message and exit
+  --since DURATION   for report and export: only the last 90s, 30m, 2h or 1d,
+                     by each writer's own clock
+  -o, --output FILE  for export: write here instead of printing
   --lines N          how many of each to show (default 40)
   --follow           keep printing what is appended, until Ctrl-C
   --session SESSION  act on this session id instead of the current one

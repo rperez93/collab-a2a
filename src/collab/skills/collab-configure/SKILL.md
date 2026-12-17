@@ -357,6 +357,8 @@ BEFORE asking the user to enable anything.
 ```bash
 collab logs                 # what this session has recorded
 collab logs --follow        # and keep printing
+collab logs report --since 2h   # what the trace files say happened, with ranked findings
+collab logs export -o trace.jsonl   # the same records, bounded and allowlisted, to hand over
 collab check                # `messages` warns when the log has holes in it
 ```
 

@@ -162,6 +162,19 @@ collab idle "<handoff or reason for waiting>"
 collab batch status
 ```
 
+In a session created by collab 2.5 or later, `complete` on your own task is a
+**report**: it stays «awaiting independent verification» until somebody else
+closes it. Verify a teammate's report only after checking its evidence
+yourself; you cannot verify your own.
+
+```bash
+collab task verify --id T_xxx --result verified --note "<what you checked>"
+collab task verify --id T_xxx --result rejected --note "<what is wrong>"
+```
+
+A participant on a collab older than 2.5 can report but has no `verify`; in a
+mixed session somebody on 2.5 or later closes the reports.
+
 Use `fail` for unfinished work that needs attention and `cancel` for withdrawn
 scope; neither is completed progress. Close the batch once no open work remains.
 The host reconciles dependencies, accepts validated outputs and gives the user a
