@@ -1551,4 +1551,28 @@ def _backend_of(station: Station, window: Any, current: Any) -> Any:
 def main(session_id: str) -> int:
     logging.basicConfig(level=logging.WARNING)
     logging.getLogger().setLevel(logging.WARNING)
-    return Station(session_id).run()
+    station = Station(session_id)
+    # station.log WAS UNCAPPED: the station's `logging` went to stderr — the
+    # file handed over at spawn — and every launch appends the join's output
+    # (up to `OUTPUT_CAP`) to it, for the station's whole life, with no watcher
+    # over it. Its own records now go through the write-time cap, as the
+    # daemon's and the hub's do; the watcher is the net for the join output
+    # and a crash's traceback, which write the file directly. A log that cannot
+    # be capped is a smaller failure than a station that does not start.
+    from .. import logcap
+    path = station.dir / "station.log"
+    root = logging.getLogger()
+    with contextlib.suppress(Exception):
+        for handler in list(root.handlers):
+            if type(handler) is logging.StreamHandler:
+                capped = logcap.capped_handler(path)
+                capped.setLevel(handler.level)
+                capped.setFormatter(handler.formatter)
+                root.addHandler(capped)
+                root.removeHandler(handler)
+    watcher = logcap.watch(path)
+    try:
+        return station.run()
+    finally:
+        if watcher is not None:
+            watcher.stop()

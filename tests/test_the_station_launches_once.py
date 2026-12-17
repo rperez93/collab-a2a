@@ -1235,3 +1235,43 @@ def test_a_malformed_session_policy_is_refused_not_read_as_an_empty_one(station,
     reply = station.handle({"op": "execute", "operation": op, "issuer_id": "p",
                             "session_policy": malformed})
     assert reply["detail"].startswith("layer_unreadable:") and station.fake.opened == []
+
+
+def test_the_stations_own_log_is_capped_where_it_is_written(tmp_path, monkeypatch):
+    """station.log was uncapped: the station's `logging` went to the stderr it
+    was handed and no watcher covered the file. Its records now go through
+    the write-time cap, and a watcher covers what is written directly."""
+    import logging
+    from collab import logcap
+    root = logging.getLogger()
+    saved = list(root.handlers)
+    seen = {}
+
+    class Stand:
+        def __init__(self, session_id):
+            self.dir = tmp_path
+
+        def run(self):
+            logging.getLogger("collab.client.station").warning("reaping failed (Probe)")
+            seen["handlers"] = [type(h).__name__ for h in root.handlers]
+            return 0
+
+    watched = []
+    real_watch = logcap.watch
+    monkeypatch.setattr(logcap, "watch", lambda *p: watched.append(p) or real_watch(*p))
+    monkeypatch.setattr(station_mod, "Station", Stand)
+    for handler in list(root.handlers):
+        root.removeHandler(handler)
+    root.addHandler(logging.StreamHandler())
+    try:
+        assert station_mod.main(SESSION) == 0
+    finally:
+        for handler in list(root.handlers):
+            root.removeHandler(handler)
+            if handler not in saved:
+                handler.close()
+        for handler in saved:
+            root.addHandler(handler)
+    assert "StreamHandler" not in seen["handlers"] and "CappedHandler" in seen["handlers"]
+    assert b"reaping failed (Probe)" in (tmp_path / "station.log").read_bytes()
+    assert watched == [(tmp_path / "station.log",)]
