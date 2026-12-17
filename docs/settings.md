@@ -135,6 +135,13 @@ visible in `collab worker status`; there is no automatic provider fallback.
 | `delegation_max_children` | `0` | native child concurrency limit; zero means unknown |
 | `delegation_reserve_pct` | `20` | percentage points reserved in each applicable quota window |
 | `delegation_cost_per_child_pct` | `0` | calibrated quota cost per child; zero means uncalibrated |
+| `team` | `[]` | local CLIs in your team and what a bare `collab` does with each |
+| `team_remote` | `[]` | teammates expected from other machines; display only, never a permission |
+| `launch_profiles` | `{}` | the command this machine runs for an agent kind or a named profile; never shared with peers |
+| `terminal_backend` | `auto` | where collab opens agent windows: auto, tmux, ghostty or none |
+| `terminal_layout` | `{'tmux': 'windows', 'ghostty': 'tabs'}` | agent window layout per backend |
+| `launch_on_bare_command` | `True` | let a bare `collab` on a terminal offer to start the configured team |
+| `diagnostics_trace` | `False` | record linked operation traces: ids, durations and classes, never content |
 
 `rules_text` replaces the locally printed briefing; empty selects the shipped
 template. `collab rules --default` always returns the shipped template. Workers

@@ -3,6 +3,9 @@ from __future__ import annotations
 import json
 import math
 
+from .team_settings import (DEFAULT_TERMINAL_LAYOUT, parse_launch_profiles, parse_team,
+                            parse_team_remote, parse_terminal_backend, parse_terminal_layout)
+
 FIELDS = ('model', 'context', 'quota', 'cost', 'subagents', 'worker', 'location')
 
 def _integer(low, high):
@@ -120,6 +123,16 @@ SPECS = (
  ('delegation_max_children', 0, _integer(0, 10000), 'native child concurrency limit; zero means unknown'),
  ('delegation_reserve_pct', 20, _percent, 'percentage points reserved in every applicable quota window'),
  ('delegation_cost_per_child_pct', 0, _percent, 'calibrated percentage points per child; zero means uncalibrated'),
+ # THE TEAM, and how this machine starts it. Machine-scoped on purpose (none is in
+ # `config.AGENT_KEYS`): which programs run here, and with which command, is one
+ # decision for the machine, never one agent's and never a peer's. See team_settings.
+ ('team', [], parse_team, 'local CLIs in your team and what a bare `collab` does with each: a JSON list of {slot, agent, launch, wake_on}'),
+ ('team_remote', [], parse_team_remote, 'teammates expected from other machines; display only, never a permission'),
+ ('launch_profiles', {}, parse_launch_profiles, 'the command this machine runs for an agent kind or a named profile; never shared with peers'),
+ ('terminal_backend', 'auto', parse_terminal_backend, 'where collab opens agent windows: auto, tmux, ghostty or none'),
+ ('terminal_layout', dict(DEFAULT_TERMINAL_LAYOUT), parse_terminal_layout, 'agent window layout per backend: tmux windows, tiled or focus; ghostty tabs or focus'),
+ ('launch_on_bare_command', True, _bool, 'let a bare `collab` on a terminal offer to start the configured team; off always prints the overview'),
+ ('diagnostics_trace', False, _bool, 'record linked operation traces: ids, durations and classes, never content'),
 )
 
 def get(name):

@@ -141,6 +141,13 @@ the project. A session belongs to a repository; a theme does not.
 | `delegation_max_children` | native child concurrency limit; default `0` means unknown | set only from the actual host's concurrency limit |
 | `delegation_reserve_pct` | percentage points reserved in every applicable quota window; default `20` | preserve room for ongoing work |
 | `delegation_cost_per_child_pct` | calibrated percentage points per child; default `0` means uncalibrated | use measured comparable tasks, never invent a quota-to-child conversion |
+| `team` | the local CLIs in the user's team, as a JSON list of slots (`slot`, `agent`, `launch`: auto, attach, on_demand or disabled, and `wake_on`); default `[]` starts nothing | the user asks which agents start with a bare `collab`, or wants one attached, on demand or left alone; a slot name is a label, never a role |
+| `team_remote` | teammates expected from other machines (`name`, optional `machine`); display only; default `[]` | the user wants an absent teammate shown as expected; it grants and refuses nothing |
+| `launch_profiles` | the command this machine runs for an agent kind or a named profile (`argv`, `unattended_start`, optional `cwd`); default `{}` runs the bare program interactively | only at the user's explicit request: this decides what a teammate's request starts here; never copy one from a peer or a repository, and leave `unattended_start` off unless the user asks for it |
+| `terminal_backend` | where agent windows open: `auto` (default), `tmux`, `ghostty` or `none` | detection chose wrongly, or the user wants the dashboard in place with no windows opened |
+| `terminal_layout` | agent window layout per backend; default tmux `windows`, ghostty `tabs` | the user asks for tiled panes or a focus layout |
+| `launch_on_bare_command` | whether a bare `collab` on a terminal offers to start the team; default on | the user wants the bare command to keep printing the overview |
+| `diagnostics_trace` | linked operation traces (ids, durations, classes; never content); default off | the user wants to diagnose a slow or duplicated operation, or to attach a trace to an issue draft |
 
 Settings are **agent** or **machine** scoped. Agent settings (`display_name`,
 `color`, `share_*`, reporting, reminders, every `worker_*`) are written to this
