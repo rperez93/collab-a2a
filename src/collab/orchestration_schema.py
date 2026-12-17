@@ -29,6 +29,7 @@ import hashlib
 import json
 import re
 import secrets
+import unicodedata
 from dataclasses import dataclass
 from typing import Any, Callable
 
@@ -79,19 +80,41 @@ def new_op_id() -> str:
 Check = Callable[[Any, str], Any]
 
 
-def text(limit: int, *, empty: bool = False) -> Check:
+#: From this length up, a text field is prose — a brief, a detail, a rationale —
+#: and may hold more than one line. Below it, it is a label, a title or a short
+#: note, and a line break in one is not formatting but a way to draw a second,
+#: unlabelled line under somebody else's name.
+PROSE_FROM = 500
+
+#: Characters that change how a line is SHOWN without being text, beyond the
+#: controls: the bidirectional embeddings, overrides and isolates (U+202A–202E,
+#: U+2066–2069), which make a line read as something other than what it says,
+#: and the two Unicode line breaks (U+2028, U+2029), which some terminals
+#: honour. NOT the whole «format» category: the zero-width joiner and
+#: non-joiner are spelling in Persian and Hindi and part of many emoji, and a
+#: brief written in those must not be refused for being written correctly.
+RESHAPING = frozenset("\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069\u2028\u2029")
+
+
+def text(limit: int, *, empty: bool = False, lines: bool | None = None) -> Check:
+    multiline = limit >= PROSE_FROM if lines is None else lines
+
     def check(value: Any, where: str) -> str:
         if type(value) is not str:
             raise Invalid("wrong_type", f"{where} must be text")
         if len(value) > limit:
             raise Invalid("too_long", f"{where} is over {limit} characters")
         if not empty and not value.strip():
-            raise Invalid("empty", f"{where} is empty")
-        # Control characters are how a string stops being data: a newline in a
-        # one-line field, an escape sequence in something a terminal will draw.
-        # Newlines and tabs are allowed only because a brief is prose.
-        if any(ord(c) < 32 and c not in "\n\t" for c in value) or "\x7f" in value:
-            raise Invalid("control_character", where)
+            raise Invalid("empty", where)
+        for character in value:
+            if character in "\n\t" and multiline:
+                continue
+            # EVERY CONTROL CHARACTER, not only the ASCII ones. This text is
+            # drawn on dashboards and typed into panes. Refusing C0 and DEL
+            # alone let through U+009B — a one-character CSI, the start of an
+            # escape sequence. Unicode's category Cc is both control ranges.
+            if unicodedata.category(character) == "Cc" or character in RESHAPING:
+                raise Invalid("control_character", where)
         return value
     return check
 

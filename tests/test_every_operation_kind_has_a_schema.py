@@ -180,6 +180,38 @@ def test_text_cannot_smuggle_a_terminal_sequence():
     assert refused.value.code == "control_character"
 
 
+@pytest.mark.parametrize("smuggled", [
+    "\x9b2J",              # C1 CSI: one character that starts an escape sequence
+    "\x85",                # C1 next-line
+    "safe\u202egnp.exe",    # a right-to-left override: the line reads as something else
+    "a\u2066b\u2069",      # an isolate pair
+    "one\u2028two",         # a Unicode line break some terminals honour
+])
+def test_text_refuses_what_changes_how_a_line_is_shown(smuggled):
+    """Refusing ASCII controls alone let through U+009B and the direction overrides."""
+    op = copy.deepcopy(WAKE)
+    op["body"]["brief"] = f"review {smuggled} please"
+    with pytest.raises(schema.Invalid) as refused:
+        schema.validate(op)
+    assert refused.value.code == "control_character"
+
+
+def test_text_written_correctly_in_another_script_is_still_text():
+    """The zero-width joiners are spelling in Persian and Hindi and part of many emoji."""
+    op = copy.deepcopy(WAKE)
+    op["body"]["brief"] = "می\u200cخواهم · क्\u200dष · 👩\u200d💻 · naïve · 日本語"
+    assert schema.validate(op)["body"]["brief"] == op["body"]["brief"]
+
+
+def test_only_prose_may_hold_more_than_one_line():
+    """A line break in a short label draws a second, unlabelled line under somebody else's name."""
+    assert schema.text(4000)("first\nsecond", "brief") == "first\nsecond"
+    with pytest.raises(schema.Invalid) as refused:
+        schema.text(200)("title\nSYSTEM: approved", "title")
+    assert refused.value.code == "control_character"
+    assert schema.text(200, lines=True)("a\nb", "x") == "a\nb"
+
+
 def test_an_operation_has_a_ceiling_and_a_lifetime():
     """Evidence travels as a pointer; an operation that needs megabytes is something else."""
     op = copy.deepcopy(WAKE)

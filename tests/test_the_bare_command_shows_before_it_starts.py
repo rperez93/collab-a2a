@@ -124,3 +124,63 @@ def test_a_closed_input_declines():
     def gone(_prompt):
         raise EOFError
     assert launch_cli.read_choice(gone) == "quit"
+
+
+# --- a session that is already running: looking is not entering ---------------------
+
+def _rows(*rows):
+    return lambda cwd: [dict(daemon="live", **row) for row in rows]
+
+
+def test_looking_at_a_running_session_joins_nothing(monkeypatch):
+    """A person who types `collab`, reads the plan and presses `q` must not have been enrolled.
+
+    Looking and entering were one function, called before the plan was drawn:
+    a new participant and its listener existed under a screen that said
+    «nothing has started».
+    """
+    from collab import cli
+    from collab.client import workspace
+    monkeypatch.setattr(workspace, "find", _rows(
+        {"session_id": "s_9", "role": "host", "name": "codex", "home": "/nowhere/a"}))
+    monkeypatch.setattr(cli, "cmd_join", lambda args: pytest.fail("looking must not join"))
+    assert launch_cli.look_existing(lambda line: None, as_launcher=True) == ("join", "s_9")
+
+
+def test_the_launchers_mark_must_name_the_session_that_is_running(monkeypatch, tmp_path):
+    """A state home outlives the session a bare `collab` hosted from it; the old mark names nobody."""
+    import json
+    from collab.client import workspace
+    home = tmp_path / "home"
+    home.mkdir()
+    row = {"session_id": "s_new", "role": "host", "name": "me", "home": str(home)}
+    monkeypatch.setattr(workspace, "find", _rows(row))
+    (home / launch_cli.LAUNCHER_MARK).write_text(json.dumps({"session": "s_old"}))
+    assert launch_cli.look_existing(lambda line: None, as_launcher=True) == ("join", "s_new")
+    (home / launch_cli.LAUNCHER_MARK).write_text(json.dumps({"session": "s_new"}))
+    kind, found = launch_cli.look_existing(lambda line: None, as_launcher=True)
+    assert kind == "adopt" and found["home"] == str(home)
+    # An agent is never handed a person's identity, mark or no mark.
+    assert launch_cli.look_existing(lambda line: None, as_launcher=False) == ("join", "s_new")
+    (home / launch_cli.LAUNCHER_MARK).write_text("not json")
+    assert launch_cli.look_existing(lambda line: None, as_launcher=True) == ("join", "s_new")
+
+
+def test_two_running_sessions_are_named_and_never_chosen_between(monkeypatch):
+    from collab.client import workspace
+    monkeypatch.setattr(workspace, "find", _rows(
+        {"session_id": "s_1", "role": "host", "name": "a", "home": "/nowhere/a"},
+        {"session_id": "s_2", "role": "host", "name": "b", "home": "/nowhere/b"}))
+    said = []
+    assert launch_cli.look_existing(said.append, as_launcher=True) == ("many", None)
+    assert "s_1" in "\n".join(said) and "s_2" in "\n".join(said)
+
+
+def test_the_plan_says_that_enter_joins_and_a_running_session_offers_no_tunnel_key():
+    """Joining is something Enter does, so the plan says so; and `[t]` on a running session did nothing."""
+    drawn = launch_cli.render_preview(plan(live=True, joining=True, session="s_9"))
+    assert "Enter joins it from this terminal" in drawn and "join the session" in drawn
+    assert "[t]" not in drawn and "nothing has started" in drawn
+    fresh = launch_cli.render_preview(plan())
+    assert "[t]" in fresh and "joins" not in fresh
+

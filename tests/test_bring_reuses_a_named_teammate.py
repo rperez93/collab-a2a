@@ -232,6 +232,81 @@ def test_starting_twice_launches_nothing_the_station_already_runs(world, monkeyp
     assert world.hub.ops == [] and world.station.executed == [] and world.station.adopted == []
 
 
+def test_starting_again_keeps_the_slot_the_agent_already_holds(world, monkeypatch):
+    """A second `collab start` must not take a second slot of its kind.
+
+    The agent's own slot showed as filled, was skipped as «taken», and the
+    agent was matched to the NEXT free slot of its kind: one agent holding two
+    slots, and a teammate that was never launched because its slot looked used.
+    """
+    from collab import cli, config, hosttool, runtime_settings
+    two = team_settings.parse_team([{"slot": "claude-1", "agent": "claude-code"},
+                                    {"slot": "claude-2", "agent": "claude-code"}])
+    world.station.slots = [{"slot": "claude-1", "state": "attached", "name": "me", "participant_id": "p_me"}]
+    monkeypatch.setattr(config.SessionProfile, "current", classmethod(lambda cls: PROFILE))
+    monkeypatch.setattr(cli, "_is_listening", lambda profile, status: True)
+    monkeypatch.setattr(cli, "read_status", lambda profile: {})
+    monkeypatch.setattr(hosttool, "detect", lambda *a, **k: "claude-code")
+    monkeypatch.setattr(runtime_settings, "get", lambda name: {"team": two, "launch_profiles": {},
+                                                               "terminal_backend": "auto"}[name])
+    monkeypatch.setattr(launch_cli, "terminal_line", lambda setting: ("tmux", True, None))
+    monkeypatch.setattr(launch_cli.shutil, "which", lambda program: f"/usr/bin/{program}")
+    args = argparse.Namespace(bring=None, slot="", agent="", request="", no_tunnel=False, terminal="")
+    assert launch_cli.cmd_start(args) == 0
+    assert world.station.adopted == []                                       # it already holds claude-1
+    assert [op["body"]["slot"] for op in world.hub.ops] == ["claude-2"]      # and claude-2 is still launched
+
+
+def test_a_station_that_answers_no_is_a_refusal_and_not_a_request_in_flight(world):
+    """«No» from the station was reported as «requested», so the command exited 0 on a refused launch."""
+    from collab.client.station_ipc import StationRefused
+
+    def refuse(op, *, issuer_id):
+        raise StationRefused("the journal is full", "capacity")
+    world.station.execute = refuse
+    state, said = bring(world)
+    assert state == "refused" and state not in launch_cli.GOING
+    assert "capacity" in said and "journal is full" in said
+
+
+def test_a_station_that_cannot_be_reached_is_still_only_unconfirmed(world):
+    """Silence is not a refusal: the daemon forwards the recorded request from the feed."""
+    from collab.client.station_ipc import StationError
+
+    def silent(op, *, issuer_id):
+        raise StationError("the exchange took too long", "timeout")
+    world.station.execute = silent
+    state, said = bring(world)
+    assert state == "requested" and "did not confirm" in said
+
+
+def test_a_brief_to_a_teammate_is_keyed_by_its_request_so_a_retry_is_not_a_second_brief(world, monkeypatch, capsys):
+    """`--to` is a message and a wake. Told to repeat the request, a person repeats both."""
+    from collab import cli
+    monkeypatch.setattr(cli, "_require_own_profile", lambda args: PROFILE)
+    op_id = schema.new_op_id()
+    for _ in range(2):
+        launch_cli.cmd_bring(_args(to="friday", text=["check", "T3"], request=op_id))
+    keys = {sent.body["collab_worker_delivery"] for sent in world.hub.sent}
+    assert keys == {f"brief:{op_id}"}                  # one key: the hub records one brief
+    assert {op["op_id"] for op in world.hub.ops} == {op_id}
+    assert "brief delivered; wake" in capsys.readouterr().out
+
+
+def test_no_answer_from_the_hub_is_not_reported_as_nothing_started(world):
+    """The hub may have recorded the request and lost only its reply; then the daemon runs it."""
+    world.hub.answer = HubError("timed out")
+    state, said = bring(world)
+    assert state == "unanswered" and "nothing was started" not in said
+    assert "may or may not" in said and "--request" in said
+
+
+def test_an_attached_slot_is_a_slot_that_is_going():
+    """`attached` is an agent sitting in its slot; counting it as a failure exits 1 on success."""
+    assert set(launch_cli.FILLED) <= set(launch_cli.GOING) | {"orphaned"}
+    assert "attached" in launch_cli.GOING
+
+
 class Progress:
     """A station whose launch moves on each time it is asked, as a real one does over seconds."""
 

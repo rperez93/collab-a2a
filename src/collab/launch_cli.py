@@ -70,6 +70,7 @@ class LaunchPlan:
     expected: tuple[str, ...] = ()
     public: str = ""             # "" means local only; otherwise what becomes reachable
     notes: tuple[str, ...] = field(default_factory=tuple)
+    joining: bool = False        # accepting enrols THIS terminal in a session that is already running
 
     @property
     def starting(self) -> tuple[SlotPlan, ...]:
@@ -79,7 +80,7 @@ class LaunchPlan:
 def build_plan(*, directory: Path, team: list[dict[str, Any]], profiles: Mapping[str, dict[str, Any]],
                expected: list[dict[str, str]], terminal: str, automation: bool,
                session: str = "", live: bool = False, public: str = "",
-               running: Mapping[str, str] | None = None, caller_slot: str = "",
+               running: Mapping[str, str] | None = None, caller_slot: str = "", joining: bool = False,
                which: Callable[[str], str | None] = shutil.which) -> LaunchPlan:
     """What accepting would do, worked out without doing any of it.
 
@@ -126,7 +127,7 @@ def build_plan(*, directory: Path, team: list[dict[str, Any]], profiles: Mapping
         live=live, terminal=terminal, slots=tuple(slots),
         expected=tuple(entry["name"] + (f" ({entry['machine']})" if entry.get("machine") else "")
                        for entry in expected),
-        public=public, notes=tuple(notes))
+        public=public, notes=tuple(notes), joining=joining)
 
 
 def render_preview(plan: LaunchPlan, *, home: str | None = None) -> str:
@@ -147,13 +148,23 @@ def render_preview(plan: LaunchPlan, *, home: str | None = None) -> str:
         lines.append("  Expected to join:  " + ", ".join(plan.expected) + "  – not yet connected")
     # THE ONE LINE THAT IS NEVER OMITTED. «Local only» is said as plainly as
     # «public», so its absence can never be read as either.
-    lines.append("  Public access:     " + (plan.public + " – this makes the session reachable"
-                                            if plan.public else "none – this session stays on this machine"))
+    if plan.live:
+        lines.append("  Public access:     " + ("already reachable from outside this machine through " + plan.public
+                                                if plan.public else "none – this session stays on this machine"))
+    else:
+        lines.append("  Public access:     " + (plan.public + " – this makes the session reachable"
+                                                if plan.public else "none – this session stays on this machine"))
     for note in plan.notes:
         lines.append(f"  Note: {note}")
+    if plan.joining:
+        lines.append("  You are not in this session yet: Enter joins it from this terminal as a new participant")
     count = len(plan.starting)
-    lines.append(f"  [Enter] {'start ' + str(count) + ' agent' + ('s' if count != 1 else '') if count else 'open the dashboard'}"
-                 f"   [t] {'no tunnel' if plan.public else 'tunnel'}   [q] quit"
+    doing = [f"start {count} agent" + ("s" if count != 1 else "")] if count else []
+    doing = (["join the session"] if plan.joining else []) + doing
+    # The tunnel key is offered only when this command is about to host: for a
+    # session that is already running it would be a key that does nothing.
+    toggle = "" if plan.live else f"   [t] {'no tunnel' if plan.public else 'tunnel'}"
+    lines.append(f"  [Enter] {' and '.join(doing) if doing else 'open the dashboard'}{toggle}   [q] quit"
                  "            nothing has started")
     return "\n".join(lines)
 
@@ -328,38 +339,70 @@ def live_sessions() -> dict[str, list[dict[str, Any]]]:
     return found
 
 
-def enter_existing(out: Callable[[str], None], *, as_launcher: bool) -> tuple[Any, int]:
-    """(profile, 0) once this process is in the repository's running session; (None, code) otherwise.
+def look_existing(out: Callable[[str], None], *, as_launcher: bool) -> tuple[str, Any]:
+    """What re-entering this repository's running session would mean — WITHOUT doing it.
 
-    `as_launcher` is a person's bare `collab`: if the session was hosted by a
-    bare `collab` in another terminal, that is the SAME person and they take
-    the same identity back (its state home is adopted). In every other case —
-    an agent running `collab start`, or a person arriving at a session an
-    agent hosted — the caller joins as itself, through the local route.
+    Returns one of:
+      ("none", None)        nothing is running here;
+      ("many", None)        more than one session is, and they have been listed;
+      ("adopt", row)        a person's bare `collab` hosted it from another terminal — the same
+                            person takes that identity back (only for `as_launcher`);
+      ("join", session_id)  the caller would join it as itself.
 
-    Two running sessions for one repository are never chosen between: both are
-    named and the caller is told how to pick.
+    LOOKING IS SEPARATE FROM ACTING because the launcher looks before it draws
+    its plan and may act only after Enter. Joined in one function, a person
+    who typed `collab`, read the plan and pressed `q` had already been enrolled
+    as a new participant with a listener running — under a screen that said
+    «nothing has started».
+
+    THE MARK MUST NAME THIS SESSION. A state home outlives the session a bare
+    `collab` once hosted from it; checked by existence alone, the mark would
+    hand a person the host identity of whatever session that home holds now.
     """
-    from . import cli
-    from .config import SessionProfile
+    import json
 
     sessions = live_sessions()
     if not sessions:
-        return None, 0
+        return "none", None
     if len(sessions) > 1:
         out("collab: this repository has more than one session running here:")
         for session_id, rows in sessions.items():
             out(f"  {session_id}   " + ", ".join(sorted({f"{row['name']} ({row['role']})" for row in rows})))
         out("  choose one: `collab resume <id>`, or `collab join <id> --local`")
-        return None, 1
+        return "many", None
     (session_id, rows), = sessions.items()
     if as_launcher:
         for row in rows:
-            mark = Path(row["home"]) / LAUNCHER_MARK
-            if row["role"] == "host" and mark.is_file():
-                os.environ["COLLAB_HOME"] = row["home"]
-                return SessionProfile.current(), 0
-    code = cli.cmd_join(cli.build_parser().parse_args(["join", session_id, "--local"]))
+            if row["role"] != "host":
+                continue
+            try:
+                marked = json.loads((Path(row["home"]) / LAUNCHER_MARK).read_text()).get("session")
+            except (OSError, ValueError, AttributeError):
+                continue
+            if marked == session_id:
+                return "adopt", row
+    return "join", session_id
+
+
+def enter_existing(out: Callable[[str], None], *, as_launcher: bool) -> tuple[Any, int]:
+    """(profile, 0) once this process is in the repository's running session; (None, code) otherwise.
+
+    The ACTING half of `look_existing`: it adopts the launcher's identity or
+    joins through the local route. (None, 0) means there is no session to
+    enter. Two running sessions are never chosen between.
+    """
+    from . import cli
+    from .config import SessionProfile
+
+    kind, found = look_existing(out, as_launcher=as_launcher)
+    if kind == "none":
+        return None, 0
+    if kind == "many":
+        return None, 1
+    if kind == "adopt":
+        os.environ["COLLAB_HOME"] = found["home"]
+        return SessionProfile.current(), 0
+    code = cli.cmd_join(cli.build_parser().parse_args(["join", found, "--local"]))
     return (SessionProfile.current() if not code else None), code
 
 
@@ -374,22 +417,25 @@ def run_bare(overview: Callable[[], None], *, terminal: str = "", prompt: Callab
     profiles = runtime_settings.get("launch_profiles")
     expected = runtime_settings.get("team_remote")
     profile = SessionProfile.current()
-    if profile is None and live_sessions():
-        # A session for this repository is already running here and this
-        # terminal is not in it yet: come back as the person who started it,
-        # or join it. Either way there is nothing to host.
-        try:
-            with repository_lock():
-                profile, code = enter_existing(out, as_launcher=True)
-        except LaunchBusy as busy:
-            out(f"collab: {busy}")
+    joining = ""
+    if profile is None:
+        # A session for this repository may already be running here with this
+        # terminal not in it. LOOK, do not enter: coming back as the person
+        # who started it changes nothing and is done now, so the plan can show
+        # the team; JOINING enrols a participant and starts a listener, so it
+        # waits for Enter like everything else.
+        kind, found = look_existing(out, as_launcher=True)
+        if kind == "many":
             return 1
-        if profile is None:
-            return code or 1
+        if kind == "adopt":
+            os.environ["COLLAB_HOME"] = found["home"]
+            profile = SessionProfile.current()
+        elif kind == "join":
+            joining = found
     cfg = HubConfig.load(profile.session_id, profile.home) if profile is not None and profile.is_host else None
-    live = bool(profile is not None and (cfg.hub_stamp().alive() if cfg is not None
-                                         else cli._is_listening(profile, cli.read_status(profile))))
-    if not team and profile is None:
+    live = bool(joining) or bool(profile is not None and (
+        cfg.hub_stamp().alive() if cfg is not None else cli._is_listening(profile, cli.read_status(profile))))
+    if not team and profile is None and not joining:
         # Nothing configured and nothing running: the launcher would be an
         # empty box with a prompt under it. The overview is the useful answer,
         # with the one line that says how to get from here to a team.
@@ -405,10 +451,14 @@ def run_bare(overview: Callable[[], None], *, terminal: str = "", prompt: Callab
     while True:
         plan = build_plan(
             directory=Path.cwd(), team=team, profiles=profiles, expected=expected, terminal=line,
-            automation=automation, session=profile.session_id if profile else "", live=live,
-            public="" if live and cfg is None else public_line(
-                no_tunnel=no_tunnel, saved_no_tunnel=bool(cfg and cfg.no_tunnel)),
-            running=_running_slots(profile) if live else {})
+            automation=automation, session=joining or (profile.session_id if profile else ""), live=live,
+            # A RUNNING session's exposure is a fact, not a choice this command
+            # is about to make: it is reported as it is and the tunnel key is
+            # not offered, because pressing it would change nothing.
+            public=(("its public address" if cfg is not None and cfg.public_url else "") if live
+                    else public_line(no_tunnel=no_tunnel, saved_no_tunnel=bool(cfg and cfg.no_tunnel))),
+            running=_running_slots(profile) if live and profile is not None else {},
+            joining=bool(joining))
         out(render_preview(plan))
         choice = read_choice(prompt)
         if choice == "quit":
@@ -418,12 +468,14 @@ def run_bare(overview: Callable[[], None], *, terminal: str = "", prompt: Callab
             no_tunnel = not no_tunnel
             continue
         break
-    if not live:
+    if profile is None or not live:
         try:
             with repository_lock():
-                # ASKED AGAIN, UNDER THE LOCK. Between the plan being drawn and
-                # Enter, another terminal may have started this repository's
-                # session; hosting now would make a second one.
+                # ASKED AGAIN, UNDER THE LOCK, AND ONLY NOW ACTED ON. Between
+                # the plan being drawn and Enter another terminal may have
+                # started this repository's session; hosting now would make a
+                # second one. This is also where a terminal that is not yet in
+                # a running session joins it — after Enter, never before.
                 profile, code = enter_existing(out, as_launcher=True) if profile is None else (profile, 0)
                 if code:
                     return code
@@ -480,15 +532,19 @@ def _mark_launcher(profile: Any) -> None:
         pass
 
 
-def _running_slots(profile: Any) -> dict[str, str]:
-    """slot → participant name for slots the station already fills. {} when there is no station."""
+def _station_slots(profile: Any) -> list[dict[str, Any]]:
+    """The station's own account of its slots. [] when there is no station or it cannot answer."""
     try:
         from .client.station_ipc import StationClient
-        status = StationClient.connect(profile.session_id).status()
+        return list(StationClient.connect(profile.session_id).status().get("slots", ()))
     except Exception:   # noqa: BLE001 - no station, or one that cannot answer, fills no slots
-        return {}
-    return {slot["slot"]: slot.get("name") or slot["slot"] for slot in status.get("slots", ())
-            if slot.get("state") in FILLED}
+        return []
+
+
+def _running_slots(profile: Any, slots: list[dict[str, Any]] | None = None) -> dict[str, str]:
+    """slot → participant name for slots the station already fills."""
+    slots = _station_slots(profile) if slots is None else slots
+    return {slot["slot"]: slot.get("name") or slot["slot"] for slot in slots if slot.get("state") in FILLED}
 
 
 def start_slots(profile: Any, slots: list[str], context: Any, *, brief: str = "",
@@ -588,7 +644,7 @@ FILLED = ("reserved", "started", "joined", "attached", "orphaned")
 #: failure. `uncertain` is deliberately NOT here: it is neither, and a caller
 #: that counted it as success would tell the user an agent started that may
 #: not have.
-GOING = ("requested", "reserved", "started", "joined", "acknowledged", "submitted")
+GOING = ("requested", "reserved", "started", "joined", "attached", "acknowledged", "submitted")
 
 
 def _as_data(context: Any) -> dict[str, Any] | None:
@@ -628,7 +684,7 @@ def request(profile: Any, op: dict[str, Any], *, station: Any = None, terminal: 
     thing that makes a retry a retry.
     """
     from .client.hub_client import HubError, OpRefused
-    from .client.station_ipc import StationClient, StationError
+    from .client.station_ipc import StationClient, StationError, StationRefused
 
     tag = f"[{op['op_id']}]"
     try:
@@ -637,8 +693,13 @@ def request(profile: Any, op: dict[str, Any], *, station: Any = None, terminal: 
     except OpRefused as refused:
         return "refused", f"refused by the hub ({refused.code}: {str(refused.detail)[:160]})   {tag}"
     except HubError as error:
-        return "unanswered", (f"no answer from the hub ({type(error).__name__}); nothing was started – "
-                              f"retry the SAME request with --request {op['op_id']}")
+        # NOT «nothing was started». No answer is not a refusal: the hub may
+        # have recorded the request and lost only the reply, in which case the
+        # daemon forwards it from the feed and it runs. The one true statement
+        # is that it is unknown, and that the same id is how to find out.
+        return "unanswered", (f"no answer from the hub ({type(error).__name__}) – it may or may not have "
+                              f"recorded this request; repeat the SAME request with --request {op['op_id']} "
+                              "to find out (the same id never starts anything twice)")
     try:
         # WITH THE TERMINAL THIS COMMAND IS IN. If the station is not running —
         # it crashed, or this is the first request of the session — `ensure`
@@ -648,6 +709,15 @@ def request(profile: Any, op: dict[str, Any], *, station: Any = None, terminal: 
         # hands it over.
         station = station or StationClient.ensure(profile.session_id, terminal=_as_data(terminal))
         result = station.execute(op, issuer_id=profile.participant_id)
+    except StationRefused as no:
+        # AN ANSWER OF NO IS NOT SILENCE. `StationRefused` is a `StationError`,
+        # so a station that answered — journal full, digest mismatch, a
+        # journal it cannot write, a terminal it would not take — fell into
+        # the branch below and was reported as «requested», which counts as
+        # going: the command exited 0 while the daemon, handed the same
+        # refusal, recorded «failed» at the hub. Two accounts of one request.
+        return "refused", (f"refused by this machine's station ({getattr(no, 'kind', 'refused')}: "
+                           f"{str(no)[:160]})   {tag}")
     except StationError as error:
         # The request is recorded and the daemon forwards it from the feed as
         # well, so this is «not confirmed here», not «lost».
@@ -716,11 +786,22 @@ def cmd_start(args: Any, *, out: Callable[[str], None] = print) -> int:
     team = runtime_settings.get("team")
     line, automation, context = _terminal_or_none(
         getattr(args, "terminal", "") or runtime_settings.get("terminal_backend"), out)
-    running = _running_slots(profile)
-    mine = team_settings.match_slot(team, kind, frozenset(running)) if kind and kind != "nested" else None
+    slots = _station_slots(profile)
+    running = _running_slots(profile, slots)
+    # THE SLOT THIS AGENT ALREADY HOLDS COMES FIRST. A second `collab start`
+    # found its own slot among the filled ones, skipped it as taken, and was
+    # matched to the NEXT free slot of its kind — so one agent held two slots
+    # and the second was never launched for anybody. A slot whose participant
+    # is the caller is the caller's; nothing is matched and nothing adopted.
+    held = next((slot["slot"] for slot in slots
+                 if slot.get("participant_id") == profile.participant_id and slot.get("state") in FILLED), "")
     notes = []
-    if mine is not None:
-        notes.append(_adopt(profile, mine["slot"], context))
+    if held:
+        mine = {"slot": held}
+    else:
+        mine = team_settings.match_slot(team, kind, frozenset(running)) if kind and kind != "nested" else None
+        if mine is not None:
+            notes.append(_adopt(profile, mine["slot"], context))
     plan = build_plan(directory=Path.cwd(), team=team, profiles=runtime_settings.get("launch_profiles"),
                       expected=[], terminal=line, automation=automation, session=profile.session_id,
                       live=True, running=running, caller_slot=mine["slot"] if mine else "")
@@ -819,25 +900,35 @@ def cmd_bring(args: Any, *, out: Callable[[str], None] = print) -> int:
         if to and not brief:
             out("collab: --to needs the brief as text")
             return 1
+        # THE ID FIRST, because the brief is keyed by it. `--to` is two steps —
+        # the brief as a direct message, then a wake so somebody reads it —
+        # and a person told «repeat the SAME request with --request <id>» runs
+        # both again. Keyed by the request, the hub records the brief once
+        # however often it is sent (the delivery key it already honours for
+        # worker replies); unkeyed, every retry was the same brief again.
+        op_id = request_id or schema.new_op_id()
         try:
             with _hub(profile) as client:
                 target = client.resolve_recipient(name)
                 if to:
-                    # The brief travels as an ordinary direct message, which the
-                    # teammate's own listener or waker already knows how to
-                    # carry; the wake request below only makes sure somebody is
-                    # there to read it.
                     from .protocol import Envelope
                     client.send(Envelope(kind="chat", text=brief, to=name, to_id=target,
-                                         body={"collab_expected_recipient_id": target}))
+                                         body={"collab_expected_recipient_id": target,
+                                               "collab_worker_delivery": f"brief:{op_id}"}))
         except Exception as error:   # noqa: BLE001 - whatever stopped it, the person needs the reason
             out(f"collab: {name}: {str(error)[:200]}")
             return 1
-        op = {"op_id": request_id or schema.new_op_id(), "kind": "wake.request",
+        op = {"op_id": op_id, "kind": "wake.request",
               "session": profile.session_id, "target": {"participant": target},
               "body": {"reason": "direct" if to else "human", **({"brief": brief} if brief and wake else {})}}
         state, said = request(profile, op, terminal=context)
-        out(f"{name}: {said}")
+        if to:
+            # Two outcomes, said separately: the brief IS with them whatever
+            # became of the wake, and calling the whole thing failed would
+            # invite sending it again.
+            out(f"{name}: brief delivered; wake {said}")
+        else:
+            out(f"{name}: {said}")
         return 0 if state in GOING else 1
     state, said = bring_new(profile, brief, request_id=request_id, slot=getattr(args, "slot", "") or "",
                             agent=getattr(args, "agent", "") or "", team=runtime_settings.get("team"),
