@@ -177,3 +177,159 @@ def stdio_is_a_terminal() -> tuple[bool, bool]:
         return sys.stdin.isatty(), sys.stdout.isatty()
     except (AttributeError, ValueError):   # a closed or replaced stream is not a terminal
         return False, False
+
+
+# --------------------------------------------------------------------------
+# The interactive entry. Everything above is pure; everything below acts.
+# --------------------------------------------------------------------------
+
+def bare(overview: Callable[[], None]) -> int:
+    """`collab` with no arguments: the launcher for a person, the overview for everybody else."""
+    from . import hosttool, runtime_settings
+
+    stdin_tty, stdout_tty = stdio_is_a_terminal()
+    mode = bare_mode(stdin_tty=stdin_tty, stdout_tty=stdout_tty, agent_kind=hosttool.detect(),
+                     enabled=bool(runtime_settings.get("launch_on_bare_command")))
+    if mode == "overview":
+        overview()
+        return 0
+    return run_bare(overview)
+
+
+def terminal_line(setting: str) -> tuple[str, bool, Any]:
+    """(what to tell the user, whether windows can be opened, the detected context).
+
+    Detection lives in `client.terminal_context`; this only words its verdict.
+    A detector that cannot be imported or that raises is reported as «no
+    automation» — the launcher then offers the same-terminal path — because the
+    alternative is a traceback as the first thing a new user sees.
+    """
+    try:
+        from .client import terminal_context
+        found = terminal_context.detect(override=None if setting == "auto" else setting)
+    except Exception as error:   # noqa: BLE001 - any failure here means «open nothing»
+        return f"Dashboard opens here (terminal not detected: {type(error).__name__})", False, None
+    if found.backend == "none" or not found.automation:
+        return f"Dashboard opens here ({found.reason})", False, found
+    return f"Agent windows open in {found.backend} ({found.reason})", True, found
+
+
+def public_line(*, no_tunnel: bool, saved_no_tunnel: bool, which: Callable[[str], str | None] = shutil.which) -> str:
+    """What `collab host` would publish, said before it does. "" means nothing.
+
+    The same three inputs `cmd_host` reads, in the same order: an explicit «no»
+    now, a «no» recorded for this session before, then whether there is an
+    ngrok to publish with at all. It reports the DEFAULT honestly rather than
+    changing it — a bare `collab` and `collab host` must not disagree about
+    whether a session goes public.
+    """
+    from . import config
+
+    if no_tunnel or saved_no_tunnel or os.environ.get("COLLAB_NO_TUNNEL") == "1" or not which("ngrok"):
+        return ""
+    domain = config.ngrok_domain()
+    shared = config.proxy_mode() != "off"
+    return ("shared tunnel" if shared else "tunnel") + (f" on {domain}" if domain else "")
+
+
+def run_bare(overview: Callable[[], None], *, prompt: Callable[[str], str] = input,
+             out: Callable[[str], None] = print) -> int:
+    """Show the plan; on Enter host if needed, ask the station for each slot, open the dashboard."""
+    from . import cli, runtime_settings
+    from .config import SessionProfile
+    from .server.session import HubConfig
+
+    team = runtime_settings.get("team")
+    profiles = runtime_settings.get("launch_profiles")
+    expected = runtime_settings.get("team_remote")
+    profile = SessionProfile.current()
+    cfg = HubConfig.load(profile.session_id, profile.home) if profile is not None and profile.is_host else None
+    live = bool(profile is not None and (cfg.hub_stamp().alive() if cfg is not None
+                                         else cli._is_listening(profile, cli.read_status(profile))))
+    if not team and profile is None:
+        # Nothing configured and nothing running: the launcher would be an
+        # empty box with a prompt under it. The overview is the useful answer,
+        # with the one line that says how to get from here to a team.
+        overview()
+        out("  no team configured – `collab config team` sets the CLIs a bare `collab` starts\n")
+        return 0
+    line, automation, context = terminal_line(runtime_settings.get("terminal_backend"))
+    no_tunnel = False
+    while True:
+        plan = build_plan(
+            directory=Path.cwd(), team=team, profiles=profiles, expected=expected, terminal=line,
+            automation=automation, session=profile.session_id if profile else "", live=live,
+            public="" if live and cfg is None else public_line(
+                no_tunnel=no_tunnel, saved_no_tunnel=bool(cfg and cfg.no_tunnel)),
+            running=_running_slots(profile) if live else {})
+        out(render_preview(plan))
+        choice = read_choice(prompt)
+        if choice == "quit":
+            out("nothing was started")
+            return 0
+        if choice == "tunnel":
+            no_tunnel = not no_tunnel
+            continue
+        break
+    if not live:
+        host = ["host"] + (["--no-tunnel"] if not plan.public else [])
+        code = cli.cmd_host(cli.build_parser().parse_args(host))
+        if code:
+            return code
+        profile = SessionProfile.current()
+        if profile is None:
+            out("the session did not come up; `collab status` says why")
+            return 1
+    failed = start_slots(profile, [slot.slot for slot in plan.starting], context, out=out)
+    if failed:
+        out(f"{failed} agent(s) did not start; the others are unaffected. `collab bring --slot NAME` retries one.")
+    return cli.cmd_watch(cli.build_parser().parse_args(["watch"]))
+
+
+def _running_slots(profile: Any) -> dict[str, str]:
+    """slot → participant name for slots the station already fills. {} when there is no station."""
+    try:
+        from .client.station_ipc import StationClient
+        status = StationClient.connect(profile.session_id).status()
+    except Exception:   # noqa: BLE001 - no station, or one that cannot answer, fills no slots
+        return {}
+    return {slot["slot"]: slot.get("name") or slot["slot"] for slot in status.get("slots", ())
+            if slot.get("state") in ("started", "joined", "attached")}
+
+
+def start_slots(profile: Any, slots: list[str], context: Any, *, brief: str = "",
+                out: Callable[[str], None] = print) -> int:
+    """Ask for each slot through a recorded operation, and say what became of each. Returns failures.
+
+    ONE OPERATION PER SLOT, COMMITTED BEFORE IT IS EXECUTED. The hub records
+    the request first, so the roster's history shows who asked for what; then
+    the station is handed that same operation. The id is what makes a retry
+    safe: the station answers a repeated id from its journal and starts
+    nothing. The local hand-over is only the fast path — the participant
+    daemon forwards the same event from the feed, and the journal's single
+    claim means whichever arrives second is told what the first one did.
+    """
+    if not slots:
+        return 0
+    from . import orchestration_schema as schema
+    from .client.hub_client import HubClient
+    from .client.station_ipc import StationClient
+
+    station = StationClient.ensure(profile.session_id, terminal=context)
+    client = HubClient(profile.url, profile.token)
+    failed = 0
+    for slot in slots:
+        op = {"op_id": schema.new_op_id(), "kind": "launch.request", "session": profile.session_id,
+              "body": {"slot": slot, **({"brief": brief} if brief else {})}}
+        try:
+            client.submit_op(op)
+            result = station.execute(op, issuer_id=profile.participant_id)
+        except Exception as error:   # noqa: BLE001 - one slot's failure must not stop the others
+            out(f"  {slot}: not started ({type(error).__name__}: {str(error)[:120]})")
+            failed += 1
+            continue
+        state = result.get("state", "unknown")
+        detail = f" – {result['class']}" if result.get("class") else ""
+        out(f"  {slot}: {state}{detail}   [{op['op_id'][:11]}]")
+        failed += state not in ("started", "joined", "reserved", "requested")
+    return failed
