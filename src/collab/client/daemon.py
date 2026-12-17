@@ -2908,7 +2908,9 @@ class Daemon:
                 # careful about the age if the age is written down.
                 self.snapshot["fetched_at"] = time.time()
                 self._maybe_refresh_skills(client)
-                self._maybe_read_capabilities()
+                # Through the class: stand-ins built as plain namespaces call
+                # this method unbound, and must not need to know of it.
+                Daemon._maybe_read_capabilities(self)
                 try:
                     tmp = self.paths.root / "snapshot.tmp"
                     tmp.write_text(json.dumps(self.snapshot))
@@ -2933,7 +2935,8 @@ class Daemon:
         """Page what moved when the roster revision passed the cached one."""
         from . import capabilities
         rev = self.snapshot.get("roster_rev")
-        if not isinstance(rev, int) or rev <= capabilities.cached(self.profile.dir)["roster_rev"]:
+        if (not isinstance(rev, int) or not hasattr(self, "_schedule_refresh")
+                or rev <= capabilities.cached(self.profile.dir)["roster_rev"]):
             return
 
         async def read() -> None:
