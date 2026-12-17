@@ -2075,10 +2075,17 @@ def cmd_listen(args: argparse.Namespace) -> int:
                 worker_checked = now
                 previously_enabled = worker_enabled
                 worker_enabled = worker_notices.enabled(root)
-                if worker_enabled:
+                # A HELD WORKER IS NOT AN ENABLED ONE, and its participant must
+                # still hear about it once. A `worker_agent` naming another CLI
+                # is held before any worker exists, so «claim only when
+                # enabled» would have left that participant with messages
+                # queueing behind a hold nobody told it about. `claim` restricts
+                # itself to the hold notice when the worker is not enabled.
+                held = not worker_enabled and worker_notices.hold_pending(root)
+                if worker_enabled or held:
                     # The conversation owner consumes ordinary events. Only
                     # decisions and failures need a turn in the coding agent.
-                    if not previously_enabled:
+                    if worker_enabled and not previously_enabled:
                         digest.sent(now)
                     claim = worker_notices.claim(root)
                     if claim:

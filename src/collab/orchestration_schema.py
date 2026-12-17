@@ -475,11 +475,16 @@ CAPABILITIES = record({
 #: The fields a version-2 diagnostic record may carry (plan 4.12). Anything
 #: else is dropped at the writer, so a caller cannot leak a message, a path or
 #: a prompt by passing it as a keyword.
-TRACE_FIELDS = frozenset({
-    "v", "ts", "proc", "pid", "inst", "build", "mach", "lseq", "op", "parent", "attempt",
-    "event", "stage", "dur_ms", "trigger", "reason", "outcome", "who", "wait", "class",
-    "seq", "child", "of", "count", "retry_in", "evidence", "verification", "quota_age_s",
-    "used_pct", "elapsed_since_intent_ms", "issuer"})
+#: Three parts, kept apart because three different things write them: the
+#: writer stamps the ENVELOPE, `diagnostics.trace` takes the NAMED fields as
+#: keywords, and a caller may add an EXTRA one. `diagnostics` imports
+#: `TRACE_EXTRA` from here, so there is one list and not a copy that drifts.
+TRACE_ENVELOPE = frozenset({"v", "ts", "proc", "pid", "inst", "build", "mach", "lseq", "event", "count"})
+TRACE_NAMED = ("op", "parent", "attempt", "stage", "dur_ms", "trigger", "reason", "outcome", "who")
+TRACE_EXTRA = frozenset({
+    "seq", "hub_seq", "child", "wait", "error_class", "retry_in_ms", "quota_age_s", "used_pct",
+    "evidence", "verification", "of", "issuer", "elapsed_since_intent_ms", "profile", "kind", "phase"})
+TRACE_FIELDS = TRACE_ENVELOPE | frozenset(TRACE_NAMED) | TRACE_EXTRA
 WAIT_CLASSES = ("quota_reset", "clarification", "approval", "provider", "dependency", "tunnel")
 
 # ---- the reasoner exchange: JSON lines over stdio (plan 4.9) ---------------

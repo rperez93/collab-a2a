@@ -181,11 +181,11 @@ PRIORITY_EVENTS = frozenset({"error", "crash", "stop"})
 #: names are those of the 4.12 examples. What is excluded is everything that
 #: could carry content — a message, a prompt, code, provider output, a path or
 #: a URL — and so none of those has a name here to arrive under.
-TRACE_FIELDS = frozenset({
-    "seq", "hub_seq", "child", "wait", "error_class", "retry_in_ms",
-    "quota_age_s", "used_pct", "evidence", "verification", "of", "issuer",
-    "elapsed_since_intent_ms", "profile", "kind", "phase",
-})
+#:
+#: ONE LIST, AND IT LIVES WITH THE CONTRACT. `orchestration_schema.TRACE_EXTRA`
+#: is the allowlist the protocol page documents; a second copy here would be
+#: the copy that quietly gained a field the page never heard of.
+from .orchestration_schema import TRACE_EXTRA as TRACE_FIELDS  # noqa: E402
 
 #: The form a `who` value must take. Anything else is a real identifier that
 #: reached the call by mistake, and is dropped rather than written.
