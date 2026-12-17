@@ -279,7 +279,8 @@ def test_a_starting_hub_repairs_the_invite_a_crash_left_behind(monkeypatch, home
     """By execution, not by reading `hub_main`: the real hub process, started
     the way the daemon revives one (no resume, so no rotation), comes up with a
     `hub.json` whose invite the database accepts."""
-    cfg = create_session("alice", 9000)
+    from collab.server.tunnel import free_port
+    cfg = create_session("alice", free_port())    # a real hub binds this
     old = _crash_after_the_database(monkeypatch, cfg)
     env = {**_child_env(home), "COLLAB_NO_TUNNEL": "1"}
     env.pop("COLLAB_OWNER_PID", None)
@@ -339,6 +340,36 @@ def test_a_stuck_holder_makes_a_rotation_fail_quickly_and_change_nothing(
         assert 0.3 <= waited < 2.0, f"waited {waited:.2f} s for a 0.3 s bound"
         assert _on_disk(cfg) == cfg.invite
         assert _state(cfg, cfg.invite) == "live"
+    finally:
+        if holder.poll() is None:
+            holder.kill()
+        holder.wait()
+
+
+def test_a_stuck_holder_does_not_stop_the_hub_from_saving_its_start(
+        monkeypatch, home):
+    """The hub's start-up save waits on the invite lock now. A holder that
+    never lets go must cost a warning and the old unlocked save, never the hub:
+    a hub that dies here takes every member's session down over a link. And
+    the save still keeps the invite hub.json holds, not the one it loaded."""
+    from collab import hub_main
+
+    cfg = create_session("alice", 9000)
+    hub_copy = HubConfig.load(cfg.session_id)
+    rotated = rotate_invite(HubConfig.load(cfg.session_id)).invite
+    holder = subprocess.Popen(
+        [sys.executable, "-c", _HOLD_THE_LOCK,
+         str(cfg.dir / session_mod.INVITE_LOCK_FILE)],
+        stdout=subprocess.PIPE, text=True, env=_child_env(home))
+    try:
+        assert holder.stdout.readline().strip() == "held"
+        monkeypatch.setattr(session_mod, "INVITE_LOCK_WAIT", 0.3)
+        hub_copy.public_url = "https://example.invalid/s/" + cfg.session_id
+        hub_main.save_at_start(hub_copy)
+        on_disk = HubConfig.load(cfg.session_id)
+        assert on_disk.public_url == hub_copy.public_url, "the save did not happen"
+        assert on_disk.invite == rotated
+        assert _state(cfg, rotated) == "live"
     finally:
         if holder.poll() is None:
             holder.kill()

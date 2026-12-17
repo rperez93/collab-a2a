@@ -20,8 +20,9 @@ from . import __version__, diagnostics, logcap, owner as ownership, peers
 from .client.daemon_files import DaemonPaths, capture_logging_into, setup_logging
 from .config import follow_agent_enabled
 from .server.app import create_app
-from .server.session import (HubConfig, reconcile_invite,
-                             save_keeping_invite, update_fields)
+from .server.session import (HubConfig, InviteBusy, invite_on_disk,
+                             reconcile_invite, save_keeping_invite,
+                             update_fields)
 from .server.store import Store
 from .config import repo_for_home
 from .server.tunnel import TunnelSupervisor
@@ -65,6 +66,28 @@ def remember_url(cfg: HubConfig, supervisor: TunnelSupervisor | None,
         # gives. Saying it moved would be false in the one log troubleshooting
         # sends people to.
         logger.info("tunnel relaunched on the same address")
+
+
+def save_at_start(cfg: HubConfig) -> None:
+    """The hub's one whole-object save, keeping whatever invite hub.json holds NOW.
+
+    `cfg` was loaded before the tunnel came up, which can take seconds, and a
+    rotation inside them (`collab url --rotate`, a second resume) was reverted
+    by a plain whole-object save — hub.json back on the retired invite, the
+    database on the new one. `save_keeping_invite` takes the invite lock for it.
+
+    A holder stuck past the bound is NOT a reason to stop serving: the plain
+    save this replaced never waited on anybody, and a hub that dies here takes
+    every member's session down over a link. So: re-read the one field rotation
+    owns and save without the lock. The narrow race the lock closes reopens for
+    this one write, which is exactly the old behaviour.
+    """
+    try:
+        save_keeping_invite(cfg)
+    except InviteBusy as exc:
+        logger.warning("%s; saving without it", exc)
+        cfg.invite = invite_on_disk(cfg.dir) or cfg.invite
+        cfg.save()
 
 
 class RegistryHeartbeat:
@@ -313,12 +336,8 @@ def main() -> int:
         cfg.tunnel_error = supervisor.last_error if supervisor is not None else ""
         if cfg.tunnel_error:
             logger.warning("tunnel did not start: %s", cfg.tunnel_error)
-    # Written before serving so `collab host` can print the real URL. Keeping
-    # whatever invite hub.json holds NOW: `cfg` was loaded before the tunnel
-    # came up, which can take seconds, and a rotation inside them (`collab url
-    # --rotate`, a second resume) was reverted by a plain whole-object save —
-    # hub.json back on the retired invite, the database on the new one.
-    save_keeping_invite(cfg)
+    # Written before serving so `collab host` can print the real URL.
+    save_at_start(cfg)
 
     def on_url(url: str, address_changed: bool) -> None:
         remember_url(cfg, supervisor, url, address_changed)

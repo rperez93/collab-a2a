@@ -40,8 +40,8 @@ INVITE_LOCK_FILE = "invite.lock"
 #: How long a rotation waits for another one before giving up.
 #:
 #: What the holder does inside is small: open the store, one `BEGIN IMMEDIATE`
-#: transaction, one `hub.json` rename — 7.6 ms median and 19 ms worst over 50
-#: rotations of a session with 2,000 participants, measured on WSL2/ext4. The
+#: transaction, one `hub.json` rename — 10.8 ms median and 18 ms worst over 50
+#: locked rotations of a session with 2,000 participants, on WSL2/ext4. The
 #: long tail is not that; it is SQLite's own busy wait. `sqlite3.connect`
 #: defaults to waiting five seconds for a write lock, and a live hub writing
 #: its event log is exactly who can hold one. So: two of those. A holder still
@@ -460,7 +460,7 @@ def rotate_invite(cfg: HubConfig) -> HubConfig:
     """
     observed = cfg.invite
     with invite_lock(cfg.dir):
-        on_disk = _invite_on_disk(cfg.dir)
+        on_disk = invite_on_disk(cfg.dir)
         store = Store(cfg.db_path)
         try:
             if (on_disk and on_disk != observed
@@ -515,7 +515,7 @@ def reconcile_invite(cfg: HubConfig) -> bool:
     a hub whose other fields are someone else's to write.
     """
     with invite_lock(cfg.dir):
-        current = _invite_on_disk(cfg.dir) or cfg.invite
+        current = invite_on_disk(cfg.dir) or cfg.invite
         store = Store(cfg.db_path)
         try:
             if store.invite_state(current) != "absent":
@@ -544,13 +544,13 @@ def save_keeping_invite(cfg: HubConfig) -> None:
     it; every other field is still this process's to write.
     """
     with invite_lock(cfg.dir):
-        current = _invite_on_disk(cfg.dir)
+        current = invite_on_disk(cfg.dir)
         if current:
             cfg.invite = current
         cfg.save()
 
 
-def _invite_on_disk(session_dir: Path) -> str:
+def invite_on_disk(session_dir: Path) -> str:
     """The invite `hub.json` names right now, or "" when it cannot be read."""
     try:
         data = json.loads((Path(session_dir) / "hub.json").read_text())
