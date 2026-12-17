@@ -2368,14 +2368,36 @@ def cmd_rooms(args: argparse.Namespace) -> int:
                 return 0
             rooms = (client.create_room(args.create, private=bool(args.private), members=members)
                      if args.create else client.rooms())
+            confirmed: dict[str, Any] | None = None
+            if args.create and getattr(args, "private", False):
+                # ASKED, NOT ASSUMED. «Create» answers 200 for a room that
+                # already exists — and if it existed as an OPEN room it stays
+                # open, the member list is dropped, and this command used to
+                # print «private» all the same: everything then said there
+                # went to everybody. A hub older than private rooms ignores
+                # the flag altogether, with the same result. The membership
+                # route answers only for a private room the caller is in, so
+                # it is the one thing that can confirm what was asked for.
+                try:
+                    confirmed = client.room_members(args.create)
+                except HubError:
+                    confirmed = None
     except HubError as exc:
         fail(str(exc))
+        return 1
+    if args.create and getattr(args, "private", False) and not (
+            isinstance(confirmed, dict) and confirmed.get("room") == args.create):
+        fail(f"#{said(args.create)} is NOT private. A room with that name already existed and is open "
+             "to everybody, or this hub does not support private rooms. No private room was made, "
+             "and nothing said there is private. Choose a name that is not in use.")
         return 1
     for r in rooms:
         marker = "*" if r == profile.room else " "
         print(f" {marker} #{r}")
-    if args.create and getattr(args, "private", False):
-        print(dim("  private: only its members read it, each from the moment they were added"))
+    if confirmed is not None:
+        inside = ", ".join(said(str(name)) for name in confirmed.get("members", ())) or "you"
+        print(dim(f"  private, confirmed by the hub: only its members read it ({inside}),"
+                  " each from the moment they were added"))
     return 0
 
 

@@ -19,6 +19,7 @@ from collab import cli
 class Hub:
     def __init__(self):
         self.created, self.membership, self.tasks = [], [], []
+        self.private, self.open_already = set(), set()
 
     def __enter__(self):
         return self
@@ -31,9 +32,15 @@ class Hub:
 
     def create_room(self, name, *, private=False, members=None):
         self.created.append((name, private, members))
+        if private and name not in self.open_already:
+            self.private.add(name)                  # an existing open room stays open, as on the real hub
         return ["general", name]
 
     def room_members(self, room, *, add=None, remove=None):
+        if add is None and remove is None:          # the question «is this a private room I am in?»
+            if room not in self.private:
+                raise cli.HubError(f"no private room #{room} you are in")
+            return {"room": room, "members": ["bob", "carol", "dave"]}
         self.membership.append((room, add, remove))
         return {"room": room, "members": ["bob", "carol"]}
 
@@ -61,7 +68,27 @@ def _run(argv):
 def test_a_private_room_is_created_with_its_members(hub, capsys):
     assert _run(["rooms", "--create", "design", "--private", "--member", "carol", "--member", "dave"]) == 0
     assert hub.created == [("design", True, ["carol", "dave"])]
-    assert "only its members read it" in capsys.readouterr().out
+    said = capsys.readouterr().out
+    assert "private, confirmed by the hub" in said and "carol" in said
+
+
+def test_a_private_room_over_an_existing_open_name_is_reported_as_not_private(hub, capsys):
+    """The hub answers 200 and leaves the room open; saying «private» sent everything said there to everybody."""
+    hub.open_already.add("payroll")
+    assert _run(["rooms", "--create", "payroll", "--private", "--member", "carol"]) == 1
+    captured = capsys.readouterr()
+    said = captured.out + captured.err
+    assert "is NOT private" in said and "confirmed" not in said and "only its members" not in said
+
+
+def test_a_hub_that_cannot_confirm_a_private_room_is_not_believed(hub, capsys, monkeypatch):
+    """An older hub ignores the flag and has no membership route: no confirmation, no claim."""
+    def missing(room, *, add=None, remove=None):
+        raise cli.HubError("404 Not Found")
+    monkeypatch.setattr(hub, "room_members", missing)
+    assert _run(["rooms", "--create", "design", "--private"]) == 1
+    captured = capsys.readouterr()
+    assert "is NOT private" in captured.out + captured.err
 
 
 def test_an_open_room_is_created_exactly_as_before(hub):
