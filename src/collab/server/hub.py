@@ -261,7 +261,7 @@ class Hub:
         another thread in between. Replacing a stale whole row here would undo
         the protection in merge_stats. An unchanged value emits no new event.
         """
-        changed = False
+        changed = skills_moved = False
         with self.store.edit_meta(participant_id) as meta:
             if meta is None:
                 return False
@@ -290,6 +290,12 @@ class Hub:
                     else:
                         meta.pop('skills', None)
                     changed = True
+                    skills_moved = True
+        # Outside the meta edit, which must not re-enter the store. A reader
+        # between the two sees the new list under the old revision and reads
+        # it again at the new one: at least once, never missed.
+        if skills_moved:
+            self.store.bump_roster(participant_id)
         return changed
 
     def set_activity(self, participant_id: str, reported: dict[str, Any]) -> dict[str, Any]:
@@ -551,7 +557,10 @@ class Hub:
         """
         from ..activity import as_seen
         from ..remote_requests import event_visible_to_receiver
+        from .capabilities import skills_state
         connected = self.connected()
+        cap_rows = self.store.capability_rows()
+        now = time.time()
         open_list = self.store.tasks(open_only=True)
         open_tasks = {t["id"]: t for t in open_list}
         if self._last_spoke is None:
@@ -584,7 +593,16 @@ class Hub:
                 "stats": public_stats(p.meta.get("stats", {})),
                 # The count only; the list itself is fetched on demand from
                 # /participant-skills, so the roster stays small.
-                "skills_count": len(p.meta.get("skills") or []),
+                # NOT counted when the participant says its list is private:
+                # a count of something withheld still says something.
+                "skills_state": (state := skills_state(
+                    cap_rows.get(p.id), p.meta, revoked=False,
+                    connected=p.id in connected, now=now)),
+                "skills_count": (len(p.meta.get("skills") or [])
+                                 if state in ("shared", "stale") else 0),
+                # Where this participant sits in the roster revision: a reader
+                # that sees it move fetches that participant's page (S2.1).
+                "cap_rev": (cap_rows.get(p.id) or {}).get("rev", 0),
                 # What they are doing right now, so nobody has to ask. Flattened
                 # here like the rest: the roster is what every client reads.
                 # Checked against the board and their own traffic on the way
@@ -638,6 +656,9 @@ class Hub:
             "recent": [e.to_dict() for e in self.store.history(viewer=viewer, limit=history)
                        if event_visible_to_receiver(e, remote_consent)],
             "seq": self.store.max_seq(),
+            # The session's roster revision (S2.1): a reader holding a lower
+            # one pages /capabilities from it, and holds everything after.
+            "roster_rev": self.store.roster_rev(),
             "server_time": time.time(),
             "slow_subscriber_disconnects": self.slow_subscriber_disconnects,
             # WHICH COLLAB THIS HUB RUNS. The hub is its own process, and an

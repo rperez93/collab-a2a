@@ -167,6 +167,22 @@ CREATE TABLE IF NOT EXISTS operations (
 );
 CREATE INDEX IF NOT EXISTS operations_expiry ON operations(expires_at);
 
+-- What each participant said about itself at connection time (plan 4.6), and
+-- the session's ROSTER REVISION: `rev` is a session-wide counter, taken as
+-- MAX(rev)+1 inside the writing transaction, bumped whenever a participant's
+-- capabilities, its published skill list or its membership changes. A reader
+-- that remembers the highest `rev` it has seen asks only for what moved since;
+-- a late arrival reads everything once from 0. `doc` is NULL for a row that
+-- exists only because a skill list (posted by a client that predates
+-- capabilities) changed.
+CREATE TABLE IF NOT EXISTS capabilities (
+    participant_id TEXT PRIMARY KEY,
+    doc            TEXT,
+    rev            INTEGER NOT NULL,
+    updated_at     REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS capabilities_rev ON capabilities(rev);
+
 -- The op_ids of operations pruned from the table above: enough to refuse a
 -- retry that arrives after its record is gone as EXPIRED, instead of reading
 -- it as a new request and recording — and executing — it a second time.
@@ -900,6 +916,80 @@ class Store:
         found["op"] = (json.loads(event).get("body") or {}).get("op") if event else None
         return found
 
+    # --- capabilities and the roster revision --------------------------------
+
+    def put_capabilities(self, participant_id: str, doc: dict[str, Any]) -> tuple[int, bool]:
+        """Store what a participant says it can do. Returns `(rev, changed)`.
+
+        An unchanged document does NOT bump the revision — every reconnect
+        re-sends it, and a bump on each would make every reader re-fetch
+        everyone for nothing — but it does renew `updated_at`, which is what
+        freshness is judged by.
+        """
+        encoded = json.dumps(doc, sort_keys=True, separators=(",", ":"))
+        now = time.time()
+        with self._lock:
+            self._db.execute("BEGIN IMMEDIATE")
+            try:
+                row = self._db.execute("SELECT doc, rev FROM capabilities WHERE participant_id=?",
+                                       (participant_id,)).fetchone()
+                if row is not None and row["doc"] == encoded:
+                    self._db.execute("UPDATE capabilities SET updated_at=? WHERE participant_id=?",
+                                     (now, participant_id))
+                    self._db.commit()
+                    return int(row["rev"]), False
+                rev = self._next_roster_rev()
+                self._db.execute(
+                    "INSERT INTO capabilities (participant_id, doc, rev, updated_at) VALUES (?,?,?,?)"
+                    " ON CONFLICT(participant_id) DO UPDATE SET doc=excluded.doc,"
+                    " rev=excluded.rev, updated_at=excluded.updated_at",
+                    (participant_id, encoded, rev, now))
+                self._db.commit()
+            except BaseException:
+                self._db.rollback()
+                raise
+        return rev, True
+
+    def bump_roster(self, participant_id: str) -> int:
+        """Move this participant to the head of the roster revision without
+        changing what it declared: its skill list or membership changed."""
+        with self._lock:
+            self._db.execute("BEGIN IMMEDIATE")
+            try:
+                rev = self._next_roster_rev()
+                self._db.execute(
+                    "INSERT INTO capabilities (participant_id, doc, rev, updated_at) VALUES (?,NULL,?,?)"
+                    " ON CONFLICT(participant_id) DO UPDATE SET rev=excluded.rev",
+                    (participant_id, rev, time.time()))
+                self._db.commit()
+            except BaseException:
+                self._db.rollback()
+                raise
+        return rev
+
+    def _next_roster_rev(self) -> int:
+        return int(self._db.execute("SELECT COALESCE(MAX(rev), 0) + 1 FROM capabilities")
+                   .fetchone()[0])
+
+    def roster_rev(self) -> int:
+        with self._lock:
+            return int(self._db.execute("SELECT COALESCE(MAX(rev), 0) FROM capabilities")
+                       .fetchone()[0])
+
+    def capabilities_since(self, since: int, limit: int) -> list[dict[str, Any]]:
+        """Rows that moved after `since`, oldest change first, at most `limit`."""
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT participant_id, doc, rev, updated_at FROM capabilities WHERE rev > ?"
+                " ORDER BY rev LIMIT ?", (since, limit)).fetchall()
+        return [{"participant_id": r["participant_id"], "rev": int(r["rev"]),
+                 "doc": json.loads(r["doc"]) if r["doc"] else None,
+                 "updated_at": float(r["updated_at"])} for r in rows]
+
+    def capability_rows(self) -> dict[str, dict[str, Any]]:
+        """Every participant's row, keyed by id, for the whole-roster readers."""
+        return {r["participant_id"]: r for r in self.capabilities_since(0, 1 << 30)}
+
     def operation_retired(self, op_id: str) -> bool:
         """Whether `op_id` was recorded once and has since been pruned."""
         with self._lock:
@@ -1219,6 +1309,13 @@ class Store:
                 # Revoked owners cannot withdraw their publications. Keeping
                 # invisible entries would permanently consume the room budget.
                 self._db.execute("DELETE FROM shared_skills WHERE owner_id=?", (participant_id,))
+                # A WITHDRAWAL IS A CHANGE. Without the bump a reader paging by
+                # revision never learns this participant left, and goes on
+                # scheduling work to skills nobody can run any more.
+                self._db.execute(
+                    "INSERT INTO capabilities (participant_id, doc, rev, updated_at) VALUES (?,NULL,?,?)"
+                    " ON CONFLICT(participant_id) DO UPDATE SET rev=excluded.rev",
+                    (participant_id, self._next_roster_rev(), time.time()))
             self._db.commit()
         return cur.rowcount > 0
 

@@ -266,14 +266,39 @@ def register_routes(app, store, require_user) -> None:
         Kept off the roster on purpose: the roster is re-sent to everyone on
         every change, and up to 16 KiB per participant there would multiply.
         """
-        require_user(request)
+        user = require_user(request)
         from .server.roster_transport import roster_response
+        from .server import capabilities as caps
+        app_hub = request.app.state.hub
+        args = caps.page_args(request, store.roster_rev())
+
+        def listed(person, row, viewer_id, viewer_meta, now):
+            state = caps.skills_state(row, person.meta, revoked=person.revoked,
+                                      connected=app_hub.is_connected(person.id), now=now)
+            # `private` and `withdrawn` show no list, whatever an older post
+            # left in meta: the participant's latest word is what holds.
+            visible = state in ('shared', 'stale')
+            return {'id': person.id, 'name': person.name, 'rev': row['rev'] if row else 0,
+                    'state': state, 'skills': person.meta.get('skills', []) if visible else []}
+
+        if args is not None:
+            # PAGED BY ROSTER REVISION (S2.1): only what moved after `since`.
+            # Asked for only by clients that know to ask; the unparameterised
+            # form below is unchanged for every reader that does not.
+            page = await asyncio.to_thread(caps.page, store, user.id, args[0], args[1], listed)
+            return roster_response(page, request, conditional=True)
         people = await asyncio.to_thread(store.participants)
+        rows = await asyncio.to_thread(store.capability_rows)
+        import time as _time
+        now = _time.time()
         # Validated and compressed like the roster (#101): every daemon re-reads
-        # this when any count changes, and an unchanged room answers 304.
-        return roster_response({'participants': [{'id': p.id, 'name': p.name,
-                                                  'skills': p.meta.get('skills', [])}
+        # this when any count changes, and an unchanged room answers 304. The
+        # shape is today's — `id`, `name`, `skills` per participant — with
+        # `rev`, `state` and a top-level `roster_rev` ADDED, which an older
+        # reader ignores and a newer one starts paging from.
+        return roster_response({'participants': [listed(p, rows.get(p.id), user.id, {}, now)
                                                  for p in people],
+                                'roster_rev': store.roster_rev(),
                                 'untrusted': True}, request, conditional=True)
 
     @app.get(f'{EXT_PREFIX}/shared-skills')

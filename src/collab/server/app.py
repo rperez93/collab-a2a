@@ -267,6 +267,9 @@ def create_app(
     # target machine's daemon. See `server/operations.py`.
     from .operations import install as install_operations
     install_operations(app, hub, store, session_id, _require)
+    # Capabilities at connection time (S2.1). See `server/capabilities.py`.
+    from .capabilities import install as install_capabilities
+    install_capabilities(app, hub, store, _require)
     from .approval_alarms import install as install_approval_alarms
     app.state.approval_alarm_wake = install_approval_alarms(app, hub, app.state.approvals)
 

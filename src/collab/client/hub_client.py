@@ -318,9 +318,30 @@ class HubClient:
                                      body=validate_publication(publication), maximum=1024 * 1024,
                                      label='skill publication')
 
-    def participant_skills(self) -> dict[str, Any]:
-        return self._bounded_get(f"{EXT_PREFIX}/participant-skills", params={},
+    def participant_skills(self, *, since: int | None = None,
+                           limit: int = 50) -> dict[str, Any]:
+        """Every participant's skill list; or, given `since`, one page of the
+        participants whose list moved after that roster revision (S2.1),
+        with `next` naming the cursor for the page after it."""
+        params = {} if since is None else {"since": int(since), "limit": int(limit)}
+        return self._bounded_get(f"{EXT_PREFIX}/participant-skills", params=params,
                                  maximum=4 * 1024 * 1024, label='participant skill lists')
+
+    def put_capabilities(self, doc: dict[str, Any]) -> dict[str, Any]:
+        """Publish this participant's capabilities (plan 4.6). Returns
+        `{"rev", "changed", "roster_rev"}`. Validated here with the same
+        schema the hub applies, so a bad document fails before it is sent."""
+        from ..orchestration_schema import CAPABILITIES
+        CAPABILITIES(doc, "capabilities")
+        return self._bounded_request("PUT", f"{EXT_PREFIX}/capabilities", body=doc,
+                                     maximum=16 * 1024, label="capabilities")
+
+    def capabilities(self, *, since: int = 0, limit: int = 50) -> dict[str, Any]:
+        """One page of everyone's capabilities after roster revision `since`.
+        Read from 0 once; then keep the highest `rev` seen and ask from it."""
+        return self._bounded_get(f"{EXT_PREFIX}/capabilities",
+                                 params={"since": int(since), "limit": int(limit)},
+                                 maximum=1024 * 1024, label="capabilities")
 
     def shared_skills(self, *, after: str = '', limit: int = 100) -> dict[str, Any]:
         return self._bounded_get(f"{EXT_PREFIX}/shared-skills",

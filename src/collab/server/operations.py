@@ -111,8 +111,10 @@ class Refused(HTTPException):
         super().__init__(status_code=status, detail=body, headers=headers)
 
 
-async def read_body(request: Request) -> Any:
-    """The JSON body, or a `Refused` — never more than `MAX_OPS_BODY` read."""
+async def read_body(request: Request, *, limit: int = 0) -> Any:
+    """The JSON body, or a `Refused` — never more than `limit` bytes read
+    (`MAX_OPS_BODY` by default; the capabilities route passes its own)."""
+    cap = limit or MAX_OPS_BODY
     kind = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
     if kind != "application/json":
         raise Refused(415, "json_required", "an operation is sent as application/json")
@@ -120,17 +122,17 @@ async def read_body(request: Request) -> Any:
     if length is not None:
         if not length.isascii() or not length.isdecimal() or len(length) > 10:
             raise Refused(400, "invalid_length")
-        if int(length) > MAX_OPS_BODY:
-            raise Refused(413, "too_large", f"an operation is at most {MAX_OPS_BODY} bytes")
+        if int(length) > cap:
+            raise Refused(413, "too_large", f"the body is at most {cap} bytes")
     raw = bytearray()
     try:
         with fail_after(BODY_SECONDS):
             async for chunk in request.stream():
                 # Counted as it arrives: a chunked body declares no length, so
                 # the check above is skipped for exactly the client it targets.
-                if len(raw) + len(chunk) > MAX_OPS_BODY:
+                if len(raw) + len(chunk) > cap:
                     raise Refused(413, "too_large",
-                                  f"an operation is at most {MAX_OPS_BODY} bytes")
+                                  f"the body is at most {cap} bytes")
                 raw.extend(chunk)
     except TimeoutError:
         raise Refused(408, "body_timeout", f"the body took over {BODY_SECONDS:g} s") from None
