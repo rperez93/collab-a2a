@@ -116,7 +116,7 @@ arrives. Names are unique among live participants, so this is never ambiguous.
 | kind | `body` |
 |---|---|
 | `chat` | *(usually empty; the message is in `text`)* — `{learning: true}` marks a fact worth keeping past the session, see below |
-| `hello` | `{repo, branch, dirty, focus}` — merged into the sender's profile, so the roster shows it. The hub keeps ONLY `focus`, `repo`, `branch`, `dirty`, `version`, the agent-kind fields and the integers `remote_consent_version` and `orchestration` (always stored, as 0 when absent), and refuses a value that is an absolute path, a `file:` URL, a home-relative path or a URL with userinfo: never the working directory, the git remote, the hostname or the account |
+| `hello` | `{repo, branch, dirty, focus}` — merged into the sender's profile, so the roster shows it. The hub keeps ONLY `focus`, `repo`, `branch`, `dirty`, `version`, the agent-kind fields, the integers `remote_consent_version` and `orchestration` (always stored, as 0 when absent) and a `machine_id` of the minted shape `m_` plus 16 hex digits, and refuses a value that is an absolute path, a `file:` URL, a home-relative path or a URL with userinfo: never the working directory, the git remote, the hostname or the account |
 | `presence` | `{event, was?}` |
 | `task` | `{action, id, title, state, owner}` — `state` is a real A2A `TaskState` |
 | `file` | `{action: "shared"\|"received", id, name, size, sha256, url}` |
@@ -180,7 +180,7 @@ All of these require `Authorization: Bearer <participant token>` except
 | `POST` | `/ext/collab/v1/stats` | report your machine and usage |
 | `GET`/`POST` | `/ext/collab/v1/tasks` | the shared task board |
 | `GET`/`POST` | `/ext/collab/v1/batch` | a batch of work, and the hub's count of it |
-| `POST` | `/ext/collab/v1/ops` | record an orchestration operation (`docs/orchestration-protocol.md`): the same `op_id` with the same content returns the recorded outcome, other content `409 op_id_reused`; this build accepts only launch and wake on the requester's own machine |
+| `POST` | `/ext/collab/v1/ops` | record an orchestration operation (`docs/orchestration-protocol.md`): the same `op_id` with the same content returns the recorded outcome, other content `409 op_id_reused`; this build accepts only launch and wake on the requester's own machine. `429` with `retry_after` means «send the same op again later»; `410 expired` means its record is past the retry window |
 | `POST` | `/ext/collab/v1/files` | upload (multipart, ≤10 MB) |
 | `GET` | `/ext/collab/v1/files/{id}/content` | download |
 | `POST` | `/ext/collab/v1/files/{id}/ack` | confirm receipt → deletes temporary files when collection completes; retained documents stay |

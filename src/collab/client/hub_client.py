@@ -51,6 +51,19 @@ class OpRefused(HubError):
         self.detail = detail
 
 
+class OpDeferred(HubError):
+    """The hub said «not now» (429). NOT a refusal: nothing was recorded, and
+    the same operation — same op_id — is to be sent again after `retry_after`
+    seconds. A subclass of `HubError` rather than `OpRefused` on purpose, so a
+    caller that treats every `HubError` as «no answer, resend the same op» is
+    already right about it."""
+
+    def __init__(self, retry_after: int, detail: str = "") -> None:
+        super().__init__(f"the hub deferred the operation; send it again in {retry_after} s"
+                         + (f" ({detail})" if detail else ""))
+        self.retry_after = retry_after
+
+
 #: The largest answer `submit_op` reads. The outcome is a handful of fields; a
 #: refusal is a code and a sentence. Sixty-four KiB is a hundred times either,
 #: and a hub — or something pretending to be one — that sends more is refused
@@ -280,6 +293,12 @@ class HubClient:
         except (ValueError, UnicodeError, RecursionError) as exc:
             # An answer nobody can read is no answer: same op_id, again.
             raise HubError(f"the hub's operation answer is not JSON ({status})") from exc
+        if status == 429:
+            detail = parsed.get("detail") if isinstance(parsed, dict) else None
+            wait = detail.get("retry_after") if isinstance(detail, dict) else None
+            if type(wait) is not int or not 0 < wait <= 3600:
+                wait = 60               # a hub that does not say: one window
+            raise OpDeferred(wait, str(detail.get("detail") if isinstance(detail, dict) else "")[:300])
         if status >= 300:
             # Every 3xx and 4xx is an answer the hub gave before committing
             # anything: the token, the body, the checks. A 401 included — the

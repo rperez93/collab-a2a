@@ -375,9 +375,21 @@ FREE_TEXT_KEYS = frozenset({"focus"})
 #: the operation contract this client understands (`ORCHESTRATION_VERSION`).
 #: Without it in the allowlist the marker would be stripped, and every peer
 #: would look like an older client that is never sent an operation.
+#: `machine_id` is the random, non-identifying id `peers.machine_id` mints
+#: («m_» and 16 hex digits) — the same value `/stats` has always carried and the
+#: roster already shows. In the hello so it is known from the first
+#: authenticated moment: a bare `collab` launches agents right after hosting,
+#: before any `/stats` post, and a launch from a participant with no machine is
+#: refused as remote. Only that exact shape is kept (`MACHINE_ID`); `/stats`
+#: remains the refresh.
 HELLO_KEYS = frozenset({"focus", "repo", "branch", "dirty", "version",
                         "kind", "agent", "agent_kind",
-                        "remote_consent_version", "orchestration"})
+                        "remote_consent_version", "orchestration", "machine_id"})
+
+#: The one spelling of a machine id the hub stores from a hello. Anything else
+#: is dropped rather than clipped: a hostname here would be exactly the
+#: identifying fact `peers.machine_id` exists not to send (T_5b4dac18307e).
+MACHINE_ID = re.compile(r"m_[0-9a-f]{16}\Z")
 
 #: The operation contract this build speaks, advertised in the join hello. It
 #: is `orchestration_schema.OP_VERSION`, repeated here rather than imported so
@@ -505,6 +517,8 @@ def bounded_meta(raw: Any) -> dict[str, Any]:
         if len(out) >= MAX_META_KEYS:
             break
         if not isinstance(key, str) or key not in HELLO_KEYS:
+            continue
+        if key == "machine_id" and not (isinstance(value, str) and MACHINE_ID.match(value)):
             continue
         if isinstance(value, bool) or isinstance(value, (int, float)):
             out[key[:MAX_META_VALUE]] = value

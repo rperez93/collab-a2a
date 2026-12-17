@@ -670,3 +670,136 @@ def test_a_recently_acknowledged_entry_is_never_pruned_to_make_room(tmp_path):
     con.close()
     journal.reserve(schema.new_op_id(), "d")         # old enough to forget now
     assert journal.get(done) is None
+
+
+# --- follow-ups: rate, pruning, machine identity ------------------------------
+
+def test_a_burst_past_the_request_budget_is_deferred_not_refused(client, session, pair):
+    """Past `REQUESTS_PER_MINUTE` the hub answers 429 with a `retry_after` and
+    records nothing. Statuses have their own, larger budget, so a daemon
+    reporting on a full start is not starved by its own requests."""
+    from collab.server.operations import REQUESTS_PER_MINUTE
+    a, b = pair
+    for _ in range(REQUESTS_PER_MINUTE):
+        assert _post(client, a["token"], _wake(b["id"])).status_code == 200
+    over = _post(client, a["token"], _wake(b["id"]))
+    assert over.status_code == 429 and _code(over) == "rate_limited"
+    wait = over.json()["detail"]["retry_after"]
+    assert 0 < wait <= 60 and over.headers["retry-after"] == str(wait)
+    assert session["store"].count_kind(KIND_OP) == REQUESTS_PER_MINUTE
+    first = session["store"].history(limit=1)[0].body["op"]["op_id"]
+    status = _post(client, b["token"], _status(first, "joined"))
+    assert status.status_code == 200, "statuses are budgeted separately"
+
+
+def test_submit_op_hands_back_a_429_as_send_the_same_op_later(live_server):
+    """Not `OpRefused`: nothing was recorded, and the right next step is the
+    same op_id again after the wait — which then lands."""
+    import httpx
+    from collab.client.hub_client import OpDeferred
+    from collab.server.auth import RateLimiter
+    session = live_server
+    with httpx.Client(base_url=session["base"]) as http:
+        tokens = []
+        for name in ("bob", "carol"):
+            t = http.post("/ext/collab/v1/join", json={
+                "protocol_major": 2, "version": "2.0.0", "invite": session["invite"],
+                "name": name, "hello": {"orchestration": 1,
+                                        "machine_id": "m_00000000000000aa"}}).json()
+            tokens.append(t)
+    session["app"].state.operation_budgets["request"] = RateLimiter(limit=1, window=1)
+    a, b = tokens
+    with HubClient(session["base"], a["token"]) as hub:
+        hub.submit_op(_wake(b["id"]))
+        op = _wake(b["id"])
+        with pytest.raises(OpDeferred) as deferred:
+            hub.submit_op(op)
+        assert isinstance(deferred.value, HubError) and not isinstance(deferred.value, OpRefused)
+        assert 1 <= deferred.value.retry_after <= 2
+        time.sleep(deferred.value.retry_after + 0.1)
+        assert hub.submit_op(op)["replayed"] is False
+
+
+def _age(store, op_id: str, seconds: float) -> None:
+    store._db.execute("UPDATE operations SET expires_at=expires_at-?, created_at=created_at-?"
+                      " WHERE op_id=?", (seconds, seconds, op_id))
+    store._db.commit()
+
+
+def test_a_retry_inside_the_window_is_answered_and_after_it_is_refused_expired(
+        client, session, pair):
+    """A row is kept until `expires_at + OPERATION_RETRY_WINDOW`; a retry then
+    gets the recorded outcome. After it the row is pruned, and the retry is
+    refused 410 expired — never recorded, and so never executed, again. The
+    event stays in the log either way."""
+    from collab.server.store import OPERATION_RETRY_WINDOW
+    a, b = pair
+    store = session["store"]
+    op = _wake(b["id"])
+    first = _post(client, a["token"], op).json()["operation"]
+    _age(store, op["op_id"], 300 + OPERATION_RETRY_WINDOW - 60)   # expired, in window
+    _post(client, a["token"], _wake(b["id"]))                     # a submission prunes
+    inside = _post(client, a["token"], op)
+    assert inside.status_code == 200 and inside.json()["operation"] == first
+    _age(store, op["op_id"], 120)                                 # now past the window
+    _post(client, a["token"], _wake(b["id"]))
+    assert store.operation(op["op_id"]) is None and store.operation_retired(op["op_id"])
+    after = _post(client, a["token"], op)
+    assert after.status_code == 410 and _code(after) == "expired"
+    late_status = _post(client, b["token"], _status(op["op_id"], "failed"))
+    assert late_status.status_code == 410
+    seqs = [e.seq for e in store.history(limit=50) if e.kind == KIND_OP]
+    assert first["seq"] in seqs, "the event left the log with its row"
+
+
+def test_the_ledger_is_bounded_and_full_means_later_not_never(client, session, pair,
+                                                              monkeypatch):
+    from collab.server import store as store_mod
+    a, b = pair
+    monkeypatch.setattr(store_mod, "MAX_OPERATIONS", 2)
+    assert _post(client, a["token"], _wake(b["id"])).status_code == 200
+    assert _post(client, a["token"], _wake(b["id"])).status_code == 200
+    full = _post(client, a["token"], _wake(b["id"]))
+    assert full.status_code == 429 and _code(full) == "ledger_full"
+    assert full.json()["detail"]["retry_after"] == 60
+
+
+def test_a_launch_right_after_joining_needs_no_stats_post(client, session):
+    """The machine id rides in the join hello `context.gather` builds, so the
+    first thing a bare `collab` does — launch — is placed on this machine at
+    once. Nothing posts /stats here."""
+    from collab.client.context import gather
+    hello = gather("starting the team")
+    assert schema_machine(hello)
+    r = client.post("/ext/collab/v1/join", json={
+        "protocol_major": 2, "version": "2.0.0", "invite": session["invite"],
+        "name": "fresh", "hello": hello})
+    joined = r.json()
+    op = {"op_id": schema.new_op_id(), "kind": "launch.request", "session": "s_test",
+          "body": {"agent_kind": "codex", "brief": "review the open PRs"}}
+    launched = _post(client, joined["token"], op)
+    assert launched.status_code == 200, launched.text
+
+
+def test_the_host_hello_carries_the_machine_too(session):
+    """The host never passes through /join: its hello is merged by
+    `Hub.merge_hello`. Same field, same result."""
+    from collab.client.context import gather
+    hub = session["app"].state.hub
+    host = session["store"].participant_for_token(session["host_token"])
+    hub.merge_hello(host.id, gather())
+    assert schema_machine(session["store"].participant_by_id(host.id).meta)
+
+
+def test_only_a_machine_id_of_the_minted_shape_is_kept_from_a_hello():
+    """A hostname in that field is the identifying fact the random id exists
+    not to send; it is dropped, not clipped."""
+    from collab.protocol import bounded_meta
+    assert bounded_meta({"machine_id": "m_0123456789abcdef"}) == {"machine_id": "m_0123456789abcdef"}
+    for bad in ("DESKTOP-4F2K9", "m_XYZ", "m_0123456789abcdef0", 7):
+        assert "machine_id" not in bounded_meta({"machine_id": bad})
+
+
+def schema_machine(meta: dict) -> bool:
+    from collab.protocol import MACHINE_ID
+    return isinstance(meta.get("machine_id"), str) and bool(MACHINE_ID.match(meta["machine_id"]))

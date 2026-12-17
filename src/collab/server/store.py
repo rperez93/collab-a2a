@@ -36,6 +36,41 @@ from ..pr_review import MAX_TASK_PRS, PREFIX, TaskPrLimit
 from . import skill_approval_policy
 
 
+#: How long after an operation expires its record still answers a retry. The
+#: longest an operation may live (`orchestration_schema.TTL_MAX`, one hour):
+#: a client retries while it still holds the operation in its dispatch journal,
+#: and that journal keeps an acknowledged entry exactly this long for the same
+#: reason. Past it, the row becomes a tombstone and a retry is refused expired.
+OPERATION_RETRY_WINDOW = 3600
+
+#: Live operation rows (unexpired, or inside the retry window). Set against a
+#: bare `collab`'s busiest moment — 8 launches with up to five operations
+#: each, about 40 — so 20,000 is five hundred full starts inside the two hours
+#: a row can live, at about 300 bytes each: 6 MB. Reaching it is a runaway, and
+#: what it costs is a 429, «send it again later», never a forgotten record.
+MAX_OPERATIONS = 20_000
+
+#: Tombstones, kept a week and capped. A tombstone exists to refuse a very late
+#: retry; a client cannot hold an operation longer than its journal does, and
+#: the week is generous slack for a laptop that slept through the weekend. The
+#: cap bounds a runaway at about 100 bytes a row: 200,000 rows, 20 MB.
+TOMBSTONE_SECONDS = 7 * 24 * 3600
+MAX_TOMBSTONES = 200_000
+
+
+class OperationExpired(Exception):
+    """An op_id whose record has been pruned: too old to be answered, and
+    never to be recorded again as though it were new."""
+
+    def __init__(self, op_id: str) -> None:
+        super().__init__(op_id)
+        self.op_id = op_id
+
+
+class OperationLedgerFull(Exception):
+    """`MAX_OPERATIONS` live rows and none old enough to prune."""
+
+
 class OperationConflict(Exception):
     """An `op_id` already recorded with other content, or by another issuer.
 
@@ -115,7 +150,9 @@ CREATE TABLE IF NOT EXISTS participant_names (
 -- issuers holding one id would make that reference ambiguous. `machine_id` is
 -- the machine that owns the request, fixed at commit — a status is checked
 -- against what was agreed then, not re-derived from a roster that may have
--- moved since.
+-- moved since. `payload` is left empty: the operation itself is in its event
+-- (`seq`), which is never pruned, and a row here exists to answer retries and
+-- place statuses — at about 300 bytes rather than up to 16 KiB.
 CREATE TABLE IF NOT EXISTS operations (
     op_id      TEXT PRIMARY KEY,
     issuer_id  TEXT NOT NULL,
@@ -128,6 +165,18 @@ CREATE TABLE IF NOT EXISTS operations (
     expires_at REAL NOT NULL,
     outcome    TEXT NOT NULL
 );
+CREATE INDEX IF NOT EXISTS operations_expiry ON operations(expires_at);
+
+-- The op_ids of operations pruned from the table above: enough to refuse a
+-- retry that arrives after its record is gone as EXPIRED, instead of reading
+-- it as a new request and recording — and executing — it a second time.
+CREATE TABLE IF NOT EXISTS operation_ids (
+    op_id      TEXT PRIMARY KEY,
+    issuer_id  TEXT NOT NULL,
+    expires_at REAL NOT NULL,
+    retired_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS operation_ids_retired ON operation_ids(retired_at);
 
 CREATE TABLE IF NOT EXISTS invites (
     code_hash  TEXT PRIMARY KEY,
@@ -804,13 +853,19 @@ class Store:
         owner: dict[str, str] = {}
 
         def checked(db: sqlite3.Connection) -> None:
+            _prune_operations(db, time.time())
             owner["machine"] = check(db)
+            if db.execute("SELECT COUNT(*) FROM operations").fetchone()[0] >= MAX_OPERATIONS:
+                raise OperationLedgerFull()
 
         def recorded(db: sqlite3.Connection) -> dict[str, Any] | None:
             row = db.execute(
                 "SELECT issuer_id, digest, outcome FROM operations WHERE op_id=?",
                 (op_id,)).fetchone()
             if row is None:
+                if db.execute("SELECT 1 FROM operation_ids WHERE op_id=?",
+                              (op_id,)).fetchone():
+                    raise OperationExpired(op_id)
                 return None
             if row["issuer_id"] != issuer_id or row["digest"] != digest:
                 raise OperationConflict(op_id)
@@ -824,18 +879,32 @@ class Store:
             db.execute(
                 "INSERT INTO operations (op_id, issuer_id, kind, digest, payload, seq,"
                 " machine_id, created_at, expires_at, outcome) VALUES (?,?,?,?,?,?,?,?,?,?)",
-                (op_id, issuer_id, op["kind"], digest, json.dumps(op), seq,
+                (op_id, issuer_id, op["kind"], digest, "", seq,
                  owner.get("machine", ""), now, expires_at, json.dumps(outcome)))
             return outcome
 
         return self._append_keyed(env, recorded=recorded, check=checked, remember=remember)
 
     def operation(self, op_id: str) -> dict[str, Any] | None:
-        """One recorded operation's row, or None."""
+        """One recorded operation's row, with the operation itself from its
+        event as `op`; or None once it has been pruned or was never recorded."""
         with self._lock:
-            row = self._db.execute("SELECT * FROM operations WHERE op_id=?",
-                                   (op_id,)).fetchone()
-        return dict(row) if row else None
+            row = self._db.execute(
+                "SELECT o.*, e.payload AS event FROM operations o"
+                " LEFT JOIN events e ON e.seq = o.seq WHERE o.op_id=?",
+                (op_id,)).fetchone()
+        if row is None:
+            return None
+        found = dict(row)
+        event = found.pop("event", None)
+        found["op"] = (json.loads(event).get("body") or {}).get("op") if event else None
+        return found
+
+    def operation_retired(self, op_id: str) -> bool:
+        """Whether `op_id` was recorded once and has since been pruned."""
+        with self._lock:
+            return self._db.execute("SELECT 1 FROM operation_ids WHERE op_id=?",
+                                    (op_id,)).fetchone() is not None
 
     def since(self, seq: int, *, viewer: str | None = None, limit: int = 500) -> list[Envelope]:
         """Events after ``seq`` that ``viewer`` (a participant id) may see."""
@@ -2131,6 +2200,27 @@ class Store:
                 (direct_cutoff, room_cutoff),
             ).fetchall()
         return [dict(r) for r in rows]
+
+
+def _prune_operations(db: sqlite3.Connection, now: float) -> None:
+    """Retire operation rows no retry can still need; keep their ids and events.
+
+    Inside the submitting transaction, so it is bounded by the same write lock
+    and costs one indexed range delete per submission — the expiry index means
+    a table of 20,000 live rows is not walked to find none to delete. The event
+    each row points at is NOT touched: the session's memory is built from the
+    event log, and an operation that happened stays something that happened.
+    """
+    horizon = now - OPERATION_RETRY_WINDOW
+    db.execute("INSERT OR IGNORE INTO operation_ids (op_id, issuer_id, expires_at, retired_at)"
+               " SELECT op_id, issuer_id, expires_at, ? FROM operations WHERE expires_at < ?",
+               (now, horizon))
+    db.execute("DELETE FROM operations WHERE expires_at < ?", (horizon,))
+    db.execute("DELETE FROM operation_ids WHERE retired_at < ?", (now - TOMBSTONE_SECONDS,))
+    extra = db.execute("SELECT COUNT(*) FROM operation_ids").fetchone()[0] - MAX_TOMBSTONES
+    if extra > 0:
+        db.execute("DELETE FROM operation_ids WHERE op_id IN (SELECT op_id FROM operation_ids"
+                   " ORDER BY retired_at LIMIT ?)", (extra,))
 
 
 def _visible_to(recipient_id: str | None, sender_id: str | None,

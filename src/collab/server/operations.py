@@ -49,7 +49,7 @@ from starlette.requests import ClientDisconnect
 from ..orchestration_schema import (MAX_OP_BYTES, Invalid, digest as op_digest,
                                     validate)
 from ..protocol import DEFAULT_ROOM, EXT_PREFIX, KIND_OP, Envelope
-from .store import OperationConflict
+from .store import OperationConflict, OperationExpired, OperationLedgerFull
 
 #: The whole request body. Twice the schema's cap on the cleaned operation,
 #: because what arrives is not yet canonical — a client may indent it, or spell
@@ -76,11 +76,39 @@ STATUSES = {"launch.status": "launch.request", "wake.status": "wake.request"}
 LATE_STATES = {"failed", "uncertain", "unavailable", "needs_local_action"}
 
 
+#: Operations one issuer may submit per minute, by family. Set against what a
+#: bare `collab` does at its busiest: it starts up to 8 slots at once, and each
+#: launch's daemon reports up to four statuses on it (reserved, started, joined
+#: — or failed — plus an uncertain one after a restart). So:
+#:
+#: * REQUESTS, 24: the 8 launches of a full start, retried once each after a
+#:   lost answer, with room for 8 wakes beside them. The remote-offer limit in
+#:   `Hub` is 16 for a thing a human answers; a launch is cheaper to refuse
+#:   late than an offer, and a full start must not trip over its own retries.
+#: * STATUSES, 96: four statuses for each of 8 launches is 32, times three for
+#:   retries and a second wave of wakes. A status is the executing daemon
+#:   telling the truth about work already agreed; refusing it costs more than
+#:   accepting it, so it gets the larger budget.
+#:
+#: Counted per AUTHENTICATED issuer, never per address: every participant
+#: behind one tunnel shares an address. A retry of an already recorded request
+#: counts too — it still costs a transaction — which is why retries are
+#: budgeted above.
+REQUESTS_PER_MINUTE = 24
+STATUSES_PER_MINUTE = 96
+
+
 class Refused(HTTPException):
     """A refusal with the stable code a client acts on, and a human sentence."""
 
-    def __init__(self, status: int, code: str, detail: str = "") -> None:
-        super().__init__(status_code=status, detail={"code": code, "detail": detail})
+    def __init__(self, status: int, code: str, detail: str = "", *,
+                 retry_after: int = 0) -> None:
+        body: dict[str, Any] = {"code": code, "detail": detail}
+        headers = None
+        if retry_after:
+            body["retry_after"] = retry_after
+            headers = {"Retry-After": str(retry_after)}
+        super().__init__(status_code=status, detail=body, headers=headers)
 
 
 async def read_body(request: Request) -> Any:
@@ -170,6 +198,9 @@ def owning_machine(db, op: dict[str, Any], issuer_id: str, now: float) -> str:
         of = op["body"]["of"]
         row = db.execute("SELECT kind, machine_id, expires_at FROM operations WHERE op_id=?",
                          (of,)).fetchone()
+        if row is None and db.execute("SELECT 1 FROM operation_ids WHERE op_id=?",
+                                      (of,)).fetchone():
+            raise Refused(410, "expired", f"{of} is too old to be reported on")
         if row is None or row["kind"] != STATUSES[kind]:
             raise Refused(404, "unknown_operation", f"no {STATUSES[kind]} {of} in this session")
         if not here or here != row["machine_id"]:
@@ -189,6 +220,10 @@ def owning_machine(db, op: dict[str, Any], issuer_id: str, now: float) -> str:
 
 def install(app, hub, store, session_id: str, require) -> None:
     """Add the route to `app`. `require` is the app's own token check."""
+    from .auth import RateLimiter
+    budgets = {"request": RateLimiter(limit=REQUESTS_PER_MINUTE, window=60),
+               "status": RateLimiter(limit=STATUSES_PER_MINUTE, window=60)}
+    app.state.operation_budgets = budgets
 
     @app.post(f"{EXT_PREFIX}/ops", tags=["collab"])
     async def submit_operation(request: Request) -> dict[str, Any]:
@@ -201,6 +236,17 @@ def install(app, hub, store, session_id: str, require) -> None:
                           exc.code, exc.detail) from None
         if op["session"] != session_id:
             raise Refused(400, "wrong_session", f"this hub serves {session_id}")
+        # After validation, so the family is known; before the transaction, so
+        # a flood costs a dictionary lookup and not a write lock. NOT a
+        # refusal of the operation: 429 says «not now», and `submit_op` hands
+        # it back as no answer, to be sent again — same op_id — after
+        # `retry_after`.
+        family = budgets["status" if op["kind"] in STATUSES else "request"]
+        if not family.allow(user.id):
+            wait = family.retry_after(user.id) or 60
+            raise Refused(429, "rate_limited",
+                          f"too many operations from this participant; send the same "
+                          f"op again in {wait} s", retry_after=wait)
         now = time.time()
         env = Envelope(kind=KIND_OP, sender=user.name, sender_id=user.id,
                        room=DEFAULT_ROOM, body={"op": op, "issuer": user.id})
@@ -209,6 +255,16 @@ def install(app, hub, store, session_id: str, require) -> None:
                 env, op=op, issuer_id=user.id, digest=op_digest(op),
                 expires_at=now + op["ttl_seconds"],
                 check=lambda db: owning_machine(db, op, user.id, now))
+        except OperationExpired:
+            # Its record is gone, so this cannot be answered as a retry — and
+            # must not be recorded as new, which would execute it again.
+            raise Refused(410, "expired",
+                          "that op_id belongs to an operation too old to answer; a new "
+                          "request needs a new op_id") from None
+        except OperationLedgerFull:
+            raise Refused(429, "ledger_full",
+                          "the hub holds as many live operations as it keeps; send the "
+                          "same op again later", retry_after=60) from None
         except OperationConflict:
             # Not «yours differed» and not «someone else's»: either answer
             # tells a participant replaying an id it read off the feed
