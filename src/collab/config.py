@@ -668,11 +668,36 @@ def load_config() -> dict[str, Any]:
     merged = {}
     for key in {k for f in files for k in f}:  # machine → kind → agent, decided by _resolve alone
         value, layer = _resolve(key, *files)
-        if layer in ("agent", "kind", "machine"):
+        if layer in ("agent", "kind", "machine") and not _too_deep(value):
             merged[key] = value
     view = ConfigView(copy.deepcopy(merged))
     view.baseline = copy.deepcopy(merged)
     return view
+
+
+#: No setting is a tree anywhere near this deep; the deepest, a dashboard
+#: layout, is refused by its own parser past a handful of levels.
+MAX_SETTING_DEPTH = 64
+
+
+def _too_deep(value: Any) -> bool:
+    """True for a setting nested past `MAX_SETTING_DEPTH`. Such a value is read as unset.
+
+    ONE HAND-EDITED VALUE TOOK DOWN EVERY COMMAND. A `dashboard_layout` nested
+    3,000 deep is valid JSON, so the file loads — and `copy.deepcopy` of the
+    merged config below then raises RecursionError, in `load_config`, which
+    every collab command calls before it does anything. The setting's own
+    parser refuses such a tree, but it never got the chance. Walked with a
+    list and not by recursion, for the obvious reason.
+    """
+    pending = [(value, 1)]
+    while pending:
+        item, depth = pending.pop()
+        if isinstance(item, (dict, list)):
+            if depth > MAX_SETTING_DEPTH:
+                return True
+            pending.extend((child, depth + 1) for child in (item.values() if isinstance(item, dict) else item))
+    return False
 
 
 def _write_json(p: Path, data: dict[str, Any]) -> None:

@@ -5876,10 +5876,13 @@ def _readvertise(cfg: HubConfig) -> None:
 
 
 def cmd_url(args: argparse.Namespace) -> int:
-    from .server.session import (HubConfig, InviteBusy, join_line, reconcile_invite,
-                                 rotate_invite)
+    import sqlite3
+
+    from .server.session import (HubConfig, InviteBusy, invite_state_unwritten, join_line,
+                                 reconcile_invite, rotate_invite)
 
     rotate = getattr(args, "rotate", False)
+    aside = ""
     profile = _require_profile(args)
     cfg = HubConfig.load(profile.session_id, profile.home)
     if cfg is None:
@@ -5899,11 +5902,30 @@ def cmd_url(args: argparse.Namespace) -> int:
             # every run until the next rotation. Asked here, where the link is
             # about to be shown; it repairs only that case and leaves an
             # expired or spent invite exactly as it is.
-            reconcile_invite(cfg)
+            #
+            # ASKED WITHOUT WRITING, AND REPAIRED ONLY IN THAT ONE CASE. The
+            # repair opens the hub's database for writing, which also migrates
+            # it; done on every `collab url`, the command that prints a link
+            # was a schema upgrade of a running hub from outside, created an
+            # empty database where one had been moved, and could fail on a
+            # lock where it used to print. Anything short of «absent» —
+            # including «cannot tell» — prints what `hub.json` names, as this
+            # command always has.
+            if invite_state_unwritten(cfg) == "absent":
+                try:
+                    reconcile_invite(cfg)
+                except InviteBusy:
+                    aside = ("an invite rotation is in progress – run `collab url` again in a"
+                             " moment for the link it settles on")
+                except sqlite3.Error as error:
+                    aside = (f"this link is no longer in the session's records and could not be"
+                             f" replaced ({type(error).__name__}); `collab url --rotate` makes a new one")
     except InviteBusy as busy:
         fail(str(busy))
         return 1
     print(join_line(cfg))
+    if aside:
+        warn(aside)
     if cfg.tunnel == "ngrok" and not cfg.domain:
         print(dim("  (a free tunnel gets a new address if it restarts — re-run this to "
                   "get the current link, or use `collab host --domain` to pin one)"))

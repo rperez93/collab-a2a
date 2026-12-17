@@ -506,6 +506,49 @@ def rotate_invite(cfg: HubConfig) -> HubConfig:
     return cfg
 
 
+def invite_state_unwritten(cfg: HubConfig) -> str | None:
+    """What the database says of the invite `hub.json` names — asked WITHOUT writing.
+
+    «live», «expired», «spent», «absent», or None when it cannot be told (no
+    database, one that is locked, one from a hub whose tables differ).
+
+    WHY NOT `Store(...).invite_state`. Opening a `Store` is an act: it runs the
+    schema, sets the journal mode, migrates, back-fills and commits, and it
+    creates a database that is not there. `collab url` is run to PRINT A LINK,
+    often against a hub that is live and sometimes one started by another
+    version of collab; a command that prints must not migrate that hub's
+    database from outside, nor answer a moved database by creating an empty
+    one and minting an invite into it for nobody to serve. So the question is
+    asked through a connection that cannot write, and «cannot tell» is an
+    answer.
+    """
+    import sqlite3
+    from urllib.parse import quote
+
+    from .store import token_hash
+
+    current = invite_on_disk(cfg.dir) or cfg.invite
+    try:
+        db = sqlite3.connect(f"file:{quote(str(cfg.db_path))}?mode=ro", uri=True, timeout=1.0)
+    except sqlite3.Error:
+        return None
+    try:
+        row = db.execute("SELECT expires_at, max_uses, uses FROM invites WHERE code_hash=?",
+                         (token_hash(current),)).fetchone()
+    except sqlite3.Error:
+        return None
+    finally:
+        db.close()
+    if row is None:
+        return "absent"
+    expires_at, max_uses, uses = row
+    if expires_at is not None and time.time() > expires_at:
+        return "expired"
+    if max_uses and uses >= max_uses:
+        return "spent"
+    return "live"
+
+
 def reconcile_invite(cfg: HubConfig) -> bool:
     """Make `hub.json` and the database agree on the invite again, if they do
     not. True when it had to repair something.
