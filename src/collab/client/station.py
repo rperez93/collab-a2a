@@ -1003,16 +1003,25 @@ def _pane_command(identity: Any, socket_path: str) -> str:
     return what
 
 
-def _arm_wake(station: Station, profile: Any, identity: Any) -> None:
-    """The EXISTING tmux recipe, aimed at exactly this pane and process."""
+def _arm_wake(station: Station, profile: Any, identity: Any) -> int | None:
+    """The EXISTING tmux recipe, aimed at exactly this pane and process.
+
+    Returns how long it WAITED for the new CLI to replace the launch
+    trampoline in its pane (ms, on this process's monotonic clock) — only
+    that wait, not the writing of the wake configuration — or None when
+    nothing was waited for.
+    """
     from .. import wake
     from .daemon_files import DaemonPaths
     if identity.backend != "tmux":
-        return
+        return None
+    settling = time.monotonic()
     what = _pane_command(identity, identity.socket)
+    waited = int((time.monotonic() - settling) * 1000)
     command = wake.recipe("tmux").command(target=identity.pane, pid=str(identity.pid),
                                           running=what, collab=str(_launcher(station)))
     wake.write_config(DaemonPaths(profile.dir).root, wake.WakeConfig(command=command))
+    return waited
 
 
 def _open(station: Station, backend: Any, slot: str, argv: list[str], env: dict[str, str],
@@ -1105,12 +1114,13 @@ def _start_slot(station: Station, plan: dict[str, Any], *, progress: dict[str, A
         raise _Outcome("failed", "missing_cli", f"{plan['argv'][0]} exited as soon as it started")
     station.slots.put(name, {**(station.slots.get(name) or {}), "state": "started", "stage": "open",
                              "stamp": identity.stamp, "window": identity.to_dict()})
-    settling = time.monotonic()
-    _arm_wake(station, profile, identity)
+    waited = _arm_wake(station, profile, identity)
     from . import op_trace
     # The wait for the new CLI to replace the launch trampoline in its pane,
     # before the wake recipe records what it runs: the provider starting.
-    op_trace.waited(op_id, "provider", op_trace.since(settling))
+    # Only that wait (review f), and only when there was one.
+    if isinstance(waited, int):
+        op_trace.waited(op_id, "provider", waited)
     workspace.record(profile, source="station")
     if plan.get("start_daemon"):
         from .daemon_files import is_running

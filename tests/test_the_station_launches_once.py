@@ -940,7 +940,9 @@ def test_one_launch_is_one_thread_of_records_the_report_reads_in_causal_order(
         [r for r in diagnostics.records(record_dir) if r.get("op") == op["op_id"]])]
     # The repeat is received too — and answered from the record, which is the
     # suppressed_duplicate (its own id, `of` this operation).
-    assert events == ["intent.received", "op.submitted", "op.received", "thread.bound", "wait",
+    # No `wait`: this harness arms no wake (`_arm_wake` is stubbed), so nothing
+    # was waited for, and none is recorded (review f).
+    assert events == ["intent.received", "op.submitted", "op.received", "thread.bound",
                       "launch.started", "op.received"], events
     assert all(r.get("event") != "other" for r in diagnostics.records(record_dir))
 
@@ -1059,3 +1061,19 @@ def test_the_cli_and_the_station_are_ordered_through_the_hubs_record(station, mo
     assert hub < order.index(("station", "op.received")) < order.index(("station", "launch.started"))
     station_rows = [r for r in rows if r["proc"] == "station"]
     assert next(r for r in station_rows if r["event"] == "op.received")["hub_seq"] == seq
+
+
+def test_the_provider_wait_is_the_wait_alone(station, monkeypatch, tmp_path):
+    """Review f: the recorded `wait` (provider) is what `_arm_wake` reports it
+    waited for the CLI to settle — not the time it took to write the wake."""
+    from collab import diagnostics
+    where = _tracing(monkeypatch, tmp_path)
+    monkeypatch.setattr(station_mod, "_arm_wake", lambda *a, **k: 1234)
+    try:
+        _execute(station, _launch({"slot": "builder"}))
+        diagnostics.flush()
+        waits = [r for r in diagnostics.records(where) if r.get("event") == "wait"]
+    finally:
+        diagnostics.flush()
+        diagnostics._root, diagnostics._proc = None, ""
+    assert [(r["wait"], r["dur_ms"]) for r in waits] == [("provider", 1234)]
