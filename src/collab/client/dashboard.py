@@ -47,7 +47,7 @@ HEAD_ROWS = 3
 FOOT_ROWS = 1
 FOCUS_KEYS = {ord("1"): "team", ord("2"): "conversation", ord("3"): "tasks",
               ord("4"): "timeline", ord("5"): "health"}
-KEYS = "Tab panel · 1 team 2 chat 3 tasks 4 timeline 5 health · m message · : layout · b blocked · z zoom · c agent · q quit"
+KEYS = "Tab panel · 1-5 focus · m message · : layout · ! feedback · b blocked · z zoom · c agent · q quit"
 KEYS_SHORT = "m msg · : layout · b blocked · z zoom · Tab panel · q quit"
 TONES = {"accent": "C_ACCENT", "dim": "C_DIM", "good": "C_GOOD", "bad": "C_BAD",
          "warn": "C_WARN", "text": "C_TEXT"}
@@ -75,6 +75,10 @@ class State:
         #: The `:` line while it is open (text), else None; and the layout
         #: commands behind it, made on first use (client/layout_commands.py).
         self.prompt: str | None = None
+        #: Which line is open: ":" for layout commands, "!" for feedback.
+        self.prompt_kind = ":"
+        #: The event `!` marks: the newest visible one when the line opened.
+        self.feedback_seq: int | None = None
         self.commands: Any = None
         #: A layout applied but not (yet) saved: a session-only change, or
         #: the moment between redraw and write. Drawn in place of the stored one.
@@ -213,7 +217,13 @@ def frame(tui, width: int, height: int, *, now: float | None = None) -> list[tup
         for row, (text, tone) in enumerate(panels.render(name, ctx, place.width - 2, place.height - 1)):
             cells.append((body_top + place.y + 1 + row, place.x + 1, text, tone))
     keys = KEYS if width >= len(KEYS) + 2 else KEYS_SHORT
-    foot = f":{dash.prompt}▏" if dash.prompt is not None else (dash.notice or keys)
+    if dash.prompt is not None and dash.prompt_kind == "!":
+        foot = (f"!{dash.prompt}▏   feedback on seq {dash.feedback_seq}: "
+                "helpful|slow|incorrect|redundant|missed [note] · Esc cancels")
+    elif dash.prompt is not None:
+        foot = f":{dash.prompt}▏"
+    else:
+        foot = dash.notice or keys
     cells.append((height - 1, 0, clip(display_line(" " + foot), width - 1), "warn" if dash.notice else "dim"))
     dash.frame_key, dash.cells = key, cells
     return cells
@@ -236,7 +246,7 @@ def _frame_key(tui, width: int, height: int, now: float | None) -> tuple:
     return (width, height, dash.focus, dash.zoom, dash.blocked_only, dash.selected, dash.notice,
             id(model.snapshot), id(getattr(model, "own_stats", None)), id(dash.recap),
             events[-1].seq if events else None, len(events),
-            repr(load_config().get("dashboard_layout")), id(dash.override), dash.prompt,
+            repr(load_config().get("dashboard_layout")), id(dash.override), dash.prompt, dash.prompt_kind,
             model.state() if hasattr(model, "state") else "", int(now // 30),
             frame_tick(time.monotonic(), 2, dash.started) if scene else 0)
 
@@ -271,12 +281,27 @@ def handle_prompt(tui, key: int) -> None:
         dash.prompt = None
     elif key in (10, 13, curses.KEY_ENTER):
         text, dash.prompt = dash.prompt or "", None
-        if text.strip():
+        if text.strip() and dash.prompt_kind == "!":
+            dash.notice = feedback(tui, text)
+        elif text.strip():
             dash.notice = commands(dash).run(text)
     elif key in (8, 127, curses.KEY_BACKSPACE):
         dash.prompt = (dash.prompt or "")[:-1]
     elif 32 <= key < 127 and len(dash.prompt or "") < 200:
         dash.prompt = (dash.prompt or "") + chr(key)
+
+
+def feedback(tui, text: str) -> str:
+    """`!slow felt stuck`: the kind is the first word; the rest is the person's own note."""
+    from .. import feedback_cli
+    kind, _, note = text.strip().partition(" ")
+    if kind not in feedback_cli.KINDS:
+        return f"feedback is one of {', '.join(feedback_cli.KINDS)} – nothing recorded"
+    try:
+        entry = feedback_cli.record(tui.model.profile.dir, kind, seq=tui.dash.feedback_seq, note=note)
+    except (ValueError, OSError) as exc:
+        return f"feedback not recorded: {exc}"
+    return f"recorded {kind} on seq {tui.dash.feedback_seq} ({entry['id']}) – `collab feedback draft` shows it"
 
 
 def handle(tui, key: int) -> bool:
@@ -287,7 +312,18 @@ def handle(tui, key: int) -> bool:
         return True
     dash.notice = ""
     if key == ord(":"):
-        dash.prompt = ""
+        dash.prompt, dash.prompt_kind = "", ":"
+        return True
+    if key == ord("!"):
+        # Feedback on the event in front of the person NOW: the newest one
+        # this viewer may see, fixed when the line opens so an event arriving
+        # while they type does not take the mark.
+        from . import panels
+        shown = [e for e in panels.visible(context(tui)) if getattr(e, "seq", None)]
+        if not shown:
+            dash.notice = "no event to give feedback on yet – `collab feedback --missing \"…\"` marks a gap"
+            return True
+        dash.prompt, dash.prompt_kind, dash.feedback_seq = "", "!", shown[-1].seq
         return True
     placed = dash.placed or ["team"]
     if key in (9, curses.KEY_BTAB):
