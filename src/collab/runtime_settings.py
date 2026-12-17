@@ -57,6 +57,23 @@ def _worker_agent(value):
         raise ValueError("expected auto; codex, claude or agy only restrict workers to that coding agent")
     return value
 
+def _dashboard_layout(value):
+    """A validated layout record, or None for «unset – follow the watch settings».
+
+    Unset is None and not an empty record on purpose: `client.layout.load`
+    reads a missing value as «use `watch_layout` and its neighbours», which is
+    what every existing user has, and an empty tree would be a layout that
+    shows nothing.
+    """
+    from .client.layout import LayoutError, LayoutRecord
+    data = json.loads(value) if isinstance(value, str) and value.strip() else (None if isinstance(value, str) else value)
+    if data is None:
+        return None
+    try:
+        return LayoutRecord.from_dict(data).to_dict()
+    except LayoutError as error:
+        raise ValueError(str(error)) from None
+
 def _background(value):
     if value not in ('theme', 'none', 'matrix', 'image'):
         raise ValueError('expected theme, none, matrix or image')
@@ -136,6 +153,7 @@ SPECS = (
  ('launch_profiles', {}, parse_launch_profiles, 'the command this machine runs for an agent kind or a named profile; never shared with peers'),
  ('terminal_backend', 'auto', parse_terminal_backend, 'where collab opens agent windows: auto, tmux, ghostty or none'),
  ('terminal_layout', dict(DEFAULT_TERMINAL_LAYOUT), parse_terminal_layout, 'agent window layout per backend: tmux windows, tiled or focus; ghostty tabs or focus'),
+ ('dashboard_layout', None, _dashboard_layout, 'how the dashboard arranges its panels: a JSON tree of rows/columns splits whose sizes sum to 100, plus hidden panels; unset follows watch_layout'),
  ('launch_on_bare_command', True, _bool, 'let a bare `collab` on a terminal offer to start the configured team; off always prints the overview'),
  ('diagnostics_trace', False, _bool, 'record linked operation traces: ids, durations and classes, never content'),
 )
