@@ -2168,7 +2168,12 @@ class Tui:
     def __init__(self, model: Model, view: str = "both",
                  follow_layout: bool = False) -> None:
         self.model = model
-        self.view = view if view in ("both", "chat", "roster") else "both"
+        self.view = view if view in ("both", "chat", "roster", "dashboard") else "both"
+        #: The dashboard view's own state (client/dashboard.py), made on first use.
+        self.dash = None
+        if self.view == "dashboard":
+            from .dashboard import State
+            self.dash = State()
         #: Whether `watch_layout` may change the view under us. True for a
         #: viewer that took its layout from the config, so that changing the
         #: setting reaches a pane that is already open; False for one told
@@ -2489,6 +2494,12 @@ class Tui:
             if room:
                 win.addnstr(0, 0, "window too small"[:room], room)
             win.refresh()
+            return
+
+        if self.view == "dashboard":
+            from . import dashboard
+            dashboard.draw(self, win, height, width)
+            self._present(win)
             return
 
         if self.view != "both":
@@ -3335,7 +3346,11 @@ class Tui:
 
     def handle(self, key: int) -> bool:
         """Returns False when the user asked to leave."""
-        if self.view != "both":
+        if self.view == "dashboard":
+            self.focus = "chat"
+            if key == curses.KEY_MOUSE:
+                return True     # the dashboard has no mouse targets yet
+        elif self.view != "both":
             self.focus = "roster" if self.view == "roster" else "chat"
         if key == curses.KEY_MOUSE:
             return self.handle_mouse()
@@ -3358,6 +3373,12 @@ class Tui:
             return True
         if key == ord("m"):
             self.open_composer()
+            return True
+        if self.view == "dashboard":
+            if key in (ord("q"), ord("Q")):
+                return False
+            from . import dashboard
+            dashboard.handle(self, key)
             return True
         pane = self.roster if self.focus == "roster" else self.chat
         # Deliberately not ESC: terminals send a bare ESC as the first byte of
@@ -3789,8 +3810,14 @@ def run(profile: SessionProfile, view: str = "both", limit: int = OPEN_WITH,
         record_colours([{"name": n, "color": mine}
                           for n in my_names(profile.name)])
     model = model if model is not None else Model(profile=profile)
+    if view == "dashboard":
+        # The dashboard's conversation, timeline and scene read the loaded
+        # window; five messages – the two-pane view's opening – is too few.
+        limit = max(limit, DASHBOARD_OPEN_WITH)
     model.load_initial(limit=limit)
-    tui = Tui(model, view=view, follow_layout=follow_layout)
+    tui = Tui(model, view=view, follow_layout=follow_layout and view != "dashboard")
+    if tui.dash is not None:
+        tui.dash.recap = _dashboard_recap(model)
 
     def loop(win) -> int:
         _init_colors()
@@ -3875,6 +3902,33 @@ def run(profile: SessionProfile, view: str = "both", limit: int = OPEN_WITH,
         return curses.wrapper(loop)
     finally:
         _THEME_POLLING[0] = False
+        if tui.dash is not None:
+            _dashboard_closed(model)
+
+
+#: Events the dashboard opens with.
+DASHBOARD_OPEN_WITH = 50
+
+
+def _dashboard_recap(model):
+    """What happened since the last close – read without marking anything read."""
+    from .panels import Context, since
+    try:
+        ctx = Context(snapshot=model.snapshot or {}, events=[],
+                      me_id=getattr(model.profile, "participant_id", "") or "",
+                      me_name=model.profile.name, now=time.time())
+        return since.recap(model.profile.dir, model.inbox, ctx)
+    except Exception:  # noqa: BLE001 – a recap that cannot be read is «first visit», not a crash
+        return None
+
+
+def _dashboard_closed(model) -> None:
+    """Move the dashboard's own «last seen» cursor; the inbox's read marks stay put."""
+    from .panels import since
+    try:
+        since.write_cursor(model.profile.dir, model.inbox.last_seq())
+    except Exception:  # noqa: BLE001 – failing to remember must not fail the exit
+        pass
 
 
 def _on_resize(win) -> None:

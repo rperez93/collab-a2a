@@ -20,6 +20,23 @@ long details. In the combined view, Tab or Shift+Tab changes panes; `1` focuses 
 and `2` focuses Conversation. Separate terminal panes use the terminal's own
 pane-switching keys. End/G in the conversation resumes live following.
 
+**The dashboard** is a third view of the same viewer, the one a bare `collab`
+opens (`collab watch` keeps its two-pane view). Under a title bar it pins two
+lines – the goal (until versioned goals exist, the open batch and how much of
+it is done, else «no goal yet») and NEEDS YOU, which no layout or screen size
+can hide – and lays the panels out from `dashboard_layout`, or, when that is
+unset, team over a recap and health on the left and tasks over the
+conversation on the right. TEAM shows each participant as local or REMOTE by
+machine, what they are doing, and their context and quota, «?» where nothing
+was reported. TASKS shows owner, state and the last evidence; `b` keeps only
+failed, rejected or waiting tasks and counts them in the heading. SINCE YOU LEFT
+counts what arrived after the dashboard last closed, from a cursor of its own –
+reading it marks nothing read. Tab and `1`–`5` move between panels, `z` zooms
+one, `c` goes to the selected local agent's window when the launcher service
+recorded one (otherwise it says why), and `p` says that pausing assignments is
+not available yet. A direct message between two other participants appears
+nowhere – not its text, its time, its endpoints or its count.
+
 **Agent windows in tmux** (`terminal_layout`, takes effect once the launcher
 service arranges agents – it arrives with the station): `windows` gives each
 agent a tmux window of its own, named after its slot; `tiled` puts every agent
