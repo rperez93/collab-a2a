@@ -156,7 +156,7 @@ def test_one_slot_one_marked_pane_running_this_machines_command(tmp_path, monkey
     monkeypatch.setattr(station_mod, "_enrol", enrol)
     op = {"op_id": schema.new_op_id(), "kind": "launch.request", "session": session,
           "body": {"slot": "builder"}}
-    result = _settled(station, station.handle({"op": "execute", "operation": op, "issuer_id": "p_x"}))
+    result = _settled(station, station.handle({"op": "execute", "operation": op, "issuer_id": "p_x", "session_policy": {"legacy": True}}))
     assert result["state"] == "joined", result
     deadline = time.monotonic() + 10
     while not seen.exists() and time.monotonic() < deadline:
@@ -180,7 +180,7 @@ def test_one_slot_one_marked_pane_running_this_machines_command(tmp_path, monkey
     assert armed[armed.index("--target") + 1] == window["pane"]
     assert armed[armed.index("--expect-pid") + 1] == str(window["pid"])
     # Again, with a new op_id: the running slot is the answer; no second pane.
-    again = _settled(station, station.handle({"op": "execute", "issuer_id": "p_x", "operation": {
+    again = _settled(station, station.handle({"op": "execute", "issuer_id": "p_x", "session_policy": {"legacy": True}, "operation": {
         **op, "op_id": schema.new_op_id()}}))
     assert again["detail"] == "already running"
     panes = subprocess.run(["tmux", "-S", sock, "list-panes", "-a", "-F", "#{@collab_slot}"],
@@ -232,7 +232,7 @@ def test_a_flooding_or_silent_cli_costs_the_station_nothing_after_launch(
     op = {"op_id": schema.new_op_id(), "kind": "launch.request", "session": session,
           "body": {"slot": "noisy"}}
     assert _settled(station, station.handle({"op": "execute", "operation": op,
-                                             "issuer_id": "p"}))["state"] == "joined"
+                                             "issuer_id": "p", "session_policy": {"legacy": True}}))["state"] == "joined"
 
     def cpu():
         used = resource.getrusage(resource.RUSAGE_SELF)
@@ -281,7 +281,7 @@ def test_a_slot_adopted_after_a_crash_keeps_the_wake_armed_at_its_own_pane(
     op = {"op_id": schema.new_op_id(), "kind": "launch.request", "session": session,
           "body": {"slot": "builder"}}
     assert _settled(station, station.handle({"op": "execute", "operation": op,
-                                             "issuer_id": "p"}))["state"] == "joined"
+                                             "issuer_id": "p", "session_policy": {"legacy": True}}))["state"] == "joined"
     entry = station.slots.get("builder")
     # The crash: the receipt and the slot's window record never got written.
     with station.journal._txn() as db:

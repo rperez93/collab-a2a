@@ -260,7 +260,7 @@ def test_the_session_policy_handed_to_the_station_is_read_once_per_revision(prof
 
     monkeypatch.setattr("collab.client.hub_client.HubClient", PolicyHub)
     (root / "snapshot.json").write_text(_json.dumps({"mode": "legacy", "policy_revision": 0}))
-    assert station_forward._session_policy(profile) is None and reads == []
+    assert station_forward._session_policy(profile) == {"legacy": True} and reads == []
     (root / "snapshot.json").write_text(_json.dumps({"mode": "shared", "policy_revision": 2}))
     assert station_forward._session_policy(profile) == {"revision": 2, "doc": {"paused": True}}
     assert station_forward._session_policy(profile)["revision"] == 2
@@ -363,7 +363,7 @@ def test_a_crash_between_sending_the_brief_and_remembering_it_still_delivers_onc
 
 
 def test_the_session_policy_has_three_answers_and_unreadable_is_not_legacy(profile, monkeypatch):
-    """F1: legacy (None), the record, or UNREADABLE — never «unreadable» as None."""
+    """F1/P1: legacy ({"legacy": true}), the record, or UNREADABLE — never «unreadable» as legacy."""
     import json as _json
     from collab.client.daemon_files import DaemonPaths
     from collab.client.hub_client import HubError
@@ -395,7 +395,7 @@ def test_the_session_policy_has_three_answers_and_unreadable_is_not_legacy(profi
     assert station_forward.session_policy(profile) == {"revision": 3, "doc": {"paused": True}}
     (root / "snapshot.json").unlink()                     # no snapshot: ask the hub itself
     answers["value"] = {"revision": 0, "mode": "legacy", "policy": None}
-    assert station_forward.session_policy(profile) is None
+    assert station_forward.session_policy(profile) == {"legacy": True}
 
 
 def test_a_first_reply_is_noted_on_the_feed_without_touching_the_disk(profile, monkeypatch):

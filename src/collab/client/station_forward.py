@@ -267,10 +267,16 @@ def forward(profile, op: dict[str, Any], issuer: str, *, hub_seq: int | None = N
     return result
 
 
-def session_policy(profile) -> dict[str, Any] | None:
+LEGACY = {"legacy": True}
+
+
+def session_policy(profile) -> dict[str, Any]:
     """The hub's current session policy for the station's re-check. THREE answers:
 
-    * None — a LEGACY session: it has no envelope to apply;
+    * `{"legacy": True}` — a LEGACY session, ESTABLISHED: it has no envelope to
+      apply. Said explicitly, never by absence (review P1): an absent field at
+      the station is refused as unreadable, so a caller that forgets to pass
+      it cannot turn the session layer off;
     * `{"revision", "doc"}` — the current record;
     * `{"unreadable": <why>, "revision"?}` — it could not be found out.
 
@@ -295,7 +301,7 @@ def session_policy(profile) -> dict[str, Any] | None:
     except (OSError, ValueError):
         pass
     if mode == "legacy":
-        return None
+        return dict(LEGACY)
     kept = root / "session-policy.json"
     if mode is not None and isinstance(revision, int):
         try:
@@ -315,7 +321,7 @@ def session_policy(profile) -> dict[str, Any] | None:
         return {"unreadable": f"the session policy could not be read ({type(exc).__name__})",
                 **({"revision": revision} if isinstance(revision, int) else {})}
     if answer.get("mode") == "legacy":
-        return None
+        return dict(LEGACY)
     try:
         current_revision = int(answer.get("revision") or 0)
     except (TypeError, ValueError):

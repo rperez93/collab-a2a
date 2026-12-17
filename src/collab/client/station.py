@@ -252,6 +252,8 @@ class Station:
             self._stopping.set()
             return {"state": "stopping", "reaped": reaped, "orphaned": orphaned}
         if op == "execute":
+            # REQUIRED (review P1): a request without the field is refused as
+            # unreadable by the policy check; legacy is `{"legacy": true}`.
             policy = request.get("session_policy")
             seq = request.get("hub_seq")
             return execute(self, request.get("operation"), str(request.get("issuer_id") or ""),

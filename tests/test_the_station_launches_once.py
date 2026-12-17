@@ -134,7 +134,8 @@ def _execute(st, op, *, wait=True):
     """Execute, then (by default) follow the request through `status` until it
     leaves `reserved`/`started` — the way the launcher polls."""
     import time
-    reply = st.handle({"op": "execute", "operation": op, "issuer_id": "p_issuer"})
+    reply = st.handle({"op": "execute", "operation": op, "issuer_id": "p_issuer",
+                       "session_policy": {"legacy": True}})
     if not wait:
         return reply
     deadline = time.monotonic() + 10
@@ -1044,7 +1045,8 @@ def test_the_cli_and_the_station_are_ordered_through_the_hubs_record(station, mo
         diagnostics.trace("op.recorded", op=op["op_id"], stage="op", seq=seq)
         diagnostics._forget_instance()                      # and the station
         diagnostics.begin(where, "station")
-        reply = station.handle({"op": "execute", "operation": op, "issuer_id": "p", "hub_seq": seq})
+        reply = station.handle({"op": "execute", "operation": op, "issuer_id": "p", "hub_seq": seq,
+                                "session_policy": {"legacy": True}})
         deadline = time.monotonic() + 10
         while reply["state"] in IN_FLIGHT and time.monotonic() < deadline:
             time.sleep(0.02)
@@ -1098,3 +1100,15 @@ def test_a_worker_that_cannot_start_settles_the_request_and_frees_the_slot(stati
     assert "builder" not in station._inflight and station.slots.get("builder") is None
     monkeypatch.setattr(threading.Thread, "start", real_start)
     assert _execute(station, _launch({"slot": "builder"}))["state"] == "joined"
+
+
+def test_a_request_without_a_session_policy_is_refused_never_taken_for_legacy(station):
+    """P1: legacy is SAID ({"legacy": true}, by the function that established
+    it). A caller that drops the field gets a refusal, not a session layer
+    silently switched off."""
+    op = _launch({"slot": "builder"})
+    reply = station.handle({"op": "execute", "operation": op, "issuer_id": "p"})
+    assert reply["detail"].startswith("layer_unreadable:") and station.fake.opened == []
+    assert station.journal.get(op["op_id"]) is None
+    reply = station.handle({"op": "execute", "operation": op, "issuer_id": "p", "session_policy": None})
+    assert reply["detail"].startswith("layer_unreadable:")

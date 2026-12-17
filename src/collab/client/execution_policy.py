@@ -98,10 +98,18 @@ def set_local(station_dir: Path | str, doc: dict[str, Any]) -> dict[str, Any]:
 
 
 def session_layer(policy: dict[str, Any] | None):
-    """The session policy as forwarded: `{"revision", "doc"}`, or None for a
-    session that publishes none (legacy: no envelope to apply)."""
+    """The session policy as forwarded: `{"revision", "doc"}`, `{"legacy": true}`
+    for a session established to have no envelope, or `{"unreadable": why}`.
+
+    ABSENT IS NOT LEGACY (review P1). None — no field handed over — is
+    refused as unreadable: «no envelope» must be said, by the one function
+    that has established it (`station_forward.session_policy`), so a caller
+    that drops the field cannot switch the session layer off.
+    """
     from ..server.policy import Layer, validate_layer
-    if not policy:
+    if policy is None or not isinstance(policy, dict):
+        raise LayerUnreadable("no session policy was handed to the station with this request")
+    if policy.get("legacy") is True and set(policy) == {"legacy"}:
         return None, None
     if policy.get("unreadable"):
         # Could not be found out (review F1): a refusal, never «no envelope».
