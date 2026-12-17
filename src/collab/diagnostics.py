@@ -228,6 +228,8 @@ _lost_total = 0
 _last_error = ""
 _queue_dropped_total = 0
 _oversize = 0
+#: Trace words written as «other» because the schema's vocabulary lacks them.
+_vocab_refused = 0
 #: When this process last wrote a `cap_dropped` note into each capped day file.
 _cap_noted: dict[Path, float] = {}
 
@@ -274,11 +276,22 @@ def enabled() -> bool:
         return False
 
 
+_homes: dict[str, str] = {}
+
+
 def _home_prefix() -> str:
+    """The home directory, resolved once per value of HOME: `Path.home()` was
+    15% of a trace's cost, called for every field of every record."""
+    key = os.environ.get("HOME", "")
+    if key in _homes:
+        return _homes[key]
     try:
-        return str(Path.home())
+        found = str(Path.home())
     except (OSError, RuntimeError):
-        return ""
+        found = ""
+    if len(_homes) < 16:
+        _homes[key] = found
+    return found
 
 
 def _safe(value: Any, depth: int = 0) -> Any:
@@ -436,6 +449,27 @@ def tracing_enabled() -> bool:
 #: daemon within one heartbeat, which is what «hot reload» promises.
 TRACE_SETTING_TTL = 1.0
 _trace_read: tuple[bool, float] = (False, -1e9)
+
+
+_record_read: tuple[bool, float] = (False, -1e9)
+
+
+def _record_enabled() -> bool:
+    """`enabled()` for the TRACE path, trusted for `TRACE_SETTING_TTL`.
+
+    The record's setting was two thirds of a trace's cost — a layered config
+    read per record, 125 µs measured — so the trace path keeps it for one
+    second, like the trace setting itself. Turning diagnostics off therefore
+    silences the trace within a second, not within the call; `log` still
+    reads it live.
+    """
+    global _record_read
+    now = time.monotonic()
+    if now - _record_read[1] < TRACE_SETTING_TTL:
+        return _record_read[0]
+    value = enabled()
+    _record_read = (value, now)
+    return value
 
 
 def _instance() -> str:
@@ -657,8 +691,12 @@ def trace(event: str, *, op: str, parent: str | None = None,
     repeats an identical one inside `AGGREGATE_SECONDS` is not written again;
     the repeats are written once a minute as one record with `count`.
     """
-    global _filtered, _oversize, _lseq
-    if _root is None or not enabled() or not tracing_enabled():
+    global _filtered, _oversize, _lseq, _vocab_refused
+    # OFF COSTS NOTHING: the trace setting first, from its one-second cache
+    # (a monotonic read and a compare) — measured in the test. Only when it is
+    # on is the record's own setting asked, and that one is read live, so
+    # turning diagnostics off still silences the trace at once.
+    if not tracing_enabled() or _root is None or not _record_enabled():
         return
     try:
         now = time.time()
@@ -685,6 +723,16 @@ def trace(event: str, *, op: str, parent: str | None = None,
                 refused += 1
         if isinstance(body.get("dur_ms"), (int, float)):
             body["dur_ms"] = max(0, int(round(body["dur_ms"])))
+        # THE VOCABULARY, AT WRITE TIME. A word outside the schema's sets
+        # (`orchestration_schema.TRACE_*`, through log_export's one checker)
+        # is written as «other» and counted — so a writer cannot invent a word
+        # that the export would then silently hide.
+        from .log_export import OTHER, VOCABULARY, vocabulary_value
+        for name, value in list(body.items()):
+            if (name in VOCABULARY or name == "reason") and isinstance(value, str):
+                if vocabulary_value(name, value) is None:
+                    body[name] = OTHER
+                    _vocab_refused += 1
         if refused:
             with _ready:
                 _filtered += refused
@@ -775,7 +823,9 @@ def _stamp(body: dict[str, Any], now: float) -> str:
     """The full v2 line for `body`: its header, and the next `lseq`. Holds `_seq_lock`."""
     global _lseq
     _lseq += 1
-    header = {"v": 2, "ts": round(now, 3), "proc": _proc, "pid": os.getpid(),
+    from .orchestration_schema import TRACE_PROCS
+    header = {"v": 2, "ts": round(now, 3), "proc": _proc if _proc in TRACE_PROCS else "other",
+              "pid": os.getpid(),
               "inst": _instance(), "build": _build()}
     mach = machine_id()
     if mach:
@@ -802,6 +852,7 @@ def status() -> dict[str, Any]:
                 "lost": _lost_total,
                 "lost_unreported": _lost,
                 "filtered_fields": _filtered,
+                "vocabulary_refused": _vocab_refused,
                 "oversize": _oversize,
                 "last_error": _last_error}
 

@@ -140,15 +140,23 @@ here yet is said at the end.
 - **Resuming is safer.** Two resumes started together spawn one hub and end
   with one valid invite; two bare `collab` commands started together make one
   session.
-- **Linked diagnostic traces: the format and the tools, not yet the
-  records.** A trace record holds ids, durations and classes from a closed
-  vocabulary, never content, with a size cap per day. `collab logs report`
-  reads such records back as outcomes, latencies and ranked findings without
-  a running session or a model, ordering events across machines by their
-  causal links and never by comparing two clocks; `collab logs export` writes
-  them as one bounded file to hand over. **In this build nothing emits trace
-  records yet**, so on a real session both commands report that there is
-  nothing on file; `diagnostics_trace` is the switch the emitters will read.
+- **Linked diagnostic traces, for launches and wakes.** With
+  `collab config diagnostics_trace on`, each request to start or wake a
+  teammate leaves one thread of records: the request in the CLI
+  (`intent.received`, `op.submitted`), its arrival and enrolment at the station
+  (`op.received`, `thread.bound`), the wait for the new CLI, the outcome
+  (`launch.started` or `launch.failed` with its class), any repeat answered
+  from the record (`suppressed_duplicate`), and the new agent's first reply
+  (`first_reply.seen`). A record holds ids, durations and classes from a closed
+  vocabulary – a word outside it is written as `other` and counted – never
+  content, with a size cap per day. `collab logs report` reads them back as
+  outcomes, latencies and ranked findings without a running session or a
+  model, ordering events across machines by their causal links and never by
+  comparing two clocks; `collab logs export` writes them as one bounded file
+  to hand over. The station writes its records in its own directory
+  (`stations/<session>/diagnostics/` beside the global config): give `collab
+  logs report` that path as well as the session's. Goal, review and
+  scheduling records follow with those features.
 
 **Changed behaviour to know about before you upgrade:** in sessions created by
 2.5.0, a task is done when verified, not when reported – and a participant

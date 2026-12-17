@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import os
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -799,3 +800,44 @@ def test_an_ending_the_journal_will_not_take_is_still_the_answer(station, monkey
     op = _launch({"slot": "builder"})
     assert _execute(station, op, wait=False)["state"] == "failed"
     assert station.handle({"op": "status", "op_id": op["op_id"]})["state"] == "failed"
+
+
+# --- G7.2: one operation is one thread of records -------------------------------------
+
+def test_one_launch_is_one_thread_of_records_the_report_reads_in_causal_order(
+        station, tmp_path, monkeypatch):
+    """Scenario 16, first half, on the REAL station path: the CLI's
+    intent.received and op.submitted, the station's op.received, thread.bound,
+    a provider wait and launch.started; then a repeat answered from the record
+    as suppressed_duplicate. `log_report.report` over the files must see ONE
+    successful operation, its stages in causal order, and one duplicate."""
+    from collab import diagnostics, log_report
+    from collab.client import op_trace
+    monkeypatch.setattr(diagnostics, "tracing_enabled", lambda: True)
+    diagnostics._record_read = (False, -1e9)
+    record_dir = tmp_path / "trace"
+    op = _launch({"slot": "builder"})
+    try:
+        diagnostics.begin(record_dir, "dashboard")
+        began = time.monotonic()
+        op_trace.diagnostics.trace("intent.received", op=op["op_id"], stage="intent",
+                                   trigger="human_request", kind=op["kind"])
+        op_trace.submitted(op, began, "ok")
+        diagnostics.begin(record_dir, "station")
+        assert _execute(station, op)["state"] == "joined"
+        _execute(station, op)                                  # a repeat: answered from the record
+        diagnostics.flush()
+        result = log_report.report([record_dir])
+    finally:
+        diagnostics.flush()
+        diagnostics._root, diagnostics._proc = None, ""
+    assert result.data["operations"]["total"] == 1, result.text
+    assert result.data["operations"]["success"] == 1, result.text
+    assert len(result.data["duplicates"]) == 1 and result.data["duplicates"][0]["of"] == op["op_id"]
+    events = [r["event"] for r in log_report.causal_order(
+        [r for r in diagnostics.records(record_dir) if r.get("op") == op["op_id"]])]
+    # The repeat is received too — and answered from the record, which is the
+    # suppressed_duplicate (its own id, `of` this operation).
+    assert events == ["intent.received", "op.submitted", "op.received", "thread.bound", "wait",
+                      "launch.started", "op.received"], events
+    assert all(r.get("event") != "other" for r in diagnostics.records(record_dir))

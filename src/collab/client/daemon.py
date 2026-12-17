@@ -3381,6 +3381,10 @@ class Daemon:
                 if self.inbox.record(env):
                     await self._receive_remote_offer(env)
                     self._note_operation(env)
+                    if env.kind == KIND_CHAT and env.sender_id:
+                        # G7.2 `first_reply.seen`: one dict lookup per chat.
+                        from .station_forward import note_event
+                        note_event(self.profile, env)
                     # A recorded peer message is enough to schedule intake now;
                     # waiting for the three-second heartbeat adds visible lag.
                     # The named scheduler coalesces bursts; Conversation retains

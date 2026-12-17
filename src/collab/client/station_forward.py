@@ -108,14 +108,17 @@ def _load(profile) -> dict[str, Any]:
             "watching": {k: v for k, v in (data.get("watching") or {}).items()
                          if isinstance(k, str) and isinstance(v, dict)},
             "reported": {k: v for k, v in (data.get("reported") or {}).items()
-                         if isinstance(k, str) and isinstance(v, str)}}
+                         if isinstance(k, str) and isinstance(v, str)},
+            "awaiting_reply": {k: v for k, v in (data.get("awaiting_reply") or {}).items()
+                               if isinstance(k, str) and isinstance(v, str)}}
 
 
 def _save(profile, data: dict[str, Any]) -> None:
     from ..atomic import discard, scratch
     data = {**data, "briefed": data["briefed"][-MAX_KEPT:],
             "watching": dict(list(data["watching"].items())[-MAX_KEPT:]),
-            "reported": dict(list(data["reported"].items())[-MAX_KEPT:])}
+            "reported": dict(list(data["reported"].items())[-MAX_KEPT:]),
+            "awaiting_reply": dict(list((data.get("awaiting_reply") or {}).items())[-MAX_AWAITING:])}
     path = _state_path(profile)
     tmp = scratch(path)
     try:
@@ -189,6 +192,7 @@ def _report(profile, op: dict[str, Any], result: dict[str, Any]) -> None:
                                       to=result.get("name") or None, to_id=target,
                                       body={"collab_worker_delivery": f"brief:{op['op_id']}"}))
                 _update(profile, lambda d: d["briefed"].append(op["op_id"]))
+                _await_reply(profile, target, op["op_id"])
             except (HubError, OSError, ValueError) as exc:
                 logger.warning("the brief for %s was not delivered (%s)", op["op_id"],
                                type(exc).__name__)
@@ -384,6 +388,48 @@ def _expired(env, op: dict[str, Any]) -> bool:
     except (ValueError, TypeError, OverflowError):
         return False
     return time.time() > made + min(max(ttl, schema.TTL_MIN), schema.TTL_MAX)
+
+
+# --- `first_reply.seen` (G7.2): when the agent a request brought first speaks ---
+
+#: participant id → (request op_id, monotonic when the brief went), per
+#: profile directory. In memory, mirrored to `station-forward.json` so a
+#: restarted daemon still recognises the first reply (without a duration: a
+#: monotonic clock does not survive a restart, and no wall clock is used).
+_awaiting: dict[str, dict[str, tuple[str, float | None]]] = {}
+MAX_AWAITING = 64
+
+
+def _await_reply(profile, participant_id: str, op_id: str) -> None:
+    key = str(profile.dir)
+    table = _awaiting.setdefault(key, {})
+    if len(table) < MAX_AWAITING:
+        table[participant_id] = (op_id, time.monotonic())
+        with contextlib.suppress(Exception):
+            _update(profile, lambda d: d.setdefault("awaiting_reply", {}).__setitem__(participant_id, op_id))
+
+
+def note_event(profile, env) -> None:
+    """A chat from a participant a request of ours brought: its first reply.
+
+    Cheap on the feed: one dict lookup per chat, the file read once per
+    profile per process. Never raises.
+    """
+    try:
+        key = str(profile.dir)
+        if key not in _awaiting:
+            data = _load(profile)
+            _awaiting[key] = {pid: (op, None) for pid, op in (data.get("awaiting_reply") or {}).items()}
+        table = _awaiting[key]
+        sender = getattr(env, "sender_id", "") or ""
+        if not table or sender not in table:
+            return
+        op_id, at = table.pop(sender)
+        from . import op_trace
+        op_trace.reply_seen(op_id, op_trace.since(at) if at is not None else None)
+        _update(profile, lambda d: (d.get("awaiting_reply") or {}).pop(sender, None))
+    except Exception:                                         # noqa: BLE001
+        return
 
 
 def cursor(profile) -> int:

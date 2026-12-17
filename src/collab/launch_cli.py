@@ -736,12 +736,18 @@ def request(profile: Any, op: dict[str, Any], *, station: Any = None, terminal: 
     from .client.station_ipc import StationClient, StationError, StationRefused
 
     tag = f"[{op['op_id']}]"
+    # G7.2: the first records of this operation's thread, in this process.
+    from .client.op_trace import begin_cli, submitted
+    began = begin_cli(profile, op)
     try:
         with _hub(profile) as client:
             client.submit_op(op)
+        submitted(op, began, "ok")
     except OpRefused as refused:
+        submitted(op, began, "failed", error_class="denied")
         return "refused", f"refused by the hub ({refused.code}: {str(refused.detail)[:160]})   {tag}"
     except HubError as error:
+        submitted(op, began, "uncertain", error_class="network")
         # NOT «nothing was started». No answer is not a refusal: the hub may
         # have recorded the request and lost only the reply, in which case the
         # daemon forwards it from the feed and it runs. The one true statement

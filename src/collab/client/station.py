@@ -85,6 +85,10 @@ class Station:
         """Take the lock, bind the socket, write the record. False: another has it."""
         if not self.lock.acquire():
             return False
+        from .. import diagnostics
+        # The station's own record (and its v2 trace, when asked for), in its
+        # private directory, as proc `station`.
+        diagnostics.begin(self.dir, "station")
         from .dispatch_journal import DispatchJournal
         # ONE journal per machine and session, opened by the lock holder: the
         # one-winner guarantee holds per journal FILE, so two daemons
@@ -607,6 +611,8 @@ def execute(station: Station, operation: Any, issuer_id: str, *,
     digest = schema.digest(op)
     op_id = op["op_id"]
     progress: dict[str, Any] = {"slot": ""}
+    from . import op_trace
+    op_trace.received(op)
     # ONE CRITICAL SECTION from the policy check to the slot's reservation
     # (review F2). Run apart, four requests at once could each count 15 of 16
     # launches used, each pass, and make 19. Everything here is fast — no
@@ -625,6 +631,7 @@ def execute(station: Station, operation: Any, issuer_id: str, *,
             refused_before_any_effect = (entry is not None and entry.state == "failed"
                                          and not ({"backend", "window", "home"} & set(receipt)))
             if not refused_before_any_effect:
+                op_trace.duplicate(op_id, of=op_id, kind=op["kind"])
                 return op_status(station, op_id)
             # A REFUSAL is not an outcome to replay. Nothing was started, so
             # the same request asked again («retry with --request») is checked
@@ -642,6 +649,7 @@ def execute(station: Station, operation: Any, issuer_id: str, *,
                                  session_policy=session_policy, launches=launches_counted(station))
         if not verdict:
             detail = f"{verdict.code}: {verdict.reason}" + (f" ({verdict.layer})" if verdict.layer else "")
+            op_trace.refused(op, "failed", "denied")
             return {"op_id": op_id, "state": "failed", "class": "denied", "detail": detail[:200]}
         try:
             station.journal.reserve(op_id, digest, attempt=(entry.attempt + 1) if entry else 1)
@@ -666,6 +674,7 @@ def execute(station: Station, operation: Any, issuer_id: str, *,
             if busy:
                 # Being started right now by another request: this one IS that
                 # one, and says so; nothing is started twice.
+                op_trace.duplicate(op_id, of=busy, kind=op["kind"])
                 receipt = {"same_as": busy, "slot": name}
                 station.journal.mark(op_id, "submitted", receipt=receipt)
                 station.journal.mark(op_id, "acknowledged", receipt=receipt)
@@ -682,6 +691,7 @@ def execute(station: Station, operation: Any, issuer_id: str, *,
         except _Outcome as outcome:
             receipt = {"state": outcome.state, "class": outcome.error_class,
                        "detail": outcome.detail[:200], "slot": progress["slot"]}
+            op_trace.refused(op, outcome.state, outcome.error_class)
             _settle(station, op_id, "failed", receipt, outcome.error_class or outcome.state)
             # Answered at once and definitively — and SHOWN where the launcher
             # and the dashboard look, on the slot, unless a running agent holds it.
@@ -712,8 +722,13 @@ def execute(station: Station, operation: Any, issuer_id: str, *,
 
 def _carry_out(station: Station, op_id: str, plan: dict[str, Any]) -> None:
     """The effect, on the slot's worker. Every ending is recorded; none raises."""
+    from . import op_trace
     name = plan["slot"]["slot"]
     progress = {"effect": False}
+    began = time.monotonic()
+    attempt = 1
+    with contextlib.suppress(Exception):
+        attempt = max(1, int(station.journal.get(op_id).attempt))
     try:
         with station.slot_lock(name):
             receipt = _start_slot(station, plan, progress=progress, op_id=op_id)
@@ -721,15 +736,19 @@ def _carry_out(station: Station, op_id: str, plan: dict[str, Any]) -> None:
         # also sees the layout it was put in. Never raises.
         station.arrange_if_changed(force=True)
         station.journal.mark(op_id, "acknowledged", receipt=receipt)
+        op_trace.started(op_id, op_trace.since(began), profile=plan["slot"].get("agent", ""),
+                         attempt=attempt)
     except _Outcome as outcome:
+        op_trace.failed(op_id, op_trace.since(began), outcome.state, outcome.error_class, attempt=attempt)
         _record_end(station, op_id, name, outcome.state, outcome.error_class, outcome.detail,
                     effect=progress["effect"])
     except Exception as exc:                                  # noqa: BLE001
         # After an effect began, nobody can say what happened: uncertain.
         # Before it, nothing happened and a new attempt is safe: failed.
         logger.warning("launch %s failed (%s)", op_id, type(exc).__name__)
-        _record_end(station, op_id, name, "uncertain" if progress["effect"] else "failed",
-                    "other", type(exc).__name__, effect=progress["effect"])
+        state = "uncertain" if progress["effect"] else "failed"
+        op_trace.failed(op_id, op_trace.since(began), state, "other", attempt=attempt)
+        _record_end(station, op_id, name, state, "other", type(exc).__name__, effect=progress["effect"])
     finally:
         with station._state_lock:
             if station._inflight.get(name) == op_id:
@@ -1044,7 +1063,10 @@ def _start_slot(station: Station, plan: dict[str, Any], *, progress: dict[str, A
             # The participant's daemon runs the tmux wake recipe; TMUX names
             # the server that recipe must reach.
             enrol_env["TMUX"] = f"{backend.socket},0,0"
+        enrolling = time.monotonic()
         profile = _enrol(station, name, home, plan["link"], enrol_env, plan["cwd"])
+        from . import op_trace
+        op_trace.bound(op_id, op_trace.since(enrolling))
     station.slots.put(name, {**(station.slots.get(name) or {}), "home": str(home),
                              "participant_id": profile.participant_id, "name": profile.name})
     # R3.8: the new participant's worker runs on its own CLI, recorded at
@@ -1056,7 +1078,12 @@ def _start_slot(station: Station, plan: dict[str, Any], *, progress: dict[str, A
         raise _Outcome("failed", "missing_cli", f"{plan['argv'][0]} exited as soon as it started")
     station.slots.put(name, {**(station.slots.get(name) or {}), "state": "started", "stage": "open",
                              "stamp": identity.stamp, "window": identity.to_dict()})
+    settling = time.monotonic()
     _arm_wake(station, profile, identity)
+    from . import op_trace
+    # The wait for the new CLI to replace the launch trampoline in its pane,
+    # before the wake recipe records what it runs: the provider starting.
+    op_trace.waited(op_id, "provider", op_trace.since(settling))
     workspace.record(profile, source="station")
     if plan.get("start_daemon"):
         from .daemon_files import is_running

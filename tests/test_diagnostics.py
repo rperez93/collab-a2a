@@ -637,13 +637,14 @@ def _reset_trace_state():
     """Every module-level figure the v2 additions keep, back to a new process's."""
     with diag._ready:
         diag._cap_dropped = diag._filtered = diag._lost = diag._lost_total = 0
-        diag._queue_dropped_total = diag._oversize = 0
+        diag._queue_dropped_total = diag._oversize = diag._vocab_refused = 0
         diag._last_error = ""
     diag._cap_noted.clear()
     diag._aggregate.clear()
     diag._pseudonyms.clear()
     diag._inst, diag._lseq, diag._mach = "", 0, ""
     diag._trace_read = (False, -1e9)
+    diag._record_read = (False, -1e9)
     diag._mach_failed_at = -1e9
     diag._book_failed_at.clear()
 
@@ -675,8 +676,10 @@ def test_the_trace_is_off_until_its_own_setting_exists_and_says_so(recording):
 
 def test_turning_diagnostics_off_silences_the_trace_whatever_it_says(tracing):
     """The user's existing opt-out overrides everything: with the record off, a
-    trace switched on still writes nothing."""
+    trace switched on still writes nothing — within the one second the trace
+    path trusts its reading of the setting (here: the reading is expired)."""
     cfg.set_diagnostics(False)
+    diag._record_read = (True, -1e9)
     diag.trace("launch.started", op="op_1", outcome="ok")
     cfg.set_diagnostics(True)
     assert _traces(tracing) == []
@@ -744,8 +747,8 @@ def test_a_record_past_one_kibibyte_is_dropped_whole_and_counted(tracing, monkey
         f"f{n}" for n in range(20)})
     diag.trace("too.big", op="op_1", outcome="failed",
                **{f"f{n}": "x" * 200 for n in range(20)})
-    diag.trace("fine", op="op_1", outcome="failed")
-    assert [r["event"] for r in _traces(tracing)] == ["fine"]
+    diag.trace("launch.failed", op="op_1", outcome="failed")
+    assert [r["event"] for r in _traces(tracing)] == ["launch.failed"]
     assert diag.status()["oversize"] == 1
 
 
@@ -811,10 +814,10 @@ def test_v1_records_still_read_beside_v2_ones(tracing):
     path.write_text(json.dumps({"ts": time.time() - 5, "proc": "daemon", "pid": 1,
                                 "event": "memory", "rss_mb": 40.0}) + "\n")
     diag.log("reconnected", attempt=2)
-    diag.trace("reconnected", op="op_feed", outcome="ok")
+    diag.trace("first_reply.seen", op="op_feed", outcome="ok")
     rows = _rows(tracing)
     assert [r.get("v") for r in rows] == [None, None, 2]
-    assert diag.counts(rows) == {"reconnected": 2, "memory": 1}
+    assert diag.counts(rows) == {"reconnected": 1, "memory": 1, "first_reply.seen": 1}
     assert diag.memory_span(rows)["daemon"]["last"] == 40.0
     assert len(cli._rendered_records(rows)) == 3
 
@@ -993,3 +996,57 @@ def test_an_unwritable_config_directory_costs_the_caller_one_attempt_not_one_per
     assert spent < 2.0, f"the caller spent {spent:.2f}s of CPU"
     rows = _traces(tracing)
     assert rows and "mach" not in rows[0]
+
+
+
+def test_a_word_outside_the_schemas_vocabulary_is_written_as_other_and_counted(tracing):
+    """G7.2: the export checks every class field against the schema's sets; a
+    word the writer invented used to reach the file and vanish at export. Now
+    it is refused where it is written — «other» — and counted."""
+    diag.trace("launch.started", op="op_1", stage="launch", outcome="ok", wait="provider",
+               reason="profile:codex", error_class="rate_limit")
+    diag.trace("made.up", op="op_2", stage="somewhere", outcome="sort-of", reason="hunch")
+    good, bad = _traces(tracing)
+    assert (good["event"], good["stage"], good["wait"], good["reason"]) == (
+        "launch.started", "launch", "provider", "profile:codex")
+    assert (bad["event"], bad["stage"], bad["outcome"], bad["reason"]) == ("other",) * 4
+    assert diag.status()["vocabulary_refused"] == 4
+
+
+def test_a_process_name_outside_the_vocabulary_is_other(tracing):
+    diag._proc = "laptop-of-alice"
+    try:
+        diag.trace("op.received", op="op_1")
+    finally:
+        diag._proc = "daemon"
+    (row,) = _traces(tracing)
+    assert row["proc"] == "other"
+
+
+def test_tracing_off_costs_one_cached_check(recording, monkeypatch):
+    """Off must cost nothing measurable: one cached setting read and a return.
+    Measured here: 4.1 million calls a second (WSL2, Python 3.13)."""
+    import time as clock
+    _reset_trace_state()
+    diag._trace_read = (False, clock.monotonic())       # the setting, read and off
+    began = clock.perf_counter()
+    for _ in range(100_000):
+        diag.trace("op.received", op="op_1", stage="op")
+    rate = 100_000 / (clock.perf_counter() - began)
+    assert rate > 300_000, f"{rate:.0f} calls a second with tracing off"
+    assert _traces(recording) == []
+
+
+def test_ten_thousand_emits_cost_bounded_cpu(tracing):
+    """On: the per-day cap and the queue already built. Measured here: 10,000
+    failed-outcome traces (never folded) in 0.26 s of calling-thread CPU, past
+    the config's just-written window. It was 2.67 s before the trace path
+    stopped re-reading the record's setting for every record."""
+    import resource
+    who = getattr(resource, "RUSAGE_THREAD", resource.RUSAGE_SELF)
+    before = resource.getrusage(who)
+    for n in range(10_000):
+        diag.trace("launch.failed", op=f"op_{n}", stage="launch", outcome="failed", dur_ms=n)
+    after = resource.getrusage(who)
+    spent = (after.ru_utime + after.ru_stime) - (before.ru_utime + before.ru_stime)
+    assert spent < 2.5, f"10,000 emits cost {spent:.2f}s of CPU"
