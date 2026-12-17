@@ -788,6 +788,32 @@ def _with_policy(profile: Any, op: dict[str, Any]) -> dict[str, Any]:
     return op
 
 
+def _send_from_outbox(profile: Any, box: Any, op_id: str) -> dict[str, Any]:
+    """This command's one attempt at an op in the outbox.
+
+    If the daemon holds it — mid-send — wait for that attempt's answer, up to
+    the lease, rather than sending beside it; past that it is unanswered.
+    """
+    import time
+    from .client import operations
+    from .client.hub_client import HubError
+    try:
+        with _hub(profile) as client:
+            outcome = operations.send(box, op_id, client)
+    except HubError as error:            # the client itself could not be made
+        box.unanswered(op_id)
+        return {"state": "queued", "reason": "no_answer", "error": type(error).__name__}
+    deadline = time.monotonic() + operations.LEASE
+    while outcome["state"] == "held" and time.monotonic() < deadline:
+        time.sleep(0.2)
+        row = box.get(op_id) or {"state": "unknown", "answer": {}}
+        if row["state"] in operations.FINISHED:
+            outcome = {"state": row["state"], **row["answer"]}
+    if outcome["state"] in ("held", "unknown"):
+        return {"state": "queued", "reason": "no_answer", "error": "held"}
+    return outcome
+
+
 def request(profile: Any, op: dict[str, Any], *, station: Any = None, terminal: Any = None) -> tuple[str, str]:
     """Record one operation, hand it to the station, and return (state, one line for a person).
 
@@ -800,7 +826,7 @@ def request(profile: Any, op: dict[str, Any], *, station: Any = None, terminal: 
     The line always ends with the operation's id, because that id is the only
     thing that makes a retry a retry.
     """
-    from .client.hub_client import HubError, OpRefused
+    from .client import operations
     from .client.station_ipc import StationClient, StationError, StationRefused
 
     tag = f"[{op['op_id']}]"
@@ -808,14 +834,36 @@ def request(profile: Any, op: dict[str, Any], *, station: Any = None, terminal: 
     from .client.op_trace import begin_cli, hub_seq_of, submitted
     hub_seq = None
     began = begin_cli(profile, op)
+    # ON DISK BEFORE IT IS SENT (S2.10). The outbox keeps the op until the hub
+    # gives a definitive answer: this command makes one attempt, and this
+    # participant's daemon sends it again — the same op_id — if it got none.
+    # A full outbox is said, with what waits and for how long, and nothing is
+    # dropped; the command exits non-zero.
+    box = operations.Outbox(profile.dir)
     try:
-        with _hub(profile) as client:
-            answer = client.submit_op(op)
-        hub_seq = hub_seq_of(answer)
+        row = box.enqueue(op)
+    except operations.Backpressure as full:
+        submitted(op, began, "failed", error_class="rate_limit")
+        return "full", f"{full}   {tag}"
+    if row["state"] in operations.FINISHED:
+        # `--request <id>` after the hub already answered: asked again with
+        # the op as built now, so content that moved under the id is the
+        # hub's to call `op_id_reused`, as it was before the outbox.
+        from .client.hub_client import HubError
+        try:
+            with _hub(profile) as client:
+                outcome = operations.ask_again(client, op)
+        except HubError as error:
+            outcome = {"state": "queued", "reason": "no_answer", "error": type(error).__name__}
+    else:
+        outcome = _send_from_outbox(profile, box, op["op_id"])
+    if outcome["state"] == "recorded":
+        hub_seq = hub_seq_of(outcome)
         submitted(op, began, "ok", hub_seq=hub_seq)
-    except OpRefused as refused:
+    elif outcome["state"] in ("refused", "expired"):
         submitted(op, began, "failed", error_class="denied")
-        if refused.code == "op_id_reused" and op.get("policy_revision") is not None:
+        code = str(outcome.get("code") or outcome["state"])
+        if code == "op_id_reused" and op.get("policy_revision") is not None:
             # THE ID WAS RIGHT AND THE CONTENT MOVED UNDER IT. A request is
             # stamped with the policy revision it was decided under, so the
             # same `--request <id>` typed after the session's policy changed
@@ -826,16 +874,24 @@ def request(profile: Any, op: dict[str, Any], *, station: Any = None, terminal: 
                                f"session's policy may have changed since (this request was built under "
                                f"revision {op['policy_revision']}). Make a new request, without "
                                f"--request   {tag}")
-        return "refused", f"refused by the hub ({refused.code}: {str(refused.detail)[:160]})   {tag}"
-    except HubError as error:
+        return "refused", f"refused by the hub ({code}: {str(outcome.get('detail') or '')[:160]})   {tag}"
+    elif outcome.get("reason") == "deferred":
+        submitted(op, began, "uncertain", error_class="rate_limit")
+        # NOT RECORDED, AND NOT LOST: the hub said «not now». It stays queued
+        # here and this machine's listener sends it — the same op_id — when
+        # the hub's wait is over.
+        return "deferred", (f"not recorded yet: the hub asked to wait {outcome.get('retry_after')} s; it "
+                            f"stays queued on this machine and is sent again then – `--request "
+                            f"{op['op_id']}` asks how it ended")
+    else:
         submitted(op, began, "uncertain", error_class="network")
         # NOT «nothing was started». No answer is not a refusal: the hub may
         # have recorded the request and lost only the reply, in which case the
         # daemon forwards it from the feed and it runs. The one true statement
         # is that it is unknown, and that the same id is how to find out.
-        return "unanswered", (f"no answer from the hub ({type(error).__name__}) – it may or may not have "
-                              f"recorded this request; repeat the SAME request with --request {op['op_id']} "
-                              "to find out (the same id never starts anything twice)")
+        return "unanswered", (f"no answer from the hub ({outcome.get('error') or 'held'}) – it may or may "
+                              f"not have recorded this request; repeat the SAME request with --request "
+                              f"{op['op_id']} to find out (the same id never starts anything twice)")
     try:
         # WITH THE TERMINAL THIS COMMAND IS IN. If the station is not running —
         # it crashed, or this is the first request of the session — `ensure`

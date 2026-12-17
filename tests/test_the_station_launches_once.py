@@ -1347,3 +1347,26 @@ def test_the_stations_own_log_is_capped_where_it_is_written(tmp_path, monkeypatc
     assert "StreamHandler" not in seen["handlers"] and "CappedHandler" in seen["handlers"]
     assert b"reaping failed (Probe)" in (tmp_path / "station.log").read_bytes()
     assert watched == [(tmp_path / "station.log",)]
+
+
+@pytest.mark.parametrize("first", ["command", "feed", "together"])
+def test_an_op_handed_over_by_the_command_and_by_the_feed_runs_once(station, first):
+    """S2.10: an op in the outbox reaches the station two ways — the command
+    that queued it hands it over after its own send, and the issuer's daemon
+    forwards it from the feed once the hub has recorded it (after the
+    command's send, or after the daemon's own resend). THE CLAIM IS THE
+    STATION JOURNAL'S, in every ordering: whichever `execute` reserves the
+    op_id first launches; the other is answered from the journal's record.
+      command first  → the command's execute reserves; the feed's is a repeat.
+      feed first     → the feed's execute reserves; the command's is a repeat.
+      together       → one reserve wins under `_acting`; the other waits on it.
+    """
+    op = _launch({"slot": "builder"})
+    if first == "together":
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            replies = list(pool.map(lambda _: _execute(station, op), range(2)))
+    else:
+        replies = [_execute(station, op), _execute(station, op)]
+    assert replies[0] == replies[1] and replies[0]["state"] == "joined"
+    assert len(station.fake.opened) == 1 and len(station.enrolled) == 1
+    assert station.journal.get(op["op_id"]).state == "acknowledged"

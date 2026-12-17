@@ -241,6 +241,28 @@ class Outbox:
         db.execute("DELETE FROM ops WHERE state!='queued' AND finished_at<?", (now - KEEP_FINISHED,))
 
 
+def ask_again(hub: Any, op: dict[str, Any]) -> dict[str, Any]:
+    """`--request <id>` for an op the outbox has FINISHED: send the op as it is
+    built NOW and report what the hub says, changing nothing here.
+
+    Not answered from the stored row, because the content may have moved
+    under the id — the session's policy revision is stamped on a request —
+    and only the hub can say `op_id_reused` to that. A repeat of the same
+    content is `replayed`, the cheap answer it always was.
+    """
+    from .hub_client import HubError, OpDeferred, OpRefused
+    try:
+        answer = hub.submit_op(op)
+    except OpDeferred as exc:
+        return {"state": "queued", "reason": "deferred", "retry_after": exc.retry_after}
+    except OpRefused as exc:
+        state = "expired" if exc.status == 410 or exc.code == "expired" else "refused"
+        return {"state": state, "status": exc.status, "code": exc.code, "detail": exc.detail}
+    except HubError as exc:
+        return {"state": "queued", "reason": "no_answer", "error": type(exc).__name__}
+    return {"state": "recorded", **answer}
+
+
 def send(outbox: Outbox, op_id: str, hub: Any) -> dict[str, Any]:
     """One attempt at one op, if it is unanswered and nobody holds it.
 
@@ -284,4 +306,4 @@ def send(outbox: Outbox, op_id: str, hub: Any) -> dict[str, Any]:
 
 
 __all__ = ["Backpressure", "Outbox", "send", "MAX_QUEUED", "MAX_QUEUED_BYTES", "KEEP_FINISHED",
-           "LEASE", "backoff"]
+           "LEASE", "FINISHED", "ask_again", "backoff"]

@@ -334,6 +334,12 @@ def stop_orphans(home: Path | str, keep: str | None = None) -> list[str]:
 #: then, and an idle pass is one SQLite query.
 OP_FORWARD_EVERY = 15.0
 
+#: How often the heartbeat looks for an operation in the outbox (S2.10) whose
+#: next attempt is due. One indexed SQLite read when the file exists — 0.3–0.7
+#: ms measured — and nothing at all when it does not; the outbox's own back-off
+#: (1 s doubling to 60 s) decides when an op is actually sent again.
+OUTBOX_EVERY = 3.0
+
 #: How often the heartbeat offers to re-send capabilities; `publish` itself
 #: sends only a changed document, or an unchanged one once a minute.
 CAPABILITIES_EVERY = 15.0
@@ -351,6 +357,49 @@ class Daemon:
     _op_forwards: Any = None
     _op_forward_again: bool = False
     _op_forward_at: float = 0.0
+    #: The outbox sender (S2.10): its task, and when it last looked.
+    _outbox_sending: Any = None
+    _outbox_at: float = 0.0
+
+    def _send_outbox(self) -> None:
+        """Send again every operation in the outbox whose next attempt is due.
+
+        The command that queued an op made one attempt; this is every attempt
+        after it, the SAME op_id each time, until the hub answers for good.
+        What it records reaches the station the way every request of ours
+        does: its event on the feed, forwarded by `_forward_operations` — the
+        station's journal claims the op_id once, whoever hands it over first.
+        Single-flight, and off the loop: each send is a bounded request.
+        """
+        task = self._outbox_sending if isinstance(self._outbox_sending, asyncio.Task) else None
+        if task is not None and not task.done():
+            return
+        from .operations import Outbox
+        box = Outbox(self.profile.dir)
+        if not box.path.exists():
+            return
+
+        def run() -> int:
+            from ..routes import options
+            from .hub_client import HubClient
+            from .operations import send
+            due = box.due()
+            if not due:
+                return 0
+            with HubClient(self.profile.url, self.profile.token, **options(self.profile)) as hub:
+                for op_id in due:
+                    outcome = send(box, op_id, hub)
+                    if outcome.get("reason") in ("no_answer", "deferred"):
+                        break           # the hub is not answering: the rest wait their turn
+            return len(due)
+
+        async def go() -> None:
+            try:
+                await asyncio.to_thread(run)
+            except Exception as exc:                          # noqa: BLE001
+                logger.warning("sending the outbox failed (%s)", type(exc).__name__)
+
+        self._outbox_sending = asyncio.create_task(go())
 
     def _note_operation(self, env: Envelope) -> None:
         """An op event this participant ISSUED goes to the station, off the feed.
@@ -667,6 +716,13 @@ class Daemon:
             out["tunnel"] = figures.tunnel(self.profile)
         with contextlib.suppress(Exception):
             out["providers"] = figures.providers(self.profile)
+        # S2.10: what waits in the outbox, how long, whether the hub asked to
+        # wait, whether it is full — the figures `collab status` shows too.
+        with contextlib.suppress(Exception):
+            from .operations import Outbox
+            box = Outbox(self.profile.dir)
+            if box.path.exists():
+                out["operations"] = box.figures()
         # G7.6: what THIS process's diagnostic record failed to keep — queue
         # drops, writes a full disk refused, records past the day's cap — so
         # lost coverage is visible while it is happening, not only afterwards
@@ -2800,6 +2856,9 @@ class Daemon:
                     if time.monotonic() - self._op_forward_at >= OP_FORWARD_EVERY:
                         self._op_forward_at = time.monotonic()
                         self._forward_operations()
+                    if time.monotonic() - self._outbox_at >= OUTBOX_EVERY:
+                        self._outbox_at = time.monotonic()
+                        self._send_outbox()
                     if self.state == "live" and self._http is not None:
                         from ..runtime_settings import get
                         self._schedule_refresh("participants", lambda: self._poll_snapshot(self._http),
@@ -3394,6 +3453,9 @@ class Daemon:
                     # After every (re)connect: what arrived while this process
                     # was away, or died before it was handed over (L1.5).
                     self._forward_operations()
+                    # And what this participant queued while the hub was gone.
+                    self._outbox_at = time.monotonic()
+                    self._send_outbox()
                     # S2.1: capabilities are re-sent at every (re)connect.
                     self._schedule_refresh("capabilities-connect",
                                            lambda: self._publish_capabilities(force=True))

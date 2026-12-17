@@ -90,7 +90,9 @@ class Hub:
 
 
 @pytest.fixture
-def world(monkeypatch):
+def world(monkeypatch, tmp_path):
+    # The outbox (S2.10) keeps each op in the profile's directory.
+    monkeypatch.setattr(PROFILE, "dir", tmp_path, raising=False)
     station, hub = Station(), Hub(names={"friday": "p_friday"})
     from collab.client import station_ipc
     monkeypatch.setattr(station_ipc.StationClient, "ensure", classmethod(lambda cls, sid, **kw: station))
@@ -427,3 +429,54 @@ def test_a_station_that_stops_answering_ends_the_watch_not_the_command():
     assert launch_cli.follow(station, {"op_a": "codex-1"}, seconds=30, out=said.append,
                              sleep=lambda _s: None, clock=_clock(0.1)) == {}
     assert "still starting: codex-1" in said[-1]
+
+
+# -- S2.10: through the outbox ---------------------------------------------------------
+
+def test_no_answer_leaves_the_request_in_the_outbox_and_the_daemon_sends_the_same_op(world, monkeypatch):
+    """The command's one attempt got nothing; the op stays on disk and the
+    daemon's sender loop sends it again — the SAME op_id, the same content —
+    until the hub answers. It is not executed here: the station gets it from
+    the feed, where its journal claims the op_id once."""
+    import asyncio
+    from collab.client import operations
+    from collab.client.daemon import Daemon
+    world.hub.answer = HubError("connection reset")
+    state, said = bring(world)
+    op_id = world.hub.ops[0]["op_id"]
+    assert state == "unanswered" and f"--request {op_id}" in said
+    box = operations.Outbox(PROFILE.dir)
+    assert box.get(op_id)["state"] == "queued"
+
+    world.hub.answer = None
+    monkeypatch.setattr("collab.client.hub_client.HubClient", lambda *a, **k: world.hub)
+    monkeypatch.setattr("collab.routes.options", lambda profile: {})
+    monkeypatch.setattr(operations.Outbox, "due", lambda self, **k: [op_id])
+    subject = Daemon.__new__(Daemon)
+    subject.profile = PROFILE
+
+    async def run():
+        subject._send_outbox()
+        await subject._outbox_sending
+
+    asyncio.run(run())
+    assert box.get(op_id)["state"] == "recorded"
+    assert [op["op_id"] for op in world.hub.ops] == [op_id, op_id]
+    assert schema.digest(world.hub.ops[0]) == schema.digest(world.hub.ops[1])
+    assert world.station.executed == [], "the daemon records; the feed hands it to the station"
+
+
+def test_a_full_outbox_is_said_and_the_command_fails(world, monkeypatch):
+    from collab.client import operations
+    monkeypatch.setattr(operations, "MAX_QUEUED", 0)
+    state, said = bring(world)
+    assert state == "full" and state not in launch_cli.GOING
+    assert "already waiting to reach the hub" in said and "Nothing was dropped" in said
+    assert world.hub.ops == [] and world.station.executed == []
+
+
+def test_a_request_the_hub_deferred_stays_queued_and_says_when(world):
+    from collab.client.hub_client import OpDeferred
+    world.hub.answer = OpDeferred(45)
+    state, said = bring(world)
+    assert state == "deferred" and "45 s" in said and world.station.executed == []

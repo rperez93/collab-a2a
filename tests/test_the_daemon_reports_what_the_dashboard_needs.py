@@ -126,3 +126,23 @@ def test_a_daemon_built_without_init_still_writes_the_figures(profile, monkeypat
     finally:
         inbox.close()
     assert set(out) == {"pending_for_you", "tunnel", "providers", "diagnostics"}
+
+
+def test_what_waits_in_the_outbox_is_on_the_dashboard(profile, monkeypatch):
+    """S2.10: queued operations, the oldest's age, a hub's «wait until», and
+    whether the outbox is full — absent while there is no outbox at all."""
+    from collab.client import daemon as d
+    from collab.client import operations
+    daemon = d.Daemon.__new__(d.Daemon)
+    daemon.profile = profile
+    inbox = Inbox(profile.dir)
+    monkeypatch.setattr(d.Daemon, "inbox", property(lambda self: inbox))
+    try:
+        operations.Outbox(profile.dir).enqueue(
+            {"op_id": "op_" + "1" * 32, "kind": "launch.request", "body": {}},
+            now=time.time() - 300)
+        out = daemon._dashboard_figures()
+    finally:
+        inbox.close()
+    assert out["operations"]["queued"] == 1 and out["operations"]["oldest_age_s"] >= 299
+    assert out["operations"]["full"] is False and out["operations"]["deferred_until"] is None
