@@ -73,6 +73,8 @@ class Station:
         #: `reserved` under this live station's stamp and every retry would
         #: answer «reserved» for as long as the station lives.
         self._abandoned: dict[str, dict[str, Any]] = {}
+        #: One reconciliation at a time: see `reconcile`.
+        self._reconciling = threading.Lock()
         self.journal: Any = None
         self.slots = SlotBook(self.dir / "slots.json")
         #: Slots whose listener a restart left running because their agent
@@ -120,12 +122,9 @@ class Station:
         but was never stamped may have an agent at work; its listener is left
         and named in `status()["listener_left"]`."""
         settled = self.reconcile()
-        no_agent = {row["slot"] for row in settled if row.get("outcome") == "failed" and row.get("slot")}
         with contextlib.suppress(Exception):
-            with self._acting:
-                _stopped, left = stop_orphan_listeners(self, slots=no_agent)
-                self.listener_left = sorted(set(left) | set(
-                    listeners_left(self, settled={row.get("slot") for row in settled})))
+            self.listener_left = sorted(set(self.listener_left) | set(
+                listeners_left(self, settled={row.get("slot") for row in settled})))
 
     # -- the terminal ------------------------------------------------------------
 
@@ -324,11 +323,30 @@ class Station:
 
     def reconcile(self) -> list[dict[str, Any]]:
         """Settle `uncertain` launches against the terminal's own marks. Never relaunches."""
-        try:
-            return reconcile_uncertain(self)
-        except Exception as exc:                              # noqa: BLE001
-            logger.warning("reconciliation failed (%s)", type(exc).__name__)
-            return []
+        # THE STOP FOLLOWS THE SETTLEMENT, whoever makes it. It used to be made
+        # only by the start-up recovery, for the slots ITS reconcile settled —
+        # and the first request after a restart (`set_terminal`) reconciles too,
+        # on another thread. When that one got there first it settled the
+        # launch `failed`, recovery found nothing uncertain, and nobody stopped
+        # the listener: test_5d's orphan, seen only under load, where the
+        # recovery thread starts late. Two at once was worse: one `resolve`
+        # raised BadMove and that whole reconcile was dropped. So reconciling
+        # is single-flight, and the listener of every slot it settles as «no
+        # agent» is stopped there and then.
+        lock = getattr(self, "_reconciling", None) or contextlib.nullcontext()
+        with lock:
+            try:
+                settled = reconcile_uncertain(self)
+            except Exception as exc:                          # noqa: BLE001
+                logger.warning("reconciliation failed (%s)", type(exc).__name__)
+                return []
+            no_agent = {row["slot"] for row in settled if row.get("outcome") == "failed" and row.get("slot")}
+            if no_agent:
+                with contextlib.suppress(Exception):
+                    with self._acting:
+                        stopped, left = stop_orphan_listeners(self, slots=no_agent)
+                    self.listener_left = sorted((set(self.listener_left) - set(stopped)) | set(left))
+            return settled
 
     def reap(self) -> tuple[list[str], list[str]]:
         """Stop what this station started and can still prove is its own."""

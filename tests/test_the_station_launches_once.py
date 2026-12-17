@@ -781,6 +781,67 @@ def test_with_no_terminal_to_see_by_the_listener_is_left_at_start(station, monke
         child.kill(); child.wait()
 
 
+def test_a_request_that_reconciles_before_the_recovery_thread_still_stops_the_listener(station):
+    """End-to-end 5d, under load: the first request after a restart
+    (`set_terminal`) reconciled on its own thread BEFORE the start-up
+    recovery, settled the launch `failed`, and recovery then found nothing
+    uncertain — so nobody stopped the listener. The stop now follows the
+    settlement, whichever thread makes it."""
+    home = _station_home("race")
+    child = _fake_listener(home, SESSION)
+    try:
+        _uncertain_launch(station, home)
+        station.fake.panes = []
+        assert [row["outcome"] for row in station.reconcile()] == ["failed"]   # the request's
+        child.wait(timeout=5)
+        station.recover_after_restart()                                        # recovery, late
+        assert station.status()["listener_left"] == []
+    finally:
+        if child.poll() is None:
+            child.kill(); child.wait()
+
+
+def test_a_terminal_handed_over_after_a_blind_start_stops_the_listener_it_proves_alone(station, monkeypatch):
+    """A station restarted with no terminal leaves the listener and names it;
+    once a terminal shows the window never opened, that reconcile stops it."""
+    from collab.client.terminal_backend import InPlaceBackend
+    home = _station_home("blind")
+    child = _fake_listener(home, SESSION)
+    try:
+        _uncertain_launch(station, home)
+        with monkeypatch.context() as m:
+            m.setattr(station, "backend", lambda: InPlaceBackend("no terminal"))
+            station.recover_after_restart()
+        assert child.poll() is None and station.status()["listener_left"] == ["builder"]
+        station.fake.panes = []
+        station.reconcile()
+        child.wait(timeout=5)
+        assert station.status()["listener_left"] == []
+    finally:
+        if child.poll() is None:
+            child.kill(); child.wait()
+
+
+def test_two_reconciliations_at_once_settle_each_launch_once(station):
+    """Concurrent, one `resolve` used to raise BadMove and drop its whole pass."""
+    home = _station_home("twice")
+    child = _fake_listener(home, SESSION)
+    try:
+        _uncertain_launch(station, home)
+        station.fake.panes = []
+        results = []
+        threads = [threading.Thread(target=lambda: results.append(station.reconcile())) for _ in range(4)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        assert sorted(len(r) for r in results) == [0, 0, 0, 1]
+        child.wait(timeout=5)
+    finally:
+        if child.poll() is None:
+            child.kill(); child.wait()
+
+
 def test_on_an_explicit_stop_every_station_listener_without_an_agent_goes(station):
     home = _station_home("s")
     child = _fake_listener(home, SESSION)
