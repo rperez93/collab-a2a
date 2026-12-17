@@ -218,6 +218,11 @@ def test_worker_cli_rejects_shell_text_before_starting_a_daemon(tmp_path, monkey
     assert cli.main(["worker", "start", "--scope", "Coordinate",
                      "--command", '["/usr/local/bin/adapter"]']) == 1
     assert "custom command workers are retired" in capsys.readouterr().err
+    # F14: `--agent command`, as older docs and scripts spell it, gets the same
+    # explanation — not argparse's «invalid choice».
+    assert cli.main(["worker", "start", "--agent", "command", "--scope", "Coordinate",
+                     "--command", '["/usr/local/bin/adapter"]']) == 1
+    assert "custom command workers are retired" in capsys.readouterr().err
     assert worker.Store(tmp_path).configuration() is None
 
 

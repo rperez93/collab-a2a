@@ -9726,13 +9726,13 @@ Esc cancels a draft, q quits. Editor commands run without a shell.""")
         if action == "start":
             # R3.8: the worker runs on the participant's own coding agent. The
             # flag may only NAME that agent's provider (omitted, it is chosen);
-            # any other is refused by Store.configure, and `command` is gone
-            # from the choices because a custom command is never the
-            # participant's own CLI. `--command` stays parseable so the
-            # refusal can say why, rather than argparse saying «unrecognized».
-            wp.add_argument("--agent", default="", choices=("codex", "claude", "agy", "opencode", "cursor"),
+            # any other is refused by Store.configure. `command` stays a
+            # parseable choice, and `--command` a parseable flag, so the
+            # refusal can say WHY (a custom command is never the participant's
+            # own CLI) rather than argparse saying «invalid choice».
+            wp.add_argument("--agent", default="", choices=("codex", "claude", "agy", "opencode", "cursor", "command"),
                             help="this participant's own coding agent's provider; omitted, it is detected. "
-                                 "Any other provider is refused")
+                                 "Any other provider is refused; `command` is retired")
             wp.add_argument("--model", help="pin model id; omission follows worker_PROVIDER_model from collab config")
             wp.add_argument("--scope", required=True, help="explicit authority delegated to the conversation worker")
             wp.add_argument("--command", dest="worker_command",

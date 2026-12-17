@@ -244,3 +244,61 @@ def test_a_flooding_or_silent_cli_costs_the_station_nothing_after_launch(
     assert (resource.getrusage(resource.RUSAGE_SELF).ru_maxrss - rss) / 1024 < 2
     assert station.status()["slots"][0]["state"] == "joined"
     station.handle({"op": "stop"})
+
+
+@pytestmark_tmux
+def test_a_slot_adopted_after_a_crash_keeps_the_wake_armed_at_its_own_pane(
+        tmp_path, monkeypatch, tmux_server):
+    """The item listed as unverified: a station that crashed after opening the
+    window but before recording it reconciles on restart and ADOPTS the pane.
+    The participant's wake configuration — written at launch, read by its
+    daemon from disk at every start — must name exactly that adopted pane and
+    process, so the listener's next start wakes the right agent."""
+    sock, anchor = tmux_server
+    _fake_cli(tmp_path)
+    monkeypatch.setenv("PATH", f"{tmp_path / 'bin'}{os.pathsep}{os.environ['PATH']}")
+    runtime_settings.set_value("team", [{"slot": "builder", "agent": "codex"}])
+    runtime_settings.set_value("launch_profiles", {"codex": {"argv": ["fake-agent"]}})
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    session = "s_adopt_wake"
+    terminal = {"backend": "tmux", "decision": "tmux", "reason": "test", "automation": True,
+                "stop": False, "socket": sock, "pane": anchor}
+    station = station_mod.Station(session)
+    from collab.client.dispatch_journal import DispatchJournal
+    station.journal = DispatchJournal(station.dir / "journal")
+    station.handle({"op": "set_terminal", "terminal": terminal})
+    monkeypatch.setattr(station_mod, "_local_route", lambda sid: ("http://127.0.0.1:1#i", str(repo)))
+
+    def enrol(station, slot, home, link, env, cwd):
+        profile = SessionProfile(session_id=session, url="http://127.0.0.1:1", name=slot,
+                                 host_name="h", token="t", home=str(home),
+                                 participant_id=f"p_{slot}", working_path=cwd)
+        profile.save(make_current=False)
+        return profile
+
+    monkeypatch.setattr(station_mod, "_enrol", enrol)
+    op = {"op_id": schema.new_op_id(), "kind": "launch.request", "session": session,
+          "body": {"slot": "builder"}}
+    assert _settled(station, station.handle({"op": "execute", "operation": op,
+                                             "issuer_id": "p"}))["state"] == "joined"
+    entry = station.slots.get("builder")
+    # The crash: the receipt and the slot's window record never got written.
+    with station.journal._txn() as db:
+        db.execute("UPDATE dispatch SET state='uncertain', receipt=? WHERE op_id=?",
+                   (json.dumps({"slot": "builder", "backend": "tmux", "socket": sock,
+                                "home": entry["home"]}), op["op_id"]))
+    station.slots.put("builder", {k: v for k, v in entry.items() if k not in ("stamp", "window")}
+                      | {"state": "started"})
+    restarted = station_mod.Station(session)
+    restarted.journal = DispatchJournal(restarted.dir / "journal")
+    restarted.terminal = restarted._load_terminal()
+    assert restarted.reconcile() == [{"op_id": op["op_id"], "outcome": "acknowledged"}]
+    adopted = restarted.slots.get("builder")
+    from collab import wake
+    from collab.client.daemon_files import DaemonPaths
+    armed = wake.read_config(DaemonPaths(Path(entry["home"]) / "sessions" / session).root).command
+    assert armed[armed.index("--target") + 1] == adopted["window"]["pane"]
+    assert armed[armed.index("--expect-pid") + 1] == str(adopted["window"]["pid"])
+    assert [r["state"] for r in restarted.status()["slots"]] == ["joined"]
+    restarted.handle({"op": "stop"})

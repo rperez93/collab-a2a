@@ -34,10 +34,11 @@ from typing import Any
 MAX_PAGES = 100
 PAGE = 50
 
-#: How often an UNCHANGED document is sent again outside a reconnect. The hub
-#: allows twelve puts a minute and each changed put moves everyone's revision;
-#: an unchanged one does not, but is still a request — once a minute is plenty.
-REPUBLISH_EVERY = 60.0
+#: An UNCHANGED document is not sent again while the feed is open. It used to
+#: be, once a minute: one hub commit per participant per minute that told the
+#: hub nothing new. What it might have protected — a hub that lost the
+#: document — is covered by the re-send at every (re)connect, which is when a
+#: hub restart or a store reset would be noticed anyway.
 
 CACHE = "capabilities.json"
 SENT = "capabilities-sent.json"
@@ -127,7 +128,7 @@ def _write(path: Path, data: dict[str, Any]) -> None:
 
 def publish(profile: Any, *, force: bool = False, hub: Any = None, **facts: Any) -> dict[str, Any] | None:
     """PUT this participant's document if it changed, or when `force`d (a
-    (re)connect), or once `REPUBLISH_EVERY` has passed. Returns the hub's
+    (re)connect). Returns the hub's
     answer, or None when nothing was sent. Raises `HubError` on no answer."""
     from .. import orchestration_schema as schema
     from .hub_client import HubClient
@@ -135,8 +136,7 @@ def publish(profile: Any, *, force: bool = False, hub: Any = None, **facts: Any)
     sent_path = Path(profile.dir) / SENT
     sent = _read(sent_path)
     signature = _signature(doc)
-    if (not force and sent.get("signature") == signature
-            and time.time() - float(sent.get("at") or 0) < REPUBLISH_EVERY):
+    if not force and sent.get("signature") == signature:
         return None
     rev = int(sent.get("rev") or 0) + (0 if sent.get("signature") == signature else 1)
     rev = max(rev, 1)
@@ -178,7 +178,21 @@ def read_all(profile: Any, *, hub: Any = None) -> dict[str, Any]:
     def pages(client: Any) -> None:
         nonlocal since, top
         for _ in range(MAX_PAGES):
-            page = client.capabilities(since=since, limit=PAGE)
+            try:
+                page = client.capabilities(since=since, limit=PAGE)
+            except Exception as exc:
+                # The cache is AHEAD of the hub (its store was reset under a
+                # surviving profile): «since beyond top» would be refused for
+                # ever. Start again from zero, once, with an empty room.
+                # `HubClient` raises HubError carrying the status in its text
+                # («capabilities failed (400): …»); the hub refuses a cursor
+                # beyond its top with 400 `invalid_cursor` (`page_args`).
+                if since and "(400)" in str(exc):
+                    people.clear()
+                    since = top = 0
+                    page = client.capabilities(since=0, limit=PAGE)
+                else:
+                    raise
             for entry in page.get("participants") or []:
                 if isinstance(entry, dict) and isinstance(entry.get("id"), str):
                     people[entry["id"]] = {k: entry.get(k) for k in

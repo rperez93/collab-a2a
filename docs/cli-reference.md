@@ -990,16 +990,17 @@ options:
 
 ```text
 usage: collab worker start [-h] [--session SESSION]
-                           [--agent {codex,claude,agy,opencode,cursor}]
+                           [--agent {codex,claude,agy,opencode,cursor,command}]
                            [--model MODEL] --scope SCOPE
                            [--command WORKER_COMMAND]
 
 options:
   -h, --help            show this help message and exit
   --session SESSION     act on this session id instead of the current one
-  --agent {codex,claude,agy,opencode,cursor}
+  --agent {codex,claude,agy,opencode,cursor,command}
                         this participant's own coding agent's provider;
-                        omitted, it is detected. Any other provider is refused
+                        omitted, it is detected. Any other provider is
+                        refused; `command` is retired
   --model MODEL         pin model id; omission follows worker_PROVIDER_model
                         from collab config
   --scope SCOPE         explicit authority delegated to the conversation

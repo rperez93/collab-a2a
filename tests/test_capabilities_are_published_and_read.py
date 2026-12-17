@@ -52,12 +52,17 @@ def test_a_late_guest_has_every_capability_once_it_has_joined(live_server, tmp_p
 
 
 def test_an_unchanged_document_is_not_sent_again_but_a_change_or_a_reconnect_is(
-        live_server, tmp_path):
+        live_server, tmp_path, monkeypatch):
     base, invite = live_server["base"], live_server["invite"]
     profile = _profile(tmp_path, base, _join(base, invite, "steady"), "steady")
     first = capabilities.publish(profile, force=True)
     assert first["changed"] is True
     assert capabilities.publish(profile) is None, "an identical document was sent again"
+    import time as clock
+    later = clock.time() + 3600
+    with monkeypatch.context() as m:
+        m.setattr(capabilities.time, "time", lambda: later)
+        assert capabilities.publish(profile) is None, "an unchanged document was re-sent on a timer (C1)"
     again = capabilities.publish(profile, force=True)        # a reconnect
     assert again is not None and again["changed"] is False
     changed = capabilities.publish(profile, skills_count=7)  # a skill installed
@@ -115,3 +120,19 @@ def test_no_answer_leaves_the_cache_as_it_was(tmp_path):
     with pytest.raises(HubError):
         capabilities.read_all(profile, hub=Silent())
     assert not (profile.dir / capabilities.CACHE).exists()
+
+
+def test_a_cache_ahead_of_the_hub_reads_the_room_again_from_zero(live_server, tmp_path):
+    """C2: the hub's store was reset under a surviving profile directory; the
+    cached revision is beyond the hub's top, and the hub refuses that cursor.
+    Without a reset the cache could never be read forward again."""
+    import json as _json
+    base, invite = live_server["base"], live_server["invite"]
+    profile = _profile(tmp_path, base, _join(base, invite, "survivor"), "survivor")
+    capabilities.publish(profile, force=True)
+    (profile.dir / capabilities.CACHE).write_text(_json.dumps({
+        "roster_rev": 10_000, "participants": {"p_ghost": {"id": "p_ghost", "name": "ghost"}}}))
+    result = capabilities.read_all(profile)
+    names = {e["name"] for e in result["participants"].values()}
+    assert "survivor" in names and "ghost" not in names
+    assert result["roster_rev"] < 10_000
