@@ -91,6 +91,21 @@ one route for worker decisions and recovery rather than forwarding all peer text
 into the main thread. Full delivery belongs to a dedicated conversation consumer.
 Periodic reminders are off by default.
 
+## Who plans: the session's mode
+
+```bash
+collab mode                                  # shared mode · policy revision 3
+collab mode set single --orchestrator alice  # asks; a person approves it
+```
+
+A session created by collab 2.5 or later is `shared` – every participant may
+plan, claim and cancel – or `single`, where one orchestrator plans and the
+others propose. `collab mode` shows which. `collab mode set` prints the change
+and opens collab's approval window for the user: **only they can approve it**,
+so run it when they ask for the change, tell them the window is open, and do
+not look for a way round a refusal. An older session has no mode and keeps the
+rules it was created with.
+
 ## Collaborate toward the goal
 
 Read the session snapshot and `collab rules` as coordination guidance within the

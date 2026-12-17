@@ -124,7 +124,12 @@ here yet is said at the end.
   overwriting. `collab watch` is unchanged.
 - **Shared orchestration for new sessions.** A session created by 2.5.0 starts
   in `shared` mode: host and guests have the same rights to plan, claim and
-  cancel. `single` names one orchestrator (`collab config orchestration_mode`).
+  cancel. `single` names one orchestrator (`collab config orchestration_mode`
+  sets what a session you create starts as). `collab mode` shows a running
+  session's mode, and `collab mode set single --orchestrator NAME` asks to
+  change it: the change is shown key by key and takes effect only when a
+  person approves it in collab's approval window – there is no flag that
+  approves, and where no approval window exists it is refused.
   A session created earlier keeps every rule it had.
 - **Reporting is not finishing.** In a new session `collab task complete`
   reports your work and somebody else closes it with `collab task verify`;

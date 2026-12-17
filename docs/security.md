@@ -296,7 +296,7 @@ keep that from becoming «a teammate can run a command on my computer»:
   text-direction override.
 - **Rights in a session.** In a session created by 2.5.0 host and guests have
   the same rights to plan, claim and cancel (`shared`), or one named
-  orchestrator does (`single`). Changing the mode or the policy needs a strong
+  orchestrator does (`single`). Changing the mode (`collab mode set`) or the policy needs a strong
   approval bound to that exact change; where no approval surface exists it is
   refused. Only a task's owner may report it, and somebody else must verify
   it. A session created by an earlier version keeps every rule it had.

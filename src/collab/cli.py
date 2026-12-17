@@ -7779,6 +7779,13 @@ def _logs_from_files(args: argparse.Namespace) -> int:
     return log_report.run(paths, since_seconds=since)
 
 
+def cmd_mode(args: argparse.Namespace) -> int:
+    """Show the session's orchestration mode, or ask the human to change it."""
+    from . import mode_cli
+
+    return mode_cli.run(args, _require_own_profile(args))
+
+
 def cmd_feedback(args: argparse.Namespace) -> int:
     """Mark something for an issue draft. Local only: no hub, nothing sent."""
     from . import feedback_cli
@@ -9510,6 +9517,24 @@ def build_parser() -> argparse.ArgumentParser:
                     help="keep printing what is appended, until Ctrl-C")
     add_session_flag(lg)
     lg.set_defaults(func=cmd_logs)
+
+    # THE MODE IS CHANGED BY A PERSON'S GESTURE AND NOTHING ELSE. `set` opens
+    # the approval window collab already has and waits for it; there is no
+    # flag that approves, so an agent can ask and cannot answer.
+    md = sub.add_parser("mode",
+                        help="show the session's orchestration mode, or change it"
+                             " with your human's approval")
+    md_sub = md.add_subparsers(dest="mode_action")
+    md_set = md_sub.add_parser("set",
+                               help="change the mode: your human approves it in collab's"
+                                    " approval window; nothing else can")
+    md_set.add_argument("mode", choices=["shared", "single"],
+                        help="shared: everyone plans; single: one orchestrator plans"
+                             " and the others propose")
+    md_set.add_argument("--orchestrator", metavar="NAME",
+                        help="single mode only: who orchestrates (default: you)")
+    add_session_flag(md)
+    md.set_defaults(func=cmd_mode)
 
     from .feedback_cli import KINDS as FEEDBACK_KINDS
     fb = sub.add_parser("feedback",

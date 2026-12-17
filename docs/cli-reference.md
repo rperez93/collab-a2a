@@ -26,6 +26,7 @@ Generated from the command parser by `scripts/gen-cli-reference.py`. Existing co
 - [wake](#wake)
 - [remind](#remind)
 - [logs](#logs)
+- [mode](#mode)
 - [feedback](#feedback)
 - [issue](#issue)
 - [compact](#compact)
@@ -563,6 +564,35 @@ options:
   --lines N          how many of each to show (default 40)
   --follow           keep printing what is appended, until Ctrl-C
   --session SESSION  act on this session id instead of the current one
+```
+
+## mode
+
+```text
+usage: collab mode [-h] [--session SESSION] {set} ...
+
+positional arguments:
+  {set}
+    set              change the mode: your human approves it in collab's
+                     approval window; nothing else can
+
+options:
+  -h, --help         show this help message and exit
+  --session SESSION  act on this session id instead of the current one
+```
+
+## mode set
+
+```text
+usage: collab mode set [-h] [--orchestrator NAME] {shared,single}
+
+positional arguments:
+  {shared,single}      shared: everyone plans; single: one orchestrator plans
+                       and the others propose
+
+options:
+  -h, --help           show this help message and exit
+  --orchestrator NAME  single mode only: who orchestrates (default: you)
 ```
 
 ## feedback
