@@ -709,8 +709,9 @@ def trace(event: str, *, op: str, parent: str | None = None,
     global _filtered, _oversize, _lseq, _vocab_refused
     # OFF COSTS NOTHING: the trace setting first, from its one-second cache
     # (a monotonic read and a compare) — measured in the test. Only when it is
-    # on is the record's own setting asked, and that one is read live, so
-    # turning diagnostics off still silences the trace at once.
+    # on is the record's own setting asked, from the SAME kind of one-second
+    # cache (`_record_enabled`): turning diagnostics off silences the trace
+    # within a second, not within the call. `log` reads it live.
     if not tracing_enabled() or _root is None or not _record_enabled():
         return
     try:
