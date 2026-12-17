@@ -40,7 +40,9 @@ Public surface
     unfinished launches; returned by ``marked()`` for reconciliation.
 
 Beyond the five abstract operations every backend has ``marked()``,
-``release_slot(slot)`` (unmark a stuck slot, never kills), and the
+``release_slot(slot)`` (unmark a stuck slot, never kills),
+``arrange(layout, selected=None)`` and ``zoom(identity)`` (terminal layouts,
+D4.6; a backend without them answers Outcome(False, reason)), and the
 conveniences ``is_same(identity) -> bool`` and ``close_owned()``.
 
 ``backend_for(context, *, session, **options) -> TerminalBackend``
@@ -201,6 +203,17 @@ class TerminalBackend(ABC):
         agent.
         """
 
+    def arrange(self, layout: str, *, selected: str | None = None) -> Outcome:
+        """Rearrange the agents' windows into ``layout`` without restarting any.
+
+        A backend without layouts says so rather than pretending.
+        """
+        return Outcome(False, f"{self.name} has no terminal layouts")
+
+    def zoom(self, identity: WindowIdentity) -> Outcome:
+        """Toggle one agent's pane to the whole window and back."""
+        return Outcome(False, f"{self.name} cannot zoom")
+
     def is_same(self, identity: WindowIdentity) -> bool:
         """``verify`` as a bare yes/no: False for a recycled or replaced pane."""
         return bool(self.verify(identity))
@@ -245,6 +258,9 @@ class InPlaceBackend(TerminalBackend):
 
     def release_slot(self, slot) -> Outcome:
         return Outcome(False, f"in place ({self.reason}); Collab marked nothing")
+
+    def arrange(self, layout, *, selected=None) -> Outcome:
+        return Outcome(False, f"in place ({self.reason}); there are no agent windows to arrange")
 
 
 def backend_for(context, *, session: str, **options) -> TerminalBackend:

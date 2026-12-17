@@ -15,8 +15,9 @@ timeout=COMMAND_SECONDS, max_bytes=MAX_OUTPUT)``
     pane (from ``terminal_context``), whose tmux session receives new windows.
     ``open`` needs it; the other operations do not. Beyond the interface:
     ``unsupported() -> str`` («» when this tmux can be driven, else the
-    in-place reason; asked once per instance), ``marked()`` and
-    ``release_slot(slot)``.
+    in-place reason; asked once per instance), ``marked()``,
+    ``release_slot(slot)``, ``arrange(layout, selected=None)`` for the
+    ``LAYOUTS`` windows / tiled / focus, and ``zoom(identity)``.
 
 ``MINIMUM_VERSION = (3, 0)`` – below it every operation raises
 ``BackendError`` before any command that could leave a half-marked pane.
@@ -157,6 +158,20 @@ def _decode_stamp(text: str) -> str:
         return base64.urlsafe_b64decode(text.encode("ascii")).decode("utf-8")
     except (ValueError, binascii.Error, UnicodeError):
         return ""
+
+
+#: The layouts this backend arranges, as `team_settings.TERMINAL_LAYOUTS` names them.
+LAYOUTS = ("windows", "tiled", "focus")
+#: The tiled window's name, and the window option that marks it as this
+#: session's – a window the person happens to call the same is not ours.
+TILED_NAME = "collab-agents"
+#: Columns the compact dashboard keeps in the focus layout, and the least
+#: the agent beside it needs. Below their sum both panes would be unusable,
+#: so the agent is zoomed instead: one full-width view, prefix+z to return
+#: (plan section 2: «Use C only when both panes meet their minimum dimensions.
+#: Otherwise show one full-width view at a time with a return key»).
+FOCUS_DASHBOARD_COLUMNS = 40
+FOCUS_AGENT_COLUMNS = 60
 
 
 class TmuxBackend(TerminalBackend):
@@ -322,8 +337,9 @@ class TmuxBackend(TerminalBackend):
             return Outcome(False, f"pane {identity.pane} no longer exists")
         if row.session != identity.session or row.slot != identity.slot or row.state != "running":
             return Outcome(False, f"pane {identity.pane} no longer carries Collab's marks for {identity.slot}")
-        if row.window != identity.window:
-            return Outcome(False, f"pane {identity.pane} moved to another window")
+        # The window is a locator, not identity: switching terminal layouts
+        # moves agent panes between windows (join-pane, break-pane) without
+        # touching their processes. Pane, pid, stamp and marks are identity.
         if row.dead:
             return Outcome(False, f"the agent in pane {identity.pane} has exited")
         if row.pid != identity.pid:
@@ -344,9 +360,11 @@ class TmuxBackend(TerminalBackend):
         checked = self.verify(identity)
         if not checked:
             return Outcome(False, "refused to focus: " + checked.reason)
-        self._run(["select-window", "-t", identity.window],
+        # Targeted by the PANE, whose window tmux resolves now: the layout may
+        # have moved it since the identity was recorded.
+        self._run(["select-window", "-t", identity.pane],
                   ["select-pane", "-t", identity.pane], mutating=True)
-        return Outcome(True, f"focused {identity.slot} ({identity.window})")
+        return Outcome(True, f"focused {identity.slot} ({identity.pane})")
 
     def close(self, identity: WindowIdentity) -> Outcome:
         # The row is re-read immediately before the kill. kill-pane, never
@@ -439,3 +457,151 @@ class TmuxBackend(TerminalBackend):
         self._run(["set-option", "-p", "-t", pane, "@collab_stamp", _encode_stamp(stamp)], mutating=True)
         return WindowIdentity("tmux", slot, self.session, self.socket, row.window,
                               pane, row.pid, stamp.encode())
+
+    # --- terminal layouts (plan section 2, row D4.6) ------------------------------
+
+    def arrange(self, layout: str, *, selected: str | None = None) -> Outcome:
+        """Rearrange this session's agent panes WITHOUT restarting any of them.
+
+        Only join-pane, break-pane, select-layout and resize-pane are used: they
+        move a pane and its running process between windows, so every agent's
+        pid and stamp are the same afterwards. Only panes carrying this session's
+        marks AND passing verify are moved; a pane the person made – a window of
+        their own, or a split beside an agent – is never touched, and a window
+        tmux closes is only ever one an agent pane left empty. The pane and
+        window that were active before are made active again. Arranging the
+        current layout again changes nothing.
+        """
+        if layout not in LAYOUTS:
+            raise ValueError(f"tmux layout must be one of {', '.join(LAYOUTS)}")
+        if not self.anchor_pane:
+            raise ValueError("arranging needs the caller's verified pane")
+        rows = self._rows()
+        anchor = next((r for r in rows if r.pane == self.anchor_pane), None)
+        if anchor is None:
+            raise BackendError(f"the caller's pane {self.anchor_pane} is gone")
+        agents, skipped = [], []
+        for row in rows:
+            if row.session == self.session and row.state == "running" and not row.dead and valid_name(row.slot):
+                checked = self.verify(self._identity(row))
+                (agents if checked else skipped).append(row if checked else f"{row.slot}: {checked.reason}")
+        if not agents:
+            return Outcome(False, "no verified agent window to arrange" + (f" ({'; '.join(skipped)})" if skipped else ""))
+        active = self._active(anchor.tmux_session)
+        if layout == "focus":
+            chosen = next((r for r in agents if r.slot == selected), None) if selected else agents[0]
+            if chosen is None:
+                return Outcome(False, f"no verified agent window for {selected}")
+            self._own_windows([r for r in agents if r is not chosen], anchor)
+            if self._beside(chosen, anchor):
+                # Zoomed to one full-width view, which IS the agent now in
+                # front; selecting the previous pane would unzoom it again.
+                return Outcome(True, f"focused {chosen.slot}: the window is too narrow for both, "
+                                     "so it is zoomed – prefix+z returns to the dashboard")
+        elif layout == "tiled":
+            self._tiled(agents, anchor)
+        else:
+            self._own_windows(agents, anchor)
+        if active:
+            # Back to where the person was. Moves keep pane ids, so the pane
+            # still exists; only its window may have changed.
+            self._run(["select-window", "-t", active], ["select-pane", "-t", active], mutating=True)
+        note = f"; left alone: {'; '.join(skipped)}" if skipped else ""
+        return Outcome(True, f"arranged {len(agents)} agent(s) as {layout}{note}")
+
+
+    def _active(self, tmux_session: str) -> str:
+        """The active pane of the session holding the dashboard, or ""."""
+        out = self._run(["list-panes", "-s", "-t", tmux_session, "-F",
+                         "#{window_active}#{pane_active}\t#{pane_id}"], mutating=False)
+        for line in out.splitlines()[:4096]:
+            flags, _, pane = line.partition("\t")
+            if flags == "11" and re.fullmatch(r"%[0-9]+", pane):
+                return pane
+        return ""
+
+
+    def _counts(self) -> dict[str, int]:
+        counts: dict[str, int] = {}
+        for row in self._rows():
+            counts[row.window] = counts.get(row.window, 0) + 1
+        return counts
+
+
+    def _own_windows(self, agents, anchor) -> None:
+        """Each agent alone in a window named after its slot."""
+        counts = self._counts()
+        for row in agents:
+            if counts.get(row.window, 0) > 1:
+                # Sharing a window – the dashboard's, the tiled one, or one the
+                # person split. Break only the agent out; the others stay.
+                self._run(["break-pane", "-d", "-s", row.pane, "-t", f"{anchor.tmux_session}:",
+                           "-n", row.slot], mutating=True)
+                counts[row.window] -= 1
+            # The window an agent is alone in is the agent's; never set the tiled
+            # mark on it again, and name it after the slot.
+            self._run(["set-option", "-w", "-u", "-t", row.pane, "@collab_tiled"],
+                      ["rename-window", "-t", row.pane, "--", row.slot], mutating=True)
+
+
+    def _tiled_window(self) -> str:
+        """The window marked as this session's tiled window, or ""."""
+        out = self._run(["list-windows", "-a", "-F", "#{window_id}\t#{@collab_tiled}"], mutating=False)
+        for line in out.splitlines()[:4096]:
+            window, _, mark = line.partition("\t")
+            if mark == self.session and re.fullmatch(r"@[0-9]+", window):
+                return window
+        return ""
+
+
+    def _tiled(self, agents, anchor) -> None:
+        """Every agent in one window, tiled, beside the dashboard's window."""
+        window = self._tiled_window()
+        if window and not any(r.window == window for r in self._rows() if r.pane in {a.pane for a in agents}):
+            window = ""     # marked, but no agent of ours is left in it
+        if not window:
+            first = agents[0]
+            counts = self._counts()
+            if counts.get(first.window, 0) > 1:
+                out = self._run(["break-pane", "-d", "-P", "-F", "#{window_id}", "-s", first.pane,
+                                 "-t", f"{anchor.tmux_session}:", "-n", TILED_NAME], mutating=True)
+                window = out.strip()
+                if re.fullmatch(r"@[0-9]+", window) is None:
+                    raise BackendError("tmux did not report the tiled window", uncertain=True)
+            else:
+                window = first.window
+            self._run(["set-option", "-w", "-t", window, "@collab_tiled", self.session],
+                      ["rename-window", "-t", window, "--", TILED_NAME], mutating=True)
+        current = {r.pane: r.window for r in self._rows()}
+        target = next(a.pane for a in agents if current.get(a.pane) == window)
+        for row in agents:
+            if current.get(row.pane) != window:
+                self._run(["join-pane", "-d", "-s", row.pane, "-t", target], mutating=True)
+        self._run(["select-layout", "-t", window, "tiled"], mutating=True)
+
+
+    def _beside(self, chosen, anchor) -> bool:
+        """The chosen agent beside the dashboard; zoomed when they cannot both fit."""
+        current = {r.pane: r.window for r in self._rows()}
+        if current.get(chosen.pane) != anchor.window:
+            out = self._run(["display-message", "-p", "-t", self.anchor_pane, "#{pane_id}\t#{window_width}"],
+                            mutating=False).strip()
+            pane, _, width = out.partition("\t")
+            if pane != self.anchor_pane or not width.isdecimal():
+                raise BackendError(f"the caller's pane {self.anchor_pane} could not be measured")
+            width = int(width)
+            agent_columns = max(width - FOCUS_DASHBOARD_COLUMNS - 1, 1)
+            self._run(["join-pane", "-d", "-h", "-s", chosen.pane, "-t", self.anchor_pane,
+                       "-l", str(agent_columns)], mutating=True)
+            if width < FOCUS_DASHBOARD_COLUMNS + 1 + FOCUS_AGENT_COLUMNS:
+                self._run(["resize-pane", "-Z", "-t", chosen.pane], mutating=True)
+                return True
+        return False
+
+    def zoom(self, identity: WindowIdentity) -> Outcome:
+        """Zoom the agent's pane to the whole window, or back: «zoom and return»."""
+        checked = self.verify(identity)
+        if not checked:
+            return Outcome(False, "refused to zoom: " + checked.reason)
+        self._run(["resize-pane", "-Z", "-t", identity.pane], mutating=True)
+        return Outcome(True, f"toggled zoom on {identity.slot}")
