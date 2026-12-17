@@ -70,6 +70,43 @@ def _detected_cli(env: dict[str, str] | None = None) -> str:
     return "" if kind == NESTED else kind
 
 
+#: How the binding was established (`participant_cli_source` in worker.db).
+#: `detected`: the CLI announced itself at an enrolment or to the daemon.
+#: `agent_kind`: COLLAB_AGENT_KIND, which `onboard.spawn_daemon` hands the
+#: daemon from the CLI that started it. `profile`: the tool the participant's
+#: own telemetry setup recorded at host/join. `declared`: nothing identified
+#: the CLI and somebody ran `worker start --agent X` on this machine.
+#: `declared (legacy)`: nothing identified it and a worker configured by an
+#: older collab was already running — it keeps running, and status says why.
+BINDING_SOURCES = ("detected", "agent_kind", "profile", "declared", "declared (legacy)")
+DECLARED = ("declared", "declared (legacy)")
+
+
+def _known_kind(kind: str) -> str:
+    from .hosttool import MARKERS
+    kind = (kind or "").strip()
+    return kind if kind in {key for _name, _value, key, _docs in MARKERS} else ""
+
+
+def _agent_kind_cli(env: dict[str, str] | None = None) -> str:
+    """COLLAB_AGENT_KIND as the daemon received it from the CLI that spawned it."""
+    import os
+    return _known_kind(((os.environ if env is None else env).get("COLLAB_AGENT_KIND") or ""))
+
+
+def _profile_cli(root: Path) -> str:
+    """The tool this participant's telemetry setup recorded at host or join."""
+    try:
+        recorded = json.loads((Path(root) / "telemetry-setup.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return ""
+    return _known_kind(str(recorded.get("provider") or "")) if isinstance(recorded, dict) else ""
+
+
+def _cli_for_provider(provider: str) -> str:
+    return next((cli for cli, own in HOST_PROVIDERS.items() if own == provider), "")
+
+
 def host_provider(env: dict[str, str] | None = None) -> str:
     """The host's own worker provider, or '' when the host is not recognised."""
     return HOST_PROVIDERS.get(_detected_cli(env), "")
@@ -95,12 +132,14 @@ def default_agent(env: dict[str, str] | None = None, *, cli: str | None = None) 
     return own if chosen in ("auto", own) else ""
 
 
-def hold_reason(config: dict[str, Any] | None, cli: str) -> str:
+def hold_reason(config: dict[str, Any] | None, cli: str, source: str = "") -> str:
     """Why this configuration may not run for a participant on `cli`, or ''.
 
     The text is the notice, so its first clause is the one the plan fixes:
     «worker held: configured for codex, this participant is claude-code».
-    A disabled or absent configuration runs nothing and is never held.
+    A disabled or absent configuration runs nothing and is never held. A
+    declared binding says so, and how to change it: only a deliberate
+    `worker off` then `worker start --agent` does.
     """
     if not config or not config.get("enabled"):
         return ""
@@ -109,6 +148,9 @@ def hold_reason(config: dict[str, Any] | None, cli: str) -> str:
         return ""
     configured = "a custom command" if agent == "command" else str(agent)
     who = f"this participant is {cli}" if cli else "this participant's CLI was not identified"
+    if cli and source in DECLARED:
+        who += (" (declared; change it with `collab worker off` then "
+                "`collab worker start --agent …`)")
     return f"worker held: configured for {configured}, {who}"
 
 
@@ -314,24 +356,81 @@ class Store:
         return rid
 
     @staticmethod
+    def _bind(state: dict[str, Any], cli: str, source: str) -> None:
+        state.update(participant_cli=cli, participant_cli_source=source,
+                     participant_cli_at=time.time())
+        state.pop("participant_cli_contradicted", None)
+
+    @staticmethod
     def _enrol(state: dict[str, Any], env: dict[str, str] | None = None) -> str:
         """The participant's CLI at an enrolment point, recorded when detected.
 
         A fresh detection is the strongest evidence there is — the participant
-        is running this command — so it wins and is kept. An empty or nested
-        one says nothing and never erases what an earlier enrolment recorded.
+        is running this command — so it replaces an earlier DETECTED binding
+        (a profile rejoined from another CLI). It never replaces a DECLARED
+        one: a human said what this participant is, and a contradiction is
+        held with a notice rather than settled silently. An empty or nested
+        detection says nothing and never erases anything.
         """
         detected = _detected_cli(env)
         if detected and detected != state.get("participant_cli"):
-            state["participant_cli"] = detected
-            state["participant_cli_at"] = time.time()
+            if state.get("participant_cli_source") in DECLARED:
+                # Kept, and remembered: the hold is decided against what was
+                # SEEN, so a declared claude worker under a Codex join is held.
+                state["participant_cli_contradicted"] = detected
+            else:
+                Store._bind(state, detected, "detected")
+        elif detected:
+            state.pop("participant_cli_contradicted", None)
         return state.get("participant_cli") or ""
 
+    @staticmethod
+    def _hold_cli(state: dict[str, Any], cli: str) -> str:
+        """The CLI a hold is judged against: a detection that contradicted a
+        declared binding, else the binding."""
+        return state.get("participant_cli_contradicted") or cli
+
+    def _identify(self, state: dict[str, Any], env: dict[str, str] | None = None) -> str:
+        """The participant's CLI from every source a process has, persisting the first found.
+
+        In order: what is recorded; this environment's own markers; the
+        COLLAB_AGENT_KIND the daemon was spawned with; the tool the profile's
+        telemetry setup recorded. A daemon after an upgrade has a worker.db
+        with nothing recorded, and must not hold a worker that ran yesterday
+        merely because its own environment names nobody.
+        """
+        if state.get("participant_cli"):
+            return state["participant_cli"]
+        for cli, source in ((_detected_cli(env), "detected"),
+                            (_agent_kind_cli(env), "agent_kind"),
+                            (_profile_cli(self.path.parent), "profile")):
+            if cli:
+                self._bind(state, cli, source)
+                return cli
+        return ""
+
     def configure(self, config: dict[str, Any], *, env: dict[str, str] | None = None) -> dict[str, Any]:
-        """An explicit `worker start`: bound to the participant's own CLI or refused."""
+        """An explicit `worker start`: bound to the participant's own CLI or refused.
+
+        When nothing identifies the CLI — a human hosting from a plain shell —
+        a NAMED provider is accepted and recorded as `declared`. A declared
+        binding changes only through a deliberate `worker off` then `start`:
+        while the worker is on, another provider is refused like any other.
+        """
         with self._db() as db:
             state = self._state(db)
-            cli = self._enrol(state, env)
+            self._enrol(state, env)
+            cli = self._identify(state, env)
+            agent = config.get("agent")
+            declared = state.get("participant_cli_source") in DECLARED
+            redeclare = (declared and agent and agent != "command"
+                         and not (state["config"] or {}).get("enabled")
+                         and _cli_for_provider(agent) not in ("", cli))
+            if (not cli or redeclare) and agent and agent != "command" and not config.get("command"):
+                if not _cli_for_provider(agent):
+                    raise ValueError(f"no coding agent is known for provider {agent}")
+                cli = _cli_for_provider(agent)
+                self._bind(state, cli, "declared")
             config = _config(config, cli=cli)
             state.update(config=config, generation=state["generation"] + 1,
                          running=False, error="", retry_at=0, auto=False)
@@ -350,8 +449,8 @@ class Store:
             raise ValueError("a participant binding names the coding agent")
         with self._db() as db:
             state = self._state(db)
-            if state.get("participant_cli") != cli:
-                state.update(participant_cli=cli, participant_cli_at=time.time())
+            if (state.get("participant_cli"), state.get("participant_cli_source")) != (cli, "detected"):
+                self._bind(state, cli, "detected")
                 self._save(db, state)
 
     @staticmethod
@@ -390,19 +489,33 @@ class Store:
         validate: one an older version stored, or one that matched until the
         participant enrolled again from another CLI. The recorded CLI wins over
         this process's environment (a detached daemon's may name nobody, or
-        somebody else); only when nothing was ever recorded is the environment
-        asked, and its answer is not recorded here — this is not an enrolment.
-        Writes only when the hold starts or ends.
+        somebody else); when nothing was recorded, the first source
+        `_identify` finds is recorded. Writes only when something changed.
         """
         with self._db() as db:
             state = self._state(db)
-            cli = state.get("participant_cli") or _detected_cli(env)
-            reason = hold_reason(state["config"], cli)
+            before = state.get("participant_cli")
+            cli = self._identify(state, env)
+            config = state["config"] or {}
+            if (not cli and config.get("enabled") and config.get("agent") != "command"
+                    and _cli_for_provider(str(config.get("agent") or ""))):
+                # The last resort, for an upgrade only: nothing names the CLI,
+                # and a worker an older collab configured was running. Holding
+                # it would stop a worker that worked yesterday on no evidence
+                # of a mismatch. It is taken as declared by its own
+                # configuration, and `collab worker status` shows that.
+                cli = _cli_for_provider(config["agent"])
+                self._bind(state, cli, "declared (legacy)")
+            changed = state.get("participant_cli") != before
+            reason = hold_reason(state["config"], self._hold_cli(state, cli),
+                                 state.get("participant_cli_source", ""))
             if reason:
                 if state.get("held") != reason or state.get("held_notified") != reason:
                     self._raise_hold(db, state, reason)
-                    self._save(db, state)
+                    changed = True
             elif state["config"] is not None and self._clear_hold(db, state):
+                changed = True
+            if changed:
                 self._save(db, state)
             return reason
 
@@ -438,7 +551,8 @@ class Store:
             return
         with self._db() as db:
             state = self._state(db)
-            cli = self._enrol(state)
+            self._enrol(state)
+            cli = self._identify(state)
             agent = default_agent(cli=cli)
             chosen = get("worker_agent")
             if (state["config"] is None and not state["generation"] and chosen != "auto"
@@ -448,7 +562,8 @@ class Store:
                 # is held instead: no worker is configured, so peer messages
                 # reach the coding agent as they do without one, and the
                 # participant is told once why it has no worker.
-                self._raise_hold(db, state, hold_reason({"agent": chosen, "enabled": True}, cli))
+                self._raise_hold(db, state, hold_reason({"agent": chosen, "enabled": True}, cli,
+                                                        state.get("participant_cli_source", "")))
                 self._save(db, state)
                 return
             if state["config"] is not None or state["generation"]:
@@ -475,7 +590,8 @@ class Store:
                     self._clear_hold(db, state)
                     self._save(db, state)
                     return
-                reason = hold_reason(state["config"], cli)
+                reason = hold_reason(state["config"], self._hold_cli(state, cli),
+                                     state.get("participant_cli_source", ""))
                 if reason:
                     self._raise_hold(db, state, reason)
                 elif state["config"] is not None:

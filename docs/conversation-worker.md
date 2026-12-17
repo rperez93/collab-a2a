@@ -291,8 +291,16 @@ choose, and `collab worker start --model` pins one.
 Which agent the participant is, is decided on its own machine when it enrols –
 `collab host`, `collab join` and `collab worker start` record the coding agent
 that is running them – and kept with the worker's state, so a listener started
-later from a plain shell still knows. A participant whose agent was never
-identified gets no worker.
+later from a plain shell still knows. When nothing identifies it – a person
+hosting from a plain shell – `collab worker start --agent claude` (or another
+provider) **declares** it; automatic setup never declares, so such a participant
+gets no worker until somebody does. A declaration changes only through
+`collab worker off` then `collab worker start --agent …`; a later join from a
+different agent holds the worker until then. After an upgrade, a daemon that
+finds nothing recorded asks the agent kind it was started with and the tool its
+profile recorded at join; a worker nothing identifies keeps running as
+`declared (legacy)`, which `collab worker status` shows as
+`participant_cli_source`.
 
 Earlier versions let the provider differ from the host in three ways: the
 `worker_agent` setting, `collab worker start --agent`, and a custom command

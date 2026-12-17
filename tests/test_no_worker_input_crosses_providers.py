@@ -168,13 +168,105 @@ def test_a_lighter_model_of_the_same_cli_is_still_a_choice(tmp_path):
     assert store.check_hold() == ""
 
 
-def test_a_participant_nobody_identified_gets_no_worker_at_all(tmp_path):
-    """Fail closed: with no recorded and no detected CLI, no provider can be
-    shown to be the participant's own, so an explicit start is refused too."""
+def test_a_participant_nobody_identified_may_declare_its_provider_once(tmp_path):
+    """A human hosting from a plain shell (what a bare `collab` creates) has no
+    CLI to detect. An explicit `worker start --agent X` declares it, and from
+    then on that declaration is the rule: another provider is refused while
+    the worker is on, and changes only through a deliberate off, then start."""
     store = worker.Store(tmp_path)
     with pytest.raises(ValueError, match="was not identified"):
-        store.configure({"agent": "claude", "scope": "Coordinate"})
+        store.configure({"scope": "Coordinate"})        # nothing named, nothing known
+    assert store.configure({"agent": "claude", "scope": "Coordinate"})["agent"] == "claude"
+    state = store.status()
+    assert (state["participant_cli"], state["participant_cli_source"]) == ("claude-code", "declared")
+    with pytest.raises(ValueError, match="codex is not this participant's coding agent"):
+        store.configure({"agent": "codex", "scope": "Coordinate"})
+    store.off()
+    assert store.configure({"agent": "codex", "scope": "Coordinate"})["agent"] == "codex"
+    assert store.status()["participant_cli"] == "codex"
+
+
+def test_a_declared_binding_contradicted_by_a_later_detection_is_held(tmp_path, monkeypatch):
+    """A detection never silently overrides what a human declared: the
+    worker is held with the one notice, which says how to change it."""
+    store = worker.Store(tmp_path)
+    store.configure({"agent": "claude", "scope": "Coordinate"})
+    monkeypatch.setenv("CODEX_THREAD_ID", "thread-1")
+    store.ensure_default()                              # a join from Codex
+    reason = store.check_hold()
+    assert reason == ("worker held: configured for claude, this participant is codex "
+                      "(declared; change it with `collab worker off` then `collab worker start --agent …`)")
+    assert store.status()["participant_cli"] == "claude-code", "the declaration was overwritten"
+    store.off()
+    store.configure({"agent": "codex", "scope": "Coordinate"})   # the deliberate change
+    assert store.check_hold() == "" and store.status()["participant_cli_source"] == "declared"
+
+
+def test_another_provider_named_on_the_command_line_is_refused_for_a_known_cli(tmp_path, monkeypatch):
+    """Known host, other provider via `worker start --agent`: never applied.
+    Refused at the command, so the participant's running worker is untouched."""
+    monkeypatch.setenv("CLAUDECODE", "1")
+    store = worker.Store(tmp_path)
+    before = store.configure({"scope": "Coordinate"})
+    with pytest.raises(ValueError, match="not this participant's coding agent"):
+        store.configure({"agent": "codex", "scope": "Coordinate"})
+    assert store.configuration() == before and store.check_hold() == ""
+
+
+def _legacy(root, agent="claude"):
+    """worker.db as 2.4 left it: a running worker, and no binding recorded."""
+    store = worker.Store(root)
+    with store._db() as db:
+        state = store._state(db)
+        state.update(config={"agent": agent, "scope": "Coordinate", "enabled": True,
+                             "model": "", "model_default": True}, generation=1)
+        store._save(db, state)
+    return store
+
+
+def test_an_upgraded_daemon_identifies_its_cli_from_the_agent_kind_it_was_spawned_with(
+        tmp_path, monkeypatch):
+    """onboard.spawn_daemon hands the daemon COLLAB_AGENT_KIND. A matching
+    worker from before the upgrade keeps running, and the source is recorded."""
+    store = _legacy(tmp_path)
+    monkeypatch.setenv("COLLAB_AGENT_KIND", "claude-code")
+    assert store.check_hold() == ""
+    state = store.status()
+    assert (state["participant_cli"], state["participant_cli_source"]) == ("claude-code", "agent_kind")
+
+
+def test_an_upgraded_daemon_identifies_its_cli_from_the_profiles_recorded_tool(tmp_path):
+    """Only the profile knows: telemetry setup recorded the tool at join."""
+    store = _legacy(tmp_path)
+    (tmp_path / "telemetry-setup.json").write_text(json.dumps({"provider": "claude-code"}))
+    assert store.check_hold() == ""
+    assert store.status()["participant_cli_source"] == "profile"
+
+
+def test_an_upgraded_worker_nothing_identifies_keeps_running_as_declared_legacy(tmp_path):
+    """No marker, no kind, no profile record: the worker that ran yesterday is
+    not held on no evidence. It is taken as declared by its own configuration,
+    and `collab worker status` says so."""
+    store = _legacy(tmp_path)
+    assert store.check_hold() == ""
+    state = store.status()
+    assert (state["participant_cli"], state["participant_cli_source"]) == (
+        "claude-code", "declared (legacy)")
+
+
+def test_an_upgraded_worker_that_contradicts_a_known_cli_is_still_held(tmp_path, monkeypatch):
+    """The upgrade allowance is for an unknown CLI, never against a known one."""
+    store = _legacy(tmp_path, agent="codex")
+    monkeypatch.setenv("COLLAB_AGENT_KIND", "claude-code")
+    assert store.check_hold() == HELD
+
+
+def test_an_unrecognised_host_gets_no_automatic_worker_and_declares_nothing(tmp_path):
+    """Automatic setup never declares: only a person naming a provider does."""
+    store = worker.Store(tmp_path)
+    store.ensure_default()
     assert store.configuration() is None
+    assert "participant_cli" not in store.status()
 
 
 def test_no_fallback_provider_is_selected_for_an_agent_without_a_worker(tmp_path, monkeypatch):
