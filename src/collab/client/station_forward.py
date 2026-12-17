@@ -247,15 +247,51 @@ def forward(profile, op: dict[str, Any], issuer: str) -> dict[str, Any] | None:
 
 
 def _session_policy(profile) -> dict[str, Any] | None:
-    """The hub's current session policy as the daemon's snapshot carries it,
-    `{"revision", "doc"}`, or None when the hub publishes none."""
+    """The hub's current session policy, `{"revision", "doc"}`, or None.
+
+    The snapshot carries the revision and mode (`policy_revision`, `mode`);
+    the record itself is `GET /policy`, read only when the revision moved past
+    the copy kept in `session-policy.json`. A legacy session has no envelope
+    (None); a moded one that stored no policy record has the default.
+    """
+    from ..server.policy import DEFAULT_SESSION_POLICY
+    from .daemon_files import DaemonPaths
+    root = DaemonPaths(profile.dir).root
     try:
-        from .daemon_files import DaemonPaths
-        snapshot = json.loads((DaemonPaths(profile.dir).root / "snapshot.json").read_text())
+        snapshot = json.loads((root / "snapshot.json").read_text())
     except (OSError, ValueError):
         return None
-    policy = snapshot.get("policy") if isinstance(snapshot, dict) else None
-    return policy if isinstance(policy, dict) and "doc" in policy else None
+    if not isinstance(snapshot, dict) or snapshot.get("mode") in (None, "legacy"):
+        return None
+    revision = snapshot.get("policy_revision")
+    kept = root / "session-policy.json"
+    try:
+        cached = json.loads(kept.read_text())
+        if isinstance(cached, dict) and cached.get("revision") == revision:
+            return cached
+    except (OSError, ValueError):
+        pass
+    try:
+        from .hub_client import HubClient
+        with HubClient(profile.url, profile.token) as hub:
+            answer = hub._bounded_get("/ext/collab/v1/policy", params={}, maximum=64 * 1024,
+                                      label="session policy")
+    except Exception as exc:                                  # noqa: BLE001
+        logger.warning("reading the session policy failed (%s)", type(exc).__name__)
+        return None
+    doc = answer.get("policy") if isinstance(answer, dict) else None
+    current = {"revision": int(answer.get("revision") or 0),
+               "doc": doc if isinstance(doc, dict) else DEFAULT_SESSION_POLICY}
+    with contextlib.suppress(OSError):
+        from ..atomic import discard, scratch
+        tmp = scratch(kept)
+        try:
+            tmp.write_text(json.dumps(current))
+            tmp.chmod(0o600)
+            tmp.replace(kept)
+        finally:
+            discard(tmp)
+    return current
 
 
 def catch_up(profile, events: list) -> int:

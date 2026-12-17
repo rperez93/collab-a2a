@@ -232,3 +232,36 @@ def test_a_daemon_built_without_init_catches_up_on_its_own_request(profile, monk
     finally:
         inbox.close()
     assert seen == [7]
+
+
+def test_the_session_policy_handed_to_the_station_is_read_once_per_revision(profile, monkeypatch):
+    """S2.9: the station checks the hub's CURRENT policy. The snapshot carries
+    the revision; the record is read only when that revision moved, and a
+    legacy session hands over none."""
+    import json as _json
+    from collab.client.daemon_files import DaemonPaths
+    root = DaemonPaths(profile.dir).root
+    root.mkdir(parents=True, exist_ok=True)
+    reads = []
+
+    class PolicyHub:
+        def __init__(self, url, token):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def _bounded_get(self, path, **kwargs):
+            reads.append(path)
+            return {"revision": 2, "mode": "shared", "policy": {"paused": True}}
+
+    monkeypatch.setattr("collab.client.hub_client.HubClient", PolicyHub)
+    (root / "snapshot.json").write_text(_json.dumps({"mode": "legacy", "policy_revision": 0}))
+    assert station_forward._session_policy(profile) is None and reads == []
+    (root / "snapshot.json").write_text(_json.dumps({"mode": "shared", "policy_revision": 2}))
+    assert station_forward._session_policy(profile) == {"revision": 2, "doc": {"paused": True}}
+    assert station_forward._session_policy(profile)["revision"] == 2
+    assert reads == ["/ext/collab/v1/policy"], "an unchanged revision was read again"
