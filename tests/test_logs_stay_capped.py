@@ -127,8 +127,11 @@ def test_a_child_process_holding_the_log_is_capped_too(tmp_path):
     # loop that wakes late across the child's last ~16 KB (≈100 ms of it)
     # leaves the live file past the cap at the end, and that trim rotates it
     # whole: injected, a 2 s stall left «live 0» with the line in `.1`. That
-    # is where the cycle ended, not a lost write; the failure seen once under
-    # the full suite was this.
+    # is where the cycle ended, not a lost write. The one failure seen (the
+    # hub lane's batch at load ≈ 7) kept no assertion line, and twelve runs
+    # beside the end-to-end file and runs at 3× the core count of CPU load did
+    # not repeat it (peak 32.7 KB of 49 KB): it is UNEXPLAINED, and this is the
+    # mechanism shown to produce it, not proof that it was this.
     last = data or logcap.rotated(path).read_bytes()
     assert last.endswith(b"msg=last\n"), "the child kept writing to the live file"
     assert logcap.total(path) <= 2 * cap + 4096
@@ -227,7 +230,9 @@ def test_a_sustained_flood_stays_inside_the_budget(tmp_path):
     # — injected into `check`, the stall a loaded full suite gives a thread —
     # measured 10.16 MB, and 600 ms 11.03 MB: the writer's rate times the
     # lateness, past a margin of 0.65–0.9 MB (peaks 9.11–9.35 MB on time, at
-    # 3× the core count of CPU load too). No collab writer depends on this
+    # 3× the core count of CPU load too, where the one failure seen — no
+    # assertion line kept — did not recur; that failure stays UNEXPLAINED,
+    # and this is a mechanism, injected, that produces it). No collab writer depends on this
     # timing: its own logs go through `CappedFile`, which checks the size
     # before every write, and ngrok through `spawn_collected`; what reaches a
     # log descriptor directly is a traceback. So the lateness is measured and
