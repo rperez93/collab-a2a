@@ -66,6 +66,15 @@ LIMITS = {
 STARTS_WORK = frozenset({"goal.set", "goal.revise", "launch.request", "wake.request",
                          "delegate.request", "task.claim", "review.assign"})
 
+#: THE ONE-LINE SWITCH for S2.12. Until the intake store exists, the hub's
+#: authenticated, permission-checked commit of a goal.set / goal.revise IS the
+#: team's agreement, and a goal it committed needs no `intake` (`committed=True`,
+#: passed only by the hub's commit path and by a daemon checking a goal record
+#: it read back from the hub — never taken from a payload). When S2.12 lands,
+#: set this True: every goal — committed or not — must then name the ready
+#: intake it came from, and a goal-bearing launch with it.
+INTAKE_REQUIRED_FOR_COMMITTED_GOALS = False
+
 #: Kinds that hand an agent work to do from a goal. Each must name the
 #: committed ready intake it came from.
 GOAL_KINDS = frozenset({"goal.set", "goal.revise"})
@@ -202,7 +211,8 @@ def check(op: Any, layers: list[Layer], *, counts: dict[str, int] | None = None,
     # or a daemon checking a goal record it read back from the hub. Until
     # intakes exist (4.1.1) that commit is the team's agreement; anything else
     # calling itself a goal needs the ready intake it came from.
-    if kind in GOAL_KINDS and "intake" not in clean and not committed:
+    if kind in GOAL_KINDS and "intake" not in clean \
+            and (not committed or INTAKE_REQUIRED_FOR_COMMITTED_GOALS):
         return Verdict(False, "no_ready_intake",
                        "a goal names the committed ready intake it came from; text "
                        "relabelled as a goal is not one")

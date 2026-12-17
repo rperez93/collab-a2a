@@ -369,3 +369,56 @@ def test_a_policy_change_touches_only_what_it_names(client, session, member, sig
     after = session["store"].policy().extra["policy"]
     assert after["needs_human"] == ["push_to_main"]
     assert after["paused"] is True and after["limits"]["launches_per_hour"] == 2
+
+
+def test_committed_is_never_read_from_a_payload(client, session, member):
+    """`committed` is the caller's knowledge — the hub committing, or a daemon
+    holding the hub's record — and a payload that claims it is refused as an
+    unknown field, at the check and at the route alike."""
+    relabelled = {**_goal(), "committed": True}
+    verdict = check(relabelled, [SESSION])
+    assert not verdict and verdict.code == "not_an_operation"
+    _set(session)
+    r = client.post("/ext/collab/v1/ops", headers=_headers(member["token"]), json=relabelled)
+    assert r.status_code == 400 and r.json()["detail"]["code"] == "unknown_field"
+
+
+def test_the_intake_switch_is_one_constant(monkeypatch):
+    """S2.12 flips one name: then even a committed goal needs its intake."""
+    from collab.server import policy
+    assert check(_goal(), [SESSION], committed=True)
+    monkeypatch.setattr(policy, "INTAKE_REQUIRED_FOR_COMMITTED_GOALS", True)
+    refused = check(_goal(), [SESSION], committed=True)
+    assert not refused and refused.code == "no_ready_intake"
+
+
+def test_the_approver_signs_the_resulting_policy_not_just_the_patch(
+        client, session, member, signer, clock):
+    """Review F3: a policy.set naming one limit keeps every other key of the
+    CURRENT record, and what the human approves — and the digest binds — is
+    the resulting policy with each change from before to after."""
+    narrowed = {**DEFAULT_SESSION_POLICY,
+                "scope": {"repositories": ["repoA"], "paths_excluded": ["infra/**"]},
+                "needs_human": [*DEFAULT_SESSION_POLICY["needs_human"], "credential_use"]}
+    session["store"].set_policy("shared", set_by="test", body={"policy": narrowed})
+    _enrol(client, session, session["host_token"], signer)
+    clock[0] += 601
+    op = {"op_id": schema.new_op_id(), "kind": "policy.set", "session": "s_test",
+          "expected_revision": 1, "body": {"limits": {"retries_per_task": 3}}}
+    prepared = client.post("/ext/collab/v1/policy/prepare", headers=_headers(session["host_token"]),
+                           json={"op": op})
+    assert prepared.status_code == 200, prepared.text
+    shown = prepared.json()
+    assert shown["changes"] == [{"key": "limits.retries_per_task", "before": 1, "after": 3}]
+    assert shown["result"]["scope"] == narrowed["scope"]
+    review = client.get(f"{APPROVAL}/requests/{shown['request_id']}/review",
+                        headers=_headers(session["host_token"])).json()
+    assert review["review"]["payload"]["changes"] == shown["changes"], \
+        "the approval surface shows what changes"
+    receipt = _approve(client, session["host_token"], signer, shown["request_id"])
+    done = client.post("/ext/collab/v1/policy", headers=_headers(session["host_token"]), json={
+        "op": op, "approval_request_id": shown["request_id"], "receipt": receipt})
+    assert done.status_code == 200, done.text
+    after = session["store"].policy().extra["policy"]
+    assert after["scope"] == narrowed["scope"] and "credential_use" in after["needs_human"]
+    assert after["limits"] == {**DEFAULT_SESSION_POLICY["limits"], "retries_per_task": 3}

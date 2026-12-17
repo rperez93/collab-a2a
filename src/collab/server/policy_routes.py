@@ -103,12 +103,66 @@ def _checked(op_raw: Any, session_id: str, store, user) -> tuple[dict[str, Any],
     return op, current
 
 
-def _approval_operation(op: dict[str, Any], session_id: str) -> dict[str, Any]:
-    """What the human is shown and approves: the exact operation, its digest,
-    and plain words for which revision it replaces."""
+def _result(op: dict[str, Any], current) -> tuple[str, str, dict[str, Any]]:
+    """What the session's policy BECOMES if this operation is applied to
+    `current`: `(mode, orchestrator_id, policy document)`.
+
+    One function for both steps, so what the human approves at prepare and
+    what commit writes are the same computation on the same base — commit
+    refuses unless the policy is still at the revision the approval names.
+
+    A PATCH OF THE CURRENT RECORD, never of the defaults, and one level deep:
+    `{"limits": {"retries_per_task": 3}}` changes that one limit and keeps the
+    others. A shallow merge replaced the whole `limits` (and `scope`,
+    `escalate`) with what the patch named, silently lifting every other limit
+    — review F3's widening. A list (`needs_human`, `stop`, `kinds`, a
+    scope's lists) is replaced whole: naming one is saying what it now is.
+    """
+    base = (current.extra.get("policy") if isinstance(current.extra, dict) else None) \
+        or DEFAULT_SESSION_POLICY
+    body = op["body"]
+    if op["kind"] == "mode.set":
+        mode, orchestrator = body["mode"], body.get("orchestrator") or ""
+        return mode, orchestrator, {**base, "permissions_profile": f"{mode}-v1"}
+    merged = dict(base)
+    for key, value in body.items():
+        if isinstance(value, dict) and isinstance(base.get(key), dict):
+            merged[key] = {**base[key], **value}
+        else:
+            merged[key] = value
+    mode = current.mode if current.mode != "legacy" else "shared"
+    return mode, current.orchestrator_id, validate_layer(merged)
+
+
+def _changes(before: dict[str, Any], after: dict[str, Any], prefix: str = "") -> list[dict[str, Any]]:
+    """Every key whose value changes, as `{key, before, after}`, nested keys
+    dotted — what a person reads to know what they are agreeing to."""
+    out: list[dict[str, Any]] = []
+    for key in sorted(set(before) | set(after)):
+        b, a = before.get(key), after.get(key)
+        if isinstance(b, dict) and isinstance(a, dict):
+            out.extend(_changes(b, a, f"{prefix}{key}."))
+        elif b != a:
+            out.append({"key": f"{prefix}{key}", "before": b, "after": a})
+    return out
+
+
+def _approval_operation(op: dict[str, Any], session_id: str, current) -> dict[str, Any]:
+    """What the human is shown and approves — and what the approval digest is
+    bound to: the operation, AND the policy it produces, AND each key that
+    changes from what it was. Approving the patch alone let a person agree to
+    «retries 3» without seeing that it also opened the scope (review F3); the
+    resulting record is now part of what is signed, so a receipt covers that
+    exact result and no other."""
+    mode, orchestrator, after = _result(op, current)
+    before_doc = (current.extra.get("policy") if isinstance(current.extra, dict) else None) \
+        or DEFAULT_SESSION_POLICY
+    before = {"mode": current.mode, "orchestrator_id": current.orchestrator_id, **before_doc}
+    result = {"mode": mode, "orchestrator_id": orchestrator, **after}
     return {"subject": op["kind"], "destination": f"session {session_id} policy",
             "authority": f"replaces policy revision {op['expected_revision']}",
-            "payload": {"op": op, "op_digest": op_digest(op)}}
+            "payload": {"op": op, "op_digest": op_digest(op),
+                        "result": result, "changes": _changes(before, result)}}
 
 
 def install(app, hub, store, session_id: str, require) -> None:
@@ -117,8 +171,9 @@ def install(app, hub, store, session_id: str, require) -> None:
     async def prepare(request: Request) -> dict[str, Any]:
         user = require(request)
         raw = await read_body(request, limit=MAX_POLICY_BODY)
-        op, _ = await asyncio.to_thread(_checked, (raw or {}).get("op") if isinstance(raw, dict) else None,
-                                        session_id, store, user)
+        op, current = await asyncio.to_thread(
+            _checked, (raw or {}).get("op") if isinstance(raw, dict) else None,
+            session_id, store, user)
         core = app.state.approvals
         token = _token(request)
         keys = await asyncio.to_thread(core.keys, token)
@@ -131,11 +186,13 @@ def install(app, hub, store, session_id: str, require) -> None:
         from .approval_store import Rejected
         try:
             made = await asyncio.to_thread(core.create_request, token, target_id=user.id,
-                                           operation=_approval_operation(op, session_id))
+                                           operation=_approval_operation(op, session_id, current))
         except Rejected as exc:
             raise Refused(exc.status, exc.code) from None
+        shown = _approval_operation(op, session_id, current)["payload"]
         return {"request_id": made["request_id"], "approval_digest": made["digest"],
                 "op_digest": op_digest(op), "expires_at": made["expires_at"],
+                "result": shown["result"], "changes": shown["changes"],
                 "next": "approve it on your strong-approval surface, then POST "
                         f"{EXT_PREFIX}/policy with the op, the request_id and the receipt"}
 
@@ -153,7 +210,7 @@ def install(app, hub, store, session_id: str, require) -> None:
         # THIS request, exactly as `create_request` built it. A receipt
         # approved for anything else — another mode, another revision — has a
         # different digest, and `consume` refuses it.
-        review = challenges.review({**_approval_operation(op, session_id), "api_version": 1,
+        review = challenges.review({**_approval_operation(op, session_id, current), "api_version": 1,
                                     "session_id": session_id, "requester_id": user.id,
                                     "target_id": user.id})
         try:
@@ -163,23 +220,8 @@ def install(app, hub, store, session_id: str, require) -> None:
         except Rejected as exc:
             raise Refused(exc.status, exc.code,
                           "the approval does not cover this exact change") from None
-        body = op["body"]
-        if op["kind"] == "mode.set":
-            mode, orchestrator = body["mode"], body.get("orchestrator") or ""
-            policy_doc = (current.extra.get("policy") if isinstance(current.extra, dict) else None) \
-                or DEFAULT_SESSION_POLICY
-            policy_doc = {**policy_doc, "permissions_profile": f"{mode}-v1"}
-        else:
-            mode = current.mode if current.mode != "legacy" else "shared"
-            orchestrator = current.orchestrator_id
-            # A PATCH OF THE CURRENT RECORD, never of the defaults. Built on
-            # the defaults, a change to one field quietly reset every other:
-            # a paused session came back unpaused (`paused` is not a field of
-            # policy.set — pausing is its own operation) and narrowed limits
-            # came back wide. Only what the operation names changes.
-            base = (current.extra.get("policy") if isinstance(current.extra, dict) else None) \
-                or DEFAULT_SESSION_POLICY
-            policy_doc = validate_layer({**base, **body})
+        # EXACTLY what was approved: the same computation on the same base.
+        mode, orchestrator, policy_doc = _result(op, current)
         try:
             written = await asyncio.to_thread(
                 store.set_policy, mode, orchestrator_id=orchestrator, set_by=user.id,
