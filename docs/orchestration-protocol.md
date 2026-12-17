@@ -76,14 +76,22 @@ permissions is decided on the target machine from its own launch profile.
 
 ## Retrying
 
-The hub keys an operation by session, authenticated issuer and `op_id`, and
-compares a digest of its content.
+An `op_id` is unique within a session. The hub records who issued it and a
+digest of its content, and answers a repeat from that record.
 
 | Sent again | Result |
 |---|---|
-| Same `op_id`, same content | The recorded outcome, returned again. Nothing happens twice |
-| Same `op_id`, different content | Refused. The id says «the request I already made» and the content disagrees |
+| Same `op_id`, same issuer, same content | The recorded outcome, returned again with `"replayed": true`. Nothing happens twice |
+| Same `op_id`, different content | Refused with `op_id_reused`. The id says «the request I already made» and the content disagrees |
+| Same `op_id`, another issuer | Refused with the same `op_id_reused`, so the second issuer learns nothing about the first one's request |
 | New `op_id`, same content | A second deliberate request |
+
+A refusal is definitive: the client must not send that operation again. No
+answer at all – a server error, a dropped connection, a reply that broke a
+bound – is not a refusal, and the client sends the **same** operation again.
+
+The route is `POST /ext/collab/v1/ops`. It accepts at most 32 KiB, enforced
+while the body streams, and waits at most 5 seconds for it.
 
 `ttl_seconds` is left out of the digest, so a client that recomputes the
 remaining lifetime on a retry is still recognised as repeating itself.
@@ -102,6 +110,16 @@ remaining lifetime on a retry is still recognised as repeating itself.
 `uncertain`, `unavailable` and `needs_local_action`. A failure carries a `class`
 (`rate_limit`, `auth`, `missing_cli`, `no_profile`, `denied`, `capacity`,
 `stale_target`, `timeout` and so on) and never the text a program printed.
+
+A status is accepted only from a participant on the machine that owned the
+request when it was committed. Once the request has expired, only the states
+that close it – `failed`, `uncertain`, `unavailable`, `needs_local_action` – are
+still accepted; a late «started» for a request nobody is waiting on is refused.
+
+**Which machine a participant is on is a routing fact, not a security boundary.**
+A participant reports its own machine, so the hub's check keeps honest clients
+from misrouting and proves nothing about a dishonest one. The executing daemon
+checks again, locally, before it acts.
 
 Locally the daemon keeps a journal entry per operation with its own states:
 `queued`, `reserved`, `submitted`, `acknowledged`, `failed` and `uncertain`. It
@@ -161,9 +179,10 @@ What a participant says about itself at join, resume and reconnect, at most
  "share_threads": "work"}
 ```
 
-A peer that publishes no `orchestration` version is an older client. It keeps
-chatting and using the task board, is shown as «no orchestration (older
-client)», and is never sent an operation as an instruction.
+A peer that does not advertise `orchestration` when it joins is an older
+client. It keeps chatting and using the task board, and it is never sent an
+operation: not on the live feed, and not in history, replay or a snapshot. A
+client that rejoins on an older build loses the marker with it.
 
 ## The reasoner exchange
 
