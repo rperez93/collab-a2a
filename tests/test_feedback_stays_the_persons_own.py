@@ -147,3 +147,25 @@ def test_the_dashboard_bang_key_marks_the_newest_event_the_viewer_may_see(tmp_pa
     assert [m["target"] for m in marks] == [{"seq": 10}] and marks[0]["kind"] == "slow"
     assert F.note_of(model.profile.dir, marks[0]["id"])["note"] == "felt stuck"
     assert "recorded slow on seq 10" in viewer.dash.notice
+
+
+def test_a_mark_on_an_operation_event_carries_that_operations_whole_linked_thread(tmp_path):
+    """G7.2's records: everything naming the op – or naming it as parent – on every machine, any time."""
+    from collab.protocol import KIND_OP, Envelope
+    op, child, other = "op_7f3a9c21", "op_84210000", "op_99990000"
+    event = Envelope(seq=1902, ts="2026-12-17T10:00:00+00:00", kind=KIND_OP, sender="me",
+                     body={"op": {"op_id": op, "kind": "launch.request"}})
+    assert F.op_of(event) == op and F.op_of(Envelope(seq=1, kind="chat", text="x")) is None
+    long_ago = time.time() - 6 * 3600                         # far outside any window
+    _trace(tmp_path, [_v2(1, long_ago, op=op, outcome="ok"), _v2(2, long_ago, op=child, parent=op),
+                      _v2(3, long_ago, op=other)])
+    entry = F.record(tmp_path, "slow", seq=1902, op=op)
+    records, _ = F.attach_records(entry, [tmp_path])
+    assert [r["op"] for r in records] == [op, child]
+    text = F.draft(tmp_path, version="2.9.0")
+    assert op in text and child in text and other not in text
+
+
+def test_a_forged_op_is_not_recorded(tmp_path):
+    entry = F.record(tmp_path, "slow", seq=3, op="../../etc/passwd")
+    assert entry["op"] is None

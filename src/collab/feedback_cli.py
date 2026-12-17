@@ -14,12 +14,11 @@ records around each mark passed through `log_export`'s closed vocabularies,
 a redaction preview that names anything in the free text that looks like a
 secret, and the coverage of the records.
 
-WHERE OPERATION RECORDS ATTACH. Today a mark attaches to a hub event by its
-`seq`, or to a time window. Once the station, hub and worker emit linked
-trace records (G7.2), a mark should attach to the OPERATION those records
-name. `attach_records` is the one place that decides which records a mark
-carries: it selects by time window now, and is where selection by op and
-lseq goes. Nothing else needs to change.
+WHERE OPERATION RECORDS ATTACH. A mark attaches to a hub event by its `seq`,
+or to a time window; when the marked event records an operation, the mark
+also names that `op`. `attach_records` is the one place that decides which
+trace records a mark carries: the operation's whole linked thread when there
+is one (G7.2's records), the time window otherwise.
 
 Public surface
 --------------
@@ -99,9 +98,20 @@ def window_from(text: str, now: float) -> tuple[float, float]:
     return at - WINDOW_AROUND, at + WINDOW_AROUND
 
 
+OP_ID = re.compile(r"op_[0-9a-f]{4,32}")
+
+
+def op_of(event: Any) -> str | None:
+    """The operation a hub event records, when it records one (`KIND_OP` bodies carry it)."""
+    body = getattr(event, "body", None) or {}
+    op = body.get("op") if isinstance(body, dict) else None
+    ident = op.get("op_id") if isinstance(op, dict) else None
+    return ident if isinstance(ident, str) and OP_ID.fullmatch(ident) else None
+
+
 def record(directory: Path | str, kind: str, *, seq: int | None = None,
            window: tuple[float, float] | None = None, note: str = "", expected: str = "",
-           now: float | None = None) -> dict[str, Any]:
+           now: float | None = None, op: str | None = None) -> dict[str, Any]:
     """Store one mark. The structured part and the free text go to separate files."""
     if kind not in KINDS:
         raise ValueError(f"feedback is one of {', '.join(KINDS)}")
@@ -113,8 +123,8 @@ def record(directory: Path | str, kind: str, *, seq: int | None = None,
     entry: dict[str, Any] = {"id": "fb_" + secrets.token_hex(6), "at": round(now, 3), "kind": kind,
                              "target": {"seq": seq} if seq is not None
                              else {"window": [round(window[0], 3), round(window[1], 3)]},
-                             # Attached by attach_records once G7.2 records name the operation.
-                             "op": None}
+                             # The operation the marked event records, when it records one.
+                             "op": op if isinstance(op, str) and OP_ID.fullmatch(op) else None}
     note, expected = _clip(note), _clip(expected)
     entry["has_note"] = bool(note or expected)
     base = _dir(directory)
@@ -182,15 +192,23 @@ def attach_records(entry: dict[str, Any], sources: Iterable[Path | str],
                    event_ts: float | None = None) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """THE ONE PLACE that decides which trace records a mark carries.
 
-    Today: the records in the mark's time window – for a window mark, its own;
-    for an event mark, five minutes either side of the event's time, read on
-    each writer's own clock. Once G7.2 emits linked records, select by the
-    operation instead (entry["op"], its parent and children, ordered by
-    `log_report.causal_order`) and keep the window only as a fallback.
+    BY OPERATION when the mark names one (G7.2 emits linked records): every
+    record whose `op`, `parent` or `of` is that operation, in causal order
+    (`log_report.causal_order`) – the whole thread of what happened to it,
+    on every machine whose records are on file, whenever it happened. BY TIME
+    otherwise, or when no record names the operation: the mark's own window,
+    or five minutes either side of the event, on each writer's own clock.
     Everything returned has passed `log_export.read`: allowlisted fields and
     closed vocabularies only.
     """
     from .log_export import read
+    op = entry.get("op")
+    if op:
+        from .log_report import causal_order
+        records, coverage = read(sources)
+        linked = [r for r in records if op in (r.get("op"), r.get("parent"), r.get("of"))]
+        if linked:
+            return causal_order(linked)[:MAX_RECORDS_PER_MARK], coverage
     if "window" in entry.get("target", {}):
         start, end = entry["target"]["window"]
     elif event_ts is not None:
@@ -201,17 +219,26 @@ def attach_records(entry: dict[str, Any], sources: Iterable[Path | str],
     return records[:MAX_RECORDS_PER_MARK], coverage
 
 
-def _event_ts(directory: Path | str, seq: int) -> float | None:
-    """When the marked event happened, from this participant's own inbox – its time, not its words."""
+def _event(directory: Path | str, seq: int) -> Any:
+    """The marked event from this participant's own inbox, or None."""
     try:
         from .client.inbox import Inbox
-        from datetime import datetime
         found = Inbox(Path(directory), readonly=True).after(seq - 1, limit=1)
-        if found and found[0].seq == seq:
-            return datetime.fromisoformat(found[0].ts).timestamp()
-    except Exception:  # noqa: BLE001 – no inbox, no time: the mark's own time is used
+        return found[0] if found and found[0].seq == seq else None
+    except Exception:  # noqa: BLE001 – no inbox: the mark carries its seq alone
         return None
-    return None
+
+
+def _event_ts(directory: Path | str, seq: int) -> float | None:
+    """When the marked event happened – its time, not its words."""
+    event = _event(directory, seq)
+    if event is None:
+        return None
+    try:
+        from datetime import datetime
+        return datetime.fromisoformat(event.ts).timestamp()
+    except (TypeError, ValueError):
+        return None
 
 
 def draft(directory: Path | str, *, sources: Iterable[Path | str] | None = None,
@@ -315,7 +342,8 @@ def run(args: Any, profile: Any, *, out: Callable[[str], None] = print) -> int:
                 out("collab: name the event: --last, --seq N, or --missing \"what you expected\"")
                 return 2
             entry = record(directory, kind, seq=int(seq), note=getattr(args, "note", "") or "",
-                           expected=getattr(args, "expected", "") or "")
+                           expected=getattr(args, "expected", "") or "",
+                           op=op_of(_event(directory, int(seq))))
     except (ValueError, OSError) as exc:
         out(f"collab: {exc}")
         return 1

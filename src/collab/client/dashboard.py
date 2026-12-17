@@ -298,7 +298,9 @@ def feedback(tui, text: str) -> str:
     if kind not in feedback_cli.KINDS:
         return f"feedback is one of {', '.join(feedback_cli.KINDS)} – nothing recorded"
     try:
-        entry = feedback_cli.record(tui.model.profile.dir, kind, seq=tui.dash.feedback_seq, note=note)
+        event = next((e for e in tui.model.events if getattr(e, "seq", None) == tui.dash.feedback_seq), None)
+        entry = feedback_cli.record(tui.model.profile.dir, kind, seq=tui.dash.feedback_seq, note=note,
+                                    op=feedback_cli.op_of(event))
     except (ValueError, OSError) as exc:
         return f"feedback not recorded: {exc}"
     return f"recorded {kind} on seq {tui.dash.feedback_seq} ({entry['id']}) – `collab feedback draft` shows it"

@@ -37,6 +37,19 @@ recorded one (otherwise it says why), and `p` says that pausing assignments is
 not available yet. A direct message between two other participants appears
 nowhere – not its text, its time, its endpoints or its count.
 
+**Feedback where it happens.** `!` opens a feedback line on the newest event
+the dashboard shows you, fixed at that moment: type `helpful`, `slow`,
+`incorrect`, `redundant` or `missed`, optionally followed by your own words,
+and Enter. The mark itself holds only its kind and the event's number – and,
+when the event recorded an operation, that operation, so an issue draft can
+carry the operation's whole linked trace from every machine whose records it
+has. Your words are kept in a private file of their own and never in the
+diagnostic records. The issue draft says «NOT SENT» at the top, shows your
+words as yours, passes the trace records through the same closed
+vocabularies as `collab logs export`, and points out anything in your own
+text that looks like an address, a path or a secret before you share it.
+Nothing is posted.
+
 **Changing the dashboard's layout.** `:` opens a command line at its foot:
 `place <panel> left|right|above|below <target> [n%]`, `move …` with the same
 words, `resize <panel> n%`, `stack <panel> under <target>`, `hide <panel>`,
