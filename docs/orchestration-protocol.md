@@ -23,6 +23,14 @@ evidence is answered `dispute`. Competing cancellations cancel once; the second
 is answered `already_cancelled`. Only a goal's target reports on it
 (`goal.ack`, `goal.progress`, `goal.complete`), and somebody else verifies it.
 
+A revision kept aside as a `conflict` or `dispute` is delivered only to its two
+parties – the participant who sent it and the author of the revision it
+collided with – live, in history, on replay and in the snapshot; the room does
+not see the losing text. A reversal is excused only by evidence no earlier
+revision of that goal has cited: one item excuses one flip. Each participant
+may have at most a hundred edits kept aside; past that its new one is refused
+with `proposal_cap`, and nobody else's is removed to make room.
+
 ## Who does what
 
 - **Anyone may propose.** A human, an agent or a reasoner decides something
