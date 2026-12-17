@@ -233,6 +233,10 @@ def join_session(
     Store(profile.dir).ensure_default()
     from ..telemetry_setup import ensure
     ensure(profile)
+    # Indexed at join as well as at daemon start: `--no-daemon` joins start no
+    # daemon, and must still be found from another terminal (L1.10).
+    from . import workspace
+    workspace.record(profile, source="join")
 
     status = ensure_daemon(profile, follow=follow) if start_daemon else {}
     if pending_goal:

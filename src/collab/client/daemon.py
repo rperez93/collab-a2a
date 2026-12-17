@@ -3031,6 +3031,11 @@ class Daemon:
         # that session beginning, which is exactly when `current` should move.
         self.profile.save()
         self.write_status()
+        # The repository's private session index (L1.10): a new terminal, with
+        # a new agent key, finds this session through it instead of hosting a
+        # second one. Never raises; a failure costs discovery, not the daemon.
+        from . import workspace
+        workspace.record(self.profile, source="daemon")
 
         loop = asyncio.get_running_loop()
         for sig in (signal.SIGTERM, signal.SIGINT):
