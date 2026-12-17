@@ -8882,6 +8882,24 @@ class _CollabParser(argparse.ArgumentParser):
         return parsed, remaining
 
 
+def subcommand_parsers(parser: argparse.ArgumentParser | None = None) -> dict[str, argparse.ArgumentParser]:
+    """Every `collab <command>` and its own parser.
+
+    ONE PLACE THAT KNOWS WHICH ACTION IS THE COMMAND TABLE. Three tests each
+    walked `parser._actions` and took «the action that has choices» to be it,
+    which was true only while no top-level option had choices of its own. The
+    top-level `--terminal {auto,tmux,ghostty,none}` made it false, and they
+    broke one full-suite run apiece — a tuple of values has no `.items()`. The
+    command table is the one action whose choices map a NAME TO A PARSER.
+    """
+    parser = parser or build_parser()
+    for action in parser._actions:
+        choices = getattr(action, "choices", None)
+        if isinstance(choices, dict) and all(isinstance(sub, argparse.ArgumentParser) for sub in choices.values()):
+            return dict(choices)
+    return {}
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = _CollabParser(
         prog="collab",
