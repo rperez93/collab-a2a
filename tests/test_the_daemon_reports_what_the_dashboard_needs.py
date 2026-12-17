@@ -125,4 +125,4 @@ def test_a_daemon_built_without_init_still_writes_the_figures(profile, monkeypat
         out = daemon._dashboard_figures()
     finally:
         inbox.close()
-    assert set(out) == {"pending_for_you", "tunnel", "providers"}
+    assert set(out) == {"pending_for_you", "tunnel", "providers", "diagnostics"}

@@ -667,6 +667,12 @@ class Daemon:
             out["tunnel"] = figures.tunnel(self.profile)
         with contextlib.suppress(Exception):
             out["providers"] = figures.providers(self.profile)
+        # G7.6: what THIS process's diagnostic record failed to keep — queue
+        # drops, writes a full disk refused, records past the day's cap — so
+        # lost coverage is visible while it is happening, not only afterwards
+        # in the `lost`/`dropped` notes the disk takes once it has room.
+        with contextlib.suppress(Exception):
+            out["diagnostics"] = diagnostics.status()
         return out
 
     def _learning_figures(self) -> dict[str, Any]:
