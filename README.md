@@ -140,12 +140,15 @@ here yet is said at the end.
 - **Resuming is safer.** Two resumes started together spawn one hub and end
   with one valid invite; two bare `collab` commands started together make one
   session.
-- **Linked diagnostic traces**, off by default (`diagnostics_trace`): ids,
-  durations and classes, never content, with a size cap per day.
-  `collab logs report` reads them back as outcomes, latencies and ranked
-  findings without a running session or a model, ordering events across
-  machines by their causal links and never by comparing two clocks;
-  `collab logs export` writes them as one bounded file to hand over.
+- **Linked diagnostic traces: the format and the tools, not yet the
+  records.** A trace record holds ids, durations and classes from a closed
+  vocabulary, never content, with a size cap per day. `collab logs report`
+  reads such records back as outcomes, latencies and ranked findings without
+  a running session or a model, ordering events across machines by their
+  causal links and never by comparing two clocks; `collab logs export` writes
+  them as one bounded file to hand over. **In this build nothing emits trace
+  records yet**, so on a real session both commands report that there is
+  nothing on file; `diagnostics_trace` is the switch the emitters will read.
 
 **Changed behaviour to know about before you upgrade:** in sessions created by
 2.5.0, a task is done when verified, not when reported – and a participant

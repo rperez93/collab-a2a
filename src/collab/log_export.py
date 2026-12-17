@@ -91,29 +91,20 @@ ID_SHAPES = {
 #: set safe, so each field may hold only values its writers can emit, and
 #: anything else becomes «other», counted.
 #:
-#: Where the vocabulary lives: in the code when the code has one
-#: (`orchestration_schema`); otherwise in plan section 4.12, which names the
-#: events, stages and decision factors of the trace format but no writer
-#: emits yet – those three sets are marked PLAN below and belong in
-#: `orchestration_schema` beside `TRACE_FIELDS` once a writer exists.
+#: Where the vocabulary lives: in `orchestration_schema`, beside
+#: `TRACE_FIELDS`, so the writer and this reader hold one set. The events,
+#: stages and decision factors there were written from the trace format's
+#: design before any writer emitted a record; a writer that needs a new word
+#: adds it there first.
 from .orchestration_schema import (AGENT_KINDS, DISPATCH_STATES, ERROR_CLASSES, KINDS as OP_KINDS,
-                                   LAUNCH_STATES, WAIT_CLASSES, WAKE_REASONS)
+                                   LAUNCH_STATES, TRACE_EVENTS, TRACE_PROCS,
+                                   TRACE_REASON_FACTORS as REASON_FACTORS, TRACE_STAGES,
+                                   WAIT_CLASSES, WAKE_REASONS)
 
-#: PLAN 4.12: the events its traces use.
-TRACE_EVENTS = frozenset({
-    "intent.received", "schedule.chosen", "op.submitted", "op.recorded", "op.received",
-    "launch.started", "launch.failed", "thread.bound", "goal.recorded", "goal.stored",
-    "goal.submitted", "first_useful", "goal.completed", "wait", "suppressed_duplicate",
-    "first_reply.seen"})
-#: PLAN 4.12: the stages its latency line names, and each event's first part.
-TRACE_STAGES = frozenset({"schedule", "transport", "launch", "goal", "thread", "intent", "op"})
-#: PLAN 4.12: decision factors, recorded as classes («never reasoning text»).
-REASON_FACTORS = frozenset({"capacity_ok", "stale_quota", "no_capacity", "skill_missing", "skill",
-                            "profile"})
 VOCABULARY: dict[str, frozenset[str]] = {
     "event": TRACE_EVENTS,
     "stage": TRACE_STAGES,
-    "proc": frozenset({"hub", "daemon", "station", "dashboard", "worker"}),
+    "proc": TRACE_PROCS,
     "error_class": frozenset(ERROR_CLASSES),
     "wait": frozenset(WAIT_CLASSES),
     "outcome": frozenset({"ok", *LAUNCH_STATES, *DISPATCH_STATES}),

@@ -858,7 +858,8 @@ def _adopt(profile: Any, slot: str, context: Any) -> str:
     stamp = owner.current()
     try:
         StationClient.ensure(profile.session_id, terminal=_as_data(context)).adopt(
-            slot, profile.participant_id, stamp.encode() if stamp is not None else "")
+            slot, profile.participant_id, stamp.encode() if stamp is not None else "",
+            name=str(getattr(profile, "name", "") or ""))      # so a later plan shows who holds it
     except StationError as error:
         # Said, not swallowed: an unrecorded adoption means a later `collab`
         # could plan to launch this slot again beside the agent that fills it.

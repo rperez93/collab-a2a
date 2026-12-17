@@ -514,6 +514,24 @@ TRACE_EXTRA = frozenset({
 TRACE_FIELDS = TRACE_ENVELOPE | frozenset(TRACE_NAMED) | TRACE_EXTRA
 WAIT_CLASSES = ("quota_reset", "clarification", "approval", "provider", "dependency", "tunnel")
 
+#: THE WORDS A TRACE MAY USE. A trace field that is not an id or a number is a
+#: CLASS, and a class is a member of a set written down here — never whatever
+#: string the writer had to hand. An export checked these fields against a
+#: pattern («letters, dots, 80 characters») and a host name, a person's name,
+#: a file name and a short credential all fitted the pattern. A set cannot be
+#: fitted. The writer and the export both read these, so a new event is added
+#: HERE first; until it is, the export shows it as «other», on purpose.
+TRACE_EVENTS = frozenset({
+    "intent.received", "schedule.chosen", "op.submitted", "op.recorded", "op.received",
+    "launch.started", "launch.failed", "thread.bound", "goal.recorded", "goal.stored",
+    "goal.submitted", "first_useful", "goal.completed", "wait", "suppressed_duplicate",
+    "first_reply.seen"})
+TRACE_STAGES = frozenset({"schedule", "transport", "launch", "goal", "thread", "intent", "op"})
+#: Why a scheduling decision went the way it did, as classes — never the reasoning.
+TRACE_REASON_FACTORS = frozenset({"capacity_ok", "stale_quota", "no_capacity", "skill_missing",
+                                  "skill", "profile"})
+TRACE_PROCS = frozenset({"hub", "daemon", "station", "dashboard", "worker"})
+
 # ---- the reasoner exchange: JSON lines over stdio (plan 4.9) ---------------
 
 REASONER_VERSION = 1

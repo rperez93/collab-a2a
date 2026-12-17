@@ -55,8 +55,9 @@ class Station:
                            "state": self.settles_as})
         return {"op_id": op["op_id"], "state": self.state}
 
-    def adopt(self, slot, participant_id, stamp):
+    def adopt(self, slot, participant_id, stamp, *, name="", agent=""):
         self.adopted.append((slot, participant_id))
+        self.adopted_as = name
         return {"slot": slot, "state": "attached"}
 
 
@@ -214,7 +215,7 @@ def test_an_agent_that_starts_collab_takes_its_slot_and_only_the_rest_are_launch
     monkeypatch.setattr(launch_cli.shutil, "which", lambda program: f"/usr/bin/{program}")
     args = argparse.Namespace(bring=None, slot="", agent="", request="", no_tunnel=False, terminal="")
     assert launch_cli.cmd_start(args) == 0
-    assert world.station.adopted == [("codex-1", "p_me")]
+    assert world.station.adopted == [("codex-1", "p_me")] and world.station.adopted_as == "me"
     assert [op["body"]["slot"] for op in world.hub.ops] == ["claude-1"]      # not codex-1, not the on-demand spare
     said = capsys.readouterr().out
     assert "already running" in said and "you are me in slot codex-1" in said and "listening via wake" in said
