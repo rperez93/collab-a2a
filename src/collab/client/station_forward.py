@@ -76,12 +76,15 @@ def status_operation(op: dict[str, Any], result: dict[str, Any]) -> dict[str, An
     body: dict[str, Any] = {"of": op["op_id"], "state": result.get("state") or "failed"}
     if body["state"] not in schema.LAUNCH_STATES:
         body["state"] = "reserved" if body["state"] in IN_FLIGHT else "failed"
-    if result.get("participant_id"):
+    # ONE BODY PER (request, state). The op_id is derived from the two, so a
+    # second report of the same state with a different body — a participant
+    # id learned between two polls — would be `op_id_reused` at the hub. So
+    # each state carries only what that state settles: in flight, nothing
+    # more; joined, who; an ending, its class. Never free text that can vary.
+    if body["state"] in ("joined", "started") and result.get("participant_id"):
         body["participant"] = str(result["participant_id"])
-    if result.get("class") in schema.ERROR_CLASSES:
+    if body["state"] not in ("reserved", "started", "joined") and result.get("class") in schema.ERROR_CLASSES:
         body["class"] = result["class"]
-    if result.get("detail"):
-        body["detail"] = str(result["detail"])[:200]
     return schema.validate({"op_id": status_op_id(op["op_id"], body["state"]),
                             "kind": STATUS_OF[op["kind"]], "session": op["session"],
                             "body": body}, enabled_only=True)
@@ -142,6 +145,10 @@ def _submit(profile, status: dict[str, Any]) -> bool:
                 hub.submit_op(status)
             return True
         except OpRefused as exc:
+            if exc.code == "op_id_reused":
+                # Our own derived id: an earlier submit of this state landed
+                # and its answer was lost. It is recorded; do not retry it.
+                return True
             logger.warning("the hub refused a %s (%s)", status["kind"], exc.code)
             return False
         except (HubError, OSError) as exc:
@@ -163,14 +170,24 @@ def _report(profile, op: dict[str, Any], result: dict[str, Any]) -> None:
                 _update(profile, lambda d: d["reported"].__setitem__(op["op_id"], state))
         brief = op["body"].get("brief") or ""
         target = result.get("participant_id") or ""
-        if (brief and target and state == "joined"
+        # Only to an agent THIS request launched or woke: an «already running»
+        # answer to a launch caused nothing, and a brief landing on the agent
+        # already in the slot would read as though it had (L7). The person is
+        # told it was already running; `collab send --to` reaches it.
+        caused = not (op["kind"] == "launch.request" and result.get("already_running"))
+        if (brief and target and state == "joined" and caused
                 and op["op_id"] not in _load(profile)["briefed"]):
             # As a direct message, so the target's existing waker types its
             # one pointer line. No new typing code anywhere.
             try:
+                # THE HUB'S DELIVERY KEY makes this exactly-once at the hub:
+                # `Store.append_once` records one event per (sender, key), so a
+                # crash between the hub accepting it and the remember below,
+                # and the replay after it, still leaves ONE message.
                 with HubClient(profile.url, profile.token) as hub:
                     hub.send(Envelope(kind=KIND_CHAT, text=brief, sender=profile.name,
-                                      to=result.get("name") or None, to_id=target))
+                                      to=result.get("name") or None, to_id=target,
+                                      body={"collab_worker_delivery": f"brief:{op['op_id']}"}))
                 _update(profile, lambda d: d["briefed"].append(op["op_id"]))
             except (HubError, OSError, ValueError) as exc:
                 logger.warning("the brief for %s was not delivered (%s)", op["op_id"],

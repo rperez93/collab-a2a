@@ -265,3 +265,98 @@ def test_the_session_policy_handed_to_the_station_is_read_once_per_revision(prof
     assert station_forward._session_policy(profile) == {"revision": 2, "doc": {"paused": True}}
     assert station_forward._session_policy(profile)["revision"] == 2
     assert reads == ["/ext/collab/v1/policy"], "an unchanged revision was read again"
+
+
+def test_a_status_the_hub_already_holds_is_recorded_not_retried(profile, monkeypatch):
+    """L6: an earlier submit of this state landed and its answer was lost; the
+    hub now says `op_id_reused` for OUR derived id. That is «recorded» — not a
+    warning every half second for two minutes."""
+    from collab.client.hub_client import OpRefused
+    calls = []
+
+    class ReusedHub:
+        def __init__(self, url, token):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def submit_op(self, op):
+            calls.append(op)
+            raise OpRefused(409, "op_id_reused")
+
+    monkeypatch.setattr("collab.client.hub_client.HubClient", ReusedHub)
+    op = _launch(brief="")
+    station_forward._report(profile, op, {"state": "reserved"})
+    station_forward._report(profile, op, {"state": "reserved"})
+    assert len(calls) == 1 and station_forward._load(profile)["reported"][op["op_id"]] == "reserved"
+
+
+def test_one_state_always_has_one_body(profile):
+    """L6: the body for (request, state) cannot vary between polls."""
+    op = _launch(brief="")
+    early = station_forward.status_operation(op, {"state": "reserved"})
+    later = station_forward.status_operation(op, {"state": "reserved", "participant_id": "p_x",
+                                                  "name": "x", "detail": "enrolling"})
+    assert early == later
+
+
+def test_a_launch_that_found_its_slot_running_does_not_hand_over_the_brief(profile, hub):
+    """L7: the agent already in the slot did not come from this request."""
+    op = _launch(brief="do the thing")
+    station_forward._report(profile, op, {"state": "joined", "participant_id": "p_old",
+                                          "already_running": True, "detail": "already running"})
+    assert hub["sent"] == []
+
+
+def test_the_brief_carries_the_hubs_delivery_key(profile, hub):
+    op = _launch(brief="do the thing")
+    station_forward._report(profile, op, {"state": "joined", "participant_id": "p_new", "name": "n"})
+    (sent,) = hub["sent"]
+    assert sent.body == {"collab_worker_delivery": f"brief:{op['op_id']}"}
+
+
+def test_a_crash_between_sending_the_brief_and_remembering_it_still_delivers_once(
+        live_server, tmp_path, monkeypatch):
+    """The crash point: the hub accepted the brief, the process died before it
+    wrote that down, and the replay sends it again. The hub's delivery key
+    (`Store.append_once`, per sender) keeps it one event."""
+    import httpx
+    from collab.client.hub_client import HubClient
+
+    def join(name):
+        with httpx.Client(base_url=live_server["base"]) as http:
+            return http.post("/ext/collab/v1/join", json={
+                "protocol_major": 2, "version": "2.0.0", "invite": live_server["invite"],
+                "name": name}).json()
+
+    issuer, target = join("issuer"), join("target")
+    p = SessionProfile(session_id=live_server.get("session_id", "s_live"), url=live_server["base"],
+                       name="issuer", host_name="h", token=issuer["token"], home=str(tmp_path / "i"),
+                       participant_id=issuer["id"])
+    p.save(make_current=False)
+    op = {**_launch(brief="exactly once please"), "session": p.session_id}
+    real_update = station_forward._update
+    crashed = {"done": False}
+
+    def crash_once(profile, change):
+        probe = {"cursor": 0, "briefed": [], "watching": {}, "reported": {}}
+        change(probe)
+        if probe["briefed"] and not crashed["done"]:   # the remember-the-brief write
+            crashed["done"] = True
+            raise RuntimeError("killed between send and remember")
+        return real_update(profile, change)
+
+    monkeypatch.setattr(station_forward, "_update", crash_once)
+    monkeypatch.setattr(station_forward, "_submit", lambda profile, status: True)
+    result = {"state": "joined", "participant_id": target["id"], "name": "target"}
+    with pytest.raises(RuntimeError):
+        station_forward._report(p, op, result)
+    assert crashed["done"], "the crash point was never reached"
+    station_forward._report(p, op, result)                      # the replay after the restart
+    with HubClient(live_server["base"], target["token"]) as hub:
+        texts = [e.text for e in hub.history(limit=200)]
+    assert texts.count("exactly once please") == 1

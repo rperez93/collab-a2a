@@ -295,11 +295,21 @@ def _wake(participant, op_id=None):
             "target": {"participant": participant}, "body": {"reason": "direct"}}
 
 
-def test_waking_a_running_slot_starts_nothing(station):
+def test_waking_a_running_slot_starts_nothing(station, monkeypatch):
     _execute(station, _launch({"slot": "builder"}))
+    monkeypatch.setattr(station_mod, "_listener_running", lambda home, sid: True)
     result = _execute(station, _wake("p_builder"))
     assert result["state"] == "joined" and "direct message" in result["detail"]
     assert len(station.fake.opened) == 1
+
+
+def test_a_running_agent_whose_listener_is_stopped_is_unavailable_not_delivered(station):
+    """End-to-end 8c: the brief travels as a direct message that the target's
+    own listener turns into a wake. Its CLI running says nothing about that:
+    with the listener stopped the answer is `unavailable`, and why."""
+    _execute(station, _launch({"slot": "builder"}))
+    result = _execute(station, _wake("p_builder"))
+    assert result["state"] == "unavailable" and "listener is stopped" in result["detail"]
 
 
 def test_waking_a_stopped_slot_needs_local_action_unless_its_profile_allows_it(station, monkeypatch):
@@ -582,3 +592,154 @@ def test_an_unreadable_layer_is_a_refusal_never_an_open_door(station):
     (station.dir / "policy-local.json").write_text('{"kinds": "everything"}')
     result = _execute(station, _launch({"slot": "builder"}))
     assert result["detail"].startswith("layer_unreadable:") and station.fake.opened == []
+
+
+# --- the end-to-end faults and L6–L8 -------------------------------------------------
+
+TMUX_A = {"backend": "tmux", "decision": "tmux", "reason": "a", "automation": True, "stop": False,
+          "socket": "/tmp/collab-test-server-a", "pane": "%1"}
+TMUX_B = {**TMUX_A, "reason": "b", "socket": "/tmp/collab-test-server-b"}
+NONE = {"backend": "none", "decision": "unknown", "reason": "no terminal", "automation": False,
+        "stop": False, "socket": None, "pane": None}
+
+
+def test_the_terminal_is_remembered_across_a_restart_and_never_replaced_by_none(tmp_path):
+    """C: a station restarted by a daemon or a terminal-less caller is not
+    blind; a «none» verdict never replaces a drivable terminal."""
+    st = station_mod.Station("s_term")
+    assert st.set_terminal(TMUX_A)[1] == "recorded"
+    assert st.set_terminal(NONE)[0] == TMUX_A
+    assert st.set_terminal(None)[0] == TMUX_A
+    again = station_mod.Station("s_term")
+    assert again._load_terminal() == TMUX_A
+
+
+def test_a_second_terminal_does_not_take_over_while_the_first_holds_live_slots(station):
+    """L8: a `collab bring` typed in another tmux server must not become the
+    terminal the station's existing windows are reaped and arranged through."""
+    import subprocess as sp
+    child = sp.Popen(["sleep", "60"])
+    try:
+        station.set_terminal(TMUX_A)
+        station.slots.put("builder", {"started_by": "station", "stamp": stamp_for(child.pid).encode(),
+                                      "window": {"backend": "tmux", "socket": TMUX_A["socket"]}})
+        kept, why = station.set_terminal(TMUX_B)
+        assert kept == TMUX_A and "builder" in why
+        child.kill(); child.wait()
+        assert station.set_terminal(TMUX_B)[0] == TMUX_B
+    finally:
+        if child.poll() is None:
+            child.kill(); child.wait()
+
+
+def test_status_degrades_when_the_journal_cannot_be_read(station, monkeypatch):
+    """Observation 5: a read-only journal made `status()` itself fail, at the
+    one moment a person most needs to read it."""
+    def broken():
+        raise OSError("read-only file system")
+    monkeypatch.setattr(station.journal, "uncertain", broken)
+    status = station.status()
+    assert status["journal_error"] == "OSError" and status["state"] == "live"
+
+
+def test_a_refusal_is_answered_at_once_and_shown_on_the_slot(station):
+    """Observation 4: a disabled slot is refused definitively, not `reserved`,
+    and the refusal is where the launcher and the dashboard look."""
+    op = _launch({"slot": "off"})
+    reply = _execute(station, op, wait=False)
+    assert (reply["state"], reply["class"]) == ("failed", "denied")
+    (row,) = [r for r in station.status()["slots"] if r["slot"] == "off"]
+    assert (row["state"], row["class"], row["op_id"]) == ("failed", "denied", op["op_id"])
+
+
+def test_an_already_running_answer_says_so(station):
+    """L7: the immediate answer for a filled slot is marked, so the forwarder
+    does not hand this request's brief to the agent already there."""
+    _execute(station, _launch({"slot": "builder"}))
+    again = _execute(station, _launch({"slot": "builder", "brief": "do X"}))
+    assert again["already_running"] is True and again["state"] == "joined"
+
+
+def _fake_listener(home, session_id):
+    """A process that looks like a participant daemon for `home`, with its pid file."""
+    import subprocess as sp
+    import sys
+    from collab.client.daemon_files import DaemonPaths
+    child = sp.Popen([sys.executable, "-c", "import time; time.sleep(120)", "collab.daemon_main"],
+                     env={**os.environ, "COLLAB_HOME": str(home)})
+    paths = DaemonPaths(Path(home) / "sessions" / session_id)
+    paths.root.mkdir(parents=True, exist_ok=True)
+    import time as clock
+    deadline = clock.monotonic() + 5
+    while not stamp_for(child.pid).started and clock.monotonic() < deadline:
+        clock.sleep(0.02)
+    paths.pid.write_text(stamp_for(child.pid).text())
+    return child
+
+
+def test_a_listener_left_by_a_crashed_enrolment_is_stopped_on_restart(station, tmp_path):
+    """End-to-end 5d: the enrolling join survives a SIGKILLed station (its own
+    process group) and leaves a kept listener for an agent never started. The
+    restarted station finds the home in the journal's receipt and stops it."""
+    home = tmp_path / "state" / "agents" / "station-x" / ".collab"
+    child = _fake_listener(home, SESSION)
+    try:
+        op = _launch({"slot": "builder"})
+        digest = schema.digest(schema.validate(op, enabled_only=True))
+        station.journal.reserve(op["op_id"], digest)
+        station.journal.mark(op["op_id"], "submitted", receipt={"slot": "builder", "home": str(home)})
+        station.journal.mark(op["op_id"], "uncertain")
+        station.slots.put("builder", {"state": "reserved", "op_id": op["op_id"], "started_by": "station",
+                                      "home": str(home), "stage": "enrolling"})
+        assert station_mod._listener_running(str(home), SESSION)
+        assert station_mod.stop_orphan_listeners(station) == ["builder"]
+        child.wait(timeout=5)
+        assert not station_mod._listener_running(str(home), SESSION)
+    finally:
+        if child.poll() is None:
+            child.kill(); child.wait()
+
+
+def test_a_listener_whose_agent_runs_is_not_an_orphan(station, tmp_path):
+    import subprocess as sp
+    home = tmp_path / "state" / "agents" / "station-y" / ".collab"
+    child = _fake_listener(home, SESSION)
+    agent = sp.Popen(["sleep", "60"])
+    try:
+        station.slots.put("builder", {"state": "joined", "started_by": "station", "home": str(home),
+                                      "stamp": stamp_for(agent.pid).encode()})
+        assert station_mod.stop_orphan_listeners(station) == []
+        assert child.poll() is None
+    finally:
+        for proc in (child, agent):
+            proc.kill(); proc.wait()
+
+
+def test_a_listener_that_is_not_a_collab_daemon_for_that_home_is_never_signalled(station, tmp_path):
+    """The pid file is a claim; the process's argv and COLLAB_HOME decide."""
+    import subprocess as sp
+    from collab.client.daemon_files import DaemonPaths
+    home = tmp_path / "state" / "agents" / "station-z" / ".collab"
+    stranger = sp.Popen(["sleep", "60"])
+    try:
+        paths = DaemonPaths(home / "sessions" / SESSION)
+        paths.root.mkdir(parents=True, exist_ok=True)
+        import time as clock
+        clock.sleep(0.1)
+        paths.pid.write_text(stamp_for(stranger.pid).text())
+        station.slots.put("builder", {"state": "failed", "started_by": "station", "home": str(home)})
+        assert station_mod.stop_orphan_listeners(station) == []
+        assert stranger.poll() is None
+    finally:
+        stranger.kill(); stranger.wait()
+
+
+def test_a_refused_request_is_checked_again_when_retried(station, monkeypatch):
+    """8c's retry: the refusal started nothing, so the SAME request asked again
+    after the listener is back is checked again — and runs. A request whose
+    effect began is never re-run this way."""
+    _execute(station, _launch({"slot": "builder"}))
+    wake = _wake("p_builder")
+    assert _execute(station, wake)["state"] == "unavailable"
+    monkeypatch.setattr(station_mod, "_listener_running", lambda home, sid: True)
+    assert _execute(station, wake)["state"] == "joined"

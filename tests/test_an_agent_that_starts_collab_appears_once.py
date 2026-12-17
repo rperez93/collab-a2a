@@ -401,13 +401,16 @@ def test_5_a_brought_teammate_appears_once_and_a_repeated_request_starts_nothing
     team.facts["roster4"] = roster
 
 
-@pytest.mark.xfail(strict=True, reason="brief on launch.request is not delivered: station._launch never "
-                                        "reads op.body.brief (reported to the lead)")
 def test_5b_the_brought_teammates_brief_is_delivered_once(team):
-    """The brief given to `collab bring` reaches the new agent exactly once."""
+    """The brief given to `collab bring` reaches the new agent exactly once.
+
+    Counted as MESSAGES: the request's own op event also carries the brief in
+    its body and is visible to every participant that reads operations, so the
+    text appears there too — that is the request, not a delivery."""
     helper_pid = int(team.marked()["helper"]["pid"])
-    team.wait(lambda: "check T1" in team.stub_logs().get(helper_pid, ""), "the brief in the helper's pane", 15)
-    assert team.stub_logs()[helper_pid].count("check T1") == 1
+    delivered = '"text": "brief: check T1"'
+    team.wait(lambda: delivered in team.stub_logs().get(helper_pid, ""), "the brief in the helper's pane", 15)
+    assert team.stub_logs()[helper_pid].count(delivered) == 1
 
 
 def test_5c_a_station_killed_mid_launch_leaves_an_uncertain_operation_that_is_never_replayed(team):
@@ -440,9 +443,6 @@ def test_5c_a_station_killed_mid_launch_leaves_an_uncertain_operation_that_is_ne
     assert "spare" not in team.marked() and ("uncertain" in again.stdout or "failed" in again.stdout)
 
 
-@pytest.mark.xfail(strict=True, reason="a station SIGKILLed mid-enrolment leaves the half-enrolled "
-                                        "participant's listener running; the restarted station does not know it "
-                                        "and nothing stops it (reported to the lead)")
 def test_5d_a_launch_cut_short_by_a_crash_leaves_no_orphan_daemon(team):
     """Whatever the crash interrupted, no listener is left running for a launch that never completed."""
     spare = str(team.facts["spare_home"]).encode()
@@ -524,10 +524,6 @@ def test_8b_waking_a_stopped_agent_whose_profile_forbids_an_unattended_start_sta
     assert sorted(team.panes()) == before[0] and "helper" not in team.marked()
 
 
-@pytest.mark.xfail(strict=True, reason="a wake for a participant whose listener is stopped answers «joined – "
-                                        "running; the brief arrives as a direct message»: the station checks the "
-                                        "CLI's stamp, not the daemon, so nothing says it cannot be delivered "
-                                        "(reported to the lead)")
 def test_8c_an_offline_daemon_is_reported_unavailable_with_the_retry_it_offers(team):
     """The reviewer's listener is stopped: a wake for it is not «delivered» – it says unavailable and how to retry."""
     home, session = _home_of(team, "reviewer")
