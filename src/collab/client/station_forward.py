@@ -269,6 +269,29 @@ def forward(profile, op: dict[str, Any], issuer: str, *, hub_seq: int | None = N
 
 LEGACY = {"legacy": True}
 
+#: How old the daemon's snapshot may be for its policy mode and revision to be
+#: trusted without asking the hub: the roster's own staleness bound
+#: (`participant_stale_after`, default 30 s), against which the daemon refreshes
+#: the snapshot every `participant_refresh_interval` (default 3 s). A snapshot
+#: older than that is a daemon that has stopped refreshing — offline, or its
+#: hub gone — and its word about the policy is no longer current.
+def _fresh(fetched_at: Any, *, now: float | None = None) -> bool:
+    import time as clock
+    try:
+        from ..runtime_settings import get
+        bound = float(get("participant_stale_after"))
+    except Exception:                                         # noqa: BLE001
+        bound = 30.0
+    try:
+        age = (clock.time() if now is None else now) - float(fetched_at)
+    except (TypeError, ValueError):
+        return False
+    return 0 <= age <= bound
+
+
+#: Profiles whose session the hub itself has said is legacy, in this process.
+_legacy_confirmed: set[str] = set()
+
 
 def session_policy(profile) -> dict[str, Any]:
     """The hub's current session policy for the station's re-check. THREE answers:
@@ -293,17 +316,22 @@ def session_policy(profile) -> dict[str, Any]:
     from ..server.policy import DEFAULT_SESSION_POLICY
     from .daemon_files import DaemonPaths
     root = DaemonPaths(profile.dir).root
-    mode, revision = None, None
+    mode, revision, fresh = None, None, False
     try:
         snapshot = json.loads((root / "snapshot.json").read_text())
         if isinstance(snapshot, dict):
             mode, revision = snapshot.get("mode"), snapshot.get("policy_revision")
+            fresh = _fresh(snapshot.get("fetched_at"))
     except (OSError, ValueError):
         pass
-    if mode == "legacy":
+    # A STALE SNAPSHOT DECIDES NOTHING (review P2). Its mode and revision are
+    # trusted only while it is fresh; otherwise the hub is asked, and if it
+    # cannot be, the answer is «unreadable» — never legacy, never the cache.
+    key = str(profile.dir)
+    if fresh and mode == "legacy" and key in _legacy_confirmed:
         return dict(LEGACY)
     kept = root / "session-policy.json"
-    if mode is not None and isinstance(revision, int):
+    if fresh and mode not in (None, "legacy") and isinstance(revision, int):
         try:
             cached = json.loads(kept.read_text())
             if isinstance(cached, dict) and cached.get("revision") == revision and "doc" in cached:
@@ -321,7 +349,11 @@ def session_policy(profile) -> dict[str, Any]:
         return {"unreadable": f"the session policy could not be read ({type(exc).__name__})",
                 **({"revision": revision} if isinstance(revision, int) else {})}
     if answer.get("mode") == "legacy":
+        # CONFIRMED by the hub, once per process: a session can leave legacy
+        # and never return, so a «legacy» snapshot alone is never enough.
+        _legacy_confirmed.add(key)
         return dict(LEGACY)
+    _legacy_confirmed.discard(key)
     try:
         current_revision = int(answer.get("revision") or 0)
     except (TypeError, ValueError):

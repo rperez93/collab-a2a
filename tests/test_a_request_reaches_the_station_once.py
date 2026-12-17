@@ -234,15 +234,8 @@ def test_a_daemon_built_without_init_catches_up_on_its_own_request(profile, monk
     assert seen == [7]
 
 
-def test_the_session_policy_handed_to_the_station_is_read_once_per_revision(profile, monkeypatch):
-    """S2.9: the station checks the hub's CURRENT policy. The snapshot carries
-    the revision; the record is read only when that revision moved, and a
-    legacy session hands over none."""
-    import json as _json
-    from collab.client.daemon_files import DaemonPaths
-    root = DaemonPaths(profile.dir).root
-    root.mkdir(parents=True, exist_ok=True)
-    reads = []
+def _policy_hub(monkeypatch, answers, reads):
+    from collab.client.hub_client import HubError
 
     class PolicyHub:
         def __init__(self, url, token):
@@ -256,16 +249,65 @@ def test_the_session_policy_handed_to_the_station_is_read_once_per_revision(prof
 
         def _bounded_get(self, path, **kwargs):
             reads.append(path)
-            return {"revision": 2, "mode": "shared", "policy": {"paused": True}}
+            if answers["value"] is None:
+                raise HubError("no answer")
+            return answers["value"]
 
     monkeypatch.setattr("collab.client.hub_client.HubClient", PolicyHub)
-    (root / "snapshot.json").write_text(_json.dumps({"mode": "legacy", "policy_revision": 0}))
-    assert station_forward._session_policy(profile) == {"legacy": True} and reads == []
-    (root / "snapshot.json").write_text(_json.dumps({"mode": "shared", "policy_revision": 2}))
-    assert station_forward._session_policy(profile) == {"revision": 2, "doc": {"paused": True}}
-    assert station_forward._session_policy(profile)["revision"] == 2
-    assert reads == ["/ext/collab/v1/policy"], "an unchanged revision was read again"
 
+
+def _snapshot(profile, mode, revision, *, age=0.0):
+    import json as _json
+    from collab.client.daemon_files import DaemonPaths
+    root = DaemonPaths(profile.dir).root
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "snapshot.json").write_text(_json.dumps(
+        {"mode": mode, "policy_revision": revision, "fetched_at": time.time() - age}))
+
+
+def test_the_session_policy_handed_to_the_station_is_read_once_per_revision(profile, monkeypatch):
+    """A FRESH snapshot at the cached revision is used without a request; a
+    moved revision reads the record once."""
+    reads, answers = [], {"value": {"revision": 2, "mode": "shared", "policy": {"paused": True}}}
+    _policy_hub(monkeypatch, answers, reads)
+    _snapshot(profile, "shared", 2)
+    assert station_forward.session_policy(profile) == {"revision": 2, "doc": {"paused": True}}
+    assert station_forward.session_policy(profile)["revision"] == 2
+    assert reads == ["/ext/collab/v1/policy"], "a fresh snapshot at the cached revision asked again"
+
+
+def test_a_stale_legacy_snapshot_asks_the_hub_which_may_say_otherwise(profile, monkeypatch):
+    """P2 (a): the session gained a mode while the daemon was offline. Its
+    stale «legacy» snapshot decides nothing; the hub's moded answer does."""
+    station_forward._legacy_confirmed.discard(str(profile.dir))
+    reads, answers = [], {"value": {"revision": 1, "mode": "shared", "policy": {"paused": True}}}
+    _policy_hub(monkeypatch, answers, reads)
+    _snapshot(profile, "legacy", 0, age=3600)
+    assert station_forward.session_policy(profile) == {"revision": 1, "doc": {"paused": True}}
+
+
+def test_a_stale_snapshot_with_an_unreachable_hub_is_unreadable_never_the_cache(profile, monkeypatch):
+    """P2 (b): a superseded cached record must not outlive its revision while
+    the daemon is offline; with no fresh snapshot and no hub, it is unreadable."""
+    reads, answers = [], {"value": {"revision": 3, "mode": "shared", "policy": {}}}
+    _policy_hub(monkeypatch, answers, reads)
+    _snapshot(profile, "shared", 3)
+    assert station_forward.session_policy(profile)["revision"] == 3        # the cache is written
+    _snapshot(profile, "shared", 3, age=3600)
+    answers["value"] = None
+    assert "unreadable" in station_forward.session_policy(profile)
+    _snapshot(profile, "legacy", 0, age=3600)
+    assert "unreadable" in station_forward.session_policy(profile)
+
+
+def test_legacy_is_confirmed_by_the_hub_once_then_a_fresh_snapshot_suffices(profile, monkeypatch):
+    station_forward._legacy_confirmed.discard(str(profile.dir))
+    reads, answers = [], {"value": {"revision": 0, "mode": "legacy", "policy": None}}
+    _policy_hub(monkeypatch, answers, reads)
+    _snapshot(profile, "legacy", 0)
+    assert station_forward.session_policy(profile) == {"legacy": True}
+    assert station_forward.session_policy(profile) == {"legacy": True}
+    assert len(reads) == 1, "legacy was asked of the hub more than once with a fresh snapshot"
 
 def test_a_status_the_hub_already_holds_is_recorded_not_retried(profile, monkeypatch):
     """L6: an earlier submit of this state landed and its answer was lost; the
