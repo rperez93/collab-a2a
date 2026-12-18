@@ -549,11 +549,6 @@ def test_13b_the_answer_with_the_hub_down_says_the_request_stays_queued(world):
 
 # ---- 14. a recovered worker does not answer what the agent already read (R1) -----------------
 
-@pytest.mark.xfail(strict=True, reason=(
-    "PRODUCT (R1), fixed on collab-next-daemon (2aa463f6), not yet merged: only the wake path "
-    "moves a released worker's cursor, so a message the agent read by `collab recv` is answered "
-    "again by the recovered worker – «worker-answer:first-…» reached the peer. Remove this marker "
-    "with the merge; with 2aa463f6 merged in, the case passed twice"))
 def test_14_a_recovered_worker_does_not_answer_a_message_the_agent_already_read(tmp_path_factory):
     """Catches R1: a participant that reads by `collab recv` – the route of an agent
     following with `collab listen`, no wake armed – whose worker failed until it let

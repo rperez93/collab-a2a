@@ -247,6 +247,22 @@ def test_a_new_intake_may_name_its_own_id_and_the_draft_it_replaces():
     assert schema.validate(op)["body"]["supersedes"]["id"] == "in_1"
 
 
+def test_a_goal_is_released_by_naming_it_and_its_revision():
+    """A goal changes hands only after its holder lets go; the release names what is being let go."""
+    op = {"op_id": schema.new_op_id(), "kind": "goal.release", "session": "s_test",
+          "body": {"goal_id": "g_1", "revision": 2, "reason": "handing over before leave"}}
+    assert schema.validate(op)["body"]["revision"] == 2
+    assert schema.KINDS["goal.release"].actor == "target"
+    for missing in ("goal_id", "revision"):
+        body = {key: value for key, value in op["body"].items() if key != missing}
+        with pytest.raises(schema.Invalid):
+            schema.validate({**op, "op_id": schema.new_op_id(), "body": body})
+    # Defined, and refused by this build until the hub applies it.
+    if "goal.release" not in schema.ENABLED:
+        with pytest.raises(schema.Invalid):
+            schema.validate(op, enabled_only=True)
+
+
 def test_an_operation_has_a_ceiling_and_a_lifetime():
     """Evidence travels as a pointer; an operation that needs megabytes is something else."""
     op = copy.deepcopy(WAKE)

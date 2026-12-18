@@ -307,6 +307,12 @@ KINDS: dict[str, Spec] = {
     "goal.complete": Spec(_body({"goal_id": ident, "revision": REVISION,
                                  "evidence": many(EVIDENCE, 16)},
                                 ("goal_id", "revision", "evidence")), actor="target"),
+    # THE ASSIGNEE LETS GO. A goal changes hands only after whoever holds it
+    # has released it, or has been removed; without a way to say «released»,
+    # the only way to move one was to take it from somebody still working.
+    # Not enabled until the hub applies it (`ENABLED`).
+    "goal.release": Spec(_body({"goal_id": ident, "revision": REVISION, "reason": text(300)},
+                               ("goal_id", "revision")), actor="target"),
     "goal.verify": Spec(_body({"goal_id": ident, "revision": REVISION,
                                "result": choice("verified", "rejected"),
                                "evidence": many(EVIDENCE, 16), "note": text(500)},

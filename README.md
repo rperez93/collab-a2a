@@ -194,6 +194,12 @@ here yet is said at the end.
   this machine's station's. Goal, review and scheduling records follow with
   those features.
 
+**Goals now need an answered request.** In a session created by 2.5.0, a
+goal is set or changed only from a request its requester has answered for (an
+intake that its handler marked ready); goals set before that rule stay, and
+can still be reported, verified and cancelled, but changing one needs a ready
+intake.
+
 **Changed behaviour to know about before you upgrade:** in sessions created by
 2.5.0, a task is done when verified, not when reported – and a participant
 still on 2.0–2.4 can report but has no `verify`, so somebody on 2.5 closes it; a worker on another

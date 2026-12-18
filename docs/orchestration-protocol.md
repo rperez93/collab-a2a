@@ -311,6 +311,7 @@ A line is at most 64 KiB, a whole reply at most 256 KiB, and a turn at most
 | Intake | `intake.create`, `intake.claim`, `intake.clarify`, `intake.respond`, `intake.ready`, `intake.cancel` | The requester and its one handler; private to them |
 | Goals | `goal.set`, `goal.revise`, `goal.cancel`, `goal.verify` | Any participant within policy |
 | | `goal.ack`, `goal.progress`, `goal.complete` | The target machine's daemon |
+| | `goal.release` | The goal's current assignee – it lets the goal go, so it can be given to somebody else (not accepted by this build yet) |
 | Tasks | `task.propose`, `task.claim`, `task.update`, `task.report`, `task.verify`, `task.release`, `task.handoff`, `task.cancel` | Per the permissions of the session's mode |
 | Review | `checkpoint.promise`, `review.assign`, `review.finding`, `followup.sent`, `recovery.attempt` | Daemons, one current handler per condition |
 | Decisions | `decision.record`, `decision.reopen` | The selected eligible peer |
