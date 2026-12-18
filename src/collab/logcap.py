@@ -83,9 +83,16 @@ CHECK_FASTEST = 0.1
 HEADROOM_SHARE = 0.5
 
 #: A trim keeps re-reading what arrived during its own copy until a round
-#: brings in less than this, so the bytes lost to the truncate are at most one
-#: small read's worth. Bounded at `LATE_ROUNDS` so a writer faster than the
-#: copy cannot keep a trim running for ever.
+#: brings in less than this. WHEN A ROUND DOES, the bytes lost to the truncate
+#: are what a writer appends between that last read and the truncate — one
+#: `fstat` and a syscall apart, a line or so (one line in three runs of the
+#: slow-fsync test). WHEN THE ROUNDS RUN OUT instead — a writer appending
+#: LATE_ENOUGH or more in each of `LATE_ROUNDS` rounds — everything past the
+#: fifth round is lost: a probe measured 72 KB against this 64 KiB. That is
+#: the bound's price: a writer faster than the copy cannot keep a trim running
+#: for ever. Only a process writing the file directly can lose lines this
+#: way; collab's own writers go through `CappedFile`, which trims under the
+#: lock it writes under.
 LATE_ENOUGH = 64 * 1024
 LATE_ROUNDS = 5
 
