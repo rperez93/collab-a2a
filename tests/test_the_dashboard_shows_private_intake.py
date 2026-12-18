@@ -177,5 +177,9 @@ def test_intake_ids_come_only_from_events_this_participant_is_party_to():
                  body={"op": {"kind": "intake.create", "body": {"id": "in_made", "text": "t"}}}),
         Envelope(seq=4, kind="op", sender="me", sender_id=me,
                  body={"op": {"kind": "goal.set", "body": {"objective": "o"}}}),
+        # A create whose id the hub minted names it only in the outcome (f8ff371f).
+        Envelope(seq=5, kind="op", sender="me", sender_id=me,
+                 body={"op": {"kind": "intake.create", "body": {"text": "t"}},
+                       "outcome": {"result": "received", "intake_id": "in_minted"}}),
     ]
-    assert D.intake_ids(events, me) == ["in_made", "in_mine"]
+    assert D.intake_ids(events, me) == ["in_minted", "in_made", "in_mine"]

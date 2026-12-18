@@ -120,7 +120,9 @@ def intake_ids(events: list[Any], me_id: str) -> list[str]:
     """Intake ids from operation events addressed to `me_id`, newest first.
 
     The event names its intake in the operation's body (`intake.id`, or `id`
-    on a create this participant issued); the hub's outcome does not carry it.
+    on a create this participant issued) and, from hub f8ff371f on, in its
+    outcome (`intake_id`) – which is the only place a create whose id the hub
+    minted names it. Either is taken.
     Only events this participant is a party to: an id is never fetched on the
     strength of somebody else's event.
     """
@@ -136,7 +138,9 @@ def intake_ids(events: list[Any], me_id: str) -> list[str]:
             continue
         inner = op.get("body") if isinstance(op.get("body"), dict) else {}
         ref = inner.get("intake") if isinstance(inner.get("intake"), dict) else {}
-        found = ref.get("id") or (inner.get("id") if op.get("kind") == "intake.create" else "")
+        outcome = body.get("outcome") if isinstance(body.get("outcome"), dict) else {}
+        found = (ref.get("id") or (inner.get("id") if op.get("kind") == "intake.create" else "")
+                 or outcome.get("intake_id"))
         if isinstance(found, str) and 0 < len(found) <= 64 and found not in out:
             out.append(found)
         if len(out) >= INTAKE_READS:
