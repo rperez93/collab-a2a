@@ -483,6 +483,12 @@ def catch_up_from_feed(profile, hub) -> dict[str, int]:
             if item.get("outcome") is None and env.seq is not None:
                 skip.add(env.seq)
                 counts["pruned"] += 1
+            elif isinstance(env.body, dict) and str((env.body.get("op") or {}).get("kind", "")).startswith("goal."):
+                # S2.5: a goal for this agent's bound thread, or its cancel —
+                # found here too, so one missed on the live feed is not lost.
+                with contextlib.suppress(Exception):
+                    from .goal_delivery import from_event
+                    from_event(profile, env, item.get("outcome"))
             events.append(env)
         counts["operations"] += len(events)
         reached = catch_up(profile, sorted(events, key=lambda e: e.seq or 0), skip=frozenset(skip))

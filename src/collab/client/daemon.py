@@ -482,6 +482,86 @@ class Daemon:
 
         self._outbox_sending = asyncio.create_task(go())
 
+    def _note_goal(self, env: Envelope, outcome: Any = None) -> None:
+        """A goal (or its cancel) on the feed: record it if it is for us."""
+        if env.kind != KIND_OP or not isinstance(env.body, dict):
+            return
+        from .goal_delivery import from_event
+        try:
+            from_event(self.profile, env, outcome)
+        except Exception as exc:                              # noqa: BLE001
+            logger.warning("noting a goal failed (%s)", type(exc).__name__)
+
+    async def _maybe_deliver_goal(self) -> bool:
+        """Type the oldest pending goal into the bound thread. True if begun.
+
+        Revalidated NOW (`thread_binding.revalidate`): a stale binding is
+        refused and reported, and nothing is typed. The row is `typing` before
+        the thread is touched; only an ARRIVED delivery makes it `delivered`
+        (and acknowledges it, stage `submitted`). A delivery answered «not
+        now» goes back to pending; any other failure is `uncertain` — held,
+        never retyped, since part of it may have reached the agent.
+        """
+        from .goal_delivery import Deliveries
+        box = Deliveries(self.profile.dir)
+        if not box.path.exists():
+            return False
+        cfg = self.waker.config()
+        if not cfg.enabled:
+            return False
+        now = time.time()
+        if self.waker.failed_at and now - self.waker.failed_at < self.waker.retry_pause:
+            return False
+        if now - self.waker.last_attempt < 15:
+            return False
+        rows = await asyncio.to_thread(box.pending)
+        if not rows:
+            return False
+        row = rows[0]
+        from . import thread_binding
+        state, why = await asyncio.to_thread(thread_binding.revalidate, self.profile,
+                                             row["handle"], int(row["generation"]))
+        if state != "ok":
+            await asyncio.to_thread(box.move, row["goal_id"], row["revision"], frm="pending",
+                                    to="refused", reason=f"{state}: {why}")
+            await asyncio.to_thread(self._report_goal_refused, row, state)
+            return False
+        if not await asyncio.to_thread(box.move, row["goal_id"], row["revision"],
+                                       frm="pending", to="typing"):
+            return False
+        names = {str(p.get("id")): str(p.get("name") or "")
+                 for p in (self.snapshot or {}).get("participants", []) if isinstance(p, dict)}
+        from .goal_delivery import acknowledge, brief_line
+        line = brief_line(row, names.get(row["issuer"], ""))
+
+        async def deliver() -> None:
+            before, failures = self.waker.last_delivery, self.waker.failures
+            try:
+                await self._wake(None, line)
+            finally:
+                if self.waker.last_delivery > before:
+                    box.move(row["goal_id"], row["revision"], frm="typing", to="delivered")
+                    with contextlib.suppress(Exception):
+                        await asyncio.to_thread(acknowledge, self.profile, row)
+                elif self.waker.failures == failures and self.waker.deferred_for > 0:
+                    box.move(row["goal_id"], row["revision"], frm="typing", to="pending")
+                else:
+                    box.move(row["goal_id"], row["revision"], frm="typing", to="uncertain",
+                             reason="the delivery did not say it arrived; held, not typed again")
+
+        self._waking_batch = None
+        self._waking = asyncio.create_task(deliver())
+        return True
+
+    def _report_goal_refused(self, row: dict, state: str) -> None:
+        """A goal refused at delivery: `goal.progress` stage `stopped`, its class."""
+        from .intake import IntakeError, build
+        from .operations import Backpressure, submit
+        with contextlib.suppress(IntakeError, Backpressure):
+            submit(self.profile, build(self.profile, "goal.progress", {
+                "goal_id": row["goal_id"], "revision": int(row["revision"]), "stage": "stopped",
+                "note": f"{state}: the bound thread is not the one this goal was addressed to"}))
+
     def _note_intake(self, env: Envelope) -> None:
         """An intake op addressed to this participant: look at the hub's record."""
         if env.kind != KIND_OP or not isinstance(env.body, dict):
@@ -2101,6 +2181,9 @@ class Daemon:
         # own, goes before ordinary chat — a person is waiting on it.
         if await self._maybe_intake_notice():
             return
+        # S2.5: a committed goal for this agent's bound thread, typed once.
+        if await self._maybe_deliver_goal():
+            return
 
         # W1: a worker failing turn after turn RELEASES the inbox. While it
         # is released the ordinary wake path delivers peer messages to the
@@ -3424,6 +3507,10 @@ class Daemon:
         from .station_forward import load_awaiting
         with contextlib.suppress(Exception):
             await asyncio.to_thread(load_awaiting, self.profile)
+        # S2.5: a goal a dead process was typing is HELD, never typed again.
+        with contextlib.suppress(Exception):
+            from .goal_delivery import Deliveries
+            await asyncio.to_thread(Deliveries(self.profile.dir).recover)
 
         loop = asyncio.get_running_loop()
         for sig in (signal.SIGTERM, signal.SIGINT):
@@ -3641,6 +3728,7 @@ class Daemon:
                     await self._receive_remote_offer(env)
                     self._note_operation(env)
                     self._note_intake(env)
+                    self._note_goal(env)
                     if env.kind == KIND_CHAT and env.sender_id:
                         # G7.2 `first_reply.seen`: one dict lookup per chat on
                         # the loop; the file write, on a hit, in a thread.
