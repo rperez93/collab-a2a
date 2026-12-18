@@ -15,6 +15,14 @@ that does not report one draws nothing for it, never «none»:
   reach the agent directly; either way somebody should run
   `collab worker status`.
 
+* PRIVATE INTAKE (S2.12), read by the viewer from the hub: a clarification
+  waiting for THIS person's answer – «codex-1 asks: <question>» – on a
+  request they made; and an unclaimed team request, by id and requester
+  only, never its words. The question is the handler's text about the
+  requester's own private request: it is drawn here, to the requester, and
+  nowhere else, bounded and through `display_line` like every line.
+  There is no command to answer one yet, so none is named.
+
 Approval requests addressed to you are not in the snapshot yet; the strip
 says so rather than showing «none».
 """
@@ -72,6 +80,46 @@ def worker(ctx: Context) -> str:
     return f"{text}" + (f" ({extra})" if extra else "") + " · collab worker status"
 
 
+#: The longest question drawn; the rest is the requester's to open.
+QUESTION_CHARS = 160
+
+
+def _name(ctx: Context, participant_id: Any) -> str:
+    for person in ctx.snapshot.get("participants") or []:
+        if isinstance(person, dict) and person.get("id") == participant_id and person.get("name"):
+            return str(person["name"])
+    return str(participant_id or "someone")[:40]
+
+
+def intakes(ctx: Context) -> list[str]:
+    """Clarifications waiting for this person's answer, then unclaimed team requests."""
+    found = ctx.intakes if isinstance(ctx.intakes, dict) else {}
+    out: list[str] = []
+    for intake in found.get("mine") or []:
+        if not isinstance(intake, dict) or intake.get("requester_id") != ctx.me_id:
+            continue
+        if intake.get("state") != "awaiting_clarification":
+            continue
+        asker = _name(ctx, intake.get("handler_id"))
+        for question in intake.get("questions") or []:
+            if not isinstance(question, dict) or question.get("answer") is not None:
+                continue
+            text = " ".join(str(question.get("question") or "").split())
+            if not text:
+                continue
+            if len(text) > QUESTION_CHARS:
+                text = text[:QUESTION_CHARS - 1] + "…"
+            out.append(f"{asker} asks: {text}")
+    for row in found.get("open") or []:
+        if not isinstance(row, dict) or not isinstance(row.get("id"), str):
+            continue
+        if row.get("requester_id") == ctx.me_id:
+            continue          # your own request waiting for a handler is not yours to claim
+        out.append(f"team request {row['id'][:40]} from {_name(ctx, row.get('requester_id'))}"
+                   " · unclaimed")
+    return out[:8]
+
+
 def items(ctx: Context) -> list[str]:
     found = []
     stats = (ctx.own_stats or {}).get("worker")
@@ -82,6 +130,7 @@ def items(ctx: Context) -> list[str]:
     pending = whole(stats.get("pending")) if isinstance(stats, dict) else None
     if pending:
         found.append(f"{_plural(pending, 'worker decision')} pending · collab worker decisions")
+    found += intakes(ctx)
     found += [line for line in (outbox(ctx), worker(ctx)) if line]
     return found
 

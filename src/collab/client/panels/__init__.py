@@ -60,6 +60,11 @@ class Context:
     #: off the UI thread by the viewer; empty when there is no station or it
     #: has not answered yet.
     station: dict[str, Any] = field(default_factory=dict)
+    #: Private intake (S2.12), read off the UI thread by the viewer:
+    #: `{"open": [{id, revision, requester_id, created_at}], "mine": [intake]}`
+    #: – `mine` only intakes this participant is a party to, as the hub serves
+    #: them. Empty for an older hub, which has no intake routes.
+    intakes: dict[str, Any] = field(default_factory=dict)
 
 
 def private_to_others(env: Any, ctx: Context) -> bool:

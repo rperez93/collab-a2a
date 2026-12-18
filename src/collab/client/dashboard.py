@@ -90,6 +90,12 @@ class State:
         self.station: dict[str, Any] = {}
         self.station_at = float("-inf")
         self.station_busy = False
+        #: Private intake, read OFF the UI thread every INTAKE_EVERY seconds;
+        #: see `poll_intakes`. `intakes_gone` once the hub has no intake routes.
+        self.intakes: dict[str, Any] = {}
+        self.intakes_at = float("-inf")
+        self.intakes_busy = False
+        self.intakes_gone = False
 
 
 _RECORD: dict[str, Any] = {}
@@ -98,6 +104,96 @@ _RECORD: dict[str, Any] = {}
 #: listener left running, a journal it cannot read – change on a restart or a
 #: disk fault, not by the second; ten seconds is soon enough to be seen.
 STATION_EVERY = 10.0
+
+
+#: How often private intake is asked for. A clarification waits for a person,
+#: who answers in minutes; ten seconds is prompt enough and costs one small
+#: GET per intake of theirs.
+INTAKE_EVERY = 10.0
+
+#: At most this many of one's own intakes are read per poll – the newest ids
+#: named by intake events addressed to this participant.
+INTAKE_READS = 8
+
+
+def intake_ids(events: list[Any], me_id: str) -> list[str]:
+    """Intake ids from operation events addressed to `me_id`, newest first.
+
+    The event names its intake in the operation's body (`intake.id`, or `id`
+    on a create this participant issued); the hub's outcome does not carry it.
+    Only events this participant is a party to: an id is never fetched on the
+    strength of somebody else's event.
+    """
+    out: list[str] = []
+    for env in reversed(events):
+        if getattr(env, "kind", "") != "op" or not me_id:
+            continue
+        if me_id not in (getattr(env, "to_id", ""), getattr(env, "sender_id", "")):
+            continue
+        body = getattr(env, "body", None) or {}
+        op = body.get("op") if isinstance(body, dict) else None
+        if not isinstance(op, dict) or not str(op.get("kind") or "").startswith("intake."):
+            continue
+        inner = op.get("body") if isinstance(op.get("body"), dict) else {}
+        ref = inner.get("intake") if isinstance(inner.get("intake"), dict) else {}
+        found = ref.get("id") or (inner.get("id") if op.get("kind") == "intake.create" else "")
+        if isinstance(found, str) and 0 < len(found) <= 64 and found not in out:
+            out.append(found)
+        if len(out) >= INTAKE_READS:
+            break
+    return out
+
+
+def poll_intakes(tui) -> None:
+    """Read private intake on a thread, at most every INTAKE_EVERY seconds.
+
+    `GET /intakes` (unclaimed team requests – ids and requesters, never
+    words) and `GET /intakes/{id}` for this participant's own, named by the
+    intake events addressed to it. An older hub answers the list with a 404:
+    nothing is drawn and it is not asked again in this viewer.
+    """
+    dash, model = tui.dash, tui.model
+    now = time.monotonic()
+    if dash.intakes_gone or dash.intakes_busy or now - dash.intakes_at < INTAKE_EVERY:
+        return
+    profile = model.profile
+    if not getattr(profile, "url", "") or not getattr(profile, "token", ""):
+        return
+    dash.intakes_at, dash.intakes_busy = now, True
+    me = getattr(profile, "participant_id", "") or ""
+    ids = intake_ids(list(model.events), me)
+
+    def ask() -> None:
+        try:
+            from ..routes import options
+            from .hub_client import HubClient, HubError
+            found: dict[str, Any] = {"open": [], "mine": []}
+            with HubClient(profile.url, profile.token, timeout=5.0, **options(profile)) as hub:
+                try:
+                    listed = hub._bounded_get("/ext/collab/v1/intakes", params={},
+                                              maximum=64 * 1024, label="intakes")
+                except HubError as exc:
+                    if getattr(exc, "status", None) == 404 or "404" in str(exc):
+                        dash.intakes_gone = True
+                        dash.intakes = {}
+                    return
+                rows = listed.get("intakes") if isinstance(listed, dict) else None
+                found["open"] = [r for r in rows or [] if isinstance(r, dict)][:20]
+                for intake_id in ids:
+                    try:
+                        one = hub._bounded_get(f"/ext/collab/v1/intakes/{intake_id}", params={},
+                                               maximum=64 * 1024, label="intake")
+                    except HubError:
+                        continue
+                    if isinstance(one, dict) and isinstance(one.get("intake"), dict):
+                        found["mine"].append(one["intake"])
+            dash.intakes = found
+        except Exception:  # noqa: BLE001 – a hub that cannot be asked draws nothing new
+            pass
+        finally:
+            dash.intakes_busy = False
+
+    threading.Thread(target=ask, daemon=True, name="collab-dashboard-intakes").start()
 
 
 def poll_station(tui) -> None:
@@ -207,7 +303,7 @@ def context(tui, *, now: float | None = None) -> panels.Context:
         recap=dash.recap, conversation=conversation,
         tick=frame_tick(time.monotonic(), 2, dash.started), reduced_motion=reduced,
         selected=dash.selected, scene_cache=dash.scene_cache, diagnostics=diag,
-        station=dict(dash.station))
+        station=dict(dash.station), intakes=dash.intakes)
 
 
 def frame(tui, width: int, height: int, *, now: float | None = None) -> list[tuple[int, int, str, str]]:
@@ -223,6 +319,7 @@ def frame(tui, width: int, height: int, *, now: float | None = None) -> list[tup
         dash.selected = next((p.get("id") for p in snapshot.get("participants") or []
                               if isinstance(p, dict) and p.get("id")), "") or ""
     poll_station(tui)
+    poll_intakes(tui)
     key = _frame_key(tui, width, height, now)
     if key == dash.frame_key:
         # NOTHING ON SCREEN COULD HAVE CHANGED, so nothing is laid out again.
@@ -306,7 +403,7 @@ def _frame_key(tui, width: int, height: int, now: float | None) -> tuple:
             # viewer re-reads that file every refresh into a new dict, so its
             # identity would rebuild every frame. Four small values; the
             # station's dict is replaced only when re-asked, so its id serves.
-            _status_key(getattr(model, "status", None)), id(dash.station),
+            _status_key(getattr(model, "status", None)), id(dash.station), id(dash.intakes),
             events[-1].seq if events else None, len(events),
             repr(load_config().get("dashboard_layout")), id(dash.override), dash.prompt, dash.prompt_kind,
             model.state() if hasattr(model, "state") else "", int(now // 30),
