@@ -214,6 +214,39 @@ def test_only_prose_may_hold_more_than_one_line():
     assert schema.text(200, lines=True)("a\nb", "x") == "a\nb"
 
 
+INTAKE_REF = {"id": "in_1", "revision": 1}
+
+
+def _intake(kind, body):
+    return {"op_id": schema.new_op_id(), "kind": kind, "session": "s_test", "body": body}
+
+
+def test_an_answer_names_the_question_it_answers():
+    """Questions are asked several at once; an unnamed answer can land on the wrong one."""
+    ok = _intake("intake.respond", {"intake": INTAKE_REF, "question_id": "q_1", "answer": "the staging one"})
+    assert schema.validate(ok)["body"]["question_id"] == "q_1"
+    for kind, body in (("intake.respond", {"intake": INTAKE_REF, "answer": "the staging one"}),
+                       ("intake.clarify", {"intake": INTAKE_REF, "question": "which database?"})):
+        with pytest.raises(schema.Invalid):
+            schema.validate(_intake(kind, body))
+
+
+def test_a_ready_intake_carries_the_brief_that_was_settled():
+    """So the goal committed from it is what was agreed, not something rewritten at commit."""
+    body = {"intake": INTAKE_REF, "objective": "migrate the reports table", "acceptance": ["fixtures pass"]}
+    assert schema.validate(_intake("intake.ready", body))["body"]["objective"] == body["objective"]
+    for missing in ("objective", "acceptance"):
+        with pytest.raises(schema.Invalid):
+            schema.validate(_intake("intake.ready", {k: v for k, v in body.items() if k != missing}))
+    with pytest.raises(schema.Invalid):       # still a closed record: nothing that could carry a command
+        schema.validate(_intake("intake.ready", {**body, "command": "rm -rf /"}))
+
+
+def test_a_new_intake_may_name_its_own_id_and_the_draft_it_replaces():
+    op = _intake("intake.create", {"id": "in_2", "text": "also cover the archive", "supersedes": INTAKE_REF})
+    assert schema.validate(op)["body"]["supersedes"]["id"] == "in_1"
+
+
 def test_an_operation_has_a_ceiling_and_a_lifetime():
     """Evidence travels as a pointer; an operation that needs megabytes is something else."""
     op = copy.deepcopy(WAKE)

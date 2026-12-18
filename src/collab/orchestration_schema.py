@@ -262,15 +262,30 @@ KINDS: dict[str, Spec] = {
     "wake.status": Spec(_STATUS, actor="target", milestone="M1"),
 
     # ---- intake: a request being refined, private until it is ready --------
-    "intake.create": Spec(_body({"text": text(4000), "reply_room": text(64)}, ("text",)),
+    # `id`: assigned at the SOURCE before fan-out, so a retry and its
+    # original are one intake; the hub mints one when it is absent.
+    # `supersedes`: a material change is a NEW draft linked to the revision it
+    # replaces, never an edit of an agreed one.
+    "intake.create": Spec(_body({"id": ident, "text": text(4000), "reply_room": text(64),
+                                 "supersedes": INTAKE}, ("text",)),
                           audience="intake", target="optional"),
     "intake.claim": Spec(_body({"intake": INTAKE}, ("intake",)), audience="intake"),
-    "intake.clarify": Spec(_body({"intake": INTAKE, "question": text(1000),
+    # `question_id` ON BOTH. Questions are asked several at once, and an
+    # answer that does not name its question can be attached to the wrong one
+    # when two replies cross, or counted twice when one is repeated.
+    "intake.clarify": Spec(_body({"intake": INTAKE, "question_id": ident, "question": text(1000),
                                   "known": text(1000), "recommendation": text(500)},
-                                 ("intake", "question")), audience="intake"),
-    "intake.respond": Spec(_body({"intake": INTAKE, "answer": text(2000)},
-                                 ("intake", "answer")), audience="intake"),
-    "intake.ready": Spec(_body({"intake": INTAKE}, ("intake",)), audience="intake"),
+                                 ("intake", "question_id", "question")), audience="intake"),
+    "intake.respond": Spec(_body({"intake": INTAKE, "question_id": ident, "answer": text(2000)},
+                                 ("intake", "question_id", "answer")), audience="intake"),
+    # `ready` CARRIES THE BRIEF THAT WAS SETTLED. A goal committed from this
+    # intake must hold exactly this objective and these checks, so what runs
+    # is what was agreed and not something rewritten at the moment of commit.
+    "intake.ready": Spec(_body({"intake": INTAKE, "objective": text(2000),
+                                "acceptance": many(text(300), 16), "scope": SCOPE,
+                                "depends_on": many(ident, 32), "budget": BUDGET,
+                                "ownership": GOAL_FIELDS["ownership"]},
+                               ("intake", "objective", "acceptance")), audience="intake"),
     "intake.cancel": Spec(_body({"intake": INTAKE, "reason": text(300)}, ("intake",)),
                           audience="intake"),
 
