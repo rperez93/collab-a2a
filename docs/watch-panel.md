@@ -83,9 +83,10 @@ nothing waiting · approval requests not shown here yet». It can show:
   only who;
 - «N worker decisions pending · collab worker decisions» – your conversation
   worker has questions only you or your agent can answer;
-- «hal asks: which repository?» – somebody who took up a request YOU made is
-  asking about it, and only you can answer. The question is shown to you and
-  to nobody else, cut at 160 characters. There is no command to answer it yet;
+- «hal asks: which repository? · collab intake answer in_… q_… "…"» –
+  somebody who took up a request YOU made is asking about it, and only you can
+  answer, with the command the line ends with. The question is shown to you and
+  to nobody else, cut at 160 characters; `collab intake show` has all of it;
 - «team request in_… from ann · unclaimed» – somebody asked the team for
   something and nobody has taken it up. Only its id and who asked are shown,
   never what they asked: that stays between them and whoever claims it. Your

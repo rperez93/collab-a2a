@@ -71,6 +71,17 @@ for line in sys.stdin:
     elif line.startswith("collab:") and Path({deaf!r}).exists():
         note("DEAF")      # a case made this agent ignore its wakes (`<stubs>/deaf`)
     elif line.startswith("collab:"):
+        # WHAT THE AGENT IS POINTED AT, read as an agent reads it: a pointer
+        # line names a file («read <path> at the next safe task boundary»),
+        # and the words it carries – a reminder, a request, a goal – are in
+        # that file, overwritten by the next wake. Logged whole, on one line.
+        import re as _re
+        pointed = _re.search(r"read (/\S+) at the next", line)
+        if pointed:
+            try:
+                note("FILE " + json.dumps(Path(pointed.group(1)).read_text()))
+            except OSError as exc:
+                note(f"FILE unreadable {{exc!r}}")
         got = subprocess.run(["collab", "recv", "--json"], env=env, capture_output=True, text=True, timeout=60)
         note(f"RECV rc={{got.returncode}} out={{got.stdout[-4000:]!r}} err={{got.stderr[-1000:]!r}}")
         for raw in got.stdout.splitlines():

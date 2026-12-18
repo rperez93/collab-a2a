@@ -21,7 +21,7 @@ that does not report one draws nothing for it, never «none»:
   only, never its words. The question is the handler's text about the
   requester's own private request: it is drawn here, to the requester, and
   nowhere else, bounded and through `display_line` like every line.
-  There is no command to answer one yet, so none is named.
+  The line ends with the command that answers it, `collab intake answer`.
 
 * A SESSION-WIDE PAUSE (S2.11, the snapshot's `paused`), shown to EVERYBODY:
   «paused by X: reason» – no new work starts (goals, launches, wakes) until
@@ -115,7 +115,9 @@ def intakes(ctx: Context) -> list[str]:
                 continue
             if len(text) > QUESTION_CHARS:
                 text = text[:QUESTION_CHARS - 1] + "…"
-            out.append(f"{asker} asks: {text}")
+            qid = str(question.get("question_id") or "")[:40]
+            out.append(f"{asker} asks: {text} · collab intake answer {str(intake.get('id') or '')[:40]}"
+                       f" {qid} \"…\"")
     for row in found.get("open") or []:
         if not isinstance(row, dict) or not isinstance(row.get("id"), str):
             continue

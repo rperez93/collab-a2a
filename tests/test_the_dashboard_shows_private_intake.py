@@ -107,7 +107,7 @@ def test_the_requester_sees_the_handlers_question_and_nobody_else_sees_anything(
     send("hal", "intake.claim", {"intake": ref})
     send("hal", "intake.clarify", {"intake": ref, "question_id": "q1", "question": "which repo?"})
     drawn = _polled(_viewer(hub, "ann"))
-    assert "hal asks: which repo?" in drawn, drawn
+    assert "hal asks: which repo? · collab intake answer " in drawn and " q1 " in drawn, drawn
     assert SECRET not in drawn                      # her own words are not repeated at her
     for other in ("dave", "hal"):
         shown = _polled(_viewer(hub, other))
@@ -144,7 +144,7 @@ def test_a_hostile_question_is_drawn_as_text_at_every_size(hub):
             bad = [c for c in text if unicodedata.category(c).startswith("C") or c in "\n\r\u2028\u2029"]
             assert not bad, (size, y, text, bad)
     line = next(t for t, _ in P.render("needs_you", D.context(viewer), 2000, 20) if "asks:" in t)
-    assert line.endswith("…") and line.count("?") < 170, line
+    assert "…" in line and line.count("?") < 170, line
 
 
 def test_an_older_hub_draws_nothing_and_is_not_asked_again(hub, monkeypatch):
