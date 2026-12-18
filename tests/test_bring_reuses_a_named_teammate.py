@@ -310,7 +310,8 @@ def test_no_answer_from_the_hub_is_not_reported_as_nothing_started(world):
     world.hub.answer = HubError("timed out")
     state, said = bring(world)
     assert state == "unanswered" and "nothing was started" not in said
-    assert "may or may not" in said and "--request" in said
+    assert "stays queued" in said and "--request" in said
+    assert "repeat the SAME" not in said            # the listener resends it; the person need not
 
 
 def test_a_foreground_request_carries_the_sessions_policy_to_the_station(world):

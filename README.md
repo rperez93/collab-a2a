@@ -159,6 +159,21 @@ here yet is said at the end.
   T_x` – the board shows the task as waiting until each one it depends on is
   finished (in a session with verification: verified). It is information; a
   waiting task can still be claimed.
+- **A request does not get lost between you and the hub.** `collab start` and
+  `collab bring` keep each request in a bounded outbox on this machine until
+  the hub gives a definite answer; if the hub does not answer, the listener
+  sends it again under the same id, and `collab status` and the dashboard show
+  what is waiting. A full outbox is said, and the command fails, instead of
+  dropping anything.
+- **Groundwork with no command yet: goals and requests.** The hub now keeps
+  versioned goals – an edit that loses a race is kept for its two authors,
+  not lost – and private *intakes*: a request refined between the person who
+  asked and one handler, whose questions only that person can answer. A goal
+  can be set or changed only from a request that has been marked ready, and
+  carries the brief that was agreed. **Nothing on the command line submits
+  either yet**; they are reached through the operations route described on
+  [the protocol page](docs/orchestration-protocol.md), and are here for the
+  orchestration that builds on them.
 - **Resuming is safer.** Two resumes started together spawn one hub and end
   with one valid invite; two bare `collab` commands started together make one
   session.

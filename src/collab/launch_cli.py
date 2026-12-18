@@ -913,13 +913,17 @@ def request(profile: Any, op: dict[str, Any], *, station: Any = None, terminal: 
                             f"{op['op_id']}` asks how it ended")
     else:
         submitted(op, began, "uncertain", error_class="network")
-        # NOT «nothing was started». No answer is not a refusal: the hub may
-        # have recorded the request and lost only the reply, in which case the
-        # daemon forwards it from the feed and it runs. The one true statement
-        # is that it is unknown, and that the same id is how to find out.
-        return "unanswered", (f"no answer from the hub ({outcome.get('error') or 'held'}) – it may or may "
-                              f"not have recorded this request; repeat the SAME request with --request "
-                              f"{op['op_id']} to find out (the same id never starts anything twice)")
+        # NOT «nothing was started», AND NOT «do it again yourself». No answer
+        # is not a refusal: the hub may have recorded the request and lost only
+        # the reply. And since the outbox, the request is on this machine's
+        # disk and the listener sends it again, under the same id, until the
+        # hub gives a definite answer — so telling the person to repeat it was
+        # asking them to do by hand what is already being done. What they can
+        # usefully do is ASK how it ended; the same id is how.
+        return "unanswered", (f"no answer from the hub ({outcome.get('error') or 'held'}) – it stays queued "
+                              f"on this machine and the listener sends it again, under the same id, until "
+                              f"the hub answers; `--request {op['op_id']}` asks how it ended (the same id "
+                              f"never starts anything twice)")
     try:
         # WITH THE TERMINAL THIS COMMAND IS IN. If the station is not running —
         # it crashed, or this is the first request of the session — `ensure`

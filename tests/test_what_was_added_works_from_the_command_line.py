@@ -541,11 +541,6 @@ def test_13_a_request_made_while_the_hub_is_down_waits_and_runs_once_when_it_is_
     assert len([row for row in world.panes().values() if row["slot"] == "late"]) == 1
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    "PRODUCT: with the hub down, `collab bring` says «no answer from the hub … it may or may not "
-    "have recorded this request; repeat the SAME request with --request …» – but the request is "
-    "on the outbox and this participant's daemon sends it again by itself (launch_cli.py:860-862); "
-    "the line never says it stays queued, so the person is told to do work the machine is doing"))
 def test_13b_the_answer_with_the_hub_down_says_the_request_stays_queued(world):
     """Catches a person told to repeat a request their daemon will send anyway."""
     said = world.facts.get("outbox_said", "")
