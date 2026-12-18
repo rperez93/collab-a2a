@@ -99,6 +99,17 @@ def build(profile: Any, *, skills_count: int | None = None, wake_armed: bool | N
         except Exception:                                     # noqa: BLE001
             wake_armed = False
     doc["wake"] = "permitted" if wake_armed else "needs_local_action"
+    # S2.4: the bound thread, as the hub may know it — a handle and a
+    # generation, never a pane, a pid or a thread id. An agent whose thread
+    # cannot be bound publishes none, and a goal cannot be addressed to it.
+    try:
+        from . import thread_binding
+        bound = thread_binding.public(thread_binding.bind_from_wake(profile)) if wake_armed else None
+    except Exception:                                         # noqa: BLE001
+        bound = None
+    if bound:
+        doc["binding"] = bound
+        doc["thread_ops"]["address"] = "native"
     return doc
 
 
