@@ -1243,17 +1243,32 @@ class Store:
         """
         if viewer is None:
             return lambda row: True
-        ops = self._sees_operations(viewer)
-        private = self.private_rooms()
+        # LAZY, because it runs on every live delivery to every subscriber: a
+        # chat line in an open room needs neither the viewer's operations
+        # marker (a query) nor the private-room map, and building both for
+        # each one took a 10,000-event flood from 0.03 s to 2.6 s.
+        state: dict[str, Any] = {}
+
+        def ops() -> bool:
+            if "ops" not in state:
+                state["ops"] = self._sees_operations(viewer)
+            return state["ops"]
+
+        def private() -> dict[str, dict[str, int]]:
+            if "rooms" not in state:
+                state["rooms"] = self._private_rooms_cached()
+            return state["rooms"]
 
         def visible(r) -> bool:
             if not _visible_to(r["recipient_id"], r["sender_id"], viewer):
                 return False
-            if r["kind"] == KIND_OP and not ops:
+            if r["kind"] == KIND_OP and not ops():
                 return False
-            if r["room"] in private and not (viewer in private[r["room"]]
-                                             and int(r["seq"]) > private[r["room"]][viewer]):
-                return False
+            if r["room"]:
+                members = private().get(r["room"])
+                if members is not None and not (viewer in members
+                                                and int(r["seq"]) > members[viewer]):
+                    return False
             return True
         return visible
 
@@ -1302,7 +1317,7 @@ class Store:
 
     def history(self, *, room: str | None = None, viewer: str | None = None,
                 limit: int = 50) -> list[Envelope]:
-        sql = "SELECT kind, payload, recipient_id, sender_id FROM events e"
+        sql = "SELECT seq, kind, room, payload, recipient_id, sender_id FROM events e"
         args: list[Any] = []
         clauses = []
         if room:
@@ -1322,12 +1337,12 @@ class Store:
         args.append(limit * 3)  # over-fetch, then filter for visibility
         with self._lock:
             rows = self._db.execute(sql, args).fetchall()
-        ops = self._sees_operations(viewer)
+        # THE ONE PREDICATE decides (review V2); the SQL clause above only
+        # keeps the over-fetch from being eaten by rows nobody here may read.
+        visible = self._reader(viewer)
         out = []
         for r in rows:
-            if not _visible_to(r["recipient_id"], r["sender_id"], viewer):
-                continue
-            if r["kind"] == KIND_OP and not ops:
+            if not visible(r):
                 continue
             out.append(Envelope.from_dict(json.loads(r["payload"])))
             if len(out) >= limit:
@@ -1786,6 +1801,12 @@ class Store:
                 " (SELECT 1 FROM room_members m WHERE m.room = r.name AND m.participant_id = ?)"
                 " ORDER BY created_at", (viewer, viewer)).fetchall()
         return [r["name"] for r in rows]
+
+    def _private_rooms_cached(self) -> dict[str, dict[str, int]]:
+        """`private_rooms` without the defensive copy, for the visibility
+        predicate's read-only use on the delivery path."""
+        self.private_rooms()                # refresh the cache if stale
+        return self._rooms_cache[1]
 
     def private_rooms(self) -> dict[str, dict[str, int]]:
         """Every private room → {member id: since_seq}, from a cache.

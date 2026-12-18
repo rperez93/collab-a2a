@@ -57,11 +57,16 @@ async def event_stream(request: Request, hub: Hub, participant: str,
                 # so replaying past it would send those events twice.
                 top = hub.store.max_seq()
                 cursor = resume_from
-                while cursor < top:
+                # A FEED CLOSED WHILE IT REPLAYS stops replaying (review V1):
+                # a participant removed mid-replay must not be handed the rest
+                # of the backlog first. Checked before every page and event.
+                while cursor < top and not sub.close_reason:
                     missed, moved = await asyncio.to_thread(
                         hub.store.since_page, cursor, viewer=participant, through=top
                     )
                     for env in missed:
+                        if sub.close_reason:
+                            break
                         if event_visible_to_receiver(env, supports_consent):
                             yield _frame(env)
                     if moved <= cursor:

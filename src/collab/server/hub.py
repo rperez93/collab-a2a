@@ -70,8 +70,27 @@ class Hub:
     # --- subscriptions --------------------------------------------------------
 
     async def subscribe(self, participant: str) -> Subscription:
+        """A feed for `participant` — or, if it has been removed, one that is
+        already closed.
+
+        CHECKED UNDER THE SAME LOCK `revoke` pops under (review V1). The
+        route authenticates, then hops to a thread, then subscribes; a kick
+        landing in that hop popped nothing (there was nothing yet), and the
+        subscription made a moment later was never closed — the removed
+        participant went on hearing the room for as long as the connection
+        stayed open. Read here, inside the lock: either the revoke committed
+        first and this refuses, or this registered first and the revoke's pop
+        (taken after its commit, under this lock) closes it.
+        """
         sub = Subscription(participant=participant)
         async with self._lock:
+            person = self.store.participant_by_id(participant)
+            # An id with no row at all never authenticated (the route needs
+            # one); only a REMOVED participant is turned away here.
+            if person is not None and person.revoked:
+                sub.close_reason = "revoked"
+                sub.queue.put_nowait(None)
+                return sub
             self._subs.setdefault(participant, []).append(sub)
         return sub
 
@@ -176,29 +195,22 @@ class Hub:
     async def _deliver(self, env: Envelope) -> None:
         async with self._lock:
             targets = list(self._subs.items())
-        if env.room:
-            # A PRIVATE ROOM'S LINE reaches its members only, checked NOW: a
-            # member removed a moment ago has a feed still open, and must not
-            # go on hearing the room through it.
-            # Cached in the store (see `Store.private_rooms`): no thread hop
-            # and no query per delivery unless a room changed.
-            members = self.store.private_rooms().get(env.room)
-            if members is not None:
-                targets = [(pid, subs) for pid, subs in targets
-                           if pid in members and (env.seq or 0) > members[pid]]
-        if env.kind == KIND_OP:
-            # ONLY TO A PARTICIPANT THAT SAID IT UNDERSTANDS OPERATIONS, read
-            # from its stored hello at the moment of delivery. An older client
-            # is never sent one: it would show it as an unknown kind at best,
-            # and at worst hand it to an agent as text. Replay and history
-            # apply the same rule in the store (`Store._sees_operations`).
-            able = await asyncio.to_thread(
-                lambda: {pid for pid, _ in targets
-                         if (p := self.store.participant_by_id(pid)) is not None
-                         and supports_orchestration(p.meta)})
-            targets = [(pid, subs) for pid, subs in targets if pid in able]
+        # THE ONE PREDICATE, live as on replay (review V2): `Store._reader`
+        # decides who may read this event — two-party delivery, operations
+        # only to readers that negotiated them, a private room only to its
+        # members from their arrival — read NOW, so a member removed a moment
+        # ago stops hearing it through a feed that is still open. The live
+        # path used to carry its own copy of each rule, and a rule added to
+        # one copy and not the others is how a leak happens.
+        row = {"seq": env.seq or 0, "kind": env.kind, "room": env.room,
+               "recipient_id": env.to_id or ("unresolved:private" if env.to else None),
+               "sender_id": env.sender_id}
+        # On the event loop, not a thread: for an ordinary line the predicate
+        # is a comparison and a cached lookup (see `Store._reader`); only an
+        # operation event asks the store for each reader's marker.
+        allowed = {pid for pid, _ in targets if self.store._reader(pid)(row)}
         for name, subs in targets:
-            if not self._entitled(env, name):
+            if name not in allowed:
                 continue
             for sub in subs:
                 if sub.close_reason:
