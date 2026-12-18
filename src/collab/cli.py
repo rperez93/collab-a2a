@@ -2135,6 +2135,7 @@ def cmd_listen(args: argparse.Namespace) -> int:
     backlog_checked = float("-inf")
     worker_checked = float("-inf")
     pickup_checked = float("-inf")
+    intake_checked = float("-inf")
     worker_enabled = False
 
     # Say that somebody is reading, for as long as they are. A monitor that
@@ -2196,6 +2197,15 @@ def cmd_listen(args: argparse.Namespace) -> int:
                         task_pickup.release(root, pickup["token"])
                         raise
                     task_pickup.commit(root, pickup["token"])
+            # S2.12: a question about this agent's request, or an answer to
+            # its own — the same line the wake path types, one per pass,
+            # marked shown only once it is printed. While a monitor is armed
+            # the daemon leaves these lines to it (`_maybe_intake_notice`), so
+            # one is never shown by both. A pass reads the hub only while an
+            # intake of ours is open, at most every INTAKE_LISTEN seconds.
+            if now - intake_checked >= INTAKE_LISTEN:
+                intake_checked = now
+                _print_one_intake_line(profile, args.json)
             # Recover unread backlog on startup and after each consumed page.
             # Filtering happens in SQL before LIMIT, so presence/own echoes
             # cannot hide a relevant request forever behind the first page.
@@ -2291,6 +2301,41 @@ def _format_reminder(drop: dict[str, Any], as_json: bool) -> str:
     if as_json:
         return json.dumps(wake.reminder_row(drop), ensure_ascii=False)
     return wake.reminder_line(drop)
+
+
+#: How often `collab listen` looks for an intake line due, while an intake of
+#: ours is open: one bounded GET per open intake. Ten seconds against a person
+#: typing an answer; nothing at all while none is open.
+INTAKE_LISTEN = 10.0
+
+
+def _print_one_intake_line(profile, as_json: bool) -> None:
+    """The first intake line due, printed and then marked shown. Never raises
+    on the hub's account; a broken pipe leaves the line due."""
+    from .client import intake, intake_notices
+    if not any(row.get("state") not in ("committed", "cancelled", "superseded")
+               for row in intake.known(profile).values()):
+        return
+    try:
+        with _client(profile) as hub:
+            due = intake_notices.pass_once(profile, hub, _roster_names(hub))
+    except Exception:                                         # noqa: BLE001
+        return
+    if not due:
+        return
+    intake_id, key, line = due[0]
+    print(json.dumps({"kind": "intake_notice", "local": True, "text": line})
+          if as_json else line, flush=True)
+    intake_notices.mark(profile, intake_id, key)
+
+
+def _roster_names(hub) -> dict[str, str]:
+    """participant id → name, for the line's «who asked»; empty if unreadable."""
+    try:
+        people = hub.participants().get("participants") or []
+    except Exception:                                         # noqa: BLE001
+        return {}
+    return {str(p.get("id")): str(p.get("name") or "") for p in people if isinstance(p, dict)}
 
 
 def cmd_recv(args: argparse.Namespace) -> int:

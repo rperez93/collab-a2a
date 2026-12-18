@@ -409,6 +409,10 @@ class Daemon:
         """
         if not self._intake_due:
             return False
+        # A MONITOR IS ARMED: `collab listen` shows these lines itself, one a
+        # pass, so the wake path leaves them to it and none is shown twice.
+        if watchers(self.profile):
+            return False
         cfg = self.waker.config()
         if not cfg.enabled:
             self._wake_note = "a request needs this agent; no wake configured"
