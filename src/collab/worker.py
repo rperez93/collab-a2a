@@ -1205,12 +1205,12 @@ class Store:
             self._save(db, state)
             return state["failures"]
 
-    def released(self) -> bool:
+    def released(self, *, direct_pending: bool = False) -> bool:
         """Has a failing worker let go of the inbox? See `RELEASE_AFTER`."""
         with self._db() as db:
-            return _released(self._state(db))
+            return _released(self._state(db), direct_pending=direct_pending)
 
-    def skip_delivered(self, seq: int) -> bool:
+    def skip_delivered(self, seq: int, *, direct_pending: bool = False) -> bool:
         """Move the cursor past what was delivered to the main agent DIRECTLY
         while the worker was released, so a worker that recovers does not
         answer messages the agent has already read. Only while released."""
@@ -1218,7 +1218,7 @@ class Store:
             return False
         with self._db() as db:
             state = self._state(db)
-            if not _released(state) or seq <= state["cursor"]:
+            if not _released(state, direct_pending=direct_pending) or seq <= state["cursor"]:
                 return False
             state["cursor"] = seq
             self._save(db, state)
@@ -1398,10 +1398,23 @@ def configuration(root):
 RELEASE_AFTER = 3
 
 
-def _released(state: dict) -> bool:
+def _released(state: dict, *, direct_pending: bool = False) -> bool:
+    """Released for everything after `RELEASE_AFTER` failures (or one final
+    failure); released for a message ADDRESSED TO THE AGENT after ONE (W1).
+
+    A direct message is a person waiting on this agent. With the release
+    after three failures alone, the acceptance case (a reasoner failing every
+    turn at runtime, then `collab bring --to builder "…"`) left the brief 60 s
+    and more behind a worker already known to be failing — at least the 90 s
+    of back-off before a third failure — while the command said «delivered».
+    One failed turn is enough to stop making that person wait; room chatter
+    still waits for three, so one provider blip does not move it.
+    """
     cfg = state.get("config") or {}
+    failures = int(state.get("failures", 0))
     return bool(cfg.get("enabled")) and (
-        int(state.get("failures", 0)) >= RELEASE_AFTER or bool(state.get("failure_final")))
+        failures >= RELEASE_AFTER or bool(state.get("failure_final"))
+        or (direct_pending and failures >= 1))
 
 
 def status(root):

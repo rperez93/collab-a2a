@@ -133,3 +133,84 @@ async def test_a_released_worker_lets_the_waker_deliver_peer_messages_to_the_pan
     await subject._waking
     assert seen == [[4]]
     assert store.status()["cursor"] == 4
+
+
+def test_one_failed_turn_releases_a_message_addressed_to_the_agent(tmp_path):
+    """The acceptance case's path: a reasoner failing at runtime fails ONE turn,
+    then a brief comes to the agent directly. Waiting for three failures — 90 s
+    of back-off at least — left it behind a worker already known to fail."""
+    store = configured(tmp_path)
+    assert not store.released(direct_pending=True), "no failure yet: the worker owns it"
+    store.turn_failed(final=False)
+    assert store.released(direct_pending=True) and not store.released()
+    assert store.skip_delivered(9, direct_pending=True) and store.status()["cursor"] == 9
+
+
+def test_the_dashboard_says_messages_to_you_go_directly_after_one_failure(tmp_path):
+    store = configured(tmp_path)
+    store.health(error="Worker exited with status 3", retry_at=0)
+    store.turn_failed(final=False)
+
+    class Profile:
+        dir = tmp_path
+
+    row = daemon_figures.providers(Profile())["worker"]
+    assert row["delivery"] == "direct_to_you"
+    assert row["said"] == "worker failing; messages to you delivered directly"
+
+
+@pytest.mark.asyncio
+async def test_a_direct_message_reaches_the_pane_after_one_failed_turn(profile, monkeypatch):
+    from collab.client.daemon import Daemon, DaemonPaths
+    monkeypatch.delenv("COLLAB_NO_WORKER", raising=False)
+    store = configured(profile.dir)
+    store.health(error="Worker exited with status 3", retry_at=0)
+    store.turn_failed(final=False)
+    subject = Daemon.__new__(Daemon)
+    subject.profile, subject.paths = profile, DaemonPaths(profile.dir)
+    wake.write_config(profile.dir, wake.WakeConfig(command=["true"], delivery="full",
+                                                   since_seq=0, settle=0, min_gap=0))
+    subject.waker = wake.Waker(profile.dir, "s_w1", attended=lambda: False, now=lambda: 1000.0)
+    subject._waking = None
+    subject._http = None
+    seen = []
+
+    async def quiet():
+        pass
+
+    async def deliver(batch, reminder):
+        seen.append([e["seq"] for e in batch.events()])
+        subject.waker.succeeded(batch)
+
+    subject._maybe_worker_notice = subject._maybe_task_pickup = quiet
+    subject._wake = deliver
+    subject.waker.note(Envelope(kind="chat", sender="lead", text="room chatter", seq=3))
+    await subject._maybe_wake()
+    assert subject._waking is None and seen == [], "room chatter still waits for the worker"
+    subject.waker.note(Envelope(kind="chat", sender="lead", text="the brief", seq=4, to="alice"))
+    await subject._maybe_wake()
+    await subject._waking
+    assert seen == [[3, 4]] and store.status()["cursor"] == 4
+
+
+def test_the_notified_turns_own_poll_is_not_somebody_reading(profile, monkeypatch):
+    """The second half of the acceptance case: after «your worker needs
+    recovery» the woken turn ran `collab recv`, and that poll counted as an
+    independent reader for ten minutes — the brief that followed waited behind
+    «somebody is already reading». A poll after a delivered notice is that turn."""
+    import time as clock
+    from collab.client import daemon as d
+    subject = d.Daemon.__new__(d.Daemon)
+    subject.profile = profile
+    subject.waker = wake.Waker(profile.dir, "s_w1", attended=lambda: False)
+
+    class Bridge:
+        clients = 0
+
+    subject.bridge = Bridge()
+    now = clock.time()
+    monkeypatch.setattr(d, "watchers", lambda profile: 0)
+    monkeypatch.setattr(d, "last_poll", lambda profile: now - 1)
+    assert subject._somebody_reads(), "a poll with no notice before it is a reader"
+    subject._notice_delivered_at = now - 2
+    assert not subject._somebody_reads(), "the notified turn's poll was counted as a reader"

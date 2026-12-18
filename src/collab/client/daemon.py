@@ -357,6 +357,9 @@ class Daemon:
     _op_forwards: Any = None
     _op_forward_again: bool = False
     _op_forward_at: float = 0.0
+    #: When the last worker notice was delivered (W1): a poll after it is the
+    #: notified turn reading, not somebody attending the feed.
+    _notice_delivered_at: float = 0.0
     #: The outbox sender (S2.10): its task, and when it last looked.
     _outbox_sending: Any = None
     _outbox_at: float = 0.0
@@ -1391,6 +1394,16 @@ class Daemon:
         if (arrived and self.waker.last_delivery >= arrived
                 and arrived <= polled_at < arrived + wake.POLL_COUNTS_AS_LISTENING):
             return False
+        # AND THE SAME FOR A WORKER NOTICE (W1). «Your conversation worker
+        # needs recovery» tells the woken turn to look, and its `collab recv`
+        # then counted as an independent reader for ten minutes: the acceptance
+        # case's brief, sent to the agent right after that notice, waited
+        # behind «somebody is already reading» while the only reader had been
+        # the notified turn, long finished. A poll in the window after a
+        # delivered notice is that turn.
+        noticed = self._notice_delivered_at
+        if noticed and noticed <= polled_at < noticed + wake.POLL_COUNTS_AS_LISTENING:
+            return False
         return (time.time() - polled_at) < wake.POLL_COUNTS_AS_LISTENING
 
     def _remind_the_monitor(self) -> None:
@@ -1937,6 +1950,7 @@ class Daemon:
             await self._wake(None, notice["text"])
             if self.waker.last_delivery > before:
                 worker_notices.commit(self.profile.dir, notice["token"])
+                self._notice_delivered_at = self.waker.last_delivery
         finally:
             worker_notices.release(self.profile.dir, notice["token"])
 
@@ -2006,7 +2020,12 @@ class Daemon:
         # agent's pane — they used to sit behind the worker for as long as it
         # failed, with one recovery notice and then silence — and that notice
         # is still sent, once, as below.
-        released = worker_notices.enabled(self.profile.dir) and worker_notices.released(self.profile.dir)
+        direct = False
+        if worker_notices.enabled(self.profile.dir):
+            with contextlib.suppress(Exception):
+                direct = self.waker.direct_pending()
+        released = worker_notices.enabled(self.profile.dir) and worker_notices.released(
+            self.profile.dir, direct_pending=direct)
         if released:
             await self._maybe_worker_notice()
             if self._waking is not None:
@@ -2037,7 +2056,7 @@ class Daemon:
                 seqs = [e["seq"] for e in batch.events() if isinstance(e.get("seq"), int)]
                 if seqs:
                     from .. import worker as worker_store
-                    worker_store.Store(self.profile.dir).skip_delivered(max(seqs))
+                    worker_store.Store(self.profile.dir).skip_delivered(max(seqs), direct_pending=direct)
         # THE MESSAGES ARE CUT FIRST, ALWAYS. The standing reminder rides along
         # with a turn that is being spent anyway and goes on its own only when
         # nothing else is going — asked here, after `take()`, precisely so that

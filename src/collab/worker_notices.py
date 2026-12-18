@@ -26,11 +26,12 @@ def enabled(root: Path) -> bool:
     return bool(config and config.get("enabled"))
 
 
-def released(root: Path) -> bool:
+def released(root: Path, *, direct_pending: bool = False) -> bool:
     """An enabled worker that has failed enough turns to let go of the inbox
-    (`worker.RELEASE_AFTER`): peer messages go to the main agent directly."""
+    (`worker.RELEASE_AFTER`, or one turn for a message addressed to the
+    agent): peer messages go to the main agent directly."""
     try:
-        return Store(root).released()
+        return Store(root).released(direct_pending=direct_pending)
     except Exception:                                         # noqa: BLE001
         return False
 

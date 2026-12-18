@@ -345,10 +345,6 @@ def test_9_a_brief_given_with_bring_to_reaches_that_agent_once(world):
 
 # ---- 10. a brief to an agent whose worker fails every turn ------------------------------------
 
-@pytest.mark.xfail(strict=True, reason=(
-    "PRODUCT (W1): with the conversation worker auto-started and failing every turn, "
-    "`collab bring --to` answers «brief delivered» while the brief waits for the worker in the "
-    "agent's inbox and never wakes its pane"))
 def test_10_a_brief_to_an_agent_whose_worker_fails_reaches_it_or_says_it_is_held(tmp_path_factory):
     """Catches «brief delivered» said of a brief the agent will never see.
 

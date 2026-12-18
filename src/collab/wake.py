@@ -843,6 +843,14 @@ def _for_main_line(line: str) -> bool:
     return isinstance(event, dict) and attention.for_main(event.get("kind"), event.get("body"))
 
 
+def _direct_line(line: str) -> bool:
+    try:
+        event = json.loads(line)
+    except (ValueError, RecursionError):
+        return False
+    return isinstance(event, dict) and event.get("direct") is True
+
+
 def _for_main_text(path: Path, limit: int = FOR_MAIN_SCAN_BYTES) -> str:
     """Read at most one normal bounded spool; refuse oversized/corrupt files."""
     descriptor = os.open(path, os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0))
@@ -950,6 +958,9 @@ class Waker:
                             if env.body.get("event") == "remote-outcome" else {})}}
                if env.kind == "system" else {}),
             "from": env.sender,
+            # W1: a message addressed to this participant, not the room. A
+            # failing worker lets go of these at once (`direct_pending`).
+            **({"direct": True} if (getattr(env, "to_id", None) or getattr(env, "to", None)) else {}),
             # WHOLE. This cut each message at two thousand characters with
             # «…[truncated; `collab recv` has it all]» appended, and a woken
             # agent acted on the first two thousand characters of an
@@ -1220,7 +1231,13 @@ class Waker:
         remote request (attention.for_main)."""
         return self._for_main_match([self.pending, *self._for_main_batches()]) is not None
 
-    def _for_main_match(self, paths: list[Path]) -> Path | None:
+    def direct_pending(self) -> bool:
+        """A message addressed to this participant is waiting (W1)."""
+        return self._for_main_match([self.pending, *self._for_main_batches()],
+                                    line_matches=_direct_line) is not None
+
+    def _for_main_match(self, paths: list[Path], *, line_matches=None) -> Path | None:
+        line_matches = line_matches or _for_main_line
         budget = FOR_MAIN_SCAN_BYTES
         for path in paths:
             try:
@@ -1230,7 +1247,7 @@ class Waker:
             except OSError:
                 return None
             budget -= len(raw.encode("utf-8"))
-            if any(_for_main_line(line) for line in raw.split("\n", MAX_BATCH + 1)[:MAX_BATCH + 1]):
+            if any(line_matches(line) for line in raw.split("\n", MAX_BATCH + 1)[:MAX_BATCH + 1]):
                 return path
             if budget <= 0:
                 break

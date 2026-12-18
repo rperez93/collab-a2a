@@ -143,9 +143,17 @@ def providers(profile: Any) -> dict[str, Any]:
     # W1: who reads peer messages now. «direct» while a failing worker has
     # released the inbox — the dashboard says «worker failing; messages
     # delivered directly», so a person is not told messages are handled.
-    worker["delivery"] = "direct" if state.get("released") else "worker"
+    failures = worker["failures"]
     if state.get("released"):
+        worker["delivery"] = "direct"
         worker["said"] = "worker failing; messages delivered directly"
+    elif failures >= 1 and (config or {}).get("enabled"):
+        # One failed turn: messages ADDRESSED to the agent already go to it
+        # directly; the room's chatter waits for the worker a little longer.
+        worker["delivery"] = "direct_to_you"
+        worker["said"] = "worker failing; messages to you delivered directly"
+    else:
+        worker["delivery"] = "worker"
     worker["last_progress"] = state.get("last_progress") or None
     return {"worker": worker}
 

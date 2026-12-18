@@ -84,12 +84,13 @@ stated retry time, at least 15 minutes and at most one hour, and status shows
 double with each failed turn in a row, up to 15 minutes; a wait stated in their
 output is ignored, since provider output can echo peer text.
 
-A worker that fails three turns in a row – or once, when retrying cannot mend
-it: no provider CLI to start, an authentication or model error – **releases
-the inbox**. Peer messages then reach the coding agent by the ordinary wake,
+A message addressed to the coding agent itself is released after one failed
+turn: a person is waiting on it. A worker that fails three turns in a row – or
+once, when retrying cannot mend it: no provider CLI to start, an
+authentication or model error – **releases the inbox** for everything. Peer messages then reach the coding agent by the ordinary wake,
 with the one recovery notice («Until it recovers, peer messages come to you
 directly»), and the dashboard reads «worker failing; messages delivered
-directly». The first successful turn takes the inbox back; what the agent has
+directly» (after one failure, «… messages to you delivered directly»). The first successful turn takes the inbox back; what the agent has
 already read is never handed to the recovered worker.
 An authentication or model error stops retrying (it rechecks hourly) and
 raises one pending decision per worker configuration; answering it re-arms
