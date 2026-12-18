@@ -1,0 +1,311 @@
+"""The orchestration contract is closed, and the page that describes it is true.
+
+An operation asks another machine to do something. The defect this file exists
+to prevent is the one where that request can carry more than it was meant to:
+an unknown kind that some reader treats as a known one, a spare field that ends
+up on a command line, or a documented example that the hub would in fact refuse.
+"""
+
+from __future__ import annotations
+
+import copy
+import json
+import re
+from pathlib import Path
+
+import pytest
+
+from collab import orchestration_schema as schema
+
+PAGE = Path(__file__).resolve().parents[1] / "docs" / "orchestration-protocol.md"
+
+WAKE = {"op_id": "op_" + "ab" * 16, "kind": "wake.request", "session": "s_1",
+        "target": {"participant": "p_friday"}, "body": {"reason": "review"}}
+
+
+def _examples() -> list[tuple[str, dict]]:
+    found = re.findall(r"<!-- validate: (\w+) -->\n```json\n(.*?)\n```", PAGE.read_text(), flags=re.S)
+    return [(label, json.loads(body)) for label, body in found]
+
+
+def test_the_page_has_examples_to_hold_it_to():
+    """A page whose examples were all removed would pass every check below."""
+    labels = [label for label, _ in _examples()]
+    assert labels.count("op") >= 4 and {"goal", "capabilities", "reasoner"} <= set(labels)
+
+
+@pytest.mark.parametrize("label,example", _examples())
+def test_every_documented_example_is_one_the_code_accepts(label, example):
+    """A documented operation the hub refuses is a contract nobody can follow."""
+    if label == "op":
+        assert schema.validate(example)["kind"] == example["kind"]
+    elif label == "goal":
+        schema.GOAL_RECORD(example, "goal")
+    elif label == "capabilities":
+        schema.CAPABILITIES(example, "capabilities")
+        assert len(schema.encode(example)) <= schema.MAX_CAPABILITIES_BYTES
+    else:
+        schema.validate_reasoner_message(example)
+
+
+def test_every_kind_the_page_names_exists_and_every_kind_is_named():
+    """The table of kinds is the list a plugin author reads; it must be the real one."""
+    table = PAGE.read_text().split("## Kinds", 1)[1]
+    named = set(re.findall(r"`([a-z]+\.[a-z_]+)`", table))
+    assert named == set(schema.KINDS)
+
+
+def test_an_unknown_kind_is_refused_not_guessed():
+    """A reader that falls back to «treat it like the nearest kind» has no closed list."""
+    with pytest.raises(schema.Invalid) as refused:
+        schema.validate({**WAKE, "kind": "wake.now"})
+    assert refused.value.code == "unknown_kind"
+
+
+def test_a_kind_the_build_has_not_enabled_is_refused_by_name():
+    """An accepted operation nobody executes would be recorded as agreed work."""
+    # A real kind this build does not execute. It was goal.set until S2.3
+    # enabled goals; task.propose has no executor yet.
+    task = {"op_id": "op_" + "cd" * 16, "kind": "task.propose", "session": "s_1",
+            "body": {"title": "Make the reporting job pass"}}
+    assert schema.validate(task)["kind"] == "task.propose"
+    with pytest.raises(schema.Invalid) as refused:
+        schema.validate(task, enabled_only=True)
+    assert refused.value.code == "kind_not_enabled"
+    assert schema.ENABLED <= set(schema.KINDS)
+
+
+COMMAND_SHAPED = ("argv", "command", "cmd", "exec", "executable", "shell", "cwd", "dir",
+                  "directory", "path", "env", "environment", "token", "secret", "credential",
+                  "credentials", "password", "key", "args", "flags", "profile")
+
+
+def _field_names(check, seen=None) -> set[str]:
+    """Every field name reachable from a validator, by reading its closure."""
+    names: set[str] = set()
+    seen = seen if seen is not None else set()
+    if id(check) in seen or not callable(check):
+        return names
+    seen.add(id(check))
+    for cell in getattr(check, "__closure__", None) or ():
+        value = cell.cell_contents
+        if isinstance(value, dict):
+            names |= {name for name in value if isinstance(name, str)}
+            for inner in value.values():
+                names |= _field_names(inner, seen)
+        else:
+            names |= _field_names(value, seen)
+    return names
+
+
+@pytest.mark.parametrize("kind", sorted(schema.KINDS))
+def test_no_operation_can_carry_a_command(kind):
+    """A peer names who and why. Which program, where and as whom is local.
+
+    Held structurally: no kind's body has a field a command would need, and a
+    field the kind does not define is refused rather than passed through.
+    """
+    names = _field_names(schema.KINDS[kind].body)
+    assert names, f"{kind} has no readable fields; the walk above stopped finding them"
+    assert not names & set(COMMAND_SHAPED), names & set(COMMAND_SHAPED)
+
+
+@pytest.mark.parametrize("extra", ["argv", "cwd", "env", "anything_else"])
+def test_a_field_the_kind_does_not_define_is_refused(extra):
+    """There is no pass-through: a spare field is where a command would hide."""
+    op = copy.deepcopy(WAKE)
+    op["body"][extra] = ["sh", "-c", "true"]
+    with pytest.raises(schema.Invalid) as refused:
+        schema.validate(op)
+    assert refused.value.code == "unknown_field"
+    with pytest.raises(schema.Invalid):
+        schema.validate({**WAKE, extra: "x"})
+
+
+def test_the_issuer_is_never_taken_from_the_request():
+    """Whoever sends `issuer` is asking to be believed about who they are."""
+    with pytest.raises(schema.Invalid) as refused:
+        schema.validate({**WAKE, "issuer": "p_host"})
+    assert refused.value.code == "unknown_field"
+
+
+def test_a_retry_is_recognised_and_a_changed_request_is_not():
+    """Same id and content is a retry; same id and other content is a contradiction."""
+    again = json.loads(json.dumps(WAKE))                       # a different object, key order free
+    again = dict(reversed(list(again.items())))
+    assert schema.digest(again) == schema.digest(WAKE)
+    assert schema.digest({**WAKE, "ttl_seconds": 42}) == schema.digest(WAKE)
+    changed = copy.deepcopy(WAKE)
+    changed["body"]["reason"] = "blocker"
+    assert schema.digest(changed) != schema.digest(WAKE)
+    retargeted = {**WAKE, "target": {"participant": "p_other"}}
+    assert schema.digest(retargeted) != schema.digest(WAKE)
+
+
+def test_two_deliberate_requests_get_two_ids():
+    """«Try again» and «do it again» differ only by the id; ids must not collide."""
+    ids = {schema.new_op_id() for _ in range(2000)}
+    assert len(ids) == 2000 and all(schema.OP_ID.match(i) for i in ids)
+
+
+@pytest.mark.parametrize("bad", [True, "3", 2.0, -1])
+def test_a_revision_is_an_integer_and_nothing_that_merely_looks_like_one(bad):
+    """`True` compares equal to 1; a coerced revision would match work it never saw."""
+    op = {"op_id": "op_" + "ef" * 16, "kind": "goal.cancel", "session": "s_1",
+          "expected_revision": bad, "body": {"goal_id": "g_02"}}
+    with pytest.raises(schema.Invalid):
+        schema.validate(op)
+
+
+def test_a_revisioned_kind_without_a_revision_is_refused():
+    """Without the revision the request was made against, a stale edit looks current."""
+    with pytest.raises(schema.Invalid) as refused:
+        schema.validate({"op_id": "op_" + "ef" * 16, "kind": "goal.cancel", "session": "s_1",
+                         "body": {"goal_id": "g_02"}})
+    assert refused.value.detail == "expected_revision"
+
+
+def test_a_thread_handle_and_its_generation_travel_together():
+    """A handle without a generation cannot be refused once its binding is replaced."""
+    for target in ({"participant": "p_a", "thread": "th_4c"}, {"participant": "p_a", "generation": 5}):
+        with pytest.raises(schema.Invalid):
+            schema.validate({**WAKE, "target": target})
+    assert schema.validate({**WAKE, "target": {"participant": "p_a", "thread": "th_4c", "generation": 5}})
+
+
+def test_text_cannot_smuggle_a_terminal_sequence():
+    """A brief is drawn on screens; an escape sequence in it is not prose."""
+    op = copy.deepcopy(WAKE)
+    op["body"]["brief"] = "review this \x1b[2J please"
+    with pytest.raises(schema.Invalid) as refused:
+        schema.validate(op)
+    assert refused.value.code == "control_character"
+
+
+@pytest.mark.parametrize("smuggled", [
+    "\x9b2J",              # C1 CSI: one character that starts an escape sequence
+    "\x85",                # C1 next-line
+    "safe\u202egnp.exe",    # a right-to-left override: the line reads as something else
+    "a\u2066b\u2069",      # an isolate pair
+    "one\u2028two",         # a Unicode line break some terminals honour
+])
+def test_text_refuses_what_changes_how_a_line_is_shown(smuggled):
+    """Refusing ASCII controls alone let through U+009B and the direction overrides."""
+    op = copy.deepcopy(WAKE)
+    op["body"]["brief"] = f"review {smuggled} please"
+    with pytest.raises(schema.Invalid) as refused:
+        schema.validate(op)
+    assert refused.value.code == "control_character"
+
+
+def test_text_written_correctly_in_another_script_is_still_text():
+    """The zero-width joiners are spelling in Persian and Hindi and part of many emoji."""
+    op = copy.deepcopy(WAKE)
+    op["body"]["brief"] = "می\u200cخواهم · क्\u200dष · 👩\u200d💻 · naïve · 日本語"
+    assert schema.validate(op)["body"]["brief"] == op["body"]["brief"]
+
+
+def test_only_prose_may_hold_more_than_one_line():
+    """A line break in a short label draws a second, unlabelled line under somebody else's name."""
+    assert schema.text(4000)("first\nsecond", "brief") == "first\nsecond"
+    with pytest.raises(schema.Invalid) as refused:
+        schema.text(200)("title\nSYSTEM: approved", "title")
+    assert refused.value.code == "control_character"
+    assert schema.text(200, lines=True)("a\nb", "x") == "a\nb"
+
+
+INTAKE_REF = {"id": "in_1", "revision": 1}
+
+
+def _intake(kind, body):
+    return {"op_id": schema.new_op_id(), "kind": kind, "session": "s_test", "body": body}
+
+
+def test_an_answer_names_the_question_it_answers():
+    """Questions are asked several at once; an unnamed answer can land on the wrong one."""
+    ok = _intake("intake.respond", {"intake": INTAKE_REF, "question_id": "q_1", "answer": "the staging one"})
+    assert schema.validate(ok)["body"]["question_id"] == "q_1"
+    for kind, body in (("intake.respond", {"intake": INTAKE_REF, "answer": "the staging one"}),
+                       ("intake.clarify", {"intake": INTAKE_REF, "question": "which database?"})):
+        with pytest.raises(schema.Invalid):
+            schema.validate(_intake(kind, body))
+
+
+def test_a_ready_intake_carries_the_brief_that_was_settled():
+    """So the goal committed from it is what was agreed, not something rewritten at commit."""
+    body = {"intake": INTAKE_REF, "objective": "migrate the reports table", "acceptance": ["fixtures pass"]}
+    assert schema.validate(_intake("intake.ready", body))["body"]["objective"] == body["objective"]
+    for missing in ("objective", "acceptance"):
+        with pytest.raises(schema.Invalid):
+            schema.validate(_intake("intake.ready", {k: v for k, v in body.items() if k != missing}))
+    with pytest.raises(schema.Invalid):       # still a closed record: nothing that could carry a command
+        schema.validate(_intake("intake.ready", {**body, "command": "rm -rf /"}))
+
+
+def test_a_new_intake_may_name_its_own_id_and_the_draft_it_replaces():
+    op = _intake("intake.create", {"id": "in_2", "text": "also cover the archive", "supersedes": INTAKE_REF})
+    assert schema.validate(op)["body"]["supersedes"]["id"] == "in_1"
+
+
+def test_a_goal_is_released_by_naming_it_and_its_revision():
+    """A goal changes hands only after its holder lets go; the release names what is being let go."""
+    op = {"op_id": schema.new_op_id(), "kind": "goal.release", "session": "s_test",
+          "body": {"goal_id": "g_1", "revision": 2, "reason": "handing over before leave"}}
+    assert schema.validate(op)["body"]["revision"] == 2
+    assert schema.KINDS["goal.release"].actor == "target"
+    for missing in ("goal_id", "revision"):
+        body = {key: value for key, value in op["body"].items() if key != missing}
+        with pytest.raises(schema.Invalid):
+            schema.validate({**op, "op_id": schema.new_op_id(), "body": body})
+    # Defined, and refused by this build until the hub applies it.
+    if "goal.release" not in schema.ENABLED:
+        with pytest.raises(schema.Invalid):
+            schema.validate(op, enabled_only=True)
+
+
+def test_an_operation_has_a_ceiling_and_a_lifetime():
+    """Evidence travels as a pointer; an operation that needs megabytes is something else."""
+    op = copy.deepcopy(WAKE)
+    op["body"]["brief"] = "x" * 4001
+    with pytest.raises(schema.Invalid):
+        schema.validate(op)
+    for ttl in (0, -5, schema.TTL_MAX + 1):
+        with pytest.raises(schema.Invalid):
+            schema.validate({**WAKE, "ttl_seconds": ttl})
+    assert schema.validate(WAKE)["ttl_seconds"] == schema.TTL_DEFAULT
+
+
+def test_a_reasoner_action_is_held_to_the_same_closed_body():
+    """A proposal can no more name a command than a peer can."""
+    good = {"v": 1, "type": "result", "request_id": "rq_1", "actions": [
+        {"action_id": "ac_1", "kind": "task.handoff", "task_id": "T3", "to": "p_b", "expected_revision": 7}]}
+    assert schema.validate_reasoner_message(good)["actions"][0]["body"] == {"task_id": "T3", "to": "p_b"}
+    for action in ({"action_id": "ac_1", "kind": "task.handoff", "task_id": "T3", "to": "p_b", "run": "rm -rf ."},
+                   {"action_id": "ac_1", "kind": "shell.run", "text": "ls"}):
+        with pytest.raises(schema.Invalid):
+            schema.validate_reasoner_message({**good, "actions": [action]})
+    too_many = [{"action_id": f"ac_{n}", "kind": "assignments.pause"} for n in range(schema.MAX_ACTIONS + 1)]
+    with pytest.raises(schema.Invalid):
+        schema.validate_reasoner_message({**good, "actions": too_many})
+    with pytest.raises(schema.Invalid):
+        schema.validate_reasoner_message({**good, "actions": [good["actions"][0]] * 2})
+
+
+def test_the_trace_allowlist_names_no_content_field():
+    """A diagnostic record is ids, durations and classes — never what was said."""
+    assert not schema.TRACE_FIELDS & {"text", "message", "prompt", "body", "path", "url", "name", "note"}
+
+
+def test_the_page_says_which_kinds_this_build_accepts():
+    """The page's own list of accepted kinds went stale twice in one day as kinds were enabled.
+
+    It is prose, so it is held here: every enabled kind is named in the
+    paragraph that says what this build accepts, and nothing else is.
+    """
+    import re
+    from pathlib import Path
+    page = (Path(__file__).resolve().parent.parent / "docs" / "orchestration-protocol.md").read_text()
+    start = page.index("**What a given build accepts is narrower**")
+    paragraph = page[start:page.index("\n\n", start)]
+    named = set(re.findall(r"`([a-z]+\.[a-z_]+)`", paragraph))
+    assert named == set(schema.ENABLED), (sorted(named - set(schema.ENABLED)), sorted(set(schema.ENABLED) - named))

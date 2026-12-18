@@ -193,6 +193,11 @@ def agent_key() -> str:
     return hashlib.sha256(identity.encode()).hexdigest()
 
 
+#: The directory-name prefix of a state home the station made for a team slot
+#: (`client.station` names them `station-<hash>`). See `resolve_home`.
+STATION_AGENTS = "station-"
+
+
 def base_home(cwd: Path | None = None) -> Path:
     return workspace_home(cwd) / "agents" / agent_key() / COLLAB_DIRNAME
 
@@ -350,6 +355,17 @@ def resolve_home(name: str = "", cwd: Path | None = None) -> Path:
         candidates = workspace_home(cwd).glob("agents/*/.collab*")
         found = 0
         for home in candidates:
+            # A STATION'S AGENTS ARE NOT A SHELL'S TO CHOOSE BETWEEN. The
+            # station gives each team slot a state home of its own under
+            # `agents/station-…`, and hands it to that agent alone through
+            # COLLAB_HOME. Counted here, they made the PERSON's plain shell
+            # ambiguous the moment their own team started: `collab who` and
+            # `collab kill` answered «multiple Collab agent sessions exist»
+            # about agents the person had just launched. A slot's home is
+            # reachable by its own agent and by an explicit --home, never by
+            # a guess, so it has no part in deciding whether a guess is safe.
+            if home.parent.name.startswith(STATION_AGENTS):
+                continue
             if _has_current_profile(home):
                 found += 1
                 if found > 1:
@@ -478,7 +494,11 @@ def _load_file(p: Path, _CACHE: dict[str, Any]) -> dict[str, Any]:
         return _CACHE["data"]
     try:
         data = json.loads(p.read_text())
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
+        # RecursionError TOO: a value nested past what the parser itself can
+        # descend (100,000 levels, probed) is not a ValueError, and uncaught
+        # it took down every command before `_too_deep` was ever asked. A
+        # file that cannot be parsed is an unreadable file, whatever the reason.
         return _CACHE.get("data", {}) if _CACHE.get("path") == str(p.resolve()) else {}
     if not isinstance(data, dict):
         return _CACHE.get("data", {}) if _CACHE.get("path") == str(p.resolve()) else {}
@@ -652,11 +672,36 @@ def load_config() -> dict[str, Any]:
     merged = {}
     for key in {k for f in files for k in f}:  # machine → kind → agent, decided by _resolve alone
         value, layer = _resolve(key, *files)
-        if layer in ("agent", "kind", "machine"):
+        if layer in ("agent", "kind", "machine") and not _too_deep(value):
             merged[key] = value
     view = ConfigView(copy.deepcopy(merged))
     view.baseline = copy.deepcopy(merged)
     return view
+
+
+#: No setting is a tree anywhere near this deep; the deepest, a dashboard
+#: layout, is refused by its own parser past a handful of levels.
+MAX_SETTING_DEPTH = 64
+
+
+def _too_deep(value: Any) -> bool:
+    """True for a setting nested past `MAX_SETTING_DEPTH`. Such a value is read as unset.
+
+    ONE HAND-EDITED VALUE TOOK DOWN EVERY COMMAND. A `dashboard_layout` nested
+    3,000 deep is valid JSON, so the file loads — and `copy.deepcopy` of the
+    merged config below then raises RecursionError, in `load_config`, which
+    every collab command calls before it does anything. The setting's own
+    parser refuses such a tree, but it never got the chance. Walked with a
+    list and not by recursion, for the obvious reason.
+    """
+    pending = [(value, 1)]
+    while pending:
+        item, depth = pending.pop()
+        if isinstance(item, (dict, list)):
+            if depth > MAX_SETTING_DEPTH:
+                return True
+            pending.extend((child, depth + 1) for child in (item.values() if isinstance(item, dict) else item))
+    return False
 
 
 def _write_json(p: Path, data: dict[str, Any]) -> None:
@@ -675,7 +720,7 @@ def _read_raw(p: Path | None) -> dict[str, Any]:
         return {}
     try:
         data = json.loads(p.read_text())
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):     # see _load_file
         return {}
     return data if isinstance(data, dict) else {}
 
@@ -2992,6 +3037,12 @@ class SessionProfile:
     #: does not, so it is what the daemon uses to recognise itself.
     participant_id: str = ""
     working_path: str = ""
+    #: The operations contract version the hub NEGOTIATED with this client at
+    #: join (S2.10), and the operation kinds that hub executes. None: not known
+    #: — a profile from before S2.10, or a host, whose hub is its own — and
+    #: then nothing is checked here; the hub's answer is final either way.
+    orchestration: int | None = None
+    orchestration_kinds: list[str] | None = None
 
     #: Fields the HUB decides and this machine then prints. `host_name` is
     #: taken from the session snapshot and `name` is whatever the hub finally

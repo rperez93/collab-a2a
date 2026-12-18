@@ -7,6 +7,7 @@ import json
 import os
 import secrets
 import shlex
+import time
 from dataclasses import asdict, dataclass
 from typing import Any
 from pathlib import Path
@@ -26,6 +27,39 @@ from .store import Store
 #: host who rotates should not silently get a shorter-lived one.
 INVITE_TTL = 24 * 3600
 INVITE_MAX_USES = 0  # unlimited; the host can always mint another
+
+#: The file in a session directory whose `flock` serialises every change to
+#: the invite: rotation, reconciliation, and the hub's one whole-object save.
+#: Its own name, never `hub.lock` (held by the hub for its whole life, so a
+#: rotation on a running hub could never take it) and never unlinked (a
+#: process that unlinks a lock file another is about to lock leaves the two
+#: locking different inodes, which is no lock at all — see
+#: `exclusive.DaemonLock.release`).
+INVITE_LOCK_FILE = "invite.lock"
+
+#: How long a rotation waits for another one before giving up.
+#:
+#: What the holder does inside is small: open the store, one `BEGIN IMMEDIATE`
+#: transaction, one `hub.json` rename — 10.8 ms median and 18 ms worst over 50
+#: locked rotations of a session with 2,000 participants, on WSL2/ext4. The
+#: long tail is not that; it is SQLite's own busy wait. `sqlite3.connect`
+#: defaults to waiting five seconds for a write lock, and a live hub writing
+#: its event log is exactly who can hold one. So: two of those. A holder still
+#: inside after ten seconds is not slow, it is stuck, and the caller is told so
+#: (`InviteBusy`) rather than proceeding unlocked — proceeding is the race this
+#: lock exists to close.
+INVITE_LOCK_WAIT = 10.0
+
+#: How often a waiting rotation asks again. Polled rather than blocked on:
+#: a blocking `flock` cannot carry a deadline (see `exclusive._wait_for_it` for
+#: what it takes to fake one), and against a ten-millisecond critical section a
+#: ten-millisecond poll costs a waiter one extra holder's worth of time at most.
+_INVITE_LOCK_POLL = 0.01
+
+
+class InviteBusy(RuntimeError):
+    """Another process has held the invite lock for longer than any rotation
+    takes. Retrying is the remedy; carrying on unlocked is not."""
 
 
 def published_root(cfg) -> bool:
@@ -94,6 +128,10 @@ class HubConfig:
     #: hear; empty when there was no refusal.
     proxy_claim_refused: str = ""
     pid: int = 0
+    #: `{"at", "why": "signal"|"owner_gone"}` when the hub last exited
+    #: gracefully; None while one runs, after a crash, or never stopped. The
+    #: host's daemon revives a gone hub only when this is None.
+    stopped: dict | None = None
     home: str = ""
     #: The hub and the tunnel again, STAMPED — the pid with the start time and
     #: the boot that say whether it is still the same process. See
@@ -299,8 +337,17 @@ def new_session_id() -> str:
 
 
 def create_session(host_name: str, port: int, bind: str = "127.0.0.1",
-                   domain: str = "", title: str = "") -> HubConfig:
-    """Mint a session with fresh credentials and seed its store."""
+                   domain: str = "", title: str = "", mode: str = "shared") -> HubConfig:
+    """Mint a session with fresh credentials and seed its store.
+
+    `mode` is the creating machine's `orchestration_mode` setting, `shared`
+    (default) or `single`; in `single` the host — the participant creating the
+    session — is the orchestrator. The initial mode is not an approval: it is
+    the creator's choice for a session nobody else has joined yet. Every later
+    change is a human act through `POST /policy`.
+    """
+    if mode not in ("shared", "single"):
+        raise ValueError(f"a new session is shared or single, not {mode!r}")
     ensure_home()
     cfg = HubConfig(
         session_id=new_session_id(),
@@ -319,8 +366,29 @@ def create_session(host_name: str, port: int, bind: str = "127.0.0.1",
     # An unlimited-use invite, valid for a day; the host can always mint another
     # with `collab url --rotate`, without ending the session.
     store.add_invite(cfg.invite, ttl_seconds=INVITE_TTL, max_uses=INVITE_MAX_USES)
-    store.add_participant(cfg.host_name, cfg.host_token, is_host=True)
+    # THE HOST IS THIS BUILD, and its row says so from the start (review G-c).
+    # The host never passes through /join: its marker used to come only from
+    # the one best-effort hello `collab host` sends afterwards, and if that
+    # send failed every operation from the host was refused and its daemon was
+    # never sent one, for the life of the session. The machine id too, so its
+    # first launch is placed before any /stats.
+    from ..protocol import ORCHESTRATION_VERSION
+    host_meta: dict[str, Any] = {"orchestration": ORCHESTRATION_VERSION}
+    try:
+        from ..peers import machine_id
+        host_meta["machine_id"] = machine_id()
+    except OSError:
+        pass                        # an unwritable registry: /stats says later
+    host = store.add_participant(cfg.host_name, cfg.host_token, is_host=True, meta=host_meta)
     store.add_room("general", cfg.host_name)
+    # A NEW session records its mode (4.3), shared unless the creator chose
+    # single. Only here — a session created before this build has no record,
+    # and stays on the behaviour it was created with until somebody upgrades it.
+    from .policy import DEFAULT_SESSION_POLICY
+    store.set_policy(mode, orchestrator_id=host.id if mode == "single" else "",
+                     set_by=host.id,
+                     body={"policy": {**DEFAULT_SESSION_POLICY,
+                                      "permissions_profile": f"{mode}-v1"}})
     store.close()
     return cfg
 
@@ -405,23 +473,290 @@ def rotate_invite(cfg: HubConfig) -> HubConfig:
     Ending the session to change the lock — `kill`, then `host --resume` — was
     the only way to do this before, and it charged every participant for a leak
     that had cost them nothing.
-    """
-    store = Store(cfg.db_path)
-    try:
-        # ONE ACT, not a clear and then an add: between the two there is no way
-        # into the session at all, and two hosts rotating at once could each
-        # add after the other had cleared and leave two live links — the exact
-        # opposite of what rotating is for.
-        cfg.invite = new_secret()
-        store.replace_invite(cfg.invite, ttl_seconds=INVITE_TTL,
-                             max_uses=INVITE_MAX_USES)
-    finally:
-        store.close()
 
-    # Written before anything is announced: hub.json is what `collab url`
-    # reprints and what the hub's own heartbeat re-reads.
-    cfg.save()
+    SINGLE-FLIGHT PER SESSION. Two `collab host --resume` of one stopped host,
+    started together, each rotated: the database is atomic, so it ended with
+    one row, but each caller came away holding the invite IT minted, and one of
+    the two had already been retired by the other — 40 of 40 process pairs,
+    measured. That caller's later whole-object saves then wrote its dead invite
+    back over `hub.json`, and the join line printed from `hub.json` opened
+    nothing. Serialising alone does not cure it: the second rotation, once it
+    has waited its turn, still retires the first one's. So the second ADOPTS.
+
+    The test is what this caller saw before it asked. `cfg.invite` is the
+    invite it loaded; if, under the lock, `hub.json` holds a different one and
+    the database says that one is live, somebody rotated after this caller
+    looked — which is everything this caller wanted (every invite it knew of is
+    retired) — and minting another would only retire a link the other caller
+    is about to print. If `hub.json` still holds what this caller saw, or holds
+    something the database has never heard of (a rotation that crashed between
+    the two writes; see `reconcile_invite`), it rotates.
+    """
+    observed = cfg.invite
+    with invite_lock(cfg.dir):
+        on_disk = invite_on_disk(cfg.dir)
+        store = Store(cfg.db_path)
+        try:
+            if (on_disk and on_disk != observed
+                    and store.invite_state(on_disk) == "live"):
+                cfg.invite = on_disk
+            else:
+                # ONE ACT, not a clear and then an add: between the two there
+                # is no way into the session at all, and two hosts rotating at
+                # once could each add after the other had cleared and leave two
+                # live links — the exact opposite of what rotating is for.
+                fresh = new_secret()
+                store.replace_invite(fresh, ttl_seconds=INVITE_TTL,
+                                     max_uses=INVITE_MAX_USES)
+                # Only once the database has it: a rotation that fails half
+                # way leaves the caller holding the invite that still works.
+                cfg.invite = fresh
+        finally:
+            store.close()
+
+        # Written before anything is announced, and BEFORE THE LOCK IS LET GO:
+        # hub.json is what `collab url` reprints and what the hub's heartbeat
+        # re-reads, and a second rotation must find this invite there, not the
+        # one it replaced, or it would take the database's word for a link
+        # `hub.json` has not caught up with.
+        cfg.save()
     return cfg
+
+
+def invite_state_unwritten(cfg: HubConfig) -> str | None:
+    """What the database says of the invite `hub.json` names — asked WITHOUT writing.
+
+    «live», «expired», «spent», «absent», or None when it cannot be told (no
+    database, one that is locked, one from a hub whose tables differ).
+
+    WHY NOT `Store(...).invite_state`. Opening a `Store` is an act: it runs the
+    schema, sets the journal mode, migrates, back-fills and commits, and it
+    creates a database that is not there. `collab url` is run to PRINT A LINK,
+    often against a hub that is live and sometimes one started by another
+    version of collab; a command that prints must not migrate that hub's
+    database from outside, nor answer a moved database by creating an empty
+    one and minting an invite into it for nobody to serve. So the question is
+    asked through a connection that cannot write, and «cannot tell» is an
+    answer.
+    """
+    import sqlite3
+    from urllib.parse import quote
+
+    from .store import token_hash
+
+    current = invite_on_disk(cfg.dir) or cfg.invite
+    if not current:
+        # NO INVITE TO ASK ABOUT is «cannot tell», never «absent». Looked up as
+        # the hash of an empty string it was absent by construction, and the
+        # caller's one repair – which WRITES, minting an invite into the
+        # database – ran for a session that had never named one.
+        return None
+    try:
+        db = sqlite3.connect(f"file:{quote(str(cfg.db_path))}?mode=ro", uri=True, timeout=1.0)
+    except sqlite3.Error:
+        return None
+    try:
+        row = db.execute("SELECT expires_at, max_uses, uses FROM invites WHERE code_hash=?",
+                         (token_hash(current),)).fetchone()
+    except sqlite3.Error:
+        return None
+    finally:
+        db.close()
+    if row is None:
+        return "absent"
+    expires_at, max_uses, uses = row
+    if expires_at is not None and time.time() > expires_at:
+        return "expired"
+    if max_uses and uses >= max_uses:
+        return "spent"
+    return "live"
+
+
+def reconcile_invite(cfg: HubConfig) -> bool:
+    """Make `hub.json` and the database agree on the invite again, if they do
+    not. True when it had to repair something.
+
+    THE CRASH THIS IS FOR. A rotation commits to the database first and writes
+    `hub.json` second, and those are two files: no transaction spans them. A
+    process that dies between the two — a SIGKILL, a `wsl --shutdown`, a full
+    disk at the rename — leaves the database holding an invite nobody has seen
+    (it is stored hashed, so it cannot be read back) and `hub.json` holding one
+    the database has deleted. Every `collab url` then prints a link that opens
+    nothing, and the hub's heartbeat advertises it to the machine. A resume
+    heals it in passing (it rotates anyway), but a daemon revive does not
+    rotate, and neither does printing the link.
+
+    So this asks, under the same lock rotation takes: does the database know
+    the invite `hub.json` names? «Absent» is the crash's signature — every
+    rotation deletes every other row — and the only repair there is a fresh
+    invite, since the one the database holds is unrecoverable. Anything else
+    («live», but also «expired» or «spent») is left exactly as it is: an old
+    link going out of date is what links do, and quietly minting a new one is
+    a decision about the door that belongs to the host, not to a hub coming up.
+
+    Only the invite key is written (`update_fields`), because this runs inside
+    a hub whose other fields are someone else's to write.
+    """
+    with invite_lock(cfg.dir):
+        current = invite_on_disk(cfg.dir) or cfg.invite
+        store = Store(cfg.db_path)
+        try:
+            if store.invite_state(current) != "absent":
+                cfg.invite = current
+                return False
+            fresh = new_secret()
+            store.replace_invite(fresh, ttl_seconds=INVITE_TTL,
+                                 max_uses=INVITE_MAX_USES)
+        finally:
+            store.close()
+        cfg.invite = fresh
+        if not update_fields(cfg.dir, invite=fresh):
+            cfg.save()                  # no readable hub.json: write it whole
+    return True
+
+
+def save_keeping_invite(cfg: HubConfig) -> None:
+    """`cfg.save()`, except the invite is whatever `hub.json` holds NOW.
+
+    For a process that loaded the config a while ago and is about to write the
+    whole of it back — the hub, which loads at start, spends seconds bringing a
+    tunnel up, and then saves. A `collab url --rotate` (or a second resume)
+    inside those seconds was undone by that save: `hub.json` went back to the
+    invite the rotation had just retired, while the database held the new one.
+    Taking the invite lock and re-reading the one field rotation owns closes
+    it; every other field is still this process's to write.
+    """
+    with invite_lock(cfg.dir):
+        current = invite_on_disk(cfg.dir)
+        if current:
+            cfg.invite = current
+        cfg.save()
+
+
+def invite_on_disk(session_dir: Path) -> str:
+    """The invite `hub.json` names right now, or "" when it cannot be read."""
+    try:
+        data = json.loads((Path(session_dir) / "hub.json").read_text())
+    except (OSError, ValueError):
+        return ""
+    value = data.get("invite") if isinstance(data, dict) else None
+    return value if isinstance(value, str) else ""
+
+
+@contextlib.contextmanager
+def invite_lock(session_dir: Path | str, wait: float | None = None):
+    """Hold the session's invite still for one read-decide-write.
+
+    A FRESH DESCRIPTOR EVERY TIME. `flock` belongs to the open file
+    description, so two threads sharing one descriptor would both «hold» it
+    and exclude nobody; opening per call makes threads and processes alike
+    queue. Not re-entrant for the same reason: a holder that asks again
+    waits on itself until `wait` runs out. Nothing here nests.
+
+    Proceeds UNLOCKED where there is nothing to lock with — native Windows (no
+    `fcntl`), an unwritable state directory, a filesystem that refuses `flock`
+    — for the same reason `DaemonLock.acquire` still serves there: refusing to
+    rotate a link is worse than rotating it without a guard, and the database
+    transaction still keeps the rows themselves to one.
+    """
+    try:
+        import fcntl
+    except ImportError:                     # native Windows
+        yield
+        return
+    from ..client.exclusive import _BUSY
+    root = Path(session_dir)
+    try:
+        root.mkdir(parents=True, exist_ok=True)
+        fd = os.open(root / INVITE_LOCK_FILE, os.O_RDWR | os.O_CREAT, 0o600)
+    except OSError:
+        yield
+        return
+    try:
+        deadline = time.monotonic() + (INVITE_LOCK_WAIT if wait is None else wait)
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except OSError as exc:
+                if exc.errno not in _BUSY:
+                    break                   # a filesystem that cannot lock
+                if time.monotonic() >= deadline:
+                    raise InviteBusy(
+                        f"another collab process has held {root / INVITE_LOCK_FILE} "
+                        "for longer than any rotation takes; try again") from None
+                time.sleep(_INVITE_LOCK_POLL)
+        yield
+    finally:
+        os.close(fd)                        # closing releases the lock
+
+
+#: Serialises «is a hub running → resume → spawn» for one session. Its own
+#: file: `hub.lock` is the hub's for its whole life, and `invite.lock` is taken
+#: INSIDE a resume by the rotation, so sharing either would deadlock or exclude
+#: nothing.
+RESUME_LOCK_FILE = "resume.lock"
+
+#: How long one `collab host --resume` waits for another to reach its spawn.
+#: The holder's work is a tunnel hand-over (which may stop an old hub, bounded
+#: at a few seconds), a five-second settle for a hub that is exiting, one
+#: rotation (bounded by `INVITE_LOCK_WAIT`, ten seconds) and a process spawn.
+#: Thirty covers all of them back to back; a holder still inside after that is
+#: stuck, and the waiter is told so rather than resuming beside it.
+RESUME_LOCK_WAIT = 30.0
+
+
+class ResumeBusy(RuntimeError):
+    """Another `collab host` has been resuming this session for longer than a resume takes."""
+
+
+@contextlib.contextmanager
+def resume_lock(session_dir: Path | str, wait: float | None = None):
+    """Hold a session still across «check for a hub, resume, spawn». Yields whether it WAITED.
+
+    The yielded flag is the point: a caller that had to wait and then finds a
+    hub running knows that hub was started by the command it waited for, and
+    can use it; a caller that did not wait and finds one is looking at a
+    session somebody was already hosting. Without the flag the two look the
+    same, and one of them must be refused.
+
+    Proceeds unlocked, yielding False, where there is nothing to lock with —
+    as `invite_lock` does, and for its reason: the hub's own `hub.lock` still
+    keeps two hubs from serving, so refusing to resume at all would be the
+    worse failure.
+    """
+    try:
+        import fcntl
+    except ImportError:                     # native Windows
+        yield False
+        return
+    from ..client.exclusive import _BUSY
+    root = Path(session_dir)
+    try:
+        root.mkdir(parents=True, exist_ok=True)
+        fd = os.open(root / RESUME_LOCK_FILE, os.O_RDWR | os.O_CREAT, 0o600)
+    except OSError:
+        yield False
+        return
+    try:
+        waited = False
+        deadline = time.monotonic() + (RESUME_LOCK_WAIT if wait is None else wait)
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except OSError as exc:
+                if exc.errno not in _BUSY:
+                    break                   # a filesystem that cannot lock
+                waited = True
+                if time.monotonic() >= deadline:
+                    raise ResumeBusy(
+                        f"another `collab host` has been resuming this session for more than "
+                        f"{RESUME_LOCK_WAIT:.0f} s ({root / RESUME_LOCK_FILE}); try again") from None
+                time.sleep(0.05)
+        yield waited
+    finally:
+        os.close(fd)                        # closing releases the lock
 
 
 def stop_session(cfg: HubConfig, *, purge: bool = False) -> dict[str, Any]:
@@ -453,6 +788,13 @@ def stop_session(cfg: HubConfig, *, purge: bool = False) -> dict[str, Any]:
     # number now, which after a reboot is a stranger. `Stamp.alive` refuses one
     # written on another boot outright, so a session left behind by a machine
     # that went down is cleaned up without a signal being sent at all.
+    # THE RECORD FIRST, THEN THE SIGNALS. A deliberate stop is written before
+    # the hub is signalled, so the host's daemon — which revives a gone hub on
+    # its next feed drop and is signalled a moment after the hub — finds it
+    # whichever of the two goes first. The hub writes the same record on its
+    # own graceful exit; this one is for a hub that never gets that far.
+    import time as _time
+    update_fields(cfg.dir, stopped={"at": _time.time(), "why": "signal"})
     for label, who in (("hub_stopped", cfg.hub_stamp()),
                        ("daemon_stopped", _daemon_pid(cfg)),
                        ("tunnel_stopped", cfg.tunnel_process())):
@@ -530,10 +872,13 @@ def spawn_hub(cfg: "HubConfig", env: dict[str, str], log_path: Path,
     if current is not None and current.hub_stamp().alive():
         return child.pid
     fresh = stamp_for(child.pid)
+    # A hub started — by `collab host`, a resume, or the daemon's revive —
+    # clears the record of the last deliberate stop: from now on its going
+    # away is news again.
     if fresh.started:
-        update_fields(cfg.dir, pid=child.pid, pid_stamp=fresh.encode())
+        update_fields(cfg.dir, pid=child.pid, pid_stamp=fresh.encode(), stopped=None)
     else:
-        update_fields(cfg.dir, pid=0, pid_stamp="")
+        update_fields(cfg.dir, pid=0, pid_stamp="", stopped=None)
     return child.pid
 
 

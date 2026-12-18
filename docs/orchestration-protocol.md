@@ -1,0 +1,363 @@
+# Orchestration protocol
+
+How one participant asks another machine to do something, and what stops that
+from being a way to run a command there.
+
+This page is the contract. The code that enforces it is
+`src/collab/orchestration_schema.py`, and every example below is validated
+against that module by `tests/test_every_operation_kind_has_a_schema.py` – an
+example that stops validating fails the suite, so this page cannot drift from
+what the hub accepts.
+
+It describes the whole design. **What a given build accepts is narrower**: the
+hub refuses a kind that is not in `ENABLED`, with `kind_not_enabled`. In this
+build that is `launch.request`, `launch.status`, `wake.request`,
+`wake.status`; the goal kinds – `goal.set`, `goal.revise`, `goal.cancel`,
+`goal.ack`, `goal.progress`, `goal.complete`, `goal.release` and
+`goal.verify`; the intake kinds – `intake.create`, `intake.claim`,
+`intake.clarify`, `intake.respond`, `intake.ready` and `intake.cancel`; and
+`assignments.pause` and `assignments.resume`. A launch or wake aimed at
+another machine is refused.
+
+A goal changes only against the revision its author saw. A revision decided
+against an older one is not applied: it is kept as a proposal and answered
+`conflict`, and a revision that puts back an earlier version without new
+evidence is answered `dispute`. Competing cancellations cancel once; the second
+is answered `already_cancelled`. Only a goal's target reports on it
+(`goal.ack`, `goal.progress`, `goal.complete`), and somebody else verifies it.
+
+A revision kept aside as a `conflict` or `dispute` is delivered only to its two
+parties – the participant who sent it and the author of the revision it
+collided with – live, in history, on replay and in the snapshot; the room does
+not see the losing text. A reversal is excused only by evidence no earlier
+revision of that goal has cited: one item excuses one flip. Each participant
+may have at most a hundred edits kept aside; past that its new one is refused
+with `proposal_cap`, and nobody else's is removed to make room. A kept-aside
+edit ends when the goal moves past the revision it was made against, or when
+either of its two parties withdraws it.
+
+## Who does what
+
+- **Anyone may propose.** A human, an agent or a reasoner decides something
+  should happen and writes an operation.
+- **The hub records.** It checks who is asking, the session's policy and the
+  revision the request was made against, then commits the operation, the state
+  it changes and the event that announces it together, in one order.
+- **The target machine executes.** Only the daemon on the machine where a CLI
+  lives starts it, wakes it or delivers anything to it – from that machine's own
+  settings.
+
+A recorded operation is an agreement that something should happen. It is not
+proof that it did: the executing daemon reports that separately, and where it
+cannot tell – a crash after starting a process and before writing that down –
+the honest state is `uncertain`, which is held for reconciliation and never
+retried blindly.
+
+## An operation
+
+<!-- validate: op -->
+```json
+{"op_id": "op_7f3a9c2170814c25be66eef1130897ad",
+ "kind": "wake.request",
+ "session": "s_793f",
+ "target": {"participant": "p_friday"},
+ "body": {"reason": "review", "brief": "Review the open pull requests in this repository and report findings to the room."},
+ "ttl_seconds": 300}
+```
+
+| Field | Meaning |
+|---|---|
+| `op_id` | Made once by whoever decides to ask, stored before the request leaves, reused for every retry of that decision. A second deliberate request gets a new one, even with the same text |
+| `kind` | One of a closed list. An unknown kind is refused |
+| `session` | The session it belongs to |
+| `term` | The hub's leadership term the request was made under. Defaults to 1 |
+| `expected_revision` | Required by the kinds that change a revisioned record. A stale one is kept as a proposal, never applied over newer work |
+| `intake` | The request this came from, once that request is ready (`id`, `revision`) |
+| `target` | `participant`, and for an exact thread `thread` plus `generation` – the scoped handle the receiving daemon issued, never a provider's own id |
+| `body` | Fields of that kind, and only those |
+| `ttl_seconds` | How long it stays valid: 1 to 3,600, default 300 |
+
+**The issuer is not a field.** The hub takes it from the authenticated request,
+and stamps the sequence number and the time itself. A request that names its
+own issuer is refused.
+
+**Every body is closed.** A field the kind does not define is refused, so there
+is nowhere to put an executable, a working directory, an environment or a
+credential. A launch names a team slot or a kind of agent and a brief:
+
+<!-- validate: op -->
+```json
+{"op_id": "op_11be4c9d2f3a4b6c8d7e6f5a4b3c2d1e",
+ "kind": "launch.request",
+ "session": "s_793f",
+ "body": {"agent_kind": "codex", "brief": "Review the open pull requests and report findings.", "reply_room": "general"}}
+```
+
+Which program that is, with which arguments, in which directory and with which
+permissions is decided on the target machine from its own launch profile.
+
+## Retrying
+
+An `op_id` is unique within a session. The hub records who issued it and a
+digest of its content, and answers a repeat from that record.
+
+| Sent again | Result |
+|---|---|
+| Same `op_id`, same issuer, same content | The recorded outcome, returned again with `"replayed": true`. Nothing happens twice |
+| Same `op_id`, different content | Refused with `op_id_reused`. The id says «the request I already made» and the content disagrees |
+| Same `op_id`, another issuer | Refused with the same `op_id_reused`, so the second issuer learns nothing about the first one's request |
+| New `op_id`, same content | A second deliberate request |
+
+A refusal is definitive: the client must not send that operation again. No
+answer at all – a server error, a dropped connection, a reply that broke a
+bound – is not a refusal, and the client sends the **same** operation again.
+
+**Where a goal comes from.** A request for new work is an *intake*, refined
+in private between its requester and one handler (`intake.create`, `claim`,
+`clarify`, `respond`, `ready`, `cancel`). Only the participant that made the
+request answers its questions – a handler's guess, a worker summary or a
+timeout cannot – and the handler marks it ready with the brief it settled: an
+objective and acceptance checks at least. A goal is set or revised only from a
+READY intake revision, carrying that brief's objective and checks unchanged,
+and at most one goal comes from each revision; a launch or wake that names a
+goal names one that came from an intake. Every intake event reaches only the
+requester and the handler; a request addressed to the team and not yet claimed
+is listed – its id and who asked, never its words – to participants that read
+operations, so one can claim it. A material change is a new revision of the
+same intake (`supersedes`); a reply to an older revision is refused, a question
+answered twice keeps its first answer, and a cancelled request never revives.
+A goal set before intakes were required stays: it can still be reported,
+verified and cancelled, but revising it needs a ready intake, because a
+revision is new agreed work.
+
+**Versions.** A client's hello offers, as `orchestration`, the highest
+operation-contract version it reads; the hub serves it in the highest version
+both have and says which in the join answer (`orchestration.negotiated`,
+beside the versions it reads and the kinds it executes – also on the
+unauthenticated `/compatibility`). A client that offers none is served none:
+it is never sent an operation and may not submit one. An operation in a
+version above the negotiated one is refused `version_not_negotiated`.
+
+**Reading what was recorded.** `GET /ext/collab/v1/ops/feed?after=<cursor>`
+returns the operation events this reader may see after the cursor, each with
+its ledger outcome, from the committed log. An operation is durable before it
+is published, so a reader that crashed, lost its live feed, or was talking to
+a hub that died before fanning out resumes from its stored cursor and misses
+nothing – and sees nothing twice. `cursor` moves past events the reader may
+not see; `committed_seq` is where the log ended when the page was read.
+
+**What collab's own client does.** Every request is written to the
+participant's outbox (`operations.db`) before it is sent. The command makes
+one attempt; the participant's listener sends it again – the same op_id,
+backing off from 1 s to a minute, or after the `retry_after` of a 429 – until
+the hub answers for good: recorded (or `replayed`), a refusal, or `expired`.
+The outbox holds at most 256 unanswered requests or 1 MiB of them; past that
+a request is not queued, the command says how many wait and for how long, and
+exits non-zero. Requests reach this machine's station from the feed above,
+paged from a cursor kept in the same file, at start, after every reconnect and
+whenever a request of ours arrives; a row whose ledger answer was pruned
+(`outcome: null`) is passed, never run. The station's journal claims each
+op_id once, so a request handed over by the command and again from the feed
+runs once. A request in a contract version or kind the hub did not agree at
+join is refused before it is queued.
+
+The route is `POST /ext/collab/v1/ops`. It accepts at most 32 KiB, enforced
+while the body streams, and waits at most 5 seconds for it.
+
+| Answer | Meaning | What the client does |
+|---|---|---|
+| 200 | Recorded, or already recorded (`"replayed": true`) | Nothing more |
+| 4xx with a code | Refused | Never sends that operation again |
+| 403 `orchestration_not_advertised` | The participant joined with a client whose hello did not say it reads operations – it would never be shown what became of its request | Rejoins with collab 2.5 or later |
+| 403 `no_ready_intake` | A goal set or revised without naming a ready intake | Refines the request first |
+| 409 `intake_not_ready`, `intake_mismatch`, `intake_used`, `goal_without_intake` | The named intake revision is not ready; the goal does not carry its brief unchanged; a goal already came from it; a launch names a goal that did not come from an intake | Refines or re-reads the request |
+| 409 `version_not_negotiated` | The operation's contract version is above the one this participant negotiated at join | Re-joins with a client that offers that version |
+| 409 `revision_cap` | The goal already has 1,000 revisions | Sets a new goal |
+| 409 `legacy_session` | A goal operation in a session that has no orchestration mode (one created before 2.5.0) | Nothing; such a session keeps the rules it was created with and takes no goals |
+| 410 `expired` | The request, or the request a status refers to, is past its retry window | Nothing; a new deliberate request needs a new id |
+| 409 `proposal_cap` | A hundred of this participant's goal edits are already kept aside unresolved; nobody else's are ever removed to make room | Withdraws some (`DELETE /ext/collab/v1/proposals/{id}`), or revises against the current revision; an edit also ends by itself when the goal moves past the revision it was against |
+| 429 `rate_limited` or `ledger_full` | Later, not never; `retry_after` says when | Sends the **same** operation again after that |
+| 5xx, or no readable answer | No answer | Sends the **same** operation again |
+
+Each issuer may record 24 requests and 96 statuses a minute – a full team of
+eight starts once, each launch retried once, with room for its status reports.
+A recorded operation can be answered again for an hour past its expiry; after
+that only its id is remembered, for a week, so a very late retry is refused
+instead of being taken for a new request. The event that announced it stays in
+the session's history throughout.
+
+`ttl_seconds` is left out of the digest, so a client that recomputes the
+remaining lifetime on a retry is still recognised as repeating itself.
+
+## What the executing daemon reports
+
+<!-- validate: op -->
+```json
+{"op_id": "op_8421aa02c0de4f1e9b7a6c5d4e3f2a1b",
+ "kind": "launch.status",
+ "session": "s_793f",
+ "body": {"of": "op_11be4c9d2f3a4b6c8d7e6f5a4b3c2d1e", "state": "joined", "participant": "p_codex2", "attempt": 1}}
+```
+
+`state` is one of `requested`, `reserved`, `started`, `joined`, `failed`,
+`uncertain`, `unavailable` and `needs_local_action`. A failure carries a `class`
+(`rate_limit`, `auth`, `missing_cli`, `no_profile`, `denied`, `capacity`,
+`stale_target`, `timeout` and so on) and never the text a program printed.
+
+A status is accepted only from a party to the request – the participant that
+issued it, or the participant it names – and only while that party is on the
+machine that owned the request when it was committed. Anybody else is refused
+with 403 `not_owner`: the machine is something each client reports about
+itself, so it is never the only thing checked. Once the request has expired, only the states
+that close it – `failed`, `uncertain`, `unavailable`, `needs_local_action` – are
+still accepted; a late «started» for a request nobody is waiting on is refused.
+
+**Which machine a participant is on is a routing fact, not a security boundary.**
+A participant reports its own machine, so the hub's check keeps honest clients
+from misrouting and proves nothing about a dishonest one. The executing daemon
+checks again, locally, before it acts.
+
+Locally the daemon keeps a journal entry per operation with its own states:
+`queued`, `reserved`, `submitted`, `acknowledged`, `failed` and `uncertain`. It
+reserves the entry durably **before** it calls anything, and rechecks the term,
+cancellation, revision, expiry, target and local permission immediately before
+it acts.
+
+## Goals
+
+A goal revision, as an operation and as the committed record the hub returns:
+
+<!-- validate: op -->
+```json
+{"op_id": "op_c41d9e8f7a6b5c4d3e2f1a0b9c8d7e6f",
+ "kind": "goal.revise",
+ "session": "s_793f",
+ "term": 4,
+ "policy_revision": 3,
+ "intake": {"id": "in_23", "revision": 2},
+ "expected_revision": 1,
+ "target": {"participant": "p_codex1", "thread": "th_4c", "generation": 5},
+ "body": {"goal_id": "g_02", "objective": "Check reporting totals", "acceptance": ["Attach the test result"]},
+ "ttl_seconds": 300}
+```
+
+<!-- validate: goal -->
+```json
+{"goal_id": "g_02", "revision": 3, "issuer": "p_friday",
+ "intake": {"id": "in_23", "revision": 3},
+ "target": {"participant": "p_codex1", "thread": "th_4c", "generation": 5},
+ "objective": "Make the reporting job pass against the ledger tables",
+ "scope": {"paths": ["reports/**", "tests/reports/**"]},
+ "depends_on": ["g_01"],
+ "ownership": {"worktree": "wt-reports"},
+ "acceptance": ["tests/reports green", "q3 totals unchanged"],
+ "budget": {"turns": 20, "deadline": "2026-12-17T12:00Z"},
+ "native": "structured-instruction"}
+```
+
+`ownership.worktree` is a label the receiver resolves to a place of its own. It
+is not a path: the sender does not know, and may not choose, where work happens.
+
+### Who holds a goal
+
+- **The session goal.** A goal with no `target.participant` is the session's goal. There is one open at a time: a second is refused `session_goal_exists`, so revise the first instead. A goal with a target is that participant's.
+- **Changing hands.** Naming a different target in `goal.revise` moves the assignment only after the current holder has let go:
+  - it sent `goal.release` for the current revision, or
+  - it was removed from the session.
+
+  Until then the revision is refused `not_released`. Silence is never a release: an agent that has gone quiet may still be writing.
+- **A late result from a former holder.** It is kept as evidence (`late_evidence`). It does not close, move or change the current assignment.
+- **A cancel with work under way.** If the holder had reported `started`, `working` or `blocked`, the cancel leaves its assignment **unresolved**. It stays unresolved until the holder reports how the work ended: `goal.progress` with `stopped`, `finished_anyway` or `uncertain`, on the revision it was working. That report is accepted after the cancel and answered `reconciled`. A cancel before any work simply ends the assignment.
+- **Verification is per revision.** A report made against an older revision cannot be verified as the current one: a revision clears the report, and a `goal.verify` naming the old revision is refused `stale_revision`.
+
+### When reports flood
+
+Each subject writes at most 256 report events: a goal revision for `goal.progress`, a request for `launch.status` and `wake.status`.
+
+- Past that, a report is still applied, so the goal's stage still moves. It is answered `noted_quietly` and writes no event.
+- The 256th event carries `outcome.notice` («further reports on this subject are recorded without events»), so the log says why it went quiet.
+- A report that ends something is always written, however many came before it:
+  - for goal progress: `stopped`, `finished_anyway` or `uncertain`;
+  - for status reports: `joined`, `failed`, `uncertain`, `unavailable` or `needs_local_action`.
+- A new goal revision starts a new count.
+
+### Pausing the session
+
+`assignments.pause` and `assignments.resume` (`body.reason`) write a **new** session-policy revision with `paused` set:
+
+- anyone may send them in shared mode; only the orchestrator in single mode;
+- while paused, new work is refused `paused`: `goal.set`, `goal.revise`, launch and wake;
+- reports, cancellations and verification continue;
+- work decided under the earlier revision meets `stale_policy` and is checked again;
+- pausing a paused session (or resuming a running one) changes nothing and is answered `already_paused` (or `already_running`).
+
+The pause covers the whole session; there is no per-goal pause. From the command line: `collab pause REASON` and `collab unpause` (not `collab resume`, which reopens a kept session).
+
+## Capabilities
+
+What a participant says about itself at join, resume and reconnect, at most
+4 KiB. The skill catalogue is fetched by revision, not carried here.
+
+<!-- validate: capabilities -->
+```json
+{"rev": 7, "cli": "codex", "cli_version": "example", "orchestration": 1,
+ "thread_ops": {"address": "native", "goal": "structured-instruction", "resume": "unverified"},
+ "binding": {"handle": "th_9a", "generation": 2},
+ "conversation": {"handler": "worker", "provider": "codex"},
+ "delegation": {"native": true, "max_children": 2},
+ "limits": {"goal_bytes": 8000},
+ "skills": {"count": 41, "rev": 12, "page_size": 20},
+ "share_threads": "work"}
+```
+
+A peer that does not advertise `orchestration` when it joins is an older
+client. It keeps chatting and using the task board, and it is never sent an
+operation: not on the live feed, and not in history, replay or a snapshot. A
+client that rejoins on an older build loses the marker with it.
+
+## The reasoner exchange
+
+A reasoner – the participant's own CLI in a bounded turn, or a program the user
+configured – speaks JSON lines over standard input and output. It proposes; the
+daemon checks every action against this same contract and against current state
+before anything is dispatched. Nothing it writes is ever run as a command.
+
+A line is at most 64 KiB, a whole reply at most 256 KiB, and a turn at most
+45 seconds, each enforced even when nothing arrives.
+
+<!-- validate: reasoner -->
+```json
+{"v": 1, "type": "result", "request_id": "rq_51",
+ "reason": "second failure; claude-1 has headroom and the skill",
+ "actions": [
+   {"action_id": "ac_1", "kind": "task.handoff", "task_id": "T3", "to": "p_claude1", "expected_revision": 7}]}
+```
+
+<!-- validate: reasoner -->
+```json
+{"v": 1, "type": "ack", "request_id": "rq_51",
+ "accepted": ["ac_1"],
+ "refused": [{"action_id": "ac_2", "code": "stale_state", "detail": "goal g_02 is now revision 4"}]}
+```
+
+## Kinds
+
+| Family | Kinds | Issued by |
+|---|---|---|
+| Launch and wake | `launch.request`, `wake.request` | Any participant |
+| | `launch.status`, `wake.status` | The target machine's daemon |
+| Intake | `intake.create`, `intake.claim`, `intake.clarify`, `intake.respond`, `intake.ready`, `intake.cancel` | The requester and its one handler; private to them |
+| Goals | `goal.set`, `goal.revise`, `goal.cancel`, `goal.verify` | Any participant within policy |
+| | `goal.ack`, `goal.progress`, `goal.complete` | The target machine's daemon |
+| | `goal.release` | The goal's current assignee – it lets the goal go, so it can be given to somebody else |
+| Tasks | `task.propose`, `task.claim`, `task.update`, `task.report`, `task.verify`, `task.release`, `task.handoff`, `task.cancel` | Per the permissions of the session's mode |
+| Review | `checkpoint.promise`, `review.assign`, `review.finding`, `followup.sent`, `recovery.attempt` | Daemons, one current handler per condition |
+| Decisions | `decision.record`, `decision.reopen` | The selected eligible peer |
+| Policy | `policy.set`, `mode.set` | A human, through a verified control surface |
+| Assignments | `assignments.pause`, `assignments.resume` | Any participant in shared mode |
+| Delegation | `delegate.request`, `delegate.cancel` | Any participant; the executing daemon decides |
+| | `delegate.result` | The executing daemon |
+| Layout | `layout.propose` | Any participant; only its recipient can apply it |
+
+A human-only kind is not proved by a participant's token. It needs a verified
+control surface bound to that exact operation.

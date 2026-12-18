@@ -200,6 +200,19 @@ def turn_record(*, phase: str, outcome: str, attempt: str, agent: str = "",
     return json.dumps(line, ensure_ascii=False)
 
 
+#: The longest a failing worker waits between turns. It used to retry every
+#: `worker_retry_delay` (30 s; 33 s measured with the tick) for as long as it
+#: failed — 109 provider launches an hour with no reasoner CLI on PATH (W1).
+#: Doubling from the base to this cap: 30, 60, 120, 240, 480, then every 900 s
+#: — eight launches in the first hour, four an hour after it.
+FAILURE_BACKOFF_CAP = 900.0
+
+
+def failure_backoff(base: float, failures: int) -> float:
+    """Seconds before the next turn after `failures` failed turns in a row."""
+    return min(FAILURE_BACKOFF_CAP, base * (2 ** max(0, min(failures, 16) - 1)))
+
+
 def provider_backoff(kind: str, said: float, base: float) -> float:
     """Seconds before the next model call, by why the provider failed."""
     if kind == "rate_limit":
@@ -267,6 +280,22 @@ class Conversation:
                     and any(not r.get("identity_quarantined") and r.get("retry_at", 0) <= time.time() for r in store.outbox())):
                 self.delivery = asyncio.create_task(self._flush_outbox_only(store, generation))
             return
+        if cfg and cfg.get("enabled") and store.check_hold():
+            # R3.8: a configuration that is not this participant's own CLI is
+            # HELD. No model runs — a turn already in flight is cancelled with
+            # its provider process — and the worker cursor stays put, so peer
+            # messages wait in order for a worker that may run. What the main
+            # agent itself queued is not model input and still goes out, as
+            # under COLLAB_NO_WORKER: stranding it would lose messages.
+            if self.task is not None:
+                await self.stop()
+            self.generation = None
+            if (self.daemon._http is not None
+                    and (self.delivery is None or self.delivery.done())
+                    and any(not r.get("identity_quarantined") and r.get("retry_at", 0) <= time.time()
+                            for r in store.outbox())):
+                self.delivery = asyncio.create_task(self._flush_outbox_only(store, generation))
+            return
         if not cfg or not cfg.get("enabled") or generation != self.generation:
             await self.stop()
             self.generation = generation
@@ -328,9 +357,10 @@ class Conversation:
             await asyncio.wait_for(self._coalescing_wake.wait(), timeout=COALESCE_SECONDS)
         except asyncio.TimeoutError:
             pass
-        state = worker.Store(self.root).snapshot()
+        store = worker.Store(self.root)
+        state = store.snapshot()
         if (state["generation"] != generation or not (state["config"] or {}).get("enabled")
-                or worker.no_worker()):
+                or worker.no_worker() or store.check_hold()):
             return
         await self.turn()
 
@@ -668,6 +698,10 @@ class Conversation:
         logged = None
         try:
             await self._flush(store, snapshot["generation"])
+            if store.check_hold():
+                # Before ANY commit: not the oversized-event escalation and not
+                # a cursor-only commit either. A held worker consumes nothing.
+                return
             names, identities = {}, {}
             for person in self.daemon.snapshot.get("participants", []):
                 name, ident = person.get("name"), person.get("id")
@@ -866,6 +900,14 @@ class Conversation:
                 usage.append(figures)
                 store.record_usage(figures)
 
+            # THE LAST LOOK before a provider process exists. The budget slot
+            # is already spent and logged, but a configuration that changed
+            # under this turn — a resumed worker, a participant enrolled
+            # again from another CLI — must not reach a model.
+            if store.check_hold() or (store.configuration() or {}).get("agent") != cfg["agent"]:
+                self._log_turn(logged, "cancelled", error="WorkerHeld")
+                store.health(running=False, expected_generation=snapshot["generation"])
+                return
             logged["phase"] = "launched"
             result = await worker_runtime.run_turn(
                 cfg["agent"], model, payload, self.root / "worker-runtime",
@@ -1099,9 +1141,18 @@ class Conversation:
             label = f"({kind.replace('_', ' ')})"
             if kind and kind != "other" and label not in detail:  # the runtime may have named it already
                 detail = f"{detail} {label}"
-            self.next_at = time.time() + provider_backoff(kind, getattr(exc, "retry_after", 0.0),
-                                                          setting("worker_retry_delay"))
             decision = kind in ("auth", "model")
+            preflight = (isinstance(exc, worker_runtime.WorkerRuntimeError)
+                         and str(exc).startswith(_PREFLIGHT))
+            # W1: counted, so a worker that keeps failing backs off and lets
+            # go of the inbox (`worker.RELEASE_AFTER`). A failure retrying
+            # cannot mend — no CLI to start, auth, model — releases at once.
+            failures = store.turn_failed(final=decision or preflight,
+                                         expected_generation=snapshot["generation"])
+            base = setting("worker_retry_delay")
+            self.next_at = time.time() + max(
+                provider_backoff(kind, getattr(exc, "retry_after", 0.0), base),
+                failure_backoff(base, failures))
             if decision:
                 # Retrying cannot fix these; the main agent (and its human) can.
                 store.escalate_once(f"provider-{kind}", (

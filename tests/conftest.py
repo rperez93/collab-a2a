@@ -300,3 +300,60 @@ def live_server(session):
 
     server.should_exit = True
     thread.join(timeout=10)
+
+
+# --- R3.8: a worker runs on its participant's own coding agent -------------------
+
+#: The provider executables a worker could start. A test that reaches one by
+#: mistake must never start the real CLI (real tokens, the user's account).
+_WORKER_EXECUTABLES = ("claude", "codex", "agy", "opencode", "cursor-agent", "agent")
+
+
+def _guard_provider_executables(bin_dir):
+    """Stubs that fail loudly, first on PATH, for every worker provider."""
+    import stat
+
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    for name in _WORKER_EXECUTABLES:
+        path = bin_dir / name
+        if not path.exists():
+            path.write_text("#!/bin/sh\necho 'test guard: a real provider CLI was launched' >&2\nexit 97\n")
+            path.chmod(path.stat().st_mode | stat.S_IXUSR)
+
+
+def _bind_worker_participant(tmp_path, monkeypatch, cli):
+    from collab import worker
+
+    def bind(cli=cli):
+        monkeypatch.setattr(worker, "_detected_cli", lambda env=None: cli)
+
+    bind()
+    guard = tmp_path / "provider-guard-bin"
+    _guard_provider_executables(guard)
+    # `worker_harness.claude_running` writes its stub into the first of these.
+    fake = tmp_path / "fake-claude-bin"
+    monkeypatch.setenv("PATH", os.pathsep.join((str(fake), str(guard), os.environ.get("PATH", ""))))
+    return bind
+
+
+@pytest.fixture
+def claude_code_participant(tmp_path, monkeypatch):
+    """The participant these worker tests speak for runs Claude Code.
+
+    R3.8 binds a worker to its participant's own CLI, and conftest strips every
+    host marker (so onboarding never installs hooks or probes an account), so
+    without this every worker test would be a participant nobody identified —
+    which gets no worker at all. Only `collab.worker`'s detection is answered;
+    nothing else in the process is told it is running under Claude Code.
+
+    Returns `bind(cli)` for a test that needs another participant. The provider
+    executables on PATH are guards that fail loudly, so a test that forgets to
+    patch `run_turn` can never start the real CLI.
+    """
+    return _bind_worker_participant(tmp_path, monkeypatch, "claude-code")
+
+
+@pytest.fixture
+def codex_participant(tmp_path, monkeypatch):
+    """As `claude_code_participant`, for tests whose participant runs Codex."""
+    return _bind_worker_participant(tmp_path, monkeypatch, "codex")

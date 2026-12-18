@@ -17,6 +17,9 @@ from collab.client.worker_service import Conversation
 from collab.compatibility import request_headers
 from collab.protocol import Envelope, EXT_PREFIX
 
+# R3.8: the worker runs on its participant's own CLI; this participant is Codex.
+pytestmark = pytest.mark.usefixtures("codex_participant")
+
 
 
 @pytest.fixture(autouse=True)
@@ -40,6 +43,7 @@ def install_fake_native(tmp_path, monkeypatch):
     bindir.mkdir()
     script = '''#!PYTHON
 import json,sys,pathlib
+
 provider=pathlib.Path(sys.argv[0]).name
 p=json.loads(sys.stdin.read().split("Conversation input:\\n",1)[1])
 r={"summary":"Coordinate the agreed API; one evidence-backed decision.","replies":[],"escalations":[]}
@@ -83,8 +87,11 @@ async def sync_inbox(service):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("provider", ["codex", "claude", "opencode", "cursor"])
 async def test_two_native_workers_relay_main_handoff_and_decision_then_go_quiet(
-        tmp_path, monkeypatch, live_server, provider):
+        tmp_path, monkeypatch, live_server, provider, codex_participant):
     """A real hub must carry the complete exchange without marking main reads."""
+    # Each provider is exercised for a participant running that same CLI (R3.8).
+    codex_participant({"codex": "codex", "claude": "claude-code", "opencode": "opencode",
+                       "cursor": "cursor"}[provider])
     install_fake_native(tmp_path, monkeypatch)
     url = live_server["base"]
     async with httpx.AsyncClient() as http:

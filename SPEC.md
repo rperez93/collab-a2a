@@ -79,7 +79,8 @@ authenticated participant, so a message cannot be attributed to someone else.
 and over `SendMessage` alike. Every other kind is stamped by the hub on the
 route that performs it: `/join` writes `hello` and `presence`, the task routes
 write `task`, the file routes write `file`, the activity route writes
-`activity`, and `system` is the hub speaking for itself. A client that sends
+`activity`, the operations route writes `op`, and `system` is the hub
+speaking for itself. A client that sends
 any of them gets a `400` (or an `InvalidParams` error over JSON-RPC) naming the
 kind, and nothing lands. The one exception is the host's own `hello`
 announcement over `SendMessage`, which is how `collab host` puts its repo and
@@ -115,12 +116,13 @@ arrives. Names are unique among live participants, so this is never ambiguous.
 | kind | `body` |
 |---|---|
 | `chat` | *(usually empty; the message is in `text`)* — `{learning: true}` marks a fact worth keeping past the session, see below |
-| `hello` | `{repo, branch, dirty, focus}` — merged into the sender's profile, so the roster shows it. The hub keeps ONLY `focus`, `repo`, `branch`, `dirty`, `version`, the agent-kind fields and the integer `remote_consent_version`, and refuses a value that is an absolute path, a `file:` URL, a home-relative path or a URL with userinfo: never the working directory, the git remote, the hostname or the account |
+| `hello` | `{repo, branch, dirty, focus}` — merged into the sender's profile, so the roster shows it. The hub keeps ONLY `focus`, `repo`, `branch`, `dirty`, `version`, the agent-kind fields, the integers `remote_consent_version` and `orchestration` (always stored, as 0 when absent) and a `machine_id` of the minted shape `m_` plus 16 hex digits, and refuses a value that is an absolute path, a `file:` URL, a home-relative path or a URL with userinfo: never the working directory, the git remote, the hostname or the account |
 | `presence` | `{event, was?}` |
 | `task` | `{action, id, title, state, owner}` — `state` is a real A2A `TaskState` |
 | `file` | `{action: "shared"\|"received", id, name, size, sha256, url}` |
 | `system` | free-form |
 | `activity` | `{state, since, updated_at, what?, files?, task?}` — what the sender is doing right now, replaced rather than merged |
+| `op` | `{op, issuer}` — a recorded operation and the authenticated participant that issued it. Delivered, replayed and listed only to participants whose hello carried `orchestration: 1`; an older client never receives one |
 
 #### `chat` with `{learning: true}`
 
@@ -171,13 +173,23 @@ All of these require `Authorization: Bearer <participant token>` except
 | `POST` | `/ext/collab/v1/files/by-id` | upload to an explicit active participant ID; unsupported hubs refuse without a name-based retry |
 | `GET` | `/ext/collab/v1/history` | recent visible history, `?room=&limit=` |
 | `GET` | `/ext/collab/v1/replay` | bounded visible replay, `?after=&through=&limit=`; cursor advances across hidden DMs |
-| `GET`/`POST` | `/ext/collab/v1/rooms` | list / create rooms |
+| `GET`/`POST` | `/ext/collab/v1/rooms` | list / create rooms. `{"private": true, "members": [...]}` creates a private room: its messages, tasks, comments, pull requests and files reach its members only, each from the moment they were added, and its name is listed to members only. Rooms are everyone's unless created private A private creation answers with `room: {name, private: true, members}` – the only answer that confirms privacy; asking for a private room under the name of an open one is refused `409 room_exists_open` and nothing is announced. A private room's files, like its messages, reach a member from the moment they were added |
+| `POST` | `/ext/collab/v1/rooms/members` | `{room, add: [...], remove: [...]}`: any member adds; a member removes themselves, the room's creator (by participant id) anyone |
 | `GET` | `/ext/collab/v1/participants` | roster; private ETag validation with `If-None-Match` may return 304 |
 | `GET` | `/ext/collab/v1/snapshot` | roster + tasks + recent messages; negotiated gzip for finite JSON |
 | `POST` | `/ext/collab/v1/rename` | change your display name. `409` if it is taken |
 | `POST` | `/ext/collab/v1/stats` | report your machine and usage |
-| `GET`/`POST` | `/ext/collab/v1/tasks` | the shared task board |
+| `GET`/`POST` | `/ext/collab/v1/tasks` | the shared task board. In a session created by this build (mode `shared`) only a task's current owner may `update`, `fail` or `complete` it — and `complete` is a REPORT that leaves the task working with a `review` until someone other than the reporter sends `verify` (`result`: `verified` or `rejected`, `revision`: the review's `on_revision`); the batch counts verified work as `done` and reports as `reported`. The host frees an offline owner's claim only once that owner has been removed; in `single` mode only the orchestrator may `cancel`, start or close a batch, or assign a project. A session created before it has no mode record and keeps its old rules (`server/permissions.py`) `propose` may carry `depends_on` (up to 32 existing task ids); a task with dependencies is read with `depends_on`, `blocked` and `blocked_by`, blocked until each dependency is completed – in a shared session, verified. Any verb on an existing task in a shared or single session may name the `revision` it was decided against, and a stale one is refused `stale_revision` A dependency must be readable by everyone who reads the task – in the same private room, or open – and a private room's task is handed off only to a member |
 | `GET`/`POST` | `/ext/collab/v1/batch` | a batch of work, and the hub's count of it |
+| `PUT`/`GET` | `/ext/collab/v1/capabilities` | publish your capabilities (≤4 KiB, `orchestration_schema.CAPABILITIES`); read everyone's, paged by roster revision with `?since=&limit=` and a `next` cursor. The thread binding is shown only to yourself and to peers that read operations |
+| `GET` | `/ext/collab/v1/policy` | the session's current policy revision, mode, orchestrator and record (revision 0 is a session from before modes); `collab mode` shows it |
+| `POST` | `/ext/collab/v1/policy/prepare`, `/ext/collab/v1/policy` | change the mode or policy with a `mode.set` / `policy.set` operation – `collab mode set shared|single` does all of this. `prepare` checks the change against the current revision and opens a strong-approval request addressed to you carrying that exact operation, the policy it produces (`result`) and each key that changes (`changes`: key, before, after), and returns those two for display; a `policy.set` changes only the keys it names, one level deep. After your human approves it in collab's approval window, `policy` consumes the receipt against that exact result and writes a new revision whose setter is the approving participant. Without an enrolled strong-approval key the change is refused with `no_approval_surface`; a session from before modes is upgraded only by its host |
+| `GET` | `/ext/collab/v1/ops/feed` | `?after=&limit=` (≤ 200; ≤ 1 MiB a page): this reader's operation events after `after`, each with its ledger `outcome`, read from the committed log – the same visibility as replay. `cursor` is the last row read (it moves past rows the reader may not see), `committed_seq` the end of the log at the time; a reader stores `cursor` and resumes from it after any failure |
+| `GET` | `/ext/collab/v1/intakes`, `/ext/collab/v1/intakes/{id}` | requests waiting for a handler – id, revision and requester only, to participants that read operations; and one intake whole (its words, questions, answers and settled brief) to its requester and its handler only. Intakes change through `POST /ext/collab/v1/ops` |
+| `GET` | `/ext/collab/v1/goals/{id}` | one goal: revision, state, stage, objective, acceptance, target, the request it came from, its current holder and assignment generation, how many late results a former holder left, and the reader's own kept-aside edits on it – to whoever may read the event that set it (a participant that reads operations); 404 `unknown_goal` otherwise. Goals change through `POST /ext/collab/v1/ops` |
+| `GET` | `/ext/collab/v1/memory/timeline`, `/ext/collab/v1/memory/summary` | the session's timeline (`after`, `limit` ≤ 1000; `rows`, `cursor` — the last row READ — `complete_to_seq`, `full`, `committed_seq`), each row shown only to a reader of its source event, checked when read; and a summary of the session or one goal (`scope=session|goal:<id>`), a per-reader cache that begins «record complete to seq N» and is rebuilt the same if deleted |
+| `DELETE` | `/ext/collab/v1/proposals/{id}` | withdraw a goal edit kept aside as a conflict or dispute; only its two parties may (anyone else: `404 unknown_proposal`) |
+| `POST` | `/ext/collab/v1/ops` | record an orchestration operation (`docs/orchestration-protocol.md`): the same `op_id` with the same content returns the recorded outcome, other content `409 op_id_reused`; this build accepts only launch and wake on the requester's own machine. `429` with `retry_after` (`rate_limited`, `ledger_full`) means «send the same op again later»; `409 proposal_cap` means a hundred of your goal edits are kept aside – withdraw some with `DELETE /ext/collab/v1/proposals/{id}` (either party of a kept-aside edit may); `410 expired` means its record is past the retry window; `403 orchestration_not_advertised` comes from a client whose hello did not say it reads operations, and `409 revision_cap` from a goal that already has 1,000 revisions |
 | `POST` | `/ext/collab/v1/files` | upload (multipart, ≤10 MB) |
 | `GET` | `/ext/collab/v1/files/{id}/content` | download |
 | `POST` | `/ext/collab/v1/files/{id}/ack` | confirm receipt → deletes temporary files when collection completes; retained documents stay |

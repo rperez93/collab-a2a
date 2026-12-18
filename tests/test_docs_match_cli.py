@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from collab.cli import build_parser
+from collab.cli import build_parser, subcommand_parsers
 
 ROOT = Path(__file__).resolve().parent.parent
 DOCS = ([ROOT / "README.md", ROOT / "AGENT_INSTALL.md"]
@@ -38,12 +38,11 @@ USAGE = re.compile(
 
 def _subcommands() -> dict[str, set[str]]:
     """Every subcommand and the option strings it accepts."""
-    parser = build_parser()
     out: dict[str, set[str]] = {}
-    for action in parser._actions:
-        if not hasattr(action, "choices") or not action.choices:
-            continue
-        for name, sub in action.choices.items():
+    # `subcommand_parsers` is the one place that knows which parser action is
+    # the command table; see its docstring for what guessing cost.
+    for _table in (subcommand_parsers(build_parser()),):
+        for name, sub in _table.items():
             flags = {opt for a in sub._actions for opt in a.option_strings}
             # Nested command groups (task, file, daemon…) carry their own.
             for a in sub._actions:

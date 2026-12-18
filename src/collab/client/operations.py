@@ -1,0 +1,352 @@
+"""The durable client outbox for operations (S2.10, client half).
+
+AN OPERATION IS WRITTEN HERE BEFORE IT IS SENT. Before this, `collab bring`
+built an op, POSTed it once, and on no answer told the person to repeat the
+command with `--request <id>`: an op nobody repeated was in nobody's hands.
+Now the op is on disk first, the command makes one attempt itself, and this
+participant's daemon sends it again — the SAME op_id, so the hub answers a
+repeat from its ledger (`replayed`) — until the hub gives a definitive answer:
+
+* accepted, or `replayed: true` (same op_id, same issuer, same digest): recorded;
+* `OpRefused` — any 403/409 the first attempt would also have got, and 409
+  `op_id_reused` (another body or issuer under that id): refused, never resent;
+* 410 `expired`: past the op's retry window (expiry + 1 h): expired;
+* `OpDeferred` (429): not an answer — sent again after `retry_after`, and the
+  wait is reported as BACKPRESSURE;
+* anything else — no connection, a 5xx, an unreadable or over-long answer —
+  is no answer: sent again, backing off.
+
+BOUNDED, AND SAID WHEN FULL. At most `MAX_QUEUED` unanswered ops and
+`MAX_QUEUED_BYTES` of them; past that `enqueue` raises `Backpressure`, which
+the command prints as a sentence and exits non-zero. Nothing is dropped
+silently, and nothing waits without a person being able to see it: the same
+figures go to the dashboard and `collab status`.
+
+EXECUTION IS NOT HERE. Sending an op twice — the command's own attempt and
+the daemon's resend racing — is harmless at the hub (`replayed`), and running
+it is the station's business: the station's journal claims an op_id once,
+whichever of the command or the daemon's feed forwarding hands it over first.
+"""
+from __future__ import annotations
+
+import contextlib
+import json
+import sqlite3
+import time
+from pathlib import Path
+from typing import Any, Iterator
+
+#: Unanswered operations one participant may have waiting. A person issues a
+#: handful a minute at most; 256 is an hour of a script at four a minute, and
+#: past it something is wrong that a person must be told about.
+MAX_QUEUED = 256
+
+#: And their bytes. An op is at most `orchestration_schema.MAX_OP_BYTES`
+#: (16 KiB); 1 MiB is 64 of the largest. Measured at this bound the file is
+#: 1.04 MiB on disk (see the test); finished rows are pruned after
+#: `KEEP_FINISHED`. One enqueue is one transaction: 11–19 ms at load 11.
+MAX_QUEUED_BYTES = 1024 * 1024
+
+#: A finished row — recorded, refused, expired — is kept this long, so a
+#: `--request <id>` asked later still finds what the hub said. Then pruned.
+KEEP_FINISHED = 24 * 3600.0
+
+#: Back-off between attempts for an op with no answer: 1, 2, 4 … 60 s. A hub
+#: that comes back is reached within a minute; one that is gone costs one
+#: bounded request a minute per waiting op, never a spin.
+BACKOFF_FIRST = 1.0
+BACKOFF_CAP = 60.0
+
+#: How long one sender holds an op before another may send it: the client's
+#: whole-exchange deadline (`hub_client.OP_DEADLINE`, 15 s) and a margin. The
+#: command's own attempt and the daemon's resend do not overlap on purpose;
+#: if they ever did, the hub's `replayed` makes it harmless.
+LEASE = 20.0
+
+FINISHED = ("recorded", "refused", "expired")
+
+
+class Backpressure(RuntimeError):
+    """The outbox is full: said, with what is waiting and for how long."""
+
+    def __init__(self, queued: int, queued_bytes: int, oldest_age_s: float,
+                 deferred_until: float = 0.0) -> None:
+        self.queued, self.queued_bytes = queued, queued_bytes
+        self.oldest_age_s, self.deferred_until = oldest_age_s, deferred_until
+        wait = ""
+        if deferred_until > time.time():
+            wait = f"; the hub asked to wait until {time.strftime('%H:%M:%S', time.localtime(deferred_until))}"
+        super().__init__(
+            f"not queued: {queued} request(s) ({queued_bytes // 1024} KiB) are already waiting "
+            f"to reach the hub, the oldest for {_duration(oldest_age_s)}{wait}. "
+            f"Nothing was dropped; try again once they have gone (`collab status` shows them)")
+
+
+def _duration(seconds: float) -> str:
+    seconds = max(0, int(seconds))
+    if seconds < 120:
+        return f"{seconds} s"
+    if seconds < 7200:
+        return f"{seconds // 60} min"
+    return f"{seconds // 3600} h"
+
+
+def backoff(attempts: int) -> float:
+    return min(BACKOFF_CAP, BACKOFF_FIRST * (2 ** max(0, min(attempts, 16) - 1)))
+
+
+class Outbox:
+    """One participant's outbox: `operations.db` in its session directory."""
+
+    def __init__(self, root: Path | str) -> None:
+        self.path = Path(root) / "operations.db"
+
+    @contextlib.contextmanager
+    def _db(self) -> Iterator[sqlite3.Connection]:
+        db = sqlite3.connect(self.path, timeout=10, isolation_level=None)
+        try:
+            with contextlib.suppress(OSError):
+                self.path.chmod(0o600)
+            db.execute("BEGIN IMMEDIATE")
+            db.execute("CREATE TABLE IF NOT EXISTS ops (op_id TEXT PRIMARY KEY, op TEXT NOT NULL, "
+                       "size INTEGER NOT NULL, state TEXT NOT NULL, queued_at REAL NOT NULL, "
+                       "attempts INTEGER NOT NULL DEFAULT 0, next_at REAL NOT NULL DEFAULT 0, "
+                       "lease_until REAL NOT NULL DEFAULT 0, deferred_until REAL NOT NULL DEFAULT 0, "
+                       "answer TEXT NOT NULL DEFAULT '{}', finished_at REAL NOT NULL DEFAULT 0)")
+            db.execute("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+            yield db
+            db.execute("COMMIT")
+        except BaseException:
+            with contextlib.suppress(sqlite3.Error):
+                db.execute("ROLLBACK")
+            raise
+        finally:
+            db.close()
+
+    # -- writing -----------------------------------------------------------------
+
+    def enqueue(self, op: dict[str, Any], *, now: float | None = None) -> dict[str, Any]:
+        """Put `op` on disk before it is sent. Returns its row.
+
+        The same op_id again — `--request <id>` — returns the row already
+        there (it is the same request; a different body under that id is the
+        hub's to refuse as `op_id_reused`). Raises `Backpressure` when the
+        unanswered ops are at their bound.
+        """
+        now = time.time() if now is None else now
+        text = json.dumps(op, separators=(",", ":"), sort_keys=True)
+        with self._db() as db:
+            self._prune(db, now)
+            row = db.execute("SELECT * FROM ops WHERE op_id=?", (op["op_id"],)).fetchone()
+            if row is not None:
+                return self._row(db, op["op_id"])
+            count, size, oldest, deferred = db.execute(
+                "SELECT COUNT(*), COALESCE(SUM(size),0), MIN(queued_at), MAX(deferred_until) "
+                "FROM ops WHERE state='queued'").fetchone()
+            if count >= MAX_QUEUED or size + len(text) > MAX_QUEUED_BYTES:
+                raise Backpressure(count, size, now - (oldest or now), deferred or 0.0)
+            db.execute("INSERT INTO ops (op_id, op, size, state, queued_at) VALUES (?,?,?,?,?)",
+                       (op["op_id"], text, len(text), "queued", now))
+            return self._row(db, op["op_id"])
+
+    def claim(self, op_id: str, *, now: float | None = None) -> dict[str, Any] | None:
+        """Take an unanswered op to send it now; None if it is finished or
+        another sender holds it. The command's inline attempt claims too."""
+        now = time.time() if now is None else now
+        with self._db() as db:
+            row = db.execute("SELECT state, lease_until FROM ops WHERE op_id=?", (op_id,)).fetchone()
+            if row is None or row[0] != "queued" or row[1] > now:
+                return None
+            db.execute("UPDATE ops SET lease_until=? WHERE op_id=?", (now + LEASE, op_id))
+            return self._row(db, op_id)
+
+    def due(self, *, now: float | None = None, limit: int = 32) -> list[str]:
+        """Unanswered ops whose next attempt is due and nobody holds, oldest first."""
+        now = time.time() if now is None else now
+        with self._db() as db:
+            self._prune(db, now)
+            return [r[0] for r in db.execute(
+                "SELECT op_id FROM ops WHERE state='queued' AND next_at<=? AND lease_until<=? "
+                "ORDER BY queued_at LIMIT ?", (now, now, limit))]
+
+    def settle(self, op_id: str, state: str, answer: dict[str, Any], *,
+               now: float | None = None) -> None:
+        """A definitive answer: recorded, refused or expired."""
+        assert state in FINISHED
+        now = time.time() if now is None else now
+        with self._db() as db:
+            db.execute("UPDATE ops SET state=?, answer=?, finished_at=?, lease_until=0 "
+                       "WHERE op_id=? AND state='queued'",
+                       (state, json.dumps(answer)[:4096], now, op_id))
+
+    def unanswered(self, op_id: str, *, retry_after: float | None = None,
+                   now: float | None = None) -> None:
+        """No answer, or a deferral: the op waits for its next attempt."""
+        now = time.time() if now is None else now
+        with self._db() as db:
+            row = db.execute("SELECT attempts FROM ops WHERE op_id=? AND state='queued'",
+                             (op_id,)).fetchone()
+            if row is None:
+                return
+            attempts = row[0] + 1
+            if retry_after is not None:
+                db.execute("UPDATE ops SET attempts=?, next_at=?, deferred_until=?, lease_until=0 "
+                           "WHERE op_id=?", (attempts, now + retry_after, now + retry_after, op_id))
+            else:
+                db.execute("UPDATE ops SET attempts=?, next_at=?, lease_until=0 WHERE op_id=?",
+                           (attempts, now + backoff(attempts), op_id))
+
+    # -- reading -----------------------------------------------------------------
+
+    def get(self, op_id: str) -> dict[str, Any] | None:
+        with self._db() as db:
+            return self._row(db, op_id)
+
+    def figures(self, *, now: float | None = None) -> dict[str, Any]:
+        """What the dashboard and `collab status` show: what waits, how long,
+        whether the hub asked to wait, and whether the outbox is full."""
+        now = time.time() if now is None else now
+        empty = {"queued": 0, "queued_bytes": 0, "oldest_age_s": 0, "deferred_until": None,
+                 "full": False}
+        if not self.path.exists():
+            return empty
+        # READ-ONLY, and it creates nothing: `collab status` asks this, and a
+        # status command that makes files is the `collab url` fault again. No
+        # write lock either, so a sender mid-transaction does not hold it up.
+        try:
+            db = sqlite3.connect(f"file:{self.path}?mode=ro", uri=True, timeout=2)
+        except sqlite3.Error:
+            return empty
+        try:
+            count, size, oldest, deferred = db.execute(
+                "SELECT COUNT(*), COALESCE(SUM(size),0), MIN(queued_at), MAX(deferred_until) "
+                "FROM ops WHERE state='queued'").fetchone()
+        except sqlite3.Error:
+            return empty
+        finally:
+            db.close()
+        return {"queued": count, "queued_bytes": size,
+                "oldest_age_s": round(now - oldest) if oldest else 0,
+                "deferred_until": deferred if deferred and deferred > now else None,
+                "full": count >= MAX_QUEUED or size >= MAX_QUEUED_BYTES - 16_384}
+
+    def meta(self, key: str) -> str | None:
+        with self._db() as db:
+            row = db.execute("SELECT value FROM meta WHERE key=?", (key,)).fetchone()
+            return row[0] if row else None
+
+    def set_meta(self, key: str, value: str) -> None:
+        with self._db() as db:
+            db.execute("INSERT OR REPLACE INTO meta VALUES (?,?)", (key, value))
+
+    @staticmethod
+    def _row(db, op_id: str) -> dict[str, Any] | None:
+        row = db.execute("SELECT op, state, attempts, next_at, deferred_until, answer, queued_at "
+                         "FROM ops WHERE op_id=?", (op_id,)).fetchone()
+        if row is None:
+            return None
+        return {"op": json.loads(row[0]), "state": row[1], "attempts": row[2], "next_at": row[3],
+                "deferred_until": row[4], "answer": json.loads(row[5] or "{}"), "queued_at": row[6]}
+
+    @staticmethod
+    def _prune(db, now: float) -> None:
+        db.execute("DELETE FROM ops WHERE state!='queued' AND finished_at<?", (now - KEEP_FINISHED,))
+
+
+def submit(profile: Any, op: dict[str, Any]) -> dict[str, Any]:
+    """Queue `op` and make this process's one attempt at it.
+
+    The outbox path every command shares: on disk first, one inline send, and
+    the daemon sends it again — the same op_id — if this attempt got no
+    answer. Raises `Backpressure` when the outbox is full. Returns `send`'s
+    outcome; an op held by the daemon mid-send is waited for, up to the lease.
+    """
+    from ..routes import options
+    from .hub_client import HubClient, HubError
+    box = Outbox(profile.dir)
+    row = box.enqueue(op)
+    if row["state"] in FINISHED:
+        return {"state": row["state"], **row["answer"]}
+    try:
+        with HubClient(profile.url, profile.token, **options(profile)) as hub:
+            outcome = send(box, op["op_id"], hub)
+    except HubError as error:
+        box.unanswered(op["op_id"])
+        return {"state": "queued", "reason": "no_answer", "error": type(error).__name__}
+    deadline = time.monotonic() + LEASE
+    while outcome["state"] == "held" and time.monotonic() < deadline:
+        time.sleep(0.2)
+        current = box.get(op["op_id"]) or {"state": "unknown", "answer": {}}
+        if current["state"] in FINISHED:
+            outcome = {"state": current["state"], **current["answer"]}
+    if outcome["state"] in ("held", "unknown"):
+        return {"state": "queued", "reason": "no_answer", "error": "held"}
+    return outcome
+
+
+def ask_again(hub: Any, op: dict[str, Any]) -> dict[str, Any]:
+    """`--request <id>` for an op the outbox has FINISHED: send the op as it is
+    built NOW and report what the hub says, changing nothing here.
+
+    Not answered from the stored row, because the content may have moved
+    under the id — the session's policy revision is stamped on a request —
+    and only the hub can say `op_id_reused` to that. A repeat of the same
+    content is `replayed`, the cheap answer it always was.
+    """
+    from .hub_client import HubError, OpDeferred, OpRefused
+    try:
+        answer = hub.submit_op(op)
+    except OpDeferred as exc:
+        return {"state": "queued", "reason": "deferred", "retry_after": exc.retry_after}
+    except OpRefused as exc:
+        state = "expired" if exc.status == 410 or exc.code == "expired" else "refused"
+        return {"state": state, "status": exc.status, "code": exc.code, "detail": exc.detail}
+    except HubError as exc:
+        return {"state": "queued", "reason": "no_answer", "error": type(exc).__name__}
+    return {"state": "recorded", **answer}
+
+
+def send(outbox: Outbox, op_id: str, hub: Any) -> dict[str, Any]:
+    """One attempt at one op, if it is unanswered and nobody holds it.
+
+    Returns `{"state": queued|recorded|refused|expired, ...}`. `recorded`
+    carries the hub's answer (`operation`, `replayed`); `refused` its status
+    and code; `queued` the reason it waits (`no_answer` or `deferred` with
+    `retry_after`). An op already finished returns its row's answer; one held
+    by another sender returns `{"state": "held"}`.
+    """
+    from .hub_client import HubError, OpDeferred, OpRefused
+    row = outbox.claim(op_id)
+    if row is None:
+        current = outbox.get(op_id)
+        if current is None:
+            return {"state": "unknown"}
+        if current["state"] in FINISHED:
+            return {"state": current["state"], **current["answer"]}
+        return {"state": "held"}
+    try:
+        answer = hub.submit_op(row["op"])
+    except OpDeferred as exc:
+        outbox.unanswered(op_id, retry_after=float(exc.retry_after))
+        return {"state": "queued", "reason": "deferred", "retry_after": exc.retry_after}
+    except OpRefused as exc:
+        if exc.status == 410 or exc.code == "expired":
+            outbox.settle(op_id, "expired", {"status": exc.status, "code": exc.code})
+            return {"state": "expired", "status": exc.status, "code": exc.code,
+                    "detail": exc.detail}
+        outbox.settle(op_id, "refused", {"status": exc.status, "code": exc.code,
+                                         "detail": str(exc.detail)[:500]})
+        return {"state": "refused", "status": exc.status, "code": exc.code, "detail": exc.detail}
+    except HubError as exc:
+        outbox.unanswered(op_id)
+        return {"state": "queued", "reason": "no_answer", "error": type(exc).__name__}
+    except BaseException:
+        outbox.unanswered(op_id)
+        raise
+    kept = {"operation": answer.get("operation"), "replayed": bool(answer.get("replayed"))}
+    outbox.settle(op_id, "recorded", kept)
+    return {"state": "recorded", **answer}
+
+
+__all__ = ["Backpressure", "Outbox", "send", "MAX_QUEUED", "MAX_QUEUED_BYTES", "KEEP_FINISHED",
+           "LEASE", "FINISHED", "ask_again", "backoff", "submit"]

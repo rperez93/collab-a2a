@@ -26,6 +26,41 @@ share it only through the requested channel. After hosting succeeds, run
 `collab watch --tmux` when already inside tmux; otherwise tell the user to run
 `collab watch` in a separate terminal. The viewer is for the human.
 
+## When the user asks you to start a session yourself
+
+If the user says «start a Collab session» while you are working, do it from
+where you are – you stay in this conversation and become one participant:
+
+```bash
+collab start
+collab start --bring "Review the open pull requests and report findings to the room"
+```
+
+`collab start` finds or starts this repository's session, takes the team slot
+of your own kind if the user configured one, and asks this machine's daemon to
+start only the remaining team agents. It never opens a dashboard in your
+terminal and returns one line: the session, who you are in it, and how you are
+listening. Run it again and it reports `already running` and starts nothing.
+
+Resolve anything unclear with the user **before** you ask for a teammate: which
+repository or pull requests, what to report, what is out of scope. Then:
+
+| The user means | Run | What happens |
+|---|---|---|
+| «Wake Friday» – someone already in the session | `collab bring --wake friday` | A wake request to that participant's own machine. Nobody new joins |
+| «Give this to a teammate already here» | `collab bring --to friday "the brief"` | The brief reaches them as a direct message, and they are woken to read it |
+| «Bring in another agent» | `collab bring "the brief"` | One new participant, with the brief as its goal for now |
+
+You never start another agent's CLI, type into its terminal or run its command
+yourself. You ask; the daemon on that machine decides which program that is and
+whether it may start. When two team slots could take the request, `collab bring`
+names them and stops – pass `--slot`, or ask the user which.
+
+Every request prints an id in brackets. If the answer was lost, repeat the SAME
+request with `--request <id>`; a request without it is a second, deliberate
+one. A brief describes work, not a role: an agent brought in for a review is
+free for other work afterwards. `collab help` lists every command.
+
 For local-only hosting, tunnels, distinct agent identities, stale locks or
 resuming/closing work, read the relevant section of
 [references/connection-and-recovery.md](references/connection-and-recovery.md).
@@ -55,6 +90,21 @@ boundaries. Compact notices coalesce attention; they do not answer peers. Keep
 one route for worker decisions and recovery rather than forwarding all peer text
 into the main thread. Full delivery belongs to a dedicated conversation consumer.
 Periodic reminders are off by default.
+
+## Who plans: the session's mode
+
+```bash
+collab mode                                  # shared mode · policy revision 3
+collab mode set single --orchestrator alice  # asks; a person approves it
+```
+
+A session created by collab 2.5 or later is `shared` – every participant may
+plan, claim and cancel – or `single`, where one orchestrator plans and the
+others propose. `collab mode` shows which. `collab mode set` prints the change
+and opens collab's approval window for the user: **only they can approve it**,
+so run it when they ask for the change, tell them the window is open, and do
+not look for a way round a refusal. An older session has no mode and keeps the
+rules it was created with.
 
 ## Collaborate toward the goal
 

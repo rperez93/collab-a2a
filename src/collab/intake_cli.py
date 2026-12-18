@@ -1,0 +1,130 @@
+"""`collab intake`: refine a request in private before it becomes work (S2.12).
+
+    collab intake new "text" [--to NAME]
+    collab intake list
+    collab intake show ID
+    collab intake claim ID
+    collab intake ask ID "question" [--known T] [--recommend T]
+    collab intake answer ID QUESTION_ID "text"
+    collab intake ready ID --objective T --check T [--check T …]
+    collab intake cancel ID [--reason T]
+
+The parser lines live in cli.py; this is `run(args, profile)`. Everything
+printed that came from the hub — a person's words, a question, a name — is
+scrubbed first, and quoted where it is somebody else's text.
+"""
+from __future__ import annotations
+
+import json
+from typing import Any
+
+
+def run(args: Any, profile: Any) -> int:
+    from .cli import dim, fail, ok
+    from .client import intake
+    action = getattr(args, "intake_action", None) or "list"
+    try:
+        if action == "new":
+            target = _participant(profile, args.to) if getattr(args, "to", None) else ""
+            done = intake.create(profile, args.text, to=target)
+            ok(f"request {done['id']} recorded (revision {done['revision']})")
+            print(dim("  the agent that handles it may ask you questions; "
+                      "`collab intake show " + done["id"] + "` shows them"))
+            return 0
+        if action == "list":
+            return _list(intake.listing(profile), ok, dim)
+        if action == "show":
+            return _show(intake.show(profile, args.id), dim)
+        if action == "claim":
+            done = intake.claim(profile, args.id)
+            ok(f"you handle {done['id']} (revision {done['revision']})")
+            return 0
+        if action == "ask":
+            done = intake.ask(profile, args.id, args.question,
+                              known_text=getattr(args, "known", "") or "",
+                              recommendation=getattr(args, "recommend", "") or "")
+            ok(f"asked {done['question_id']} on {done['id']}")
+            return 0
+        if action == "answer":
+            done = intake.answer(profile, args.id, args.question_id, args.text)
+            ok(f"answered {done['question_id']} on {done['id']}")
+            return 0
+        if action == "ready":
+            checks = [c for c in (getattr(args, "check", None) or []) if c]
+            if not checks:
+                fail("a ready request needs at least one --check: what says it is done")
+                return 2
+            done = intake.ready(profile, args.id, args.objective, checks)
+            ok(f"{done['id']} is ready (revision {done['revision']})")
+            print(dim(f"  commit it with `collab goal set --intake {done['id']} --to NAME`"
+                      " – the goal holds exactly this objective and these checks"))
+            return 0
+        if action == "cancel":
+            done = intake.cancel(profile, args.id, getattr(args, "reason", "") or "")
+            ok(f"{done['id']} cancelled")
+            return 0
+    except intake.IntakeError as exc:
+        fail(_said(str(exc)))
+        return 1
+    fail(f"unknown intake action {action}")
+    return 2
+
+
+def _said(text: Any) -> str:
+    from .protocol import scrub
+    return scrub(str(text or ""))
+
+
+def _quoted(text: Any) -> str:
+    """Somebody else's words: scrubbed and quoted, so where they end is plain."""
+    return json.dumps(_said(text), ensure_ascii=False)
+
+
+def _participant(profile: Any, name: str) -> str:
+    from .client import intake
+    from .client.hub_client import HubClient, HubError
+    from .routes import options
+    try:
+        with HubClient(profile.url, profile.token, **options(profile)) as hub:
+            return hub.resolve_recipient(name)
+    except HubError as exc:
+        raise intake.IntakeError(f"nobody here is called {name} ({exc})") from None
+
+
+def _list(found: dict[str, Any], ok, dim) -> int:
+    mine = found.get("mine") or {}
+    if mine:
+        ok("yours")
+        for intake_id, row in mine.items():
+            roles = "/".join(row.get("roles") or []) or "party"
+            print(f"  {_said(intake_id):<28} {_said(row.get('state')):<24} "
+                  f"rev {int(row.get('revision') or 0):<3} {dim(_said(roles))}")
+    open_rows = found.get("open") or []
+    if open_rows:
+        ok("open to claim")
+        for row in open_rows:
+            print(f"  {_said(row.get('id')):<28} rev {int(row.get('revision') or 0):<3} "
+                  f"{dim('from ' + _said(row.get('requester_id')))}")
+    if not mine and not open_rows:
+        print(dim("  no requests"))
+    return 0
+
+
+def _show(row: dict[str, Any], dim) -> int:
+    print(f"  {'request':<12} {_said(row.get('id'))}  revision {int(row.get('revision') or 0)}"
+          f"  {_said(row.get('state'))}")
+    print(f"  {'text':<12} {_quoted(row.get('text'))}")
+    for question in row.get("questions") or []:
+        print(f"  {'question':<12} {_said(question.get('question_id'))}: {_quoted(question.get('question'))}")
+        if question.get("known"):
+            print(f"  {'':<12} {dim('known: ')}{_quoted(question.get('known'))}")
+        if question.get("recommendation"):
+            print(f"  {'':<12} {dim('recommended: ')}{_quoted(question.get('recommendation'))}")
+        answer = question.get("answer")
+        print(f"  {'':<12} {dim('answer: ')}{_quoted(answer) if answer else dim('not yet')}")
+    brief = row.get("brief") or {}
+    if brief:
+        print(f"  {'objective':<12} {_quoted(brief.get('objective'))}")
+        for check in brief.get("acceptance") or []:
+            print(f"  {'check':<12} {_quoted(check)}")
+    return 0

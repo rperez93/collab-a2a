@@ -17,9 +17,10 @@ them in your own interface, run `collab worker reply ID --awaiting-human 'note'`
 so the peer knows, then relay their answer with `collab worker reply ID '...'`. Its initial scope permits coordination using supplied facts and
 escalates missing context, decisions, blockers and conflicting edits. Supply
 actual task progress with `collab worker context` and keep a monitor or wake
-armed for decisions and hub approval-security alarms. Set `collab config worker_agent codex|claude|agy` to pin a
-provider, `collab config worker_auto_start false` to opt out of automatic setup,
-or `COLLAB_NO_WORKER=1` for a scratch session. These settings affect unconfigured sessions; existing provider
+armed for decisions and hub approval-security alarms. The worker runs only on your own
+coding agent; a worker held for another one tells you once – acknowledge it, then
+`collab worker start --scope '…'` or `collab worker off`. Set `collab config worker_auto_start false` to opt out of automatic setup,
+or `COLLAB_NO_WORKER=1` for a scratch session. These settings affect unconfigured sessions; existing scope
 choices and `collab worker off` survive reconnects and daemon starts.
 `--no-daemon` prepares the worker but does not run it. Provider failures remain
 visible in `collab worker status`; there is no automatic provider fallback.
@@ -160,6 +161,19 @@ collab task cancel --id T_xxx
 collab idle "<handoff or reason for waiting>"
 collab batch status
 ```
+
+In a session created by collab 2.5 or later, `complete` on your own task is a
+**report**: it stays «awaiting independent verification» until somebody else
+closes it. Verify a teammate's report only after checking its evidence
+yourself; you cannot verify your own.
+
+```bash
+collab task verify --id T_xxx --result verified --note "<what you checked>"
+collab task verify --id T_xxx --result rejected --note "<what is wrong>"
+```
+
+A participant on a collab older than 2.5 can report but has no `verify`; in a
+mixed session somebody on 2.5 or later closes the reports.
 
 Use `fail` for unfinished work that needs attention and `cancel` for withdrawn
 scope; neither is completed progress. Close the batch once no open work remains.

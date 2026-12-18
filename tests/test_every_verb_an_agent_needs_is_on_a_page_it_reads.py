@@ -29,7 +29,7 @@ from pathlib import Path
 
 import pytest
 
-from collab.cli import build_parser
+from collab.cli import build_parser, subcommand_parsers
 
 ROOT = Path(__file__).resolve().parent.parent
 AGENT_PAGES = (sorted((ROOT / "src" / "collab" / "skills").rglob("*.md"))
@@ -74,12 +74,9 @@ OPERATOR_ONLY: dict[str, str] = {
 
 def _forms() -> list[str]:
     """Every `collab <command> [<action>]` the parser accepts."""
-    parser = build_parser()
     out: list[str] = []
-    for action in parser._actions:
-        if not getattr(action, "choices", None):
-            continue
-        for name, sub in action.choices.items():
+    for _table in (subcommand_parsers(build_parser()),):
+        for name, sub in _table.items():
             verbs: list[str] = []
             for a in sub._actions:
                 if a.dest in ("action", "what") and a.choices:

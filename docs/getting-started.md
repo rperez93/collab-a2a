@@ -101,6 +101,90 @@ collab statusline install
 This step is optional.
 For the segment's options, see the [CLI reference](cli-reference.md#statusline).
 
+## Start your team with one command
+
+Once you have told collab which agents are yours, typing `collab` in a project
+starts them, opens the dashboard and puts you in the session with them.
+
+Say which CLIs are in your team. A slot name is a label for you, never a role:
+
+```bash
+collab config team '[{"slot": "claude-1", "agent": "claude-code"},
+                     {"slot": "codex-1",  "agent": "codex"},
+                     {"slot": "spare",    "agent": "antigravity", "launch": "on_demand"}]'
+```
+
+Each slot's `launch` says what a bare `collab` does with it: `auto` starts it
+(the default), `attach` only ever uses one that is already running, `on_demand`
+waits until you ask, and `disabled` leaves it alone.
+
+Then, inside tmux:
+
+```bash
+collab
+```
+
+Before anything starts you are shown the plan – which agents will start and
+where, who you expect from other machines, and whether the session becomes
+reachable from outside this machine:
+
+```text
+collab · billing-api · no session yet
+  Agent windows open in tmux (pane %3 verified)
+  Your team:
+    claude-1  claude-code  ~/work/billing-api   launch
+    codex-1   codex        ~/work/billing-api   launch
+    spare     antigravity  ~/work/billing-api   on demand
+  Public access:     none – this session stays on this machine
+  [Enter] start 2 agents   [t] tunnel   [q] quit            nothing has started
+```
+
+Enter starts it; `t` switches the tunnel on or off first; any other key leaves
+everything as it was. Each agent gets its own tmux window and its own process,
+and joins the session under its slot's name. Close the dashboard whenever you
+like – the agents and the session keep running – and type `collab` again to
+come back: it starts nothing that is already running.
+
+Only a person at a terminal gets this. In a script or a pipe, and for an agent,
+a bare `collab` prints the list of commands exactly as it always has, and
+`collab help` prints it anywhere. To keep the bare command that way for
+yourself too, set `collab config launch_on_bare_command off`.
+
+Outside tmux, or in a terminal collab cannot open windows in, the dashboard
+opens where you are and the plan tells you to start each agent's CLI yourself
+and run `collab join` there. Nothing is opened in another terminal on your
+behalf. `collab --terminal none` asks for that behaviour explicitly.
+
+### Bring in another agent
+
+```bash
+collab bring "Review the open pull requests and report findings to the room"
+collab bring --wake codex-1
+collab bring --to codex-1 "Check the failing reporting test before you retry"
+```
+
+The first starts a new participant with that brief – the slot waiting
+`on_demand`, or the one you name with `--slot`. The second wakes somebody who
+is already in the session. The third gives a brief to a teammate who is already
+here, and nobody new joins. Each prints the id of the request; if the answer was
+lost, repeat the same request with `--request <id>` and nothing is started twice.
+
+A brief given when bringing in or waking an agent is part of the request, and
+requests are visible to everybody in the session – so the team can see who
+asked for what. Write a brief as you would write to the room. `--to` is the
+exception: its brief is a direct message to that teammate.
+
+Which program an agent is, and whether it may be started unattended, is decided
+by this machine's own `launch_profiles` setting. No teammate, and no
+repository, can supply a command for your machine to run.
+
+### Ask an agent to do it
+
+An agent that is already working for you can start the session itself: tell it
+«start a Collab session», and it runs `collab start`. It stays in its own
+conversation, takes its own slot in your team, and collab starts only the
+others.
+
 ## Host a session
 
 The host runs the hub.

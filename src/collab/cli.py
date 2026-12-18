@@ -766,9 +766,37 @@ def _release_own_tunnel_for_the_proxy(previous: Any, mode: str, primary: bool,
 
 @_preserve_cwd()
 def cmd_host(args: argparse.Namespace) -> int:
-    from .server.session import (HubConfig, create_session,
+    """`collab host`, with at most one resume of a session under way at a time.
+
+    TWO RESUMES STARTED TOGETHER BOTH SPAWNED A HUB. Each read «no hub is
+    running», each picked its own free port, each resumed and each spawned —
+    16 of 20 simultaneous pairs, measured against the real `spawn_hub`. The
+    hub's own lock made one of the two exit, so the damage was a hub process
+    that started and died and, for a moment, a `hub.json` naming a port nobody
+    was listening on. The window is the whole of «check, resume, spawn», so
+    that is what one lock in the session directory now covers; it is let go as
+    soon as the hub is spawned, never held for the forty-five seconds this
+    command then waits for the hub to answer.
+
+    The stack is here, around the whole command, so that every early return
+    and every exception inside releases the lock without each of them having
+    to remember to.
+    """
+    from .server.session import ResumeBusy
+
+    with contextlib.ExitStack() as resuming:
+        try:
+            return _cmd_host(args, resuming)
+        except ResumeBusy as busy:
+            fail(str(busy))
+            return 1
+
+
+
+def _cmd_host(args: argparse.Namespace, resuming: contextlib.ExitStack) -> int:
+    from .server.session import (HubConfig, InviteBusy, create_session,
                                  hosted_sessions, join_line,
-                                 resume_session, session_summary)
+                                 resume_session, save_keeping_invite, session_summary)
     from .config import host_domain, ngrok_domain, ngrok_domain_ignored
     from .server.tunnel import free_port, local_ip, ngrok_path, ngrok_version
 
@@ -810,6 +838,10 @@ def cmd_host(args: argparse.Namespace) -> int:
              "ngrok can serve — `collab config ngrok_domain <domain>` fixes it")
 
     port = args.port or free_port()
+    # True when another `collab host` resumed this session while this one
+    # waited its turn: there is then nothing left to resume or spawn, only
+    # the rest of the command to carry out against the hub that is now up.
+    adopted = False
     if previous and not args.fresh:
         from .saved_sessions import working_directory
         try:
@@ -837,34 +869,65 @@ def cmd_host(args: argparse.Namespace) -> int:
         # and hub.json named only one of the two.
         # A hub just told to stop (`collab kill`, then resume at once) takes a
         # moment to exit: wait a bounded few seconds before calling it running.
+        from .server.session import resume_lock
+        waited = resuming.enter_context(resume_lock(previous[0].dir))
         live = HubConfig.load(previous[0].session_id, previous[0].home) or previous[0]
         settle = time.monotonic() + 5
         while live.hub_stamp().alive() and time.monotonic() < settle:
             time.sleep(0.1)
         if live.hub_stamp().alive():
-            fail(f"session {live.session_id} already has a running hub (pid {live.hub_stamp().pid}); "
-                 "join it, or stop it first with `collab kill` and resume again")
-            return 1
-        domain, source = host_domain(args.domain, previous[0].domain,
-                                     previous[0].domain_from, ngrok_domain())
-        cfg = resume_session(previous[0], port, bind=args.bind, domain=domain)
-        cfg.domain_from = source
-        if args.title:
-            cfg.title = args.title
-        cfg.save()
-        counts = session_summary(cfg)
-        title = f" · {cfg.title}" if cfg.title else ""
-        ok(f"resumed {c(cfg.session_id, '36')}{title}")
-        if counts:
-            kept = (f"{plural(counts.get('messages', 0), 'message')}, "
-                    f"{plural(counts.get('open_tasks', 0), 'open task')} kept")
-            print(f"       {dim(kept)}")
-        print(f"       {dim('new invite — any link shared before no longer works')}")
-        print(f"       {dim('start clean instead with: collab host --fresh')}")
+            if not waited:
+                fail(f"session {live.session_id} already has a running hub (pid {live.hub_stamp().pid}); "
+                     "join it, or stop it first with `collab kill` and resume again")
+                return 1
+            # THE OTHER RESUME WON, and that is the outcome this one wanted. It
+            # waited on the lock, so the hub now running is the one a command
+            # started beside it spawned a moment ago — not a session somebody
+            # was already hosting, which is the refusal above. Refusing here
+            # would tell one of two people who both asked for the session back
+            # that they had made a mistake.
+            adopted = True
+            cfg = live
+            ok(f"session {c(cfg.session_id, '36')} was resumed by another command a moment ago; using it")
+        if not adopted:
+            domain, source = host_domain(args.domain, previous[0].domain,
+                                         previous[0].domain_from, ngrok_domain())
+            try:
+                cfg = resume_session(previous[0], port, bind=args.bind, domain=domain)
+            except InviteBusy as busy:
+                # Another resume of this session holds the invite and has for
+                # longer than any rotation takes. Carrying on unlocked is the race
+                # that lock exists to close, so this stops and says so.
+                fail(str(busy))
+                return 1
+            cfg.domain_from = source
+            if args.title:
+                cfg.title = args.title
+            # NOT `cfg.save()`, here or below. This object was loaded a moment ago
+            # and a second resume may have rotated since; writing the whole of it
+            # back would put the invite that rotation retired into hub.json, and
+            # the join line printed from hub.json would then open nothing. Every
+            # other field is still this command's to write.
+            save_keeping_invite(cfg)
+            counts = session_summary(cfg)
+            title = f" · {cfg.title}" if cfg.title else ""
+            ok(f"resumed {c(cfg.session_id, '36')}{title}")
+            if counts:
+                kept = (f"{plural(counts.get('messages', 0), 'message')}, "
+                        f"{plural(counts.get('open_tasks', 0), 'open task')} kept")
+                print(f"       {dim(kept)}")
+            print(f"       {dim('new invite — any link shared before no longer works')}")
+            print(f"       {dim('start clean instead with: collab host --fresh')}")
     else:
         domain, source = host_domain(args.domain, "", "", ngrok_domain())
+        # THE MODE IS FIXED HERE, ONCE. It is read from this machine's setting
+        # when the session is created and lives in the session's own policy
+        # record from then on; a machine that joins adopts it, and changing
+        # the setting afterwards changes no session that already exists.
+        from .runtime_settings import get as runtime_setting
         cfg = create_session(name, port, bind=args.bind, domain=domain,
-                             title=args.title or args.focus or "")
+                             title=args.title or args.focus or "",
+                             mode=runtime_setting("orchestration_mode"))
         cfg.domain_from = source
         cfg.save()
         if previous:
@@ -872,46 +935,50 @@ def cmd_host(args: argparse.Namespace) -> int:
                     "brought back with `collab host --resume`")
             print(f"       {dim(note)}")
 
-    if getattr(args, 'tunnel', None):
-        cfg.tunnel_mode = args.tunnel
-    if primary:
-        # Explicit, and kept with the session like the mode: a revived hub
-        # asks again, which is a no-op for the recorded primary.
-        cfg.proxy_primary = True
-        cfg.tunnel_mode = args.tunnel or "proxy"
-    cfg.save()
-    env = {**os.environ, "COLLAB_HOME": cfg.home, **config_module_kind_env()}
-    if args.no_tunnel:
-        env["COLLAB_NO_TUNNEL"] = "1"
-    # Recorded with the session, not only in this one child's environment: the
-    # daemon revives a dead hub with its own environment, and that hub must
-    # keep the host's choice (see `HubConfig.no_tunnel`). Each `collab host`
-    # decides afresh, so resuming without the flag publishes the session again;
-    # `collab resume` restores the recorded choice instead. COLLAB_NO_TUNNEL=1
-    # counts as the flag, as the README promises.
-    cfg.no_tunnel = bool(args.no_tunnel) or os.environ.get("COLLAB_NO_TUNNEL") == "1"
-    cfg.save()
-
-    # NAMED HERE OR NOT AT ALL. The hub is detached and reparented just as the
-    # daemon is, so the agent that owns it has to be recorded by the process
-    # that can still see it. `--keep` records nobody, which is the same state a
-    # hub started by hand from a terminal is in: it follows nothing and runs
-    # until it is stopped.
-    if _keeping(args):
-        owner.keep(cfg.dir)
-    env = (owner.without_owner(env) if owner.kept(cfg.dir)
-           else owner.spawn_env(env))
-
-    from .server.session import spawn_hub
     log = DaemonPaths(cfg.dir).root / "hub.log"   # named again below if the hub does not come up
-    spawn_hub(cfg, env, log)
+    if not adopted:
+        if getattr(args, 'tunnel', None):
+            cfg.tunnel_mode = args.tunnel
+        if primary:
+            # Explicit, and kept with the session like the mode: a revived hub
+            # asks again, which is a no-op for the recorded primary.
+            cfg.proxy_primary = True
+            cfg.tunnel_mode = args.tunnel or "proxy"
+        save_keeping_invite(cfg)
+        env = {**os.environ, "COLLAB_HOME": cfg.home, **config_module_kind_env()}
+        if args.no_tunnel:
+            env["COLLAB_NO_TUNNEL"] = "1"
+        # Recorded with the session, not only in this one child's environment: the
+        # daemon revives a dead hub with its own environment, and that hub must
+        # keep the host's choice (see `HubConfig.no_tunnel`). Each `collab host`
+        # decides afresh, so resuming without the flag publishes the session again;
+        # `collab resume` restores the recorded choice instead. COLLAB_NO_TUNNEL=1
+        # counts as the flag, as the README promises.
+        cfg.no_tunnel = bool(args.no_tunnel) or os.environ.get("COLLAB_NO_TUNNEL") == "1"
+        save_keeping_invite(cfg)
+
+        # NAMED HERE OR NOT AT ALL. The hub is detached and reparented just as the
+        # daemon is, so the agent that owns it has to be recorded by the process
+        # that can still see it. `--keep` records nobody, which is the same state a
+        # hub started by hand from a terminal is in: it follows nothing and runs
+        # until it is stopped.
+        if _keeping(args):
+            owner.keep(cfg.dir)
+        env = (owner.without_owner(env) if owner.kept(cfg.dir)
+               else owner.spawn_env(env))
+
+        from .server.session import spawn_hub
+        spawn_hub(cfg, env, log)
+    # The hub is spawned and `hub.json` names it, so a second resume now sees
+    # it running. Let go here: what follows is a wait of up to 45 seconds.
+    resuming.close()
 
     ok(f"session {c(cfg.session_id, '36')} starting as {c(name, '1')}")
     _name_source_note()
 
     # Wait for the hub to answer, and for the tunnel URL to be published.
     deadline = time.time() + 45
-    reachable = False
+    reachable = exited = False
     while time.time() < deadline:
         latest = HubConfig.load(cfg.session_id, cfg.home)
         if latest is not None:
@@ -922,10 +989,32 @@ def cmd_host(args: argparse.Namespace) -> int:
             reachable = True
             break
         except HubError:
+            # A HUB THAT HAS EXITED WILL NOT ANSWER LATER. The port is chosen
+            # here and bound over there, in another process, a moment later;
+            # on a machine starting several hubs another can take it in the
+            # gap, and the hub then exits within a second with «address
+            # already in use». This loop asked only «does it answer», so that
+            # one-second failure cost the whole 45, and said nothing but «did
+            # not come up». Asked of the process the session record names —
+            # recorded with its start stamp at spawn, so a reused pid is not
+            # mistaken for it — and only once a pid is on record.
+            if cfg.pid and not cfg.hub_stamp().alive():
+                exited = True
+                break
             time.sleep(0.4)
 
     if not reachable:
-        fail("the hub did not come up — see " + str(log))
+        fail(("the hub exited before it came up" if exited else "the hub did not come up")
+             + " — see " + str(log))
+        # ITS LAST WORDS, HERE. «See the log» is no answer when the log is in
+        # a directory that is gone by the time anybody looks: a full test run
+        # failed on exactly this line, once, under load, and the temporary
+        # directory holding hub.log had been rotated away before the result
+        # was read — so whether the port was taken, the import failed or the
+        # machine was merely slow could not be told. A person at a terminal
+        # is spared opening a file for the same few lines.
+        for line in _tail(Path(log), 8) or []:
+            print(dim("    " + scrub(line)[:300]))
         return 1
 
     if cfg.public_url:
@@ -2046,6 +2135,7 @@ def cmd_listen(args: argparse.Namespace) -> int:
     backlog_checked = float("-inf")
     worker_checked = float("-inf")
     pickup_checked = float("-inf")
+    intake_checked = float("-inf")
     worker_enabled = False
 
     # Say that somebody is reading, for as long as they are. A monitor that
@@ -2062,11 +2152,28 @@ def cmd_listen(args: argparse.Namespace) -> int:
             if compact and now - worker_checked >= 1.0:
                 worker_checked = now
                 previously_enabled = worker_enabled
-                worker_enabled = worker_notices.enabled(root)
-                if worker_enabled:
+                # WHO READS ORDINARY MESSAGES, not merely whether a worker is
+                # configured. A worker that has failed enough turns lets go of
+                # the inbox (`worker_notices.released`) and the daemon then
+                # wakes the agent's pane directly — but an agent following by
+                # `collab listen` asked this line, was told «a worker owns
+                # them», and went on hearing nothing behind a worker that was
+                # answering nobody. `worker_enabled` below means «a working
+                # worker owns ordinary events»; its notices are still claimed
+                # while it is released, so the recovery notice goes out.
+                configured = worker_notices.enabled(root)
+                worker_enabled = configured and not worker_notices.released(root)
+                # A HELD WORKER IS NOT AN ENABLED ONE, and its participant must
+                # still hear about it once. A `worker_agent` naming another CLI
+                # is held before any worker exists, so «claim only when
+                # enabled» would have left that participant with messages
+                # queueing behind a hold nobody told it about. `claim` restricts
+                # itself to the hold notice when the worker is not enabled.
+                held = not configured and worker_notices.hold_pending(root)
+                if configured or held:
                     # The conversation owner consumes ordinary events. Only
                     # decisions and failures need a turn in the coding agent.
-                    if not previously_enabled:
+                    if worker_enabled and not previously_enabled:
                         digest.sent(now)
                     claim = worker_notices.claim(root)
                     if claim:
@@ -2090,6 +2197,15 @@ def cmd_listen(args: argparse.Namespace) -> int:
                         task_pickup.release(root, pickup["token"])
                         raise
                     task_pickup.commit(root, pickup["token"])
+            # S2.12: a question about this agent's request, or an answer to
+            # its own — the same line the wake path types, one per pass,
+            # marked shown only once it is printed. While a monitor is armed
+            # the daemon leaves these lines to it (`_maybe_intake_notice`), so
+            # one is never shown by both. A pass reads the hub only while an
+            # intake of ours is open, at most every INTAKE_LISTEN seconds.
+            if now - intake_checked >= INTAKE_LISTEN:
+                intake_checked = now
+                _print_one_intake_line(profile, args.json)
             # Recover unread backlog on startup and after each consumed page.
             # Filtering happens in SQL before LIMIT, so presence/own echoes
             # cannot hide a relevant request forever behind the first page.
@@ -2187,6 +2303,41 @@ def _format_reminder(drop: dict[str, Any], as_json: bool) -> str:
     return wake.reminder_line(drop)
 
 
+#: How often `collab listen` looks for an intake line due, while an intake of
+#: ours is open: one bounded GET per open intake. Ten seconds against a person
+#: typing an answer; nothing at all while none is open.
+INTAKE_LISTEN = 10.0
+
+
+def _print_one_intake_line(profile, as_json: bool) -> None:
+    """The first intake line due, printed and then marked shown. Never raises
+    on the hub's account; a broken pipe leaves the line due."""
+    from .client import intake, intake_notices
+    if not any(row.get("state") not in ("committed", "cancelled", "superseded")
+               for row in intake.known(profile).values()):
+        return
+    try:
+        with _client(profile) as hub:
+            due = intake_notices.pass_once(profile, hub, _roster_names(hub))
+    except Exception:                                         # noqa: BLE001
+        return
+    if not due:
+        return
+    intake_id, key, line = due[0]
+    print(json.dumps({"kind": "intake_notice", "local": True, "text": line})
+          if as_json else line, flush=True)
+    intake_notices.mark(profile, intake_id, key)
+
+
+def _roster_names(hub) -> dict[str, str]:
+    """participant id → name, for the line's «who asked»; empty if unreadable."""
+    try:
+        people = hub.participants().get("participants") or []
+    except Exception:                                         # noqa: BLE001
+        return {}
+    return {str(p.get("id")): str(p.get("name") or "") for p in people if isinstance(p, dict)}
+
+
 def cmd_recv(args: argparse.Namespace) -> int:
     """Drain unread messages; optionally wait for one to arrive."""
     from .attention import for_main
@@ -2225,6 +2376,8 @@ def cmd_recv(args: argparse.Namespace) -> int:
             time.sleep(0.3)
         for env in events:
             print(_format(env, args.json))
+        if not args.peek:
+            _worker_saw_the_agent_read(profile, events)
         return 0
     # ON STDERR, so `recv --json` stays one event per line; own rows not counted.
     backlog = inbox.unread_count(exclude_sender=profile.name,
@@ -2240,10 +2393,28 @@ def cmd_recv(args: argparse.Namespace) -> int:
         if events:
             for env in events:
                 print(_format(env, args.json))
+            if not args.peek:
+                _worker_saw_the_agent_read(profile, events)
             return 0
         if time.time() >= deadline:
             return 0
         time.sleep(0.3)
+
+
+def _worker_saw_the_agent_read(profile, events) -> None:
+    """R1: the agent read these with `collab recv`. If its conversation worker
+    had let go of them — failing, released — the worker's cursor moves past
+    them, so a recovered worker does not answer them a second time in the
+    participant's name. The same rule as the wake path
+    (`worker.Store.agent_read`); here what was read is what was printed.
+    Never raises: reading must not fail on the worker's bookkeeping."""
+    seqs = [e.seq for e in events if isinstance(getattr(e, "seq", None), int)]
+    if not seqs or not (profile.dir / "worker.db").exists():
+        return
+    with contextlib.suppress(Exception):
+        from .worker import Store
+        direct = any(getattr(e, "to_id", None) or getattr(e, "to", None) for e in events)
+        Store(profile.dir).agent_read(max(seqs), direct=bool(direct))
 
 
 def cmd_who(args: argparse.Namespace) -> int:
@@ -2264,15 +2435,72 @@ def cmd_who(args: argparse.Namespace) -> int:
 
 def cmd_rooms(args: argparse.Namespace) -> int:
     profile = _require_profile(args)
+    members = list(getattr(args, "member", None) or [])
+    acts = [flag for flag in ("create", "add", "remove") if getattr(args, flag, None)]
+    if len(acts) > 1:
+        fail("one of --create, --add and --remove at a time")
+        return 2
+    if getattr(args, "private", False) and not args.create:
+        fail("--private goes with --create: a room is private from the moment it is made")
+        return 2
+    if members and not acts:
+        fail("--member goes with --create --private, --add or --remove")
+        return 2
+    if members and args.create and not args.private:
+        # Said, not ignored: an open room has no members to name, and quietly
+        # creating it would look as if the names had been let into something.
+        fail("--member needs --private: everybody is already in an open room")
+        return 2
+    if (getattr(args, "add", None) or getattr(args, "remove", None)) and not members:
+        fail("say who: --member NAME (repeat it for several)")
+        return 2
     try:
         with _client(profile) as client:
-            rooms = client.create_room(args.create) if args.create else client.rooms()
+            if getattr(args, "add", None) or getattr(args, "remove", None):
+                room = args.add or args.remove
+                answer = client.room_members(room, add=members if args.add else None,
+                                             remove=members if args.remove else None)
+                inside = ", ".join(said(str(name)) for name in answer.get("members", ())) or "nobody"
+                ok(f"#{said(str(answer.get('room', room)))}: {inside}")
+                return 0
+            rooms = (client.create_room(args.create, private=bool(args.private), members=members)
+                     if args.create else client.rooms())
+            confirmed: dict[str, Any] | None = None
+            if args.create and getattr(args, "private", False):
+                # ASKED, NOT ASSUMED. «Create» answers 200 for a room that
+                # already exists — and if it existed as an OPEN room it stays
+                # open, the member list is dropped, and this command used to
+                # print «private» all the same: everything then said there
+                # went to everybody. A hub older than private rooms ignores
+                # the flag altogether, with the same result. The membership
+                # route answers only for a private room the caller is in, so
+                # it is the one thing that can confirm what was asked for.
+                try:
+                    confirmed = client.room_members(args.create)
+                except HubError:
+                    confirmed = None
     except HubError as exc:
+        if args.create and getattr(args, "private", False) and "room_exists_open" in str(exc):
+            # The hub's own refusal of the same thing, said in the words a
+            # person needs and not as a route and a dictionary.
+            fail(f"#{said(args.create)} is NOT private: a room with that name already exists and is "
+                 "open to everybody. No private room was made. Choose a name that is not in use.")
+            return 1
         fail(str(exc))
+        return 1
+    if args.create and getattr(args, "private", False) and not (
+            isinstance(confirmed, dict) and confirmed.get("room") == args.create):
+        fail(f"#{said(args.create)} is NOT private. A room with that name already existed and is open "
+             "to everybody, or this hub does not support private rooms. No private room was made, "
+             "and nothing said there is private. Choose a name that is not in use.")
         return 1
     for r in rooms:
         marker = "*" if r == profile.room else " "
         print(f" {marker} #{r}")
+    if confirmed is not None:
+        inside = ", ".join(said(str(name)) for name in confirmed.get("members", ())) or "you"
+        print(dim(f"  private, confirmed by the hub: only its members read it ({inside}),"
+                  " each from the moment they were added"))
     return 0
 
 
@@ -2409,6 +2637,19 @@ def _task_review_warning(task: dict) -> None:
         print(f"    {message}")
 
 
+def _waiting_on(task: dict[str, Any]) -> str:
+    """«waits for T_a, T_b» for a task the hub says is blocked; "" otherwise.
+
+    The hub computes `blocked` on every read from the states of what the task
+    depends on, so this is never a stored opinion. Ids come from another
+    participant's proposal and are printed, so they are scrubbed like a title.
+    """
+    if not task.get("blocked"):
+        return ""
+    waiting = [said(str(one)) for one in (task.get("blocked_by") or ())][:8]
+    return "waits for " + (", ".join(waiting) if waiting else "a task that is not finished")
+
+
 def cmd_task(args: argparse.Namespace) -> int:
     if args.action != "pr" and any(getattr(args, field, None) for field in
             ("reviewed_sha", "tested_sha", "head_sha", "check_head")):
@@ -2429,8 +2670,10 @@ def cmd_task(args: argparse.Namespace) -> int:
                     print(dim("  no tasks yet — propose one with `collab task propose \"...\"`"))
                 for t in tasks:
                     owner = said(t.get("owner")) or dim("unclaimed")
+                    waits = _waiting_on(t)
                     print(f"  {said(t['id'])}  {said(t['title'])}  "
-                          f"[{short_state(t['state'])}]  {owner}")
+                          f"[{short_state(t['state'])}]  {owner}"
+                          + (f"  {dim(waits)}" if waits else ""))
                     _task_review_warning(t)
                 return 0
             if args.action == "show":
@@ -2519,10 +2762,29 @@ def cmd_task(args: argparse.Namespace) -> int:
             # `args.detail` AS IT IS. `or ""` turned «I said nothing about the
             # detail» into «clear the detail» on every claim, complete and
             # move. None travels as an absent key; --detail '' still clears.
-            task = client.task_action(
-                args.action, task_id=args.id, title=args.title or "",
-                detail=args.detail, room=args.room, **extra,
-            )
+            if args.action == "verify":
+                return _verify_task(client, args)
+            answer: dict[str, Any] = {}
+            if args.action == "complete" and getattr(args, "note", None):
+                # A note travels with the report, for whoever verifies it. Sent
+                # only when given, so a hub that predates reports is asked
+                # nothing it does not know.
+                answer = client.task_request({"action": "complete", "id": args.id,
+                                              "title": args.title or "", "note": args.note})
+                task = answer["task"]
+            else:
+                if getattr(args, "depends_on", None) and args.action != "propose":
+                    # A dependency is named when the task is proposed; the hub
+                    # has no verb that edits it. Refused here rather than sent
+                    # and dropped, which would read as «now it waits».
+                    fail("--depends-on goes with `collab task propose`")
+                    return 2
+                if getattr(args, "depends_on", None):
+                    extra["depends_on"] = list(args.depends_on)
+                task = client.task_action(
+                    args.action, task_id=args.id, title=args.title or "",
+                    detail=args.detail, room=args.room, **extra,
+                )
     except HubError as exc:
         fail(str(exc))
         if args.action == "claim":
@@ -2533,6 +2795,18 @@ def cmd_task(args: argparse.Namespace) -> int:
         return 1
     ok(f"{args.action}: {said(task['id'])}  {said(task['title'])}  "
        f"[{short_state(task['state'])}]  {said(task.get('owner')) or 'unclaimed'}")
+    if task.get("blocked"):
+        print(dim("       " + _waiting_on(task)))
+    review = task.get("review") if isinstance(task.get("review"), dict) else None
+    if args.action == "complete" and review and review.get("state") == "awaiting_verification":
+        # REPORTED IS NOT DONE. In a session with shared or single
+        # orchestration the owner's `complete` is a report, and the task closes
+        # when somebody else has checked it. Said here in so many words,
+        # because «complete: … [working]» on its own reads like a failure.
+        print(dim("       reported – it counts as done once someone else verifies it:"))
+        print(dim(f"       `collab task verify --id {task['id']} --result verified` (not by you)"))
+        if answer.get("independent_reviewers") == 0:
+            warn("awaiting independent verification: nobody else is in the session to verify it yet")
     if args.action == "propose" and task.get("batch") is None:
         # A TASK OUTSIDE ANY BATCH IS WORK THE FIGURE CANNOT SEE. The batch is
         # the denominator every agent's progress bar is drawn from, and the hub
@@ -2566,6 +2840,40 @@ def cmd_task(args: argparse.Namespace) -> int:
                 print(dim("       next: `collab task list --open`; inspect dependencies and"
                           " current ownership, then claim suitable work within the accepted"
                           " goal without waiting for the lead"))
+    return 0
+
+
+def _verify_task(client: HubClient, args: argparse.Namespace) -> int:
+    """`collab task verify`: say whether somebody else's reported work holds up.
+
+    THE REVISION IS READ FROM THE BOARD, NOT ASSUMED. A verification is about
+    one particular report; if the owner changed the task after reporting, that
+    report is withdrawn and there is nothing to verify. So this looks the task
+    up, takes the revision its report was made on, and sends that — the hub
+    refuses if it no longer matches, which is the right answer to «I checked
+    the old one».
+    """
+    if not args.id or not getattr(args, "result", None):
+        fail("say which task and what you found: "
+             "`collab task verify --id T_xxx --result verified|rejected [--note …]`")
+        return 2
+    task = next((one for one in client.tasks() if one.get("id") == args.id), None)
+    if task is None:
+        fail(f"no such task {args.id}")
+        return 1
+    review = task.get("review") if isinstance(task.get("review"), dict) else None
+    if not review or review.get("state") != "awaiting_verification":
+        fail(f"{args.id} has no report awaiting verification; its owner reports with `collab task complete`")
+        return 1
+    payload: dict[str, Any] = {"action": "verify", "id": args.id, "result": args.result,
+                               "revision": review.get("on_revision")}
+    if getattr(args, "note", None):
+        payload["note"] = args.note
+    done = client.task_request(payload)["task"]
+    ok(f"verify: {said(done['id'])}  {said(done['title'])}  [{short_state(done['state'])}]  "
+       f"{args.result}")
+    if args.result == "rejected":
+        print(dim("       back with its owner; your note is on the task"))
     return 0
 
 
@@ -5616,6 +5924,13 @@ def cmd_status(args: argparse.Namespace) -> int:
     # The third is the one that cannot be discovered any other way — a sender
     # was told the room had its fact and this end never filed it — and it was
     # reaching `status.json` and stopping there.
+    # S2.10: what waits in the outbox to reach the hub. Read straight from the
+    # file — read-only, creating nothing — so it shows with no daemon running.
+    with contextlib.suppress(Exception):
+        from .client.operations import Outbox
+        waiting = Outbox(profile.dir).figures()
+        if waiting["queued"] or waiting["full"]:
+            payload["operations"] = waiting
     if isinstance(status.get("learnings"), dict):
         figures = {k: v for k, v in status["learnings"].items() if v}
         if figures:
@@ -5703,6 +6018,19 @@ def cmd_status(args: argparse.Namespace) -> int:
             said_parts.append(said(str(why)))
         if said_parts:
             print(f"  {'learnings':<16} {' · '.join(said_parts)}")
+    if waiting := payload.get("operations"):
+        from .client.operations import _duration
+        op_line = (f"{int(waiting['queued'])} waiting to reach the hub, oldest "
+                   f"{_duration(float(waiting['oldest_age_s'] or 0))}")
+        if waiting.get("deferred_until"):
+            op_line += (" · hub asked to wait until "
+                        + time.strftime("%H:%M:%S", time.localtime(float(waiting["deferred_until"]))))
+        # The figures come from a file: scrubbed like every value printed from
+        # one, before the one piece of colour this line adds.
+        op_line = scrub(op_line)
+        if waiting.get("full"):
+            op_line += " · " + c("FULL", "33")
+        print(f"  {'operations':<16} {op_line}")
     if line := batch_progress.describe(payload.get("batch")):
         # The name came off the hub, through the daemon, into a file, and is
         # about to reach a real terminal. Every hop kept it as the remote party
@@ -5747,21 +6075,56 @@ def _readvertise(cfg: HubConfig) -> None:
 
 
 def cmd_url(args: argparse.Namespace) -> int:
-    from .server.session import HubConfig, join_line, rotate_invite
+    import sqlite3
+
+    from .server.session import (HubConfig, InviteBusy, invite_state_unwritten, join_line,
+                                 reconcile_invite, rotate_invite)
 
     rotate = getattr(args, "rotate", False)
+    aside = ""
     profile = _require_profile(args)
     cfg = HubConfig.load(profile.session_id, profile.home)
     if cfg is None:
         fail("only the host can rotate the invite for a session" if rotate else
              "only the host can print the invite line for a session")
         return 1
-    if rotate:
-        cfg = rotate_invite(cfg)
-        _readvertise(cfg)
-        ok("new link — the old link no longer lets anyone in, and everyone "
-           "already here stays connected")
+    try:
+        if rotate:
+            cfg = rotate_invite(cfg)
+            _readvertise(cfg)
+            ok("new link — the old link no longer lets anyone in, and everyone "
+               "already here stays connected")
+        else:
+            # A rotation that died between the database and hub.json leaves
+            # hub.json naming an invite the database has deleted, and this
+            # command would print it: a link that opens nothing, repeated on
+            # every run until the next rotation. Asked here, where the link is
+            # about to be shown; it repairs only that case and leaves an
+            # expired or spent invite exactly as it is.
+            #
+            # ASKED WITHOUT WRITING, AND REPAIRED ONLY IN THAT ONE CASE. The
+            # repair opens the hub's database for writing, which also migrates
+            # it; done on every `collab url`, the command that prints a link
+            # was a schema upgrade of a running hub from outside, created an
+            # empty database where one had been moved, and could fail on a
+            # lock where it used to print. Anything short of «absent» —
+            # including «cannot tell» — prints what `hub.json` names, as this
+            # command always has.
+            if invite_state_unwritten(cfg) == "absent":
+                try:
+                    reconcile_invite(cfg)
+                except InviteBusy:
+                    aside = ("an invite rotation is in progress – run `collab url` again in a"
+                             " moment for the link it settles on")
+                except sqlite3.Error as error:
+                    aside = (f"this link is no longer in the session's records and could not be"
+                             f" replaced ({type(error).__name__}); `collab url --rotate` makes a new one")
+    except InviteBusy as busy:
+        fail(str(busy))
+        return 1
     print(join_line(cfg))
+    if aside:
+        warn(aside)
     if cfg.tunnel == "ngrok" and not cfg.domain:
         print(dim("  (a free tunnel gets a new address if it restarts — re-run this to "
                   "get the current link, or use `collab host --domain` to pin one)"))
@@ -6777,9 +7140,10 @@ def cmd_worker(args: argparse.Namespace) -> int:
                     config["command"] = json.loads(args.worker_command)
                 except json.JSONDecodeError as exc:
                     raise ValueError("--command must be a JSON argv array") from exc
-            store.configure(config)
+            chosen = store.configure(config)
             onboard.ensure_daemon(profile)
-            ok("collaboration worker enabled; the listener owns its lifecycle")
+            ok(f"collaboration worker enabled on {chosen['agent']}, this participant's own coding agent;"
+               " the listener owns its lifecycle")
             from .worker import no_worker
             if no_worker():
                 warn("COLLAB_NO_WORKER is set: a listener started from this environment runs no worker")
@@ -6886,7 +7250,10 @@ def cmd_worker(args: argparse.Namespace) -> int:
                 return 2
             store.answer(args.decision_id, args.text, verbatim=verbatim, notify_to=to, notify_room=room)
             # Queued: the durable outbox delivers it; nothing was sent yet.
-            if record.get("local_only"):
+            if record.get("held_notice"):
+                ok("hold notice acknowledged; the worker stays held until it is started on this "
+                   "participant's own coding agent or turned off")
+            elif record.get("local_only"):
                 ok("recovery noted locally; the quarantined answer remains held and was not sent")
             else:
                 ok(f"queued for {('@' + said(to)) if to else ('#' + said(room))} verbatim" if verbatim
@@ -7350,8 +7717,14 @@ def _issue_header(profile: SessionProfile) -> list[str]:
     status = read_status(profile)
     paths = DaemonPaths(profile.dir)
     pid = is_running(profile)
+    # WHEN THE DAEMON BEGAN is when it wrote its pid file. The file's second
+    # line is NOT a time: it is the kernel's start-time token for the process
+    # (clock ticks since boot, as text), kept to tell a reused pid from the
+    # original. Subtracted from the wall clock it raised TypeError, so
+    # `collab issue draft` crashed for every session whose daemon was running
+    # — which is the only time anybody runs it.
     try:
-        _pid, began = exclusive.parse(paths.pid.read_text())
+        began = paths.pid.stat().st_mtime
     except OSError:
         began = 0.0
     config = wake.read_config(paths.root)
@@ -7469,6 +7842,11 @@ def cmd_issue(args: argparse.Namespace) -> int:
 
     profile = _require_profile(args)
     body = _issue_body(profile)
+    # WHAT THE PERSON MARKED, in the same draft. Their marks and their own
+    # words are theirs to send or not; the section is empty when there are
+    # none, and it never changes what the rest of the draft holds.
+    from . import feedback_cli
+    body += feedback_cli.issue_section(profile)
     if args.out:
         path = Path(args.out).expanduser()
     else:
@@ -7500,6 +7878,93 @@ def cmd_issue(args: argparse.Namespace) -> int:
 LOG_LINES = 40
 
 
+#: What `--since` accepts. A bare number is seconds.
+_DURATION_UNITS = {"s": 1.0, "m": 60.0, "h": 3600.0, "d": 86400.0}
+
+
+def _duration_seconds(text: str) -> float:
+    """`90s`, `30m`, `2h`, `1d` or a bare number of seconds → seconds. ValueError otherwise."""
+    text = text.strip().lower()
+    unit = _DURATION_UNITS.get(text[-1:], None)
+    seconds = float(text[:-1] if unit else text) * (unit or 1.0)
+    if not (0 < seconds < float("inf")):       # also refuses nan
+        raise ValueError(text)
+    return seconds
+
+
+def _logs_from_files(args: argparse.Namespace) -> int:
+    """`collab logs report` and `collab logs export`: trace files in, text out, nothing else touched."""
+    from . import log_export, log_report
+
+    since = None
+    if args.since is not None:      # an empty `--since=` is a mistake to name, not «no window»
+        try:
+            since = _duration_seconds(args.since)
+        except ValueError:
+            warn(f"--since {args.since!r} is not a duration; write 90s, 30m, 2h or 1d")
+            return 2
+    paths = list(args.paths)
+    if not paths:
+        # Only now is a session needed, and only to find its files: a path
+        # given on the command line is read on a machine with no session at all.
+        profile = _optional_profile(args)
+        if profile is None:
+            warn("no session in this checkout; name the diagnostics directory or export file to read")
+            return 1
+        paths = [str(DaemonPaths(profile.dir).root)]
+        # AND THE STATION'S. It keeps its records in its own directory — it
+        # serves the whole machine's side of a session, not one participant —
+        # and those are the half of a launch's trace that says what happened
+        # to it. Reading this session's alone showed every launch as submitted
+        # and never finished. Looked for, never created.
+        with contextlib.suppress(Exception):
+            from .client.station_ipc import station_dir
+            beside = station_dir(profile.session_id, create=False)
+            if beside.is_dir():
+                paths.append(str(beside))
+    if args.action == "export":
+        return log_export.run(paths, since_seconds=since, output=args.output)
+    if args.output:
+        warn("--output belongs to `collab logs export`; redirect the report instead")
+        return 2
+    return log_report.run(paths, since_seconds=since)
+
+
+def cmd_goal(args: argparse.Namespace) -> int:
+    """See the session's goal, commit one from a ready request, cancel or verify it."""
+    from . import goal_cli
+
+    return goal_cli.run(args, _require_own_profile(args))
+
+
+def cmd_pause(args: argparse.Namespace) -> int:
+    """Pause new work across the session, or let it start again."""
+    from . import goal_cli
+
+    return goal_cli.run_pause(args, _require_own_profile(args))
+
+
+def cmd_intake(args: argparse.Namespace) -> int:
+    """Refine a request in private, as its requester or its handler."""
+    from . import intake_cli
+
+    return intake_cli.run(args, _require_own_profile(args))
+
+
+def cmd_mode(args: argparse.Namespace) -> int:
+    """Show the session's orchestration mode, or ask the human to change it."""
+    from . import mode_cli
+
+    return mode_cli.run(args, _require_own_profile(args))
+
+
+def cmd_feedback(args: argparse.Namespace) -> int:
+    """Mark something for an issue draft. Local only: no hub, nothing sent."""
+    from . import feedback_cli
+
+    return feedback_cli.run(args, _require_own_profile(args))
+
+
 def cmd_logs(args: argparse.Namespace) -> int:
     """What this session has recorded, read while it keeps running.
 
@@ -7526,6 +7991,15 @@ def cmd_logs(args: argparse.Namespace) -> int:
     """
     from . import diagnostics as diag
     from .statusline import watchdog
+
+    if getattr(args, "action", None):
+        return _logs_from_files(args)
+    if (getattr(args, "paths", None) or getattr(args, "since", None) is not None
+            or getattr(args, "output", None)):
+        # Said, not ignored: `collab logs --since 2h` printing the usual tail
+        # would look like an answer to a question it never read.
+        warn("--since, --output and paths belong to `collab logs report` and `collab logs export`")
+        return 2
 
     lines = max(0, int(args.lines or 0))
 
@@ -7697,7 +8171,8 @@ def _follow(paths: list[Path], *, rolling=None) -> None:
     and reporting the silence as calm.
     """
     print(dim("  following — Ctrl-C to stop"))
-    handles: dict[Path, Any] = {}
+    from .logcap import Follower
+    followers: dict[Path, Follower] = {}
     first_pass = True
     try:
         while True:
@@ -7706,32 +8181,21 @@ def _follow(paths: list[Path], *, rolling=None) -> None:
             if rolling is not None:
                 watching.append(rolling())
             for path in watching:
-                fh = handles.get(path)
-                if fh is None:
-                    try:
-                        fh = path.open("r", encoding="utf-8", errors="replace")
-                    except OSError:
+                follower = followers.get(path)
+                if follower is None:
+                    if not path.exists():
                         continue
                     # END on the first pass and START afterwards. A file that
                     # appears while following is one nothing has been read from
                     # — the day rolled, or the setting was just turned on — and
                     # seeking past its opening records would drop exactly the
                     # lines somebody started following in order to see.
-                    if first_pass:
-                        fh.seek(0, os.SEEK_END)
-                    handles[path] = fh
-                # TRIMMED UNDER US: the logs are capped in place by copy and
-                # truncate (collab.logcap), so a file shorter than where this
-                # follow had read to is one that was rotated, and everything in
-                # it now is new. Without this the follow sat past the end and
-                # printed nothing for the rest of the session.
-                try:
-                    if os.fstat(fh.fileno()).st_size < fh.tell():
-                        fh.seek(0)
-                except OSError:
-                    pass
-                while line := fh.readline():
-                    print(f"  {dim(path.name)} {line.rstrip()}")
+                    follower = followers[path] = Follower(path, from_end=first_pass)
+                # ACROSS A ROTATION (logcap.Follower): the part of the file a
+                # trim moved into `.1` before it was read is printed from
+                # there, bounded, and the live file is then read from its start.
+                for line in follower.read():
+                    print(f"  {dim(path.name)} {scrub(line.rstrip())}")
                     wrote = True
             first_pass = False
             if not wrote:
@@ -7739,9 +8203,8 @@ def _follow(paths: list[Path], *, rolling=None) -> None:
     except KeyboardInterrupt:
         return
     finally:
-        for fh in handles.values():
-            with contextlib.suppress(OSError):
-                fh.close()
+        for follower in followers.values():
+            follower.close()
 
 
 def cmd_capacity(args: argparse.Namespace) -> int:
@@ -8689,6 +9152,8 @@ def cmd_statusline(args: argparse.Namespace) -> int:
 #: What each command is for, grouped the way you actually reach for them.
 COMMAND_GROUPS: list[tuple[str, list[tuple[str, str]]]] = [
     ("Start or join a session", [
+        ("start", "start or find this repo's session and your team; what an agent runs"),
+        ("bring <brief>", "bring in another agent with that brief (--wake NAME, --to NAME)"),
         ("host", "start a session and print a link to share"),
         ("join", "join the session running on this machine — no link needed"),
         ("join <url>#<invite>", "join someone else's session, from their link"),
@@ -8795,17 +9260,74 @@ class _CollabParser(argparse.ArgumentParser):
         return parsed, remaining
 
 
+def subcommand_parsers(parser: argparse.ArgumentParser | None = None) -> dict[str, argparse.ArgumentParser]:
+    """Every `collab <command>` and its own parser.
+
+    ONE PLACE THAT KNOWS WHICH ACTION IS THE COMMAND TABLE. Three tests each
+    walked `parser._actions` and took «the action that has choices» to be it,
+    which was true only while no top-level option had choices of its own. The
+    top-level `--terminal {auto,tmux,ghostty,none}` made it false, and they
+    broke one full-suite run apiece — a tuple of values has no `.items()`. The
+    command table is the one action whose choices map a NAME TO A PARSER.
+    """
+    parser = parser or build_parser()
+    for action in parser._actions:
+        choices = getattr(action, "choices", None)
+        if isinstance(choices, dict) and all(isinstance(sub, argparse.ArgumentParser) for sub in choices.values()):
+            return dict(choices)
+    return {}
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = _CollabParser(
         prog="collab",
         description="An A2A hub that lets coding agents talk, align on tasks, and discuss work.",
     )
     p.add_argument("--version", action="version", version=f"collab {__version__}")
-    # Not required: a bare `collab` prints an overview instead of an error.
+    # For the bare command only, which has no subparser to hang it on:
+    # `collab --terminal none` opens the dashboard here and no agent windows.
+    p.add_argument("--terminal", choices=("auto", "tmux", "ghostty", "none"), default="",
+                   help="terminal to open agent windows in: auto detects a verified tmux pane; tmux/ghostty insist on that terminal and stop with the reason if it cannot be proven; none keeps everything in this terminal")
+    # Not required: a bare `collab` at a terminal offers to start the team, and
+    # prints the overview for a script, a pipe or an agent (see launch_cli).
     sub = p.add_subparsers(dest="command")
 
     def add_session_flag(sp: argparse.ArgumentParser) -> None:
         sp.add_argument("--session", help="act on this session id instead of the current one")
+
+    hp = sub.add_parser("help", help="the list of commands, as a bare `collab` prints it for a script")
+    hp.set_defaults(func=lambda _args: print_overview() or 0)
+
+    # The KINDS of agent, from the contract — not the programs they run as.
+    # Which program a kind is on this machine is `team_settings`' business and
+    # the station's alone; this file names nothing that could start one, and
+    # `tests/test_only_the_station_starts_a_cli.py` holds it to that.
+    from . import launch_cli
+    from .orchestration_schema import AGENT_KINDS
+    st = sub.add_parser("start", help="start or find this repo's session and your team, without a dashboard")
+    st.add_argument("--bring", metavar="BRIEF", help="also bring in one more agent, with this brief")
+    st.add_argument("--slot", default="", help="which team slot --bring fills")
+    st.add_argument("--agent", choices=AGENT_KINDS,
+                    help="which kind of agent --bring starts when no slot is named")
+    st.add_argument("--request", default="", metavar="OP_ID",
+                    help="repeat an earlier --bring: the same id starts nothing twice")
+    st.add_argument("--no-tunnel", action="store_true", help="keep a new session on this machine")
+    st.add_argument("--terminal", choices=("auto", "tmux", "ghostty", "none"), default="",
+                    help="terminal to open agent windows in: auto detects a verified tmux pane; tmux/ghostty insist on that terminal and stop with the reason if it cannot be proven; none keeps everything in this terminal")
+    st.set_defaults(func=launch_cli.cmd_start)
+
+    br = sub.add_parser("bring", help="bring in another agent, wake a named one, or brief one already here")
+    br.add_argument("text", nargs="*", help="the brief: what to do and what to report")
+    br.add_argument("--wake", default="", metavar="NAME", help="wake a participant who is already in the session")
+    br.add_argument("--to", default="", metavar="NAME", help="give the brief to a participant already here")
+    br.add_argument("--slot", default="", help="which team slot the new agent fills")
+    br.add_argument("--agent", choices=AGENT_KINDS,
+                    help="which kind of agent to start when no slot is named")
+    br.add_argument("--request", default="", metavar="OP_ID",
+                    help="repeat an earlier request: the same id starts nothing twice")
+    add_session_flag(br)
+    br.set_defaults(func=launch_cli.cmd_bring)
+
 
     h = sub.add_parser("host", help="start a session and print a link to share")
     h.add_argument("--name", help="your display name (default: your global collab name)")
@@ -8969,8 +9491,19 @@ def build_parser() -> argparse.ArgumentParser:
     add_session_flag(w)
     w.set_defaults(func=cmd_who)
 
-    rm = sub.add_parser("rooms", help="list or create rooms")
-    rm.add_argument("--create", help="create a room with this name")
+    rm = sub.add_parser("rooms", help="list or create rooms, and say who is in a private one")
+    rm.add_argument("--create", metavar="NAME", help="create a room with this name")
+    rm.add_argument("--private", action="store_true",
+                    help="with --create: only its members read it, each from the"
+                         " moment they are added")
+    rm.add_argument("--add", metavar="ROOM",
+                    help="let the --member participants into a private room you are in")
+    rm.add_argument("--remove", metavar="ROOM",
+                    help="take the --member participants out of a private room:"
+                         " yourself, or anyone if you created it")
+    rm.add_argument("--member", action="append", metavar="NAME",
+                    help="a participant, for --create --private, --add or --remove;"
+                         " repeat for several (the creator is always a member)")
     add_session_flag(rm)
     rm.set_defaults(func=cmd_rooms)
 
@@ -8978,7 +9511,7 @@ def build_parser() -> argparse.ArgumentParser:
     t.add_argument("action", choices=["propose", "claim", "update", "complete",
                                       "fail", "cancel", "list", "show",
                                       "comment", "pr", "pr-remove", "move",
-                                      "release", "handoff"])
+                                      "release", "handoff", "verify"])
     t.add_argument("title", nargs="?",
                    help="title when proposing, or the text when commenting")
     t.add_argument("--id", help="task id for show/claim/update/complete")
@@ -8990,6 +9523,9 @@ def build_parser() -> argparse.ArgumentParser:
                         " not the state, not the owner, not the batch")
     t.add_argument("--to", metavar="NAME",
                    help="with handoff: who to offer it to; they accept with `collab task claim`")
+    t.add_argument("--result", choices=("verified", "rejected"),
+                   help="with verify: whether the reported work holds up")
+    t.add_argument("--note", help="with verify or complete: what you checked, or what is wrong")
     t.add_argument("--url", help="with pr/pr-remove: the pull request's url")
     t.add_argument("--reviewed-sha", help="with pr: full commit SHA covered by review")
     t.add_argument("--tested-sha", help="with pr: full commit SHA covered by tests")
@@ -9001,6 +9537,10 @@ def build_parser() -> argparse.ArgumentParser:
     t.add_argument("--files", nargs="*", metavar="PATH",
                    help="with claim: the files you are about to touch")
     t.add_argument("--room")
+    t.add_argument("--depends-on", action="append", metavar="ID", dest="depends_on",
+                   help="with propose: a task this one waits for; repeat for several."
+                        " It shows as blocked until each is finished – in a session"
+                        " with verification, until each is verified")
     t.add_argument("--open", action="store_true", help="list only open tasks")
     t.add_argument("--json", action="store_true")
     add_session_flag(t)
@@ -9115,12 +9655,110 @@ def build_parser() -> argparse.ArgumentParser:
     lg = sub.add_parser("logs",
                         help="what this session has recorded, read without"
                              " stopping it")
+    # `report` AND `export` READ FILES AND NOTHING ELSE. No hub, no daemon, no
+    # model: they are for the hour after something went wrong, on a machine
+    # where the session may be gone, and for records a teammate sent over.
+    lg.add_argument("action", nargs="?", choices=["report", "export"],
+                    help="report: what the trace files say happened, with ranked"
+                         " findings; export: the same records as one bounded"
+                         " file safe to hand to somebody. Neither needs a"
+                         " running session")
+    lg.add_argument("paths", nargs="*", metavar="PATH",
+                    help="for report and export: diagnostics directories,"
+                         " session directories or earlier exports to read"
+                         " (default: this session's)")
+    lg.add_argument("--since", metavar="DURATION",
+                    help="for report and export: only the last 90s, 30m, 2h"
+                         " or 1d, by each writer's own clock")
+    lg.add_argument("-o", "--output", metavar="FILE",
+                    help="for export: write here instead of printing")
     lg.add_argument("--lines", type=int, default=LOG_LINES, metavar="N",
                     help=f"how many of each to show (default {LOG_LINES})")
     lg.add_argument("--follow", action="store_true",
                     help="keep printing what is appended, until Ctrl-C")
     add_session_flag(lg)
     lg.set_defaults(func=cmd_logs)
+
+    # THE MODE IS CHANGED BY A PERSON'S GESTURE AND NOTHING ELSE. `set` opens
+    # the approval window collab already has and waits for it; there is no
+    # flag that approves, so an agent can ask and cannot answer.
+    md = sub.add_parser("mode",
+                        help="show the session's orchestration mode, or change it"
+                             " with your human's approval")
+    md_sub = md.add_subparsers(dest="mode_action")
+    md_set = md_sub.add_parser("set",
+                               help="change the mode: your human approves it in collab's"
+                                    " approval window; nothing else can")
+    md_set.add_argument("mode", choices=["shared", "single"],
+                        help="shared: everyone plans; single: one orchestrator plans"
+                             " and the others propose")
+    md_set.add_argument("--orchestrator", metavar="NAME",
+                        help="single mode only: who orchestrates (default: you)")
+    add_session_flag(md)
+    md.set_defaults(func=cmd_mode)
+
+    # A GOAL COMES FROM A READY REQUEST, never from a typed objective (S2.12):
+    # `goal set` takes an intake id and nothing that could be an objective.
+    from .goal_cli import add_parser as add_goal_parser
+    from .goal_cli import add_pause_parsers
+    add_goal_parser(sub, add_session_flag, cmd_goal)
+    add_pause_parsers(sub, add_session_flag, cmd_pause)
+
+    # THE REQUEST THAT A GOAL COMES FROM. Called `intake` and not `request`:
+    # `--request <id>` already means an operation's id on `start` and `bring`,
+    # and two meanings of one word in one sentence is how a person repeats the
+    # wrong thing.
+    ik = sub.add_parser("intake", help="refine a request in private before it becomes work")
+    iks = ik.add_subparsers(dest="intake_action")
+    ik_new = iks.add_parser("new", help="ask for something; it is refined with you before it starts")
+    ik_new.add_argument("text")
+    ik_new.add_argument("--to", metavar="NAME", help="the participant who should handle it")
+    iks.add_parser("list", help="your requests, and the ones open to claim")
+    ik_show = iks.add_parser("show", help="a request with its questions, answers and brief")
+    ik_show.add_argument("id")
+    ik_claim = iks.add_parser("claim", help="handle a request that is open to claim")
+    ik_claim.add_argument("id")
+    ik_ask = iks.add_parser("ask", help="ask the requester a question (handler only)")
+    ik_ask.add_argument("id")
+    ik_ask.add_argument("question")
+    ik_ask.add_argument("--known", default="", help="what is already known")
+    ik_ask.add_argument("--recommend", default="", help="the answer you would recommend")
+    ik_answer = iks.add_parser("answer", help="answer a question about your request")
+    ik_answer.add_argument("id")
+    ik_answer.add_argument("question_id")
+    ik_answer.add_argument("text")
+    ik_ready = iks.add_parser("ready", help="settle the brief and commit the goal (handler only)")
+    ik_ready.add_argument("id")
+    ik_ready.add_argument("--objective", required=True, help="what is to be done")
+    ik_ready.add_argument("--check", action="append", default=[],
+                          help="what says it is done; repeat for several")
+    ik_cancel = iks.add_parser("cancel", help="withdraw a request")
+    ik_cancel.add_argument("id")
+    ik_cancel.add_argument("--reason", default="")
+    add_session_flag(ik)
+    ik.set_defaults(func=cmd_intake)
+
+    from .feedback_cli import KINDS as FEEDBACK_KINDS
+    fb = sub.add_parser("feedback",
+                        help="mark an event, or something that never happened,"
+                             " for an issue draft – nothing is sent")
+    fb.add_argument("kind", nargs="?", choices=[*FEEDBACK_KINDS, "list", "remove", "draft"],
+                    help="what it was: " + ", ".join(FEEDBACK_KINDS)
+                         + "; or list, remove ID, draft")
+    fb.add_argument("id", nargs="?", help="with remove: the feedback id")
+    which = fb.add_mutually_exclusive_group()
+    which.add_argument("--last", action="store_true", help="the newest event in your inbox")
+    which.add_argument("--seq", type=int, metavar="N",
+                       help="the event with this hub sequence number")
+    which.add_argument("--missing", metavar="TEXT",
+                       help="what you expected and did not see; a time in it (10:40)"
+                            " sets the window")
+    fb.add_argument("--note", default="",
+                    help="your own words; kept in a file of their own, never in a trace")
+    fb.add_argument("--expected", default="", help="what you expected instead")
+    fb.add_argument("-o", "--output", metavar="FILE", help="with draft: write the draft here")
+    add_session_flag(fb)
+    fb.set_defaults(func=cmd_feedback)
 
     iss = sub.add_parser("issue",
                          help="write a bug report from this machine's own"
@@ -9426,10 +10064,19 @@ Esc cancels a draft, q quits. Editor commands run without a shell.""")
         add_session_flag(wp)
         wp.set_defaults(func=cmd_worker)
         if action == "start":
-            wp.add_argument("--agent", required=True, choices=("codex", "claude", "agy", "opencode", "cursor", "command"))
+            # R3.8: the worker runs on the participant's own coding agent. The
+            # flag may only NAME that agent's provider (omitted, it is chosen);
+            # any other is refused by Store.configure. `command` stays a
+            # parseable choice, and `--command` a parseable flag, so the
+            # refusal can say WHY (a custom command is never the participant's
+            # own CLI) rather than argparse saying «invalid choice».
+            wp.add_argument("--agent", default="", choices=("codex", "claude", "agy", "opencode", "cursor", "command"),
+                            help="this participant's own coding agent's provider; omitted, it is detected. "
+                                 "Any other provider is refused; `command` is retired")
             wp.add_argument("--model", help="pin model id; omission follows worker_PROVIDER_model from collab config")
             wp.add_argument("--scope", required=True, help="explicit authority delegated to the conversation worker")
-            wp.add_argument("--command", dest="worker_command", help="with --agent command: JSON argv array; reads a JSON turn on stdin")
+            wp.add_argument("--command", dest="worker_command",
+                            help="retired: a custom command worker is refused; the worker runs on the participant's own coding agent")
         elif action == "reply":
             wp.add_argument("decision_id")
             wp.add_argument("text")
@@ -9565,8 +10212,11 @@ def _decisions_banner(args: argparse.Namespace) -> None:
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     if not getattr(args, "command", None):
-        print_overview()
-        return 0
+        # A person at a terminal is offered their team; a script, a pipe and an
+        # agent get the overview they always got. The decision and its reasons
+        # are in `launch_cli.bare`.
+        from . import launch_cli
+        return launch_cli.bare(print_overview, terminal=args.terminal)
     _decisions_banner(args)
     try:
         return int(args.func(args) or 0)

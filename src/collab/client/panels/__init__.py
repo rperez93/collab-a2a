@@ -1,0 +1,106 @@
+"""The dashboard's panels: one renderer each, all pure functions of one Context.
+
+Plan section 3, «Dashboard at 120×40» and «at 80×24», row D4.2. The viewer
+(``client/tui.py``, view ``dashboard``) lays the panels out with
+``layout.arrange`` and asks each renderer for the lines of its rectangle.
+A renderer reads only the ``Context`` it is given – the daemon's snapshot,
+the events already in this participant's inbox, its own figures – and returns
+``Line``s; it never touches the network, the disk or the terminal, which is
+what lets the 80×24 and 120×40 acceptance tests run without a terminal.
+
+Public surface
+--------------
+
+``Line = tuple[str, str]`` – text and a tone: ``accent``, ``dim``, ``good``,
+``bad``, ``warn`` or ``text``.
+
+``Context`` – everything a frame knows; built once per frame by the viewer.
+
+``render(name, ctx, width, height) -> list[Line]`` – one panel's lines,
+clipped to its rectangle in display columns.
+
+``TITLES`` – the heading drawn above each panel.
+
+``private_to_others(env, ctx) -> bool`` – the one privacy rule every panel
+applies: a direct message the viewer is neither sender nor recipient of does
+not exist here – not its text, timing, endpoints or count.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Any, Callable
+
+Line = tuple[str, str]
+
+TITLES = {"team": "TEAM", "conversation": "CONVERSATION", "tasks": "TASKS", "goal": "GOAL",
+          "timeline": "TIMELINE", "health": "HEALTH", "scene": "SCENE",
+          "since_you_left": "SINCE YOU LEFT", "needs_you": "NEEDS YOU"}
+
+
+@dataclass
+class Context:
+    snapshot: dict[str, Any]
+    events: list[Any]
+    me_id: str
+    me_name: str
+    now: float
+    local_machine: str = ""
+    own_stats: dict[str, Any] = field(default_factory=dict)
+    daemon_state: str = "unknown"
+    status: dict[str, Any] = field(default_factory=dict)
+    blocked_only: bool = False
+    recap: Any = None
+    conversation: Callable[[int, int], list[Line]] | None = None
+    tick: int = 0
+    reduced_motion: bool = False
+    selected: str = ""
+    scene_cache: dict[str, Any] = field(default_factory=dict)
+    diagnostics: dict[str, Any] = field(default_factory=dict)
+    #: The station's own `status()` – `listener_left`, `journal_error` – read
+    #: off the UI thread by the viewer; empty when there is no station or it
+    #: has not answered yet.
+    station: dict[str, Any] = field(default_factory=dict)
+    #: Private intake (S2.12), read off the UI thread by the viewer:
+    #: `{"open": [{id, revision, requester_id, created_at}], "mine": [intake]}`
+    #: – `mine` only intakes this participant is a party to, as the hub serves
+    #: them. Empty for an older hub, which has no intake routes.
+    intakes: dict[str, Any] = field(default_factory=dict)
+
+
+def private_to_others(env: Any, ctx: Context) -> bool:
+    """A direct message between two OTHER participants.
+
+    The inbox holds what the hub delivered to this participant, so such an
+    event should never be there; this is the second wall, applied by every
+    panel, so a future change upstream cannot turn into a disclosure here.
+    """
+    to, to_id = getattr(env, "to", None), getattr(env, "to_id", "")
+    if not (to or to_id):
+        return False
+    me = {ctx.me_id, ctx.me_name} - {""}
+    parties = {getattr(env, "sender_id", ""), getattr(env, "sender", ""), to_id or "", to or ""} - {""}
+    return not (me & parties)
+
+
+def visible(ctx: Context) -> list[Any]:
+    return [env for env in ctx.events if not private_to_others(env, ctx)]
+
+
+def fit(text: str, width: int) -> str:
+    from ...columns import clip
+    from ...terminal_text import display_line
+    return clip(display_line(text), max(width, 0))
+
+
+def render(name: str, ctx: Context, width: int, height: int) -> list[Line]:
+    """One panel's lines, at most ``height`` of them, each at most ``width`` columns."""
+    from . import conversation, goal, health, needs_you, scene, since, tasks, team, timeline
+    renderers = {"team": team.render, "tasks": tasks.render, "conversation": conversation.render,
+                 "needs_you": needs_you.render, "since_you_left": since.render,
+                 "health": health.render, "goal": goal.render, "scene": scene.render,
+                 "timeline": timeline.render}
+    renderer = renderers.get(name)
+    if renderer is None or width <= 0 or height <= 0:
+        return []
+    lines = renderer(ctx, width, height)
+    return [(fit(text, width), tone) for text, tone in lines[:height]]

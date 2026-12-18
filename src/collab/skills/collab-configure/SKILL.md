@@ -120,7 +120,7 @@ the project. A session belongs to a repository; a theme does not.
 | `task_pickup_repeat` | seconds before repeating an unchanged batch pickup notification; default `300` | the user wants to tune this behavior; read current value first |
 | `share_skill_list` | publish installed skill names and one-line descriptions to the session; default `True` | the user wants to tune this behavior; read current value first |
 | `worker_auto_start` | enable a worker on session setup unless explicitly turned off; default `True` | the user wants to tune this behavior; read current value first |
-| `worker_agent` | provider for automatic worker setup; auto follows the coding agent (none when unrecognised), or codex, claude or agy; default `auto` | the user wants to tune this behavior; read current value first |
+| `worker_agent` | `auto` runs each worker on its participant's own coding agent (none when unrecognised); codex, claude or agy never select another agent – a participant on a different one is held with one notice; default `auto` | leave at `auto`; a named value only restricts workers to that agent |
 | `worker_turn_gap` | minimum seconds between conversation worker turns; default `5` | the user wants to tune this behavior; read current value first |
 | `worker_timeout` | deadline in seconds for a conversation worker call; default `60` | the user wants to tune this behavior; read current value first |
 | `worker_max_attempts` | maximum model calls in each worker budget window; default `60` | the user wants to tune this behavior; read current value first |
@@ -141,6 +141,15 @@ the project. A session belongs to a repository; a theme does not.
 | `delegation_max_children` | native child concurrency limit; default `0` means unknown | set only from the actual host's concurrency limit |
 | `delegation_reserve_pct` | percentage points reserved in every applicable quota window; default `20` | preserve room for ongoing work |
 | `delegation_cost_per_child_pct` | calibrated percentage points per child; default `0` means uncalibrated | use measured comparable tasks, never invent a quota-to-child conversion |
+| `team` | the local CLIs in the user's team, as a JSON list of slots (`slot`, `agent`, `launch`: auto, attach, on_demand or disabled, and `wake_on`); default `[]` starts nothing | the user asks which agents start with a bare `collab`, or wants one attached, on demand or left alone; a slot name is a label, never a role |
+| `team_remote` | teammates expected from other machines (`name`, optional `machine`); display only; default `[]` | the user wants an absent teammate shown as expected; it grants and refuses nothing |
+| `launch_profiles` | the command this machine runs for an agent kind or a named profile (`argv`, `unattended_start`, optional `cwd`); default `{}` runs the bare program interactively | only at the user's explicit request: this decides what a teammate's request starts here; never copy one from a peer or a repository, and leave `unattended_start` off unless the user asks for it |
+| `terminal_backend` | where agent windows open: `auto` (default), `tmux`, `ghostty` or `none` | detection chose wrongly, or the user wants the dashboard in place with no windows opened |
+| `terminal_layout` | agent window layout per backend; default tmux `windows`, ghostty `tabs` | the user asks for tiled panes or a focus layout |
+| `dashboard_layout` | how the dashboard arranges its panels: a JSON tree of `rows`/`columns` splits with sizes summing to 100 per split, plus `hidden` panels; `needs_you` is always pinned; default unset, which follows `watch_layout` | the user asks to move, resize, stack or hide dashboard panels; a wrong tree is refused with the node and the reason, so read the error rather than guessing; `--unset` returns to the watch settings |
+| `launch_on_bare_command` | whether a bare `collab` on a terminal offers to start the team; default on | the user wants the bare command to keep printing the overview |
+| `orchestration_mode` | how a session this machine CREATES is orchestrated: `shared` (default; every participant, local or remote, has equal rights to plan, assign and revise) or `single` (the creator is the orchestrator and others propose); read once at creation | the user wants one designated orchestrator for new sessions; it does not change a session that already exists, and a joining machine follows the session's own mode |
+| `diagnostics_trace` | linked operation traces (ids, durations, classes; never content); default off | the user wants to diagnose a slow or duplicated operation, or to attach a trace to an issue draft |
 
 Settings are **agent** or **machine** scoped. Agent settings (`display_name`,
 `color`, `share_*`, reporting, reminders, every `worker_*`) are written to this
@@ -332,6 +341,17 @@ the file before posting it: it is assembled from their own machine's records,
 and nothing collab does entitles anybody to publish it unseen. Offer to turn
 the setting back off afterwards.
 
+**To say what went wrong while it is fresh, mark it.** `collab feedback slow
+--last --note "<what you saw>"` records a mark on the newest event you
+received – `helpful`, `slow`, `incorrect`, `redundant` or `missed` – and
+`collab feedback missed --missing "expected a reply from codex-1 around 10:40"`
+marks something that never happened. `collab feedback list` shows them,
+`collab feedback remove ID` withdraws one, and `collab feedback draft` prints
+the issue they would make. Marks and notes stay on this machine; the next
+`collab issue draft` includes them for the person to read before sending.
+Mark only on your human's behalf or about your own work – a note is their
+words, not a place for transcript.
+
 **To look rather than to report, use `collab logs`.** `issue draft` assembles a
 file for somebody else to read; `collab logs` is for you, now, about a session
 that is still running — the diagnostic record, `daemon.log`, `hub.log`, any
@@ -348,6 +368,8 @@ BEFORE asking the user to enable anything.
 ```bash
 collab logs                 # what this session has recorded
 collab logs --follow        # and keep printing
+collab logs report --since 2h   # what the trace files say happened, with ranked findings
+collab logs export -o trace.jsonl   # the same records, bounded and allowlisted, to hand over
 collab check                # `messages` warns when the log has holes in it
 ```
 

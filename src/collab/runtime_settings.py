@@ -3,6 +3,9 @@ from __future__ import annotations
 import json
 import math
 
+from .team_settings import (DEFAULT_TERMINAL_LAYOUT, parse_launch_profiles, parse_team,
+                            parse_team_remote, parse_terminal_backend, parse_terminal_layout)
+
 FIELDS = ('model', 'context', 'quota', 'cost', 'subagents', 'worker', 'location')
 
 def _integer(low, high):
@@ -45,8 +48,35 @@ def _model(value):
     return value
 
 def _worker_agent(value):
+    # The named providers are still PARSED, and that is deliberate (R3.8): `get`
+    # answers the default for a value the parser rejects, so rejecting a stored
+    # `codex` would have quietly turned it into `auto` — a silent realignment,
+    # and the hold the participant is owed would never be noticed. They no
+    # longer choose: collab.worker holds a participant whose own CLI differs.
     if value not in ("auto", "codex", "claude", "agy"):
-        raise ValueError("expected auto, codex, claude or agy; use worker start for other providers")
+        raise ValueError("expected auto; codex, claude or agy only restrict workers to that coding agent")
+    return value
+
+def _dashboard_layout(value):
+    """A validated layout record, or None for «unset – follow the watch settings».
+
+    Unset is None and not an empty record on purpose: `client.layout.load`
+    reads a missing value as «use `watch_layout` and its neighbours», which is
+    what every existing user has, and an empty tree would be a layout that
+    shows nothing.
+    """
+    from .client.layout import LayoutError, LayoutRecord
+    data = json.loads(value) if isinstance(value, str) and value.strip() else (None if isinstance(value, str) else value)
+    if data is None:
+        return None
+    try:
+        return LayoutRecord.from_dict(data).to_dict()
+    except LayoutError as error:
+        raise ValueError(str(error)) from None
+
+def _orchestration_mode(value):
+    if value not in ('shared', 'single'):
+        raise ValueError('expected shared or single')
     return value
 
 def _background(value):
@@ -99,7 +129,7 @@ SPECS = (
  ('task_pickup_repeat', 300, _integer(15, 86400), 'seconds before repeating an unchanged batch pickup notification'),
  ('share_skill_list', True, _bool, 'publish installed skill names and one-line descriptions to the session'),
  ('worker_auto_start', True, _bool, 'enable a worker on session setup unless explicitly turned off'),
- ('worker_agent', 'auto', _worker_agent, 'provider for automatic worker setup; auto follows the coding agent (none when unrecognised), or codex, claude or agy'),
+ ('worker_agent', 'auto', _worker_agent, 'auto runs each worker on its participant\'s own coding agent (none when unrecognised); codex, claude or agy never select another agent, a different participant is held with one notice'),
  ('worker_turn_gap', 5, _integer(1, 3600), 'minimum seconds between conversation worker turns'),
  ('worker_timeout', 60, _integer(1, 600), 'deadline in seconds for a conversation worker call'),
  ('worker_max_attempts', 60, _integer(1, 10000), 'maximum model calls in each worker budget window'),
@@ -120,6 +150,21 @@ SPECS = (
  ('delegation_max_children', 0, _integer(0, 10000), 'native child concurrency limit; zero means unknown'),
  ('delegation_reserve_pct', 20, _percent, 'percentage points reserved in every applicable quota window'),
  ('delegation_cost_per_child_pct', 0, _percent, 'calibrated percentage points per child; zero means uncalibrated'),
+ # THE TEAM, and how this machine starts it. Machine-scoped on purpose (none is in
+ # `config.AGENT_KEYS`): which programs run here, and with which command, is one
+ # decision for the machine, never one agent's and never a peer's. See team_settings.
+ ('team', [], parse_team, 'local CLIs in your team and what a bare `collab` does with each: a JSON list of {slot, agent, launch, wake_on}'),
+ ('team_remote', [], parse_team_remote, 'teammates expected from other machines; display only, never a permission'),
+ ('launch_profiles', {}, parse_launch_profiles, 'the command this machine runs for an agent kind or a named profile; never shared with peers'),
+ ('terminal_backend', 'auto', parse_terminal_backend, 'where collab opens agent windows: auto, tmux, ghostty or none'),
+ ('terminal_layout', dict(DEFAULT_TERMINAL_LAYOUT), parse_terminal_layout, 'agent window layout per backend: tmux windows, tiled or focus; ghostty tabs or focus'),
+ ('dashboard_layout', None, _dashboard_layout, 'how the dashboard arranges its panels: a JSON tree of rows/columns splits whose sizes sum to 100, plus hidden panels; unset follows watch_layout'),
+ ('launch_on_bare_command', True, _bool, 'let a bare `collab` on a terminal offer to start the configured team; off always prints the overview'),
+ # Read ONCE, when this machine CREATES a session. A session's mode then lives
+ # in the session's own policy record; changing this setting later does not
+ # change a running session, and a machine that joins adopts the session's.
+ ('orchestration_mode', 'shared', _orchestration_mode, 'how a session you create is orchestrated: shared (every participant has equal planning rights) or single (you are the orchestrator); read when the session is created'),
+ ('diagnostics_trace', False, _bool, 'record linked operation traces: ids, durations and classes, never content'),
 )
 
 def get(name):

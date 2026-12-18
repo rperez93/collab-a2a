@@ -80,9 +80,23 @@ def test_main_is_never_fatal(monkeypatch, capsys):
 
 
 def test_json_output_is_machine_readable(monkeypatch, capsys):
-    monkeypatch.setattr(r, "status_payload", lambda cwd: {"active": True, "state": "live"})
+    """`--json` prints one JSON object a host can parse, with the verdict beside it.
+
+    THE STUB TAKES WHAT `main` PASSES. `main` began handing `status_payload`
+    the profile it had resolved (`profile=`) when Antigravity support arrived,
+    and this stub still took `cwd` alone — so the call raised `TypeError`,
+    `main` swallowed it as it swallows everything (a status line never fails
+    loudly), printed nothing, and the test failed on an empty string. It was
+    red on the release itself. `**_` rather than a named `profile`, so the next
+    keyword `main` grows fails a test written about that keyword, not this one.
+    """
+    monkeypatch.setattr(r, "status_payload", lambda cwd, **_: {"active": True, "state": "live"})
     r.main(["--json"])
-    assert json.loads(capsys.readouterr().out)["state"] == "live"
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["state"] == "live"
+    # The verdict `draw` reached travels with the payload; a host that formats
+    # its own line must be told what the rendered one would have shown.
+    assert "why" in payload
 
 
 def test_your_own_messages_are_not_unread(tmp_path):

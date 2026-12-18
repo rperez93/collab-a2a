@@ -2,6 +2,9 @@ import pytest
 
 from test_chat_is_the_only_kind_a_client_sends import _join, _rpc
 
+# R3.8: the worker runs on its participant's own CLI; this participant is Claude Code.
+pytestmark = pytest.mark.usefixtures("claude_code_participant")
+
 
 def test_name_reuse_cannot_retarget_remote_offer(client, session):
     headers, sender = _join(client, session, 'sender')
@@ -42,7 +45,7 @@ def test_worker_uses_guarded_route_and_old_hub_failure_stays_queued(tmp_path):
     from collab.worker import Store
     root = tmp_path / 'worker'
     store = Store(root)
-    store.configure({'agent': 'command', 'command': ['unused-test-adapter'], 'scope': 'test'})
+    store.configure({'agent': 'claude', 'scope': 'test'})
     record_id = store.send('offer', to='recipient', recipient_id='p_original')
     daemon = SimpleNamespace(profile=SimpleNamespace(dir=root, url='http://old-hub', token='test'), _http=None)
     service = Conversation(daemon)
@@ -210,7 +213,7 @@ def test_worker_throttle_is_visible_and_waits_at_least_a_minute(tmp_path):
     from collab.client.worker_service import Conversation
     from collab.worker import Store
     store = Store(tmp_path)
-    store.configure({'agent': 'command', 'command': ['unused-test-adapter'], 'scope': 'test'})
+    store.configure({'agent': 'claude', 'scope': 'test'})
     store.send('offer', to='recipient', recipient_id='p_recipient')
     daemon = SimpleNamespace(profile=SimpleNamespace(dir=tmp_path, url='http://hub', token='test'), _http=None)
     service = Conversation(daemon)
@@ -228,7 +231,7 @@ def test_worker_throttle_is_visible_and_waits_at_least_a_minute(tmp_path):
 def test_remote_offer_never_enters_main_sent_or_rejection_context(tmp_path):
     from collab.worker import Store
     store = Store(tmp_path)
-    store.configure({'agent': 'command', 'command': ['unused-test-adapter'], 'scope': 'test'})
+    store.configure({'agent': 'claude', 'scope': 'test'})
     record = store.send('UNAPPROVED_REMOTE_SENTINEL', to='peer', recipient_id='p_peer')
     assert store.outbox()[0]['to_id'] == 'p_peer'
     assert 'UNAPPROVED_REMOTE_SENTINEL' not in str(store.snapshot().get('main_sent'))
@@ -240,7 +243,7 @@ def test_remote_offer_never_enters_main_sent_or_rejection_context(tmp_path):
 def test_remote_and_stable_recipient_ids_cannot_disagree(tmp_path):
     from collab.worker import Store
     store = Store(tmp_path)
-    store.configure({'agent': 'command', 'command': ['unused-test-adapter'], 'scope': 'test'})
+    store.configure({'agent': 'claude', 'scope': 'test'})
     with pytest.raises(ValueError, match='conflicting recipient'):
         store.send('private', to='peer', to_id='p_other', recipient_id='p_peer')
     assert store.outbox() == []
@@ -254,7 +257,7 @@ def test_worker_off_preserves_remote_guard_and_failed_queue(tmp_path, monkeypatc
     from collab.worker import Store
     from collab.client.hub_client import HubError
     store = Store(tmp_path)
-    store.configure({'agent': 'command', 'command': ['unused-test-adapter'], 'scope': 'test'})
+    store.configure({'agent': 'claude', 'scope': 'test'})
     identity = store.send('private offer', to='peer', recipient_id='p_peer')
     calls = []
     class Client:

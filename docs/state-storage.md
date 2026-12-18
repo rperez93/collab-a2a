@@ -43,6 +43,13 @@ certificate, with no bearer or invite. Hosted sessions keep a private
 Nonregular or oversized records are refused without blocking or replacing them.
 A sidecar preserves compatibility for older readers of `profile.json`.
 
+`operations.db` is that participant's outbox (mode 0600): each request as it
+was sent, until the hub answered it for good and for a day after, and the
+cursor up to which the hub's operation feed has been handed to the station.
+That cursor used to be kept in `station-forward.json`; it is taken from there
+once, and the field is not read again. The file stays for the briefs and
+reports it still holds.
+
 When enabled, `worker.db` holds that participant's worker configuration, cursor,
 summary, main-agent context and answers, pending decisions, and durable outgoing
 replies. It is separate from the main inbox's read cursor. Model turns use
@@ -100,6 +107,28 @@ participant namespace. It survives listener restarts and saved-session resume;
 fresh sessions have no marker. It carries no credentials and is read on each
 ownership check, so a running process drops its old owner and stop timer.
 
+## Session memory
+
+The hub's database (`hub.db`) also holds the session's **timeline**. The timeline is one short row for each decision-bearing event:
+- a goal set, revised, cancelled, reported, verified or released;
+- a progress stage that changed, and every ending;
+- a pause;
+- a launch or wake and how it ended;
+- a request made ready;
+- a task handed off.
+
+**What a row holds.** Each row holds only pointers and short fields: ids, states, and a goal's committed objective or a task's title cut to 200 characters. It never holds a request's own words, its questions or its answers.
+
+**Who can read it.** A row is shown only to whoever may read the event it came from, checked at the time of reading. Removal from a private room therefore takes effect immediately.
+
+**Size and limits.**
+- A row takes about 170 bytes with its index.
+- At 50,000 rows the timeline stops growing and says how far its record goes. It never discards older rows.
+
+**Summaries.** Summaries of the timeline are a cache. They may be deleted at any time and are rebuilt identically.
+
+**Deletion.** Both the timeline and its summaries live in the session's database, and `collab kill --purge` removes them with it.
+
 ## Resume a saved session
 
 `collab sessions` lists saved host **and guest** sessions in the selected
@@ -132,3 +161,41 @@ than selecting another session. Stop an active different session before resuming
 After resume, carry the same `COLLAB_HOME` for subsequent commands and run
 `collab check`; arm the wake/monitor for the current coding-agent thread as
 instructed by the join skill.
+
+## Finding a session from a new terminal
+
+A participant's state sits under an agent key, so a new terminal – with a new
+key – cannot see the session it opened an hour ago. Each repository therefore
+has a private index, `index.json` beside its `agents/` directory (0600),
+written when a participant's daemon starts, when a guest joins and when the
+station enrols a slot. Sessions from before the index are found by a bounded
+scan of the agent homes. Only this OS user's state is read: every directory
+and file is checked for ownership and refused if it is a symlink or writable
+by others. Two sessions that both fit are shown as two; nothing picks between
+them for you.
+
+## The station
+
+One process per OS user, machine and session – `python -m collab.station_main
+<session>` – is the only thing that starts an agent CLI for a team slot. It
+lives in a private directory beside the machine's peer registry
+(`stations/<session>/` under the global config directory, 0700, owner-checked):
+
+| File | What it holds |
+|---|---|
+| `station.lock` | the exclusion: a second station for the same session exits |
+| `station.json` | its pid as a process stamp, its socket and its build |
+| `station.sock` | the local control socket, 0600; only this OS user is served, checked on every connection |
+| `journal/dispatch.db` | every launch and wake it was asked for, reserved before any effect |
+| `slots.json` | which slot holds which participant, its window and its process stamp |
+
+A request is one JSON line each way, bounded in size and in time. The same
+request again returns what was recorded and starts nothing; a launch
+interrupted between opening the window and recording it is reported as
+«uncertain» and reconciled against the window's own marks, never started a
+second time. A launched agent gets a state home of its own, joins through the
+session's local route, and has its conversation worker bound to its own CLI.
+Its environment carries its own identity and nothing inherited from whoever
+asked. Stopping the station closes only what it opened; an agent that was
+already running and took its slot is left alone. Idle, it uses no measurable
+CPU and about 22 MB.

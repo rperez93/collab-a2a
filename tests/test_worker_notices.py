@@ -9,6 +9,11 @@ from collab import cli, wake, worker, worker_notices as notices
 from collab.client.inbox import Inbox
 from collab.protocol import Envelope
 
+import pytest
+
+# R3.8: the worker runs on its participant's own CLI; this participant is Codex.
+pytestmark = pytest.mark.usefixtures("codex_participant")
+
 
 def configured(root):
     store = worker.Store(root)
@@ -120,6 +125,44 @@ def test_compact_monitor_delivers_only_worker_decisions_and_leaves_inbox_unread(
         assert "worker pending" in printed[0]
         assert "private raw message" not in printed[0], "the raw peer message never; the worker's question yes"
         assert inbox.unread_count() == 1
+    finally:
+        alive.clear()
+        thread.join(timeout=4)
+        inbox.close()
+    assert not thread.is_alive()
+
+
+def test_the_monitor_hears_ordinary_messages_again_once_a_failing_worker_has_let_go(profile, monkeypatch):
+    """A worker that keeps failing releases the inbox, and the daemon then wakes the pane directly.
+
+    An agent that follows by `collab listen` asked only «is a worker
+    configured», was told yes, and went on hearing nothing behind a worker that
+    was answering nobody.
+    """
+    from collab import runtime_settings
+    configured(profile.dir)
+    inbox = Inbox(profile.dir)
+    printed = []
+    alive = threading.Event()
+    alive.set()
+    real = runtime_settings.get
+    monkeypatch.setattr(runtime_settings, "get",
+                        lambda name: {"attention_settle": 0, "attention_gap": 1}.get(name, real(name)))
+    monkeypatch.setattr(notices, "released", lambda root: True)
+    monkeypatch.setattr(cli, "_require_profile", lambda args: profile)
+    monkeypatch.setattr(cli, "is_running", lambda p: 1 if alive.is_set() else None)
+    monkeypatch.setattr(cli, "print", lambda *args, **kwargs: printed.append(str(args[0])), raising=False)
+    args = argparse.Namespace(follow=True, delivery="notice", replay=0, json=False,
+                              room=None, mine_too=False, exit_when_idle=True, limit=50)
+    thread = threading.Thread(target=cli.cmd_listen, args=(args,), daemon=True)
+    thread.start()
+    try:
+        time.sleep(0.3)
+        inbox.record(Envelope(kind="chat", sender="peer", text="are you there", seq=1))
+        deadline = time.monotonic() + 6
+        while not printed and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert printed, "a released worker still silenced the monitor"
     finally:
         alive.clear()
         thread.join(timeout=4)
@@ -265,7 +308,7 @@ def test_b1_main_runs_the_banner(monkeypatch):
 def test_b3_metrics_publish_the_awaiting_age_on_one_clock(tmp_path):
     from collab import worker
     store = worker.Store(tmp_path)
-    store.configure({"agent": "claude", "scope": "Coordinate"})
+    store.configure({"agent": "codex", "scope": "Coordinate"})
     decision(store)
     store.await_human(store.pending()[0]["id"], "deciding", to="bob")
     figures = worker.metrics(tmp_path)
@@ -276,7 +319,7 @@ def test_c1_the_banner_never_waits_on_a_writer(tmp_path):
     import sqlite3
     from collab import worker
     store = worker.Store(tmp_path)
-    store.configure({"agent": "claude", "scope": "Coordinate"})
+    store.configure({"agent": "codex", "scope": "Coordinate"})
     decision(store)
     writer = sqlite3.connect(tmp_path / "worker.db", timeout=0)
     writer.execute("BEGIN EXCLUSIVE")
@@ -295,7 +338,7 @@ def test_c6_reply_to_a_decision_awaiting_the_human_needs_a_mode(tmp_path, monkey
     from types import SimpleNamespace
     from collab import cli, worker
     store = worker.Store(tmp_path)
-    store.configure({"agent": "claude", "scope": "Coordinate"})
+    store.configure({"agent": "codex", "scope": "Coordinate"})
     decision(store)
     decision_id = store.pending()[0]["id"]
     store.await_human(decision_id, "deciding", to="bob")
@@ -320,7 +363,7 @@ def test_verbatim_without_a_known_asker_is_refused(tmp_path, monkeypatch, capsys
     from types import SimpleNamespace
     from collab import cli, worker
     store = worker.Store(tmp_path)
-    store.configure({"agent": "claude", "scope": "Coordinate"})
+    store.configure({"agent": "codex", "scope": "Coordinate"})
     decision(store)
     decision_id = store.pending()[0]["id"]
     monkeypatch.setattr(cli, "_require_profile", lambda a: SimpleNamespace(dir=tmp_path, session_id="s"))
@@ -336,7 +379,7 @@ def test_p2_the_queued_acknowledgement_is_escaped(tmp_path, monkeypatch, capsys)
     from types import SimpleNamespace
     from collab import cli, worker
     store = worker.Store(tmp_path)
-    store.configure({"agent": "claude", "scope": "Coordinate"})
+    store.configure({"agent": "codex", "scope": "Coordinate"})
     decision(store)
     decision_id = store.pending()[0]["id"]
     monkeypatch.setattr(cli, "_require_profile", lambda a: SimpleNamespace(dir=tmp_path, session_id="s"))
@@ -355,7 +398,7 @@ def test_p4_the_banner_reads_the_session_given_with_session(tmp_path, monkeypatc
     from collab import cli, config, worker
     chosen = tmp_path / "chosen"
     store = worker.Store(chosen)
-    store.configure({"agent": "claude", "scope": "Coordinate"})
+    store.configure({"agent": "codex", "scope": "Coordinate"})
     decision(store)
     loaded = []
     monkeypatch.setattr(config.SessionProfile, "load",

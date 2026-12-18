@@ -39,11 +39,13 @@ from ..protocol import (
     KIND_CHAT,
     KIND_FILE,
     KIND_HELLO,
+    KIND_OP,
     KIND_PRESENCE,
     KIND_PROJECT,
     KIND_SYSTEM,
     KIND_TASK,
     project_line,
+    op_line,
     task_line,
 )
 # THE FALLBACK IS GONE, AND IT WAS WORSE THAN DEAD. A `try`/`except
@@ -88,7 +90,7 @@ POLL_SECONDS = 0.25
 #: short form keeps the two that are not guessable: how to get back to the live
 #: end, and how to leave.
 CHAT_KEYS = ("wheel/tab: pane · +/-: resize · ↑↓ pgup/pgdn: scroll · [ ]: roster · "
-             "End/G: newest · Home/g: top · q: quit")
+             "End/G: newest · Home/g: top · m: message · q: quit")
 CHAT_KEYS_SHORT = "Tab: switch · End: newest · q: quit"
 ROSTER_KEYS = "Tab: switch · 1/2: pane · ↑↓: select · Enter: details · j/k/PgUp/PgDn: scroll · q: quit"
 ROSTER_KEYS_SHORT = "Tab: switch · ↑↓: pick · ↵: details"
@@ -290,6 +292,8 @@ KIND_MARK = {
     # reader had to find them.
     KIND_ACTIVITY: "◉",
     KIND_SYSTEM: "!",
+    # The same mark the watch pane uses, for the reason given there.
+    KIND_OP: "⚙",
 }
 
 
@@ -610,7 +614,75 @@ def roster_share() -> float:
     """
     if ROSTER_SHARE_PINNED is not None:
         return ROSTER_SHARE_PINNED
+    _view, share = layout_reading()
+    if share is not None:
+        return max(.05, min(share, .90))
     return max(5, min(int(watch_settings()["roster_size"]), 90)) / 100
+
+
+#: The last `dashboard_layout` value read and what it meant. The config is
+#: re-read only when its file moves (load_config), but parsing and validating
+#: the tree each frame would still be work done four times a second for a
+#: value that changes when somebody edits a setting.
+_LAYOUT_CACHE: dict[str, Any] = {}
+
+
+def layout_reading() -> tuple[str | None, float | None]:
+    """What a stored `dashboard_layout` says this viewer should show.
+
+    (None, None) when there is none, or when it is invalid – the viewer then
+    follows the watch settings exactly as before, and `layout_problem()` says
+    why the stored record was ignored. The tree for this terminal is used:
+    tmux when the viewer runs in tmux, Ghostty in Ghostty, else the default.
+    """
+    from ..config import load_config
+    from . import layout
+    stored = load_config().get("dashboard_layout")
+    # Asked only when the record HAS a per-terminal tree: otherwise every
+    # terminal gets the default and there is nothing to decide.
+    per_terminal = isinstance(stored, dict) and (stored.get("tmux") is not None
+                                                 or stored.get("ghostty") is not None)
+    backend = layout_backend() if per_terminal else ""
+    key = repr((stored, backend))
+    if _LAYOUT_CACHE.get("key") != key:
+        reading, problem = (None, None), ""
+        if stored is not None:
+            try:
+                tree = layout.LayoutRecord.from_dict(stored).tree_for(backend)
+                reading = layout.two_pane(tree)
+            except layout.LayoutError as exc:
+                problem = f"dashboard_layout ignored: {exc}"
+        _LAYOUT_CACHE.update(key=key, reading=reading, problem=problem)
+    return _LAYOUT_CACHE["reading"]
+
+
+#: The terminal verdict, decided once per viewer process (None: not yet).
+_LAYOUT_BACKEND: list[str | None] = [None]
+
+
+def layout_backend() -> str:
+    """Which per-terminal tree applies: «tmux», «ghostty» or «» for the default.
+
+    From terminal_context.decide(), not from raw variables: a stale TMUX
+    exported into a Ghostty window would otherwise pick the tmux tree. A
+    verdict of none, or one that says stop, uses the default tree. Decided
+    once per viewer start – the viewer is a foreground process, so it may
+    decide, and it costs a bounded tmux query that must not run per frame.
+    """
+    if _LAYOUT_BACKEND[0] is None:
+        try:
+            from .terminal_context import decide
+            verdict = decide()
+            _LAYOUT_BACKEND[0] = "" if verdict.stop or verdict.backend == "none" else verdict.backend
+        except Exception:  # noqa: BLE001 – an unreadable terminal means the default tree, never no viewer
+            _LAYOUT_BACKEND[0] = ""
+    return _LAYOUT_BACKEND[0]
+
+
+def layout_problem() -> str:
+    """Why a stored `dashboard_layout` is not in effect, or ""."""
+    layout_reading()
+    return _LAYOUT_CACHE.get("problem", "")
 
 
 def _fmt_pct(value: Any, label: str) -> str:
@@ -1338,6 +1410,8 @@ def _body_lines(env: Envelope, width: int) -> list[str]:
         return wrap(str(env.body.get("event", "")), width)
     if env.kind == KIND_TASK:
         return wrap(task_line(env.body), width)
+    if env.kind == KIND_OP:
+        return wrap(display_label(op_line(env.body)), width)
     if env.kind == KIND_PROJECT:
         return wrap(project_line(env.body), width)
     if env.kind == KIND_FILE:
@@ -2083,10 +2157,23 @@ class Tui:
     and move them with the keys they already know.
     """
 
+    #: The composer `m` opens (client/composer.py), made on first use. A class
+    #: default, not only an __init__ field: tests build viewers with
+    #: `Tui.__new__` and set what their case needs, and a draw that read a
+    #: missing attribute would lose every frame to the curses.error guard.
+    composer = None
+    #: Set when Esc closed the composer over an unsent draft; see handle().
+    _quit_guard = False
+
     def __init__(self, model: Model, view: str = "both",
                  follow_layout: bool = False) -> None:
         self.model = model
-        self.view = view if view in ("both", "chat", "roster") else "both"
+        self.view = view if view in ("both", "chat", "roster", "dashboard") else "both"
+        #: The dashboard view's own state (client/dashboard.py), made on first use.
+        self.dash = None
+        if self.view == "dashboard":
+            from .dashboard import State
+            self.dash = State()
         #: Whether `watch_layout` may change the view under us. True for a
         #: viewer that took its layout from the config, so that changing the
         #: setting reaches a pane that is already open; False for one told
@@ -2409,9 +2496,15 @@ class Tui:
             win.refresh()
             return
 
+        if self.view == "dashboard":
+            from . import dashboard
+            dashboard.draw(self, win, height, width)
+            self._present(win)
+            return
+
         if self.view != "both":
             self._draw_single(win, height, width)
-            win.refresh()
+            self._present(win)
             return
 
         if height < 8:
@@ -2420,7 +2513,7 @@ class Tui:
             self.view, restore = "chat", True
             self._draw_single(win, height, width)
             self.view = "both" if restore else self.view
-            win.refresh()
+            self._present(win)
             return
 
         # --- title bar -----------------------------------------------------
@@ -2659,7 +2752,7 @@ class Tui:
 
         # --- help ----------------------------------------------------------
         self._hint(win, height, width)
-        win.refresh()
+        self._present(win)
 
     def _gutter_width(self, pane: "Pane") -> int:
         """One column, or none — by what the theme asks for.
@@ -3068,7 +3161,8 @@ class Tui:
         """
         if not self.follow_layout:
             return False
-        wanted = layout_view(watch_settings()["layout"], "both")
+        governed, _share = layout_reading()
+        wanted = governed or layout_view(watch_settings()["layout"], "both")
         if wanted == self.view:
             return False
         self.view = wanted
@@ -3093,6 +3187,14 @@ class Tui:
         share = max(.05, min(.90, share))
         if not save:
             self._split_preview = share
+            return
+        if layout_reading()[1] is not None:
+            # A stored dashboard_layout governs the split, so writing
+            # watch_roster_size would save a value nothing reads – and say
+            # nothing about it. Kept for this viewer; saving a layout is the
+            # layout command's job (D4.4), which validates before it writes.
+            self._split_override = share
+            self._split_preview = None
             return
         from ..config import save_watch_settings
         try:
@@ -3244,10 +3346,40 @@ class Tui:
 
     def handle(self, key: int) -> bool:
         """Returns False when the user asked to leave."""
-        if self.view != "both":
+        if self.view == "dashboard":
+            self.focus = "chat"
+            if key == curses.KEY_MOUSE:
+                return True     # the dashboard has no mouse targets yet
+        elif self.view != "both":
             self.focus = "roster" if self.view == "roster" else "chat"
         if key == curses.KEY_MOUSE:
             return self.handle_mouse()
+        # WHILE THE COMPOSER IS OPEN IT HAS THE KEYBOARD. `q`, `g` and `j` are
+        # letters of a message there; quitting the viewer mid-sentence because
+        # the draft contained a «q» would be the worst possible reading of it.
+        composer = self.composer
+        if composer is not None and composer.is_open:
+            composer.handle(key)
+            # A DRAFT LEFT BEHIND ESC IS ONE KEY FROM BEING LOST. A bare ESC
+            # split from a key sequence can close the composer unasked, and
+            # the `q` the person types next would then quit the viewer and
+            # take the draft with it. So after Esc over a draft, `q` must be
+            # pressed twice; any other key disarms the guard.
+            self._quit_guard = key == 27 and not composer.is_open and bool(composer.text.strip())
+            return True
+        guarded, self._quit_guard = self._quit_guard, False
+        if guarded and key in (ord("q"), ord("Q")):
+            composer.notice = "press q again to quit – the unsent draft is lost when the viewer closes"
+            return True
+        if key == ord("m") and not (self.dash is not None and self.dash.prompt is not None):
+            self.open_composer()
+            return True
+        if self.view == "dashboard":
+            if key in (ord("q"), ord("Q")) and self.dash.prompt is None:
+                return False
+            from . import dashboard
+            dashboard.handle(self, key)
+            return True
         pane = self.roster if self.focus == "roster" else self.chat
         # Deliberately not ESC: terminals send a bare ESC as the first byte of
         # every escape sequence — focus events, bracketed paste, cursor-position
@@ -3317,6 +3449,53 @@ class Tui:
         elif pane is self.chat and key in self._FORWARD:
             self.reach_forward()
         return True
+
+    def open_composer(self) -> None:
+        """`m`: open the composer, keeping any draft from last time."""
+        if self.composer is None:
+            from .composer import Composer
+            model = self.model
+            self.composer = Composer(model.profile, snapshot=lambda: model.snapshot)
+        self.composer.open()
+
+    def _present(self, win) -> None:
+        """End a frame: the composer's rows over the foot of it, then one refresh.
+
+        Painted into the same frame rather than refreshed separately, so the
+        terminal gets one update and the composer never flickers. Finished
+        sends are collected here – the viewer's own 4 Hz loop is the only
+        clock the composer has.
+        """
+        composer = self.composer
+        height, width = win.getmaxyx()
+        lines: list[tuple[str, str]] = []
+        # A STORED LAYOUT THAT WAS REFUSED SAYS SO. Ignoring it silently would
+        # leave the person editing a setting that visibly does nothing.
+        problem = layout_problem()
+        if problem:
+            from ..columns import clip
+            lines.append(("  " + clip(display_text(problem).replace("\n", " "), max(width - 3, 0)), "bad"))
+        if composer is not None:
+            composer.poll()
+            # Closed, the composer returns only what still needs attention: a
+            # send in flight, a failure, the notice. Open, it covers the
+            # newest rows of the conversation while it is in use.
+            lines += composer.lines(width - 1)
+        if lines:
+            lines = lines[-max(height - 2, 0):]
+            top = height - 1 - len(lines)
+            tones = {"dim": C_DIM, "good": C_GOOD, "bad": C_BAD, "accent": C_ACCENT, "text": C_TEXT}
+            for offset, (text, tone) in enumerate(lines):
+                try:
+                    win.move(top + offset, 0)
+                    win.clrtoeol()
+                    attr = curses.color_pair(tones.get(tone, C_TEXT))
+                    if tone == "accent":
+                        attr |= curses.A_BOLD
+                    win.addnstr(top + offset, 0, text, max(width - 1, 0), attr)
+                except curses.error:
+                    pass
+        win.refresh()
 
     def jump_to_newest(self) -> None:
         """Back to what is being said NOW, not to the end of the window.
@@ -3631,8 +3810,14 @@ def run(profile: SessionProfile, view: str = "both", limit: int = OPEN_WITH,
         record_colours([{"name": n, "color": mine}
                           for n in my_names(profile.name)])
     model = model if model is not None else Model(profile=profile)
+    if view == "dashboard":
+        # The dashboard's conversation, timeline and scene read the loaded
+        # window; five messages – the two-pane view's opening – is too few.
+        limit = max(limit, DASHBOARD_OPEN_WITH)
     model.load_initial(limit=limit)
-    tui = Tui(model, view=view, follow_layout=follow_layout)
+    tui = Tui(model, view=view, follow_layout=follow_layout and view != "dashboard")
+    if tui.dash is not None:
+        tui.dash.recap = _dashboard_recap(model)
 
     def loop(win) -> int:
         _init_colors()
@@ -3693,8 +3878,14 @@ def run(profile: SessionProfile, view: str = "both", limit: int = OPEN_WITH,
                     if key == 27:
                         # The tail of an escape sequence is not a command: an
                         # arrow key would otherwise scroll unbidden.
+                        tail = False
                         while win.getch() != -1:
-                            pass
+                            tail = True
+                        # A BARE Esc, with nothing behind it, is the person
+                        # closing the composer. Only then: the first byte of
+                        # a sequence must not throw their draft's view away.
+                        if not tail and tui.composer is not None and tui.composer.is_open:
+                            tui.handle(27)
                         break
                     if key == curses.KEY_RESIZE:
                         _on_resize(win)
@@ -3711,6 +3902,33 @@ def run(profile: SessionProfile, view: str = "both", limit: int = OPEN_WITH,
         return curses.wrapper(loop)
     finally:
         _THEME_POLLING[0] = False
+        if tui.dash is not None:
+            _dashboard_closed(model)
+
+
+#: Events the dashboard opens with.
+DASHBOARD_OPEN_WITH = 50
+
+
+def _dashboard_recap(model):
+    """What happened since the last close – read without marking anything read."""
+    from .panels import Context, since
+    try:
+        ctx = Context(snapshot=model.snapshot or {}, events=[],
+                      me_id=getattr(model.profile, "participant_id", "") or "",
+                      me_name=model.profile.name, now=time.time())
+        return since.recap(model.profile.dir, model.inbox, ctx)
+    except Exception:  # noqa: BLE001 – a recap that cannot be read is «first visit», not a crash
+        return None
+
+
+def _dashboard_closed(model) -> None:
+    """Move the dashboard's own «last seen» cursor; the inbox's read marks stay put."""
+    from .panels import since
+    try:
+        since.write_cursor(model.profile.dir, model.inbox.last_seq())
+    except Exception:  # noqa: BLE001 – failing to remember must not fail the exit
+        pass
 
 
 def _on_resize(win) -> None:

@@ -4,6 +4,9 @@ Generated from the command parser by `scripts/gen-cli-reference.py`. Existing co
 
 ## Commands
 
+- [help](#help)
+- [start](#start)
+- [bring](#bring)
 - [host](#host)
 - [kill](#kill)
 - [sessions](#sessions)
@@ -23,6 +26,12 @@ Generated from the command parser by `scripts/gen-cli-reference.py`. Existing co
 - [wake](#wake)
 - [remind](#remind)
 - [logs](#logs)
+- [mode](#mode)
+- [goal](#goal)
+- [pause](#pause)
+- [unpause](#unpause)
+- [intake](#intake)
+- [feedback](#feedback)
 - [issue](#issue)
 - [compact](#compact)
 - [new](#new)
@@ -54,6 +63,63 @@ Generated from the command parser by `scripts/gen-cli-reference.py`. Existing co
 - [consent](#consent)
 - [skills](#skills)
 - [statusline](#statusline)
+
+## help
+
+```text
+usage: collab help [-h]
+
+options:
+  -h, --help  show this help message and exit
+```
+
+## start
+
+```text
+usage: collab start [-h] [--bring BRIEF] [--slot SLOT]
+                    [--agent {claude-code,codex,antigravity,gemini,opencode,cursor,copilot,goose,amp}]
+                    [--request OP_ID] [--no-tunnel]
+                    [--terminal {auto,tmux,ghostty,none}]
+
+options:
+  -h, --help            show this help message and exit
+  --bring BRIEF         also bring in one more agent, with this brief
+  --slot SLOT           which team slot --bring fills
+  --agent {claude-code,codex,antigravity,gemini,opencode,cursor,copilot,goose,amp}
+                        which kind of agent --bring starts when no slot is
+                        named
+  --request OP_ID       repeat an earlier --bring: the same id starts nothing
+                        twice
+  --no-tunnel           keep a new session on this machine
+  --terminal {auto,tmux,ghostty,none}
+                        terminal to open agent windows in: auto detects a
+                        verified tmux pane; tmux/ghostty insist on that
+                        terminal and stop with the reason if it cannot be
+                        proven; none keeps everything in this terminal
+```
+
+## bring
+
+```text
+usage: collab bring [-h] [--wake NAME] [--to NAME] [--slot SLOT]
+                    [--agent {claude-code,codex,antigravity,gemini,opencode,cursor,copilot,goose,amp}]
+                    [--request OP_ID] [--session SESSION]
+                    [text ...]
+
+positional arguments:
+  text                  the brief: what to do and what to report
+
+options:
+  -h, --help            show this help message and exit
+  --wake NAME           wake a participant who is already in the session
+  --to NAME             give the brief to a participant already here
+  --slot SLOT           which team slot the new agent fills
+  --agent {claude-code,codex,antigravity,gemini,opencode,cursor,copilot,goose,amp}
+                        which kind of agent to start when no slot is named
+  --request OP_ID       repeat an earlier request: the same id starts nothing
+                        twice
+  --session SESSION     act on this session id instead of the current one
+```
 
 ## host
 
@@ -286,11 +352,20 @@ options:
 ## rooms
 
 ```text
-usage: collab rooms [-h] [--create CREATE] [--session SESSION]
+usage: collab rooms [-h] [--create NAME] [--private] [--add ROOM]
+                    [--remove ROOM] [--member NAME] [--session SESSION]
 
 options:
   -h, --help         show this help message and exit
-  --create CREATE    create a room with this name
+  --create NAME      create a room with this name
+  --private          with --create: only its members read it, each from the
+                     moment they are added
+  --add ROOM         let the --member participants into a private room you are
+                     in
+  --remove ROOM      take the --member participants out of a private room:
+                     yourself, or anyone if you created it
+  --member NAME      a participant, for --create --private, --add or --remove;
+                     repeat for several (the creator is always a member)
   --session SESSION  act on this session id instead of the current one
 ```
 
@@ -298,15 +373,16 @@ options:
 
 ```text
 usage: collab task [-h] [--id ID] [--detail DETAIL] [--project ID] [--to NAME]
-                   [--url URL] [--reviewed-sha REVIEWED_SHA]
-                   [--tested-sha TESTED_SHA] [--head-sha HEAD_SHA]
-                   [--check-head] [--number NUMBER] [--files [PATH ...]]
-                   [--room ROOM] [--open] [--json] [--session SESSION]
-                   {propose,claim,update,complete,fail,cancel,list,show,comment,pr,pr-remove,move,release,handoff}
+                   [--result {verified,rejected}] [--note NOTE] [--url URL]
+                   [--reviewed-sha REVIEWED_SHA] [--tested-sha TESTED_SHA]
+                   [--head-sha HEAD_SHA] [--check-head] [--number NUMBER]
+                   [--files [PATH ...]] [--room ROOM] [--depends-on ID]
+                   [--open] [--json] [--session SESSION]
+                   {propose,claim,update,complete,fail,cancel,list,show,comment,pr,pr-remove,move,release,handoff,verify}
                    [title]
 
 positional arguments:
-  {propose,claim,update,complete,fail,cancel,list,show,comment,pr,pr-remove,move,release,handoff}
+  {propose,claim,update,complete,fail,cancel,list,show,comment,pr,pr-remove,move,release,handoff,verify}
   title                 title when proposing, or the text when commenting
 
 options:
@@ -319,6 +395,10 @@ options:
                         state, not the owner, not the batch
   --to NAME             with handoff: who to offer it to; they accept with
                         `collab task claim`
+  --result {verified,rejected}
+                        with verify: whether the reported work holds up
+  --note NOTE           with verify or complete: what you checked, or what is
+                        wrong
   --url URL             with pr/pr-remove: the pull request's url
   --reviewed-sha REVIEWED_SHA
                         with pr: full commit SHA covered by review
@@ -330,6 +410,9 @@ options:
   --number NUMBER       with pr: its number, if the url does not end in one
   --files [PATH ...]    with claim: the files you are about to touch
   --room ROOM
+  --depends-on ID       with propose: a task this one waits for; repeat for
+                        several. It shows as blocked until each is finished –
+                        in a session with verification, until each is verified
   --open                list only open tasks
   --json
   --session SESSION     act on this session id instead of the current one
@@ -465,13 +548,311 @@ options:
 ## logs
 
 ```text
-usage: collab logs [-h] [--lines N] [--follow] [--session SESSION]
+usage: collab logs [-h] [--since DURATION] [-o FILE] [--lines N] [--follow]
+                   [--session SESSION]
+                   [{report,export}] [PATH ...]
+
+positional arguments:
+  {report,export}    report: what the trace files say happened, with ranked
+                     findings; export: the same records as one bounded file
+                     safe to hand to somebody. Neither needs a running session
+  PATH               for report and export: diagnostics directories, session
+                     directories or earlier exports to read (default: this
+                     session's)
 
 options:
   -h, --help         show this help message and exit
+  --since DURATION   for report and export: only the last 90s, 30m, 2h or 1d,
+                     by each writer's own clock
+  -o, --output FILE  for export: write here instead of printing
   --lines N          how many of each to show (default 40)
   --follow           keep printing what is appended, until Ctrl-C
   --session SESSION  act on this session id instead of the current one
+```
+
+## mode
+
+```text
+usage: collab mode [-h] [--session SESSION] {set} ...
+
+positional arguments:
+  {set}
+    set              change the mode: your human approves it in collab's
+                     approval window; nothing else can
+
+options:
+  -h, --help         show this help message and exit
+  --session SESSION  act on this session id instead of the current one
+```
+
+## mode set
+
+```text
+usage: collab mode set [-h] [--orchestrator NAME] {shared,single}
+
+positional arguments:
+  {shared,single}      shared: everyone plans; single: one orchestrator plans
+                       and the others propose
+
+options:
+  -h, --help           show this help message and exit
+  --orchestrator NAME  single mode only: who orchestrates (default: you)
+```
+
+## goal
+
+```text
+usage: collab goal [-h] [--session SESSION] {show,set,cancel,verify} ...
+
+positional arguments:
+  {show,set,cancel,verify}
+    show                the current goal, or the one named
+    set                 commit the goal a READY request settled, unchanged
+    cancel              cancel a goal; work under way is reconciled, not
+                        undone
+    verify              accept or reject a reported goal (not your own report)
+
+options:
+  -h, --help            show this help message and exit
+  --session SESSION     act on this session id instead of the current one
+```
+
+## goal show
+
+```text
+usage: collab goal show [-h] [--session SESSION] [ID]
+
+positional arguments:
+  ID
+
+options:
+  -h, --help         show this help message and exit
+  --session SESSION  act on this session id instead of the current one
+```
+
+## goal set
+
+```text
+usage: collab goal set [-h] --intake ID [--to NAME] [--session SESSION]
+
+options:
+  -h, --help         show this help message and exit
+  --intake ID        the ready request (`collab intake list`); its brief is
+                     the goal
+  --to NAME          whose goal it is; without it, the session's goal
+  --session SESSION  act on this session id instead of the current one
+```
+
+## goal cancel
+
+```text
+usage: collab goal cancel [-h] [--reason TEXT] [--session SESSION] ID
+
+positional arguments:
+  ID
+
+options:
+  -h, --help         show this help message and exit
+  --reason TEXT
+  --session SESSION  act on this session id instead of the current one
+```
+
+## goal verify
+
+```text
+usage: collab goal verify [-h] --result {verified,rejected} [--note TEXT]
+                          [--session SESSION]
+                          ID
+
+positional arguments:
+  ID
+
+options:
+  -h, --help            show this help message and exit
+  --result {verified,rejected}
+  --note TEXT
+  --session SESSION     act on this session id instead of the current one
+```
+
+## pause
+
+```text
+usage: collab pause [-h] [--session SESSION] reason
+
+positional arguments:
+  reason             why: everybody sees it beside your name
+
+options:
+  -h, --help         show this help message and exit
+  --session SESSION  act on this session id instead of the current one
+```
+
+## unpause
+
+```text
+usage: collab unpause [-h] [--session SESSION] [reason]
+
+positional arguments:
+  reason
+
+options:
+  -h, --help         show this help message and exit
+  --session SESSION  act on this session id instead of the current one
+```
+
+## intake
+
+```text
+usage: collab intake [-h] [--session SESSION]
+                     {new,list,show,claim,ask,answer,ready,cancel} ...
+
+positional arguments:
+  {new,list,show,claim,ask,answer,ready,cancel}
+    new                 ask for something; it is refined with you before it
+                        starts
+    list                your requests, and the ones open to claim
+    show                a request with its questions, answers and brief
+    claim               handle a request that is open to claim
+    ask                 ask the requester a question (handler only)
+    answer              answer a question about your request
+    ready               settle the brief and commit the goal (handler only)
+    cancel              withdraw a request
+
+options:
+  -h, --help            show this help message and exit
+  --session SESSION     act on this session id instead of the current one
+```
+
+## intake new
+
+```text
+usage: collab intake new [-h] [--to NAME] text
+
+positional arguments:
+  text
+
+options:
+  -h, --help  show this help message and exit
+  --to NAME   the participant who should handle it
+```
+
+## intake list
+
+```text
+usage: collab intake list [-h]
+
+options:
+  -h, --help  show this help message and exit
+```
+
+## intake show
+
+```text
+usage: collab intake show [-h] id
+
+positional arguments:
+  id
+
+options:
+  -h, --help  show this help message and exit
+```
+
+## intake claim
+
+```text
+usage: collab intake claim [-h] id
+
+positional arguments:
+  id
+
+options:
+  -h, --help  show this help message and exit
+```
+
+## intake ask
+
+```text
+usage: collab intake ask [-h] [--known KNOWN] [--recommend RECOMMEND]
+                         id question
+
+positional arguments:
+  id
+  question
+
+options:
+  -h, --help            show this help message and exit
+  --known KNOWN         what is already known
+  --recommend RECOMMEND
+                        the answer you would recommend
+```
+
+## intake answer
+
+```text
+usage: collab intake answer [-h] id question_id text
+
+positional arguments:
+  id
+  question_id
+  text
+
+options:
+  -h, --help   show this help message and exit
+```
+
+## intake ready
+
+```text
+usage: collab intake ready [-h] --objective OBJECTIVE [--check CHECK] id
+
+positional arguments:
+  id
+
+options:
+  -h, --help            show this help message and exit
+  --objective OBJECTIVE
+                        what is to be done
+  --check CHECK         what says it is done; repeat for several
+```
+
+## intake cancel
+
+```text
+usage: collab intake cancel [-h] [--reason REASON] id
+
+positional arguments:
+  id
+
+options:
+  -h, --help       show this help message and exit
+  --reason REASON
+```
+
+## feedback
+
+```text
+usage: collab feedback [-h] [--last | --seq N | --missing TEXT] [--note NOTE]
+                       [--expected EXPECTED] [-o FILE] [--session SESSION]
+                       [{helpful,slow,incorrect,redundant,missed,list,remove,draft}]
+                       [id]
+
+positional arguments:
+  {helpful,slow,incorrect,redundant,missed,list,remove,draft}
+                        what it was: helpful, slow, incorrect, redundant,
+                        missed; or list, remove ID, draft
+  id                    with remove: the feedback id
+
+options:
+  -h, --help            show this help message and exit
+  --last                the newest event in your inbox
+  --seq N               the event with this hub sequence number
+  --missing TEXT        what you expected and did not see; a time in it
+                        (10:40) sets the window
+  --note NOTE           your own words; kept in a file of their own, never in
+                        a trace
+  --expected EXPECTED   what you expected instead
+  -o, --output FILE     with draft: write the draft here
+  --session SESSION     act on this session id instead of the current one
 ```
 
 ## issue
@@ -912,7 +1293,7 @@ options:
 
 ```text
 usage: collab worker start [-h] [--session SESSION]
-                           --agent {codex,claude,agy,opencode,cursor,command}
+                           [--agent {codex,claude,agy,opencode,cursor,command}]
                            [--model MODEL] --scope SCOPE
                            [--command WORKER_COMMAND]
 
@@ -920,13 +1301,16 @@ options:
   -h, --help            show this help message and exit
   --session SESSION     act on this session id instead of the current one
   --agent {codex,claude,agy,opencode,cursor,command}
+                        this participant's own coding agent's provider;
+                        omitted, it is detected. Any other provider is
+                        refused; `command` is retired
   --model MODEL         pin model id; omission follows worker_PROVIDER_model
                         from collab config
   --scope SCOPE         explicit authority delegated to the conversation
                         worker
   --command WORKER_COMMAND
-                        with --agent command: JSON argv array; reads a JSON
-                        turn on stdin
+                        retired: a custom command worker is refused; the
+                        worker runs on the participant's own coding agent
 ```
 
 ## worker off

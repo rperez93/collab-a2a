@@ -7,6 +7,7 @@ dies on its own can be brought back without disturbing the session.
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import os
 import signal
@@ -20,7 +21,9 @@ from . import __version__, diagnostics, logcap, owner as ownership, peers
 from .client.daemon_files import DaemonPaths, capture_logging_into, setup_logging
 from .config import follow_agent_enabled
 from .server.app import create_app
-from .server.session import HubConfig, update_fields
+from .server.session import (HubConfig, InviteBusy, invite_on_disk,
+                             reconcile_invite, save_keeping_invite,
+                             update_fields)
 from .server.store import Store
 from .config import repo_for_home
 from .server.tunnel import TunnelSupervisor
@@ -64,6 +67,76 @@ def remember_url(cfg: HubConfig, supervisor: TunnelSupervisor | None,
         # gives. Saying it moved would be false in the one log troubleshooting
         # sends people to.
         logger.info("tunnel relaunched on the same address")
+
+
+def claim_port(cfg: HubConfig):
+    """Bind the hub's listening socket now: the recorded port, or — if it is
+    taken — a fresh one, recorded in hub.json for `collab host` to follow.
+
+    ONE RETRY, AND IT CANNOT RACE. The fault was the gap between choosing a
+    port and binding it, in two processes. A port the kernel assigns on
+    `bind(port 0)` is held by this socket from that instant, so there is no
+    gap left to lose it in; a second retry could only meet the same answer.
+    Anything but «in use» (a bad address, no permission) is not retried.
+    """
+    import errno
+    import socket as sockets
+    host = cfg.bind if cfg.bind not in ("", "*") else "0.0.0.0"
+    family = sockets.AF_INET6 if ":" in host else sockets.AF_INET
+
+    def bound(port: int):
+        sock = sockets.socket(family, sockets.SOCK_STREAM)
+        try:
+            sock.setsockopt(sockets.SOL_SOCKET, sockets.SO_REUSEADDR, 1)
+            sock.bind((host, port))
+            # BOUND, NOT LISTENING. Listening now would accept connections
+            # long before uvicorn serves them: `collab host`'s first health
+            # probe then sat in the backlog until the hub was up, and was
+            # answered with the record it had read BEFORE the hub wrote its
+            # tunnel result — so a refused tunnel's reason went unprinted.
+            # A bound socket that is not listening refuses, as no socket did;
+            # asyncio calls listen() when uvicorn starts serving on it.
+            return sock
+        except BaseException:
+            sock.close()
+            raise
+
+    try:
+        return bound(cfg.port)
+    except OSError as exc:
+        if exc.errno != errno.EADDRINUSE:
+            raise
+        taken = cfg.port
+    sock = bound(0)
+    cfg.port = int(sock.getsockname()[1])
+    logger.warning("port %s was taken before the hub could bind it; listening on %s",
+                   taken, cfg.port)
+    # Recorded at once, not with the hub's later save: `collab host` is
+    # polling hub.json's local_url while it waits, and follows it here.
+    update_fields(cfg.dir, port=cfg.port)
+    return sock
+
+
+def save_at_start(cfg: HubConfig) -> None:
+    """The hub's one whole-object save, keeping whatever invite hub.json holds NOW.
+
+    `cfg` was loaded before the tunnel came up, which can take seconds, and a
+    rotation inside them (`collab url --rotate`, a second resume) was reverted
+    by a plain whole-object save — hub.json back on the retired invite, the
+    database on the new one. `save_keeping_invite` takes the invite lock for it.
+
+    A holder stuck past the bound is NOT a reason to stop serving: the plain
+    save this replaced never waited on anybody, and a hub that dies here takes
+    every member's session down over a link. So: re-read the one field rotation
+    owns and save without the lock. The narrow race the lock closes reopens for
+    this one write, which is exactly the old behaviour.
+    """
+    try:
+        save_keeping_invite(cfg)
+    except InviteBusy as exc:
+        logger.warning("%s; saving without it", exc)
+        cfg.invite = invite_on_disk(cfg.dir) or cfg.invite
+        cfg.save()
 
 
 class RegistryHeartbeat:
@@ -151,6 +224,8 @@ class RegistryHeartbeat:
                            int(self.following.grace))
             diagnostics.log("stop", why="orphaned",
                             after=int(self.following.grace))
+            global _STOP_WHY
+            _STOP_WHY = "owner_gone"
             os.kill(os.getpid(), signal.SIGTERM)
 
     def start(self) -> None:
@@ -227,6 +302,33 @@ def main() -> int:
         # hub that runs even when hub.json still names one that lost.
         hub_lock.note(exclusive.stamp_for().encode())
 
+    # THE INVITE hub.json NAMES MUST BE ONE THE DATABASE KNOWS. A rotation that
+    # died between its database commit and its hub.json write left a link that
+    # opens nothing, and a hub the daemon revives never rotates — so without
+    # this the session stayed unjoinable, and advertised the dead link to the
+    # machine every heartbeat, until somebody thought to `collab url --rotate`.
+    # Only the hub that won hub.lock asks: a loser is on its way out.
+    try:
+        if reconcile_invite(cfg):
+            logger.warning("hub.json named an invite the database did not "
+                           "know (a rotation interrupted half way); minted a "
+                           "fresh one — `collab url` prints it")
+    except Exception as exc:                # noqa: BLE001
+        # Never a reason not to serve: members hold their own tokens, and
+        # the next rotation repairs the invite as well as this would.
+        logger.warning("could not check the invite against the database: %s", exc)
+
+    # THE PORT, HELD FROM HERE ON. `collab host` chose it with `free_port()`
+    # and let it go; on a machine starting many hubs another process could
+    # take it in the gap, and uvicorn then died on «address already in use»
+    # (a full-run failure: «the hub did not come up»). Bound now, before the
+    # tunnel or the app is told the port, and handed to uvicorn as a socket.
+    try:
+        listener = claim_port(cfg)
+    except OSError as exc:
+        logger.error("could not listen on %s:%s: %s", cfg.bind, cfg.port, exc)
+        return 1
+
     cfg.pid = os.getpid()
     # BOTH of the files this process and its children write to, capped while
     # they run. `ngrok.log` had no cap at all — ngrok's stdout, appended to for
@@ -297,7 +399,7 @@ def main() -> int:
         if cfg.tunnel_error:
             logger.warning("tunnel did not start: %s", cfg.tunnel_error)
     # Written before serving so `collab host` can print the real URL.
-    cfg.save()
+    save_at_start(cfg)
 
     def on_url(url: str, address_changed: bool) -> None:
         remember_url(cfg, supervisor, url, address_changed)
@@ -316,13 +418,28 @@ def main() -> int:
     )
     registry = RegistryHeartbeat(cfg)
     registry.start()
+    crashed = True                      # until the server returns normally
+    # OURS, so the re-raised signal comes back here. uvicorn shuts down
+    # gracefully on SIGTERM/SIGINT and then RE-RAISES the signal with the
+    # handler that was there before it (uvicorn.Server.capture_signals). That
+    # was the default one, so the process died by the signal on the way out of
+    # `server.run` and nothing below ran: not the store's close, not the
+    # supervisor's stop, not this record — measured, the hub exited -15. With
+    # this handler the re-raised signal ends `server.run` as `_GracefulStop`.
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        with contextlib.suppress(ValueError, OSError):
+            signal.signal(sig, _graceful_stop)
     try:
         # `log_config=None`: uvicorn's default config gives its loggers their
         # own stderr handlers, which write the log file directly and around
         # the write-time cap. Without one they propagate to the root logger,
         # which is behind the queue and the capped handler.
-        uvicorn.run(app, host=cfg.bind, port=cfg.port, log_level="warning",
-                    access_log=False, log_config=None)
+        server = uvicorn.Server(uvicorn.Config(app, host=cfg.bind, port=cfg.port,
+                                               log_level="warning", access_log=False,
+                                               log_config=None))
+        server.run(sockets=[listener])
+    except _GracefulStop:
+        crashed = False
     except BaseException as exc:            # noqa: BLE001
         # Re-raised immediately: this changes nothing about how the hub dies,
         # it only leaves a line saying that it died rather than was stopped.
@@ -331,13 +448,38 @@ def main() -> int:
         diagnostics.exception("hub", exc, event="crash")
         diagnostics.flush()             # the process is going; see URGENT
         raise
+    else:
+        crashed = False
     finally:
+        # STOPPED ON PURPOSE IS RECORDED; A CRASH IS NOT. The host's daemon
+        # revives a hub that has gone, on every feed drop — and a graceful stop
+        # left hub.json exactly as a crash does, so a hub somebody stopped (a
+        # `kill` of its pid, `collab kill`, or this hub stopping itself because
+        # its agent had gone) was started again by the daemon. Only the
+        # graceful path reaches here without an exception; SIGKILL never does.
+        if not crashed:
+            from .server.session import update_fields
+            import time as _time
+            update_fields(cfg.dir, stopped={"at": _time.time(), "why": _STOP_WHY})
         registry.stop()
         if supervisor is not None:
             supervisor.stop()
         store.close()
         diagnostics.log("stop")
     return 0
+
+
+class _GracefulStop(BaseException):
+    """The signal uvicorn re-raised after its graceful shutdown."""
+
+
+def _graceful_stop(signum, frame) -> None:
+    raise _GracefulStop(signum)
+
+
+#: Why a graceful exit happened: «signal» (SIGTERM, SIGINT — `collab kill` or
+#: a person) unless the hub stopped itself because its agent had gone.
+_STOP_WHY = "signal"
 
 
 if __name__ == "__main__":

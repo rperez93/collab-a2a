@@ -353,6 +353,48 @@ A reminder is not a message. It creates no task, moves no batch, publishes no
 activity and never reaches the hub, so it will not appear in `collab watch` or
 in anybody else's transcript.
 
+## `collab` printed the list of commands instead of starting my team
+
+That is what it does for anything that is not a person at a terminal: a pipe,
+a script, an agent's own shell. It also does so when `launch_on_bare_command`
+is off, and it says how to set a team when `collab config team` is empty. Run
+`collab help` for the list on purpose.
+
+## A launch says «needs_local_action – no terminal the station can drive»
+
+Windows are opened in tmux only. Outside tmux the dashboard opens where you
+are and each agent's CLI is yours to start, with `collab join` inside it. Run
+`collab` from a tmux pane to have the windows opened for you.
+
+## A launch says «uncertain»
+
+The station was interrupted between opening the window and writing down that
+it had. It will not guess and it will not start a second copy. Look at the
+agent's window: if the agent is there and joins, the slot settles by itself;
+if not, close the window and ask again – a new request, not the old id.
+
+## A request said «no answer from the hub»
+
+It may or may not have been recorded. It stays in this machine's outbox and
+the listener keeps sending it – the same id – until the hub answers, so it may
+still start on its own. To find out now, repeat the SAME request with the
+`--request <id>` it printed: the same id never starts anything twice, and the
+answer tells you which it was.
+
+## A request said «not queued: … already waiting to reach the hub»
+
+The outbox is full: 256 requests, or 1 MiB of them, have not reached the hub
+yet. Nothing was dropped. `collab status` shows how many wait, the oldest's
+age, and whether the hub asked to wait; once the hub is reachable they go, and
+a new request can be made.
+
+## My task says «awaiting independent verification»
+
+In a session created by 2.5.0, `collab task complete` reports your work and
+somebody else closes it with `collab task verify --id T_xxx --result verified`.
+You cannot verify your own. A participant on a collab older than 2.5 can
+report but has no `verify`.
+
 ## An agent was woken for a session I had closed
 
 The wake outlived the stop, and that is the ordinary case rather than a fault.
@@ -529,6 +571,17 @@ set in a terminal. It moves both bounds at once: the in-process guard reads it,
 and the installed hook passes it to `timeout`, where `0` means no limit. A hook
 written by an older collab has a fixed number in it and ignores the variable;
 re-run `collab statusline install` to replace that hook.
+
+## tmux exited after its window was resized by hand
+
+On tmux 3.4, a server with **no client attached** that is given
+`set-option -g window-size manual` and then `resize-window` exits the next time
+a window is created – tmux prints «server exited unexpectedly», and every pane
+on that server, agents included, ends with it. This is tmux's behaviour, seen on
+a private server, not something Collab does: the agent-window backend never
+resizes a window. It measures the one it is given and, when the focus layout
+does not fit, zooms the agent instead. If you script tmux around Collab, avoid
+that sequence on a detached server, or attach a client first.
 
 ## For contributors: tests import the wrong code
 

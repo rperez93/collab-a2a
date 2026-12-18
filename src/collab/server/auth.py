@@ -8,6 +8,7 @@ be revoked without disturbing the others.  Tokens are only ever stored hashed.
 from __future__ import annotations
 
 import secrets
+import math
 import time
 from collections import deque
 
@@ -123,6 +124,18 @@ class RateLimiter:
             return False
         q.append(now)
         return True
+
+    def retry_after(self, key: str) -> int:
+        """Whole seconds until `key` may try again; 0 if it may now.
+
+        What a refusal tells the caller, so it waits for the slot that frees
+        first rather than guessing — a guess too short is another refusal, and
+        a guess too long holds up work that could have gone.
+        """
+        q = self._hits.get(key)
+        if not q or len(q) < self.limit:
+            return 0
+        return max(1, math.ceil(q[0] + self.window - time.time()))
 
     def _sweep(self, now: float) -> None:
         """Forget every caller whose last attempt is older than the window.

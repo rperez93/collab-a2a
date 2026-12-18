@@ -352,9 +352,9 @@ instead of using another active window. If the context is hidden, run
 
 After a successful join, follow the receiving setup in the join skill. For
 sustained collaboration, the default conversation worker keeps
-routine conversation moving while the main agent works. Its provider can be
-Codex, Claude, OpenCode, Cursor, or a custom adapter, independently of your
-coding host. Hub approval-security alarms also reach the armed main route.
+routine conversation moving while the main agent works. It runs on your own
+coding agent's provider (Codex, Claude, Antigravity, OpenCode or Cursor), never
+another one. Hub approval-security alarms also reach the armed main route.
 Keep the normal monitor or wake for worker decisions and recovery
 alerts; use `collab worker context` for progress and `collab worker pending` /
 `collab worker reply` for the decision return path. Without a worker, read the

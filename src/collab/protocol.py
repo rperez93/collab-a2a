@@ -49,11 +49,22 @@ KIND_ACTIVITY = "activity"
 #: kind carries comments and pull requests, which ARE about a task.
 KIND_PROJECT = "project"
 
+#: A recorded orchestration operation (`collab.orchestration_schema`): a launch
+#: or wake request, or the executing daemon's report on one. A KIND OF ITS OWN,
+#: and never a chat line: an operation is an agreement the hub recorded, not
+#: somebody speaking, and a reader — person or agent — must never take one for
+#: an instruction typed into the room. Stamped only by `POST /ext/collab/v1/ops`
+#: (a client still sends `chat` and nothing else), and delivered only to a
+#: participant whose hello advertised `orchestration` (`supports_orchestration`):
+#: an older client has no idea what one is, and is never sent one.
+KIND_OP = "op"
+
 #: Every kind on the wire. `activity` was defined above and left out of this
 #: set for a release, so the set that said "all of them" was one short — and
 #: `test_all_kinds_is_every_kind_constant` now holds it to the constants.
 ALL_KINDS = frozenset({KIND_CHAT, KIND_TASK, KIND_HELLO, KIND_PRESENCE,
-                       KIND_FILE, KIND_SYSTEM, KIND_ACTIVITY, KIND_PROJECT})
+                       KIND_FILE, KIND_SYSTEM, KIND_ACTIVITY, KIND_PROJECT,
+                       KIND_OP})
 
 #: The kinds a CLIENT may put on the wire itself. One. Every other kind is
 #: stamped by the hub on the route that performs it — join writes `hello` and
@@ -153,6 +164,40 @@ def project_line(body: dict[str, Any]) -> str:
         return f"commented on {ident}: {body.get('text', '')}"
     who = f" · {body['owner']}" if body.get("owner") else ""
     return f"{action} {ident} “{body.get('title', '')}”{who}"
+
+
+def op_line(body: dict[str, Any]) -> str:
+    """One line about a recorded operation, for every renderer.
+
+    Deliberately plain, and never the brief as though somebody had said it: an
+    operation is a record of a request, and the line says what was asked for,
+    of whom, and under which id — so a reader can find it again — and nothing
+    an agent might read as an instruction. The brief is the requester's own
+    words and is left out entirely; whoever executes it reads it from the
+    operation, through its own checks.
+    """
+    op = body.get("op") if isinstance(body.get("op"), dict) else {}
+    kind = str(op.get("kind") or "operation")
+    op_id = str(op.get("op_id") or "")
+    short = f" ({op_id[:11]})" if op_id else ""
+    inner = op.get("body") if isinstance(op.get("body"), dict) else {}
+    if kind.endswith(".status"):
+        state = str(inner.get("state") or "?")
+        of = str(inner.get("of") or "")[:11]
+        why = f" · {inner['class']}" if inner.get("class") else ""
+        return f"reported {kind.split('.')[0]} {of} {state}{why}{short}"
+    outcome = body.get("outcome") if isinstance(body.get("outcome"), dict) else {}
+    if kind.startswith("goal."):
+        goal = str(outcome.get("goal_id") or inner.get("goal_id") or "")
+        rev = f" r{outcome['revision']}" if outcome.get("revision") else ""
+        result = str(outcome.get("result") or "")
+        said = f" · {result}" if result else ""
+        return f"{kind} {goal}{rev}{said}{short}"
+    target = op.get("target") if isinstance(op.get("target"), dict) else {}
+    who = str(target.get("participant") or inner.get("slot")
+              or inner.get("agent_kind") or "")
+    aim = f" → {who}" if who else ""
+    return f"requested {kind}{aim}{short}"
 
 
 def file_outcome(body: dict[str, Any]) -> str:
@@ -287,6 +332,12 @@ class MessageRefused(ValueError):
     """A message the hub will not carry, and why — in the sender's terms."""
 
 
+class RoomRefused(MessageRefused):
+    """A post to a private room by somebody who is not in it."""
+
+    status_code = 403
+
+
 class RecipientChanged(MessageRefused):
     """An explicit stable recipient assertion no longer matches routing."""
 
@@ -333,9 +384,74 @@ FREE_TEXT_KEYS = frozenset({"focus"})
 #: holds remote offers for its human (R7). Left out, the allowlist stripped it
 #: before `supports_remote_consent` read it, so every receiver looked legacy
 #: and no connection goal was ever offered (found replaying #118 onto #178).
+#: `orchestration` is the same kind of thing for operations: the version of
+#: the operation contract this client understands (`ORCHESTRATION_VERSION`).
+#: Without it in the allowlist the marker would be stripped, and every peer
+#: would look like an older client that is never sent an operation.
+#: `machine_id` is the random, non-identifying id `peers.machine_id` mints
+#: («m_» and 16 hex digits) — the same value `/stats` has always carried and the
+#: roster already shows. In the hello so it is known from the first
+#: authenticated moment: a bare `collab` launches agents right after hosting,
+#: before any `/stats` post, and a launch from a participant with no machine is
+#: refused as remote. Only that exact shape is kept (`MACHINE_ID`); `/stats`
+#: remains the refresh.
 HELLO_KEYS = frozenset({"focus", "repo", "branch", "dirty", "version",
                         "kind", "agent", "agent_kind",
-                        "remote_consent_version"})
+                        "remote_consent_version", "orchestration", "machine_id"})
+
+#: The one spelling of a machine id the hub stores from a hello. Anything else
+#: is dropped rather than clipped: a hostname here would be exactly the
+#: identifying fact `peers.machine_id` exists not to send (T_5b4dac18307e).
+MACHINE_ID = re.compile(r"m_[0-9a-f]{16}\Z")
+
+#: The operation contract this build speaks, advertised in the join hello. It
+#: is `orchestration_schema.OP_VERSION`, repeated here rather than imported so
+#: that this module, which everything imports, does not pull the schema in.
+#: `test_an_operation_repeated_is_one_operation` holds the two equal.
+ORCHESTRATION_VERSION = 1
+
+#: Every operation-contract version this build reads, oldest first (S2.10).
+#: A client's hello offers the HIGHEST version it reads; the two sides then
+#: speak the highest version both have (`negotiate`). Kept as a tuple so a
+#: version 2 is added beside 1, never in place of it: a participant still on 1
+#: goes on being served in 1.
+ORCHESTRATION_VERSIONS: tuple[int, ...] = (ORCHESTRATION_VERSION,)
+
+
+def negotiate(offered: Any) -> int:
+    """The contract version two sides share, or 0 for none.
+
+    `offered` is the highest version the other side reads — an int, or a
+    float from A2A's Struct that is a whole number; never a bool (`True == 1`
+    in Python, and a client that sent `true` has not said which contract it
+    means). The answer is the highest version here that is not above it: a
+    newer client talking to this hub is served in this hub's newest; an older
+    one in what it knows; one that reads nothing, in nothing.
+    """
+    if type(offered) not in (int, float) or offered != int(offered) or offered < 1:
+        return 0
+    shared = [v for v in ORCHESTRATION_VERSIONS if v <= int(offered)]
+    return max(shared) if shared else 0
+
+
+def supports_orchestration(meta: Any) -> bool:
+    """Whether a participant's STORED marker is a negotiated version this
+    build speaks — that is, whether it is sent operation events at all."""
+    value = meta.get("orchestration") if isinstance(meta, dict) else None
+    return type(value) in (int, float) and value in ORCHESTRATION_VERSIONS
+
+
+def orchestration_marker(hello: dict[str, Any]) -> int:
+    """The value a hello's `orchestration` is STORED as: the NEGOTIATED
+    version, or 0.
+
+    Always written, never left out. `merge_hello` and `rebind_participant` skip
+    empty values when merging into meta, so a client that rejoined on an older
+    build — which sends no marker at all — would otherwise keep the 1 its newer
+    self left behind, and be sent operations it cannot read.
+    """
+    return negotiate(hello.get("orchestration") if isinstance(hello, dict) else None)
+
 
 _USERINFO = re.compile(r"://[^/\s@]*@")
 _HOME_RELATIVE = re.compile(r"(?:^|[/\\])(?:home|Users)[/\\][^/\\]+[/\\]")
@@ -434,6 +550,8 @@ def bounded_meta(raw: Any) -> dict[str, Any]:
         if len(out) >= MAX_META_KEYS:
             break
         if not isinstance(key, str) or key not in HELLO_KEYS:
+            continue
+        if key == "machine_id" and not (isinstance(value, str) and MACHINE_ID.match(value)):
             continue
         if isinstance(value, bool) or isinstance(value, (int, float)):
             out[key[:MAX_META_VALUE]] = value
@@ -717,6 +835,8 @@ class Envelope:
                 f"[task {b.get('id', '?')}] {self.sender} {action}: "
                 f"{b.get('title') or self.text} [{state}]{owner}{of}"
             )
+        if self.kind == KIND_OP:
+            return f"[op] {self.sender} {op_line(self.body)}"
         if self.kind == KIND_PROJECT:
             b = self.body
             action = b.get("action", "")

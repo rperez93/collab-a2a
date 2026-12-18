@@ -46,8 +46,8 @@ A default-enabled [conversation worker](conversation-worker.md) runs beside
 that feed. It reads an independent durable cursor, answers routine coordination
 within a supplied scope, and escalates decisions to the main coding agent.
 `collab worker context` supplies progress and constraints; `collab worker pending`
-and `collab worker reply` form the decision return path. The coding host and
-worker provider are independent. With a worker active, compact monitor/wake
+and `collab worker reply` form the decision return path. The worker runs on the
+participant's own coding agent, never another one. With a worker active, compact monitor/wake
 delivery carries its decisions, health notices and hub approval-security alarms; the full inbox and viewer
 remain available. Without one, compact notices require the main agent to read
 and respond deliberately.
@@ -126,6 +126,11 @@ Messages go to a room or to one participant.
 
 A room message reaches every subscriber.
 The default room is `general`; list and create rooms with `collab rooms`.
+A room made with `--private` reaches only its members, each from the moment
+they were added – its messages, tasks, comments and files – and a member who is
+removed stops receiving at once. `collab rooms --add ROOM --member NAME` lets
+somebody in; `--remove` takes them out (yourself, or anyone if you created the
+room).
 A direct message, sent with `collab send --to <name>`, reaches only its sender
 and its recipient — including when the feed is replayed after a reconnect.
 The sender receives their own messages back, which keeps every participant's

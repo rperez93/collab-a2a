@@ -8,6 +8,8 @@ useful immediately.
 
 from __future__ import annotations
 
+import contextlib
+
 import os
 import subprocess
 import sys
@@ -207,6 +209,15 @@ def join_session(
         participant_id=result.get("id", ""),
         working_path=str(Path(cwd or Path.cwd()).resolve()),
     )
+    negotiated = result.get("orchestration") if isinstance(result.get("orchestration"), dict) else {}
+    if type(negotiated.get("negotiated")) is int and 0 <= negotiated["negotiated"] <= 1000:
+        # S2.10: what this client will be served in, kept so a request in a
+        # contract or kind the hub does not run is refused here, with a clear
+        # sentence, before it is queued. The hub's own answer stays final.
+        profile.orchestration = negotiated["negotiated"]
+        kinds = negotiated.get("kinds")
+        if isinstance(kinds, list):
+            profile.orchestration_kinds = [k for k in kinds if isinstance(k, str) and len(k) <= 64][:64]
     profile.save()
     if not follow:
         ownership.keep(profile.dir)
@@ -233,6 +244,19 @@ def join_session(
     Store(profile.dir).ensure_default()
     from ..telemetry_setup import ensure
     ensure(profile)
+    # Indexed at join as well as at daemon start: `--no-daemon` joins start no
+    # daemon, and must still be found from another terminal (L1.10).
+    from . import workspace
+    workspace.record(profile, source="join")
+    # S2.1: publish what this participant can do, and read the whole room's
+    # capabilities before anything is scheduled — a late guest sees every
+    # skill. Also for `--no-daemon`, which starts nothing that would.
+    from . import capabilities
+    from .hub_client import HubError
+    with contextlib.suppress(HubError, OSError, ValueError):
+        capabilities.publish(profile, force=True)
+    with contextlib.suppress(HubError, OSError, ValueError):
+        capabilities.read_all(profile)
 
     status = ensure_daemon(profile, follow=follow) if start_daemon else {}
     if pending_goal:

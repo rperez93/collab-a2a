@@ -84,10 +84,26 @@ def test_a_start_time_that_does_not_match_is_not(profile):
 def _stands_in_for_a_daemon(session_id, home):
     """A process presenting what `spawn_daemon` presents: the module and the
     session id in its argv, COLLAB_HOME pinned in its environment."""
-    return subprocess.Popen(
+    child = subprocess.Popen(
         [sys.executable, "-c", "import time; time.sleep(30)",
          "collab.daemon_main", session_id],
         env={**os.environ, "COLLAB_HOME": str(home)})
+    # UNTIL IT PRESENTS THEM. `Popen` returns once the child has been started,
+    # which is not the same moment its command line and environment can be
+    # read back from /proc: while an image is being replaced both read as
+    # empty. Asked in that window, `provably_ours` answers None — correctly,
+    # it withholds permission whenever it cannot read — and this test failed
+    # one run in six on a loaded machine, and once in a full run. What is
+    # under test is a SETTLED orphan, so wait for one; five seconds is the
+    # bound, not the expectation.
+    import time
+    deadline = time.monotonic() + 5.0
+    while time.monotonic() < deadline:
+        if ("collab.daemon_main" in exclusive.argv(child.pid)
+                and exclusive.environ(child.pid).get("COLLAB_HOME") == str(home)):
+            break
+        time.sleep(0.01)
+    return child
 
 
 @pytest.mark.skipif(not HAVE_PROC, reason="needs /proc/<pid>/cmdline")

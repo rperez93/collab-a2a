@@ -1,0 +1,192 @@
+"""S2.10 client half: an operation is on disk before it is sent, and is sent
+again — the same op_id — until the hub gives a definitive answer.
+
+Before the outbox an op with no answer was in nobody's hands: the person was
+told to repeat the command with `--request <id>`, and if they did not, nothing
+ever asked again.
+"""
+from __future__ import annotations
+
+import os
+import time
+
+import pytest
+
+from collab.client import operations
+from collab.client.hub_client import HubError, OpDeferred, OpRefused
+
+
+def op(n: int = 1, pad: int = 0) -> dict:
+    return {"op_id": f"op_{n:032x}", "kind": "launch.request", "session": "s_test", "v": 1,
+            "body": {"slot": "builder", **({"brief": "x" * pad} if pad else {})}}
+
+
+class Hub:
+    """Answers from a script: a value to return or an exception to raise."""
+
+    def __init__(self, *answers):
+        self.answers, self.sent = list(answers), []
+
+    def submit_op(self, sent):
+        self.sent.append(sent["op_id"])
+        answer = self.answers.pop(0)
+        if isinstance(answer, BaseException):
+            raise answer
+        return answer
+
+
+RECORDED = {"operation": {"op_id": "x", "seq": 41}, "replayed": False}
+
+
+def test_an_op_is_on_disk_before_it_is_sent_and_recorded_when_the_hub_answers(tmp_path):
+    box = operations.Outbox(tmp_path)
+    box.enqueue(op())
+    assert box.get(op()["op_id"])["state"] == "queued"
+    assert operations.send(box, op()["op_id"], Hub(RECORDED))["state"] == "recorded"
+    row = box.get(op()["op_id"])
+    assert row["state"] == "recorded" and row["answer"]["operation"]["seq"] == 41
+    assert box.due() == []
+
+
+def test_no_answer_keeps_it_and_backs_off(tmp_path):
+    box = operations.Outbox(tmp_path)
+    box.enqueue(op(), now=1000.0)
+    hub = Hub(HubError("down"), HubError("down"), {"operation": {"seq": 7}, "replayed": True})
+    assert operations.send(box, op()["op_id"], hub)["state"] == "queued"
+    row = box.get(op()["op_id"])
+    assert row["attempts"] == 1 and row["next_at"] - time.time() == pytest.approx(1.0, abs=0.5)
+    operations.send(box, op()["op_id"], hub)
+    assert box.get(op()["op_id"])["next_at"] - time.time() == pytest.approx(2.0, abs=0.5)
+    assert [operations.backoff(n) for n in (1, 2, 3, 6, 7, 30)] == [1, 2, 4, 32, 60, 60]
+    # The resend the hub had recorded all along: `replayed`, the same op_id.
+    assert operations.send(box, op()["op_id"], hub)["state"] == "recorded"
+    assert hub.sent == [op()["op_id"]] * 3
+
+
+@pytest.mark.parametrize("refusal, state", [
+    (OpRefused(409, "op_id_reused", "different content"), "refused"),
+    (OpRefused(403, "denied", "not in this mode"), "refused"),
+    (OpRefused(409, "version_not_negotiated"), "refused"),
+    (OpRefused(410, "expired", "past its retry window"), "expired"),
+])
+def test_a_definitive_refusal_ends_it_and_it_is_never_sent_again(tmp_path, refusal, state):
+    box = operations.Outbox(tmp_path)
+    box.enqueue(op())
+    assert operations.send(box, op()["op_id"], Hub(refusal))["state"] == state
+    assert box.get(op()["op_id"])["state"] == state
+    assert box.due(now=time.time() + 3600) == []
+    again = operations.send(box, op()["op_id"], Hub())          # no answer scripted: not sent
+    assert again["state"] == state
+
+
+def test_a_deferral_waits_as_told_and_is_reported_as_backpressure(tmp_path):
+    box = operations.Outbox(tmp_path)
+    box.enqueue(op())
+    assert operations.send(box, op()["op_id"], Hub(OpDeferred(90)))["reason"] == "deferred"
+    figures = box.figures()
+    assert figures["queued"] == 1 and figures["deferred_until"] > time.time() + 80
+    assert box.due() == [] and box.due(now=time.time() + 91) == [op()["op_id"]]
+
+
+def test_the_same_id_again_is_the_same_request(tmp_path):
+    box = operations.Outbox(tmp_path)
+    first = box.enqueue(op())
+    assert box.enqueue(op()) == first
+
+
+def test_one_sender_at_a_time_the_other_is_told_it_is_held(tmp_path):
+    """The command's inline attempt and the daemon's resend do not overlap;
+    if they ever did, the hub's `replayed` would make it harmless."""
+    box = operations.Outbox(tmp_path)
+    box.enqueue(op())
+    assert box.claim(op()["op_id"]) is not None
+    assert operations.send(box, op()["op_id"], Hub())["state"] == "held"
+    assert box.due() == []
+    assert box.due(now=time.time() + operations.LEASE + 1) == [op()["op_id"]]
+
+
+def test_finished_rows_are_kept_a_day_then_pruned(tmp_path):
+    box = operations.Outbox(tmp_path)
+    box.enqueue(op(), now=1000.0)
+    box.settle(op()["op_id"], "recorded", RECORDED, now=1000.0)
+    box.due(now=1000.0 + operations.KEEP_FINISHED - 1)
+    assert box.get(op()["op_id"]) is not None
+    box.due(now=1000.0 + operations.KEEP_FINISHED + 1)
+    assert box.get(op()["op_id"]) is None
+
+
+def test_a_full_outbox_says_what_waits_and_for_how_long_and_drops_nothing(tmp_path):
+    box = operations.Outbox(tmp_path)
+    start = time.time() - 600
+    for n in range(operations.MAX_QUEUED):
+        box.enqueue(op(n), now=start)
+    with pytest.raises(operations.Backpressure) as full:
+        box.enqueue(op(10_000))
+    said = str(full.value)
+    assert f"{operations.MAX_QUEUED} request(s)" in said and "10 min" in said
+    assert "Nothing was dropped" in said and full.value.queued == operations.MAX_QUEUED
+    assert box.figures()["full"] and box.get(op(10_000)["op_id"]) is None
+
+
+def test_the_outbox_at_its_byte_bound_stays_small_on_disk(tmp_path):
+    """RESOURCE: the largest ops the schema allows, until the byte bound
+    refuses one. Measured at load 11: 63–65 ops of 16 KiB, the file 1.04 MiB;
+    one enqueue 11–19 ms (a transaction with its fsync), so filling took 1–4 s."""
+    box = operations.Outbox(tmp_path)
+    began = time.perf_counter()
+    n = 0
+    with pytest.raises(operations.Backpressure):
+        while True:
+            box.enqueue(op(n, pad=16_000))
+            n += 1
+    took = time.perf_counter() - began
+    size = os.path.getsize(box.path)
+    assert 60 <= n <= 66
+    assert size < 1.5 * 1024 * 1024, f"{size} bytes at the bound"
+    assert took < 15.0, f"{took:.2f} s to fill"
+
+
+# -- `collab status` shows the same figures, read-only -----------------------------------
+
+@pytest.fixture
+def status_profile(tmp_path, monkeypatch):
+    import json as _json
+    import types
+    from collab import cli
+    from collab.config import SessionProfile
+    home = tmp_path / "collab"
+    (home / "sessions" / "s").mkdir(parents=True)
+    profile = SessionProfile(session_id="s", url="http://h/", name="me", host_name="host",
+                             token="t", home=str(home), participant_id="p_me")
+    profile.save()
+    monkeypatch.setattr(cli.SessionProfile, "current", classmethod(lambda c: profile))
+    monkeypatch.setattr(cli, "is_running", lambda p: None)
+    (profile.dir / "status.json").write_text(_json.dumps(
+        {"session_id": "s", "state": "live", "heartbeat": time.time()}))
+    return profile, lambda **kw: cli.cmd_status(types.SimpleNamespace(**{"session": None, "json": False, **kw}))
+
+
+def _tree(root):
+    return {str(p.relative_to(root)): p.read_bytes() for p in sorted(root.rglob("*")) if p.is_file()}
+
+
+def test_status_of_a_session_that_never_queued_creates_nothing(status_profile, capsys):
+    """A status command that makes files is the `collab url` fault again."""
+    profile, status = status_profile
+    before = _tree(profile.dir)
+    status()
+    status(json=True)
+    assert _tree(profile.dir) == before, "collab status wrote into the session directory"
+    assert "operations" not in capsys.readouterr().out
+
+
+def test_status_shows_what_waits_with_no_daemon_running(status_profile, capsys):
+    import json as _json
+    profile, status = status_profile
+    operations.Outbox(profile.dir).enqueue(op(1), now=time.time() - 600)
+    status()
+    text = capsys.readouterr().out
+    assert "operations" in text and "1 waiting to reach the hub, oldest 10 min" in text
+    status(json=True)
+    payload = _json.loads(capsys.readouterr().out)
+    assert payload["operations"]["queued"] == 1 and payload["operations"]["full"] is False

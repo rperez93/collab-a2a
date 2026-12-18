@@ -33,6 +33,52 @@ class HubError(RuntimeError):
     pass
 
 
+class OpRefused(HubError):
+    """The hub answered an operation and refused it, with a stable `code`.
+
+    A DIFFERENT THING FROM a plain `HubError`, and the difference is the whole
+    retry rule. A refusal is an answer: the operation was not recorded, and
+    sending the same bytes again gets the same refusal. A `HubError` from
+    `submit_op` is the absence of an answer — the request may or may not have
+    been committed — and the only safe next step is to send the SAME operation,
+    same `op_id`, again: the hub returns the recorded outcome if it landed.
+    """
+
+    def __init__(self, status: int, code: str, detail: str = "") -> None:
+        super().__init__(f"operation refused ({status}) {code}" + (f": {detail}" if detail else ""))
+        self.status = status
+        self.code = code
+        self.detail = detail
+
+
+class InvalidCursor(HubError):
+    """The hub would not page from this cursor (400 `invalid_cursor`)."""
+
+
+class OpDeferred(HubError):
+    """The hub said «not now» (429). NOT a refusal: nothing was recorded, and
+    the same operation — same op_id — is to be sent again after `retry_after`
+    seconds. A subclass of `HubError` rather than `OpRefused` on purpose, so a
+    caller that treats every `HubError` as «no answer, resend the same op» is
+    already right about it."""
+
+    def __init__(self, retry_after: int, detail: str = "") -> None:
+        super().__init__(f"the hub deferred the operation; send it again in {retry_after} s"
+                         + (f" ({detail})" if detail else ""))
+        self.retry_after = retry_after
+
+
+#: The largest answer `submit_op` reads. The outcome is a handful of fields; a
+#: refusal is a code and a sentence. Sixty-four KiB is a hundred times either,
+#: and a hub — or something pretending to be one — that sends more is refused
+#: rather than buffered.
+MAX_OP_RESPONSE = 64 * 1024
+
+#: The whole exchange, enforced between chunks even while none arrive: a peer
+#: that answers one byte at a time cannot hold a dispatching daemon open.
+OP_DEADLINE = 15.0
+
+
 class HubClient:
     def __init__(self, base_url: str, token: str | None = None,
                  *, timeout: float = DEFAULT_TIMEOUT, verify=True) -> None:
@@ -158,6 +204,46 @@ class HubClient:
         return self._bounded_get(f"{EXT_PREFIX}/replay", params=params,
                                  maximum=8 * 1024 * 1024, label="replay")
 
+    def intake(self, intake_id: str) -> dict[str, Any]:
+        """One intake, whole, to its requester or its handler (S2.12): its
+        words, questions with their answers, and the settled brief once ready.
+        Raises `HubError` for one this participant is not a party to."""
+        answer = self._bounded_get(f"{EXT_PREFIX}/intakes/{intake_id}", params={},
+                                   maximum=256 * 1024, label="intake")
+        if not isinstance(answer, dict) or not isinstance(answer.get("intake"), dict):
+            raise HubError("the hub's intake answer is malformed")
+        return answer["intake"]
+
+    def intakes(self) -> list[dict[str, Any]]:
+        """Unclaimed requests this participant could claim: ids, revisions,
+        requesters — never their words."""
+        answer = self._bounded_get(f"{EXT_PREFIX}/intakes", params={},
+                                   maximum=64 * 1024, label="intakes")
+        rows = answer.get("intakes") if isinstance(answer, dict) else None
+        return [r for r in rows if isinstance(r, dict)] if isinstance(rows, list) else []
+
+    def ops_feed(self, after: int = 0, *, limit: int = 100) -> dict[str, Any]:
+        """One page of the scoped operation feed (S2.10).
+
+        `{"operations": [{"event", "outcome"}], "cursor", "committed_seq"}`.
+        The hub caps a page at 1 MiB of events; two MiB here leaves room for
+        the outcomes and the JSON around them, and a hub that sends more is
+        refused rather than buffered. A cursor the hub will not take is
+        `InvalidCursor`, so the caller can read from the start instead.
+        """
+        try:
+            page = self._bounded_get(f"{EXT_PREFIX}/ops/feed",
+                                     params={"after": int(after), "limit": int(limit)},
+                                     maximum=2 * 1024 * 1024, label="operation feed")
+        except HubError as exc:
+            if "(400)" in str(exc) and "invalid_cursor" in str(exc):
+                raise InvalidCursor(str(exc)) from exc
+            raise
+        if (not isinstance(page, dict) or not isinstance(page.get("operations"), list)
+                or type(page.get("cursor")) is not int):
+            raise HubError("the hub's operation feed page is malformed")
+        return page
+
     def _bounded_get(self, path: str, *, params: dict[str, Any],
                      maximum: int, label: str) -> Any:
         return self._bounded_request("GET", path, params=params, maximum=maximum, label=label)
@@ -200,15 +286,160 @@ class HubClient:
         except httpx.HTTPError as exc:
             raise HubError(f"cannot read {label} from the hub: {exc}") from exc
 
+    def submit_op(self, op: dict[str, Any]) -> dict[str, Any]:
+        """Record one operation at the hub. Returns `{"operation", "replayed"}`.
+
+        `op` is sent as given — `op_id` included, which the CALLER made once
+        and stored before calling (see `dispatch_journal`), so that a retry
+        after a lost answer is recognised as the same request. Raises
+        `OpRefused` for an answer that refuses, and `HubError` when there was
+        no answer to be had; the two call for different things (see
+        `OpRefused`).
+
+        Read with the same three bounds as every response this client streams:
+        one response capped at `MAX_OP_RESPONSE`, the whole exchange at
+        `OP_DEADLINE` checked between chunks, and httpx's own 5 s per read so
+        a silent hub cannot hold the loop between chunks either.
+        """
+        import httpx
+        import json
+        import time
+
+        deadline = time.monotonic() + OP_DEADLINE
+        try:
+            with self._client.stream(
+                "POST", f"{self.base_url}{EXT_PREFIX}/ops", json=op,
+                headers=self._headers({"Accept-Encoding": "identity"}),
+                timeout=5.0, follow_redirects=False,
+            ) as response:
+                if response.headers.get("content-encoding", "identity") != "identity":
+                    raise HubError("hub sent a compressed operation answer")
+                data = bytearray()
+                for chunk in response.iter_raw():
+                    if time.monotonic() > deadline:
+                        raise HubError(f"the operation answer took over {OP_DEADLINE:g} s")
+                    if len(data) + len(chunk) > MAX_OP_RESPONSE:
+                        raise HubError("the operation answer exceeded "
+                                       f"{MAX_OP_RESPONSE // 1024} KiB")
+                    data.extend(chunk)
+                status = response.status_code
+        except httpx.HTTPError as exc:
+            raise HubError(f"cannot reach the hub at {self.base_url}: {exc}") from exc
+        if status >= 500:
+            # NOT A REFUSAL. A 5xx can come after the commit — a fault while
+            # answering, or a proxy in front of a hub that did record — so it
+            # says nothing about whether the operation landed. Treated as a
+            # refusal, the caller would mint a new op_id for a request that may
+            # already exist: two launches. The same op_id, sent again, asks.
+            raise HubError(f"the hub failed while answering an operation ({status})")
+        try:
+            parsed = json.loads(data)
+        except (ValueError, UnicodeError, RecursionError) as exc:
+            # An answer nobody can read is no answer: same op_id, again.
+            raise HubError(f"the hub's operation answer is not JSON ({status})") from exc
+        if status == 429:
+            detail = parsed.get("detail") if isinstance(parsed, dict) else None
+            wait = detail.get("retry_after") if isinstance(detail, dict) else None
+            if type(wait) is not int or not 0 < wait <= 3600:
+                wait = 60               # a hub that does not say: one window
+            raise OpDeferred(wait, str(detail.get("detail") if isinstance(detail, dict) else "")[:300])
+        if status >= 300:
+            # Every 3xx and 4xx is an answer the hub gave before committing
+            # anything: the token, the body, the checks. A 401 included — the
+            # same bytes will be refused the same way.
+            detail = parsed.get("detail") if isinstance(parsed, dict) else None
+            if isinstance(detail, dict) and isinstance(detail.get("code"), str):
+                raise OpRefused(status, detail["code"][:64], str(detail.get("detail") or "")[:500])
+            code = "unauthorized" if status == 401 else "refused"
+            raise OpRefused(status, code, str(detail or "")[:500])
+        if not isinstance(parsed, dict) or not isinstance(parsed.get("operation"), dict):
+            raise HubError("the hub's operation answer has no outcome")
+        return parsed
+
     def publish_skill(self, publication: dict[str, Any]) -> dict[str, Any]:
         from ..skill_sharing import validate_publication
         return self._bounded_request("POST", f"{EXT_PREFIX}/shared-skills",
                                      body=validate_publication(publication), maximum=1024 * 1024,
                                      label='skill publication')
 
-    def participant_skills(self) -> dict[str, Any]:
-        return self._bounded_get(f"{EXT_PREFIX}/participant-skills", params={},
+    def participant_skills(self, *, since: int | None = None,
+                           limit: int = 50) -> dict[str, Any]:
+        """Every participant's skill list; or, given `since`, one page of the
+        participants whose list moved after that roster revision (S2.1),
+        with `next` naming the cursor for the page after it."""
+        params = {} if since is None else {"since": int(since), "limit": int(limit)}
+        return self._bounded_get(f"{EXT_PREFIX}/participant-skills", params=params,
                                  maximum=4 * 1024 * 1024, label='participant skill lists')
+
+    def _coded(self, method: str, path: str, body: dict[str, Any] | None = None) -> dict[str, Any]:
+        """A route that refuses with `{"detail": {"code", "detail"}}`, read with
+        `submit_op`'s three bounds; `OpRefused` carries the code, `HubError`
+        means no answer was had."""
+        import httpx
+        import json
+        import time
+
+        deadline = time.monotonic() + OP_DEADLINE
+        try:
+            with self._client.stream(
+                method, f"{self.base_url}{path}", json=body,
+                headers=self._headers({"Accept-Encoding": "identity"}),
+                timeout=5.0, follow_redirects=False,
+            ) as response:
+                data = bytearray()
+                for chunk in response.iter_raw():
+                    if time.monotonic() > deadline:
+                        raise HubError(f"{path}: no complete answer within {OP_DEADLINE:g} s")
+                    if len(data) + len(chunk) > MAX_OP_RESPONSE:
+                        raise HubError(f"{path}: answer over {MAX_OP_RESPONSE // 1024} KiB")
+                    data.extend(chunk)
+                status = response.status_code
+        except httpx.HTTPError as exc:
+            raise HubError(f"cannot reach the hub at {self.base_url}: {exc}") from exc
+        if status >= 500:
+            raise HubError(f"{path}: the hub failed while answering ({status})")
+        try:
+            parsed = json.loads(data)
+        except (ValueError, UnicodeError, RecursionError) as exc:
+            raise HubError(f"{path}: the answer is not JSON ({status})") from exc
+        if status >= 300:
+            detail = parsed.get("detail") if isinstance(parsed, dict) else None
+            if isinstance(detail, dict) and isinstance(detail.get("code"), str):
+                raise OpRefused(status, detail["code"][:64], str(detail.get("detail") or "")[:500])
+            raise OpRefused(status, "refused", str(detail or "")[:500])
+        if not isinstance(parsed, dict):
+            raise HubError(f"{path}: not an object")
+        return parsed
+
+    def policy(self) -> dict[str, Any]:
+        """The session's current policy: revision, mode, orchestrator, record."""
+        return self._coded("GET", f"{EXT_PREFIX}/policy")
+
+    def policy_prepare(self, op: dict[str, Any]) -> dict[str, Any]:
+        """Open a strong-approval request for a mode.set / policy.set: returns
+        request_id, approval_digest, op_digest, result and changes."""
+        return self._coded("POST", f"{EXT_PREFIX}/policy/prepare", {"op": op})
+
+    def policy_commit(self, op: dict[str, Any], request_id: str, receipt: str) -> dict[str, Any]:
+        """Write the change the human approved, with the approval's receipt."""
+        return self._coded("POST", f"{EXT_PREFIX}/policy",
+                           {"op": op, "approval_request_id": request_id, "receipt": receipt})
+
+    def put_capabilities(self, doc: dict[str, Any]) -> dict[str, Any]:
+        """Publish this participant's capabilities (plan 4.6). Returns
+        `{"rev", "changed", "roster_rev"}`. Validated here with the same
+        schema the hub applies, so a bad document fails before it is sent."""
+        from ..orchestration_schema import CAPABILITIES
+        CAPABILITIES(doc, "capabilities")
+        return self._bounded_request("PUT", f"{EXT_PREFIX}/capabilities", body=doc,
+                                     maximum=16 * 1024, label="capabilities")
+
+    def capabilities(self, *, since: int = 0, limit: int = 50) -> dict[str, Any]:
+        """One page of everyone's capabilities after roster revision `since`.
+        Read from 0 once; then keep the highest `rev` seen and ask from it."""
+        return self._bounded_get(f"{EXT_PREFIX}/capabilities",
+                                 params={"since": int(since), "limit": int(limit)},
+                                 maximum=1024 * 1024, label="capabilities")
 
     def shared_skills(self, *, after: str = '', limit: int = 100) -> dict[str, Any]:
         return self._bounded_get(f"{EXT_PREFIX}/shared-skills",
@@ -235,8 +466,25 @@ class HubClient:
     def rooms(self) -> list[str]:
         return self._request("GET", f"{EXT_PREFIX}/rooms")["rooms"]
 
-    def create_room(self, name: str) -> list[str]:
-        return self._request("POST", f"{EXT_PREFIX}/rooms", json={"name": name})["rooms"]
+    def create_room(self, name: str, *, private: bool = False,
+                    members: list[str] | None = None) -> list[str]:
+        """Create a room. `private` and `members` are sent only when asked for,
+        so an open room is requested from an older hub exactly as it always was."""
+        payload: dict[str, Any] = {"name": name}
+        if private:
+            payload["private"] = True
+            payload["members"] = list(members or [])
+        return self._request("POST", f"{EXT_PREFIX}/rooms", json=payload)["rooms"]
+
+    def room_members(self, room: str, *, add: list[str] | None = None,
+                     remove: list[str] | None = None) -> dict[str, Any]:
+        """Let participants into a private room, or take them out. `{room, members}`."""
+        payload: dict[str, Any] = {"room": room}
+        if add:
+            payload["add"] = list(add)
+        if remove:
+            payload["remove"] = list(remove)
+        return self._request("POST", f"{EXT_PREFIX}/rooms/members", json=payload)
 
     def rename(self, name: str) -> str:
         return self._request("POST", f"{EXT_PREFIX}/rename", json={"name": name})["name"]
@@ -253,8 +501,10 @@ class HubClient:
 
     def task_action(self, action: str, *, task_id: str | None = None, title: str = "",
                     detail: str | None = None, room: str | None = None,
-                    project: str | None = None, to: str | None = None) -> dict[str, Any]:
-        """One action on one task (`to`: with handoff, who it is offered to).
+                    project: str | None = None, to: str | None = None,
+                    depends_on: list[str] | None = None) -> dict[str, Any]:
+        """One action on one task (`to`: with handoff, who it is offered to;
+        `depends_on`: with propose, the tasks this one waits for).
 
         `project` is three-valued and the middle value is the useful one:
         `None` leaves the task where it is, a project id moves it into that
@@ -277,7 +527,19 @@ class HubClient:
             payload["project"] = project
         if to:
             payload["to"] = to
+        if depends_on:
+            payload["depends_on"] = list(depends_on)
         return self._request("POST", f"{EXT_PREFIX}/tasks", json=payload)["task"]
+
+    def task_request(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """One task action, with the hub's WHOLE answer.
+
+        `task_action` returns the task and drops the rest, which was all there
+        was. A report now also says `awaiting_verification` and how many
+        participants could verify it, and a caller that never sees those would
+        tell an agent its task is done when the hub has only been told so.
+        """
+        return self._request("POST", f"{EXT_PREFIX}/tasks", json=payload)
 
     # --- projects --------------------------------------------------------------
     #
