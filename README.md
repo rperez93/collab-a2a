@@ -170,9 +170,10 @@ here yet is said at the end.
   one handler: the handler asks (`collab intake ask`), only you can answer
   (`collab intake answer ID QUESTION_ID "…"`), and when nothing is open the
   handler settles the brief (`collab intake ready ID --objective … --check
-  …`), which commits the goal. Nobody else reads the request, its questions
-  or its answers – they see only that an unclaimed request exists and who
-  made it.
+  …`). The goal is then committed with `collab goal set --intake ID --to
+  NAME`, which also names who does it. Nobody else reads the request, its
+  questions or its answers – they see only that an unclaimed request exists
+  and who made it.
 - **A goal comes only from a ready request.** `collab goal show` prints the
   session's goal, who holds it and what was reported; `collab goal set
   --intake ID` commits one with the brief exactly as it was settled – there
