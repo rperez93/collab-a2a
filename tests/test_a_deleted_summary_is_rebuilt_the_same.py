@@ -272,5 +272,13 @@ def test_the_build_never_stalls_live_delivery_on_a_100000_event_log(client, team
         wall = time.perf_counter() - began
     finally:
         store._lock = inner
-    assert max(holds) < 0.15, f"longest hold {max(holds) * 1000:.0f} ms"
+    # THE BOUND IS SET AGAINST WHAT IT MUST CATCH, not against a quiet machine.
+    # The fault is building under ONE hold of the lock, which is the whole
+    # first read: 0.50 s measured on a quiet machine, and more on a busy one.
+    # A paged build's longest hold measured 26 ms quiet and 151 ms at a load
+    # average of 14 (fourteen logical CPUs, other suites running) – one
+    # millisecond over the 150 ms this first asserted, on work that was right.
+    # 0.4 s is under the fault on any machine and over the paged build on a
+    # saturated one.
+    assert max(holds) < 0.4, f"longest hold {max(holds) * 1000:.0f} ms"
     assert wall < 10, f"first read after upgrade took {wall:.1f} s"
