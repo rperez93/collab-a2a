@@ -7,6 +7,7 @@ dies on its own can be brought back without disturbing the session.
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import os
 import signal
@@ -223,6 +224,8 @@ class RegistryHeartbeat:
                            int(self.following.grace))
             diagnostics.log("stop", why="orphaned",
                             after=int(self.following.grace))
+            global _STOP_WHY
+            _STOP_WHY = "owner_gone"
             os.kill(os.getpid(), signal.SIGTERM)
 
     def start(self) -> None:
@@ -415,6 +418,17 @@ def main() -> int:
     )
     registry = RegistryHeartbeat(cfg)
     registry.start()
+    crashed = True                      # until the server returns normally
+    # OURS, so the re-raised signal comes back here. uvicorn shuts down
+    # gracefully on SIGTERM/SIGINT and then RE-RAISES the signal with the
+    # handler that was there before it (uvicorn.Server.capture_signals). That
+    # was the default one, so the process died by the signal on the way out of
+    # `server.run` and nothing below ran: not the store's close, not the
+    # supervisor's stop, not this record — measured, the hub exited -15. With
+    # this handler the re-raised signal ends `server.run` as `_GracefulStop`.
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        with contextlib.suppress(ValueError, OSError):
+            signal.signal(sig, _graceful_stop)
     try:
         # `log_config=None`: uvicorn's default config gives its loggers their
         # own stderr handlers, which write the log file directly and around
@@ -424,6 +438,8 @@ def main() -> int:
                                                log_level="warning", access_log=False,
                                                log_config=None))
         server.run(sockets=[listener])
+    except _GracefulStop:
+        crashed = False
     except BaseException as exc:            # noqa: BLE001
         # Re-raised immediately: this changes nothing about how the hub dies,
         # it only leaves a line saying that it died rather than was stopped.
@@ -432,13 +448,38 @@ def main() -> int:
         diagnostics.exception("hub", exc, event="crash")
         diagnostics.flush()             # the process is going; see URGENT
         raise
+    else:
+        crashed = False
     finally:
+        # STOPPED ON PURPOSE IS RECORDED; A CRASH IS NOT. The host's daemon
+        # revives a hub that has gone, on every feed drop — and a graceful stop
+        # left hub.json exactly as a crash does, so a hub somebody stopped (a
+        # `kill` of its pid, `collab kill`, or this hub stopping itself because
+        # its agent had gone) was started again by the daemon. Only the
+        # graceful path reaches here without an exception; SIGKILL never does.
+        if not crashed:
+            from .server.session import update_fields
+            import time as _time
+            update_fields(cfg.dir, stopped={"at": _time.time(), "why": _STOP_WHY})
         registry.stop()
         if supervisor is not None:
             supervisor.stop()
         store.close()
         diagnostics.log("stop")
     return 0
+
+
+class _GracefulStop(BaseException):
+    """The signal uvicorn re-raised after its graceful shutdown."""
+
+
+def _graceful_stop(signum, frame) -> None:
+    raise _GracefulStop(signum)
+
+
+#: Why a graceful exit happened: «signal» (SIGTERM, SIGINT — `collab kill` or
+#: a person) unless the hub stopped itself because its agent had gone.
+_STOP_WHY = "signal"
 
 
 if __name__ == "__main__":

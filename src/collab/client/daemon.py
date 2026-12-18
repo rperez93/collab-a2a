@@ -3237,6 +3237,14 @@ class Daemon:
         cfg = HubConfig.load(self.profile.session_id, self.profile.home)
         if cfg is None or not cfg.pid:
             return
+        # STOPPED ON PURPOSE STAYS STOPPED. A hub that exited gracefully
+        # records why (hub_main); one that crashed or was SIGKILLed records
+        # nothing and is revived. Without this a hub somebody stopped — or one
+        # that stopped itself because its agent had gone — was started again
+        # on the next feed drop, and `collab host --resume` then met «already
+        # has a running hub».
+        if isinstance(getattr(cfg, "stopped", None), dict):
+            return
         # Never `except OSError` around `kill(pid, 0)`: EPERM is a hub that is
         # alive and not ours to signal, and restarting on top of it would put
         # a second hub on the session.

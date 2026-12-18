@@ -128,6 +128,10 @@ class HubConfig:
     #: hear; empty when there was no refusal.
     proxy_claim_refused: str = ""
     pid: int = 0
+    #: `{"at", "why": "signal"|"owner_gone"}` when the hub last exited
+    #: gracefully; None while one runs, after a crash, or never stopped. The
+    #: host's daemon revives a gone hub only when this is None.
+    stopped: dict | None = None
     home: str = ""
     #: The hub and the tunnel again, STAMPED — the pid with the start time and
     #: the boot that say whether it is still the same process. See
@@ -784,6 +788,13 @@ def stop_session(cfg: HubConfig, *, purge: bool = False) -> dict[str, Any]:
     # number now, which after a reboot is a stranger. `Stamp.alive` refuses one
     # written on another boot outright, so a session left behind by a machine
     # that went down is cleaned up without a signal being sent at all.
+    # THE RECORD FIRST, THEN THE SIGNALS. A deliberate stop is written before
+    # the hub is signalled, so the host's daemon — which revives a gone hub on
+    # its next feed drop and is signalled a moment after the hub — finds it
+    # whichever of the two goes first. The hub writes the same record on its
+    # own graceful exit; this one is for a hub that never gets that far.
+    import time as _time
+    update_fields(cfg.dir, stopped={"at": _time.time(), "why": "signal"})
     for label, who in (("hub_stopped", cfg.hub_stamp()),
                        ("daemon_stopped", _daemon_pid(cfg)),
                        ("tunnel_stopped", cfg.tunnel_process())):
@@ -861,10 +872,13 @@ def spawn_hub(cfg: "HubConfig", env: dict[str, str], log_path: Path,
     if current is not None and current.hub_stamp().alive():
         return child.pid
     fresh = stamp_for(child.pid)
+    # A hub started — by `collab host`, a resume, or the daemon's revive —
+    # clears the record of the last deliberate stop: from now on its going
+    # away is news again.
     if fresh.started:
-        update_fields(cfg.dir, pid=child.pid, pid_stamp=fresh.encode())
+        update_fields(cfg.dir, pid=child.pid, pid_stamp=fresh.encode(), stopped=None)
     else:
-        update_fields(cfg.dir, pid=0, pid_stamp="")
+        update_fields(cfg.dir, pid=0, pid_stamp="", stopped=None)
     return child.pid
 
 
