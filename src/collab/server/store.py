@@ -46,14 +46,17 @@ OPERATION_RETRY_WINDOW = 3600
 #: Live operation rows (unexpired, or inside the retry window). Set against a
 #: bare `collab`'s busiest moment — 8 launches with up to five operations
 #: each, about 40 — so 20,000 is five hundred full starts inside the two hours
-#: a row can live, at about 300 bytes each: 6 MB. Reaching it is a runaway, and
-#: what it costs is a 429, «send it again later», never a forgotten record.
+#: a row can live. Measured through the route (M5.1, 2,400 goal and intake
+#: operations): 457 bytes a row plus 72 of index, so 20,000 is about 10.6 MB.
+#: Reaching it is a runaway, and what it costs is a 429, «send it again
+#: later», never a forgotten record.
 MAX_OPERATIONS = 20_000
 
 #: Tombstones, kept a week and capped. A tombstone exists to refuse a very late
 #: retry; a client cannot hold an operation longer than its journal does, and
 #: the week is generous slack for a laptop that slept through the weekend. The
-#: cap bounds a runaway at about 100 bytes a row: 200,000 rows, 20 MB.
+#: cap bounds a runaway: measured (M5.1, 12,000 pruned rows, after VACUUM) at
+#: 76 bytes a row plus 60 of its two indexes, so 200,000 rows are about 27 MB.
 TOMBSTONE_SECONDS = 7 * 24 * 3600
 MAX_TOMBSTONES = 200_000
 

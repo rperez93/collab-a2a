@@ -207,3 +207,18 @@ def test_a_result_from_an_older_revision_is_not_verified_as_the_current_one(clie
         "goal_id": goal, "revision": 1, "result": "verified"})), 409, "stale_revision")
     _refused(_send(client, team["cal"], _op("goal.verify", {
         "goal_id": goal, "revision": 2, "result": "verified"})), 409, "nothing_reported")
+
+
+def test_a_former_holder_cannot_flood_a_goal_with_late_results(client, team, monkeypatch):
+    """The status budget alone would let one former holder add about 138,000
+    rows a day to a table nobody prunes."""
+    from collab.server import goals
+    monkeypatch.setattr(goals, "MAX_LATE_RESULTS_PER_GOAL", 2)
+    goal = _assign(client, team, "bob")
+    _ok(_send(client, team["bob"], _op("goal.release", {"goal_id": goal, "revision": 1})))
+    _ok(_move(client, team, goal, 1, "cal"))
+    late = _op("goal.progress", {"goal_id": goal, "revision": 1, "stage": "working"})
+    for _ in range(2):
+        _ok(_send(client, team["bob"], {**late, "op_id": schema.new_op_id()}))
+    _refused(_send(client, team["bob"], {**late, "op_id": schema.new_op_id()}),
+             409, "late_evidence_full")

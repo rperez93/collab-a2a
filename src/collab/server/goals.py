@@ -211,6 +211,14 @@ def _assign(db, goal_id: str, assignee: str, revision: int, now: float) -> int:
     return generation
 
 
+#: Late results kept per goal from former holders. Each is evidence for a
+#: reviewer, and a reviewer reads a handful; the status budget (96 a minute)
+#: would otherwise let one former holder add about 138,000 rows a day at the
+#: ~250 bytes measured for a two-item evidence body. Past this the result is
+#: refused rather than an older one dropped: the first reports are the ones
+#: that say what was done before the hand-over.
+MAX_LATE_RESULTS_PER_GOAL = 64
+
 #: Stages a holder reports to say how work in flight ended after a cancel.
 RECONCILING = ("stopped", "finished_anyway", "uncertain")
 #: Stages that mean work was under way when a goal was cancelled.
@@ -368,6 +376,12 @@ def apply(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float
                 # A LATE RESULT FROM A PREVIOUS HOLDER (4.5): kept as evidence
                 # for review; it does not close, move or touch the current
                 # assignment.
+                kept = db.execute("SELECT COUNT(*) FROM goal_late_results WHERE goal_id=?",
+                                  (goal_id,)).fetchone()[0]
+                if kept >= MAX_LATE_RESULTS_PER_GOAL:
+                    raise Refused(409, "late_evidence_full",
+                                  f"{goal_id} already keeps {MAX_LATE_RESULTS_PER_GOAL} late "
+                                  "results from former holders")
                 db.execute("INSERT INTO goal_late_results (goal_id, generation, reporter_id,"
                            " kind, body, at) VALUES (?,?,?,?,?,?)",
                            (goal_id, former["generation"], issuer_id, kind, json.dumps(body), now))
