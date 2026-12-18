@@ -8105,7 +8105,8 @@ def _follow(paths: list[Path], *, rolling=None) -> None:
     and reporting the silence as calm.
     """
     print(dim("  following — Ctrl-C to stop"))
-    handles: dict[Path, Any] = {}
+    from .logcap import Follower
+    followers: dict[Path, Follower] = {}
     first_pass = True
     try:
         while True:
@@ -8114,32 +8115,21 @@ def _follow(paths: list[Path], *, rolling=None) -> None:
             if rolling is not None:
                 watching.append(rolling())
             for path in watching:
-                fh = handles.get(path)
-                if fh is None:
-                    try:
-                        fh = path.open("r", encoding="utf-8", errors="replace")
-                    except OSError:
+                follower = followers.get(path)
+                if follower is None:
+                    if not path.exists():
                         continue
                     # END on the first pass and START afterwards. A file that
                     # appears while following is one nothing has been read from
                     # — the day rolled, or the setting was just turned on — and
                     # seeking past its opening records would drop exactly the
                     # lines somebody started following in order to see.
-                    if first_pass:
-                        fh.seek(0, os.SEEK_END)
-                    handles[path] = fh
-                # TRIMMED UNDER US: the logs are capped in place by copy and
-                # truncate (collab.logcap), so a file shorter than where this
-                # follow had read to is one that was rotated, and everything in
-                # it now is new. Without this the follow sat past the end and
-                # printed nothing for the rest of the session.
-                try:
-                    if os.fstat(fh.fileno()).st_size < fh.tell():
-                        fh.seek(0)
-                except OSError:
-                    pass
-                while line := fh.readline():
-                    print(f"  {dim(path.name)} {line.rstrip()}")
+                    follower = followers[path] = Follower(path, from_end=first_pass)
+                # ACROSS A ROTATION (logcap.Follower): the part of the file a
+                # trim moved into `.1` before it was read is printed from
+                # there, bounded, and the live file is then read from its start.
+                for line in follower.read():
+                    print(f"  {dim(path.name)} {scrub(line.rstrip())}")
                     wrote = True
             first_pass = False
             if not wrote:
@@ -8147,9 +8137,8 @@ def _follow(paths: list[Path], *, rolling=None) -> None:
     except KeyboardInterrupt:
         return
     finally:
-        for fh in handles.values():
-            with contextlib.suppress(OSError):
-                fh.close()
+        for follower in followers.values():
+            follower.close()
 
 
 def cmd_capacity(args: argparse.Namespace) -> int:

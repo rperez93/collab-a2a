@@ -680,6 +680,119 @@ def flush(timeout: float = FLUSH_WAIT) -> bool:
     return WRITER.flush(timeout)
 
 
+#: The most of a rotated generation a follower prints when a trim moved what it
+#: had not read yet into `.1`. A follow left asleep across a long flood would
+#: otherwise print megabytes at once; past this it says how much it skipped.
+FOLLOW_CATCHUP = 64 * 1024
+
+#: The most one pass reads from the live file, for the same reason.
+FOLLOW_PASS = 256 * 1024
+
+
+class Follower:
+    """Lines appended to one capped log, across its rotations (T2).
+
+    `collab logs --follow` read only the live file. A trim copies the tail into
+    `.1` and truncates the live file in place, so a follower that was behind
+    lost the unread part that moved into `.1`, and a live file that regrew past
+    the old offset between two polls was read from that old offset, in the
+    middle of what was now different text. A rotation is noticed by `.1` being
+    a different file than last time (its inode and mtime): the unread tail of
+    `.1` — after the last line this follower printed — is returned first, then
+    the live file from its start. Never more than `FOLLOW_CATCHUP` of `.1`;
+    what is skipped is said.
+    """
+
+    def __init__(self, path: Path | str, *, from_end: bool = True) -> None:
+        self.path = Path(path)
+        self.from_end = from_end
+        self._fh = None
+        self._rotated_id: tuple[int, int] | None = None
+        self._last = ""
+
+    def _rot_id(self) -> tuple[int, int] | None:
+        try:
+            st = os.stat(rotated(self.path))
+        except OSError:
+            return None
+        return (st.st_ino, st.st_mtime_ns)
+
+    def close(self) -> None:
+        if self._fh is not None:
+            with _suppress_os():
+                self._fh.close()
+            self._fh = None
+
+    def read(self) -> list[str]:
+        """The new lines since the last call. Never raises."""
+        out: list[str] = []
+        try:
+            rid = self._rot_id()
+            if self._fh is None:
+                try:
+                    self._fh = open(self.path, "rb")
+                except OSError:
+                    return out
+                self._rotated_id = rid
+                if self.from_end:
+                    size = os.fstat(self._fh.fileno()).st_size
+                    self._fh.seek(max(0, size - 4096))
+                    tail = self._fh.read().decode("utf-8", "replace").splitlines()
+                    self._last = tail[-1] if tail else ""
+                    self._fh.seek(size)
+            elif rid is not None and rid != self._rotated_id:
+                self._rotated_id = rid
+                out.extend(self._unread_from_rotated())
+                self._fh.seek(0)
+            elif os.fstat(self._fh.fileno()).st_size < self._fh.tell():
+                self._fh.seek(0)                # truncated with no copy (a full disk)
+            chunk = self._fh.read(FOLLOW_PASS)
+            if chunk:
+                cut = chunk.rfind(b"\n")
+                if cut < 0 and len(chunk) < FOLLOW_PASS:
+                    self._fh.seek(-len(chunk), os.SEEK_CUR)     # half a line: wait for the rest
+                    return out
+                if 0 <= cut < len(chunk) - 1:
+                    self._fh.seek(-(len(chunk) - cut - 1), os.SEEK_CUR)
+                    chunk = chunk[:cut + 1]
+                lines = chunk.decode("utf-8", "replace").splitlines()
+                out.extend(lines)
+                if lines:
+                    self._last = lines[-1]
+        except OSError:
+            pass
+        return out
+
+    def _unread_from_rotated(self) -> list[str]:
+        try:
+            with open(rotated(self.path), "rb") as fh:
+                size = os.fstat(fh.fileno()).st_size
+                fh.seek(max(0, size - FOLLOW_CATCHUP))
+                data = fh.read(FOLLOW_CATCHUP).decode("utf-8", "replace")
+        except OSError:
+            return []
+        lines = data.splitlines()
+        if size > FOLLOW_CATCHUP and lines:
+            lines = lines[1:]                   # the first is the back half of one
+        if self._last and self._last in lines:
+            at = len(lines) - 1 - lines[::-1].index(self._last)
+            rest = lines[at + 1:]
+            if rest:
+                self._last = rest[-1]
+            return rest
+        if not lines:
+            return []
+        self._last = lines[-1]
+        said = (f"… earlier lines lost to the rotation ({(size - FOLLOW_CATCHUP) // 1024} KiB "
+                "not shown)" if size > FOLLOW_CATCHUP else "… earlier lines lost to the rotation")
+        return [said, *lines]
+
+
+def _suppress_os():
+    import contextlib
+    return contextlib.suppress(OSError)
+
+
 def total(path: Path | str) -> int:
     """Bytes a log takes on disk: the live file, `.1`, and a trim's spare."""
     path = Path(path)
@@ -813,7 +926,7 @@ def watch(*paths: Path | str) -> Watcher | None:
 
 
 __all__ = ["BUDGET", "GENERATION_CAP", "CHECK_EVERY", "CHECK_FASTEST", "LINES_MAX",
-           "LINE_MAX", "CappedFile", "LineWriter", "WRITER", "Watcher", "append_line",
+           "LINE_MAX", "CappedFile", "Follower", "LineWriter", "WRITER", "Watcher", "append_line",
            "capped_handler", "collect", "flush", "release_collector",
            "revive_collector", "rotated", "spare_for", "spawn_collected", "total",
            "trim", "watch"]

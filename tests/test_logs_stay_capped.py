@@ -1693,3 +1693,72 @@ def test_closing_on_a_failing_disk_ends_at_once_without_spinning(tmp_path, monke
     assert time.monotonic() - began < 1.0
     assert (used.ru_utime + used.ru_stime) - (cpu.ru_utime + cpu.ru_stime) < 0.2
     assert writer.dropped_total == 10
+
+
+# --- following across a rotation (T2) --------------------------------------------
+
+def test_a_follower_behind_a_trim_reads_the_unread_part_from_the_rotated_copy(tmp_path):
+    """The lines written after the follower's last read and moved into `.1` by
+    a trim used to be lost: it read only the live file, from its start."""
+    path = tmp_path / "daemon.log"
+    path.write_text("".join(f"seen {i}\n" for i in range(5)))
+    follower = logcap.Follower(path)
+    assert follower.read() == []                          # from the end
+    with open(path, "a") as fh:
+        fh.write("".join(f"unread {i}\n" for i in range(5)))
+    assert logcap.trim(path, cap=10, keep=4096)
+    with open(path, "a") as fh:
+        fh.write("after the trim\n")
+    assert follower.read() == [f"unread {i}" for i in range(5)] + ["after the trim"]
+    assert follower.read() == []
+
+
+def test_a_live_file_that_regrew_past_the_old_offset_is_read_from_its_start(tmp_path):
+    """Truncated and refilled between two polls: the size is past the old
+    offset again, so a size check alone read from the middle of new text."""
+    path = tmp_path / "daemon.log"
+    path.write_text("a" * 10 + "\n")
+    follower = logcap.Follower(path)
+    follower.read()
+    assert logcap.trim(path, cap=5, keep=4096)
+    with open(path, "a") as fh:
+        fh.write("".join(f"new line {i}\n" for i in range(10)))
+    got = follower.read()
+    assert got[-10:] == [f"new line {i}" for i in range(10)]
+    assert all(not line.startswith("line") for line in got), got
+
+
+def test_a_long_sleep_prints_a_bounded_tail_and_says_what_it_skipped(tmp_path):
+    path = tmp_path / "daemon.log"
+    path.write_text("start\n")
+    follower = logcap.Follower(path)
+    follower.read()
+    with open(path, "a") as fh:
+        fh.write("".join(f"flood {i:06d}\n" for i in range(60_000)))      # ~780 KB
+    assert logcap.trim(path, cap=1000, keep=700_000)
+    got = follower.read()
+    printed = sum(len(line) + 1 for line in got)
+    assert got[0].startswith("… earlier lines lost to the rotation") and "KiB not shown" in got[0]
+    assert printed <= logcap.FOLLOW_CATCHUP + 200 and got[-1] == "flood 059999"
+
+
+def test_following_an_idle_file_costs_almost_nothing(tmp_path):
+    """Measured: 10,000 passes over an idle log and its `.1` took 0.05–0.07 s
+    of CPU — two `stat`s and one empty read a pass, about 6 µs; at the 0.3 s
+    poll that is 20 µs a second."""
+    import resource
+    path = tmp_path / "daemon.log"
+    path.write_text("x\n")
+    logcap.rotated(path).write_text("y\n")
+    follower = logcap.Follower(path)
+    follower.read()
+
+    def cpu():
+        used = resource.getrusage(resource.RUSAGE_SELF)
+        return used.ru_utime + used.ru_stime
+
+    began = cpu()
+    for _ in range(10_000):
+        assert follower.read() == []
+    spent = cpu() - began
+    assert spent < 1.0, f"{spent:.2f} s of CPU for 10,000 idle passes"
