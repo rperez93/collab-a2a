@@ -310,7 +310,6 @@ KINDS: dict[str, Spec] = {
     # THE ASSIGNEE LETS GO. A goal changes hands only after whoever holds it
     # has released it, or has been removed; without a way to say «released»,
     # the only way to move one was to take it from somebody still working.
-    # Not enabled until the hub applies it (`ENABLED`).
     "goal.release": Spec(_body({"goal_id": ident, "revision": REVISION, "reason": text(300)},
                                ("goal_id", "revision")), actor="target"),
     "goal.verify": Spec(_body({"goal_id": ident, "revision": REVISION,
@@ -408,6 +407,11 @@ ENABLED: frozenset[str] = frozenset({"launch.request", "launch.status",
                                      "goal.set", "goal.revise", "goal.cancel",
                                      "goal.ack", "goal.progress", "goal.complete",
                                      "goal.verify",
+                                     # S2.11: a goal changes hands only when
+                                     # released, and the session can be paused
+                                     # (server/goals.py, policy.write_pause).
+                                     "goal.release",
+                                     "assignments.pause", "assignments.resume",
                                      # S2.12: private intake (server/intake.py).
                                      "intake.create", "intake.claim", "intake.clarify",
                                      "intake.respond", "intake.ready", "intake.cancel"})

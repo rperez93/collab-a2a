@@ -294,3 +294,18 @@ def test_a_reasoner_action_is_held_to_the_same_closed_body():
 def test_the_trace_allowlist_names_no_content_field():
     """A diagnostic record is ids, durations and classes — never what was said."""
     assert not schema.TRACE_FIELDS & {"text", "message", "prompt", "body", "path", "url", "name", "note"}
+
+
+def test_the_page_says_which_kinds_this_build_accepts():
+    """The page's own list of accepted kinds went stale twice in one day as kinds were enabled.
+
+    It is prose, so it is held here: every enabled kind is named in the
+    paragraph that says what this build accepts, and nothing else is.
+    """
+    import re
+    from pathlib import Path
+    page = (Path(__file__).resolve().parent.parent / "docs" / "orchestration-protocol.md").read_text()
+    start = page.index("**What a given build accepts is narrower**")
+    paragraph = page[start:page.index("\n\n", start)]
+    named = set(re.findall(r"`([a-z]+\.[a-z_]+)`", paragraph))
+    assert named == set(schema.ENABLED), (sorted(named - set(schema.ENABLED)), sorted(set(schema.ENABLED) - named))

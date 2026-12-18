@@ -12,9 +12,12 @@ what the hub accepts.
 It describes the whole design. **What a given build accepts is narrower**: the
 hub refuses a kind that is not in `ENABLED`, with `kind_not_enabled`. In this
 build that is `launch.request`, `launch.status`, `wake.request`,
-`wake.status` and the goal kinds – `goal.set`, `goal.revise`, `goal.cancel`,
-`goal.ack`, `goal.progress`, `goal.complete` and `goal.verify` – and a launch
-or wake aimed at another machine is refused.
+`wake.status`; the goal kinds – `goal.set`, `goal.revise`, `goal.cancel`,
+`goal.ack`, `goal.progress`, `goal.complete`, `goal.release` and
+`goal.verify`; the intake kinds – `intake.create`, `intake.claim`,
+`intake.clarify`, `intake.respond`, `intake.ready` and `intake.cancel`; and
+`assignments.pause` and `assignments.resume`. A launch or wake aimed at
+another machine is refused.
 
 A goal changes only against the revision its author saw. A revision decided
 against an older one is not applied: it is kept as a proposal and answered
@@ -335,7 +338,7 @@ A line is at most 64 KiB, a whole reply at most 256 KiB, and a turn at most
 | Intake | `intake.create`, `intake.claim`, `intake.clarify`, `intake.respond`, `intake.ready`, `intake.cancel` | The requester and its one handler; private to them |
 | Goals | `goal.set`, `goal.revise`, `goal.cancel`, `goal.verify` | Any participant within policy |
 | | `goal.ack`, `goal.progress`, `goal.complete` | The target machine's daemon |
-| | `goal.release` | The goal's current assignee – it lets the goal go, so it can be given to somebody else (not accepted by this build yet) |
+| | `goal.release` | The goal's current assignee – it lets the goal go, so it can be given to somebody else |
 | Tasks | `task.propose`, `task.claim`, `task.update`, `task.report`, `task.verify`, `task.release`, `task.handoff`, `task.cancel` | Per the permissions of the session's mode |
 | Review | `checkpoint.promise`, `review.assign`, `review.finding`, `followup.sent`, `recovery.attempt` | Daemons, one current handler per condition |
 | Decisions | `decision.record`, `decision.reopen` | The selected eligible peer |
