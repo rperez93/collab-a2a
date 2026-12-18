@@ -76,6 +76,11 @@ only when the daemon reports its figure, so an older daemon draws nothing
 rather than a reassurance it never gave. With nothing there it says «NEEDS YOU:
 nothing waiting · approval requests not shown here yet». It can show:
 
+- «paused by lead: release freeze · no new work starts until resumed» – shown
+  to everybody while the session is paused: no goal, launch or wake starts
+  until it is resumed, while reports, cancellations and verification go on.
+  A pause that came from an approved policy change has no reason and says
+  only who;
 - «N worker decisions pending · collab worker decisions» – your conversation
   worker has questions only you or your agent can answer;
 - «hal asks: which repository?» – somebody who took up a request YOU made is
@@ -101,6 +106,8 @@ nothing waiting · approval requests not shown here yet». It can show:
 nobody reports:
 
 - the host, and the daemon's state; how many agents are online; the tunnel;
+- «assignments: running», or «PAUSED – see NEEDS YOU», or «not reported by
+  this hub» for a hub from before the pause existed;
 - «station journal unreadable (class): launches cannot be checked · collab
   check» – the launcher service cannot read its own record of what it started;
 - «listener left running for <slots>: whether its agent is there could not be

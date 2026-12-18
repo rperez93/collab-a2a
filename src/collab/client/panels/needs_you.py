@@ -23,6 +23,12 @@ that does not report one draws nothing for it, never «none»:
   nowhere else, bounded and through `display_line` like every line.
   There is no command to answer one yet, so none is named.
 
+* A SESSION-WIDE PAUSE (S2.11, the snapshot's `paused`), shown to EVERYBODY:
+  «paused by X: reason» – no new work starts (goals, launches, wakes) until
+  it is resumed; reports, cancellations and verification still flow. A
+  pause from an approved policy edit has no reason and says «paused by X».
+  `paused` absent or null – a running session, or an older hub – draws nothing.
+
 Approval requests addressed to you are not in the snapshot yet; the strip
 says so rather than showing «none».
 """
@@ -120,8 +126,18 @@ def intakes(ctx: Context) -> list[str]:
     return out[:8]
 
 
+def paused(ctx: Context) -> str:
+    """«paused by X: reason», or "" while the session runs (or the hub says nothing)."""
+    found = ctx.snapshot.get("paused")
+    if not isinstance(found, dict):
+        return ""
+    who = _name(ctx, found.get("by")) if found.get("by") else "someone"
+    reason = " ".join(str(found.get("reason") or "").split())[:QUESTION_CHARS]
+    return f"paused by {who}" + (f": {reason}" if reason else "") + " · no new work starts until resumed"
+
+
 def items(ctx: Context) -> list[str]:
-    found = []
+    found = [line for line in (paused(ctx),) if line]
     stats = (ctx.own_stats or {}).get("worker")
     if not isinstance(stats, dict):
         me = next((p for p in ctx.snapshot.get("participants") or []

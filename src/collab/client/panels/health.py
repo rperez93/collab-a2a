@@ -78,7 +78,12 @@ def render(ctx: Context, width: int, height: int) -> list[Line]:
     lines += _station(ctx)
     if (line := _outbox(ctx)) is not None:
         lines.append(line)
-    lines.append(("assignments: running · pause arrives in M3", "dim"))
+    if "paused" not in snap:
+        lines.append(("assignments: not reported by this hub", "dim"))
+    elif isinstance(snap.get("paused"), dict):
+        lines.append(("assignments: PAUSED – see NEEDS YOU", "warn"))
+    else:
+        lines.append(("assignments: running", "good"))
     providers = (ctx.status or {}).get("providers")
     worker = providers.get("worker") if isinstance(providers, dict) else None
     if isinstance(worker, dict):

@@ -451,3 +451,40 @@ def test_the_board_says_what_a_dependent_task_waits_for_and_b_keeps_it(tmp_path)
     viewer.dash.blocked_only = True
     ctx = D.context(viewer)
     assert [t.split()[0] for t, _ in P.render("tasks", ctx, 120, 10)] == ["T_second"]
+
+
+def test_a_session_pause_is_shown_to_everybody_with_who_and_why(tmp_path):
+    """Catches a paused session that looks like a quiet one: the snapshot's `paused`
+    names who paused it and why, under NEEDS YOU for every reader, and HEALTH says
+    paused; a pause from a policy edit has no reason and says only who."""
+    from collab.client import panels as P
+    world = World(tmp_path)
+    world.snapshot["participants"].append({"id": "p_lead", "name": "lead"})
+    world.snapshot["paused"] = {"by": "p_lead", "at": time.time(), "reason": "release freeze",
+                                "policy_revision": 4}
+    viewer = T.Tui(world, view="dashboard")
+    viewer.dash.station_at = viewer.dash.intakes_at = time.monotonic()
+    ctx = D.context(viewer)
+    needs = " | ".join(t for t, _ in P.render("needs_you", ctx, 300, 10))
+    assert "paused by lead: release freeze · no new work starts until resumed" in needs
+    assert "assignments: PAUSED" in " ".join(t for t, _ in P.render("health", ctx, 300, 20))
+    world.snapshot = dict(world.snapshot, paused={"by": "p_lead", "at": 0, "reason": "", "policy_revision": 5})
+    ctx = D.context(viewer)
+    assert "paused by lead · no new work" in " ".join(t for t, _ in P.render("needs_you", ctx, 300, 10))
+    world.snapshot = dict(world.snapshot, paused=None)
+    ctx = D.context(viewer)
+    assert "paused" not in " ".join(t for t, _ in P.render("needs_you", ctx, 300, 10))
+    assert "assignments: running" in " ".join(t for t, _ in P.render("health", ctx, 300, 20))
+    world.snapshot = {k: v for k, v in world.snapshot.items() if k != "paused"}     # an older hub
+    ctx = D.context(viewer)
+    assert "assignments: not reported by this hub" in " ".join(t for t, _ in P.render("health", ctx, 300, 20))
+
+
+@pytest.mark.parametrize("size", [(80, 24), (40, 12)])
+def test_a_hostile_pause_reason_and_pauser_are_drawn_as_text(tmp_path, size):
+    world = World(tmp_path)
+    world.snapshot["paused"] = {"by": HOSTILE, "at": 0, "reason": HOSTILE, "policy_revision": 1}
+    viewer = T.Tui(world, view="dashboard")
+    viewer.dash.station_at = viewer.dash.intakes_at = time.monotonic()
+    for y, x, text, _tone in D.frame(viewer, *size):
+        assert not _clean(text), (y, x, text, _clean(text))
