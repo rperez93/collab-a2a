@@ -115,6 +115,49 @@ sys.exit(3)
 """
 
 
+#: A reasoner whose behaviour a case switches mid-world, by writing `fail` or
+#: `answer` into `<stubs>/reasoner/mode`. Failing, it is FAILING_REASONER.
+#: Answering, it speaks only the codex adapter's contract – the structured
+#: result written to the path after `--output-last-message` – and replies to
+#: each peer event it was handed with «worker-answer:<the event's text>», so a
+#: case can tell which messages a recovered worker answered.
+SWITCHED_REASONER = r"""#!{python}
+import json, sys
+from pathlib import Path
+mode = (Path(__file__).parent / "mode").read_text().strip() if (Path(__file__).parent / "mode").exists() else "fail"
+data = sys.stdin.read()
+if mode != "answer" or "--output-last-message" not in sys.argv:
+    sys.stderr.write("stub reasoner: failing as told\\n")
+    sys.exit(3)
+try:
+    # The adapter hands the reasoner a PROMPT with the payload JSON inside it:
+    # the first object that decodes with an `events` list is the payload.
+    payload, decoder, at = {{}}, json.JSONDecoder(), data.find("{{")
+    while at >= 0:
+        try:
+            found, _ = decoder.raw_decode(data, at)
+        except ValueError:
+            found = None
+        if isinstance(found, dict) and isinstance(found.get("events"), list):
+            payload = found
+            break
+        at = data.find("{{", at + 1)
+    replies = []
+    for event in payload.get("events") or []:
+        sender = event.get("sender") or event.get("from") or ""
+        text = str(event.get("text") or "")
+        if sender and text:
+            replies.append({{"to": sender, "text": "worker-answer:" + text[:60], "room": ""}})
+    out = Path(sys.argv[sys.argv.index("--output-last-message") + 1])
+    out.write_text(json.dumps({{"summary": "answered", "replies": replies[:8], "escalations": []}}))
+except Exception:
+    import traceback
+    with open(Path(__file__).parent / "errors.log", "a") as log:
+        log.write(traceback.format_exc() + "\\n---\\n" + data[:2000] + "\\n")
+    sys.exit(4)
+"""
+
+
 class World:
     """One private machine: state, settings, a tmux server, and the CLIs."""
 
@@ -140,11 +183,12 @@ class World:
         # directory INSIDE the stubs directory and first on PATH. Otherwise no
         # program name resolves to anything at all (see `guard_programs`).
         path = f"{self.bin}:/usr/bin:/bin"
-        if reasoner == "fail":
+        if reasoner in ("fail", "switch"):
             self.reasoners = self.stubs / "reasoner"
             self.reasoners.mkdir()
+            body = FAILING_REASONER if reasoner == "fail" else SWITCHED_REASONER
             for program in agent_programs():
-                (self.reasoners / program).write_text(FAILING_REASONER.format(python=sys.executable))
+                (self.reasoners / program).write_text(body.format(python=sys.executable))
                 (self.reasoners / program).chmod(0o755)
             path = f"{self.reasoners}:{path}"
         self.env = {

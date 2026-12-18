@@ -545,3 +545,78 @@ def test_13b_the_answer_with_the_hub_down_says_the_request_stays_queued(world):
     """Catches a person told to repeat a request their daemon will send anyway."""
     said = world.facts.get("outbox_said", "")
     assert "stays queued" in said, said
+
+
+# ---- 14. a recovered worker does not answer what the agent already read (R1) -----------------
+
+@pytest.mark.xfail(strict=True, reason=(
+    "PRODUCT (R1), fixed on collab-next-daemon (2aa463f6), not yet merged: only the wake path "
+    "moves a released worker's cursor, so a message the agent read by `collab recv` is answered "
+    "again by the recovered worker – «worker-answer:first-…» reached the peer. Remove this marker "
+    "with the merge; with 2aa463f6 merged in, the case passed twice"))
+def test_14_a_recovered_worker_does_not_answer_a_message_the_agent_already_read(tmp_path_factory):
+    """Catches R1: a participant that reads by `collab recv` – the route of an agent
+    following with `collab listen`, no wake armed – whose worker failed until it let
+    go of the inbox. The agent reads a peer's message itself; then the worker
+    recovers. Before the fix only the WAKE path moved the worker's cursor, so the
+    recovered worker answered the same message again, in the participant's name.
+
+    Its own world: the worker is the subject, with a reasoner switched mid-world
+    (`World(reasoner="switch")`) – failing, then answering every event it is handed
+    – and `worker_retry_delay` 1 s so the three failures that release the inbox
+    take seconds, not the default minute and a half. The peer's second message
+    proves the worker did recover and answer; the first must not be answered."""
+    import subprocess as sp
+    from collab import worker as worker_store
+    world = _world(tmp_path_factory, "r1", [], reasoner="switch")
+    settings = json.loads((world.root / "config.json").read_text())
+    settings.update(worker_retry_delay=1, worker_turn_gap=1)
+    (world.root / "config.json").write_text(json.dumps(settings))
+    (world.reasoners / "mode").write_text("fail")
+    homes = {}
+
+    def as_(name, *args, extra=None, timeout=120):
+        env = dict(world.env, COLLAB_HOME=str(homes[name]), **(extra or {}))
+        return sp.run([str(world.bin / "collab"), *args], env=env, cwd=world.repo, capture_output=True,
+                      text=True, timeout=timeout, stdin=sp.DEVNULL)
+    try:
+        homes["host"] = world.root / "people" / "host" / ".collab"
+        homes["host"].mkdir(parents=True)
+        hosted = as_("host", "host", "--no-tunnel", "--no-update-check", "--name", "host", "--home",
+                     str(homes["host"]))
+        assert hosted.returncode == 0, hosted.stdout + hosted.stderr
+        session = next(homes["host"].glob("sessions/s_*")).name
+        # ann's daemon is started from a codex-shaped environment: her worker
+        # runs on that CLI, which here is the switched stub reasoner.
+        for name, extra in (("ann", {"CODEX_THREAD_ID": "stub-thread"}), ("bob", {})):
+            homes[name] = world.root / "people" / name / ".collab"
+            homes[name].mkdir(parents=True)
+            joined = as_(name, "join", "--local", session, "--name", name, "--home", str(homes[name]),
+                         "--no-update-check", extra=extra)
+            assert joined.returncode == 0, joined.stdout + joined.stderr
+        ann_dir = homes["ann"] / "sessions" / session
+        world.wait(lambda: (ann_dir / "worker.db").exists()
+                   and (worker_store.Store(ann_dir).configuration() or {}).get("enabled"),
+                   "ann's conversation worker", 60)
+        first = "first-" + secrets.token_hex(4)
+        assert as_("bob", "send", "--to", "ann", first).returncode == 0
+        world.wait(lambda: worker_store.Store(ann_dir).released(), "ann's failing worker to let go", 90)
+        read = as_("ann", "recv", "--json", extra={"CODEX_THREAD_ID": "stub-thread"})
+        assert first in read.stdout, read.stdout + read.stderr
+        (world.reasoners / "mode").write_text("answer")
+        second = "second-" + secrets.token_hex(4)
+        assert as_("bob", "send", "--to", "ann", second).returncode == 0
+        bob = lambda: as_("bob", "recv", "--peek", "--json").stdout          # noqa: E731
+        world.wait(lambda: f"worker-answer:{second}" in bob(), "the recovered worker's answer", 90)
+        assert f"worker-answer:{first}" not in bob(), "the recovered worker answered what ann had read"
+    finally:
+        for name, home in homes.items():
+            env = dict(world.env, COLLAB_HOME=str(home))
+            sp.run([str(world.bin / "collab"), "kill", "--all"], env=env, cwd=world.repo,
+                   capture_output=True, timeout=60, stdin=sp.DEVNULL)
+            for sess in sorted((home / "sessions").glob("s_*")):
+                if (sess / "daemon.pid").exists():
+                    sp.run([str(world.bin / "collab"), "daemon", "stop", "--session", sess.name], env=env,
+                           cwd=world.repo, capture_output=True, timeout=60, stdin=sp.DEVNULL)
+        left = world.teardown()
+        assert not left, f"processes outlived the test: {left}"
