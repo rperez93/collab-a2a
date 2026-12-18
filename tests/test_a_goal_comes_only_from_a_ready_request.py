@@ -261,3 +261,14 @@ def test_a_goal_set_before_the_flip_stays_but_is_revised_only_from_a_request(cli
     cancel = _send(client, team["hal"], _op("goal.cancel", {"goal_id": old["goal_id"]},
                                             expected_revision=1))
     assert cancel.status_code == 200, "it stays, and can still be ended"
+
+
+def test_the_event_that_creates_an_intake_names_it(client, team):
+    """The hub mints the id when the client sends none; an event that did not
+    carry it left its two readers unable to tie the create to what followed."""
+    made = _ok(_send(client, team["ann"], _op("intake.create", {"text": "x"},
+                                              target={"participant": team["hal"]["id"]})))
+    events = client.get("/ext/collab/v1/history?limit=500",
+                        headers=_headers(team["hal"]["token"])).json()["events"]
+    created = [e for e in events if (e.get("body") or {}).get("op", {}).get("kind") == "intake.create"]
+    assert created and created[-1]["body"]["outcome"]["intake_id"] == made["intake_id"]

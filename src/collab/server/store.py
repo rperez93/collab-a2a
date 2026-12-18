@@ -1042,7 +1042,8 @@ class Store:
                 # delivered one and the ledger's outcome all say the same.
                 env.body = {**(env.body or {}), "outcome": {
                     k: outcome[k] for k in ("result", "goal_id", "revision", "proposal_id",
-                                            "by", "stage", "policy_revision", "notice")
+                                            "by", "stage", "policy_revision", "notice",
+                                            "intake_id")
                     if k in outcome}}
                 db.execute("UPDATE events SET payload=? WHERE seq=?",
                            (json.dumps(env.to_dict()), seq))
