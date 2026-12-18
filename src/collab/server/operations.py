@@ -382,6 +382,16 @@ def install(app, hub, store, session_id: str, require) -> None:
             raise Refused(404, "unknown_intake", "no intake of yours by that id")
         return {"intake": found}
 
+    @app.get(f"{EXT_PREFIX}/goals/{{goal_id}}", tags=["collab"])
+    async def read_goal(request: Request, goal_id: str) -> dict[str, Any]:
+        """One goal, to whoever may read the event that set it (`_reader`)."""
+        user = require(request)
+        from . import goals
+        found = await asyncio.to_thread(goals.read, store, goal_id[:64], user.id)
+        if found is None:
+            raise Refused(404, "unknown_goal", "no goal you can read by that id")
+        return {"goal": found}
+
     @app.delete(f"{EXT_PREFIX}/proposals/{{proposal_id}}", tags=["collab"])
     async def withdraw_proposal(request: Request, proposal_id: str) -> dict[str, Any]:
         """Withdraw a kept-aside goal edit: its sender or the author it collided with."""

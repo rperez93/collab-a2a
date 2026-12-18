@@ -100,7 +100,13 @@ def test_every_get_route_is_listed_here(client, session):
               "/ext/collab/v1/shared-skills/{skill_id}",
               # Keyed by an intake id; swept with markers in a request, a
               # question and an answer by test_a_goal_comes_only_from_a_ready_request.
-              "/ext/collab/v1/intakes/{intake_id}"}
+              "/ext/collab/v1/intakes/{intake_id}",
+              # Keyed by a goal id. A goal cannot be in a private room — its
+              # operations are always addressed to the default room — so there
+              # is no canary to plant; who reads it is asked of `_reader`
+              # about the event that set it, and an older client reading none
+              # is held by test_a_goal_is_committed_from_the_command_line_….
+              "/ext/collab/v1/goals/{goal_id}"}
     assert present - swept - exempt == set()
 
 

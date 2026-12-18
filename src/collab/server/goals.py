@@ -457,6 +457,51 @@ def current_goal(store) -> dict[str, Any] | None:
                        for text in record.get("acceptance") or []]}
 
 
+def read(store, goal_id: str, viewer_id: str) -> dict[str, Any] | None:
+    """One goal, whole, for `collab goal show` — or None, the same answer for
+    a goal that does not exist and one this viewer may not read.
+
+    WHO MAY READ IT is not decided here: it is whoever may read the event
+    that set it, asked of `Store._reader`, the one predicate every other
+    reader uses. A second rule here («participants who read operations»)
+    would be right today and drift the first time goal events gained an
+    audience — and an older client that negotiated no operations would read
+    through this route what the feed withholds from it."""
+    from ..protocol import KIND_OP
+    with store._lock:
+        row = store._db.execute("SELECT * FROM goals WHERE goal_id=?", (goal_id,)).fetchone()
+        first = store._db.execute("SELECT op_id FROM goal_revisions WHERE goal_id=? AND"
+                                  " revision=1", (goal_id,)).fetchone()
+        if row is None or first is None:
+            return None
+        # By the op id inside the payload: the operations row that maps it to
+        # a sequence number is pruned after two hours, the event never is.
+        # A goal's id is unique, a 32-hex op id more so; the JSON check below
+        # makes a substring match in some other event's text harmless.
+        candidates = store._db.execute(
+            "SELECT seq, kind, room, recipient_id, sender_id, payload FROM events"
+            " WHERE kind=? AND instr(payload, ?) > 0", (KIND_OP, first["op_id"])).fetchall()
+        held = _assignment(store._db, goal_id)
+        late = store._db.execute("SELECT COUNT(*) FROM goal_late_results WHERE goal_id=?",
+                                 (goal_id,)).fetchone()[0]
+    event = next((c for c in candidates
+                  if ((json.loads(c["payload"]).get("body") or {}).get("op") or {})
+                  .get("op_id") == first["op_id"]), None)
+    if event is None or not store._reader(viewer_id)(event):
+        return None
+    record = json.loads(row["record"])
+    return {"id": goal_id, "revision": int(row["revision"]), "state": row["state"],
+            "stage": row["stage"], "objective": record.get("objective", ""),
+            "acceptance": record.get("acceptance") or [],
+            "target": record.get("target") or None, "intake": record.get("intake") or None,
+            "author": row["author_id"], "reported_by": row["reported_by"],
+            "closed_by": row["closed_by"], "updated_at": row["updated_at"],
+            "assignment": ({"generation": int(held["generation"]), "assignee": held["assignee_id"],
+                            "state": held["state"]} if held is not None else None),
+            "late_results": int(late),
+            "proposals": [p for p in proposals_for(store, viewer_id) if p["subject"] == goal_id]}
+
+
 def proposals_for(store, viewer_id: str | None) -> list[dict[str, Any]]:
     """Open conflicts and disputes, for their audience only: the participant
     whose edit was kept aside and the author of the revision it collided with.
