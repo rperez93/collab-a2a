@@ -429,3 +429,25 @@ def test_an_older_daemon_and_no_station_draw_none_of_the_new_lines(tmp_path):
     for absent in ("outbox", "station journal", "listener left", "worker:"):
         assert absent not in drawn, absent
     assert "providers: not reported yet" in drawn
+
+
+def test_the_board_says_what_a_dependent_task_waits_for_and_b_keeps_it(tmp_path):
+    """Catches a task waiting on an unverified dependency drawn as ordinary open work, and
+    left out of the `b` (blocked only) filter – the hub says `blocked` and `blocked_by`."""
+    from collab.client import panels as P
+    world = World(tmp_path)
+    world.snapshot["tasks"] = [
+        {"id": "T_first", "title": "first", "state": "TASK_STATE_WORKING", "owner": "ann"},
+        {"id": "T_second", "title": "second", "state": "TASK_STATE_SUBMITTED", "owner": "",
+         "depends_on": ["T_first"], "blocked": True, "blocked_by": ["T_first"]},
+        {"id": "T_free", "title": "free", "state": "TASK_STATE_SUBMITTED", "owner": "",
+         "depends_on": ["T_done"], "blocked": False, "blocked_by": []}]
+    viewer = T.Tui(world, view="dashboard")
+    viewer.dash.station_at = time.monotonic()
+    ctx = D.context(viewer)
+    rows = {t.split()[0]: t for t, _ in P.render("tasks", ctx, 120, 10)}
+    assert "waits for T_first" in rows["T_second"]
+    assert "waits for" not in rows["T_free"] and "waits for" not in rows["T_first"]
+    viewer.dash.blocked_only = True
+    ctx = D.context(viewer)
+    assert [t.split()[0] for t, _ in P.render("tasks", ctx, 120, 10)] == ["T_second"]

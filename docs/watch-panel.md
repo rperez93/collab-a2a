@@ -20,22 +20,93 @@ long details. In the combined view, Tab or Shift+Tab changes panes; `1` focuses 
 and `2` focuses Conversation. Separate terminal panes use the terminal's own
 pane-switching keys. End/G in the conversation resumes live following.
 
+## The dashboard
+
 **The dashboard** is a third view of the same viewer, the one a bare `collab`
-opens (`collab watch` keeps its two-pane view). Under a title bar it pins two
-lines – the goal (until versioned goals exist, the open batch and how much of
-it is done, else «no goal yet») and NEEDS YOU, which no layout or screen size
-can hide – and lays the panels out from `dashboard_layout`, or, when that is
-unset, team over a recap and health on the left and tasks over the
-conversation on the right. TEAM shows each participant as local or REMOTE by
-machine, what they are doing, and their context and quota, «?» where nothing
-was reported. TASKS shows owner, state and the last evidence; `b` keeps only
-failed, rejected or waiting tasks and counts them in the heading. SINCE YOU LEFT
-counts what arrived after the dashboard last closed, from a cursor of its own –
-reading it marks nothing read. Tab and `1`–`5` move between panels, `z` zooms
-one, `c` goes to the selected local agent's window when the launcher service
-recorded one (otherwise it says why), and `p` says that pausing assignments is
-not available yet. A direct message between two other participants appears
-nowhere – not its text, its time, its endpoints or its count.
+opens (`collab watch` keeps its two-pane view). Top to bottom it draws:
+
+- **the title bar** – the session's title, who you are, the daemon's state
+  (`live`, `reconnecting`, `offline`) and the time;
+- **the goal line** – the session's goal, its id and revision (`GOAL g_… r3
+  ship the parser`) when one is set; until then the open batch and how much of
+  it is done (`BATCH parser · 2 of 5 done`); else «no goal yet»;
+- **the NEEDS YOU strip** – pinned under the goal at every size; no layout and
+  no screen size can hide it (see below);
+- **the panels**, laid out from `dashboard_layout`, or, when that is unset, team
+  over a recap and health on the left and tasks over the conversation on the
+  right;
+- **the key line** at the foot, which a notice replaces while it is current.
+
+A direct message between two other participants appears nowhere on the
+dashboard – not its text, its time, its endpoints or its count. Everything a
+peer wrote is drawn as text: a control or escape sequence in a name, a title or
+a message is shown, never obeyed.
+
+**The panels.**
+
+| panel | what it shows |
+|---|---|
+| TEAM | each participant, local or REMOTE by machine, what they are doing, and their context and quota – «?» where nothing was reported, never 0 |
+| TASKS | owner, state and the last evidence; a task whose dependencies are not verified yet says «waits for T_a, T_b» |
+| CONVERSATION | the newest conversation rows that fit |
+| SINCE YOU LEFT | what arrived after the dashboard last closed, from a cursor of its own – reading it marks nothing read |
+| HEALTH | the session's machinery – see below |
+| TIMELINE | what happened to the work, newest last: task moves, joins, files (hidden by default) |
+| GOAL | the goal and its acceptance checks (hidden by default; its line is always pinned) |
+| SCENE | the team map, drawn from the events you may see (hidden by default) |
+
+**Keys** (outside a text line):
+
+| key | does |
+|---|---|
+| Tab, Shift+Tab | move between the panels on screen |
+| `1`–`5` | focus TEAM, CONVERSATION, TASKS, TIMELINE, HEALTH; a panel not in the layout is said, not drawn |
+| `z` | zoom the focused panel, and back |
+| `b` | TASKS shows only what is blocked – failed, rejected, waiting on input, or waiting for a dependency – and counts it in the heading |
+| ↑/↓ or `j`/`k` | in TEAM, pick a participant |
+| `c` | go to the picked local agent's window, when the launcher service recorded one; otherwise it says why. The lookup runs in the background and never freezes the view |
+| `m` | write a message (the composer, below) |
+| `!` | feedback on the newest event shown (below) |
+| `:` | a layout command (below) |
+| `p` | says that pausing assignments is not available yet |
+| `q` | quit |
+
+**NEEDS YOU** lists what is waiting for you, and nothing else. Each line is drawn
+only when the daemon reports its figure, so an older daemon draws nothing
+rather than a reassurance it never gave. With nothing there it says «NEEDS YOU:
+nothing waiting · approval requests not shown here yet». It can show:
+
+- «N worker decisions pending · collab worker decisions» – your conversation
+  worker has questions only you or your agent can answer;
+- «outbox full: N requests waiting for the hub, nothing more can be queued ·
+  collab status» – requests you made (a `collab bring`, a task move) have not
+  reached the hub, and no more can be held; the hub is down or unreachable;
+- «the hub asked to wait: N requests queued, next try in Ns · collab status» –
+  the hub answered «not now»; they are sent again, with the same ids, when the
+  wait is over;
+- «worker failing; messages delivered directly (class · N failed turns) ·
+  collab worker status» – your worker has failed enough turns in a row to let
+  go of the inbox, so peer messages now come to your agent directly;
+  «worker failing; messages wait for it» while it is still failing but holds
+  them.
+
+**HEALTH** says where each figure came from, and «not reported» for what
+nobody reports:
+
+- the host, and the daemon's state; how many agents are online; the tunnel;
+- «station journal unreadable (class): launches cannot be checked · collab
+  check» – the launcher service cannot read its own record of what it started;
+- «listener left running for <slots>: whether its agent is there could not be
+  told» – after a restart the launcher service could not see whether those
+  agents are still at work, so their listeners were left rather than stopped;
+- «outbox: N waiting for the hub · oldest Ns · K KiB» – requests on their way,
+  not yet a problem;
+- «worker: <state> · messages read by the worker | direct to you»;
+- «diagnostics (daemon): recording · N records lost · last error class» – what
+  the daemon's diagnostic record failed to keep, while it is happening.
+
+The launcher service's two lines are asked for in the background every ten
+seconds, and only when the session has one.
 
 **Feedback where it happens.** `!` opens a feedback line on the newest event
 the dashboard shows you, fixed at that moment: type `helpful`, `slow`,

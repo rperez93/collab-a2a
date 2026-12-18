@@ -1,8 +1,10 @@
 """TASKS: the board – owner, state and the last evidence – with a blocked filter.
 
-«Blocked» is what the hub can say today: a task that FAILED or was
-REJECTED, or one waiting on input. The hub has no dependency-blocked state
-yet; when it does, it joins BLOCKED_STATES and nothing else changes.
+«Blocked» is what the hub says: a task that FAILED or was REJECTED, one
+waiting on input, or one whose dependencies are not all verified yet – the
+hub computes `blocked` and `blocked_by` on every read from the states of what
+the task depends on, so the board draws «waits for T_a, T_b» and never keeps
+an opinion of its own (the same words `collab task list` prints).
 """
 from __future__ import annotations
 
@@ -23,8 +25,16 @@ def board(ctx: Context) -> list[dict]:
                                         -(t.get("updated_at") or 0)))
 
 
+def waits_for(task: dict) -> str:
+    """«waits for T_a, T_b» for a task the hub says is blocked on its dependencies; "" otherwise."""
+    if task.get("blocked") is not True:
+        return ""
+    ids = [str(one) for one in (task.get("blocked_by") or ()) if isinstance(one, str)][:4]
+    return "waits for " + (", ".join(ids) if ids else "a task that is not finished")
+
+
 def blocked(ctx: Context) -> list[dict]:
-    return [t for t in board(ctx) if state_of(t) in BLOCKED_STATES]
+    return [t for t in board(ctx) if state_of(t) in BLOCKED_STATES or waits_for(t)]
 
 
 def _evidence(task: dict, ctx: Context) -> str:
@@ -53,8 +63,11 @@ def render(ctx: Context, width: int, height: int) -> list[Line]:
     for task in rows:
         state = state_of(task)
         owner = str(task.get("owner") or "–")
-        tone = "bad" if state in BLOCKED_STATES else "good" if state == "working" else "text"
-        head = f"{task.get('id', '?')} {state:<9} {str(task.get('title') or '')[:40]}  {owner}"
+        waiting = waits_for(task)
+        tone = ("bad" if state in BLOCKED_STATES else "warn" if waiting
+                else "good" if state == "working" else "text")
+        head = (f"{task.get('id', '?')} {state:<9} {str(task.get('title') or '')[:40]}  {owner}"
+                + (f"  {waiting}" if waiting else ""))
         if width >= 70:
             out.append((f"{head}  {_evidence(task, ctx)}", tone))
         else:
