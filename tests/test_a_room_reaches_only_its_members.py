@@ -105,7 +105,12 @@ def test_every_get_route_is_listed_here(client, session):
               # operations are always addressed to the default room — so there
               # is no canary to plant; who reads it is asked of `_reader`
               # about the event that set it, and an older client reading none
-              # is held by test_a_goal_is_committed_from_the_command_line_….
+              # is held by test_an_older_client_reads_no_goal_through_the_route
+              # in test_a_goal_is_committed_from_the_command_line_only_as_its_
+              # request_settled_it.py. A goal's `target` is NOT a second
+              # audience: `goal.set` is a session-audience kind by design (the
+              # contract's Spec), so a goal given to one participant is read by
+              # every participant that reads operations, as on the feed.
               "/ext/collab/v1/goals/{goal_id}"}
     assert present - swept - exempt == set()
 

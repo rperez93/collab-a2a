@@ -291,7 +291,7 @@ Each subject writes at most 256 report events: a goal revision for `goal.progres
 - work decided under the earlier revision meets `stale_policy` and is checked again;
 - pausing a paused session (or resuming a running one) changes nothing and is answered `already_paused` (or `already_running`).
 
-The pause covers the whole session; there is no per-goal pause.
+The pause covers the whole session; there is no per-goal pause. From the command line: `collab pause REASON` and `collab unpause` (not `collab resume`, which reopens a kept session).
 
 ## Capabilities
 
