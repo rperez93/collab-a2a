@@ -68,6 +68,8 @@ for line in sys.stdin:
     if line.startswith("!run "):
         done = subprocess.run(line[5:], shell=True, env=env, capture_output=True, text=True, timeout=180)
         note(f"RAN rc={{done.returncode}} out={{done.stdout!r}} err={{done.stderr[-3000:]!r}}")
+    elif line.startswith("collab:") and Path({deaf!r}).exists():
+        note("DEAF")      # a case made this agent ignore its wakes (`<stubs>/deaf`)
     elif line.startswith("collab:"):
         got = subprocess.run(["collab", "recv", "--json"], env=env, capture_output=True, text=True, timeout=60)
         note(f"RECV rc={{got.returncode}} out={{got.stdout[-4000:]!r}} err={{got.stderr[-1000:]!r}}")
@@ -183,7 +185,8 @@ class World:
         for kind, program, hang in (("codex", "codex", False), ("claude-code", "claude", False),
                                     ("claude-code", "hung", True)):
             (self.stubs / program).write_text(STUB.format(python=sys.executable, kind=kind, hang=hang,
-                                                          logdir=str(self.logs)))
+                                                          logdir=str(self.logs),
+                                                          deaf=str(self.stubs / "deaf")))
             (self.stubs / program).chmod(0o755)
         # A WORKER'S REASONER, only for a world whose case is about the worker:
         # every worker program name, as a stub that fails every turn, in a

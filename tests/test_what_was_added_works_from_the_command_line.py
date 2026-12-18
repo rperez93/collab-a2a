@@ -708,3 +708,77 @@ def test_15_a_listening_agent_hears_a_released_workers_message_and_the_worker_do
                            cwd=world.repo, capture_output=True, timeout=60, stdin=sp.DEVNULL)
         left = world.teardown()
         assert not left, f"processes outlived the test: {left}"
+
+
+# ---- 16. a message whose wake fails is delivered by the recovered worker, once (R2) ----------
+
+def test_16_a_message_whose_wake_failed_is_answered_once_by_the_recovered_worker(tmp_path_factory):
+    """Catches R2: while a failing worker has let go of the inbox, the waker takes a peer's
+    message for the agent's pane – and the pane is GONE, so the wake fails. Before the fix
+    the worker's cursor moved when the batch was taken, not when it arrived: the recovered
+    worker never saw the message and the pane never got it – delivered by neither. Now it
+    must be delivered exactly once: here by the worker, the pane being gone.
+
+    Own world: a station-launched builder whose worker runs on the switched stub
+    reasoner; `follow_agent` off, so its listener outlives the pane this case closes
+    (on its private tmux socket, by pane id); the builder's wake paced to a second
+    through `collab wake set`, its own front door."""
+    import subprocess as sp
+    from collab import worker as worker_store
+    world = _world(tmp_path_factory, "r2", [{"slot": "builder", "agent": "codex"}], reasoner="switch")
+    settings = json.loads((world.root / "config.json").read_text())
+    settings.update(worker_retry_delay=1, worker_turn_gap=1, follow_agent=False)
+    (world.root / "config.json").write_text(json.dumps(settings))
+    (world.reasoners / "mode").write_text("fail")
+    try:
+        world.window("cmd", "/bin/sh")
+        world.type("main:0", "collab")
+        world.wait(lambda: "nothing has started" in world.screen(), "the preview", 30)
+        world.tmux("send-keys", "-t", "main:0", "Enter")
+        world.wait(lambda: "SINCE YOU LEFT" in world.screen(), "the dashboard", 150)
+        builder = world.wait(lambda: (m := world.marked().get("builder")) and m.get("stamp") and m,
+                             "the builder's window", 60)
+        home, session = _home_of(world, "builder")
+        state = home / "sessions" / session
+        world.wait(lambda: (state / "worker.db").exists()
+                   and (worker_store.Store(state).configuration() or {}).get("enabled"),
+                   "the builder's conversation worker", 60)
+        armed = json.loads((state / "wake" / "config.json").read_text())
+        reset = world.collab("wake", "set", "--yes", "--settle", "1", "--min-gap", "1", "--",
+                             *armed["command"], home=home)
+        assert reset.returncode == 0, reset.stdout + reset.stderr
+        # RELEASED FIRST, WITH THE PANE STILL THERE, and the agent DEAF to its
+        # wakes (`<stubs>/deaf`): the one recovery notice is typed into its pane
+        # and delivered, while nothing it is told is read – so the worker keeps
+        # failing on the unread message until it lets go. A pane gone before
+        # that would fail the NOTICE's wake, which holds every batch behind it,
+        # and the message batch the fault is about would never be cut (this
+        # case's first version, which passed with the fix reverted).
+        (world.stubs / "deaf").write_text("")
+        prime = "prime-" + secrets.token_hex(4)
+        # ROOM LINES, not direct messages: since 5ef5b3f3 a message addressed to
+        # the agent after a failed worker turn goes to the agent anyway, which
+        # is a different road from the release this case is about.
+        assert world.collab("send", prime, home=world.person()).returncode == 0
+        world.wait(lambda: worker_store.Store(state).released(), "the failing worker to let go", 90)
+        pid = int(builder["pid"])
+        world.wait(lambda: "DEAF" in world.stub_logs().get(pid, ""), "the recovery notice, delivered", 60)
+        # What it was told, read – as the agent would at its next boundary – so
+        # nothing is outstanding and the next message gets a wake of its own.
+        read = world.collab("recv", "--json", home=home)
+        assert prime in read.stdout, read.stdout + read.stderr
+        world.tmux("kill-pane", "-t", builder["pane"])
+        world.wait(lambda: "builder" not in world.marked(), "the builder's pane to be gone", 15)
+        failed_before = (state / "daemon.log").read_text(errors="replace").count("wake failed")
+        lost = "lost-" + secrets.token_hex(4)
+        assert world.collab("send", lost, home=world.person()).returncode == 0
+        world.wait(lambda: (state / "daemon.log").read_text(errors="replace").count("wake failed")
+                   > failed_before, "the wake carrying it into the gone pane to fail", 60)
+        (world.reasoners / "mode").write_text("answer")
+        mine = lambda: world.collab("recv", "--peek", "--json", home=world.person()).stdout  # noqa: E731
+        world.wait(lambda: f"worker-answer:{lost}" in mine(), "the recovered worker's answer", 90)
+        time.sleep(5)                       # a second answer would come within the retry delay
+        assert mine().count(f"worker-answer:{lost}") == 1, "answered more than once"
+    finally:
+        left = world.teardown()
+        assert not left, f"processes outlived the test: {left}"
