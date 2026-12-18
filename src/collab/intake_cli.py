@@ -55,7 +55,9 @@ def run(args: Any, profile: Any) -> int:
                 fail("a ready request needs at least one --check: what says it is done")
                 return 2
             done = intake.ready(profile, args.id, args.objective, checks)
-            ok(f"{done['id']} is ready; goal {done.get('goal_id') or '?'} committed")
+            ok(f"{done['id']} is ready (revision {done['revision']})")
+            print(dim(f"  commit it with `collab goal set --intake {done['id']} --to NAME`"
+                      " – the goal holds exactly this objective and these checks"))
             return 0
         if action == "cancel":
             done = intake.cancel(profile, args.id, getattr(args, "reason", "") or "")

@@ -40,7 +40,7 @@ def pair(live_server, session, tmp_path):
     return people
 
 
-def test_a_request_is_asked_answered_settled_and_committed_as_one_goal(pair):
+def test_a_request_is_asked_answered_and_settled_without_committing_a_goal(pair):
     ann, hal = pair["ann"], pair["hal"]
     made = intake.create(ann, "please fix the q3 report", to=hal.participant_id)
     assert made["revision"] == 1 and made["id"].startswith("in_")
@@ -51,9 +51,9 @@ def test_a_request_is_asked_answered_settled_and_committed_as_one_goal(pair):
     assert [q["question_id"] for q in seen["questions"]] == [asked["question_id"]]
     intake.answer(ann, made["id"], asked["question_id"], "billing-api")
     done = intake.ready(hal, made["id"], "fix the q3 report", ["q3 totals unchanged"])
-    assert done["goal_id"] and done["result"] == "committed"
+    assert done["result"] == "ready"
     final = intake.show(ann, made["id"])
-    assert final["state"] == "committed"
+    assert final["state"] == "ready", "settling the brief committed a goal nobody was named for"
     assert final["brief"]["objective"] == "fix the q3 report"
     # Through the outbox: every step was recorded there, under its own op_id.
     rows = operations.Outbox(hal.dir).figures()

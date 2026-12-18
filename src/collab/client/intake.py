@@ -208,22 +208,19 @@ def answer(profile: Any, intake_id: str, question_id: str, text: str) -> dict[st
 
 
 def ready(profile: Any, intake_id: str, objective: str, checks: list[str]) -> dict[str, Any]:
-    """Settle the brief, then commit the goal that holds exactly it.
+    """Settle the brief: the objective and the checks, with nothing open.
 
-    Two operations, in this order: `intake.ready` with the objective and
-    checks, then `goal.set` naming the intake and its revision and carrying
-    the SAME objective and checks — the hub refuses a goal whose brief differs
-    from the one settled. Nothing is dispatched before the goal is committed.
+    It does NOT commit the goal. `collab goal set --intake ID [--to NAME]`
+    does, once, with exactly this brief — and that is the step that says WHO
+    does it (and, through their published binding, which thread it reaches).
+    Committing here too would make the second step `intake_used`, and a goal
+    committed here names nobody, so it could never be delivered.
     """
     ref = _ref(profile, intake_id)
-    _submitted(profile, build(profile, "intake.ready", {
+    outcome = _submitted(profile, build(profile, "intake.ready", {
         "intake": ref, "objective": objective, "acceptance": list(checks)}))
     remember(profile, intake_id, role="handler", revision=ref["revision"], state="ready")
-    goal = _submitted(profile, build(profile, "goal.set", {
-        "objective": objective, "acceptance": list(checks)}, intake=ref))
-    remember(profile, intake_id, state="committed", goal_id=str(goal.get("goal_id") or ""))
-    return {**ref, "goal_id": goal.get("goal_id"), "goal_revision": goal.get("revision"),
-            "result": goal.get("result")}
+    return {**ref, "result": outcome.get("result")}
 
 
 def cancel(profile: Any, intake_id: str, reason: str = "") -> dict[str, Any]:
