@@ -117,7 +117,18 @@ def test_live_replay_and_history_hand_each_reader_the_same_events(client, sessio
     client.post("/ext/collab/v1/ops", headers=h("bob"), json={
         "op_id": schema.new_op_id(), "kind": "goal.ack", "session": "s_test",
         "body": {"goal_id": goal["operation"]["goal_id"], "revision": 1, "stage": "stored"}})
+    client.post("/ext/collab/v1/ops", headers=h("ann"), json={
+        "op_id": schema.new_op_id(), "kind": "launch.request", "session": "s_test",
+        "target": {"participant": people["bob"]["id"]},
+        "body": {"agent_kind": "codex", "brief": "review"}})
+    made = client.post("/ext/collab/v1/ops", headers=h("ann"), json={
+        "op_id": schema.new_op_id(), "kind": "intake.create", "session": "s_test",
+        "body": {"text": "a private request"}, "target": {"participant": people["bob"]["id"]}}).json()
+    client.post("/ext/collab/v1/ops", headers=h("bob"), json={
+        "op_id": schema.new_op_id(), "kind": "intake.claim", "session": "s_test",
+        "body": {"intake": {"id": made["operation"]["intake_id"], "revision": 1}}})
 
+    seen: dict[str, set] = {}
     for name in people:
         live = set()
         while not queues[name].empty():
@@ -129,3 +140,7 @@ def test_live_replay_and_history_hand_each_reader_the_same_events(client, sessio
         history = {e["seq"] for e in client.get("/ext/collab/v1/history?limit=500",
                                                 headers=h(name)).json()["events"] if e["seq"] > start}
         assert live == replay == history, (name, live, replay, history)
+        seen[name] = live
+    # And the shapes really differ by reader, or the agreement proves nothing:
+    # the intake events reach ann and bob only, the operations no older client.
+    assert seen["ann"] - seen["cal"] and seen["cal"] - seen["old"]
