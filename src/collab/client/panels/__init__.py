@@ -56,6 +56,10 @@ class Context:
     selected: str = ""
     scene_cache: dict[str, Any] = field(default_factory=dict)
     diagnostics: dict[str, Any] = field(default_factory=dict)
+    #: The station's own `status()` – `listener_left`, `journal_error` – read
+    #: off the UI thread by the viewer; empty when there is no station or it
+    #: has not answered yet.
+    station: dict[str, Any] = field(default_factory=dict)
 
 
 def private_to_others(env: Any, ctx: Context) -> bool:

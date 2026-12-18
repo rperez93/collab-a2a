@@ -336,3 +336,96 @@ def test_an_idle_dashboard_spends_almost_nothing_over_ten_seconds(tmp_path, monk
     cpu = time.thread_time() - before
     share = cpu / (time.monotonic() - started)
     assert share <= 0.01, f"{cpu:.4f} s of CPU in {time.monotonic() - started:.1f} s ({share:.3%} of a core)"
+
+
+# --- 6. what the daemon and the station now report -----------------------------------------
+
+def _reported(world):
+    """Every new figure present, every text field hostile."""
+    now = time.time()
+    world.status = {
+        "tunnel": HOSTILE,
+        "operations": {"queued": 3, "queued_bytes": 4096, "oldest_age_s": 95,
+                       "deferred_until": now + 40, "full": True},
+        "providers": {"worker": {"agent": HOSTILE, "enabled": True, "state": "failing",
+                                 "error_class": HOSTILE, "failures": 4, "delivery": "direct",
+                                 "said": HOSTILE}},
+        "diagnostics": {"recording": True, "queue_dropped": 2, "lost": 1, "cap_dropped": 0,
+                        "last_error": HOSTILE},
+    }
+    return {"listener_left": [HOSTILE, "helper"], "journal_error": HOSTILE}
+
+
+def _health_layout(tmp_path):
+    record = {"default": {"split": "columns", "sizes": [50, 50], "children": [
+        {"panel": "health"}, {"panel": "needs_you"}]}}
+    (tmp_path / "config.json").write_text(json.dumps({"dashboard_layout": record}))
+
+
+@pytest.mark.parametrize("size", [(80, 24), (40, 12)])
+def test_the_outbox_the_worker_the_record_and_the_station_draw_as_text_at_any_size(tmp_path, size):
+    """Catches a reported figure that reaches the terminal as a control – the worker's
+    `said` and error class, the record's last error, the station's slot names and
+    journal error are all text from elsewhere – or that is not drawn at all."""
+    _health_layout(tmp_path)
+    world = World(tmp_path)
+    station = _reported(world)
+    viewer = T.Tui(world, view="dashboard")
+    viewer.dash.local_machine = "m_here"
+    viewer.dash.station, viewer.dash.station_at = station, time.monotonic()
+    cells = D.frame(viewer, *size)
+    for y, x, text, _tone in cells:
+        assert not _clean(text), (y, x, text, _clean(text))
+    assert "NEEDS YOU (3)" in " ".join(t for *_r, t, _ in cells)
+
+
+def test_needs_you_names_a_full_outbox_and_a_failing_worker_and_health_the_rest(tmp_path):
+    """Catches a full or deferred outbox and a failing worker missing from NEEDS YOU, and
+    lost records, a journal error or a listener left running missing from HEALTH."""
+    from collab.client import panels as P
+    world = World(tmp_path)
+    station = _reported(world)
+    # Plain words here: this case reads WHAT is said, the size case above how.
+    world.status["providers"]["worker"].update(said="worker failing; messages delivered directly",
+                                               error_class="network")
+    world.status["diagnostics"]["last_error"] = "OSError"
+    station = {"listener_left": ["helper"], "journal_error": "OperationalError"}
+    viewer = T.Tui(world, view="dashboard")
+    viewer.dash.station, viewer.dash.station_at = station, time.monotonic()
+    ctx = D.context(viewer)
+    needs = " | ".join(t for t, _ in P.render("needs_you", ctx, 200, 10))
+    assert "outbox full: 3 requests waiting for the hub" in needs
+    assert ("worker failing; messages delivered directly (network · 4 failed turns)"
+            " · collab worker status") in needs
+    health = " | ".join(t for t, _ in P.render("health", ctx, 200, 20))
+    assert "outbox: 3 waiting for the hub · oldest 95s · 4 KiB" in health
+    assert "diagnostics (daemon): recording · 3 records lost · last error" in health
+    assert "station journal unreadable" in health and "listener left running for" in health
+    assert "worker: failing · messages read by direct to you" in health
+    # Deferred but not full: still the person's business, said as a wait.
+    world.status["operations"]["full"] = False
+    world.status = dict(world.status)
+    ctx = D.context(viewer)
+    assert "the hub asked to wait: 3 requests queued, next try in" in " ".join(
+        t for t, _ in P.render("needs_you", ctx, 200, 10))
+    # Queued, neither full nor deferred: health only.
+    world.status["operations"] = {"queued": 1, "queued_bytes": 10, "oldest_age_s": 2,
+                                  "deferred_until": None, "full": False}
+    ctx = D.context(viewer)
+    assert "outbox" not in " ".join(t for t, _ in P.render("needs_you", ctx, 200, 10))
+    assert "outbox: 1 waiting" in " ".join(t for t, _ in P.render("health", ctx, 200, 20))
+
+
+def test_an_older_daemon_and_no_station_draw_none_of_the_new_lines(tmp_path):
+    """Catches a reassurance nobody gave: with no `operations`, `providers` or station
+    figures, NEEDS YOU and HEALTH draw nothing about the outbox, the station or lost records."""
+    from collab.client import panels as P
+    world = World(tmp_path)
+    world.status = {}
+    viewer = T.Tui(world, view="dashboard")
+    viewer.dash.station_at = time.monotonic()
+    ctx = D.context(viewer)
+    drawn = " ".join(t for t, _ in P.render("needs_you", ctx, 200, 10) + P.render("health", ctx, 200, 20))
+    for absent in ("outbox", "station journal", "listener left", "worker:"):
+        assert absent not in drawn, absent
+    assert "providers: not reported yet" in drawn

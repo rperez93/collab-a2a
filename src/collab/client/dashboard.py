@@ -85,9 +85,57 @@ class State:
         self.override: layout.LayoutRecord | None = None
         #: A `c` lookup is running on its own thread.
         self.going = False
+        #: The station's own status, read OFF the UI thread every
+        #: STATION_EVERY seconds (a connect can take two); see `poll_station`.
+        self.station: dict[str, Any] = {}
+        self.station_at = float("-inf")
+        self.station_busy = False
 
 
 _RECORD: dict[str, Any] = {}
+
+#: How often the station's status is asked for. Its two figures here – a
+#: listener left running, a journal it cannot read – change on a restart or a
+#: disk fault, not by the second; ten seconds is soon enough to be seen.
+STATION_EVERY = 10.0
+
+
+def poll_station(tui) -> None:
+    """Ask the station for its status on a thread, at most every STATION_EVERY.
+
+    Never on the UI thread: a connect to a hung station takes its two-second
+    timeout, which froze the whole viewer when `c` did it inline (hostile
+    pass, 2026-12-17). No station directory, no connect at all.
+    """
+    dash = tui.dash
+    now = time.monotonic()
+    if dash.station_busy or now - dash.station_at < STATION_EVERY:
+        return
+    dash.station_at = now
+    session = getattr(tui.model.profile, "session_id", "")
+    try:
+        from .station_ipc import station_dir
+        if not session or not station_dir(session, create=False).is_dir():
+            if dash.station:
+                dash.station = {}
+            return
+    except Exception:  # noqa: BLE001
+        return
+    dash.station_busy = True
+
+    def ask() -> None:
+        try:
+            from .station_ipc import StationClient
+            answer = StationClient.connect(session).status()
+            # A NEW DICT, so the frame key (its id) moves only when it is read.
+            dash.station = dict(answer) if isinstance(answer, dict) else {}
+        except Exception:  # noqa: BLE001 – no station, or it did not answer
+            if dash.station:
+                dash.station = {}
+        finally:
+            dash.station_busy = False
+
+    threading.Thread(target=ask, daemon=True, name="collab-dashboard-station").start()
 
 
 def record() -> layout.LayoutRecord:
@@ -158,7 +206,8 @@ def context(tui, *, now: float | None = None) -> panels.Context:
         status=dict(getattr(model, "status", {}) or {}), blocked_only=dash.blocked_only,
         recap=dash.recap, conversation=conversation,
         tick=frame_tick(time.monotonic(), 2, dash.started), reduced_motion=reduced,
-        selected=dash.selected, scene_cache=dash.scene_cache, diagnostics=diag)
+        selected=dash.selected, scene_cache=dash.scene_cache, diagnostics=diag,
+        station=dict(dash.station))
 
 
 def frame(tui, width: int, height: int, *, now: float | None = None) -> list[tuple[int, int, str, str]]:
@@ -173,6 +222,7 @@ def frame(tui, width: int, height: int, *, now: float | None = None) -> list[tup
         snapshot = tui.model.snapshot if isinstance(tui.model.snapshot, dict) else {}
         dash.selected = next((p.get("id") for p in snapshot.get("participants") or []
                               if isinstance(p, dict) and p.get("id")), "") or ""
+    poll_station(tui)
     key = _frame_key(tui, width, height, now)
     if key == dash.frame_key:
         # NOTHING ON SCREEN COULD HAVE CHANGED, so nothing is laid out again.
@@ -229,6 +279,13 @@ def frame(tui, width: int, height: int, *, now: float | None = None) -> list[tup
     return cells
 
 
+def _status_key(status: Any) -> str:
+    if not isinstance(status, dict):
+        return ""
+    return repr([status.get(k) for k in ("operations", "providers", "diagnostics", "tunnel",
+                                         "tunnel_state")])
+
+
 def _frame_key(tui, width: int, height: int, now: float | None) -> tuple:
     """Everything a frame is built from, cheaply. Equal keys, equal frames.
 
@@ -245,6 +302,11 @@ def _frame_key(tui, width: int, height: int, now: float | None) -> tuple:
     scene = "scene" in layout.panels_in(tree(dash))
     return (width, height, dash.focus, dash.zoom, dash.blocked_only, dash.selected, dash.notice,
             id(model.snapshot), id(getattr(model, "own_stats", None)), id(dash.recap),
+            # The daemon's status.json figures the panels draw, BY CONTENT: the
+            # viewer re-reads that file every refresh into a new dict, so its
+            # identity would rebuild every frame. Four small values; the
+            # station's dict is replaced only when re-asked, so its id serves.
+            _status_key(getattr(model, "status", None)), id(dash.station),
             events[-1].seq if events else None, len(events),
             repr(load_config().get("dashboard_layout")), id(dash.override), dash.prompt, dash.prompt_kind,
             model.state() if hasattr(model, "state") else "", int(now // 30),
