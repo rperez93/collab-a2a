@@ -477,3 +477,76 @@ def test_12_a_participant_on_the_secure_local_route_can_bring_a_teammate(tmp_pat
                                stdin=subprocess.DEVNULL)
         left = world.teardown()
         assert not left, f"processes outlived the test: {left}"
+
+
+# ---- 13. the outbox: a request made while the hub is down is sent once it is back ------------
+
+def _recorded(world, name: str):
+    """The stamp a process of this session's own record names – never found by pattern."""
+    from collab.client.exclusive import decode, parse_stamp
+    root = world.me / "sessions" / world.session
+    if name == "hub":
+        record = json.loads((root / "hub.json").read_text())
+        stamp = decode(record.get("pid_stamp") or "")
+        assert stamp is not None and stamp.pid == record.get("pid"), record.get("pid")
+    else:
+        stamp = parse_stamp((root / "daemon.pid").read_text())
+    assert stamp.alive(), (name, stamp)
+    return stamp
+
+
+def test_13_a_request_made_while_the_hub_is_down_waits_and_runs_once_when_it_is_back(world):
+    """Catches a request lost because the hub was down when it was made, one started twice
+    once the hub is back, or one that comes back under another id (S2.10's outbox).
+
+    THE HOST'S DAEMON IS HELD (SIGSTOP, by its recorded stamp) for the outage.
+    On the host's own machine it revives a hub that died within a reconnect
+    cycle (`Daemon._revive_hub_if_host`) – the product working – so a hub
+    merely stopped came back between `bring` and the resume in one run of two.
+    Held, the hub stays down as it does for every guest whose host is
+    elsewhere; the outbox is then read through its own API, since the held
+    daemon writes no status. It is continued before anything else, always."""
+    import os
+    import signal
+    from collab.client.operations import Outbox
+    _add_slots(world, {"slot": "late", "agent": "codex", "launch": "on_demand"})
+    daemon, hub = _recorded(world, "daemon"), _recorded(world, "hub")
+    os.kill(daemon.pid, signal.SIGSTOP)
+    held = True
+    try:
+        os.kill(hub.pid, signal.SIGTERM)
+        world.wait(lambda: not hub.alive(), "the hub to exit", 20)
+        said = world.shell("bring", "--slot", "late", "brief: made while the hub was down", home=world.me)
+        text = world.facts["outbox_said"] = said.stdout
+        assert said.returncode != 0, text
+        assert "no answer from the hub" in text, text
+        op = re.search(r"(op_[0-9a-f]{32})", text)
+        assert op, text
+        op = op.group(1)
+        box = Outbox(world.me / "sessions" / world.session)
+        assert box.figures()["queued"] >= 1, box.figures()
+        # PENDING (daemon lane): `collab status --json` gains the same
+        # `operations` figures; assert on it as well once it is on collab-next.
+        assert "late" not in world.marked()
+        back = world.collab("host", "--resume", world.session, "--no-tunnel", "--no-update-check",
+                            home=world.me, timeout=120)
+        assert back.returncode == 0, back.stdout + back.stderr
+    finally:
+        if held:
+            os.kill(daemon.pid, signal.SIGCONT)
+    world.wait(lambda: (m := world.marked().get("late")) and m.get("stamp"), "the late agent", 120)
+    world.wait(lambda: not box.figures()["queued"], "the outbox to drain", 30)
+    slots = [s for s in world.station(world.session).get("slots", []) if s.get("slot") == "late"]
+    assert len(slots) == 1 and slots[0].get("op_id") == op, slots
+    assert len([row for row in world.panes().values() if row["slot"] == "late"]) == 1
+
+
+@pytest.mark.xfail(strict=True, reason=(
+    "PRODUCT: with the hub down, `collab bring` says «no answer from the hub … it may or may not "
+    "have recorded this request; repeat the SAME request with --request …» – but the request is "
+    "on the outbox and this participant's daemon sends it again by itself (launch_cli.py:860-862); "
+    "the line never says it stays queued, so the person is told to do work the machine is doing"))
+def test_13b_the_answer_with_the_hub_down_says_the_request_stays_queued(world):
+    """Catches a person told to repeat a request their daemon will send anyway."""
+    said = world.facts.get("outbox_said", "")
+    assert "stays queued" in said, said
