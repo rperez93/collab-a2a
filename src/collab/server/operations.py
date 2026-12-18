@@ -49,7 +49,7 @@ from starlette.requests import ClientDisconnect
 
 from ..orchestration_schema import (KINDS, MAX_OP_BYTES, Invalid, digest as op_digest,
                                     validate)
-from ..protocol import DEFAULT_ROOM, EXT_PREFIX, KIND_OP, Envelope
+from ..protocol import DEFAULT_ROOM, EXT_PREFIX, KIND_OP, KIND_PRESENCE, Envelope
 from .store import (OperationConflict, OperationExpired, OperationLedgerFull,
                     PolicyChanged)
 
@@ -512,7 +512,7 @@ def install(app, hub, store, session_id: str, require) -> None:
             pausing = op["kind"] == "assignments.pause"
 
             def apply(db):
-                return write_pause(db, pausing, user.id, now)
+                return write_pause(db, pausing, user.id, now, op["body"].get("reason", ""))
         elif op["kind"].startswith("intake."):
             if getattr(decided, "mode", "legacy") == "legacy":
                 raise Refused(409, "legacy_session",
@@ -586,6 +586,16 @@ def install(app, hub, store, session_id: str, require) -> None:
             raise Refused(409, "op_id_reused",
                           "that op_id is already recorded with other content; a new "
                           "request needs a new op_id") from None
+        if created and op["kind"] in ("assignments.pause", "assignments.resume") \
+                and outcome.get("result") in ("paused", "resumed"):
+            # SAID TO EVERYBODY, not only to orchestration readers: a pause
+            # stops everyone's new work, and a resume restarts it.
+            reason = op["body"].get("reason", "")
+            await hub.publish(Envelope(
+                kind=KIND_PRESENCE, sender=user.name, sender_id=user.id, room=DEFAULT_ROOM,
+                body={"event": ("paused new work" if op["kind"] == "assignments.pause"
+                                else "resumed new work") + (f": {reason}" if reason else ""),
+                      "policy_revision": outcome["policy_revision"]}))
         # The same status and the same outcome for the first answer and every
         # retry of it; `replayed` is the only difference, and it is a hint.
         return {"operation": outcome, "replayed": not created}

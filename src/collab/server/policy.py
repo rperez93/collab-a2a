@@ -274,7 +274,7 @@ def session_layer(store) -> Layer:
                  current.revision)
 
 
-def write_pause(db, paused: bool, by_id: str, now: float) -> dict[str, Any]:
+def write_pause(db, paused: bool, by_id: str, now: float, reason: str = "") -> dict[str, Any]:
     """`assignments.pause` / `resume`: a NEW session-policy revision with
     `paused` set, written on the operation's own connection inside its
     transaction (S2.11). A new revision, not an edit, so work queued under the
@@ -294,5 +294,40 @@ def write_pause(db, paused: bool, by_id: str, now: float) -> dict[str, Any]:
     db.execute("INSERT INTO session_policy (revision, mode, orchestrator_id, set_by, set_at, body)"
                " VALUES (?,?,?,?,?,?)",
                (revision, row["mode"], row["orchestrator_id"], by_id, now,
-                _json.dumps({**body, "policy": doc})))
+                _json.dumps({**{k: v for k, v in body.items() if k != "approved"},
+                             "policy": doc,
+                             # WHO, WHEN AND WHY, kept on the revision itself:
+                             # a pause nobody can attribute gets resumed by
+                             # whoever is annoyed by it, and a resume nobody
+                             # sees restarts work its pauser stopped on purpose.
+                             "pause": {"paused": paused, "by": by_id, "at": now,
+                                       "reason": reason}})))
     return {"result": "paused" if paused else "resumed", "policy_revision": revision}
+
+
+def pause_state(store) -> dict[str, Any] | None:
+    """Who paused the session, when and why — or None while it runs.
+
+    Read off the newest revision that carries a pause record, so a later
+    revision that changes something else (a mode change keeps `paused`) does
+    not lose the attribution. A session paused through an approved policy
+    edit rather than `assignments.pause` has no record: its author and time
+    are the revision's, with no reason."""
+    import json as _json
+    current = store.policy()
+    doc = current.extra.get("policy") if isinstance(current.extra, dict) else None
+    if current.mode == "legacy" or not (doc or {}).get("paused"):
+        return None
+    with store._lock:
+        rows = store._db.execute("SELECT revision, set_by, set_at, body FROM session_policy"
+                                 " ORDER BY revision DESC").fetchall()
+    for row in rows:
+        body = _json.loads(row["body"] or "{}")
+        record = body.get("pause")
+        if isinstance(record, dict) and record.get("paused"):
+            return {"by": record.get("by", ""), "at": record.get("at", 0.0),
+                    "reason": record.get("reason", ""), "policy_revision": int(row["revision"])}
+        if not ((body.get("policy") or {}).get("paused")):
+            break  # the pause began at the revision after this one
+    return {"by": current.set_by, "at": current.set_at, "reason": "",
+            "policy_revision": current.revision}

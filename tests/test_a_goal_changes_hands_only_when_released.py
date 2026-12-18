@@ -222,3 +222,30 @@ def test_a_former_holder_cannot_flood_a_goal_with_late_results(client, team, mon
         _ok(_send(client, team["bob"], {**late, "op_id": schema.new_op_id()}))
     _refused(_send(client, team["bob"], {**late, "op_id": schema.new_op_id()}),
              409, "late_evidence_full")
+
+
+def test_everybody_sees_who_paused_new_work_when_and_why(client, team, session):
+    """A pause nobody can attribute gets resumed by whoever it annoys, and a
+    resume nobody sees restarts work its pauser stopped on purpose. So the
+    snapshot names the pauser for every reader, and the room hears both acts
+    — older clients that read no operations included."""
+    old = client.post("/ext/collab/v1/join", json={
+        "protocol_major": 2, "version": "2.0.0", "invite": session["invite"], "name": "olde",
+        "hello": {"machine_id": "m_00000000000000ab"}}).json()
+    look = lambda who: client.get("/ext/collab/v1/snapshot",
+                                  headers=_headers(who["token"])).json()["paused"]
+    assert look(old) is None
+    _ok(_send(client, team["cal"], _op("assignments.pause", {"reason": "prod incident"})))
+    for who in (old, team["ann"]):
+        seen = look(who)
+        assert (seen["by"], seen["reason"]) == (team["cal"]["id"], "prod incident"), seen
+        assert seen["at"] > 0
+    # A later revision that changes something else keeps the attribution.
+    team["store"].set_policy("shared", set_by="test", body={
+        "policy": team["store"].policy().extra["policy"]})
+    assert look(old)["by"] == team["cal"]["id"]
+    _ok(_send(client, team["ann"], _op("assignments.resume", {"reason": "fixed"})))
+    assert look(old) is None
+    said = [e["body"].get("event", "") for e in client.get(
+        "/ext/collab/v1/history?limit=500", headers=_headers(old["token"])).json()["events"]]
+    assert "paused new work: prod incident" in said and "resumed new work: fixed" in said

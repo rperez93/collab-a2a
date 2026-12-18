@@ -23,6 +23,7 @@ from ..protocol import (DEFAULT_ROOM, Envelope, KIND_CHAT, KIND_HELLO,
                         KIND_PRESENCE, bounded_meta, orchestration_marker,
                         public_stats, supports_orchestration)
 from .store import Store
+from .policy import pause_state as _pause_state
 from .auth import RateLimiter
 
 QUEUE_MAXSIZE = 1000
@@ -743,6 +744,9 @@ class Hub:
             # modes. The whole record is GET /policy.
             **(lambda pol: {"policy_revision": pol.revision, "mode": pol.mode,
                             "orchestrator_id": pol.orchestrator_id})(self.store.policy()),
+            # WHO PAUSED NEW WORK, when and why (S2.11) — None while the
+            # session runs. Shown to everybody: a pause stops everyone.
+            "paused": _pause_state(self.store),
             "server_time": time.time(),
             "slow_subscriber_disconnects": self.slow_subscriber_disconnects,
             # WHICH COLLAB THIS HUB RUNS. The hub is its own process, and an
