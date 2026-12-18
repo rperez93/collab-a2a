@@ -91,6 +91,7 @@ def test_a_goal_without_a_ready_intake_is_refused(client, team):
     """The flip: a committed goal needs its intake now."""
     bare = _send(client, team["hal"], _op("goal.set", {"objective": "just do it"}))
     assert bare.status_code == 403 and bare.json()["detail"]["code"] == "no_ready_intake"
+    assert "intake.create" in bare.json()["detail"]["detail"], "the refusal says what to do"
     made = _ok(_send(client, team["ann"], _op("intake.create", {"text": "x"})))
     unready = _send(client, team["hal"], _goal({"id": made["intake_id"], "revision": 1}))
     assert unready.status_code == 409 and unready.json()["detail"]["code"] == "intake_not_ready"

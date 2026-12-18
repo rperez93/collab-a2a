@@ -216,9 +216,13 @@ def check(op: Any, layers: list[Layer], *, counts: dict[str, int] | None = None,
     # calling itself a goal needs the ready intake it came from.
     if kind in GOAL_KINDS and "intake" not in clean \
             and (not committed or INTAKE_REQUIRED_FOR_COMMITTED_GOALS):
+        # WHAT TO DO, not only what is wrong: after the flip a session that
+        # was setting goals directly must not be stranded by a bare code.
         return Verdict(False, "no_ready_intake",
-                       "a goal names the committed ready intake it came from; text "
-                       "relabelled as a goal is not one")
+                       "a goal needs a ready intake: create one with intake.create, let its "
+                       "handler ask (intake.clarify) and mark it ready (intake.ready), then set "
+                       "the goal with intake: {id, revision} and the brief's objective and "
+                       "acceptance unchanged")
     env = narrowest(*layers)
     src = env["sources"]
     if env["paused"] and kind in STARTS_WORK:
