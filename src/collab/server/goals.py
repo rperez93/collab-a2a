@@ -422,8 +422,13 @@ def apply(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float
             return {"goal_id": goal_id, "revision": current, "result": "reported"}
         db.execute("UPDATE goals SET stage=?, updated_at=? WHERE goal_id=?",
                    (body["stage"], now, goal_id))
+        if kind == "goal.ack":
+            return {"goal_id": goal_id, "revision": current, "result": "noted",
+                    "stage": body["stage"]}
+        from .report_budget import spend
         return {"goal_id": goal_id, "revision": current, "result": "noted",
-                "stage": body["stage"]}
+                "stage": body["stage"],
+                **spend(db, kind, f"goal:{goal_id}:{current}", body["stage"])}
 
     if kind == "goal.verify":
         if row["state"] != "reported":

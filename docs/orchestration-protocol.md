@@ -270,6 +270,17 @@ is not a path: the sender does not know, and may not choose, where work happens.
 - **A cancel with work under way.** If the holder had reported `started`, `working` or `blocked`, the cancel leaves its assignment **unresolved**. It stays unresolved until the holder reports how the work ended: `goal.progress` with `stopped`, `finished_anyway` or `uncertain`, on the revision it was working. That report is accepted after the cancel and answered `reconciled`. A cancel before any work simply ends the assignment.
 - **Verification is per revision.** A report made against an older revision cannot be verified as the current one: a revision clears the report, and a `goal.verify` naming the old revision is refused `stale_revision`.
 
+### When reports flood
+
+Each subject writes at most 256 report events: a goal revision for `goal.progress`, a request for `launch.status` and `wake.status`.
+
+- Past that, a report is still applied, so the goal's stage still moves. It is answered `noted_quietly` and writes no event.
+- The 256th event carries `outcome.notice` («further reports on this subject are recorded without events»), so the log says why it went quiet.
+- A report that ends something is always written, however many came before it:
+  - for goal progress: `stopped`, `finished_anyway` or `uncertain`;
+  - for status reports: `joined`, `failed`, `uncertain`, `unavailable` or `needs_local_action`.
+- A new goal revision starts a new count.
+
 ### Pausing the session
 
 `assignments.pause` and `assignments.resume` (`body.reason`) write a **new** session-policy revision with `paused` set:

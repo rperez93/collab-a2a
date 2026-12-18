@@ -59,6 +59,31 @@ def add_parser(sub: Any, add_session_flag: Any, func: Any) -> None:
     g.set_defaults(func=func)
 
 
+def add_pause_parsers(sub: Any, add_session_flag: Any, func: Any) -> None:
+    """`collab pause "reason"` and `collab resume ["reason"]`: the session-wide
+    pause (S2.11). The reason is REQUIRED to pause — everybody's dashboard
+    shows «paused by X: reason», and a pause nobody can explain is the one
+    that gets resumed by whoever it annoys."""
+    pause = sub.add_parser("pause", help="stop new work across the session (running work,"
+                                         " reports and verification go on)")
+    pause.add_argument("reason", help="why: everybody sees it beside your name")
+    resume = sub.add_parser("resume", help="let new work start again")
+    resume.add_argument("reason", nargs="?", default="")
+    for p, action in ((pause, "pause"), (resume, "resume")):
+        add_session_flag(p)
+        p.set_defaults(func=func, pause_action=action)
+
+
+def run_pause(args: Any, profile: Any) -> int:
+    from .cli import fail, ok
+    reason = (args.reason or "").strip()
+    if args.pause_action == "pause" and not reason:
+        fail("say why: everybody's dashboard shows the reason beside your name")
+        return 1
+    return _submit(profile, _op(f"assignments.{args.pause_action}",
+                                {"reason": reason} if reason else {}), ok, fail)
+
+
 def run(args: Any, profile: Any) -> int:
     from .cli import _client, dim, fail, ok
     from .client.hub_client import HubError, OpRefused
@@ -162,6 +187,11 @@ def _submit(profile: Any, op: dict[str, Any], ok, fail) -> int:
 
 def _said(op: dict[str, Any], done: dict[str, Any]) -> str:
     result, goal = done.get("result", "recorded"), done.get("goal_id") or op["body"].get("goal_id")
+    if op["kind"].startswith("assignments."):
+        return {"paused": "new work is paused for everybody", "resumed": "new work may start again",
+                "already_paused": "the session was already paused",
+                "already_running": "the session was not paused"}.get(
+                    result, result) + f" (policy revision {done.get('policy_revision', '?')})"
     if result == "conflict":
         return (f"{goal} changed while you decided: your edit is kept aside as "
                 f"{done.get('proposal_id')} for its author to see")

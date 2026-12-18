@@ -189,7 +189,7 @@ class Hub:
         async with self._publish_lock:
             outcome, created = await asyncio.to_thread(
                 self.store.append_operation, env, **record)
-            if created:
+            if created and env.seq:      # a quiet report has no event to deliver
                 await self._deliver(env)
         return outcome, created
 

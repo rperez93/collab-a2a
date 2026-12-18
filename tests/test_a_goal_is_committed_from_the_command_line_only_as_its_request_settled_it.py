@@ -40,6 +40,8 @@ def world(live_server, monkeypatch, tmp_path):
         profile = SimpleNamespace(name=who, participant_id=people[who].id, session_id="s_test",
                                   dir=tmp_path / who, orchestration=None)
         profile.dir.mkdir(exist_ok=True)
+        if "pause_action" in args:
+            return goal_cli.run_pause(SimpleNamespace(**args), profile)
         return goal_cli.run(SimpleNamespace(**args), profile)
 
     def op(who, kind, body, **extra):
@@ -135,3 +137,23 @@ def test_the_parser_takes_no_objective(world):
         parser.parse_args(["goal", "set", "--objective", "anything"])
     parsed = parser.parse_args(["goal", "set", "--intake", "in_1", "--to", "cal"])
     assert (parsed.intake, parsed.to) == ("in_1", "cal")
+
+
+def test_pause_needs_a_reason_and_resume_clears_it(world, capsys):
+    assert world.run("cal", pause_action="pause", reason="  ") == 1
+    assert world.store.policy().extra.get("policy", {}).get("paused") is not True
+    assert world.run("cal", pause_action="pause", reason="prod incident") == 0
+    assert "paused for everybody" in capsys.readouterr().out
+    from collab.server.policy import pause_state
+    assert pause_state(world.store)["reason"] == "prod incident"
+    assert world.run("ann", pause_action="resume", reason="") == 0
+    assert pause_state(world.store) is None
+
+
+def test_the_pause_parsers_take_a_reason(world):
+    parser = argparse.ArgumentParser()
+    goal_cli.add_pause_parsers(parser.add_subparsers(), lambda p: None, func=None)
+    assert parser.parse_args(["pause", "the deploy is broken"]).reason == "the deploy is broken"
+    with pytest.raises(SystemExit):
+        parser.parse_args(["pause"])
+    assert parser.parse_args(["resume"]).pause_action == "resume"

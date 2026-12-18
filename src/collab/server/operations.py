@@ -506,7 +506,14 @@ def install(app, hub, store, session_id: str, require) -> None:
             peer = await asyncio.to_thread(store.participant_by_id, peer_id)
             env.to_id, env.to = (peer.id, peer.name) if peer else (user.id, user.name)
         apply = None
-        if op["kind"] in ("assignments.pause", "assignments.resume"):
+        if op["kind"] in STATUSES:
+            # A STATUS FLOOD GOES QUIET after its budget, an ending never does
+            # (`report_budget`).
+            from .report_budget import spend
+
+            def apply(db):
+                return spend(db, op["kind"], f"op:{op['body']['of']}", op["body"]["state"])
+        elif op["kind"] in ("assignments.pause", "assignments.resume"):
             # SESSION-WIDE PAUSE (S2.11): the policy record's `paused`, the
             # writer it lacked. Who may: the matrix row — anyone in shared
             # mode, the orchestrator in single.

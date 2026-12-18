@@ -507,6 +507,7 @@ class Store:
             # imported here, at first use, because that module imports this one.
             from .goals import SCHEMA as GOALS_SCHEMA
             from .intake import SCHEMA as INTAKE_SCHEMA
+            from .report_budget import SCHEMA as REPORT_BUDGET_SCHEMA
             # A goal_revisions table from a development build before digests
             # were stored gets the column first, or the index below fails.
             if "goal_revisions" in {r[0] for r in self._db.execute(
@@ -514,7 +515,7 @@ class Store:
                     "digest" not in self._columns("goal_revisions"):
                 self._db.execute("ALTER TABLE goal_revisions ADD COLUMN digest TEXT NOT NULL DEFAULT ''")
             self._db.executescript(SCHEMA + skill_approval_policy.SCHEMA + GOALS_SCHEMA
-                                   + INTAKE_SCHEMA)
+                                   + INTAKE_SCHEMA + REPORT_BUDGET_SCHEMA)
             # WAL before the migration, not after: the back-fills below are DML,
             # sqlite3 opens an implicit transaction for them, and journal_mode
             # cannot change inside one.  Run after, the pragma quietly does
@@ -1024,7 +1025,15 @@ class Store:
                     env.to_id, env.to = other["against_id"], other["name"] or other["against_id"]
                     db.execute("UPDATE events SET recipient_id=?, recipient=? WHERE seq=?",
                                (env.to_id, env.to, seq))
-            if apply is not None:
+            if outcome.get("result") == "noted_quietly":
+                # PAST THE REPORT BUDGET (`report_budget`): applied, answered,
+                # kept in the ledger for retries — and NO EVENT. The row this
+                # transaction wrote goes, and the ledger points at none, so a
+                # seq SQLite reuses for the next event is never taken for it.
+                db.execute("DELETE FROM events WHERE seq=?", (seq,))
+                outcome["seq"] = 0
+                env.seq = 0
+            elif apply is not None:
                 # WHAT HAPPENED, IN THE EVENT. The event was written before
                 # `apply` ran, so it carried only the request — and a reader of
                 # the feed could not tell a committed revision from a conflict
@@ -1033,13 +1042,14 @@ class Store:
                 # delivered one and the ledger's outcome all say the same.
                 env.body = {**(env.body or {}), "outcome": {
                     k: outcome[k] for k in ("result", "goal_id", "revision", "proposal_id",
-                                            "by", "stage", "policy_revision") if k in outcome}}
+                                            "by", "stage", "policy_revision", "notice")
+                    if k in outcome}}
                 db.execute("UPDATE events SET payload=? WHERE seq=?",
                            (json.dumps(env.to_dict()), seq))
             db.execute(
                 "INSERT INTO operations (op_id, issuer_id, kind, digest, payload, seq,"
                 " machine_id, created_at, expires_at, outcome) VALUES (?,?,?,?,?,?,?,?,?,?)",
-                (op_id, issuer_id, op["kind"], digest, "", seq,
+                (op_id, issuer_id, op["kind"], digest, "", outcome["seq"],
                  owner.get("machine", ""), now, expires_at, json.dumps(outcome)))
             return outcome
 
