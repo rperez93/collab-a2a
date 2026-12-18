@@ -249,3 +249,27 @@ def test_everybody_sees_who_paused_new_work_when_and_why(client, team, session):
     said = [e["body"].get("event", "") for e in client.get(
         "/ext/collab/v1/history?limit=500", headers=_headers(old["token"])).json()["events"]]
     assert "paused new work: prod incident" in said and "resumed new work: fixed" in said
+
+
+def test_a_holder_who_released_a_goal_no_longer_reports_on_it(client, team):
+    """Before anybody else takes it, a released goal's former holder could
+    still complete it as though it held the work."""
+    goal = _assign(client, team, "bob")
+    _ok(_send(client, team["bob"], _op("goal.release", {"goal_id": goal, "revision": 1})))
+    late = _ok(_send(client, team["bob"], _op("goal.complete", {
+        "goal_id": goal, "revision": 1, "evidence": [{"id": "e1", "kind": "test", "result": "passed"}]})))
+    assert late["result"] == "late_evidence"
+    with team["store"]._lock:
+        state = team["store"]._db.execute("SELECT state FROM goals WHERE goal_id=?",
+                                          (goal,)).fetchone()[0]
+    assert state == "active", "the report did not land on the goal"
+
+
+def test_a_released_goal_may_be_given_back_to_its_former_holder(client, team):
+    goal = _assign(client, team, "bob")
+    _ok(_send(client, team["bob"], _op("goal.release", {"goal_id": goal, "revision": 1})))
+    _ok(_move(client, team, goal, 1, "bob"))
+    assert _assignments(team, goal)[-1][1:] == (team["bob"]["id"], "active")
+    noted = _ok(_send(client, team["bob"], _op("goal.progress",
+                                               {"goal_id": goal, "revision": 2, "stage": "working"})))
+    assert noted["result"] == "noted"

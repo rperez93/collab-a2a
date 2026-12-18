@@ -51,6 +51,9 @@ def room(client, session):
     task = _post(client, bob, "/ext/collab/v1/tasks",
                  {"action": "propose", "title": f"build {CANARY}", "room": "secret"})["task"]
     _post(client, carol, "/ext/collab/v1/tasks", {"action": "claim", "id": task["id"]})
+    # A handoff is a timeline row (M5.1): its title carries the canary into
+    # the memory routes, which must keep it as private as the room.
+    _post(client, carol, "/ext/collab/v1/tasks", {"action": "handoff", "id": task["id"], "to": "bob"})
     _post(client, carol, "/ext/collab/v1/comments",
           {"subject": "task", "id": task["id"], "text": f"note {CANARY}"})
     up = client.post("/ext/collab/v1/files", headers=_headers(bob["token"]),
@@ -66,7 +69,8 @@ GET_ROUTES = ["/ext/collab/v1/history", "/ext/collab/v1/replay?after=0", "/ext/c
               "/ext/collab/v1/projects", "/ext/collab/v1/batch", "/ext/collab/v1/files?all=true",
               "/ext/collab/v1/participant-skills", "/ext/collab/v1/capabilities",
               "/ext/collab/v1/policy", "/ext/collab/v1/shared-skills", "/ext/collab/v1/ops/feed?after=0",
-              "/ext/collab/v1/intakes"]
+              "/ext/collab/v1/intakes", "/ext/collab/v1/memory/timeline",
+              "/ext/collab/v1/memory/summary"]
 
 
 def _every_get_says(client, who, room) -> str:

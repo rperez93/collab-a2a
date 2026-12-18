@@ -107,6 +107,28 @@ participant namespace. It survives listener restarts and saved-session resume;
 fresh sessions have no marker. It carries no credentials and is read on each
 ownership check, so a running process drops its old owner and stop timer.
 
+## Session memory
+
+The hub's database (`hub.db`) also holds the session's **timeline**. The timeline is one short row for each decision-bearing event:
+- a goal set, revised, cancelled, reported, verified or released;
+- a progress stage that changed, and every ending;
+- a pause;
+- a launch or wake and how it ended;
+- a request made ready;
+- a task handed off.
+
+**What a row holds.** Each row holds only pointers and short fields: ids, states, and a goal's committed objective or a task's title cut to 200 characters. It never holds a request's own words, its questions or its answers.
+
+**Who can read it.** A row is shown only to whoever may read the event it came from, checked at the time of reading. Removal from a private room therefore takes effect immediately.
+
+**Size and limits.**
+- A row takes about 170 bytes with its index.
+- At 50,000 rows the timeline stops growing and says how far its record goes. It never discards older rows.
+
+**Summaries.** Summaries of the timeline are a cache. They may be deleted at any time and are rebuilt identically.
+
+**Deletion.** Both the timeline and its summaries live in the session's database, and `collab kill --purge` removes them with it.
+
 ## Resume a saved session
 
 `collab sessions` lists saved host **and guest** sessions in the selected

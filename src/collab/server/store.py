@@ -508,6 +508,7 @@ class Store:
             from .goals import SCHEMA as GOALS_SCHEMA
             from .intake import SCHEMA as INTAKE_SCHEMA
             from .report_budget import SCHEMA as REPORT_BUDGET_SCHEMA
+            from .memory import SCHEMA as MEMORY_SCHEMA
             # A goal_revisions table from a development build before digests
             # were stored gets the column first, or the index below fails.
             if "goal_revisions" in {r[0] for r in self._db.execute(
@@ -515,7 +516,8 @@ class Store:
                     "digest" not in self._columns("goal_revisions"):
                 self._db.execute("ALTER TABLE goal_revisions ADD COLUMN digest TEXT NOT NULL DEFAULT ''")
             self._db.executescript(SCHEMA + skill_approval_policy.SCHEMA + GOALS_SCHEMA
-                                   + INTAKE_SCHEMA + REPORT_BUDGET_SCHEMA)
+                                   + INTAKE_SCHEMA + REPORT_BUDGET_SCHEMA
+                                   + MEMORY_SCHEMA)
             # WAL before the migration, not after: the back-fills below are DML,
             # sqlite3 opens an implicit transaction for them, and journal_mode
             # cannot change inside one.  Run after, the pragma quietly does

@@ -308,7 +308,8 @@ def apply(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float
         _check_target(db, op)
         wanted = (op.get("target") or {}).get("participant")
         held = _assignment(db, goal_id)
-        if wanted and (held is None or held["assignee_id"] != wanted):
+        if wanted and (held is None or held["assignee_id"] != wanted
+                       or held["state"] != "active"):
             # TRANSFER ONLY AFTER RELEASE (4.3, 4.4: silence never authorises
             # a second writer). The holder released it, or was removed — in M2
             # the one confirmed end of write authority.
@@ -357,7 +358,8 @@ def apply(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float
                     "proposal_id": proposal}
         _commit(db, goal_id, current + 1, "active", new, author_id=issuer_id,
                 op_id=op["op_id"], now=now, reported_by="")
-        if wanted and (held is None or held["assignee_id"] != wanted):
+        if wanted and (held is None or held["assignee_id"] != wanted
+                       or held["state"] != "active"):
             _assign(db, goal_id, wanted, current + 1, now)
         for eid in dict.fromkeys(cited):
             db.execute("INSERT OR IGNORE INTO goal_evidence (goal_id, evidence_id, revision)"
@@ -368,7 +370,12 @@ def apply(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float
     held = _assignment(db, goal_id)
 
     if kind in ("goal.ack", "goal.progress", "goal.complete", "goal.release"):
-        if issuer_id != owner:
+        # A HOLDER WHO RELEASED THE GOAL HAS LET GO of it, even before anyone
+        # else takes it: its later report is a former holder's, kept as
+        # evidence, not applied as though it still held the work.
+        let_go = (held is not None and held["state"] == "released"
+                  and held["assignee_id"] == issuer_id)
+        if issuer_id != owner or (let_go and kind != "goal.release"):
             former = db.execute("SELECT generation FROM goal_assignments WHERE goal_id=? AND"
                                 " assignee_id=? ORDER BY generation DESC LIMIT 1",
                                 (goal_id, issuer_id)).fetchone()
@@ -473,19 +480,30 @@ def read(store, goal_id: str, viewer_id: str) -> dict[str, Any] | None:
     audience — and an older client that negotiated no operations would read
     through this route what the feed withholds from it."""
     from ..protocol import KIND_OP
+    from .memory import catch_up
+    catch_up(store)
     with store._lock:
         row = store._db.execute("SELECT * FROM goals WHERE goal_id=?", (goal_id,)).fetchone()
         first = store._db.execute("SELECT op_id FROM goal_revisions WHERE goal_id=? AND"
                                   " revision=1", (goal_id,)).fetchone()
         if row is None or first is None:
             return None
-        # By the op id inside the payload: the operations row that maps it to
-        # a sequence number is pruned after two hours, the event never is.
-        # A goal's id is unique, a 32-hex op id more so; the JSON check below
-        # makes a substring match in some other event's text harmless.
-        candidates = store._db.execute(
-            "SELECT seq, kind, room, recipient_id, sender_id, payload FROM events"
-            " WHERE kind=? AND instr(payload, ?) > 0", (KIND_OP, first["op_id"])).fetchall()
+        # THE SETTING EVENT, by its timeline row (M5.1): one indexed lookup.
+        # Scanning the log for the op id held the store lock 32 ms on a
+        # 100,000-event log — on an unthrottled GET, stalling live delivery.
+        # The scan stays only for a goal the timeline could not hold (it
+        # stopped at its cap); the operations row that maps an op id to a seq
+        # is pruned after two hours, the event never is.
+        located = store._db.execute("SELECT seq FROM timeline WHERE subject=? AND"
+                                    " kind='goal.set' LIMIT 1", (goal_id,)).fetchone()
+        if located is not None:
+            candidates = store._db.execute(
+                "SELECT seq, kind, room, recipient_id, sender_id, payload FROM events"
+                " WHERE seq=?", (located[0],)).fetchall()
+        else:
+            candidates = store._db.execute(
+                "SELECT seq, kind, room, recipient_id, sender_id, payload FROM events"
+                " WHERE kind=? AND instr(payload, ?) > 0", (KIND_OP, first["op_id"])).fetchall()
         held = _assignment(store._db, goal_id)
         late = store._db.execute("SELECT COUNT(*) FROM goal_late_results WHERE goal_id=?",
                                  (goal_id,)).fetchone()[0]

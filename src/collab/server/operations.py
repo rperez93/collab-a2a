@@ -392,6 +392,33 @@ def install(app, hub, store, session_id: str, require) -> None:
             raise Refused(404, "unknown_goal", "no goal you can read by that id")
         return {"goal": found}
 
+    @app.get(f"{EXT_PREFIX}/memory/timeline", tags=["collab"])
+    async def memory_timeline(request: Request) -> dict[str, Any]:
+        """The session's timeline (M5.1), as far as this reader may read it
+        now: decisions, assignments, endings, handoffs — pointers and short
+        fields, each row checked through `_reader` against its source event."""
+        user = require(request)
+        from . import memory
+        try:
+            after = int(request.query_params.get("after", "0"))
+            limit = int(request.query_params.get("limit", "200"))
+        except ValueError:
+            raise Refused(400, "invalid_cursor", "after and limit are whole numbers") from None
+        if after < 0 or not 1 <= limit <= 1000:
+            raise Refused(400, "invalid_cursor", "after ≥ 0, limit 1 to 1000")
+        return await asyncio.to_thread(memory.timeline, store, user.id, after=after, limit=limit)
+
+    @app.get(f"{EXT_PREFIX}/memory/summary", tags=["collab"])
+    async def memory_summary(request: Request) -> dict[str, Any]:
+        """A summary of the session, or of one goal (`scope=goal:<id>`): a
+        cache over the timeline, per reader, rebuilt the same if deleted."""
+        user = require(request)
+        from . import memory
+        scope = request.query_params.get("scope", "session")[:80]
+        if scope != "session" and not scope.startswith("goal:"):
+            raise Refused(400, "invalid_scope", "scope is session or goal:<id>")
+        return await asyncio.to_thread(memory.summary, store, user.id, scope)
+
     @app.delete(f"{EXT_PREFIX}/proposals/{{proposal_id}}", tags=["collab"])
     async def withdraw_proposal(request: Request, proposal_id: str) -> dict[str, Any]:
         """Withdraw a kept-aside goal edit: its sender or the author it collided with."""
