@@ -788,6 +788,27 @@ def _with_policy(profile: Any, op: dict[str, Any]) -> dict[str, Any]:
     return op
 
 
+def _not_negotiated(profile: Any, op: dict[str, Any]) -> str:
+    """Why the hub would refuse `op` for its contract version or kind, or "".
+
+    Only what this profile was TOLD at join (S2.10); a profile that was told
+    nothing is not checked, and the hub's answer is final either way.
+    """
+    negotiated = getattr(profile, "orchestration", None)
+    if type(negotiated) is not int:
+        return ""
+    version = op.get("v", 1)
+    if type(version) is int and version > negotiated:
+        return (f"not sent: this request is operations contract {version}, and the hub agreed "
+                f"{negotiated} with this client at join (version_not_negotiated) – rejoin with a "
+                "collab both sides read")
+    kinds = getattr(profile, "orchestration_kinds", None)
+    if isinstance(kinds, list) and kinds and op.get("kind") not in kinds:
+        return (f"not sent: this hub does not run {op.get('kind')} requests (it runs "
+                f"{', '.join(sorted(kinds))[:200]})")
+    return ""
+
+
 def _send_from_outbox(profile: Any, box: Any, op_id: str) -> dict[str, Any]:
     """This command's one attempt at an op in the outbox.
 
@@ -839,6 +860,13 @@ def request(profile: Any, op: dict[str, Any], *, station: Any = None, terminal: 
     # participant's daemon sends it again — the same op_id — if it got none.
     # A full outbox is said, with what waits and for how long, and nothing is
     # dropped; the command exits non-zero.
+    refusal = _not_negotiated(profile, op)
+    if refusal:
+        # Refused HERE, before it is queued: the hub would answer 409
+        # `version_not_negotiated` or refuse a kind it does not run, and an op
+        # in the outbox the hub will never take only waits to be refused.
+        submitted(op, began, "failed", error_class="denied")
+        return "refused", f"{refusal}   {tag}"
     box = operations.Outbox(profile.dir)
     try:
         row = box.enqueue(op)

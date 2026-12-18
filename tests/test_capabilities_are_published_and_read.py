@@ -136,3 +136,19 @@ def test_a_cache_ahead_of_the_hub_reads_the_room_again_from_zero(live_server, tm
     names = {e["name"] for e in result["participants"].values()}
     assert "survivor" in names and "ghost" not in names
     assert result["roster_rev"] < 10_000
+
+
+def test_a_joined_profile_keeps_what_the_hub_negotiated(live_server, tmp_path, monkeypatch):
+    """S2.10: the join answer's `orchestration` is kept on the profile, so a
+    request the hub would not take is refused before it is queued."""
+    from collab import orchestration_schema as schema
+    from collab.client import onboard
+    from collab.config import SessionProfile
+    from collab.protocol import ORCHESTRATION_VERSION
+    monkeypatch.setenv("COLLAB_HOME", str(tmp_path / "negotiating"))
+    profile, _, _ = onboard.join_session(f"{live_server['base']}#{live_server['invite']}",
+                                         name="negotiating", start_daemon=False)
+    saved = SessionProfile.load_from(profile.dir)
+    assert saved.orchestration == ORCHESTRATION_VERSION
+    assert "launch.request" in saved.orchestration_kinds
+    assert set(saved.orchestration_kinds) == set(schema.ENABLED)

@@ -3037,6 +3037,12 @@ class SessionProfile:
     #: does not, so it is what the daemon uses to recognise itself.
     participant_id: str = ""
     working_path: str = ""
+    #: The operations contract version the hub NEGOTIATED with this client at
+    #: join (S2.10), and the operation kinds that hub executes. None: not known
+    #: — a profile from before S2.10, or a host, whose hub is its own — and
+    #: then nothing is checked here; the hub's answer is final either way.
+    orchestration: int | None = None
+    orchestration_kinds: list[str] | None = None
 
     #: Fields the HUB decides and this machine then prints. `host_name` is
     #: taken from the session snapshot and `name` is whatever the hub finally

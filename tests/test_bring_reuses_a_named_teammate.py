@@ -480,3 +480,26 @@ def test_a_request_the_hub_deferred_stays_queued_and_says_when(world):
     world.hub.answer = OpDeferred(45)
     state, said = bring(world)
     assert state == "deferred" and "45 s" in said and world.station.executed == []
+
+
+@pytest.mark.parametrize("negotiated, kinds, said", [
+    (0, ["launch.request"], "version_not_negotiated"),
+    (1, ["wake.request"], "does not run launch.request"),
+])
+def test_a_request_the_hub_did_not_agree_to_is_refused_here_and_never_queued(
+        world, monkeypatch, negotiated, kinds, said):
+    """S2.10: what the hub negotiated at join is checked before the outbox;
+    the hub's own answer stays final for a profile that was told nothing."""
+    from collab.client import operations
+    monkeypatch.setattr(PROFILE, "orchestration", negotiated, raising=False)
+    monkeypatch.setattr(PROFILE, "orchestration_kinds", kinds, raising=False)
+    state, text = bring(world)
+    assert state == "refused" and said in text
+    assert world.hub.ops == [] and world.station.executed == []
+    assert operations.Outbox(PROFILE.dir).figures()["queued"] == 0
+
+
+def test_a_profile_told_nothing_is_not_checked_here(world, monkeypatch):
+    monkeypatch.setattr(PROFILE, "orchestration", None, raising=False)
+    state, _ = bring(world)
+    assert state in launch_cli.GOING and len(world.hub.ops) == 1

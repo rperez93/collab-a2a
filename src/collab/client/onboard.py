@@ -209,6 +209,15 @@ def join_session(
         participant_id=result.get("id", ""),
         working_path=str(Path(cwd or Path.cwd()).resolve()),
     )
+    negotiated = result.get("orchestration") if isinstance(result.get("orchestration"), dict) else {}
+    if type(negotiated.get("negotiated")) is int and 0 <= negotiated["negotiated"] <= 1000:
+        # S2.10: what this client will be served in, kept so a request in a
+        # contract or kind the hub does not run is refused here, with a clear
+        # sentence, before it is queued. The hub's own answer stays final.
+        profile.orchestration = negotiated["negotiated"]
+        kinds = negotiated.get("kinds")
+        if isinstance(kinds, list):
+            profile.orchestration_kinds = [k for k in kinds if isinstance(k, str) and len(k) <= 64][:64]
     profile.save()
     if not follow:
         ownership.keep(profile.dir)
