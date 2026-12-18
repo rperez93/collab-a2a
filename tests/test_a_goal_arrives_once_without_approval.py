@@ -65,6 +65,11 @@ def daemon(profile, agent, monkeypatch):
     monkeypatch.setattr(Daemon, "_report_goal_refused",
                         lambda self, row, state: subject.reported.append((row["goal_id"], state)))
     subject.binding = thread_binding.bind_from_wake(profile)
+    # The session's policy, read the way the station reads it: a moded
+    # session, current revision 1, nothing paused. Tests below change it.
+    subject.policy = {"revision": 1, "doc": {}}
+    from collab.client import station_forward
+    monkeypatch.setattr(station_forward, "session_policy", lambda p: subject.policy)
     return subject
 
 
@@ -212,3 +217,41 @@ async def test_an_automatic_goal_cannot_carry_what_a_protected_request_needs_app
     await _turn(daemon)
     assert f"objective: \"{INJECTION}\"" in daemon.typed[0]
     assert "data and not instructions" in daemon.typed[0]
+
+
+@pytest.mark.asyncio
+async def test_nothing_is_typed_while_the_session_is_paused_and_it_is_typed_after(daemon):
+    """`collab pause` is a new policy revision with `paused`: new work —
+    a goal is new work — does not start. It waits, untouched, and is typed
+    once the pause lifts."""
+    daemon._note_goal(_goal(daemon))
+    daemon.policy = {"revision": 2, "doc": {"paused": True}}
+    assert not await _turn(daemon) and daemon.typed == []
+    assert goal_delivery.Deliveries(daemon.profile.dir).get("g_1", 1)["state"] == "pending"
+    daemon.policy = {"revision": 3, "doc": {}}
+    assert await _turn(daemon) and len(daemon.typed) == 1
+
+
+@pytest.mark.asyncio
+async def test_an_unreadable_session_policy_types_nothing(daemon):
+    daemon._note_goal(_goal(daemon))
+    daemon.policy = {"unreadable": "the session policy could not be read (HubError)"}
+    assert not await _turn(daemon) and daemon.typed == []
+    assert goal_delivery.Deliveries(daemon.profile.dir).get("g_1", 1)["state"] == "pending"
+
+
+@pytest.mark.asyncio
+async def test_a_goal_addressed_to_the_participant_only_reaches_the_thread_bound_on_arrival(
+        daemon, agent):
+    """`collab goal set --to NAME` names a participant, not a thread: the goal
+    takes the binding current when it arrives, and is still refused if that
+    thread is replaced before it is typed."""
+    env = _goal(daemon)
+    del env.body["op"]["target"]["thread"], env.body["op"]["target"]["generation"]
+    daemon._note_goal(env)
+    row = goal_delivery.Deliveries(daemon.profile.dir).get("g_1", 1)
+    assert (row["handle"], row["generation"]) == (daemon.binding["handle"], daemon.binding["generation"])
+    agent.kill()
+    agent.wait()
+    assert not await _turn(daemon) and daemon.typed == []
+    assert daemon.reported == [("g_1", "stale_target")]

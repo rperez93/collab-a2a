@@ -156,7 +156,15 @@ def from_event(profile: Any, env: Any, outcome: Any = None) -> bool:
     if target.get("participant") != getattr(profile, "participant_id", None):
         return False
     bound = thread_binding.load(profile)
-    if not bound or target.get("thread") != bound["handle"]:
+    if not bound:
+        return False
+    if "thread" not in target:
+        # ADDRESSED TO US, NOT TO A THREAD: `collab goal set --to NAME` names
+        # the participant only. The thread is the one bound when the goal
+        # ARRIVES — still revalidated at the moment of typing, so an agent
+        # replaced between arrival and typing is refused all the same.
+        target = {**target, "thread": bound["handle"], "generation": bound["generation"]}
+    elif target.get("thread") != bound["handle"]:
         return False
     intake = op.get("intake")
     if not isinstance(intake, dict):

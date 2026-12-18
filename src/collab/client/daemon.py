@@ -522,6 +522,20 @@ class Daemon:
         if not rows:
             return False
         row = rows[0]
+        # THE SESSION'S POLICY, NOW (S2.9): session, consent and this
+        # machine's own layers, narrowest winning. A PAUSED session starts no
+        # new work — a goal is new work — so it stays pending and is typed when
+        # the pause lifts; an unreadable layer likewise waits. Any other «no»
+        # (consent withdrawn, a local refusal) refuses it, reported.
+        verdict = await asyncio.to_thread(self._goal_policy, row)
+        if not verdict:
+            if verdict.code in ("paused", "layer_unreadable"):
+                self._wake_note = f"a goal waits: {verdict.code}"
+                return False
+            await asyncio.to_thread(box.move, row["goal_id"], row["revision"], frm="pending",
+                                    to="refused", reason=f"{verdict.code}: {verdict.reason}")
+            await asyncio.to_thread(self._report_goal_refused, row, verdict.code)
+            return False
         from . import thread_binding
         state, why = await asyncio.to_thread(thread_binding.revalidate, self.profile,
                                              row["handle"], int(row["generation"]))
@@ -556,6 +570,21 @@ class Daemon:
         self._waking_batch = None
         self._waking = asyncio.create_task(deliver())
         return True
+
+    def _goal_policy(self, row: dict):
+        """The three-layer verdict on starting this goal here, now. Never raises."""
+        from . import station_ipc
+        from .execution_policy import check_dispatch
+        from .station_forward import session_policy
+        brief = json.loads(row["brief"])
+        from .. import orchestration_schema as schema
+        op = {"op_id": schema.new_op_id(), "kind": "goal.set", "session": self.profile.session_id,
+              "body": {"objective": brief.get("objective") or "",
+                       "acceptance": brief.get("acceptance") or []},
+              "intake": json.loads(row["intake"])}
+        return check_dispatch(op, profile_dir=self.profile.dir,
+                              station_dir=station_ipc.station_dir(self.profile.session_id, create=False),
+                              session_policy=session_policy(self.profile))
 
     def _report_goal_refused(self, row: dict, state: str) -> None:
         """A goal refused at delivery: `goal.progress` stage `stopped`, its class."""
