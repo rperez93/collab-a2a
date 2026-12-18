@@ -117,8 +117,9 @@ sys.exit(3)
 
 #: A reasoner whose behaviour a case switches mid-world, by writing `fail` or
 #: `answer` into `<stubs>/reasoner/mode`. Failing, it is FAILING_REASONER.
-#: Answering, it speaks only the codex adapter's contract – the structured
-#: result written to the path after `--output-last-message` – and replies to
+#: Answering, it speaks the codex adapter's contract – the structured result
+#: written to the path after `--output-last-message` – or, run as `claude`,
+#: that adapter's: one result record on stdout. It replies to
 #: each peer event it was handed with «worker-answer:<the event's text>», so a
 #: case can tell which messages a recovered worker answered.
 SWITCHED_REASONER = r"""#!{python}
@@ -126,7 +127,8 @@ import json, sys
 from pathlib import Path
 mode = (Path(__file__).parent / "mode").read_text().strip() if (Path(__file__).parent / "mode").exists() else "fail"
 data = sys.stdin.read()
-if mode != "answer" or "--output-last-message" not in sys.argv:
+CLAUDE = Path(sys.argv[0]).name == "claude"
+if mode != "answer" or ("--output-last-message" not in sys.argv and not CLAUDE):
     sys.stderr.write("stub reasoner: failing as told\\n")
     sys.exit(3)
 try:
@@ -148,8 +150,13 @@ try:
         text = str(event.get("text") or "")
         if sender and text:
             replies.append({{"to": sender, "text": "worker-answer:" + text[:60], "room": ""}})
-    out = Path(sys.argv[sys.argv.index("--output-last-message") + 1])
-    out.write_text(json.dumps({{"summary": "answered", "replies": replies[:8], "escalations": []}}))
+    result = {{"summary": "answered", "replies": replies[:8], "escalations": []}}
+    if CLAUDE:
+        # The claude adapter's contract: one result record on stdout.
+        print(json.dumps({{"type": "result", "is_error": False, "structured_output": result}}))
+    else:
+        out = Path(sys.argv[sys.argv.index("--output-last-message") + 1])
+        out.write_text(json.dumps(result))
 except Exception:
     import traceback
     with open(Path(__file__).parent / "errors.log", "a") as log:

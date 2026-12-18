@@ -525,8 +525,14 @@ def test_13_a_request_made_while_the_hub_is_down_waits_and_runs_once_when_it_is_
         op = op.group(1)
         box = Outbox(world.me / "sessions" / world.session)
         assert box.figures()["queued"] >= 1, box.figures()
-        # PENDING (daemon lane): `collab status --json` gains the same
-        # `operations` figures; assert on it as well once it is on collab-next.
+        # AND WHERE A PERSON LOOKS: `collab status`, read straight from the
+        # outbox file, so it answers with the daemon held and the hub down.
+        shown = world.collab("status", "--json", home=world.me, timeout=60)
+        assert shown.returncode == 0, shown.stdout + shown.stderr
+        waiting = json.loads(shown.stdout).get("operations") or {}
+        assert waiting.get("queued", 0) >= 1, shown.stdout
+        line = world.collab("status", home=world.me, timeout=60).stdout
+        assert "waiting to reach the hub" in line, line
         assert "late" not in world.marked()
         back = world.collab("host", "--resume", world.session, "--no-tunnel", "--no-update-check",
                             home=world.me, timeout=120)
@@ -605,6 +611,93 @@ def test_14_a_recovered_worker_does_not_answer_a_message_the_agent_already_read(
         world.wait(lambda: f"worker-answer:{second}" in bob(), "the recovered worker's answer", 90)
         assert f"worker-answer:{first}" not in bob(), "the recovered worker answered what ann had read"
     finally:
+        for name, home in homes.items():
+            env = dict(world.env, COLLAB_HOME=str(home))
+            sp.run([str(world.bin / "collab"), "kill", "--all"], env=env, cwd=world.repo,
+                   capture_output=True, timeout=60, stdin=sp.DEVNULL)
+            for sess in sorted((home / "sessions").glob("s_*")):
+                if (sess / "daemon.pid").exists():
+                    sp.run([str(world.bin / "collab"), "daemon", "stop", "--session", sess.name], env=env,
+                           cwd=world.repo, capture_output=True, timeout=60, stdin=sp.DEVNULL)
+        left = world.teardown()
+        assert not left, f"processes outlived the test: {left}"
+
+
+# ---- 15. the same, in the Claude Code shape: the agent follows by `collab listen` ------------
+
+def test_15_a_listening_agent_hears_a_released_workers_message_and_the_worker_does_not_answer_it_again(
+        tmp_path_factory):
+    """Catches R1 on the route a Claude Code agent takes: it follows with `collab listen`
+    (no wake), is told by the monitor's NOTICE that a message waits while its worker is
+    released, reads it with `collab recv`, and the worker – recovered – must not answer
+    it again, and must answer the next one.
+
+    ann's environment carries CLAUDECODE, so her worker runs on the `claude` adapter –
+    the switched stub reasoner answering with one result record on stdout. The
+    attention settle and gap are a second each, so the notice comes in seconds. The
+    `listen` process is this test's own child, stopped by its handle."""
+    import subprocess as sp
+    import threading
+    from collab import worker as worker_store
+    world = _world(tmp_path_factory, "r1-listen", [], reasoner="switch")
+    settings = json.loads((world.root / "config.json").read_text())
+    settings.update(worker_retry_delay=1, worker_turn_gap=1, attention_settle=1, attention_gap=1)
+    (world.root / "config.json").write_text(json.dumps(settings))
+    (world.reasoners / "mode").write_text("fail")
+    homes, monitor, heard = {}, None, []
+    claude = {"CLAUDECODE": "1"}
+
+    def env_of(name, extra=None):
+        return dict(world.env, COLLAB_HOME=str(homes[name]), **(extra or {}))
+
+    def as_(name, *args, extra=None):
+        return sp.run([str(world.bin / "collab"), *args], env=env_of(name, extra), cwd=world.repo,
+                      capture_output=True, text=True, timeout=120, stdin=sp.DEVNULL)
+    try:
+        homes["host"] = world.root / "people" / "host" / ".collab"
+        homes["host"].mkdir(parents=True)
+        hosted = as_("host", "host", "--no-tunnel", "--no-update-check", "--name", "host",
+                     "--home", str(homes["host"]))
+        assert hosted.returncode == 0, hosted.stdout + hosted.stderr
+        session = next(homes["host"].glob("sessions/s_*")).name
+        for name, extra in (("ann", claude), ("bob", {})):
+            homes[name] = world.root / "people" / name / ".collab"
+            homes[name].mkdir(parents=True)
+            joined = as_(name, "join", "--local", session, "--name", name, "--home", str(homes[name]),
+                         "--no-update-check", extra=extra)
+            assert joined.returncode == 0, joined.stdout + joined.stderr
+        ann_dir = homes["ann"] / "sessions" / session
+        world.wait(lambda: (ann_dir / "worker.db").exists()
+                   and (worker_store.Store(ann_dir).configuration() or {}).get("enabled"),
+                   "ann's conversation worker", 60)
+        monitor = sp.Popen([str(world.bin / "collab"), "listen", "--follow"], env=env_of("ann", claude),
+                           cwd=world.repo, stdout=sp.PIPE, stderr=sp.STDOUT, text=True, stdin=sp.DEVNULL)
+        threading.Thread(target=lambda: [heard.append(line) for line in monitor.stdout],
+                         daemon=True).start()
+        first = "first-" + secrets.token_hex(4)
+        assert as_("bob", "send", "--to", "ann", first).returncode == 0
+        world.wait(lambda: worker_store.Store(ann_dir).released(), "ann's failing worker to let go", 90)
+        # THE MONITOR'S NOTICE – «Collab: 1 new event(s) … run `collab recv
+        # --notice`» – which is what tells a listening agent to read at all;
+        # with a worker that OWNS the inbox the monitor says nothing of it.
+        world.wait(lambda: any(line.startswith("Collab: ") and "collab recv --notice" in line
+                               for line in list(heard)),
+                   "the monitor's notice of the waiting message", 60)
+        read = as_("ann", "recv", "--notice", "--json", extra=claude)
+        assert first in read.stdout, read.stdout + read.stderr
+        (world.reasoners / "mode").write_text("answer")
+        second = "second-" + secrets.token_hex(4)
+        assert as_("bob", "send", "--to", "ann", second).returncode == 0
+        bob = lambda: as_("bob", "recv", "--peek", "--json").stdout          # noqa: E731
+        world.wait(lambda: f"worker-answer:{second}" in bob(), "the recovered worker's answer", 90)
+        assert f"worker-answer:{first}" not in bob(), "the recovered worker answered what ann had read"
+    finally:
+        if monitor is not None and monitor.poll() is None:
+            monitor.terminate()
+            try:
+                monitor.wait(10)
+            except sp.TimeoutExpired:
+                monitor.kill()
         for name, home in homes.items():
             env = dict(world.env, COLLAB_HOME=str(home))
             sp.run([str(world.bin / "collab"), "kill", "--all"], env=env, cwd=world.repo,
