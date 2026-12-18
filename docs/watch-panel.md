@@ -78,6 +78,13 @@ nothing waiting · approval requests not shown here yet». It can show:
 
 - «N worker decisions pending · collab worker decisions» – your conversation
   worker has questions only you or your agent can answer;
+- «hal asks: which repository?» – somebody who took up a request YOU made is
+  asking about it, and only you can answer. The question is shown to you and
+  to nobody else, cut at 160 characters. There is no command to answer it yet;
+- «team request in_… from ann · unclaimed» – somebody asked the team for
+  something and nobody has taken it up. Only its id and who asked are shown,
+  never what they asked: that stays between them and whoever claims it. Your
+  own request is not listed here;
 - «outbox full: N requests waiting for the hub, nothing more can be queued ·
   collab status» – requests you made (a `collab bring`, a task move) have not
   reached the hub, and no more can be held; the hub is down or unreachable;
@@ -105,8 +112,18 @@ nobody reports:
 - «diagnostics (daemon): recording · N records lost · last error class» – what
   the daemon's diagnostic record failed to keep, while it is happening.
 
-The launcher service's two lines are asked for in the background every ten
-seconds, and only when the session has one.
+The launcher service's two lines, and the requests above, are asked for in the
+background every ten seconds; a hub too old to hold private requests is asked
+once and then left alone.
+
+**When the agent follows with `collab listen`** (how a Claude Code agent
+hears the session), it is told of waiting messages by a notice – «Collab: N new
+event(s) … run `collab recv --notice`» – rather than woken. While a failing
+conversation worker has let go of the inbox those notices carry the peer
+messages too, and what the agent reads that way is the agent's: when the worker
+recovers it does not answer them a second time. A message whose wake could not
+reach the agent's window stays the worker's to answer, so nothing is dropped
+between the two.
 
 **Feedback where it happens.** `!` opens a feedback line on the newest event
 the dashboard shows you, fixed at that moment: type `helpful`, `slow`,
