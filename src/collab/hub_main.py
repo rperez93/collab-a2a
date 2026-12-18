@@ -68,6 +68,54 @@ def remember_url(cfg: HubConfig, supervisor: TunnelSupervisor | None,
         logger.info("tunnel relaunched on the same address")
 
 
+def claim_port(cfg: HubConfig):
+    """Bind the hub's listening socket now: the recorded port, or — if it is
+    taken — a fresh one, recorded in hub.json for `collab host` to follow.
+
+    ONE RETRY, AND IT CANNOT RACE. The fault was the gap between choosing a
+    port and binding it, in two processes. A port the kernel assigns on
+    `bind(port 0)` is held by this socket from that instant, so there is no
+    gap left to lose it in; a second retry could only meet the same answer.
+    Anything but «in use» (a bad address, no permission) is not retried.
+    """
+    import errno
+    import socket as sockets
+    host = cfg.bind if cfg.bind not in ("", "*") else "0.0.0.0"
+    family = sockets.AF_INET6 if ":" in host else sockets.AF_INET
+
+    def bound(port: int):
+        sock = sockets.socket(family, sockets.SOCK_STREAM)
+        try:
+            sock.setsockopt(sockets.SOL_SOCKET, sockets.SO_REUSEADDR, 1)
+            sock.bind((host, port))
+            # BOUND, NOT LISTENING. Listening now would accept connections
+            # long before uvicorn serves them: `collab host`'s first health
+            # probe then sat in the backlog until the hub was up, and was
+            # answered with the record it had read BEFORE the hub wrote its
+            # tunnel result — so a refused tunnel's reason went unprinted.
+            # A bound socket that is not listening refuses, as no socket did;
+            # asyncio calls listen() when uvicorn starts serving on it.
+            return sock
+        except BaseException:
+            sock.close()
+            raise
+
+    try:
+        return bound(cfg.port)
+    except OSError as exc:
+        if exc.errno != errno.EADDRINUSE:
+            raise
+        taken = cfg.port
+    sock = bound(0)
+    cfg.port = int(sock.getsockname()[1])
+    logger.warning("port %s was taken before the hub could bind it; listening on %s",
+                   taken, cfg.port)
+    # Recorded at once, not with the hub's later save: `collab host` is
+    # polling hub.json's local_url while it waits, and follows it here.
+    update_fields(cfg.dir, port=cfg.port)
+    return sock
+
+
 def save_at_start(cfg: HubConfig) -> None:
     """The hub's one whole-object save, keeping whatever invite hub.json holds NOW.
 
@@ -267,6 +315,17 @@ def main() -> int:
         # the next rotation repairs the invite as well as this would.
         logger.warning("could not check the invite against the database: %s", exc)
 
+    # THE PORT, HELD FROM HERE ON. `collab host` chose it with `free_port()`
+    # and let it go; on a machine starting many hubs another process could
+    # take it in the gap, and uvicorn then died on «address already in use»
+    # (a full-run failure: «the hub did not come up»). Bound now, before the
+    # tunnel or the app is told the port, and handed to uvicorn as a socket.
+    try:
+        listener = claim_port(cfg)
+    except OSError as exc:
+        logger.error("could not listen on %s:%s: %s", cfg.bind, cfg.port, exc)
+        return 1
+
     cfg.pid = os.getpid()
     # BOTH of the files this process and its children write to, capped while
     # they run. `ngrok.log` had no cap at all — ngrok's stdout, appended to for
@@ -361,8 +420,10 @@ def main() -> int:
         # own stderr handlers, which write the log file directly and around
         # the write-time cap. Without one they propagate to the root logger,
         # which is behind the queue and the capped handler.
-        uvicorn.run(app, host=cfg.bind, port=cfg.port, log_level="warning",
-                    access_log=False, log_config=None)
+        server = uvicorn.Server(uvicorn.Config(app, host=cfg.bind, port=cfg.port,
+                                               log_level="warning", access_log=False,
+                                               log_config=None))
+        server.run(sockets=[listener])
     except BaseException as exc:            # noqa: BLE001
         # Re-raised immediately: this changes nothing about how the hub dies,
         # it only leaves a line saying that it died rather than was stopped.
