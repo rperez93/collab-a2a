@@ -125,6 +125,21 @@ a hub that died before fanning out resumes from its stored cursor and misses
 nothing – and sees nothing twice. `cursor` moves past events the reader may
 not see; `committed_seq` is where the log ended when the page was read.
 
+**What collab's own client does.** Every request is written to the
+participant's outbox (`operations.db`) before it is sent. The command makes
+one attempt; the participant's listener sends it again – the same op_id,
+backing off from 1 s to a minute, or after the `retry_after` of a 429 – until
+the hub answers for good: recorded (or `replayed`), a refusal, or `expired`.
+The outbox holds at most 256 unanswered requests or 1 MiB of them; past that
+a request is not queued, the command says how many wait and for how long, and
+exits non-zero. Requests reach this machine's station from the feed above,
+paged from a cursor kept in the same file, at start, after every reconnect and
+whenever a request of ours arrives; a row whose ledger answer was pruned
+(`outcome: null`) is passed, never run. The station's journal claims each
+op_id once, so a request handed over by the command and again from the feed
+runs once. A request in a contract version or kind the hub did not agree at
+join is refused before it is queued.
+
 The route is `POST /ext/collab/v1/ops`. It accepts at most 32 KiB, enforced
 while the body streams, and waits at most 5 seconds for it.
 

@@ -375,9 +375,18 @@ if not, close the window and ask again – a new request, not the old id.
 
 ## A request said «no answer from the hub»
 
-It may or may not have been recorded. Repeat the SAME request with the
+It may or may not have been recorded. It stays in this machine's outbox and
+the listener keeps sending it – the same id – until the hub answers, so it may
+still start on its own. To find out now, repeat the SAME request with the
 `--request <id>` it printed: the same id never starts anything twice, and the
 answer tells you which it was.
+
+## A request said «not queued: … already waiting to reach the hub»
+
+The outbox is full: 256 requests, or 1 MiB of them, have not reached the hub
+yet. Nothing was dropped. `collab status` shows how many wait, the oldest's
+age, and whether the hub asked to wait; once the hub is reachable they go, and
+a new request can be made.
 
 ## My task says «awaiting independent verification»
 

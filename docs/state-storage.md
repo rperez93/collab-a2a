@@ -43,6 +43,13 @@ certificate, with no bearer or invite. Hosted sessions keep a private
 Nonregular or oversized records are refused without blocking or replacing them.
 A sidecar preserves compatibility for older readers of `profile.json`.
 
+`operations.db` is that participant's outbox (mode 0600): each request as it
+was sent, until the hub answered it for good and for a day after, and the
+cursor up to which the hub's operation feed has been handed to the station.
+That cursor used to be kept in `station-forward.json`; it is taken from there
+once, and the field is not read again. The file stays for the briefs and
+reports it still holds.
+
 When enabled, `worker.db` holds that participant's worker configuration, cursor,
 summary, main-agent context and answers, pending decisions, and durable outgoing
 replies. It is separate from the main inbox's read cursor. Model turns use
