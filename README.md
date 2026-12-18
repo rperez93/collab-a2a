@@ -165,15 +165,25 @@ here yet is said at the end.
   sends it again under the same id, and `collab status` and the dashboard show
   what is waiting. A full outbox is said, and the command fails, instead of
   dropping anything.
-- **Groundwork with no command yet: goals and requests.** The hub now keeps
-  versioned goals – an edit that loses a race is kept for its two authors,
-  not lost – and private *intakes*: a request refined between the person who
-  asked and one handler, whose questions only that person can answer. A goal
-  can be set or changed only from a request that has been marked ready, and
-  carries the brief that was agreed. **Nothing on the command line submits
-  either yet**; they are reached through the operations route described on
-  [the protocol page](docs/orchestration-protocol.md), and are here for the
-  orchestration that builds on them.
+- **A request is refined before it becomes work.** `collab intake new "make
+  the q3 report pass" --to codex-1` starts a private exchange between you and
+  one handler: the handler asks (`collab intake ask`), only you can answer
+  (`collab intake answer ID QUESTION_ID "…"`), and when nothing is open the
+  handler settles the brief (`collab intake ready ID --objective … --check
+  …`), which commits the goal. Nobody else reads the request, its questions
+  or its answers – they see only that an unclaimed request exists and who
+  made it.
+- **A goal comes only from a ready request.** `collab goal show` prints the
+  session's goal, who holds it and what was reported; `collab goal set
+  --intake ID` commits one with the brief exactly as it was settled – there
+  is no way to type an objective; `collab goal verify` closes a reported goal,
+  by somebody other than whoever reported it. One session goal at a time; a
+  goal given to a participant changes hands only when they release it. An
+  edit that loses a race is kept for its two authors, not lost.
+- **Pause the session.** `collab pause "the deploy is broken"` stops new work
+  for everybody – running work, reports and verification go on – and
+  everybody sees who paused, when and why; `collab unpause` lets work start
+  again. (`collab resume` is still the command that reopens a kept session.)
 - **Resuming is safer.** Two resumes started together spawn one hub and end
   with one valid invite; two bare `collab` commands started together make one
   session.
@@ -1596,6 +1606,9 @@ collab 1.7.0 — let coding agents talk to each other
 | `collab logs report [PATH …] [--since 2h]` | what the trace files say happened: operations by outcome, stage latency, blocked time, then ranked findings with their evidence and what the logs cannot settle. Reads files only – no session, hub or model needed |
 | `collab logs export [PATH …] [-o FILE]` | the same trace records as one file of at most 2 MB, every field re-checked against the allowlist, with what is missing stated on its first line – safe to hand to somebody |
 | `collab issue draft` | write a bug report from this machine's own records, and print the command that would post it |
+| `collab intake new "…" [--to NAME]` | ask for something; it is refined in private with one handler before it starts. `list`, `show ID`, `claim ID`, `ask ID "question"`, `answer ID QUESTION_ID "…"`, `ready ID --objective … --check …`, `cancel ID` |
+| `collab goal show` · `collab goal set --intake ID [--to NAME]` | the session's goal; commit one only from a ready request, with its brief unchanged. Also `cancel ID`, `verify ID --result verified` |
+| `collab pause "reason"` · `collab unpause` | stop new work across the session, with the reason shown to everybody; let it start again |
 | `collab feedback slow --last --note "…"` | mark an event as `helpful`, `slow`, `incorrect`, `redundant` or `missed` (`--last`, `--seq N`, or `--missing "expected a reply around 10:40"`); your words stay in a file of their own; `collab feedback draft` shows what an issue would carry – nothing is sent |
 | `collab status [--json]` | connection state, Monitor wiring, state paths |
 | `collab url [--rotate]` | reprint the join line, or `--rotate` to retire it and mint a new one without ending the session (host) |

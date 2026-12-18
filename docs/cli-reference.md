@@ -27,6 +27,10 @@ Generated from the command parser by `scripts/gen-cli-reference.py`. Existing co
 - [remind](#remind)
 - [logs](#logs)
 - [mode](#mode)
+- [goal](#goal)
+- [pause](#pause)
+- [unpause](#unpause)
+- [intake](#intake)
 - [feedback](#feedback)
 - [issue](#issue)
 - [compact](#compact)
@@ -593,6 +597,235 @@ positional arguments:
 options:
   -h, --help           show this help message and exit
   --orchestrator NAME  single mode only: who orchestrates (default: you)
+```
+
+## goal
+
+```text
+usage: collab goal [-h] [--session SESSION] {show,set,cancel,verify} ...
+
+positional arguments:
+  {show,set,cancel,verify}
+    show                the current goal, or the one named
+    set                 commit the goal a READY request settled, unchanged
+    cancel              cancel a goal; work under way is reconciled, not
+                        undone
+    verify              accept or reject a reported goal (not your own report)
+
+options:
+  -h, --help            show this help message and exit
+  --session SESSION     act on this session id instead of the current one
+```
+
+## goal show
+
+```text
+usage: collab goal show [-h] [--session SESSION] [ID]
+
+positional arguments:
+  ID
+
+options:
+  -h, --help         show this help message and exit
+  --session SESSION  act on this session id instead of the current one
+```
+
+## goal set
+
+```text
+usage: collab goal set [-h] --intake ID [--to NAME] [--session SESSION]
+
+options:
+  -h, --help         show this help message and exit
+  --intake ID        the ready request (`collab intake list`); its brief is
+                     the goal
+  --to NAME          whose goal it is; without it, the session's goal
+  --session SESSION  act on this session id instead of the current one
+```
+
+## goal cancel
+
+```text
+usage: collab goal cancel [-h] [--reason TEXT] [--session SESSION] ID
+
+positional arguments:
+  ID
+
+options:
+  -h, --help         show this help message and exit
+  --reason TEXT
+  --session SESSION  act on this session id instead of the current one
+```
+
+## goal verify
+
+```text
+usage: collab goal verify [-h] --result {verified,rejected} [--note TEXT]
+                          [--session SESSION]
+                          ID
+
+positional arguments:
+  ID
+
+options:
+  -h, --help            show this help message and exit
+  --result {verified,rejected}
+  --note TEXT
+  --session SESSION     act on this session id instead of the current one
+```
+
+## pause
+
+```text
+usage: collab pause [-h] [--session SESSION] reason
+
+positional arguments:
+  reason             why: everybody sees it beside your name
+
+options:
+  -h, --help         show this help message and exit
+  --session SESSION  act on this session id instead of the current one
+```
+
+## unpause
+
+```text
+usage: collab unpause [-h] [--session SESSION] [reason]
+
+positional arguments:
+  reason
+
+options:
+  -h, --help         show this help message and exit
+  --session SESSION  act on this session id instead of the current one
+```
+
+## intake
+
+```text
+usage: collab intake [-h] [--session SESSION]
+                     {new,list,show,claim,ask,answer,ready,cancel} ...
+
+positional arguments:
+  {new,list,show,claim,ask,answer,ready,cancel}
+    new                 ask for something; it is refined with you before it
+                        starts
+    list                your requests, and the ones open to claim
+    show                a request with its questions, answers and brief
+    claim               handle a request that is open to claim
+    ask                 ask the requester a question (handler only)
+    answer              answer a question about your request
+    ready               settle the brief and commit the goal (handler only)
+    cancel              withdraw a request
+
+options:
+  -h, --help            show this help message and exit
+  --session SESSION     act on this session id instead of the current one
+```
+
+## intake new
+
+```text
+usage: collab intake new [-h] [--to NAME] text
+
+positional arguments:
+  text
+
+options:
+  -h, --help  show this help message and exit
+  --to NAME   the participant who should handle it
+```
+
+## intake list
+
+```text
+usage: collab intake list [-h]
+
+options:
+  -h, --help  show this help message and exit
+```
+
+## intake show
+
+```text
+usage: collab intake show [-h] id
+
+positional arguments:
+  id
+
+options:
+  -h, --help  show this help message and exit
+```
+
+## intake claim
+
+```text
+usage: collab intake claim [-h] id
+
+positional arguments:
+  id
+
+options:
+  -h, --help  show this help message and exit
+```
+
+## intake ask
+
+```text
+usage: collab intake ask [-h] [--known KNOWN] [--recommend RECOMMEND]
+                         id question
+
+positional arguments:
+  id
+  question
+
+options:
+  -h, --help            show this help message and exit
+  --known KNOWN         what is already known
+  --recommend RECOMMEND
+                        the answer you would recommend
+```
+
+## intake answer
+
+```text
+usage: collab intake answer [-h] id question_id text
+
+positional arguments:
+  id
+  question_id
+  text
+
+options:
+  -h, --help   show this help message and exit
+```
+
+## intake ready
+
+```text
+usage: collab intake ready [-h] --objective OBJECTIVE [--check CHECK] id
+
+positional arguments:
+  id
+
+options:
+  -h, --help            show this help message and exit
+  --objective OBJECTIVE
+                        what is to be done
+  --check CHECK         what says it is done; repeat for several
+```
+
+## intake cancel
+
+```text
+usage: collab intake cancel [-h] [--reason REASON] id
+
+positional arguments:
+  id
+
+options:
+  -h, --help       show this help message and exit
+  --reason REASON
 ```
 
 ## feedback

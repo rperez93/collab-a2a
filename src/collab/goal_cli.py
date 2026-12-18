@@ -60,16 +60,21 @@ def add_parser(sub: Any, add_session_flag: Any, func: Any) -> None:
 
 
 def add_pause_parsers(sub: Any, add_session_flag: Any, func: Any) -> None:
-    """`collab pause "reason"` and `collab resume ["reason"]`: the session-wide
+    """`collab pause "reason"` and `collab unpause ["reason"]`: the session-wide
     pause (S2.11). The reason is REQUIRED to pause — everybody's dashboard
     shows «paused by X: reason», and a pause nobody can explain is the one
-    that gets resumed by whoever it annoys."""
+    that gets lifted by whoever it annoys.
+
+    `unpause`, NOT `resume`: `collab resume` already reopens a kept session,
+    and has since long before there was a pause. The operation on the wire is
+    still `assignments.resume`.
+    """
     pause = sub.add_parser("pause", help="stop new work across the session (running work,"
                                          " reports and verification go on)")
     pause.add_argument("reason", help="why: everybody sees it beside your name")
-    resume = sub.add_parser("resume", help="let new work start again")
-    resume.add_argument("reason", nargs="?", default="")
-    for p, action in ((pause, "pause"), (resume, "resume")):
+    unpause = sub.add_parser("unpause", help="let new work start again after `collab pause`")
+    unpause.add_argument("reason", nargs="?", default="")
+    for p, action in ((pause, "pause"), (unpause, "resume")):
         add_session_flag(p)
         p.set_defaults(func=func, pause_action=action)
 

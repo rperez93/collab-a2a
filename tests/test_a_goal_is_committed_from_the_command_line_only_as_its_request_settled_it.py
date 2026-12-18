@@ -156,4 +156,5 @@ def test_the_pause_parsers_take_a_reason(world):
     assert parser.parse_args(["pause", "the deploy is broken"]).reason == "the deploy is broken"
     with pytest.raises(SystemExit):
         parser.parse_args(["pause"])
-    assert parser.parse_args(["resume"]).pause_action == "resume"
+    # `unpause`, because `collab resume` already reopens a kept session.
+    assert parser.parse_args(["unpause"]).pause_action == "resume"

@@ -7885,6 +7885,27 @@ def _logs_from_files(args: argparse.Namespace) -> int:
     return log_report.run(paths, since_seconds=since)
 
 
+def cmd_goal(args: argparse.Namespace) -> int:
+    """See the session's goal, commit one from a ready request, cancel or verify it."""
+    from . import goal_cli
+
+    return goal_cli.run(args, _require_own_profile(args))
+
+
+def cmd_pause(args: argparse.Namespace) -> int:
+    """Pause new work across the session, or let it start again."""
+    from . import goal_cli
+
+    return goal_cli.run_pause(args, _require_own_profile(args))
+
+
+def cmd_intake(args: argparse.Namespace) -> int:
+    """Refine a request in private, as its requester or its handler."""
+    from . import intake_cli
+
+    return intake_cli.run(args, _require_own_profile(args))
+
+
 def cmd_mode(args: argparse.Namespace) -> int:
     """Show the session's orchestration mode, or ask the human to change it."""
     from . import mode_cli
@@ -9630,6 +9651,47 @@ def build_parser() -> argparse.ArgumentParser:
                         help="single mode only: who orchestrates (default: you)")
     add_session_flag(md)
     md.set_defaults(func=cmd_mode)
+
+    # A GOAL COMES FROM A READY REQUEST, never from a typed objective (S2.12):
+    # `goal set` takes an intake id and nothing that could be an objective.
+    from .goal_cli import add_parser as add_goal_parser
+    from .goal_cli import add_pause_parsers
+    add_goal_parser(sub, add_session_flag, cmd_goal)
+    add_pause_parsers(sub, add_session_flag, cmd_pause)
+
+    # THE REQUEST THAT A GOAL COMES FROM. Called `intake` and not `request`:
+    # `--request <id>` already means an operation's id on `start` and `bring`,
+    # and two meanings of one word in one sentence is how a person repeats the
+    # wrong thing.
+    ik = sub.add_parser("intake", help="refine a request in private before it becomes work")
+    iks = ik.add_subparsers(dest="intake_action")
+    ik_new = iks.add_parser("new", help="ask for something; it is refined with you before it starts")
+    ik_new.add_argument("text")
+    ik_new.add_argument("--to", metavar="NAME", help="the participant who should handle it")
+    iks.add_parser("list", help="your requests, and the ones open to claim")
+    ik_show = iks.add_parser("show", help="a request with its questions, answers and brief")
+    ik_show.add_argument("id")
+    ik_claim = iks.add_parser("claim", help="handle a request that is open to claim")
+    ik_claim.add_argument("id")
+    ik_ask = iks.add_parser("ask", help="ask the requester a question (handler only)")
+    ik_ask.add_argument("id")
+    ik_ask.add_argument("question")
+    ik_ask.add_argument("--known", default="", help="what is already known")
+    ik_ask.add_argument("--recommend", default="", help="the answer you would recommend")
+    ik_answer = iks.add_parser("answer", help="answer a question about your request")
+    ik_answer.add_argument("id")
+    ik_answer.add_argument("question_id")
+    ik_answer.add_argument("text")
+    ik_ready = iks.add_parser("ready", help="settle the brief and commit the goal (handler only)")
+    ik_ready.add_argument("id")
+    ik_ready.add_argument("--objective", required=True, help="what is to be done")
+    ik_ready.add_argument("--check", action="append", default=[],
+                          help="what says it is done; repeat for several")
+    ik_cancel = iks.add_parser("cancel", help="withdraw a request")
+    ik_cancel.add_argument("id")
+    ik_cancel.add_argument("--reason", default="")
+    add_session_flag(ik)
+    ik.set_defaults(func=cmd_intake)
 
     from .feedback_cli import KINDS as FEEDBACK_KINDS
     fb = sub.add_parser("feedback",
