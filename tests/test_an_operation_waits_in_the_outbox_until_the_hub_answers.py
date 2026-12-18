@@ -144,3 +144,49 @@ def test_the_outbox_at_its_byte_bound_stays_small_on_disk(tmp_path):
     assert 60 <= n <= 66
     assert size < 1.5 * 1024 * 1024, f"{size} bytes at the bound"
     assert took < 15.0, f"{took:.2f} s to fill"
+
+
+# -- `collab status` shows the same figures, read-only -----------------------------------
+
+@pytest.fixture
+def status_profile(tmp_path, monkeypatch):
+    import json as _json
+    import types
+    from collab import cli
+    from collab.config import SessionProfile
+    home = tmp_path / "collab"
+    (home / "sessions" / "s").mkdir(parents=True)
+    profile = SessionProfile(session_id="s", url="http://h/", name="me", host_name="host",
+                             token="t", home=str(home), participant_id="p_me")
+    profile.save()
+    monkeypatch.setattr(cli.SessionProfile, "current", classmethod(lambda c: profile))
+    monkeypatch.setattr(cli, "is_running", lambda p: None)
+    (profile.dir / "status.json").write_text(_json.dumps(
+        {"session_id": "s", "state": "live", "heartbeat": time.time()}))
+    return profile, lambda **kw: cli.cmd_status(types.SimpleNamespace(**{"session": None, "json": False, **kw}))
+
+
+def _tree(root):
+    return {str(p.relative_to(root)): p.read_bytes() for p in sorted(root.rglob("*")) if p.is_file()}
+
+
+def test_status_of_a_session_that_never_queued_creates_nothing(status_profile, capsys):
+    """A status command that makes files is the `collab url` fault again."""
+    profile, status = status_profile
+    before = _tree(profile.dir)
+    status()
+    status(json=True)
+    assert _tree(profile.dir) == before, "collab status wrote into the session directory"
+    assert "operations" not in capsys.readouterr().out
+
+
+def test_status_shows_what_waits_with_no_daemon_running(status_profile, capsys):
+    import json as _json
+    profile, status = status_profile
+    operations.Outbox(profile.dir).enqueue(op(1), now=time.time() - 600)
+    status()
+    text = capsys.readouterr().out
+    assert "operations" in text and "1 waiting to reach the hub, oldest 10 min" in text
+    status(json=True)
+    payload = _json.loads(capsys.readouterr().out)
+    assert payload["operations"]["queued"] == 1 and payload["operations"]["full"] is False

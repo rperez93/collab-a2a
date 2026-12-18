@@ -206,13 +206,25 @@ class Outbox:
         """What the dashboard and `collab status` show: what waits, how long,
         whether the hub asked to wait, and whether the outbox is full."""
         now = time.time() if now is None else now
+        empty = {"queued": 0, "queued_bytes": 0, "oldest_age_s": 0, "deferred_until": None,
+                 "full": False}
         if not self.path.exists():
-            return {"queued": 0, "queued_bytes": 0, "oldest_age_s": 0, "deferred_until": None,
-                    "full": False}
-        with self._db() as db:
+            return empty
+        # READ-ONLY, and it creates nothing: `collab status` asks this, and a
+        # status command that makes files is the `collab url` fault again. No
+        # write lock either, so a sender mid-transaction does not hold it up.
+        try:
+            db = sqlite3.connect(f"file:{self.path}?mode=ro", uri=True, timeout=2)
+        except sqlite3.Error:
+            return empty
+        try:
             count, size, oldest, deferred = db.execute(
                 "SELECT COUNT(*), COALESCE(SUM(size),0), MIN(queued_at), MAX(deferred_until) "
                 "FROM ops WHERE state='queued'").fetchone()
+        except sqlite3.Error:
+            return empty
+        finally:
+            db.close()
         return {"queued": count, "queued_bytes": size,
                 "oldest_age_s": round(now - oldest) if oldest else 0,
                 "deferred_until": deferred if deferred and deferred > now else None,

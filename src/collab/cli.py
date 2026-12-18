@@ -5859,6 +5859,13 @@ def cmd_status(args: argparse.Namespace) -> int:
     # The third is the one that cannot be discovered any other way — a sender
     # was told the room had its fact and this end never filed it — and it was
     # reaching `status.json` and stopping there.
+    # S2.10: what waits in the outbox to reach the hub. Read straight from the
+    # file — read-only, creating nothing — so it shows with no daemon running.
+    with contextlib.suppress(Exception):
+        from .client.operations import Outbox
+        waiting = Outbox(profile.dir).figures()
+        if waiting["queued"] or waiting["full"]:
+            payload["operations"] = waiting
     if isinstance(status.get("learnings"), dict):
         figures = {k: v for k, v in status["learnings"].items() if v}
         if figures:
@@ -5946,6 +5953,19 @@ def cmd_status(args: argparse.Namespace) -> int:
             said_parts.append(said(str(why)))
         if said_parts:
             print(f"  {'learnings':<16} {' · '.join(said_parts)}")
+    if waiting := payload.get("operations"):
+        from .client.operations import _duration
+        op_line = (f"{int(waiting['queued'])} waiting to reach the hub, oldest "
+                   f"{_duration(float(waiting['oldest_age_s'] or 0))}")
+        if waiting.get("deferred_until"):
+            op_line += (" · hub asked to wait until "
+                        + time.strftime("%H:%M:%S", time.localtime(float(waiting["deferred_until"]))))
+        # The figures come from a file: scrubbed like every value printed from
+        # one, before the one piece of colour this line adds.
+        op_line = scrub(op_line)
+        if waiting.get("full"):
+            op_line += " · " + c("FULL", "33")
+        print(f"  {'operations':<16} {op_line}")
     if line := batch_progress.describe(payload.get("batch")):
         # The name came off the hub, through the daemon, into a file, and is
         # about to reach a real terminal. Every hop kept it as the remote party
