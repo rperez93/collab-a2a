@@ -92,7 +92,7 @@ def remember(profile: Any, intake_id: str, **fields: Any) -> dict[str, Any]:
         role = fields.pop("role", None)
         if role:
             # A request the agent handles itself has both parties here.
-            fields["roles"] = sorted(set(row.get("roles") or []) | {role})
+            fields["roles"] = sorted((set(row.get("roles") or []) - {"candidate"}) | {role})
         row = {**row, **fields}
         data[intake_id] = row
         data = dict(list(data.items())[-MAX_KEPT:])

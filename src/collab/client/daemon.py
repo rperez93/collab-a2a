@@ -340,6 +340,12 @@ OP_FORWARD_EVERY = 15.0
 #: (1 s doubling to 60 s) decides when an op is actually sent again.
 OUTBOX_EVERY = 3.0
 
+#: How often the heartbeat looks again at this participant's open intakes, as
+#: a net under the feed (an event lost to a reconnect is found by the pass
+#: that every `ready` runs; this catches anything between). One bounded GET per
+#: open intake, and nothing at all when there are none.
+INTAKE_EVERY = 60.0
+
 #: How often the heartbeat offers to re-send capabilities; `publish` itself
 #: sends only a changed document, or an unchanged one once a minute.
 CAPABILITIES_EVERY = 15.0
@@ -360,9 +366,73 @@ class Daemon:
     #: When the last worker notice was delivered (W1): a poll after it is the
     #: notified turn reading, not somebody attending the feed.
     _notice_delivered_at: float = 0.0
+    #: S2.12: intake lines due for this agent, the pass that finds them, and
+    #: when one last ran. Class defaults for the `__new__` tests.
+    _intake_due: list = []
+    _intake_checking: Any = None
+    _intake_at: float = 0.0
     #: The outbox sender (S2.10): its task, and when it last looked.
     _outbox_sending: Any = None
     _outbox_at: float = 0.0
+
+    def _check_intakes(self) -> None:
+        """Work out, from the hub's record, what of this participant's intakes
+        the agent has not been shown yet (`intake_notices`). Single flight,
+        off the loop; its result waits in `_intake_due` for the wake path."""
+        task = self._intake_checking if isinstance(self._intake_checking, asyncio.Task) else None
+        if task is not None and not task.done():
+            return
+        self._intake_at = time.monotonic()
+
+        def run() -> list:
+            from ..routes import options
+            from .hub_client import HubClient
+            from .intake_notices import pass_once
+            names = {str(p.get("id")): str(p.get("name") or "")
+                     for p in (self.snapshot or {}).get("participants", []) if isinstance(p, dict)}
+            with HubClient(self.profile.url, self.profile.token, **options(self.profile)) as hub:
+                return pass_once(self.profile, hub, names)
+
+        async def go() -> None:
+            try:
+                self._intake_due = await asyncio.to_thread(run)
+            except Exception as exc:                          # noqa: BLE001
+                logger.warning("checking requests failed (%s)", type(exc).__name__)
+
+        self._intake_checking = asyncio.create_task(go())
+
+    async def _maybe_intake_notice(self) -> bool:
+        """Put the first due intake line in front of the agent. True if begun.
+
+        One a turn, through the wake like a worker decision, and only once it
+        ARRIVED is it marked shown — a failed delivery leaves it due.
+        """
+        if not self._intake_due:
+            return False
+        cfg = self.waker.config()
+        if not cfg.enabled:
+            self._wake_note = "a request needs this agent; no wake configured"
+            return False
+        now = time.time()
+        if self.waker.failed_at and now - self.waker.failed_at < self.waker.retry_pause:
+            return False
+        if now - self.waker.last_attempt < 15:
+            return False
+        intake_id, key, line = self._intake_due.pop(0)
+
+        async def deliver() -> None:
+            from .intake_notices import mark
+            before = self.waker.last_delivery
+            await self._wake(None, line)
+            if self.waker.last_delivery > before:
+                with contextlib.suppress(Exception):
+                    await asyncio.to_thread(mark, self.profile, intake_id, key)
+            else:
+                self._intake_due.insert(0, (intake_id, key, line))
+
+        self._waking_batch = None
+        self._waking = asyncio.create_task(deliver())
+        return True
 
     def _feed_pass(self) -> dict[str, int]:
         """One pass over the scoped operation feed, on a worker thread."""
@@ -411,6 +481,18 @@ class Daemon:
                 logger.warning("sending the outbox failed (%s)", type(exc).__name__)
 
         self._outbox_sending = asyncio.create_task(go())
+
+    def _note_intake(self, env: Envelope) -> None:
+        """An intake op addressed to this participant: look at the hub's record."""
+        if env.kind != KIND_OP or not isinstance(env.body, dict):
+            return
+        from .intake_notices import note_event
+        try:
+            if note_event(self.profile, env.body.get("op"), str(env.body.get("issuer") or ""),
+                          str(getattr(env, "to_id", "") or "")):
+                self._check_intakes()
+        except Exception as exc:                              # noqa: BLE001
+            logger.warning("noting a request failed (%s)", type(exc).__name__)
 
     def _note_operation(self, env: Envelope) -> None:
         """An op event this participant ISSUED goes to the station, off the feed.
@@ -2015,6 +2097,11 @@ class Daemon:
             return
         from .. import worker_notices
 
+        # S2.12: a question about this agent's request, or an answer to its
+        # own, goes before ordinary chat — a person is waiting on it.
+        if await self._maybe_intake_notice():
+            return
+
         # W1: a worker failing turn after turn RELEASES the inbox. While it
         # is released the ordinary wake path delivers peer messages to the
         # agent's pane — they used to sit behind the worker for as long as it
@@ -2925,6 +3012,13 @@ class Daemon:
                     if time.monotonic() - self._outbox_at >= OUTBOX_EVERY:
                         self._outbox_at = time.monotonic()
                         self._send_outbox()
+                    if time.monotonic() - self._intake_at >= INTAKE_EVERY:
+                        from .intake import known as known_intakes
+                        if any(row.get("state") not in ("committed", "cancelled", "superseded")
+                               for row in known_intakes(self.profile).values()):
+                            self._check_intakes()
+                        else:
+                            self._intake_at = time.monotonic()
                     if self.state == "live" and self._http is not None:
                         from ..runtime_settings import get
                         self._schedule_refresh("participants", lambda: self._poll_snapshot(self._http),
@@ -3530,6 +3624,8 @@ class Daemon:
                     # And what this participant queued while the hub was gone.
                     self._outbox_at = time.monotonic()
                     self._send_outbox()
+                    # And any question asked of this agent while it was away.
+                    self._check_intakes()
                     # S2.1: capabilities are re-sent at every (re)connect.
                     self._schedule_refresh("capabilities-connect",
                                            lambda: self._publish_capabilities(force=True))
@@ -3544,6 +3640,7 @@ class Daemon:
                 if self.inbox.record(env):
                     await self._receive_remote_offer(env)
                     self._note_operation(env)
+                    self._note_intake(env)
                     if env.kind == KIND_CHAT and env.sender_id:
                         # G7.2 `first_reply.seen`: one dict lookup per chat on
                         # the loop; the file write, on a hit, in a thread.
