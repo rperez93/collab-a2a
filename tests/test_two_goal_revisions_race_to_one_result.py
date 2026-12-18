@@ -35,6 +35,17 @@ def _join(client, session, name: str) -> dict:
     return r.json()
 
 
+@pytest.fixture(autouse=True)
+def _goals_without_their_intakes(monkeypatch):
+    """These tests are about REVISIONS — conflicts, disputes, reports — not
+    about where a goal comes from. Since S2.12 a committed goal needs a ready
+    intake (tests/test_a_goal_comes_only_from_a_ready_request.py holds that);
+    here the one switch is turned back so each test can set a goal in a line
+    rather than refine a request first."""
+    from collab.server import policy
+    monkeypatch.setattr(policy, "INTAKE_REQUIRED_FOR_COMMITTED_GOALS", False)
+
+
 @pytest.fixture()
 def team(client, session):
     session["store"].set_policy("shared", set_by="test")

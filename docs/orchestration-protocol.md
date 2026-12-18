@@ -109,6 +109,24 @@ A refusal is definitive: the client must not send that operation again. No
 answer at all – a server error, a dropped connection, a reply that broke a
 bound – is not a refusal, and the client sends the **same** operation again.
 
+**Where a goal comes from.** A request for new work is an *intake*, refined
+in private between its requester and one handler (`intake.create`, `claim`,
+`clarify`, `respond`, `ready`, `cancel`). Only the participant that made the
+request answers its questions – a handler's guess, a worker summary or a
+timeout cannot – and the handler marks it ready with the brief it settled: an
+objective and acceptance checks at least. A goal is set or revised only from a
+READY intake revision, carrying that brief's objective and checks unchanged,
+and at most one goal comes from each revision; a launch or wake that names a
+goal names one that came from an intake. Every intake event reaches only the
+requester and the handler; a request addressed to the team and not yet claimed
+is listed – its id and who asked, never its words – to participants that read
+operations, so one can claim it. A material change is a new revision of the
+same intake (`supersedes`); a reply to an older revision is refused, a question
+answered twice keeps its first answer, and a cancelled request never revives.
+A goal set before intakes were required stays: it can still be reported,
+verified and cancelled, but revising it needs a ready intake, because a
+revision is new agreed work.
+
 **Versions.** A client's hello offers, as `orchestration`, the highest
 operation-contract version it reads; the hub serves it in the highest version
 both have and says which in the join answer (`orchestration.negotiated`,
@@ -148,6 +166,8 @@ while the body streams, and waits at most 5 seconds for it.
 | 200 | Recorded, or already recorded (`"replayed": true`) | Nothing more |
 | 4xx with a code | Refused | Never sends that operation again |
 | 403 `orchestration_not_advertised` | The participant joined with a client whose hello did not say it reads operations – it would never be shown what became of its request | Rejoins with collab 2.5 or later |
+| 403 `no_ready_intake` | A goal set or revised without naming a ready intake | Refines the request first |
+| 409 `intake_not_ready`, `intake_mismatch`, `intake_used`, `goal_without_intake` | The named intake revision is not ready; the goal does not carry its brief unchanged; a goal already came from it; a launch names a goal that did not come from an intake | Refines or re-reads the request |
 | 409 `version_not_negotiated` | The operation's contract version is above the one this participant negotiated at join | Re-joins with a client that offers that version |
 | 409 `revision_cap` | The goal already has 1,000 revisions | Sets a new goal |
 | 409 `legacy_session` | A goal operation in a session that has no orchestration mode (one created before 2.5.0) | Nothing; such a session keeps the rules it was created with and takes no goals |

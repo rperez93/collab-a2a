@@ -401,7 +401,10 @@ ENABLED: frozenset[str] = frozenset({"launch.request", "launch.status",
                                      # S2.3: versioned goals (server/goals.py).
                                      "goal.set", "goal.revise", "goal.cancel",
                                      "goal.ack", "goal.progress", "goal.complete",
-                                     "goal.verify"})
+                                     "goal.verify",
+                                     # S2.12: private intake (server/intake.py).
+                                     "intake.create", "intake.claim", "intake.clarify",
+                                     "intake.respond", "intake.ready", "intake.cancel"})
 
 _ENVELOPE = {"v", "op_id", "kind", "session", "term", "policy_revision", "expected_revision",
              "intake", "target", "body", "ttl_seconds"}

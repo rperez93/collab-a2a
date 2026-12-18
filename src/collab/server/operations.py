@@ -190,9 +190,10 @@ def owning_machine(db, op: dict[str, Any], issuer_id: str, now: float) -> str:
         raise Refused(403, "not_a_member", "this participant is no longer in the session")
     here = _machine(issuer)
     kind = op["kind"]
-    if kind.startswith("goal."):
+    if kind.startswith("goal.") or kind.startswith("intake."):
         # A goal belongs to the session, not to a machine: where it runs is
-        # the target daemon's to decide (4.6). Its own rules are `goals.apply`.
+        # the target daemon's to decide (4.6). Its own rules are `goals.apply`;
+        # an intake's are `intake.apply`.
         return ""
 
     if kind in REQUESTS:
@@ -361,6 +362,26 @@ def install(app, hub, store, session_id: str, require) -> None:
             store.ops_page, after, viewer=user.id, limit=limit, max_bytes=FEED_BYTES)
         return {"operations": items, "cursor": cursor, "committed_seq": top}
 
+    @app.get(f"{EXT_PREFIX}/intakes", tags=["collab"])
+    async def list_intakes(request: Request) -> dict[str, Any]:
+        """Unclaimed requests a reader could claim — ids and requesters, never
+        words — to a participant that reads operations; nothing to others."""
+        user = require(request)
+        from . import intake as intakes
+        if not await asyncio.to_thread(store._sees_operations, user.id):
+            return {"intakes": []}
+        return {"intakes": await asyncio.to_thread(intakes.open_intakes, store, user.id)}
+
+    @app.get(f"{EXT_PREFIX}/intakes/{{intake_id}}", tags=["collab"])
+    async def read_intake(request: Request, intake_id: str) -> dict[str, Any]:
+        """One intake, whole, to its requester and its handler only."""
+        user = require(request)
+        from . import intake as intakes
+        found = await asyncio.to_thread(intakes.read, store, intake_id[:64], user.id)
+        if found is None:
+            raise Refused(404, "unknown_intake", "no intake of yours by that id")
+        return {"intake": found}
+
     @app.delete(f"{EXT_PREFIX}/proposals/{{proposal_id}}", tags=["collab"])
     async def withdraw_proposal(request: Request, proposal_id: str) -> dict[str, Any]:
         """Withdraw a kept-aside goal edit: its sender or the author it collided with."""
@@ -411,6 +432,20 @@ def install(app, hub, store, session_id: str, require) -> None:
                           f"too many operations from this participant; send the same "
                           f"op again in {wait} s", retry_after=wait)
         decided = await asyncio.to_thread(store.policy)
+        if op["kind"] in REQUESTS and op["body"].get("goal_id"):
+            # A GOAL-BEARING LAUNCH OR WAKE carries a goal that came from a
+            # ready intake (S2.12): naming a goal set some other way — or one
+            # that does not exist — would launch work nobody agreed to.
+            from .policy import INTAKE_REQUIRED_FOR_COMMITTED_GOALS
+            import json as _json
+            with store._lock:
+                goal_row = store._db.execute("SELECT state, record FROM goals WHERE goal_id=?",
+                                             (op["body"]["goal_id"],)).fetchone()
+            if goal_row is None or goal_row["state"] in ("cancelled", "verified"):
+                raise Refused(404, "unknown_goal", f"no open goal {op['body']['goal_id']}")
+            if INTAKE_REQUIRED_FOR_COMMITTED_GOALS and "intake" not in _json.loads(goal_row["record"]):
+                raise Refused(409, "goal_without_intake",
+                              "a launch names a goal that came from a ready request")
         if op["kind"] in REQUESTS:
             # Who may ask, by session mode (4.3 «Request a launch or wake»):
             # anyone in shared mode, the orchestrator in single mode. The
@@ -450,8 +485,27 @@ def install(app, hub, store, session_id: str, require) -> None:
         if KINDS[op["kind"]].audience == "target":
             other = await asyncio.to_thread(_audience_peer, store, op, user.id)
             env.to_id, env.to = other.id, other.name
+        elif KINDS[op["kind"]].audience == "intake":
+            # PRIVATE TO ITS TWO PARTIES (S2.12): the requester and the
+            # handler. Addressed to the other one, so every reader — live,
+            # history, replay, the feed, the snapshot — treats it as the
+            # direct event it is; before a handler, to the named target or the
+            # requester alone. Never the room: these are a person's words.
+            from . import intake as intakes
+            peer_id = await asyncio.to_thread(intakes.audience_peer, store, op, user.id)
+            peer = await asyncio.to_thread(store.participant_by_id, peer_id)
+            env.to_id, env.to = (peer.id, peer.name) if peer else (user.id, user.name)
         apply = None
-        if op["kind"].startswith("goal."):
+        if op["kind"].startswith("intake."):
+            if getattr(decided, "mode", "legacy") == "legacy":
+                raise Refused(409, "legacy_session",
+                              "requests are refined in a session that has an orchestration mode; "
+                              "this one keeps the rules it was created with")
+            from . import intake as intakes
+
+            def apply(db):
+                return intakes.apply(db, op, user.id, now)
+        elif op["kind"].startswith("goal."):
             # NO GOALS IN A SESSION WITHOUT A MODE. In a legacy session the
             # permission matrix answers «allowed» to everything, on purpose:
             # each legacy route has its own older check and a second rule for

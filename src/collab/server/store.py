@@ -503,13 +503,15 @@ class Store:
             # Goals (S2.3) keep their schema beside the code that writes them;
             # imported here, at first use, because that module imports this one.
             from .goals import SCHEMA as GOALS_SCHEMA
+            from .intake import SCHEMA as INTAKE_SCHEMA
             # A goal_revisions table from a development build before digests
             # were stored gets the column first, or the index below fails.
             if "goal_revisions" in {r[0] for r in self._db.execute(
                     "SELECT name FROM sqlite_master WHERE type='table'")} and \
                     "digest" not in self._columns("goal_revisions"):
                 self._db.execute("ALTER TABLE goal_revisions ADD COLUMN digest TEXT NOT NULL DEFAULT ''")
-            self._db.executescript(SCHEMA + skill_approval_policy.SCHEMA + GOALS_SCHEMA)
+            self._db.executescript(SCHEMA + skill_approval_policy.SCHEMA + GOALS_SCHEMA
+                                   + INTAKE_SCHEMA)
             # WAL before the migration, not after: the back-fills below are DML,
             # sqlite3 opens an implicit transaction for them, and journal_mode
             # cannot change inside one.  Run after, the pragma quietly does

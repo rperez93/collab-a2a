@@ -384,12 +384,15 @@ def test_committed_is_never_read_from_a_payload(client, session, member):
 
 
 def test_the_intake_switch_is_one_constant(monkeypatch):
-    """S2.12 flips one name: then even a committed goal needs its intake."""
+    """S2.12 flipped one name: now even a committed goal needs its intake.
+    Turned back, a committed goal passes as it did before S2.12."""
     from collab.server import policy
-    assert check(_goal(), [SESSION], committed=True)
-    monkeypatch.setattr(policy, "INTAKE_REQUIRED_FOR_COMMITTED_GOALS", True)
+    assert policy.INTAKE_REQUIRED_FOR_COMMITTED_GOALS is True
     refused = check(_goal(), [SESSION], committed=True)
     assert not refused and refused.code == "no_ready_intake"
+    assert check(_goal(intake={"id": "in_1", "revision": 1}), [SESSION], committed=True)
+    monkeypatch.setattr(policy, "INTAKE_REQUIRED_FOR_COMMITTED_GOALS", False)
+    assert check(_goal(), [SESSION], committed=True)
 
 
 def test_the_approver_signs_the_resulting_policy_not_just_the_patch(

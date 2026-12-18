@@ -76,8 +76,10 @@ def test_the_feed_returns_each_operation_once_with_its_outcome(client, pair):
     assert _feed(client, carol, page["cursor"])["operations"] == []
 
 
-def test_the_cursor_moves_past_rows_this_reader_may_not_see(client, session, pair):
+def test_the_cursor_moves_past_rows_this_reader_may_not_see(client, session, pair, monkeypatch):
     """A page of nothing but other people's events must not look like the end."""
+    from collab.server import policy
+    monkeypatch.setattr(policy, "INTAKE_REQUIRED_FOR_COMMITTED_GOALS", False)  # about the cursor
     bob, carol = pair
     dave = _join(client, session, "dave")
     goal = {"op_id": schema.new_op_id(), "kind": "goal.set", "session": "s_test",

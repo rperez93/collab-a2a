@@ -66,14 +66,17 @@ LIMITS = {
 STARTS_WORK = frozenset({"goal.set", "goal.revise", "launch.request", "wake.request",
                          "delegate.request", "task.claim", "review.assign"})
 
-#: THE ONE-LINE SWITCH for S2.12. Until the intake store exists, the hub's
-#: authenticated, permission-checked commit of a goal.set / goal.revise IS the
-#: team's agreement, and a goal it committed needs no `intake` (`committed=True`,
-#: passed only by the hub's commit path and by a daemon checking a goal record
-#: it read back from the hub — never taken from a payload). When S2.12 lands,
-#: set this True: every goal — committed or not — must then name the ready
-#: intake it came from, and a goal-bearing launch with it.
-INTAKE_REQUIRED_FOR_COMMITTED_GOALS = False
+#: THE ONE-LINE SWITCH, flipped by S2.12. Before the intake store existed,
+#: the hub's authenticated, permission-checked commit of a goal.set /
+#: goal.revise WAS the team's agreement, and a goal it committed needed no
+#: `intake` (`committed=True`, passed only by the hub's commit path and by a
+#: daemon checking a goal record it read back from the hub — never taken from
+#: a payload). Now every goal set or revised must name the READY intake
+#: revision it came from (`server/intake.py`), and a launch or wake that names
+#: a goal must name one that came from an intake. A goal set before the flip
+#: stays, and can be reported, verified and cancelled; REVISING it needs an
+#: intake, since a revision is new agreed work.
+INTAKE_REQUIRED_FOR_COMMITTED_GOALS = True
 
 #: Kinds that hand an agent work to do from a goal. Each must name the
 #: committed ready intake it came from.

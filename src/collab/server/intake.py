@@ -1,0 +1,312 @@
+"""Private intake: a request refined into a brief before it becomes a goal (S2.12, plan 4.1.1).
+
+A request for new work — from a person, a peer, a plugin — gets a durable id at
+its source and one handler. It is refined in private between the two: the
+handler asks grouped questions, ONLY the requester answers, and when nothing
+material is open the handler marks it READY with the brief it settled
+(objective and acceptance checks, at least). Only a ready intake revision can
+commit a goal, and at most one goal per revision. That is what gives every goal
+a human-approved origin: the requester's own answers, not a peer's guess, a
+worker summary or a timeout.
+
+States, 4.1.1's own::
+
+    received ──claim──▶ refining ⇄ awaiting_clarification
+                           │  (clarify / respond)
+                           └──ready──▶ ready ──goal.set──▶ committed
+    any non-final ──cancel──▶ cancelled        (final; never revived)
+
+A material change is a new REVISION of the same intake (`intake.create` with
+`supersedes`), back to refining with the same handler; a goal names the
+revision it was committed from, and a reply to an older revision is refused.
+
+PRIVATE TO ITS TWO PARTIES, on every route: each intake event is addressed to
+the other party (as a direct event), so `Store._reader` — the one visibility
+predicate — keeps it from everybody else. A request addressed to the team and
+not yet claimed is addressed to its requester alone; that it exists, and who
+asked, is listed to orchestration readers (`open_intakes`) so one can claim
+it — never its words.
+
+Every function here runs inside the operation's transaction (`apply=`), so the
+intake's state, the ledger row and the event are stored together or not at all.
+No text from an intake ever goes into a trace: the hub's `op.recorded` carries
+only the op id, kind and outcome.
+"""
+
+from __future__ import annotations
+
+import json
+import secrets
+import sqlite3
+from typing import Any
+
+from .operations import Refused
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS intakes (
+    id           TEXT PRIMARY KEY,
+    revision     INTEGER NOT NULL,
+    state        TEXT NOT NULL,
+    requester_id TEXT NOT NULL,
+    handler_id   TEXT NOT NULL DEFAULT '',
+    target_id    TEXT NOT NULL DEFAULT '',
+    text         TEXT NOT NULL,
+    brief        TEXT NOT NULL DEFAULT '',
+    reply_room   TEXT NOT NULL DEFAULT '',
+    goal_id      TEXT NOT NULL DEFAULT '',
+    created_at   REAL NOT NULL,
+    updated_at   REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS intake_questions (
+    intake_id   TEXT NOT NULL,
+    revision    INTEGER NOT NULL,
+    question_id TEXT NOT NULL,
+    question    TEXT NOT NULL,
+    known       TEXT NOT NULL DEFAULT '',
+    recommendation TEXT NOT NULL DEFAULT '',
+    answer      TEXT,
+    asked_at    REAL NOT NULL,
+    answered_at REAL,
+    PRIMARY KEY (intake_id, revision, question_id)
+);
+CREATE TABLE IF NOT EXISTS intake_goals (
+    intake_id TEXT NOT NULL,
+    revision  INTEGER NOT NULL,
+    goal_id   TEXT NOT NULL,
+    PRIMARY KEY (intake_id, revision)
+);
+"""
+
+KINDS = frozenset({"intake.create", "intake.claim", "intake.clarify", "intake.respond",
+                   "intake.ready", "intake.cancel"})
+
+#: Questions one intake revision may carry. 4.1.1 asks for «concise, grouped
+#: questions»; thirty-two is several rounds of grouping, and a handler past it
+#: is interrogating, not clarifying. With the schema's own bounds (question
+#: 1,000, known 1,000, recommendation 500, answer 2,000 characters) a revision
+#: holds at most about 145 KB of a person's words.
+MAX_QUESTIONS = 32
+
+#: Intakes one requester may have open (not committed, not cancelled). Each
+#: holds a person's words; a loop creating them would fill the store.
+MAX_OPEN_PER_REQUESTER = 64
+
+FINAL = ("committed", "cancelled")
+
+
+def _row(db: sqlite3.Connection, intake_id: str) -> sqlite3.Row:
+    row = db.execute("SELECT * FROM intakes WHERE id=?", (intake_id,)).fetchone()
+    if row is None:
+        # The same answer for «no such intake» and «somebody else's»: an
+        # outsider learns nothing by probing ids.
+        raise Refused(404, "unknown_intake", f"no intake {intake_id} of yours")
+    return row
+
+
+def _party(row, issuer_id: str) -> None:
+    if issuer_id not in (row["requester_id"], row["handler_id"]):
+        raise Refused(404, "unknown_intake", f"no intake {row['id']} of yours")
+
+
+def _revision(row, named: dict[str, Any]) -> None:
+    if named["revision"] != row["revision"]:
+        raise Refused(409, "stale_revision",
+                      f"{row['id']} is at revision {row['revision']}, not {named['revision']}")
+
+
+def _open_questions(db, row) -> int:
+    return int(db.execute(
+        "SELECT COUNT(*) FROM intake_questions WHERE intake_id=? AND revision=? AND answer IS NULL",
+        (row["id"], row["revision"])).fetchone()[0])
+
+
+def apply(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float) -> dict[str, Any]:
+    """Apply one intake operation inside its commit; return what the outcome adds."""
+    kind, body = op["kind"], op["body"]
+
+    if kind == "intake.create":
+        if body.get("supersedes"):
+            return _supersede(db, op, issuer_id, now)
+        intake_id = body.get("id") or "in_" + secrets.token_hex(6)
+        if db.execute("SELECT 1 FROM intakes WHERE id=?", (intake_id,)).fetchone():
+            raise Refused(409, "intake_exists", f"{intake_id} exists; a new request needs a new id")
+        open_now = db.execute(
+            "SELECT COUNT(*) FROM intakes WHERE requester_id=? AND state NOT IN (?,?)",
+            (issuer_id, *FINAL)).fetchone()[0]
+        if open_now >= MAX_OPEN_PER_REQUESTER:
+            raise Refused(409, "intake_cap",
+                          f"{MAX_OPEN_PER_REQUESTER} of your requests are open; finish or cancel some")
+        target = (op.get("target") or {}).get("participant") or ""
+        db.execute("INSERT INTO intakes (id, revision, state, requester_id, target_id, text,"
+                   " reply_room, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?)",
+                   (intake_id, 1, "received", issuer_id, target, body["text"],
+                    body.get("reply_room") or "", now, now))
+        return {"intake_id": intake_id, "revision": 1, "result": "received"}
+
+    row = _row(db, body["intake"]["id"])
+    if row["state"] in FINAL:
+        raise Refused(409, f"intake_{row['state']}",
+                      f"{row['id']} is {row['state']}; a {row['state']} request does not revive")
+
+    if kind == "intake.claim":
+        _revision(row, body["intake"])
+        if row["handler_id"]:
+            if row["handler_id"] == issuer_id:
+                return {"intake_id": row["id"], "revision": row["revision"], "result": "claimed"}
+            raise Refused(409, "intake_claimed", f"{row['id']} already has its handler")
+        if row["target_id"] and row["target_id"] != issuer_id:
+            raise Refused(404, "unknown_intake", f"no intake {row['id']} of yours")
+        db.execute("UPDATE intakes SET handler_id=?, state='refining', updated_at=? WHERE id=?",
+                   (issuer_id, now, row["id"]))
+        return {"intake_id": row["id"], "revision": row["revision"], "result": "claimed"}
+
+    _party(row, issuer_id)
+    _revision(row, body["intake"])
+
+    if kind == "intake.clarify":
+        if issuer_id != row["handler_id"]:
+            raise Refused(403, "not_handler", "only the request's handler asks")
+        if row["state"] not in ("refining", "awaiting_clarification"):
+            raise Refused(409, "intake_not_refining", f"{row['id']} is {row['state']}")
+        asked = db.execute("SELECT COUNT(*) FROM intake_questions WHERE intake_id=? AND revision=?",
+                           (row["id"], row["revision"])).fetchone()[0]
+        if asked >= MAX_QUESTIONS:
+            raise Refused(409, "question_cap", f"{MAX_QUESTIONS} questions on one revision")
+        try:
+            db.execute("INSERT INTO intake_questions (intake_id, revision, question_id, question,"
+                       " known, recommendation, asked_at) VALUES (?,?,?,?,?,?,?)",
+                       (row["id"], row["revision"], body["question_id"], body["question"],
+                        body.get("known") or "", body.get("recommendation") or "", now))
+        except sqlite3.IntegrityError:
+            raise Refused(409, "question_exists", f"{body['question_id']} was already asked") from None
+        db.execute("UPDATE intakes SET state='awaiting_clarification', updated_at=? WHERE id=?",
+                   (now, row["id"]))
+        return {"intake_id": row["id"], "revision": row["revision"], "result": "asked",
+                "question_id": body["question_id"]}
+
+    if kind == "intake.respond":
+        # ONLY THE REQUESTER ANSWERS, by participant id: a peer's guess, a
+        # worker's summary or somebody who took the requester's name cannot.
+        if issuer_id != row["requester_id"]:
+            raise Refused(403, "not_requester", "only the person who asked answers")
+        question = db.execute(
+            "SELECT answer FROM intake_questions WHERE intake_id=? AND revision=? AND question_id=?",
+            (row["id"], row["revision"], body["question_id"])).fetchone()
+        if question is None:
+            raise Refused(404, "unknown_question", f"no question {body['question_id']} on this revision")
+        if question["answer"] is not None:
+            # The same question answered twice — a crossing reply, a second
+            # orchestrator relaying it — is the FIRST answer, not a change.
+            return {"intake_id": row["id"], "revision": row["revision"],
+                    "result": "already_answered", "question_id": body["question_id"]}
+        db.execute("UPDATE intake_questions SET answer=?, answered_at=? WHERE intake_id=?"
+                   " AND revision=? AND question_id=?",
+                   (body["answer"], now, row["id"], row["revision"], body["question_id"]))
+        still_open = _open_questions(db, row)
+        db.execute("UPDATE intakes SET state=?, updated_at=? WHERE id=?",
+                   ("awaiting_clarification" if still_open else "refining", now, row["id"]))
+        return {"intake_id": row["id"], "revision": row["revision"], "result": "answered",
+                "question_id": body["question_id"], "open_questions": still_open}
+
+    if kind == "intake.ready":
+        if issuer_id != row["handler_id"]:
+            raise Refused(403, "not_handler", "only the request's handler marks it ready")
+        if _open_questions(db, row):
+            raise Refused(409, "questions_open", "the requester has questions to answer first")
+        if row["state"] not in ("refining", "ready"):
+            raise Refused(409, "intake_not_refining", f"{row['id']} is {row['state']}")
+        brief = {k: body[k] for k in ("objective", "acceptance", "scope", "depends_on",
+                                      "budget", "ownership") if k in body}
+        db.execute("UPDATE intakes SET state='ready', brief=?, updated_at=? WHERE id=?",
+                   (json.dumps(brief), now, row["id"]))
+        return {"intake_id": row["id"], "revision": row["revision"], "result": "ready"}
+
+    if kind == "intake.cancel":
+        db.execute("UPDATE intakes SET state='cancelled', updated_at=? WHERE id=?", (now, row["id"]))
+        return {"intake_id": row["id"], "revision": row["revision"], "result": "cancelled"}
+
+    raise Refused(400, "kind_not_enabled", kind)
+
+
+def _supersede(db, op: dict[str, Any], issuer_id: str, now: float) -> dict[str, Any]:
+    """A material change: a new revision of the same intake, refined again."""
+    named = op["body"]["supersedes"]
+    row = _row(db, named["id"])
+    if issuer_id != row["requester_id"]:
+        raise Refused(404, "unknown_intake", f"no intake {row['id']} of yours")
+    if row["state"] == "cancelled":
+        raise Refused(409, "intake_cancelled", f"{row['id']} is cancelled; a cancelled request does not revive")
+    _revision(row, named)
+    revision = int(row["revision"]) + 1
+    db.execute("UPDATE intakes SET revision=?, state=?, text=?, brief='', updated_at=? WHERE id=?",
+               (revision, "refining" if row["handler_id"] else "received", op["body"]["text"],
+                now, row["id"]))
+    return {"intake_id": row["id"], "revision": revision, "result": "revised"}
+
+
+def audience_peer(db_or_store, op: dict[str, Any], issuer_id: str) -> str:
+    """The other party an intake event is addressed to: requester ↔ handler.
+    Before a handler exists, the named target; with neither, the issuer alone."""
+    body = op["body"]
+    intake_id = (body.get("intake") or {}).get("id") or (body.get("supersedes") or {}).get("id")
+    if op["kind"] == "intake.create" and not intake_id:
+        return (op.get("target") or {}).get("participant") or issuer_id
+    store = db_or_store
+    with store._lock:
+        row = store._db.execute("SELECT requester_id, handler_id, target_id FROM intakes WHERE id=?",
+                                (intake_id,)).fetchone()
+    if row is None:
+        return issuer_id
+    other = row["handler_id"] if issuer_id == row["requester_id"] else row["requester_id"]
+    return other or row["target_id"] or issuer_id
+
+
+def committed_goal(db: sqlite3.Connection, intake: dict[str, Any], goal_body: dict[str, Any],
+                   goal_id: str) -> None:
+    """Inside a goal.set's commit: the intake it names must be READY at that
+    revision, the goal must carry the brief's objective and acceptance as
+    settled, and no goal may already have come from that revision."""
+    row = db.execute("SELECT * FROM intakes WHERE id=?", (intake["id"],)).fetchone()
+    if row is None:
+        raise Refused(404, "unknown_intake", f"no intake {intake['id']}")
+    if row["revision"] != intake["revision"] or row["state"] != "ready":
+        raise Refused(409, "intake_not_ready",
+                      f"{intake['id']} revision {intake['revision']} is not ready")
+    brief = json.loads(row["brief"] or "{}")
+    if (goal_body.get("objective") != brief.get("objective")
+            or list(goal_body.get("acceptance") or []) != list(brief.get("acceptance") or [])):
+        raise Refused(409, "intake_mismatch",
+                      "a goal carries the objective and acceptance its intake settled")
+    try:
+        db.execute("INSERT INTO intake_goals (intake_id, revision, goal_id) VALUES (?,?,?)",
+                   (row["id"], row["revision"], goal_id))
+    except sqlite3.IntegrityError:
+        raise Refused(409, "intake_used", "a goal was already committed from that revision") from None
+    db.execute("UPDATE intakes SET state='committed', goal_id=? WHERE id=?", (goal_id, row["id"]))
+
+
+def open_intakes(store, viewer_id: str) -> list[dict[str, Any]]:
+    """Unclaimed requests addressed to the team, for a reader that could claim
+    one: id, revision, requester and when — never the words."""
+    with store._lock:
+        rows = store._db.execute(
+            "SELECT id, revision, requester_id, created_at FROM intakes WHERE state='received'"
+            " AND handler_id='' AND (target_id='' OR target_id=?) ORDER BY created_at LIMIT 100",
+            (viewer_id,)).fetchall()
+    return [dict(r) for r in rows]
+
+
+def read(store, intake_id: str, viewer_id: str) -> dict[str, Any] | None:
+    """The whole intake — words, questions, answers, brief — to its two parties
+    only; None to anybody else (the same as no such intake)."""
+    with store._lock:
+        row = store._db.execute("SELECT * FROM intakes WHERE id=?", (intake_id,)).fetchone()
+        if row is None or viewer_id not in (row["requester_id"], row["handler_id"]):
+            return None
+        questions = store._db.execute(
+            "SELECT question_id, question, known, recommendation, answer FROM intake_questions"
+            " WHERE intake_id=? AND revision=? ORDER BY asked_at", (intake_id, row["revision"])).fetchall()
+    found = dict(row)
+    found["brief"] = json.loads(found["brief"]) if found["brief"] else None
+    found["questions"] = [dict(q) for q in questions]
+    return found

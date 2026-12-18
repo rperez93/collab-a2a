@@ -188,6 +188,11 @@ def apply(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float
                           f"{goal_id} exists; revise it against its current revision")
         may_change(None)
         _check_target(db, op)
+        if "intake" in op:
+            # FROM A READY INTAKE (S2.12): that revision, its brief unchanged,
+            # once. Checked here, in the goal's own commit.
+            from .intake import committed_goal
+            committed_goal(db, op["intake"], body, goal_id)
         record = {**{k: v for k, v in body.items() if k != "goal_id"},
                   "goal_id": goal_id, "revision": 1, "issuer": issuer_id,
                   **({"target": op["target"]} if "target" in op else {}),
@@ -228,6 +233,9 @@ def apply(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float
                     op_id=op["op_id"], now=now, closed_by=issuer_id)
             return {"goal_id": goal_id, "revision": current + 1, "result": "cancelled"}
         _check_target(db, op)
+        if "intake" in op and kind == "goal.revise":
+            from .intake import committed_goal
+            committed_goal(db, op["intake"], {**record, **body}, goal_id)
         changed = {k: v for k, v in body.items()
                    if k in CONTENT and k not in ("goal_id",)}
         if "target" in op:
