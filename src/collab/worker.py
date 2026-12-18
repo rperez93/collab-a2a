@@ -1210,19 +1210,40 @@ class Store:
         with self._db() as db:
             return _released(self._state(db), direct_pending=direct_pending)
 
-    def skip_delivered(self, seq: int, *, direct_pending: bool = False) -> bool:
-        """Move the cursor past what was delivered to the main agent DIRECTLY
-        while the worker was released, so a worker that recovers does not
-        answer messages the agent has already read. Only while released."""
+    def agent_read(self, seq: int, *, direct: bool = False, decided: bool = False) -> bool:
+        """THE ONE RULE for both delivery routes (review R1/R2): the worker's
+        cursor moves past a message when the coding agent has READ it while
+        the worker had let go of it — so a worker that recovers never answers
+        what the agent already read and answered.
+
+        * The wake path calls it only AFTER the delivery arrived (`decided`:
+          the release was established when the batch was taken; a delivery
+          that failed moves nothing, and the worker keeps those messages).
+        * `collab recv` calls it after printing what it read, when the worker
+          has let go of those messages now (`direct`: one of them was
+          addressed to the agent — see `_released`).
+
+        Never backwards. A worker turn already in flight over those rows then
+        fails `commit_turn`'s expected-cursor check, and its replies are
+        discarded: no double answer either way.
+        """
         if type(seq) is not int or seq <= 0:
             return False
         with self._db() as db:
             state = self._state(db)
-            if not _released(state, direct_pending=direct_pending) or seq <= state["cursor"]:
+            if not (state.get("config") or {}).get("enabled"):
+                return False
+            if not decided and not _released(state, direct_pending=direct):
+                return False
+            if seq <= state["cursor"]:
                 return False
             state["cursor"] = seq
             self._save(db, state)
             return True
+
+    def cursor(self) -> int:
+        with self._db() as db:
+            return int(self._state(db)["cursor"])
 
     def protected_seqs(self) -> list[int]:
         """Rows the worker was told about but did not handle: repaired rows

@@ -2050,13 +2050,18 @@ class Daemon:
             await self._maybe_task_pickup()
             return
         batch = self.waker.take_for_main() if worker_enabled else self.waker.take()
+        read_upto = 0
         if released and batch is not None:
-            # What the agent reads now, a worker that recovers must not answer.
+            from .. import worker as worker_store
             with contextlib.suppress(Exception):
-                seqs = [e["seq"] for e in batch.events() if isinstance(e.get("seq"), int)]
-                if seqs:
-                    from .. import worker as worker_store
-                    worker_store.Store(self.profile.dir).skip_delivered(max(seqs), direct_pending=direct)
+                # What the worker has handled since this batch was cut — it
+                # recovered while an earlier delivery of it failed — is the
+                # worker's, and is not delivered again (R2).
+                batch = self.waker.drop_handled(batch, worker_store.Store(self.profile.dir).cursor())
+            if batch is not None:
+                with contextlib.suppress(Exception):
+                    read_upto = max((e["seq"] for e in batch.events() if isinstance(e.get("seq"), int)),
+                                    default=0)
         # THE MESSAGES ARE CUT FIRST, ALWAYS. The standing reminder rides along
         # with a turn that is being spent anyway and goes on its own only when
         # nothing else is going — asked here, after `take()`, precisely so that
@@ -2071,7 +2076,27 @@ class Daemon:
         # Held alongside the task, so shutdown can defer the batch this turn is
         # actually working on rather than whatever `take()` would cut next.
         self._waking_batch = batch
-        self._waking = asyncio.create_task(self._wake(batch, reminder))
+        if read_upto:
+            self._waking = asyncio.create_task(self._wake_then_note_read(batch, reminder, read_upto))
+        else:
+            self._waking = asyncio.create_task(self._wake(batch, reminder))
+
+    async def _wake_then_note_read(self, batch: wake.Batch | None, reminder: str, upto: int) -> None:
+        """Deliver, and only if it ARRIVED move the worker's cursor past it (R2).
+
+        It used to move before the wake: a delivery that then failed — no such
+        pane, a timeout, a pid that no longer matched — kept the batch for a
+        retry while the cursor was already past it, and a worker that
+        recovered meanwhile took the inbox back and never saw those messages;
+        nor did the agent. Now a failed delivery moves nothing, and the worker
+        keeps them.
+        """
+        before = self.waker.last_delivery
+        await self._wake(batch, reminder)
+        if self.waker.last_delivery > before:
+            from .. import worker as worker_store
+            with contextlib.suppress(Exception):
+                worker_store.Store(self.profile.dir).agent_read(upto, decided=True)
 
     async def _wake(self, batch: wake.Batch | None, reminder: str = "") -> None:
         from .. import attention

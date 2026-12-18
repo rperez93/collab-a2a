@@ -2331,6 +2331,8 @@ def cmd_recv(args: argparse.Namespace) -> int:
             time.sleep(0.3)
         for env in events:
             print(_format(env, args.json))
+        if not args.peek:
+            _worker_saw_the_agent_read(profile, events)
         return 0
     # ON STDERR, so `recv --json` stays one event per line; own rows not counted.
     backlog = inbox.unread_count(exclude_sender=profile.name,
@@ -2346,10 +2348,28 @@ def cmd_recv(args: argparse.Namespace) -> int:
         if events:
             for env in events:
                 print(_format(env, args.json))
+            if not args.peek:
+                _worker_saw_the_agent_read(profile, events)
             return 0
         if time.time() >= deadline:
             return 0
         time.sleep(0.3)
+
+
+def _worker_saw_the_agent_read(profile, events) -> None:
+    """R1: the agent read these with `collab recv`. If its conversation worker
+    had let go of them — failing, released — the worker's cursor moves past
+    them, so a recovered worker does not answer them a second time in the
+    participant's name. The same rule as the wake path
+    (`worker.Store.agent_read`); here what was read is what was printed.
+    Never raises: reading must not fail on the worker's bookkeeping."""
+    seqs = [e.seq for e in events if isinstance(getattr(e, "seq", None), int)]
+    if not seqs or not (profile.dir / "worker.db").exists():
+        return
+    with contextlib.suppress(Exception):
+        from .worker import Store
+        direct = any(getattr(e, "to_id", None) or getattr(e, "to", None) for e in events)
+        Store(profile.dir).agent_read(max(seqs), direct=bool(direct))
 
 
 def cmd_who(args: argparse.Namespace) -> int:
