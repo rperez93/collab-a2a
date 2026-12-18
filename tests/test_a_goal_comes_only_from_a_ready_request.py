@@ -242,7 +242,8 @@ def test_a_launch_may_name_only_a_goal_that_came_from_a_request(client, team, mo
     assert launch(agreed).status_code == 200
     with monkeypatch.context() as m:
         m.setattr(policy, "INTAKE_REQUIRED_FOR_COMMITTED_GOALS", False)
-        loose = _ok(_send(client, team["hal"], _op("goal.set", {"objective": "unasked"})))["goal_id"]
+        loose = _ok(_send(client, team["hal"], _op("goal.set", {"objective": "unasked"},
+                                                   target={"participant": team["hal"]["id"]})))["goal_id"]
     refused = launch(loose)
     assert refused.status_code == 409 and refused.json()["detail"]["code"] == "goal_without_intake"
     assert launch("g_nothere").status_code == 404

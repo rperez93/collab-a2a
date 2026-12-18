@@ -255,6 +255,30 @@ A goal revision, as an operation and as the committed record the hub returns:
 `ownership.worktree` is a label the receiver resolves to a place of its own. It
 is not a path: the sender does not know, and may not choose, where work happens.
 
+### Who holds a goal
+
+- **The session goal.** A goal with no `target.participant` is the session's goal. There is one open at a time: a second is refused `session_goal_exists`, so revise the first instead. A goal with a target is that participant's.
+- **Changing hands.** Naming a different target in `goal.revise` moves the assignment only after the current holder has let go:
+  - it sent `goal.release` for the current revision, or
+  - it was removed from the session.
+
+  Until then the revision is refused `not_released`. Silence is never a release: an agent that has gone quiet may still be writing.
+- **A late result from a former holder.** It is kept as evidence (`late_evidence`). It does not close, move or change the current assignment.
+- **A cancel with work under way.** If the holder had reported `started`, `working` or `blocked`, the cancel leaves its assignment **unresolved**. It stays unresolved until the holder reports how the work ended: `goal.progress` with `stopped`, `finished_anyway` or `uncertain`, on the revision it was working. That report is accepted after the cancel and answered `reconciled`. A cancel before any work simply ends the assignment.
+- **Verification is per revision.** A report made against an older revision cannot be verified as the current one: a revision clears the report, and a `goal.verify` naming the old revision is refused `stale_revision`.
+
+### Pausing the session
+
+`assignments.pause` and `assignments.resume` (`body.reason`) write a **new** session-policy revision with `paused` set:
+
+- anyone may send them in shared mode; only the orchestrator in single mode;
+- while paused, new work is refused `paused`: `goal.set`, `goal.revise`, launch and wake;
+- reports, cancellations and verification continue;
+- work decided under the earlier revision meets `stale_policy` and is checked again;
+- pausing a paused session (or resuming a running one) changes nothing and is answered `already_paused` (or `already_running`).
+
+The pause covers the whole session; there is no per-goal pause.
+
 ## Capabilities
 
 What a participant says about itself at join, resume and reconnect, at most

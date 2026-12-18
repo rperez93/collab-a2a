@@ -272,3 +272,27 @@ def session_layer(store) -> Layer:
     doc = current.extra.get("policy") if isinstance(current.extra, dict) else None
     return Layer("session policy", validate_layer(doc) if doc else DEFAULT_SESSION_POLICY,
                  current.revision)
+
+
+def write_pause(db, paused: bool, by_id: str, now: float) -> dict[str, Any]:
+    """`assignments.pause` / `resume`: a NEW session-policy revision with
+    `paused` set, written on the operation's own connection inside its
+    transaction (S2.11). A new revision, not an edit, so work queued under the
+    earlier one meets `stale_policy` and is checked again before it runs; a
+    pause stops new work (`STARTS_WORK`) while reports, cancellations and
+    verification go on. Asking for the state the session is already in
+    changes nothing and says so."""
+    import json as _json
+    row = db.execute("SELECT * FROM session_policy ORDER BY revision DESC LIMIT 1").fetchone()
+    body = _json.loads(row["body"] or "{}") if row else {}
+    doc = dict(body.get("policy") or DEFAULT_SESSION_POLICY)
+    if bool(doc.get("paused")) == paused:
+        return {"result": "already_paused" if paused else "already_running",
+                "policy_revision": int(row["revision"]) if row else 0}
+    doc["paused"] = paused
+    revision = (int(row["revision"]) if row else 0) + 1
+    db.execute("INSERT INTO session_policy (revision, mode, orchestrator_id, set_by, set_at, body)"
+               " VALUES (?,?,?,?,?,?)",
+               (revision, row["mode"], row["orchestrator_id"], by_id, now,
+                _json.dumps({**body, "policy": doc})))
+    return {"result": "paused" if paused else "resumed", "policy_revision": revision}

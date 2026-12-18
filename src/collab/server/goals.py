@@ -66,6 +66,31 @@ CREATE TABLE IF NOT EXISTS goal_evidence (
     revision    INTEGER NOT NULL,
     PRIMARY KEY (goal_id, evidence_id)
 );
+-- WHO HOLDS A GOAL, by generation (S2.11). A goal with a target is that
+-- participant's assignment; handing it to somebody else ends one generation
+-- and opens the next, and only after the holder released it or was removed
+-- (4.3: no transfer on silence). `state`: active, released, ended,
+-- unresolved (cancelled while work was under way, until its holder says how
+-- it ended), reconciled.
+CREATE TABLE IF NOT EXISTS goal_assignments (
+    goal_id       TEXT NOT NULL,
+    generation    INTEGER NOT NULL,
+    assignee_id   TEXT NOT NULL,
+    state         TEXT NOT NULL,
+    from_revision INTEGER NOT NULL,
+    updated_at    REAL NOT NULL,
+    PRIMARY KEY (goal_id, generation)
+);
+-- A result from a FORMER holder: kept as evidence for review, never applied
+-- to the current assignment (4.5 «Late result from a previous owner»).
+CREATE TABLE IF NOT EXISTS goal_late_results (
+    goal_id     TEXT NOT NULL,
+    generation  INTEGER NOT NULL,
+    reporter_id TEXT NOT NULL,
+    kind        TEXT NOT NULL,
+    body        TEXT NOT NULL,
+    at          REAL NOT NULL
+);
 CREATE TABLE IF NOT EXISTS proposals (
     id           TEXT PRIMARY KEY,
     subject      TEXT NOT NULL,
@@ -83,7 +108,7 @@ CREATE TABLE IF NOT EXISTS proposals (
 #: Kinds this module applies. They are enabled in `orchestration_schema.ENABLED`
 #: in the same change, and not before.
 KINDS = frozenset({"goal.set", "goal.revise", "goal.cancel", "goal.ack",
-                   "goal.progress", "goal.complete", "goal.verify"})
+                   "goal.progress", "goal.complete", "goal.verify", "goal.release"})
 
 #: The fields of a goal that are its CONTENT — what a revision changes and what
 #: a reversal is judged by. Not the bookkeeping (revision, issuer, state).
@@ -171,6 +196,27 @@ def _check_target(db: sqlite3.Connection, op: dict[str, Any]) -> None:
                       f"{target} runs a client that reads no goals; offer it a task instead")
 
 
+def _assignment(db, goal_id: str):
+    """The goal's current generation, or None for a goal with no holder."""
+    return db.execute("SELECT * FROM goal_assignments WHERE goal_id=? ORDER BY generation DESC"
+                      " LIMIT 1", (goal_id,)).fetchone()
+
+
+def _assign(db, goal_id: str, assignee: str, revision: int, now: float) -> int:
+    current = _assignment(db, goal_id)
+    generation = (int(current["generation"]) + 1) if current else 1
+    db.execute("INSERT INTO goal_assignments (goal_id, generation, assignee_id, state,"
+               " from_revision, updated_at) VALUES (?,?,?,?,?,?)",
+               (goal_id, generation, assignee, "active", revision, now))
+    return generation
+
+
+#: Stages a holder reports to say how work in flight ended after a cancel.
+RECONCILING = ("stopped", "finished_anyway", "uncertain")
+#: Stages that mean work was under way when a goal was cancelled.
+IN_FLIGHT = ("started", "working", "blocked")
+
+
 def apply(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float,
           *, may_change, may_verify) -> dict[str, Any]:
     """Apply a goal operation inside its commit; return what the outcome adds.
@@ -193,6 +239,14 @@ def apply(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float
             # once. Checked here, in the goal's own commit.
             from .intake import committed_goal
             committed_goal(db, op["intake"], body, goal_id)
+        assignee = (op.get("target") or {}).get("participant")
+        if not assignee:
+            # THE SESSION GOAL is one shared record (S2.11): a second while one
+            # is open would split the team's objective in two.
+            for open_row in db.execute("SELECT record FROM goals WHERE state IN ('active','reported')"):
+                if not (json.loads(open_row["record"]).get("target") or {}).get("participant"):
+                    raise Refused(409, "session_goal_exists",
+                                  "the session already has its goal; revise it instead")
         record = {**{k: v for k, v in body.items() if k != "goal_id"},
                   "goal_id": goal_id, "revision": 1, "issuer": issuer_id,
                   **({"target": op["target"]} if "target" in op else {}),
@@ -204,6 +258,8 @@ def apply(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float
                    " author_id, created_at) VALUES (?,?,?,?,?,?,?)",
                    (goal_id, 1, json.dumps(_content(record)), _digest(_content(record)),
                     op["op_id"], issuer_id, now))
+        if assignee:
+            _assign(db, goal_id, assignee, 1, now)
         return {"goal_id": goal_id, "revision": 1, "result": "committed"}
 
     row = _row(db, body["goal_id"])
@@ -231,8 +287,32 @@ def apply(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float
             record = {**record, "revision": current + 1}
             _commit(db, goal_id, current + 1, "cancelled", record, author_id=issuer_id,
                     op_id=op["op_id"], now=now, closed_by=issuer_id)
+            held = _assignment(db, goal_id)
+            if held is not None and held["state"] == "active":
+                # WORK IN FLIGHT IS NOT UNDONE BY A RECORD (4.5): if the holder
+                # had started, the assignment stays UNRESOLVED until it says
+                # how it ended — stopped, finished anyway, or uncertain.
+                in_flight = row["stage"] in IN_FLIGHT
+                db.execute("UPDATE goal_assignments SET state=?, updated_at=? WHERE goal_id=?"
+                           " AND generation=?", ("unresolved" if in_flight else "ended", now,
+                                                 goal_id, held["generation"]))
             return {"goal_id": goal_id, "revision": current + 1, "result": "cancelled"}
         _check_target(db, op)
+        wanted = (op.get("target") or {}).get("participant")
+        held = _assignment(db, goal_id)
+        if wanted and (held is None or held["assignee_id"] != wanted):
+            # TRANSFER ONLY AFTER RELEASE (4.3, 4.4: silence never authorises
+            # a second writer). The holder released it, or was removed — in M2
+            # the one confirmed end of write authority.
+            if held is not None and held["state"] == "active":
+                holder = db.execute("SELECT revoked FROM participants WHERE id=?",
+                                    (held["assignee_id"],)).fetchone()
+                if holder is not None and not holder["revoked"]:
+                    raise Refused(409, "not_released",
+                                  f"{goal_id} is still held by its assignee; it changes hands "
+                                  "after they release it or are removed from the session")
+                db.execute("UPDATE goal_assignments SET state='ended', updated_at=? WHERE"
+                           " goal_id=? AND generation=?", (now, goal_id, held["generation"]))
         if "intake" in op and kind == "goal.revise":
             from .intake import committed_goal
             committed_goal(db, op["intake"], {**record, **body}, goal_id)
@@ -269,21 +349,57 @@ def apply(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float
                     "proposal_id": proposal}
         _commit(db, goal_id, current + 1, "active", new, author_id=issuer_id,
                 op_id=op["op_id"], now=now, reported_by="")
+        if wanted and (held is None or held["assignee_id"] != wanted):
+            _assign(db, goal_id, wanted, current + 1, now)
         for eid in dict.fromkeys(cited):
             db.execute("INSERT OR IGNORE INTO goal_evidence (goal_id, evidence_id, revision)"
                        " VALUES (?,?,?)", (goal_id, eid, current + 1))
         return {"goal_id": goal_id, "revision": current + 1, "result": "committed"}
+
+    owner = (record.get("target") or {}).get("participant") or record.get("issuer")
+    held = _assignment(db, goal_id)
+
+    if kind in ("goal.ack", "goal.progress", "goal.complete", "goal.release"):
+        if issuer_id != owner:
+            former = db.execute("SELECT generation FROM goal_assignments WHERE goal_id=? AND"
+                                " assignee_id=? ORDER BY generation DESC LIMIT 1",
+                                (goal_id, issuer_id)).fetchone()
+            if former is not None and kind != "goal.release":
+                # A LATE RESULT FROM A PREVIOUS HOLDER (4.5): kept as evidence
+                # for review; it does not close, move or touch the current
+                # assignment.
+                db.execute("INSERT INTO goal_late_results (goal_id, generation, reporter_id,"
+                           " kind, body, at) VALUES (?,?,?,?,?,?)",
+                           (goal_id, former["generation"], issuer_id, kind, json.dumps(body), now))
+                return {"goal_id": goal_id, "revision": current, "result": "late_evidence"}
+            raise Refused(403, "not_target", f"only {goal_id}'s target reports on it")
+        if (row["state"] == "cancelled" and kind == "goal.progress"
+                and body.get("stage") in RECONCILING and held is not None
+                and held["state"] == "unresolved"):
+            # HOW WORK IN FLIGHT ENDED, after a cancel: accepted whatever
+            # revision the holder was on, since the cancel itself moved it.
+            db.execute("UPDATE goal_assignments SET state='reconciled', updated_at=? WHERE"
+                       " goal_id=? AND generation=?", (now, goal_id, held["generation"]))
+            db.execute("UPDATE goals SET stage=?, updated_at=? WHERE goal_id=?",
+                       (body["stage"], now, goal_id))
+            return {"goal_id": goal_id, "revision": current, "result": "reconciled",
+                    "stage": body["stage"]}
 
     # From here on: reports about the work, checked against the revision they
     # name. A report about an older revision is not about this goal any more.
     if body["revision"] != current:
         raise Refused(409, "stale_revision",
                       f"{goal_id} is at revision {current}, not {body['revision']}")
-    owner = (record.get("target") or {}).get("participant") or record.get("issuer")
+
+    if kind == "goal.release":
+        if held is None or held["state"] != "active" or held["assignee_id"] != issuer_id:
+            raise Refused(409, "nothing_held", f"{goal_id} is not yours to release")
+        db.execute("UPDATE goal_assignments SET state='released', updated_at=? WHERE goal_id=?"
+                   " AND generation=?", (now, goal_id, held["generation"]))
+        return {"goal_id": goal_id, "revision": current, "result": "released",
+                "generation": held["generation"]}
 
     if kind in ("goal.ack", "goal.progress", "goal.complete"):
-        if issuer_id != owner:
-            raise Refused(403, "not_target", f"only {goal_id}'s target reports on it")
         if row["state"] in ("cancelled", "verified"):
             raise Refused(409, f"goal_{row['state']}", f"{goal_id} is {row['state']}")
         if kind == "goal.complete":

@@ -98,7 +98,7 @@ OPERATION_ACTIONS: dict[str, str] = {
     "goal.set": "goal.change", "goal.revise": "goal.change", "goal.cancel": "goal.change",
     "goal.verify": "task.verify",
     "goal.ack": "settings.change", "goal.progress": "settings.change",
-    "goal.complete": "settings.change",
+    "goal.complete": "settings.change", "goal.release": "settings.change",
     "task.propose": "plan.propose", "task.claim": "task.claim", "task.update": "task.report",
     "task.report": "task.report", "task.verify": "task.verify",
     "task.release": "task.release_own", "task.handoff": "task.handoff_own",

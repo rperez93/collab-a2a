@@ -190,7 +190,7 @@ def owning_machine(db, op: dict[str, Any], issuer_id: str, now: float) -> str:
         raise Refused(403, "not_a_member", "this participant is no longer in the session")
     here = _machine(issuer)
     kind = op["kind"]
-    if kind.startswith("goal.") or kind.startswith("intake."):
+    if kind.startswith(("goal.", "intake.", "assignments.")):
         # A goal belongs to the session, not to a machine: where it runs is
         # the target daemon's to decide (4.6). Its own rules are `goals.apply`;
         # an intake's are `intake.apply`.
@@ -496,7 +496,24 @@ def install(app, hub, store, session_id: str, require) -> None:
             peer = await asyncio.to_thread(store.participant_by_id, peer_id)
             env.to_id, env.to = (peer.id, peer.name) if peer else (user.id, user.name)
         apply = None
-        if op["kind"].startswith("intake."):
+        if op["kind"] in ("assignments.pause", "assignments.resume"):
+            # SESSION-WIDE PAUSE (S2.11): the policy record's `paused`, the
+            # writer it lacked. Who may: the matrix row — anyone in shared
+            # mode, the orchestrator in single.
+            if getattr(decided, "mode", "legacy") == "legacy":
+                raise Refused(409, "legacy_session",
+                              "a session without an orchestration mode has nothing to pause")
+            from .permissions import Actor, allowed
+            from .policy import write_pause
+            decision = allowed("assignments.pause",
+                               Actor(user.id, is_host=getattr(user, "is_host", False)), decided)
+            if not decision:
+                raise Refused(403, decision.code, decision.reason)
+            pausing = op["kind"] == "assignments.pause"
+
+            def apply(db):
+                return write_pause(db, pausing, user.id, now)
+        elif op["kind"].startswith("intake."):
             if getattr(decided, "mode", "legacy") == "legacy":
                 raise Refused(409, "legacy_session",
                               "requests are refined in a session that has an orchestration mode; "
