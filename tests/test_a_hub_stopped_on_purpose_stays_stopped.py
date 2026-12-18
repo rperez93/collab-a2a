@@ -143,3 +143,47 @@ def test_starting_a_hub_clears_the_record(cfg, monkeypatch):
     finally:
         os.kill(child, signal.SIGKILL)
         os.waitpid(child, 0)
+
+
+def test_a_second_hub_that_finds_the_session_served_records_no_stop(cfg, monkeypatch):
+    """The hub that is NOT serving must not mark the serving one as deliberately stopped.
+
+    A second `hub_main` for a session whose hub is running exits at once
+    because the lock is held. If that early exit wrote the record, the running
+    hub's session would read «stopped on purpose», and its next real crash
+    would not be revived.
+    """
+    hub = _hub(cfg)
+    try:
+        second = subprocess.run(
+            [sys.executable, "-c",
+             f"import sys, collab.hub_main as h\nsys.argv = ['hub_main', {cfg.session_id!r}]\nsys.exit(h.main())\n"],
+            env={**os.environ, "COLLAB_HOME": cfg.home}, capture_output=True, timeout=30)
+        assert second.returncode == 0, second.stderr.decode(errors="replace")[-400:]
+        assert HubConfig.load(cfg.session_id, cfg.home).stopped is None
+        # And the serving hub, crashing now, is still one the daemon revives.
+        hub.kill()
+        hub.wait(timeout=20)
+        assert len(_revived(cfg, monkeypatch)) == 1
+    finally:
+        if hub.poll() is None:
+            hub.kill()
+            hub.wait(timeout=20)
+
+
+def test_rotating_the_invite_after_a_stop_keeps_the_record(cfg, monkeypatch):
+    """The record is a field of the session file, so a whole-file save cannot erase it.
+
+    Written as a loose key, it was dropped by the next save of the whole
+    record — `collab url --rotate` is one — and the daemon would then have
+    revived a hub somebody had stopped on purpose.
+    """
+    from collab.server.session import rotate_invite
+    hub = _hub(cfg)
+    hub.send_signal(signal.SIGTERM)
+    hub.wait(timeout=20)
+    assert HubConfig.load(cfg.session_id, cfg.home).stopped
+    rotate_invite(HubConfig.load(cfg.session_id, cfg.home))
+    after = HubConfig.load(cfg.session_id, cfg.home).stopped
+    assert after and after["why"] == "signal", "a whole-file save erased the stopped record"
+    assert _revived(cfg, monkeypatch) == []
