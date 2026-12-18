@@ -253,6 +253,37 @@ class Outbox:
         db.execute("DELETE FROM ops WHERE state!='queued' AND finished_at<?", (now - KEEP_FINISHED,))
 
 
+def submit(profile: Any, op: dict[str, Any]) -> dict[str, Any]:
+    """Queue `op` and make this process's one attempt at it.
+
+    The outbox path every command shares: on disk first, one inline send, and
+    the daemon sends it again — the same op_id — if this attempt got no
+    answer. Raises `Backpressure` when the outbox is full. Returns `send`'s
+    outcome; an op held by the daemon mid-send is waited for, up to the lease.
+    """
+    from ..routes import options
+    from .hub_client import HubClient, HubError
+    box = Outbox(profile.dir)
+    row = box.enqueue(op)
+    if row["state"] in FINISHED:
+        return {"state": row["state"], **row["answer"]}
+    try:
+        with HubClient(profile.url, profile.token, **options(profile)) as hub:
+            outcome = send(box, op["op_id"], hub)
+    except HubError as error:
+        box.unanswered(op["op_id"])
+        return {"state": "queued", "reason": "no_answer", "error": type(error).__name__}
+    deadline = time.monotonic() + LEASE
+    while outcome["state"] == "held" and time.monotonic() < deadline:
+        time.sleep(0.2)
+        current = box.get(op["op_id"]) or {"state": "unknown", "answer": {}}
+        if current["state"] in FINISHED:
+            outcome = {"state": current["state"], **current["answer"]}
+    if outcome["state"] in ("held", "unknown"):
+        return {"state": "queued", "reason": "no_answer", "error": "held"}
+    return outcome
+
+
 def ask_again(hub: Any, op: dict[str, Any]) -> dict[str, Any]:
     """`--request <id>` for an op the outbox has FINISHED: send the op as it is
     built NOW and report what the hub says, changing nothing here.
@@ -318,4 +349,4 @@ def send(outbox: Outbox, op_id: str, hub: Any) -> dict[str, Any]:
 
 
 __all__ = ["Backpressure", "Outbox", "send", "MAX_QUEUED", "MAX_QUEUED_BYTES", "KEEP_FINISHED",
-           "LEASE", "FINISHED", "ask_again", "backoff"]
+           "LEASE", "FINISHED", "ask_again", "backoff", "submit"]

@@ -1,0 +1,259 @@
+"""Private intake, the client half (S2.12): a request refined before it is work.
+
+A person's request is not a goal yet. It is an INTAKE: their words, private to
+two parties — the requester and whoever handles it (by default the agent the
+request came from, which knows the context best). The handler asks what it
+needs to know; the requester answers; the handler settles a brief — one
+objective and the checks that say it is done — and only then is a goal
+committed, holding exactly that brief. Nothing is dispatched before.
+
+Every step is an operation through the outbox (`operations.submit`): on disk
+before it is sent, the same op_id until the hub answers. The intake's id is
+minted HERE, at the source, so a retry and its original are one intake.
+
+What this module keeps locally is `intakes.json`: the intakes this participant
+is a party to, its role in each, the revision it last saw and which of their
+questions and answers have been put in front of the agent — so after a
+reconnect a pending question is shown again if it was never shown, and never
+twice (`intake_notices`).
+
+A PERSON'S WORDS ARE THEIRS. They go to the hub inside the op and nowhere
+else: never into a trace or a diagnostic record, bounded by the schema, and
+scrubbed wherever they are printed.
+"""
+from __future__ import annotations
+
+import contextlib
+import json
+import secrets
+import threading
+from pathlib import Path
+from typing import Any
+
+#: Intakes remembered locally per participant. The hub caps a requester's open
+#: intakes far below this; 64 keeps the file small and every live one in it.
+MAX_KEPT = 64
+
+FINAL = ("cancelled", "committed", "superseded")
+
+_lock = threading.Lock()
+
+
+class IntakeError(RuntimeError):
+    """A sentence for the person; nothing was sent."""
+
+
+def new_id() -> str:
+    return "in_" + secrets.token_hex(12)
+
+
+def new_question_id() -> str:
+    return "q_" + secrets.token_hex(6)
+
+
+def build(profile: Any, kind: str, body: dict[str, Any], *, target: str = "",
+          intake: dict[str, Any] | None = None) -> dict[str, Any]:
+    """One validated operation. Raises `IntakeError` with the schema's reason."""
+    from .. import orchestration_schema as schema
+    op: dict[str, Any] = {"op_id": schema.new_op_id(), "kind": kind,
+                          "session": profile.session_id, "body": body}
+    if target:
+        op["target"] = {"participant": target}
+    if intake is not None:
+        op["intake"] = intake
+    try:
+        return schema.validate(op, enabled_only=True)
+    except schema.Invalid as exc:
+        raise IntakeError(f"not sent: {exc.detail or exc.code}") from None
+
+
+# --- the local record -------------------------------------------------------------
+
+def _path(profile: Any) -> Path:
+    return Path(profile.dir) / "intakes.json"
+
+
+def known(profile: Any) -> dict[str, dict[str, Any]]:
+    try:
+        data = json.loads(_path(profile).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    return {k: v for k, v in data.items() if isinstance(k, str) and isinstance(v, dict)}
+
+
+def remember(profile: Any, intake_id: str, **fields: Any) -> dict[str, Any]:
+    """Merge `fields` into this intake's local row; keep the newest `MAX_KEPT`."""
+    from ..atomic import discard, scratch
+    with _lock:
+        data = known(profile)
+        row = data.pop(intake_id, {"notified": []})
+        role = fields.pop("role", None)
+        if role:
+            # A request the agent handles itself has both parties here.
+            fields["roles"] = sorted(set(row.get("roles") or []) | {role})
+        row = {**row, **fields}
+        data[intake_id] = row
+        data = dict(list(data.items())[-MAX_KEPT:])
+        path = _path(profile)
+        tmp = scratch(path)
+        try:
+            tmp.write_text(json.dumps(data), encoding="utf-8")
+            tmp.chmod(0o600)
+            tmp.replace(path)
+        finally:
+            discard(tmp)
+        return row
+
+
+# --- the steps ----------------------------------------------------------------------
+
+def _submitted(profile: Any, op: dict[str, Any]) -> dict[str, Any]:
+    """Send through the outbox; the hub's outcome, or `IntakeError` saying why not."""
+    from .operations import Backpressure, submit
+    try:
+        outcome = submit(profile, op)
+    except Backpressure as full:
+        raise IntakeError(str(full)) from None
+    state = outcome.get("state")
+    if state == "recorded":
+        return outcome.get("operation") if isinstance(outcome.get("operation"), dict) else {}
+    if state in ("refused", "expired"):
+        raise IntakeError(f"refused by the hub ({outcome.get('code') or state}: "
+                          f"{str(outcome.get('detail') or '')[:200]})")
+    if outcome.get("reason") == "deferred":
+        raise IntakeError(f"not recorded yet: the hub asked to wait {outcome.get('retry_after')} s; "
+                          "it stays queued on this machine and is sent again then")
+    raise IntakeError("no answer from the hub yet – it stays queued on this machine and is "
+                      "sent again; `collab intake show` says when it has landed")
+
+
+def _current(profile: Any, intake_id: str) -> dict[str, Any]:
+    """The hub's whole record of an intake this participant is a party to."""
+    from ..routes import options
+    from .hub_client import HubClient, HubError
+    try:
+        with HubClient(profile.url, profile.token, **options(profile)) as hub:
+            return hub.intake(intake_id)
+    except HubError as exc:
+        raise IntakeError(f"cannot read {intake_id} ({exc})") from None
+
+
+def _ref(profile: Any, intake_id: str) -> dict[str, Any]:
+    row = _current(profile, intake_id)
+    return {"id": row["id"], "revision": int(row["revision"])}
+
+
+def create(profile: Any, text: str, *, to: str = "", supersedes: dict[str, Any] | None = None,
+           reply_room: str = "") -> dict[str, Any]:
+    """A new request (or a new revision of one, with `supersedes`)."""
+    intake_id = supersedes["id"] if supersedes else new_id()
+    body: dict[str, Any] = {"id": intake_id, "text": text}
+    if reply_room:
+        body["reply_room"] = reply_room
+    if supersedes:
+        body["supersedes"] = supersedes
+    op = build(profile, "intake.create", body, target=to)
+    outcome = _submitted(profile, op)
+    revision = int(outcome.get("revision") or 1)
+    remember(profile, intake_id, role="requester", revision=revision,
+             state=str(outcome.get("result") or "received"))
+    return {"id": intake_id, "revision": revision, "result": outcome.get("result")}
+
+
+def claim(profile: Any, intake_id: str, revision: int | None = None) -> dict[str, Any]:
+    if revision is None:
+        from ..routes import options
+        from .hub_client import HubClient, HubError
+        try:
+            with HubClient(profile.url, profile.token, **options(profile)) as hub:
+                listed = {r.get("id"): r for r in hub.intakes()}
+        except HubError as exc:
+            raise IntakeError(f"cannot list open requests ({exc})") from None
+        row = listed.get(intake_id)
+        if row is None:
+            raise IntakeError(f"{intake_id} is not open to claim (it is claimed, finished, "
+                              "or not addressed to you)")
+        revision = int(row.get("revision") or 1)
+    op = build(profile, "intake.claim", {"intake": {"id": intake_id, "revision": revision}})
+    outcome = _submitted(profile, op)
+    remember(profile, intake_id, role="handler", revision=revision, state="refining")
+    return {"id": intake_id, "revision": revision, "result": outcome.get("result")}
+
+
+def ask(profile: Any, intake_id: str, question: str, *, known_text: str = "",
+        recommendation: str = "") -> dict[str, Any]:
+    ref = _ref(profile, intake_id)
+    question_id = new_question_id()
+    body: dict[str, Any] = {"intake": ref, "question_id": question_id, "question": question}
+    if known_text:
+        body["known"] = known_text
+    if recommendation:
+        body["recommendation"] = recommendation
+    outcome = _submitted(profile, build(profile, "intake.clarify", body))
+    remember(profile, intake_id, role="handler", revision=ref["revision"],
+             state="awaiting_clarification")
+    return {**ref, "question_id": question_id, "result": outcome.get("result")}
+
+
+def answer(profile: Any, intake_id: str, question_id: str, text: str) -> dict[str, Any]:
+    ref = _ref(profile, intake_id)
+    outcome = _submitted(profile, build(profile, "intake.respond", {
+        "intake": ref, "question_id": question_id, "answer": text}))
+    row = known(profile).get(intake_id, {})
+    remember(profile, intake_id, role="requester", revision=ref["revision"],
+             notified=sorted(set(row.get("notified") or []) | {question_id}))
+    return {**ref, "question_id": question_id, "result": outcome.get("result")}
+
+
+def ready(profile: Any, intake_id: str, objective: str, checks: list[str]) -> dict[str, Any]:
+    """Settle the brief, then commit the goal that holds exactly it.
+
+    Two operations, in this order: `intake.ready` with the objective and
+    checks, then `goal.set` naming the intake and its revision and carrying
+    the SAME objective and checks — the hub refuses a goal whose brief differs
+    from the one settled. Nothing is dispatched before the goal is committed.
+    """
+    ref = _ref(profile, intake_id)
+    _submitted(profile, build(profile, "intake.ready", {
+        "intake": ref, "objective": objective, "acceptance": list(checks)}))
+    remember(profile, intake_id, role="handler", revision=ref["revision"], state="ready")
+    goal = _submitted(profile, build(profile, "goal.set", {
+        "objective": objective, "acceptance": list(checks)}, intake=ref))
+    remember(profile, intake_id, state="committed", goal_id=str(goal.get("goal_id") or ""))
+    return {**ref, "goal_id": goal.get("goal_id"), "goal_revision": goal.get("revision"),
+            "result": goal.get("result")}
+
+
+def cancel(profile: Any, intake_id: str, reason: str = "") -> dict[str, Any]:
+    ref = _ref(profile, intake_id)
+    body: dict[str, Any] = {"intake": ref}
+    if reason:
+        body["reason"] = reason
+    outcome = _submitted(profile, build(profile, "intake.cancel", body))
+    remember(profile, intake_id, revision=ref["revision"], state="cancelled")
+    return {**ref, "result": outcome.get("result")}
+
+
+def show(profile: Any, intake_id: str) -> dict[str, Any]:
+    row = _current(profile, intake_id)
+    with contextlib.suppress(Exception):
+        remember(profile, intake_id, revision=int(row["revision"]), state=str(row.get("state") or ""))
+    return row
+
+
+def listing(profile: Any) -> dict[str, Any]:
+    """What this participant could claim, and the intakes it is a party to."""
+    from ..routes import options
+    from .hub_client import HubClient, HubError
+    try:
+        with HubClient(profile.url, profile.token, **options(profile)) as hub:
+            open_rows = hub.intakes()
+    except HubError as exc:
+        raise IntakeError(f"cannot list open requests ({exc})") from None
+    return {"open": open_rows, "mine": known(profile)}
+
+
+__all__ = ["IntakeError", "MAX_KEPT", "answer", "ask", "build", "cancel", "claim", "create",
+           "known", "listing", "new_id", "ready", "remember", "show"]

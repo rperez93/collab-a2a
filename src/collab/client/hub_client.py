@@ -204,6 +204,24 @@ class HubClient:
         return self._bounded_get(f"{EXT_PREFIX}/replay", params=params,
                                  maximum=8 * 1024 * 1024, label="replay")
 
+    def intake(self, intake_id: str) -> dict[str, Any]:
+        """One intake, whole, to its requester or its handler (S2.12): its
+        words, questions with their answers, and the settled brief once ready.
+        Raises `HubError` for one this participant is not a party to."""
+        answer = self._bounded_get(f"{EXT_PREFIX}/intakes/{intake_id}", params={},
+                                   maximum=256 * 1024, label="intake")
+        if not isinstance(answer, dict) or not isinstance(answer.get("intake"), dict):
+            raise HubError("the hub's intake answer is malformed")
+        return answer["intake"]
+
+    def intakes(self) -> list[dict[str, Any]]:
+        """Unclaimed requests this participant could claim: ids, revisions,
+        requesters — never their words."""
+        answer = self._bounded_get(f"{EXT_PREFIX}/intakes", params={},
+                                   maximum=64 * 1024, label="intakes")
+        rows = answer.get("intakes") if isinstance(answer, dict) else None
+        return [r for r in rows if isinstance(r, dict)] if isinstance(rows, list) else []
+
     def ops_feed(self, after: int = 0, *, limit: int = 100) -> dict[str, Any]:
         """One page of the scoped operation feed (S2.10).
 
