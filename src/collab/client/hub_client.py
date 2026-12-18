@@ -51,6 +51,10 @@ class OpRefused(HubError):
         self.detail = detail
 
 
+class InvalidCursor(HubError):
+    """The hub would not page from this cursor (400 `invalid_cursor`)."""
+
+
 class OpDeferred(HubError):
     """The hub said «not now» (429). NOT a refusal: nothing was recorded, and
     the same operation — same op_id — is to be sent again after `retry_after`
@@ -199,6 +203,28 @@ class HubClient:
         # every character occupies four bytes. Compatibility needs only 64 KiB.
         return self._bounded_get(f"{EXT_PREFIX}/replay", params=params,
                                  maximum=8 * 1024 * 1024, label="replay")
+
+    def ops_feed(self, after: int = 0, *, limit: int = 100) -> dict[str, Any]:
+        """One page of the scoped operation feed (S2.10).
+
+        `{"operations": [{"event", "outcome"}], "cursor", "committed_seq"}`.
+        The hub caps a page at 1 MiB of events; two MiB here leaves room for
+        the outcomes and the JSON around them, and a hub that sends more is
+        refused rather than buffered. A cursor the hub will not take is
+        `InvalidCursor`, so the caller can read from the start instead.
+        """
+        try:
+            page = self._bounded_get(f"{EXT_PREFIX}/ops/feed",
+                                     params={"after": int(after), "limit": int(limit)},
+                                     maximum=2 * 1024 * 1024, label="operation feed")
+        except HubError as exc:
+            if "(400)" in str(exc) and "invalid_cursor" in str(exc):
+                raise InvalidCursor(str(exc)) from exc
+            raise
+        if (not isinstance(page, dict) or not isinstance(page.get("operations"), list)
+                or type(page.get("cursor")) is not int):
+            raise HubError("the hub's operation feed page is malformed")
+        return page
 
     def _bounded_get(self, path: str, *, params: dict[str, Any],
                      maximum: int, label: str) -> Any:

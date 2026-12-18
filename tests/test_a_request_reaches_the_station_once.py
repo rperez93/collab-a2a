@@ -479,3 +479,84 @@ def test_policy_freshness_has_its_own_bound_whatever_the_roster_setting(profile,
     assert station_forward.session_policy(profile) == {"revision": 1, "doc": {"paused": True}}
     assert reads == ["/ext/collab/v1/policy"]
     assert station_forward._fresh(time.time() - station_forward.POLICY_FRESH_SECONDS + 1)
+
+
+# -- S2.10: the scoped operation feed -------------------------------------------------
+
+class FeedHub:
+    """Serves `ops_feed` pages from a list of (seq, op | None, outcome) rows."""
+
+    def __init__(self, rows, top=None, invalid_once=False):
+        self.rows, self.top, self.asked = rows, top, []
+        self.invalid_once = invalid_once
+
+    def ops_feed(self, after=0, *, limit=100):
+        from collab.client.hub_client import InvalidCursor
+        self.asked.append(after)
+        if self.invalid_once and after > 0:
+            self.invalid_once = False
+            raise InvalidCursor("operation feed failed (400): invalid_cursor")
+        page = [r for r in self.rows if r[0] > after][:limit]
+        items = []
+        for seq, op, outcome in page:
+            if op is None:
+                continue                         # a row this reader may not see
+            env = Envelope(kind=KIND_OP, sender="alice", sender_id="p_alice", seq=seq,
+                           ts=now_iso(), body={"op": op, "issuer": "p_alice"})
+            items.append({"event": env.to_dict(), "outcome": outcome})
+        top = self.top if self.top is not None else max((r[0] for r in self.rows), default=0)
+        cursor = page[-1][0] if page else max(after, top if not page else after)
+        return {"operations": items, "cursor": cursor, "committed_seq": top}
+
+
+def test_the_old_cursor_is_migrated_once_and_its_field_is_no_longer_used(profile):
+    """An upgraded profile keeps its place: the cursor comes from
+    `station-forward.json` the first time, into `operations.db`, and the old
+    file's field is neither read nor written again (the file stays, for its
+    briefs and reports)."""
+    import json as _json
+    path = station_forward._state_path(profile)
+    path.write_text(_json.dumps({"cursor": 57, "briefed": ["op_x"]}))
+    assert station_forward.cursor(profile) == 57
+    station_forward._advance(profile, 60)
+    assert station_forward.cursor(profile) == 60
+    assert _json.loads(path.read_text())["cursor"] == 57 and _json.loads(path.read_text())["briefed"] == ["op_x"]
+    path.write_text(_json.dumps({"cursor": 3}))
+    assert station_forward.cursor(profile) == 60, "the old field was read again"
+    station_forward._advance(profile, 10)
+    assert station_forward.cursor(profile) == 60, "the cursor moved backwards"
+
+
+def test_the_feed_hands_over_our_requests_passes_pruned_rows_and_moves_to_the_hubs_cursor(
+        profile, hub, station):
+    mine, old = _launch(brief=""), _launch(brief="")
+    station.progress[mine["op_id"]] = ["joined"]
+    feed = FeedHub([(3, old, None), (5, None, None), (8, mine, {"result": "ok"})], top=12)
+    counts = station_forward.catch_up_from_feed(profile, feed)
+    _settle()
+    assert station.executed == [mine["op_id"]], "a pruned (outcome: null) row was forwarded"
+    assert counts["pruned"] == 1 and station_forward.cursor(profile) == 12
+    station_forward.catch_up_from_feed(profile, feed)
+    assert station.executed == [mine["op_id"]], "the cursor let a request through twice"
+
+
+def test_a_request_the_station_did_not_take_stays_behind_the_cursor(profile, hub, monkeypatch):
+    from collab.client.station_ipc import StationNotRunning
+
+    def absent(cls, sid):
+        raise StationNotRunning("no station yet")
+
+    monkeypatch.setattr("collab.client.station_ipc.StationClient.connect", classmethod(absent))
+    feed = FeedHub([(4, _launch(brief=""), {"result": "ok"}), (9, _launch(brief=""), {"result": "ok"})])
+    station_forward.catch_up_from_feed(profile, feed)
+    assert station_forward.cursor(profile) == 0, "the cursor passed a request nobody took"
+
+
+def test_a_cursor_the_hub_will_not_take_is_read_again_from_the_start(profile, hub, station):
+    station_forward._advance(profile, 40)
+    op = _launch(brief="")
+    station.progress[op["op_id"]] = ["joined"]
+    feed = FeedHub([(7, op, {"result": "ok"})], invalid_once=True)
+    station_forward.catch_up_from_feed(profile, feed)
+    _settle()
+    assert feed.asked[:2] == [40, 0] and station.executed == [op["op_id"]]

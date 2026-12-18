@@ -400,7 +400,7 @@ def session_policy(profile) -> dict[str, Any]:
 _session_policy = session_policy          # the name the earlier callers used
 
 
-def catch_up(profile, events: list) -> int:
+def catch_up(profile, events: list, *, skip: frozenset[int] = frozenset()) -> int:
     """Forward every request of ours in `events` past the cursor; return the new cursor.
 
     `events` are inbox envelopes after the cursor, oldest first. The cursor
@@ -415,9 +415,15 @@ def catch_up(profile, events: list) -> int:
         if op.get("op_id") and key not in _following:
             threading.Thread(target=_follow, args=(profile, op), daemon=True,
                              name="collab-station-follow").start()
-    cursor = data["cursor"]
+    at = cursor(profile)
+    start = at
     for env in events:
-        if env.seq is None or env.seq <= cursor:
+        if env.seq is None or env.seq <= at:
+            continue
+        if env.seq in skip:
+            # A feed row whose ledger answer was pruned (`outcome: null`): an
+            # op more than an hour past its expiry. Never forwarded; passed.
+            at = env.seq
             continue
         body = env.body if isinstance(env.body, dict) else {}
         op, issuer = body.get("op"), body.get("issuer")
@@ -425,10 +431,73 @@ def catch_up(profile, events: list) -> int:
                 and issuer == profile.participant_id)
         if mine and not _expired(env, op) and forward(profile, op, issuer, hub_seq=env.seq) is None:
             break                       # not handed over: keep it behind the cursor
-        cursor = env.seq
-    if cursor != data["cursor"]:
-        _update(profile, lambda d: d.__setitem__("cursor", max(d["cursor"], cursor)))
-    return cursor
+        at = env.seq
+    if at != start:
+        _advance(profile, at)
+    return at
+
+
+#: Pages read in one feed pass before yielding to the next trigger. 50 × 100
+#: ops is far past what one participant issues between two passes; a hub that
+#: keeps moving the cursor cannot hold the pass for ever.
+FEED_PAGES_PER_PASS = 50
+
+
+def catch_up_from_feed(profile, hub) -> dict[str, int]:
+    """Page the hub's scoped operation feed from the stored cursor (S2.10).
+
+    At start and after every reconnect, and whenever an op event of ours
+    arrives. Each page goes through `catch_up`, which forwards our own
+    requests and stops at the first one the station did not take; when a
+    page is handled whole, the cursor moves to the HUB's cursor, which may be
+    past events this participant cannot see. Rows with `outcome: null` are
+    passed, never forwarded. Deduplication against the live feed is the
+    cursor itself: an event at or below it is never handed over again.
+    Returns counts for the trace.
+    """
+    from ..protocol import Envelope
+    from .hub_client import InvalidCursor
+    counts = {"pages": 0, "operations": 0, "pruned": 0}
+    for _ in range(FEED_PAGES_PER_PASS):
+        after = cursor(profile)
+        try:
+            page = hub.ops_feed(after=after, limit=100)
+        except InvalidCursor:
+            # A cursor the hub will not take (a hub restored from older
+            # state): read from the start, once a pass. The station's journal
+            # claims each op_id once, and `_expired` keeps old requests from
+            # running.
+            if after == 0:
+                raise
+            _reset_cursor(profile)
+            continue
+        counts["pages"] += 1
+        events, skip = [], set()
+        for item in page["operations"]:
+            if not isinstance(item, dict) or not isinstance(item.get("event"), dict):
+                continue
+            try:
+                env = Envelope.from_dict(item["event"])
+            except (ValueError, TypeError, KeyError):
+                continue
+            if item.get("outcome") is None and env.seq is not None:
+                skip.add(env.seq)
+                counts["pruned"] += 1
+            events.append(env)
+        counts["operations"] += len(events)
+        reached = catch_up(profile, sorted(events, key=lambda e: e.seq or 0), skip=frozenset(skip))
+        last = max((e.seq or 0 for e in events), default=after)
+        if reached < last:
+            break                       # one of ours was not handed over: retried later
+        _advance(profile, max(reached, page["cursor"]))
+        if page["cursor"] <= after:
+            break                       # the end of the committed log
+    return counts
+
+
+def _reset_cursor(profile) -> None:
+    from .operations import Outbox
+    Outbox(profile.dir).set_meta(FEED_CURSOR, "0")
 
 
 def _expired(env, op: dict[str, Any]) -> bool:
@@ -509,5 +578,35 @@ def forget_reply(profile, sender: str) -> None:
         _update(profile, lambda d: (d.get("awaiting_reply") or {}).pop(sender, None))
 
 
+FEED_CURSOR = "feed_cursor"
+
+
 def cursor(profile) -> int:
-    return _load(profile)["cursor"]
+    """The forwarding cursor: the hub seq up to which every request of ours
+    has been handed over (or found not ours, expired, or invisible).
+
+    KEPT IN THE OUTBOX'S STORE since S2.10 (`operations.db`, key
+    `feed_cursor`), beside the ops it pairs with. MIGRATED ONCE: a profile
+    from before has its cursor in `station-forward.json`; the first read
+    takes it from there — the same hub seq space, so nothing is read again —
+    and from then on that file's `cursor` field is neither read nor written.
+    The file itself stays: its briefs, watched requests and reports are
+    still kept in it.
+    """
+    from .operations import Outbox
+    box = Outbox(profile.dir)
+    value = box.meta(FEED_CURSOR)
+    if value is not None and value.isdigit():
+        return int(value)
+    old = _load(profile)["cursor"]
+    box.set_meta(FEED_CURSOR, str(old))
+    return old
+
+
+def _advance(profile, value: int) -> None:
+    """Move the cursor forward, never back."""
+    from .operations import Outbox
+    box = Outbox(profile.dir)
+    current = cursor(profile)
+    if value > current:
+        box.set_meta(FEED_CURSOR, str(value))

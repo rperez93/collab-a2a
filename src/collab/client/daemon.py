@@ -361,6 +361,14 @@ class Daemon:
     _outbox_sending: Any = None
     _outbox_at: float = 0.0
 
+    def _feed_pass(self) -> dict[str, int]:
+        """One pass over the scoped operation feed, on a worker thread."""
+        from ..routes import options
+        from .hub_client import HubClient
+        from .station_forward import catch_up_from_feed
+        with HubClient(self.profile.url, self.profile.token, **options(self.profile)) as hub:
+            return catch_up_from_feed(self.profile, hub)
+
     def _send_outbox(self) -> None:
         """Send again every operation in the outbox whose next attempt is due.
 
@@ -436,9 +444,23 @@ class Daemon:
             return
 
         async def run() -> None:
-            from .station_forward import catch_up, cursor
+            from .station_forward import catch_up, catch_up_from_feed, cursor
             while True:
                 self._op_forward_again = False
+                # THE HUB'S SCOPED FEED FIRST (S2.10): the committed log, so an
+                # op the hub recorded and died before fanning out is found too.
+                try:
+                    await asyncio.to_thread(self._feed_pass)
+                    fed = True
+                except Exception as exc:                      # noqa: BLE001
+                    logger.info("operation feed unavailable (%s); using the inbox", type(exc).__name__)
+                    fed = False
+                if fed:
+                    if not self._op_forward_again:
+                        return
+                    continue
+                # No hub to page: what the live feed already put in the inbox
+                # is handed over from it, under the same cursor.
                 start = await asyncio.to_thread(cursor, self.profile)
                 events = self.inbox.after(start, limit=200, exclude=())
                 await asyncio.to_thread(catch_up, self.profile, events)
