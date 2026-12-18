@@ -436,6 +436,14 @@ def test_2_a_question_reaches_one_agent_and_its_answer_comes_back(team):
         got = team.collab("recv", "--peek", "--json", home=team.person())
         return [line for line in got.stdout.splitlines() if "answer: which test fails?" in line]
     team.wait(answered, "the builder's answer", 60)
+    # THE ANSWER CAN BE READ BEFORE THE STUB HAS WRITTEN THAT IT SENT IT. The
+    # stub logs «SENT rc=0» when its `collab send` returns; the hub has the
+    # message – and the person's `recv` shows it – a moment before that. Read
+    # at once, the log lacked the line in one run at a load average of 12.
+    # Waited for, bounded: the property is that the builder was woken and
+    # answered, not that its log is flushed within the same instant.
+    team.wait(lambda: "SENT rc=0" in team.stub_logs().get(builder_pid, ""),
+              "the builder's stub to record its send", 20)
     logs = team.stub_logs()
     assert "IN collab:" in logs[builder_pid] and "SENT rc=0" in logs[builder_pid]
     assert "IN " not in logs[reviewer_pid], logs[reviewer_pid]
