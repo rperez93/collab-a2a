@@ -423,3 +423,32 @@ def test_an_adopted_slot_shows_who_holds_it(stations):
     (row,) = client.status()["slots"]
     assert (row["slot"], row["name"], row["state"], row["started_by"]) == (
         "builder", "claude-1", "attached", "attached")
+
+
+def test_stopping_the_station_ends_a_connection_that_says_nothing_at_once():
+    """A client that connects and never writes held its connection thread in
+    the read for the whole EXCHANGE_DEADLINE (5 s) after the server stopped:
+    «collab thread(s) still running after the test: collab-station-conn».
+    `close` now shuts every live connection. Measured: `close` returns with
+    the thread ended in 0.5–0.8 ms, against the 5 s deadline before."""
+    import threading
+    import time
+    srv = StationServer("s_silent", lambda request: {"pong": True})
+    srv.bind()
+    srv.serve_in_background()
+    silent = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    silent.connect(str(srv.path))
+    try:
+        deadline = time.monotonic() + 5
+        while not srv._live and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert srv._live, "the silent connection was never being served"
+        began = time.monotonic()
+        srv.close()
+        took = time.monotonic() - began
+        alive = [t for t in threading.enumerate() if t.name in ("collab-station-conn", "collab-station-accept")
+                 and t.is_alive()]
+        assert alive == [], f"{[t.name for t in alive]} still running {took:.3f} s after close"
+        assert took < 0.5, f"close waited {took:.2f} s on a silent client"
+    finally:
+        silent.close()

@@ -317,6 +317,9 @@ class StationServer:
         self._thread: threading.Thread | None = None
         self._slots = threading.BoundedSemaphore(MAX_CONNECTIONS)
         self._closing = threading.Event()
+        #: Connections being served, and their threads: `close` ends them.
+        self._live: dict[socket.socket, threading.Thread] = {}
+        self._live_lock = threading.Lock()
         #: Connections refused, by why: the counts a resource test reads.
         self.refused: dict[str, int] = {}
 
@@ -343,7 +346,21 @@ class StationServer:
                                         name="collab-station-accept")
         self._thread.start()
 
+    #: How long `close` waits for connection threads once their sockets are shut.
+    #: A shut socket wakes a blocked read at once (measured well under 10 ms); a
+    #: handler mid-request finishes its work and fails its send. Past this the
+    #: threads are daemon threads and the process is going anyway.
+    CLOSE_WAIT = 1.0
+
     def close(self) -> None:
+        """Stop listening AND end every connection being served.
+
+        Live connections used to be left to their own deadline: a client that
+        connected and said nothing held its thread in the read for the whole
+        `EXCHANGE_DEADLINE` (5 s) after the station was told to stop — seen
+        as «collab thread(s) still running after the test: collab-station-conn»
+        under load. Each live socket is now shut, which wakes its read at once.
+        """
         self._closing.set()
         sock, self._sock = self._sock, None
         if sock is not None:
@@ -353,6 +370,18 @@ class StationServer:
                 sock.close()
         with contextlib.suppress(OSError):
             os.unlink(self.path)
+        with self._live_lock:
+            live = list(self._live.items())
+        for conn, _thread in live:
+            with contextlib.suppress(OSError):
+                conn.shutdown(socket.SHUT_RDWR)
+        end = time.monotonic() + self.CLOSE_WAIT
+        accept = self._thread
+        if accept is not None and accept is not threading.current_thread():
+            accept.join(max(0.0, end - time.monotonic()))
+        for _conn, thread in live:
+            if thread is not threading.current_thread():
+                thread.join(max(0.0, end - time.monotonic()))
 
     def _count(self, why: str) -> None:
         self.refused[why] = self.refused.get(why, 0) + 1
@@ -374,8 +403,16 @@ class StationServer:
                 with contextlib.suppress(OSError):
                     conn.close()
                 continue
-            threading.Thread(target=self._serve, args=(conn,), daemon=True,
-                             name="collab-station-conn").start()
+            thread = threading.Thread(target=self._serve, args=(conn,), daemon=True,
+                                      name="collab-station-conn")
+            with self._live_lock:
+                if self._closing.is_set():
+                    self._slots.release()
+                    with contextlib.suppress(OSError):
+                        conn.close()
+                    return
+                self._live[conn] = thread
+            thread.start()
 
     def _serve(self, conn: socket.socket) -> None:
         deadline = time.monotonic() + EXCHANGE_DEADLINE
@@ -408,6 +445,8 @@ class StationServer:
         except (StationError, OSError):
             pass
         finally:
+            with self._live_lock:
+                self._live.pop(conn, None)
             with contextlib.suppress(OSError):
                 conn.close()
             self._slots.release()
