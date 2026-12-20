@@ -166,3 +166,35 @@ def test_record_labels_are_drawn_as_text(tmp_path, size, monkeypatch):
 
 def _ctx(rc):
     return P.Context(snapshot={}, events=[], me_id="p", me_name="me", now=time.time(), recap=rc)
+
+
+# --- the adversarial pass (A3): a hostile hub, and a mark already poisoned -------------------
+
+def test_a_hostile_complete_to_seq_moves_the_mark_no_further_than_the_head_this_reader_holds(
+        hub, monkeypatch):
+    """A3: a hub answering complete_to_seq 10**12 put the mark there, and every later visit
+    asked past the record. Capped at the roster snapshot's committed head."""
+    from collab.client import hub_client
+    ann = hub["profile"]("ann")
+    memory_cli.mark_visit(ann, 3)
+    (ann.dir / "snapshot.json").write_text('{"seq": 40}')
+    monkeypatch.setattr(hub_client.HubClient, "memory_summary",
+                        lambda self, scope="session": {"counts": {}, "complete_to_seq": 10 ** 12})
+    found = S.fetch_record(ann)
+    assert found["to"] == 40, found
+    S.close_record(ann, S.Recap(1, None, {}, record={}, record_from=found["from"], record_to=found["to"]))
+    assert memory_cli.visit_mark(ann) == 40
+
+
+def test_a_mark_already_past_the_record_is_reset_to_its_head_and_said_once(hub):
+    """A mark poisoned before this fix sat past the hub's head, and the panel said «not read»
+    for ever. The hub names its head when it refuses; the mark is reset there, once."""
+    ann = hub["profile"]("ann")
+    memory_cli.mark_visit(ann, 10 ** 12)
+    head = hub["committed"]()
+    found = S.fetch_record(ann)
+    assert found is not None, "still not read"
+    assert found["from"] == head and found["note"] == S.RESET_NOTE, found
+    assert memory_cli.visit_mark(ann) == head
+    again = S.fetch_record(ann)
+    assert again is not None and again["note"] == "", "said more than once"

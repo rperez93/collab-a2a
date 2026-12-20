@@ -50,30 +50,84 @@ class Recap:
     record_to: int | None = None
     #: The record was asked for and could not be read.
     record_failed: bool = False
+    #: Said once with the record: a mark that was ahead of it and was reset.
+    record_note: str = ""
 
 
 #: The longest record label drawn; the hub's are a fixed vocabulary well under it.
 LABEL_CHARS = 40
 
 
+#: Said once, when a visit mark found ahead of the session's record is reset.
+RESET_NOTE = "your since-you-left marker was ahead of the session's record and was reset"
+
+
+def _head(profile) -> int | None:
+    """The committed head this reader already holds: the roster snapshot's `seq`."""
+    import json
+    from pathlib import Path
+    try:
+        seq = json.loads((Path(profile.dir) / "snapshot.json").read_bytes()[:4 * 1024 * 1024]).get("seq")
+    except (OSError, ValueError, RecursionError, AttributeError):
+        return None
+    return seq if type(seq) is int and seq >= 0 else None
+
+
+def _reset_mark(profile, seq: int) -> None:
+    """Put the visit mark AT `seq`, backwards included – only for a mark the hub has
+    said is past its record (`mark_visit` never moves back, by design)."""
+    import json
+    import time as clock
+    from pathlib import Path
+    from ... import memory_cli
+    from ...atomic import discard, scratch
+    path = Path(profile.dir) / memory_cli.VISIT_FILE
+    tmp = scratch(path)
+    try:
+        tmp.write_text(json.dumps({"seq": int(seq), "at": clock.time()}))
+        tmp.replace(path)
+    finally:
+        discard(tmp)
+
+
 def fetch_record(profile) -> dict | None:
-    """`{counts, from, to}` from the hub's «since:<visit mark>», or None when it cannot be told."""
+    """`{counts, from, to, note}` from the hub's «since:<visit mark>», or None when it
+    cannot be told.
+
+    `to` – where the mark moves at close – is the answer's `complete_to_seq`, but
+    never below `from` and never past the committed head this reader holds (the
+    snapshot's `seq`): a hub answering 10**12 moved the mark there, every later
+    visit asked past the record, and the panel said «not read» for ever (A3).
+    A mark ALREADY past the record – the hub refuses it, naming its head – is
+    reset to that head once and the read retried; `note` says so, once.
+    """
+    import re
     from ... import memory_cli
     from ...routes import options
-    from ..hub_client import HubClient
-    mark = memory_cli.visit_mark(profile)
+    from ..hub_client import HubClient, HubError
+    mark, note = memory_cli.visit_mark(profile), ""
     try:
         with HubClient(profile.url, profile.token, timeout=5.0, **options(profile)) as hub:
-            answer = hub.memory_summary(f"since:{mark}")
-    except Exception:  # noqa: BLE001 – an older hub, no route, a mark it does not hold: say nothing
+            try:
+                answer = hub.memory_summary(f"since:{mark}")
+            except HubError as exc:
+                found = re.search(r"invalid_since.*?seq from 0 to (\d+)", str(exc))
+                if not found or int(found.group(1)) >= mark:
+                    raise
+                mark, note = int(found.group(1)), RESET_NOTE
+                _reset_mark(profile, mark)
+                answer = hub.memory_summary(f"since:{mark}")
+    except Exception:  # noqa: BLE001 – an older hub, no route, a silent hub: «not read»
         return None
     counts = answer.get("counts") if isinstance(answer, dict) else None
     to = answer.get("complete_to_seq") if isinstance(answer, dict) else None
     if not isinstance(counts, dict) or type(to) is not int:
         return None
+    head = _head(profile)
+    to = max(mark, to if head is None else min(to, head))
     clean = {str(k)[:LABEL_CHARS]: int(v) for k, v in counts.items()
              if isinstance(k, str) and type(v) is int and v > 0}
-    return {"counts": clean, "from": mark, "to": to}
+    return {"counts": clean, "from": mark, "to": to, "note": note}
 
 
 def start_hub_fetch(tui) -> None:
@@ -92,7 +146,7 @@ def start_hub_fetch(tui) -> None:
             dash.recap = dataclasses.replace(base, record_failed=True)
             return
         dash.recap = dataclasses.replace(base, record=found["counts"], record_from=found["from"],
-                                         record_to=found["to"])
+                                         record_to=found["to"], record_note=found.get("note", ""))
 
     threading.Thread(target=go, daemon=True, name="collab-dashboard-record").start()
 
@@ -178,6 +232,8 @@ def render(ctx: Context, width: int, height: int) -> list[Line]:
     if rc.record_failed:
         lines.append(("on the session's record: not read (hub did not answer)", "dim"))
     elif rc.record is not None and rc.record_from:
+        if rc.record_note:
+            lines.append((rc.record_note, "warn"))
         record = _record_words(rc)
         lines.append(("on the session's record:", "accent"))
         lines += [(text, "bad" if "fail" in text or "blocked" in text else "text") for text in record] \

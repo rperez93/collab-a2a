@@ -161,3 +161,42 @@ def team_feed(client, session):
         limiter.allow = lambda key: True
     return {n: _join(client, session, n) for n in ("ann", "hal", "dave")} | {"store": session["store"],
                                                                              "session": session}
+
+
+# --- the adversarial pass (A5, A6): a hostile or slow hub ----------------------------------
+
+def test_hub_text_in_the_evidence_lines_is_cleaned():
+    """A5: a hostile hub's seq, thread and acker name reached the lines as given."""
+    commit = op("9\x1b[31m", "goal.set", {}, outcome={"result": "committed", "goal_id": G, "revision": 1},
+                target={"participant": "p", "thread": "th\x1b[2J\u202e", "generation": 1})
+    started = op(12, "goal.progress", {"goal_id": G, "revision": 1, "stage": "started"},
+                 outcome={"result": "noted"}, sender="evil\x1b]0;x\x07")
+    text = drawn([commit, ack(11, "submitted"), started])
+    for line in text:
+        assert not any(ord(c) < 32 or c == "\u202e" for c in line), repr(line)
+    assert text[0].startswith("committed by hub #?")
+
+
+def test_a_slow_feed_is_cut_at_one_deadline_and_said_incomplete(monkeypatch):
+    """A6: 20 pages under the client's 15 s each held `collab goal show` for 300 s."""
+    import time as clock
+    monkeypatch.setattr(E, "FEED_SECONDS", 0.5)
+
+    class Slow:
+        pages = 0
+
+        def ops_feed(self, after=0, *, limit=100):
+            Slow.pages += 1
+            clock.sleep(0.2)
+            return {"operations": [], "cursor": after + 1, "committed_seq": 10 ** 9}
+    began = clock.monotonic()
+    found = E.from_feed(Slow(), G, 1)
+    assert clock.monotonic() - began < 1.5 and Slow.pages < 6
+    assert E.lines(found)[-1] == "evidence incomplete: the hub's feed did not finish in time"
+
+
+def test_a_feed_page_of_the_wrong_shape_ends_the_read():
+    class Odd:
+        def ops_feed(self, after=0, *, limit=100):
+            return {"operations": [], "cursor": 5, "committed_seq": "lots"}
+    E.from_feed(Odd(), G, 1)

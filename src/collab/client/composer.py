@@ -340,9 +340,15 @@ def send_request(profile, text: str, *, to_id: str = "") -> Receipt:
         done = create(profile, text, to=to_id)
     except IntakeError as exc:
         said = str(exc)
+        # REFUSED HERE is not «unknown» (A4): `not sent: …` is the schema's
+        # refusal before anything left this machine – a request over its 4,000
+        # characters, a bad target – and says so; only a request that may have
+        # reached the hub is «outcome unknown».
+        if said.startswith("not sent"):
+            return Receipt(False, "not sent", said)
         found = next((w for w in said.replace(";", " ").split() if w.startswith("in_")), "")
-        return Receipt(False, "not answered", (f"request {found} – " if found and found not in said[:3]
-                                               else "") + said, unknown=True)
+        prefix = f"request {found} – " if found and said.count(found) == 0 else ""
+        return Receipt(False, "not answered", prefix + said, unknown=True)
     handler = "unclaimed" if not to_id else "waiting for its handler"
     return Receipt(True, f"request {done['id']} recorded (revision {done['revision']}) · {handler}")
 

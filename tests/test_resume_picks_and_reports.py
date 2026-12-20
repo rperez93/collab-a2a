@@ -228,3 +228,48 @@ def test_a_report_that_cannot_be_built_is_said_before_the_resume_goes_on(tmp_pat
     assert "resume report: could not be read (RecursionError)" in text
     assert "collab status" in text
     assert "cannot resume s_saved" in text, "the resume went on to its own step after saying so"
+
+
+# --- the adversarial pass (A1, A2, A7): hostile records on disk ------------------------------
+
+def test_a_snapshot_nested_past_the_parser_neither_crashes_the_picker_nor_hides_the_report(home):
+    """A1: a snapshot of 200,000 «[» raised RecursionError out of `candidates()` (crashing
+    `collab resume`) and out of the report (silently absent). Now: no goal in the picker,
+    and the report names the record it could not read."""
+    session = _session(home, "s_deep", project="web", goal="x", age=60)
+    (session / "snapshot.json").write_text("[" * 200000)
+    found = R.candidates(home)
+    assert [c.session_id for c in found] == ["s_deep"] and found[0].goal == ""
+    said = Rep.line(Rep.build(session))
+    assert "could not read: roster snapshot" in said, said
+
+
+def test_a_hostile_folder_name_and_session_id_are_shown_as_text(home, tmp_path):
+    """A2: the project (the working folder's name) reached the terminal uncleaned."""
+    folder = tmp_path / "proj\x1b[2Jevil\u202e"
+    folder.mkdir()
+    profile = SessionProfile(session_id="s_ok", url="http://x", name="me", host_name="h", token="t",
+                             home=str(home), participant_id="p", working_path=str(folder))
+    profile.dir.mkdir(parents=True)
+    profile.save(make_current=False)
+    shown = R.line(1, R.candidates(home)[0])
+    assert "\x1b" not in shown and "\u202e" not in shown and "evil" in shown, repr(shown)
+
+
+def test_an_unreadable_outbox_and_slot_book_are_named_not_taken_for_empty(home, tmp_path):
+    """A7: `Outbox.figures` gives empty figures for a file it cannot read, which the line
+    reported as nothing waiting."""
+    session = _session(home, "s_o", project="web", age=60)
+    from collab.client.operations import Outbox
+    Outbox(session).path.write_bytes(b"not a database" * 64)
+    station = tmp_path / "station"
+    station.mkdir()
+    (station / "slots.json").write_text("[" * 200000)
+    said = Rep.line(Rep.build(session, station_dir=station))
+    assert "outbox" in said.split("could not read:")[1] and "station slot book" in said, said
+
+
+def test_a_snapshot_with_hostile_shapes_does_not_raise(home):
+    session = _session(home, "s_shape", project="web", age=60)
+    (session / "snapshot.json").write_text(json.dumps({"participants": "abc", "tasks": {"T": 1}}))
+    Rep.line(Rep.build(session))

@@ -27,6 +27,18 @@ started, signalled, sent or rewritten here:
 
 `build(...)` returns the facts; `line(...)` the one line to print. Every
 string from a file is someone's: names and ids go through `scrub` and are cut.
+
+IT NEVER RAISES FOR A HOSTILE RECORD. Each file is bounded before it is parsed
+(4 MiB), and one that cannot be read – missing permissions, not JSON, nested
+past the parser's depth (RecursionError), an unreadable database – is NAMED in
+the line («could not read: roster snapshot»), never taken for an empty one and
+never allowed to take the whole report down (A1, A7).
+
+«READS ONLY» HOLDS FOR THE RECORDS THEMSELVES: the JSON files and the database
+files are opened for reading and never written (a test compares their bytes).
+A SQLite reader of a database in WAL mode does touch its `-shm` side file –
+that is how SQLite readers coordinate – so nothing here promises those
+unchanged.
 """
 from __future__ import annotations
 
@@ -44,11 +56,21 @@ def _said(text: Any, limit: int = 40) -> str:
     return " ".join(scrub(str(text or "")).split())[:limit]
 
 
+class Unreadable:
+    """A record that exists and could not be read."""
+
+
+UNREADABLE = Unreadable()
+
+
 def _json(path: Path) -> Any:
+    """The parsed file; None when it does not exist; UNREADABLE when it cannot be read."""
+    if not path.exists():
+        return None
     try:
         return json.loads(path.read_bytes()[:4 * 1024 * 1024])
-    except (OSError, ValueError):
-        return None
+    except (OSError, ValueError, RecursionError, MemoryError):
+        return UNREADABLE
 
 
 def _ro(path: Path, sql: str, args: tuple = ()) -> list[sqlite3.Row] | None:
@@ -69,10 +91,13 @@ def _ro(path: Path, sql: str, args: tuple = ()) -> list[sqlite3.Row] | None:
         db.close()
 
 
-def _slots(station_dir: Path | None) -> tuple[list[str], list[str]]:
+def _slots(station_dir: Path | None, unreadable: list[str]) -> tuple[list[str], list[str]]:
     """(reattached, to start): agent slots whose recorded process still runs, and the rest."""
     from .client.exclusive import decode
     book = _json(station_dir / "slots.json") if station_dir else None
+    if book is UNREADABLE:
+        unreadable.append("station slot book")
+        return [], []
     reattached, start = [], []
     for slot, entry in sorted((book or {}).items()) if isinstance(book, dict) else []:
         if not isinstance(entry, dict) or entry.get("started_by") not in ("station", "attached"):
@@ -89,15 +114,19 @@ def build(session_dir: Path | str, *, station_dir: Path | str | None = None,
     """The facts a resume would act on. Reads only; never raises for a missing part."""
     session_dir = Path(session_dir)
     station = Path(station_dir) if station_dir else None
-    reattached, to_start = _slots(station)
+    unreadable: list[str] = []
+    reattached, to_start = _slots(station, unreadable)
     snapshot = _json(session_dir / "snapshot.json")
+    if snapshot is UNREADABLE:
+        unreadable.append("roster snapshot")
     snapshot = snapshot if isinstance(snapshot, dict) else {}
     me = str(snapshot.get("you_id") or "")
-    offline = [_said(p.get("name")) for p in snapshot.get("participants") or []
+    people = snapshot.get("participants") if isinstance(snapshot.get("participants"), list) else []
+    tasks = snapshot.get("tasks") if isinstance(snapshot.get("tasks"), list) else []
+    offline = [_said(p.get("name")) for p in people
                if isinstance(p, dict) and p.get("id") != me and not p.get("connected")]
-    done = [_said(t.get("id"), 24) for t in snapshot.get("tasks") or []
+    done = [_said(t.get("id"), 24) for t in tasks
             if isinstance(t, dict) and str(t.get("state") or "").endswith("COMPLETED")]
-    unreadable = []
     rows = _ro(station / "journal" / "dispatch.db" if station else Path("/nonexistent"),
                "SELECT op_id FROM dispatch WHERE state='uncertain' ORDER BY created_at LIMIT 50")
     if rows is None:
@@ -123,10 +152,14 @@ def build(session_dir: Path | str, *, station_dir: Path | str | None = None,
     try:
         from .client.operations import Outbox
         box = Outbox(session_dir)
-        if box.path.exists():
+        # ASKED FIRST: `Outbox.figures` gives the EMPTY figures for a file it
+        # cannot read, which this line would then report as nothing waiting (A7).
+        if box.path.exists() and _ro(box.path, "SELECT COUNT(*) FROM ops WHERE state='queued'") is None:
+            unreadable.append("outbox")
+        elif box.path.exists():
             queued = int(box.figures().get("queued") or 0)
-    except Exception:  # noqa: BLE001 – an unreadable outbox is said as unknown below
-        queued = -1
+    except Exception:  # noqa: BLE001
+        unreadable.append("outbox")
     route = "not checked"
     if public_url and session_id:
         try:
@@ -173,8 +206,6 @@ def line(facts: dict[str, Any]) -> str:
         parts.append(f"{count} goal{'s' if count != 1 else ''} held here, waiting to be typed")
     if facts["queued"] > 0:
         parts.append(f"{facts['queued']} request{'s' if facts['queued'] != 1 else ''} still to reach the hub")
-    elif facts["queued"] < 0:
-        parts.append("outbox unreadable")
     if facts.get("unreadable"):
         parts.append("could not read: " + ", ".join(facts["unreadable"]))
     parts.append(f"public route: {facts['route']}")

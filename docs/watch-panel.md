@@ -199,9 +199,12 @@ The last destinations are not a room or a person but a **work request**:
 what `collab intake new` makes, refined in private with whoever takes it up,
 and its words never reach the room. The line beneath names it at once –
 «request in_… recorded (revision 1) · unclaimed» – and when the hub does not
-answer it still names the id and gives the draft back: sending the same text
-again sends that same request, not a second one. Questions about it come back
-to you under NEEDS YOU.
+answer it still names the id and gives the draft back. While that request has
+not reached the hub, sending the same text again resends that same request, not
+a second one; once it has reached the hub, a second send is a second request
+today (the listener's fix for that is coming). A request refused before it left
+– over 4,000 characters, say – is «not sent», with the reason. Questions about
+it come back to you under NEEDS YOU.
 
 The legend reads «● working ○ idle ◌ unknown × offline»; the worker uses
 its own dot, with «off» when disabled. The legend abbreviates in narrow panes

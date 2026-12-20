@@ -902,3 +902,13 @@ def test_send_request_is_client_intake_create(tmp_path, monkeypatch):
     monkeypatch.setattr(intake, "create", no_answer)
     failed = C.send_request(_profile(tmp_path), "fix it")
     assert not failed.ok and failed.unknown and "in_x2" in failed.detail
+
+
+def test_a_request_refused_before_it_left_is_not_sent_not_unknown(tmp_path, monkeypatch):
+    """A4: a request over the schema's 4,000 characters, refused locally, was shown as
+    «outcome unknown – check the conversation before resending»."""
+    from collab.client import intake
+    monkeypatch.setattr(intake, "create", lambda profile, text, *, to="", **kw: (_ for _ in ()).throw(
+        intake.IntakeError("not sent: body.text is over 4000 characters")))
+    receipt = C.send_request(_profile(tmp_path), "x" * 5000)
+    assert not receipt.ok and not receipt.unknown and receipt.state == "not sent", receipt

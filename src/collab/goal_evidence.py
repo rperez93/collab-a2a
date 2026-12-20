@@ -46,6 +46,12 @@ NOTE_CLASSES = ("stale_target", "unsupported", "paused", "policy_unreadable", "u
 #: The most operation-feed pages `from_feed` reads for one goal.
 FEED_PAGES = 20
 
+#: The whole read, across its pages. Each page has its own 15 s bound in the
+#: client; a hub answering every page slowly while moving its cursor one row at
+#: a time held `collab goal show` for 20 × 15 s (A6). Past this, what was read
+#: is used and the line says the evidence is incomplete.
+FEED_SECONDS = 15.0
+
 FACTS = ("committed", "stored", "submitted", "progress", "reported", "result")
 
 
@@ -112,6 +118,12 @@ def facts(events: Iterable[Any], goal_id: str, revision: int | None = None) -> d
     return found
 
 
+def _clean(text: Any, limit: int = 40) -> str:
+    """Hub text as a terminal may print it (A5): the one cleaning rule, then cut."""
+    from .protocol import scrub
+    return " ".join(scrub(str(text or "")).split())[:limit]
+
+
 def _clock(fact: dict[str, Any]) -> str:
     at = fact.get("at")
     return time.strftime(" %H:%M", time.localtime(at)) if isinstance(at, (int, float)) else ""
@@ -121,13 +133,14 @@ def lines(found: dict[str, Any]) -> list[str]:
     """One short line per fact, in order; «not reported» for what nobody observed."""
     out = []
     fact = found.get("committed")
-    out.append(f"committed by hub #{fact['seq']}{_clock(fact)}" if fact and fact.get("seq")
+    seq = fact.get("seq") if fact else None
+    out.append((f"committed by hub #{seq if type(seq) is int else '?'}{_clock(fact)}") if fact
                else "committed: not reported")
     fact = found.get("stored")
     out.append(f"stored by receiver{_clock(fact)}" if fact else "stored by receiver: not reported")
     fact = found.get("submitted")
     if fact:
-        where = (f" {fact['thread'][:28]}" + (f" (gen {fact['generation']})"
+        where = (f" {_clean(fact['thread'], 28)}" + (f" (gen {fact['generation']})"
                                               if type(fact.get("generation")) is int else "")
                  if fact.get("thread") else "")
         out.append(f"submitted to thread{where}{_clock(fact)}")
@@ -136,22 +149,31 @@ def lines(found: dict[str, Any]) -> list[str]:
     fact = found.get("progress")
     if fact:
         cls = f" ({fact['class']})" if fact.get("class") else ""
-        out.append(f"{fact['stage']}{cls} by {fact['by'] or 'the holder'}{_clock(fact)}")
+        out.append(f"{fact['stage']}{cls} by {_clean(fact['by']) or 'the holder'}{_clock(fact)}")
     else:
         out.append("started: not reported")
     fact = found.get("reported")
-    out.append(f"reported by {fact['by'] or 'the holder'}{_clock(fact)}" if fact else "reported: not yet")
+    out.append(f"reported by {_clean(fact['by']) or 'the holder'}{_clock(fact)}" if fact else "reported: not yet")
     fact = found.get("result")
-    out.append(f"{fact['result']} by {fact['by'] or 'someone'}{_clock(fact)}" if fact else "result: not yet")
+    out.append(f"{fact['result']} by {_clean(fact['by']) or 'someone'}{_clock(fact)}" if fact else "result: not yet")
+    if found.get("incomplete"):
+        out.append("evidence incomplete: the hub's feed did not finish in time")
     return out
 
 
 def from_feed(hub: Any, goal_id: str, revision: int | None = None) -> dict[str, Any]:
     """`facts` from the operation feed this reader may read (`hub.ops_feed`), bounded
     at FEED_PAGES pages. For `collab goal show`; the dashboard uses its inbox."""
-    events, after = [], 0
+    import time as clock
+    events, after, until, incomplete = [], 0, clock.monotonic() + FEED_SECONDS, False
     for _ in range(FEED_PAGES):
+        if clock.monotonic() > until:
+            incomplete = True
+            break
         page = hub.ops_feed(after)
+        if not isinstance(page, dict):
+            incomplete = True
+            break
         for item in page.get("operations") or []:
             if isinstance(item, dict) and isinstance(item.get("event"), dict):
                 event = dict(item["event"])
@@ -160,8 +182,10 @@ def from_feed(hub: Any, goal_id: str, revision: int | None = None) -> dict[str, 
                     body.setdefault("outcome", item["outcome"])
                     event["body"] = body
                 events.append(event)
-        cursor = page.get("cursor")
-        if type(cursor) is not int or cursor <= after or cursor >= int(page.get("committed_seq") or 0):
+        cursor, top = page.get("cursor"), page.get("committed_seq")
+        if type(cursor) is not int or type(top) is not int or cursor <= after or cursor >= top:
             break
         after = cursor
-    return facts(events, goal_id, revision)
+    else:
+        incomplete = True          # FEED_PAGES read and the feed still not at its end
+    return {**facts(events, goal_id, revision), "incomplete": incomplete}

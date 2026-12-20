@@ -52,9 +52,14 @@ class Candidate:
 
 
 def _goal_of(directory: Path) -> str:
+    """The goal's objective from the roster snapshot; "" for anything unreadable.
+
+    BOUNDED BEFORE IT IS PARSED (4 MiB), and a file nested past the parser's
+    depth (RecursionError) is unreadable like any other: a hostile snapshot on
+    disk crashed `collab resume` here before (A1)."""
     try:
         snapshot = json.loads((directory / "snapshot.json").read_bytes()[:4 * 1024 * 1024])
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError, MemoryError):
         return ""
     goal = snapshot.get("goal") if isinstance(snapshot, dict) else None
     return str(goal.get("objective") or "") if isinstance(goal, dict) else ""
@@ -78,9 +83,11 @@ def candidates(home: Path | str | None = None) -> list[Candidate]:
     out = []
     for row in rows:
         directory = Path(row["home"]) / "sessions" / row["session_id"]
+        # EVERY STRING A FILE NAMED IS CLEANED, the folder and the id included:
+        # a working folder called «proj\x1b[2J…» reached the terminal (A2).
         out.append(Candidate(
-            session_id=row["session_id"],
-            project=Path(str(row.get("working_path") or "")).name or "?",
+            session_id=" ".join(scrub(str(row["session_id"])).split())[:64],
+            project=" ".join(scrub(Path(str(row.get("working_path") or "")).name).split())[:60] or "?",
             title=" ".join(scrub(str(row.get("title") or "")).split())[:60],
             goal=" ".join(scrub(_goal_of(directory)).split()),
             last_active=_last_active(directory), role=str(row.get("role") or "guest"),
