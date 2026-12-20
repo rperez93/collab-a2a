@@ -7,6 +7,8 @@ and a real delivery store.
 """
 from __future__ import annotations
 
+from pathlib import Path
+
 import subprocess
 import sys
 
@@ -314,8 +316,15 @@ def _real_wake(daemon, monkeypatch, exit_code):
     """Swap the recording `_wake` for the real one, with a wake command that
     exits `exit_code` — the adapter's own answer, through `_wake_once`."""
     from collab.client.daemon import Daemon
+    # NAMED `collab` AND SHAPED LIKE ITS ADAPTER: only collab's own adapter may
+    # answer 75 or 78 (F15) – the same exit from any other program is
+    # uncertain (`test_seventy_eight_proves_nothing_from_a_command_that_is_not_ours`).
+    adapter = Path(daemon.profile.dir) / "stand-in" / "collab"
+    adapter.parent.mkdir(exist_ok=True)
+    adapter.write_text(f"#!{sys.executable}\nimport sys; sys.stdin.read(); sys.exit({exit_code})\n")
+    adapter.chmod(0o755)
     wake.write_config(DaemonPaths(daemon.profile.dir).root, wake.WakeConfig(
-        command=[sys.executable, "-c", f"import sys; sys.stdin.read(); sys.exit({exit_code})"],
+        command=[str(adapter), "wake", "deliver", "--to", "tmux"],
         delivery="full", settle=0, min_gap=0))
     monkeypatch.setattr(thread_binding, "revalidate", lambda *a: ("ok", ""))
     for name in ("_waking_batch", "_wake_note", "_wake_activity", "_http"):
@@ -702,3 +711,34 @@ def test_a_goal_is_held_after_the_time_bound_even_with_few_tries(tmp_path):
     assert box.begin_typing("g_1", 1) == ""
     assert box.not_typed("g_1", 1, "not_now", now=1000.0 + goal_delivery.HOLD_AFTER_SECONDS)
     assert box.get("g_1", 1)["state"] == "held"
+
+
+# -- F15: only collab's own adapter may say «nothing was sent» ----------------------
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("command, code, outcome", [
+    (["/usr/bin/collab", "wake", "deliver", "--to", "tmux"], 78, "not_sent"),
+    (["/usr/bin/collab", "wake", "deliver", "--to", "tmux"], 75, "not_now"),
+    (["/usr/bin/collab", "wake", "deliver", "--to", "tmux"], 1, "uncertain"),
+    (["/usr/bin/mytool", "deliver"], 78, "uncertain"),
+    (["/usr/bin/mytool", "deliver"], 75, "uncertain"),
+])
+async def test_seventy_eight_proves_nothing_from_a_command_that_is_not_ours(
+        daemon, tmp_path, command, code, outcome):
+    """F15: a command of the person's own exiting 78 was read as «nothing was
+    sent», and a goal it had in fact delivered was typed again. Its exit code
+    is run for real here: a stand-in that exits `code` under `command`'s name."""
+    from collab.client import daemon as d
+    stand_in = tmp_path / Path(command[0]).name
+    stand_in.write_text(f"#!/bin/sh\ncat >/dev/null\nexit {code}\n")
+    stand_in.chmod(0o755)
+    wake.write_config(DaemonPaths(daemon.profile.dir).root, wake.WakeConfig(
+        command=[str(stand_in), *command[1:]], delivery="full", settle=0, min_gap=0))
+    daemon._log_wake = lambda *a, **k: None
+    daemon._compact_before_the_turn = _nothing
+    await d.Daemon._wake(daemon, None, "Collab goal from hal: x")
+    assert daemon._wake_outcome == outcome
+
+
+async def _nothing():
+    return None

@@ -2745,9 +2745,16 @@ class Daemon:
         # — nothing reached the pane or thread, so a goal may be sent again;
         # `uncertain` — a send was attempted or the turn was cut off, and a
         # goal is then held rather than typed a second time.
+        # 75 AND 78 ARE OURS TO SAY (F15). Collab's own adapter proves
+        # «nothing typed» before it answers either; a command of the person's
+        # own that happens to exit 75 or 78 has proved nothing, and a goal
+        # read as «not sent» from it would be typed again – twice, if it had
+        # in fact arrived. From anything else they are uncertain.
+        from .thread_binding import ours
+        proven = ours(list(config.command))
         self._wake_outcome = ("arrived" if proc.returncode == 0
-                              else "not_now" if proc.returncode == wake.TRY_AGAIN
-                              else "not_sent" if proc.returncode == wake.NOT_SENT
+                              else "not_now" if proven and proc.returncode == wake.TRY_AGAIN
+                              else "not_sent" if proven and proc.returncode == wake.NOT_SENT
                               else "uncertain")
         if proc.returncode == 0:
             self.waker.succeeded(batch)

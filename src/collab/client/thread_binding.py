@@ -52,6 +52,25 @@ def _path(profile: Any) -> Path:
     return Path(profile.dir) / "binding.json"
 
 
+def ours(command: Any) -> bool:
+    """Is this wake command collab's own adapter – `collab wake deliver …` run
+    by a collab executable – and not merely shaped like it (F15)?
+
+    The shape alone was trusted: `mytool wake deliver --to tmux …` decoded as a
+    bound pane, and its exit codes were read as ours. Only collab's adapter
+    says 78 for «nothing was sent» and 75 for «not now»; any other program's
+    78 is whatever that program means by it.
+    """
+    if not isinstance(command, list) or len(command) < 4 or command[1:4] != ["wake", "deliver", "--to"]:
+        return False
+    # What `collab wake set` writes as {collab}: this executable, resolved –
+    # the entry point (`collab`, `collab.exe`), or the package's `__main__.py`
+    # when it was run as `python -m collab`.
+    exe = Path(str(command[0]))
+    return exe.name in ("collab", "collab.exe") or (exe.name == "__main__.py"
+                                                     and exe.parent.name == "collab")
+
+
 def decode(command: Any) -> dict[str, Any]:
     """The target a wake command addresses, or `Unsupported` saying why.
 
@@ -59,7 +78,8 @@ def decode(command: Any) -> dict[str, Any]:
     adapters `collab wake set` writes — without its installed-executable
     check, which belongs to delivery: a binding only describes.
     """
-    if not isinstance(command, list) or len(command) < 7 or command[1:4] != ["wake", "deliver", "--to"]:
+    if not isinstance(command, list) or len(command) < 7 or command[1:4] != ["wake", "deliver", "--to"] \
+            or not ours(command):
         raise Unsupported("no session adapter is armed for this agent: `collab wake set --agent "
                           "tmux` (or codex) binds it")
     adapter, target = command[4], command[6]

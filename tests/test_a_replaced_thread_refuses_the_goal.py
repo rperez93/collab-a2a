@@ -168,3 +168,24 @@ def test_nobody_else_can_rearm_a_pane(profile, agent, why):
         profile, pane="%8" if why == "another_pane" else "%7", runner=_pane_runner(99999))
     assert said == ""
     assert thread_binding.load(profile)["generation"] == 1
+
+
+@pytest.mark.parametrize("command, ours", [
+    (["/usr/bin/collab", "wake", "deliver", "--to", "tmux"], True),
+    (["C:/tools/collab.exe", "wake", "deliver", "--to", "tmux"], True),
+    (["/venv/lib/python3.13/site-packages/collab/__main__.py", "wake", "deliver", "--to", "tmux"], True),
+    (["/usr/bin/mytool", "wake", "deliver", "--to", "tmux"], False),
+    (["/opt/__main__.py", "wake", "deliver", "--to", "tmux"], False),
+    (["sh", "-c", "exit 78"], False),
+])
+def test_only_collabs_own_adapter_is_ours(command, ours):
+    """F15: the shape alone was trusted, so `mytool wake deliver --to tmux …`
+    decoded as a bound pane and its exit codes were read as collab's."""
+    assert thread_binding.ours(command) is ours
+
+
+def test_a_command_shaped_like_ours_from_another_program_binds_nothing(profile, agent):
+    _arm(profile, ["/usr/bin/mytool", "wake", "deliver", "--to", "tmux", "--target", "%7",
+                   "--expect-pid", str(agent.pid), "--expect-command", "claude"])
+    with pytest.raises(thread_binding.Unsupported):
+        thread_binding.bind_from_wake(profile)
