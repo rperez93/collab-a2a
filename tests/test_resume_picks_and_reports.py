@@ -133,6 +133,11 @@ def test_the_report_names_what_runs_what_must_start_and_what_is_held(home, tmp_p
     box.note(goal_id="g_held", revision=1, handle="th_1", generation=1, seq=5, issuer="p_x",
              intake={"id": "in_1", "revision": 1}, objective="o", checks=["c"])
     box.move("g_held", 1, frm="pending", to="uncertain", reason="test")
+    box.note(goal_id="g_noth", revision=1, handle="th_1", generation=1, seq=6, issuer="p_x",
+             intake={"id": "in_2", "revision": 1}, objective="o", checks=["c"])
+    box.move("g_noth", 1, frm="pending", to="unsupported", reason="test")
+    box.note(goal_id="g_wait", revision=1, handle="th_1", generation=1, seq=7, issuer="p_x",
+             intake={"id": "in_3", "revision": 1}, objective="o", checks=["c"])
     from collab.client.operations import Outbox
     from collab import orchestration_schema as schema
     Outbox(session).enqueue({"op_id": schema.new_op_id(), "kind": "launch.request", "session": "s_r",
@@ -150,6 +155,8 @@ def test_the_report_names_what_runs_what_must_start_and_what_is_held(home, tmp_p
     assert "offline: friday" in said and "already done: T1" in said and "T2" not in said
     assert f"uncertain: op_{'d' * 32} – held, not replayed" in said
     assert "goal delivery uncertain: g_held" in said
+    assert "uncertain: goals with no thread here to type into: g_noth" in said
+    assert "1 goal held here, waiting to be typed" in said
     assert "1 request still to reach the hub" in said
     assert "public route: verified" in said
     after = {p: p.read_bytes() for p in list(session.rglob("*")) + list(station.rglob("*")) if p.is_file()}

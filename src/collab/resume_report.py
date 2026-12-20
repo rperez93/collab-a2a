@@ -16,8 +16,9 @@ started, signalled, sent or rewritten here:
   establish (a replacement thread is never silently given an old goal);
 * the station's dispatch journal, opened READ-ONLY: requests held
   `uncertain` – the station started something and cannot say whether it took;
-* this participant's goal deliveries, READ-ONLY: a goal `typing` or
-  `uncertain` (maybe typed, never retyped on a guess) and one still `pending`;
+* this participant's goal deliveries, through `goal_delivery.figures`: a goal
+  `typing` or `uncertain` (maybe typed, never retyped on a guess), one with no
+  thread here to type into (`unsupported`), and how many are still `pending`;
 * this participant's outbox: requests that never reached the hub;
 * the roster the listener last wrote (`snapshot.json`): who was offline, and
   the tasks already done;
@@ -102,13 +103,22 @@ def build(session_dir: Path | str, *, station_dir: Path | str | None = None,
     if rows is None:
         unreadable.append("station journal")
     uncertain = [_said(r["op_id"], 40) for r in rows or []]
-    goals: dict[str, list[str]] = {}
-    for state in ("uncertain", "typing", "pending"):
-        rows = _ro(session_dir / "goal-deliveries.db",
-                   "SELECT goal_id FROM goals WHERE state=? ORDER BY updated_at LIMIT 50", (state,))
-        if rows is None and "goal deliveries" not in unreadable:
-            unreadable.append("goal deliveries")
-        goals[state] = [_said(r["goal_id"], 24) for r in rows or []]
+    # GOALS HELD ON THIS MACHINE, through the daemon lane's own reader
+    # (`goal_delivery.figures`): pending, uncertain (maybe typed, never retyped
+    # on a guess) and unsupported (no thread here to type into – an agent that
+    # exited back to its shell leaves its goals so). Its reader takes an
+    # unreadable store for an empty one, so readability is asked here first.
+    from types import SimpleNamespace
+    from .client.goal_delivery import figures
+    if _ro(session_dir / "goal-deliveries.db", "SELECT 1 FROM goals LIMIT 1") is None:
+        unreadable.append("goal deliveries")
+    held = figures(SimpleNamespace(dir=session_dir))
+    typing = [_said(r["goal_id"], 24) for r in _ro(
+        session_dir / "goal-deliveries.db",
+        "SELECT goal_id FROM goals WHERE state='typing' ORDER BY updated_at LIMIT 50") or []]
+    goals = {"uncertain": [_said(g.get("goal_id"), 24) for g in held.get("uncertain") or []] + typing,
+             "unsupported": [_said(g.get("goal_id"), 24) for g in held.get("unsupported") or []],
+             "pending": int(held.get("pending") or 0)}
     queued = 0
     try:
         from .client.operations import Outbox
@@ -127,8 +137,9 @@ def build(session_dir: Path | str, *, station_dir: Path | str | None = None,
         except Exception:  # noqa: BLE001 – the probe never raises; a stand-in might
             route = "unknown"
     return {"reattached": reattached, "to_start": to_start, "offline": offline, "done": done,
-            "uncertain_ops": uncertain, "goal_uncertain": goals["uncertain"] + goals["typing"],
-            "goal_pending": goals["pending"], "queued": queued, "route": route,
+            "uncertain_ops": uncertain, "goal_uncertain": goals["uncertain"],
+            "goal_unsupported": goals["unsupported"], "goal_pending": goals["pending"],
+            "queued": queued, "route": route,
             "unreadable": unreadable}
 
 
@@ -154,8 +165,12 @@ def line(facts: dict[str, Any]) -> str:
     if facts["goal_uncertain"]:
         parts.append("goal delivery uncertain: " + _names(facts["goal_uncertain"])
                      + " – held, never retyped on a guess")
+    if facts.get("goal_unsupported"):
+        parts.append("uncertain: goals with no thread here to type into: "
+                     + _names(facts["goal_unsupported"]))
     if facts["goal_pending"]:
-        parts.append("goals waiting to be typed: " + _names(facts["goal_pending"]))
+        count = facts["goal_pending"]
+        parts.append(f"{count} goal{'s' if count != 1 else ''} held here, waiting to be typed")
     if facts["queued"] > 0:
         parts.append(f"{facts['queued']} request{'s' if facts['queued'] != 1 else ''} still to reach the hub")
     elif facts["queued"] < 0:
