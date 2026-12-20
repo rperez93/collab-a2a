@@ -452,6 +452,38 @@ def install(app, hub, store, session_id: str, require) -> None:
                           exc.code, exc.detail) from None
         if op["session"] != session_id:
             raise Refused(400, "wrong_session", f"this hub serves {session_id}")
+        # After validation, so the family is known; before the transaction, so
+        # a flood costs a dictionary lookup and not a write lock. NOT a
+        # refusal of the operation: 429 says «not now», and `submit_op` hands
+        # it back as no answer, to be sent again — same op_id — after
+        # `retry_after`.
+        reports = set(STATUSES) | {"goal.ack", "goal.progress", "goal.complete"}
+        family = budgets["status" if op["kind"] in reports else "request"]
+        if not family.allow(user.id):
+            wait = family.retry_after(user.id) or 60
+            raise Refused(429, "rate_limited",
+                          f"too many operations from this participant; send the same "
+                          f"op again in {wait} s", retry_after=wait)
+        # A RETRY IS ANSWERED FROM THE LEDGER, before any check a NEW
+        # operation meets (review H9; this module's step 4). Checked after the
+        # rate limit only: a retry still costs a transaction's worth of work.
+        try:
+            digest = op_digest(op)
+        except Invalid:
+            digest = None           # cannot have been recorded; the checks below say why
+        try:
+            already = None if digest is None else await asyncio.to_thread(
+                store.recorded_operation, op["op_id"], user.id, digest)
+        except OperationExpired:
+            raise Refused(410, "expired",
+                          "that op_id belongs to an operation too old to answer; a new "
+                          "request needs a new op_id") from None
+        except OperationConflict:
+            raise Refused(409, "op_id_reused",
+                          "that op_id is already recorded with other content; a new "
+                          "request needs a new op_id") from None
+        if already is not None:
+            return {"operation": already, "replayed": True}
         # ONLY FROM A CLIENT THAT READS OPERATIONS (review N2). Its own events
         # are withheld from a participant whose hello did not say
         # `orchestration`, so such a client could issue requests whose
@@ -472,18 +504,6 @@ def install(app, hub, store, session_id: str, require) -> None:
             raise Refused(409, "version_not_negotiated",
                           f"this operation is contract version {op['v']}; this participant "
                           f"negotiated {negotiated}")
-        # After validation, so the family is known; before the transaction, so
-        # a flood costs a dictionary lookup and not a write lock. NOT a
-        # refusal of the operation: 429 says «not now», and `submit_op` hands
-        # it back as no answer, to be sent again — same op_id — after
-        # `retry_after`.
-        reports = set(STATUSES) | {"goal.ack", "goal.progress", "goal.complete"}
-        family = budgets["status" if op["kind"] in reports else "request"]
-        if not family.allow(user.id):
-            wait = family.retry_after(user.id) or 60
-            raise Refused(429, "rate_limited",
-                          f"too many operations from this participant; send the same "
-                          f"op again in {wait} s", retry_after=wait)
         decided = await asyncio.to_thread(store.policy)
         if op["kind"] in REQUESTS and op["body"].get("goal_id"):
             # A GOAL-BEARING LAUNCH OR WAKE carries a goal that came from a

@@ -957,6 +957,33 @@ class Store:
 
     # --- operations ------------------------------------------------------------
 
+    def recorded_operation(self, op_id: str, issuer_id: str,
+                           digest: str) -> dict[str, Any] | None:
+        """The outcome recorded for this exact operation, or None if it was
+        never recorded. Raises as `append_operation` would for the same id:
+        `OperationExpired` past the retry window, `OperationConflict` for the
+        same id with other content or from somebody else.
+
+        ASKED FIRST, before any check the operation would meet if it were new
+        (review H9): a retry is the question «did my request land», and the
+        world having changed since — a pause, a spent launch budget that the
+        retried op itself is counted in, a mode change — must not turn the
+        answer into a refusal of something the hub already holds."""
+        with self._lock:
+            row = self._db.execute(
+                "SELECT issuer_id, digest, outcome, expires_at FROM operations WHERE op_id=?",
+                (op_id,)).fetchone()
+            if row is None:
+                if self._db.execute("SELECT 1 FROM operation_ids WHERE op_id=?",
+                                    (op_id,)).fetchone():
+                    raise OperationExpired(op_id)
+                return None
+        if float(row["expires_at"]) < time.time() - OPERATION_RETRY_WINDOW:
+            raise OperationExpired(op_id)
+        if row["issuer_id"] != issuer_id or row["digest"] != digest:
+            raise OperationConflict(op_id)
+        return json.loads(row["outcome"])
+
     def append_operation(self, env: Envelope, *, op: dict[str, Any], issuer_id: str,
                          digest: str, expires_at: float,
                          check: Callable[[sqlite3.Connection], str],
