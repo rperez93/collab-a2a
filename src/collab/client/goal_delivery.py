@@ -93,10 +93,11 @@ class Deliveries:
 
     def note(self, *, goal_id: str, revision: int, handle: str, generation: int, seq: int,
              issuer: str, intake: dict[str, Any], objective: str, checks: list[str],
-             state: str = "pending") -> bool:
+             state: str = "pending", fetch: bool = False) -> bool:
         """A goal for us arrived. True if it is new. A later revision of the
         same goal supersedes an earlier one that was never typed."""
-        brief = json.dumps({"objective": objective, "acceptance": list(checks)})
+        brief = json.dumps({"objective": objective, "acceptance": list(checks),
+                            **({"fetch": True} if fetch else {})})
         now = time.time()
         with self._db() as db:
             if db.execute("SELECT 1 FROM goals WHERE goal_id=? AND revision=?",
@@ -113,6 +114,25 @@ class Deliveries:
                        (goal_id, revision, handle, generation, seq, issuer,
                         json.dumps(intake), brief, state, reason, now))
             return state in ("pending", "unsupported", "refused")
+
+    def latest(self, goal_id: str) -> dict[str, Any] | None:
+        with self._db() as db:
+            row = db.execute("SELECT * FROM goals WHERE goal_id=? ORDER BY revision DESC LIMIT 1",
+                             (goal_id,)).fetchone()
+            return dict(row) if row else None
+
+    def supersede(self, goal_id: str, revision: int) -> None:
+        """Every undelivered revision below `revision` stops: never typed."""
+        with self._db() as db:
+            db.execute("UPDATE goals SET state='cancelled', reason='superseded by a later revision',"
+                       " updated_at=? WHERE goal_id=? AND revision<? AND state='pending'",
+                       (time.time(), goal_id, revision))
+
+    def set_brief(self, goal_id: str, revision: int, objective: str, checks: list[str]) -> None:
+        with self._db() as db:
+            db.execute("UPDATE goals SET brief=? WHERE goal_id=? AND revision=?",
+                       (json.dumps({"objective": objective, "acceptance": list(checks)}),
+                        goal_id, revision))
 
     def cancel(self, goal_id: str) -> None:
         now = time.time()
@@ -187,14 +207,31 @@ def from_event(profile: Any, env: Any, outcome: Any = None) -> bool:
     if kind not in ("goal.set", "goal.revise") or result.get("result") != "committed":
         return False
     target = op.get("target") if isinstance(op.get("target"), dict) else {}
+    goal = op.get("body") or {}
+    goal_id = str(result.get("goal_id") or goal.get("goal_id") or "")
+    revision = int(result.get("revision") or 1)
+    revise = kind == "goal.revise"
+    held = box.latest(goal_id) if revise and goal_id and box.path.exists() else None
+    if revise and not target and held is not None:
+        # A REVISE THAT DOES NOT RESTATE ITS TARGET — the schema's default — of
+        # a goal held HERE is ours (review C7). It used to fail the
+        # participant check below, so a still-pending older revision was
+        # typed later with its old objective, and a delivered one was never
+        # followed by the change.
+        target = {"participant": getattr(profile, "participant_id", None)}
     if target.get("participant") != getattr(profile, "participant_id", None):
+        if revise and held is not None and box.path.exists():
+            # Revised AWAY from us: what is still pending here is not ours now.
+            box.supersede(goal_id, revision)
         return False
     intake = op.get("intake")
     if not isinstance(intake, dict):
         return False                    # not from a ready intake: never typed
-    goal = op.get("body") or {}
-    goal_id = str(result.get("goal_id") or goal.get("goal_id") or "")
-    revision = int(result.get("revision") or 1)
+    if revise:
+        # THE WHOLE GOAL, NOT THE PARTIAL REVISE: a revise of the checks alone
+        # carries no objective. The brief is read from the hub's record at the
+        # moment of typing (`resolve_brief`), never built from this body.
+        goal = {"objective": "", "acceptance": [], "fetch": True}
     bound = thread_binding.load(profile)
     if not bound or not _bindable(profile):
         # FOR US, AND NOWHERE TO TYPE IT: an agent that follows by `collab
@@ -205,7 +242,8 @@ def from_event(profile: Any, env: Any, outcome: Any = None) -> bool:
         if box.note(goal_id=goal_id, revision=revision, handle="", generation=0,
                     seq=int(getattr(env, "seq", 0) or 0), issuer=str(body.get("issuer") or ""),
                     intake=intake, objective=str(goal.get("objective") or ""),
-                    checks=[str(c) for c in goal.get("acceptance") or []], state="unsupported"):
+                    checks=[str(c) for c in goal.get("acceptance") or []], state="unsupported",
+                    fetch=bool(goal.get("fetch"))):
             return "unsupported"
         return False
     if "thread" not in target:
@@ -223,14 +261,39 @@ def from_event(profile: Any, env: Any, outcome: Any = None) -> bool:
                     generation=int(target.get("generation") or 0),
                     seq=int(getattr(env, "seq", 0) or 0), issuer=str(body.get("issuer") or ""),
                     intake=intake, objective=str(goal.get("objective") or ""),
-                    checks=[str(c) for c in goal.get("acceptance") or []], state="refused"):
+                    checks=[str(c) for c in goal.get("acceptance") or []], state="refused",
+                    fetch=bool(goal.get("fetch"))):
             return "other_thread"
         return False
     return "stored" if box.note(goal_id=goal_id, revision=revision,
                     handle=str(target.get("thread")), generation=int(target.get("generation") or 0),
                     seq=int(getattr(env, "seq", 0) or 0), issuer=str(body.get("issuer") or ""),
                     intake=intake, objective=str(goal.get("objective") or ""),
-                    checks=[str(c) for c in goal.get("acceptance") or []]) else False
+                    checks=[str(c) for c in goal.get("acceptance") or []],
+                    fetch=bool(goal.get("fetch"))) else False
+
+
+def resolve_brief(profile: Any, row: dict[str, Any]) -> dict[str, Any] | None:
+    """The row with its brief from the hub's WHOLE goal record, for a revise
+    noted without one. None when this revision is no longer current (it is
+    superseded here) — and raises `HubError` when the record cannot be read,
+    so the row waits. Blocking: run on a thread."""
+    brief = json.loads(row["brief"])
+    if not brief.get("fetch"):
+        return row
+    from ..routes import options
+    from .hub_client import HubClient
+    with HubClient(profile.url, profile.token, **options(profile)) as hub:
+        record = hub.goal(row["goal_id"])
+    box = Deliveries(profile.dir)
+    if int(record.get("revision") or 0) != int(row["revision"]):
+        box.move(row["goal_id"], row["revision"], frm="pending", to="cancelled",
+                 reason="superseded by a later revision before it was typed")
+        return None
+    objective = str(record.get("objective") or "")
+    checks = [str(c) for c in record.get("acceptance") or []]
+    box.set_brief(row["goal_id"], row["revision"], objective, checks)
+    return {**row, "brief": json.dumps({"objective": objective, "acceptance": checks})}
 
 
 def ack_stored(profile: Any, goal_id: str, revision: int) -> None:
@@ -385,5 +448,5 @@ def listen_line(row: dict[str, Any]) -> str:
 
 
 __all__ = ["Deliveries", "NotHeld", "UNSUPPORTED", "ack_stored", "acknowledge", "brief_line", "figures",
-           "from_event", "listen_line", "received", "report_other_thread", "report_stopped",
+           "from_event", "listen_line", "received", "resolve_brief", "report_other_thread", "report_stopped",
            "report_unsupported", "retype"]

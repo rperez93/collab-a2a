@@ -415,3 +415,64 @@ def test_a_policy_refusal_is_reported_with_its_own_reason(profile, monkeypatch):
     subject._report_goal_refused({"goal_id": "g_1", "revision": 1}, "denied",
                                  "this machine does not take goals")
     assert seen == ["denied: this machine does not take goals"]
+
+
+def _revise(daemon, *, revision=2, body=None, target=None, seq=20):
+    op = {"op_id": schema.new_op_id(), "kind": "goal.revise", "session": "s_goal",
+          "body": {"goal_id": "g_1", **(body or {})}, "expected_revision": revision - 1,
+          "intake": {"id": "in_1", "revision": 3}}
+    if target is not None:
+        op["target"] = target
+    schema.validate(op, enabled_only=True)
+    return Envelope(kind=KIND_OP, sender="hal", sender_id="p_hal", seq=seq,
+                    body={"op": op, "issuer": "p_hal",
+                          "outcome": {"result": "committed", "goal_id": "g_1", "revision": revision}})
+
+
+@pytest.mark.asyncio
+async def test_a_revise_that_omits_its_target_supersedes_the_pending_revision(daemon, monkeypatch):
+    """Review C7, the reviewer's sequence: r1 pending (paused), a revise from a
+    ready intake that does not restate the target. The old objective must
+    never be typed; the brief is the WHOLE record, not the revise's body."""
+    from collab.client.hub_client import HubClient
+    daemon._note_goal(_goal(daemon, objective="OLD objective"))
+    daemon._note_goal(_revise(daemon, body={"acceptance": ["new check"]}))
+    monkeypatch.setattr(HubClient, "goal", lambda self, goal_id: {
+        "revision": 2, "objective": "NEW objective", "acceptance": ["new check"]})
+    monkeypatch.setattr("collab.routes.options", lambda p: {})
+    box = goal_delivery.Deliveries(daemon.profile.dir)
+    assert box.get("g_1", 1)["state"] == "cancelled"
+    assert await _turn(daemon)
+    assert len(daemon.typed) == 1 and "NEW objective" in daemon.typed[0]
+    assert "OLD objective" not in daemon.typed[0] and '"new check"' in daemon.typed[0]
+
+
+@pytest.mark.asyncio
+async def test_a_revise_of_a_delivered_goal_is_typed_so_the_holder_learns_it_changed(daemon, monkeypatch):
+    from collab.client.hub_client import HubClient
+    daemon._note_goal(_goal(daemon))
+    await _turn(daemon)
+    daemon._note_goal(_revise(daemon, body={"objective": "changed"}))
+    monkeypatch.setattr(HubClient, "goal", lambda self, goal_id: {
+        "revision": 2, "objective": "changed", "acceptance": ["q3 totals unchanged"]})
+    monkeypatch.setattr("collab.routes.options", lambda p: {})
+    assert await _turn(daemon)
+    assert len(daemon.typed) == 2 and "revision 2" in daemon.typed[1]
+
+
+@pytest.mark.asyncio
+async def test_a_revise_already_superseded_at_typing_is_not_typed(daemon, monkeypatch):
+    from collab.client.hub_client import HubClient
+    daemon._note_goal(_goal(daemon))
+    await _turn(daemon)
+    daemon._note_goal(_revise(daemon))
+    monkeypatch.setattr(HubClient, "goal", lambda self, goal_id: {"revision": 3, "objective": "x"})
+    monkeypatch.setattr("collab.routes.options", lambda p: {})
+    assert not await _turn(daemon) and len(daemon.typed) == 1
+    assert goal_delivery.Deliveries(daemon.profile.dir).get("g_1", 2)["state"] == "cancelled"
+
+
+def test_a_revise_that_moves_the_goal_to_someone_else_stops_the_pending_one(daemon):
+    daemon._note_goal(_goal(daemon))
+    daemon._note_goal(_revise(daemon, target={"participant": "p_bob"}))
+    assert goal_delivery.Deliveries(daemon.profile.dir).get("g_1", 1)["state"] == "cancelled"

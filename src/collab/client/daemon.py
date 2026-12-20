@@ -540,6 +540,18 @@ class Daemon:
         if not rows:
             return False
         row = rows[0]
+        # A REVISE NOTED WITHOUT ITS WHOLE BRIEF (review C7): read the goal
+        # record now. Superseded meanwhile → it is cancelled here and the next
+        # beat looks again; unreadable → it waits.
+        if json.loads(row["brief"]).get("fetch"):
+            from .goal_delivery import resolve_brief
+            try:
+                row = await asyncio.to_thread(resolve_brief, self.profile, row)
+            except Exception as exc:                          # noqa: BLE001
+                self._wake_note = f"a revised goal waits for its record ({type(exc).__name__})"
+                return False
+            if row is None:
+                return False
         # THE SESSION'S POLICY, NOW (S2.9): session, consent and this
         # machine's own layers, narrowest winning. A PAUSED session starts no
         # new work — a goal is new work — so it stays pending and is typed when

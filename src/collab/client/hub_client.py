@@ -215,6 +215,15 @@ class HubClient:
             raise HubError("the hub's intake answer is malformed")
         return answer["intake"]
 
+    def goal(self, goal_id: str) -> dict[str, Any]:
+        """One goal, whole — objective, checks, revision, holder — to whoever
+        may read the event that set it."""
+        answer = self._bounded_get(f"{EXT_PREFIX}/goals/{goal_id}", params={},
+                                   maximum=256 * 1024, label="goal")
+        if not isinstance(answer, dict) or not isinstance(answer.get("goal"), dict):
+            raise HubError("the hub's goal answer is malformed")
+        return answer["goal"]
+
     def intakes(self) -> list[dict[str, Any]]:
         """Unclaimed requests this participant could claim: ids, revisions,
         requesters — never their words."""
