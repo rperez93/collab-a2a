@@ -1,8 +1,11 @@
-"""GOAL: the goal and its progress. Reserved until versioned goals exist (hub task S2.3).
+"""GOAL: the goal, its checks, and what is KNOWN of its delivery and outcome.
 
-Until then it shows the open batch – its name and how much of it is done –
-or «no goal yet». ``goal_record`` is the seam: when the snapshot carries a
-goal (id, revision, objective, checks), it is drawn instead.
+The snapshot's goal (id, revision, objective, checks) when there is one, else
+the open batch, else «no goal yet». Under a goal, the evidence line (D4.3,
+`collab.goal_evidence`): committed by hub, stored by receiver, submitted to
+its thread, started (or working, blocked, stopped – with its class), reported,
+verified – each only from its own operation event in this participant's inbox,
+«not reported» where none reached it. Never one inferred from another.
 """
 from __future__ import annotations
 
@@ -33,4 +36,9 @@ def render(ctx: Context, width: int, height: int) -> list[Line]:
     for check in (goal or {}).get("checks") or []:
         if isinstance(check, dict):
             out.append((f"[{'x' if check.get('passed') else ' '}] {check.get('text', '')}", "text"))
+    if goal is not None and goal.get("id"):
+        from ...goal_evidence import facts, lines
+        revision = goal.get("revision") if type(goal.get("revision")) is int else None
+        for text in lines(facts(ctx.events, str(goal["id"]), revision)):
+            out.append((text, "dim" if text.endswith(("not reported", "not yet")) else "text"))
     return out
