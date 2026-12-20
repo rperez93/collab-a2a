@@ -216,3 +216,30 @@ def test_a_holder_can_revise_its_own_goal_in_a_shared_session(client, session, g
         "op_id": schema.new_op_id(), "kind": "goal.revise", "session": "s_test",
         "expected_revision": 1, "body": {"goal_id": goal_id, "objective": "ship, again"}})
     assert revised.status_code == 200 and revised.json()["operation"]["result"] == "committed"
+
+
+def test_alternating_endings_write_one_event_and_one_row_each(client, session, goal, real_budgets):
+    """Review H14: 300 reports alternating «stopped» and «uncertain» on an
+    ACTIVE goal wrote 300 events and 300 timeline rows — at that rate one
+    participant fills the timeline's 50,000 rows for good in 8.7 hours. With
+    the always-written budget each ending is written once per revision."""
+    ann, bob, goal_id = goal
+    for n in range(300):
+        _say(client, bob, goal_id, "stopped" if n % 2 else "uncertain")
+    assert len(_events(client, ann, "goal.progress")) == 2
+    rows = client.get("/ext/collab/v1/memory/timeline?limit=1000", headers={
+        "Collab-Protocol-Major": "2", "Collab-Version": "2.0.0",
+        "Authorization": f"Bearer {ann['token']}"}).json()["rows"]
+    assert [r["detail"]["stage"] for r in rows if r["kind"] == "goal.progress"] == ["uncertain", "stopped"]
+
+
+def test_alternating_status_endings_write_one_event_each(client, session, real_budgets):
+    a, b = _join(client, session, "bob"), _join(client, session, "carol")
+    wake = _post(client, a["token"], _wake(b["id"])).json()["operation"]
+    for n in range(100):
+        r = _post(client, b["token"], {"op_id": schema.new_op_id(), "kind": "wake.status",
+                                       "session": "s_test",
+                                       "body": {"of": wake["op_id"], "state": "failed" if n % 2 else "uncertain"}})
+        assert r.status_code == 200, r.text
+    states = [e["body"]["op"]["body"]["state"] for e in _events(client, a, "wake.status")]
+    assert states == ["uncertain", "failed"]
