@@ -246,20 +246,38 @@ def _start_path(path: Path) -> Path:
 
 
 def _write_start(path: Path, start: int) -> None:
+    """`<rotation> <start>`: WHICH rotation made `.1`, and where in the live
+    file's bytes it began (F8). The start alone was read against whatever
+    generation a follower had been reading: two rotations between its polls
+    and it measured the newest `.1` in the bytes of one that no longer
+    existed – a whole generation gone, and nothing said. Counted under the
+    trim lock, which every caller holds, so two trims never take one number.
+    """
+    seq, _start = _read_rotation(path)
     tmp = path.with_name(path.name + f".1.start.{os.getpid()}")
     try:
-        tmp.write_text(str(int(start)))
+        tmp.write_text(f"{(seq or 0) + 1} {int(start)}")
         os.replace(tmp, _start_path(path))
     except OSError:
         _discard(tmp)
 
 
-def _read_start(path: Path) -> int | None:
+def _read_rotation(path: Path) -> tuple[int | None, int | None]:
+    """(rotation, start) from the sidecar; (None, start) for one written
+    before rotations were counted; (None, None) for none."""
     try:
-        text = _start_path(path).read_text().strip()
+        parts = _start_path(path).read_text().split()
     except OSError:
-        return None
-    return int(text) if text.isdigit() else None
+        return None, None
+    if len(parts) == 2 and all(p.isdigit() for p in parts):
+        return int(parts[0]), int(parts[1])
+    if len(parts) == 1 and parts[0].isdigit():
+        return None, int(parts[0])
+    return None, None
+
+
+def _read_start(path: Path) -> int | None:
+    return _read_rotation(path)[1]
 
 
 def _discard(path: Path) -> None:
@@ -740,6 +758,9 @@ class Follower:
         self._rotated_id: tuple[int, int] | None = None
         self._last = ""
         self._before: int | None = None
+        # The rotation that made the generation this follower reads (F8):
+        # the next `.1` must be rotation + 1, or generations went by unread.
+        self._rotation: int | None = None
 
     def _rot_id(self) -> tuple[int, int] | None:
         try:
@@ -765,6 +786,7 @@ class Follower:
                 except OSError:
                     return out
                 self._rotated_id = rid
+                self._rotation = _read_rotation(self.path)[0] or 0
                 if self.from_end:
                     size = os.fstat(self._fh.fileno()).st_size
                     self._fh.seek(max(0, size - 4096))
@@ -829,7 +851,18 @@ class Follower:
         return lines
 
     def _unread_from_rotated(self, where: int) -> list[str]:
-        start = _read_start(self.path)
+        seq, start = _read_rotation(self.path)
+        mine, self._rotation = self._rotation, (seq if seq is not None else self._rotation)
+        if seq is not None and mine is not None and seq > mine + 1:
+            # MORE THAN ONE ROTATION SINCE THE LAST READ (F8): `where` is a
+            # place in a generation that is gone, and `.1` is the tail of a
+            # later one this follower never saw – all of it unread, and
+            # everything before its start lost. Said, with how much.
+            lines = self._unread_by_position(0, 0)
+            if lines and lines[0].startswith("… earlier lines lost"):
+                lines = lines[1:]
+            return [f"… {seq - mine - 1} rotation(s) went by between two reads; earlier lines "
+                    f"lost (at least {(start or 0) // 1024} KiB not shown)", *lines]
         if start is not None:
             return self._unread_by_position(where, start)
         try:

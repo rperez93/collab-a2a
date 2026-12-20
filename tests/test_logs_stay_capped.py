@@ -1806,3 +1806,35 @@ def test_a_poll_inside_a_trim_neither_loses_nor_repeats_a_line(tmp_path, monkeyp
     got.extend(follower.read())
     got.extend(follower.read())
     assert sorted(got) == sorted(["unread 0", "unread 1", "unread 2", "during the trim"]), got
+
+
+def test_two_rotations_between_reads_are_said_and_the_newest_generation_is_shown(tmp_path):
+    """F8: the sidecar named only where `.1` began. Two rotations between a
+    follower's reads and it measured the newest `.1` in the bytes of a
+    generation that no longer existed: the first lines of the generation it
+    never saw were skipped, and nothing said a whole generation had gone. The
+    sidecar now names WHICH rotation made `.1`."""
+    path = tmp_path / "daemon.log"
+    path.write_text("".join(f"g0 {i}\n" for i in range(3)))
+    follower = logcap.Follower(path)
+    assert follower.read() == []
+    with open(path, "a") as fh:
+        fh.write("".join(f"g0 late {i}\n" for i in range(3)))
+    assert logcap.trim(path, cap=10, keep=4096)            # rotation 1: g0, read by nobody
+    with open(path, "a") as fh:
+        fh.write("".join(f"g1 {i}\n" for i in range(4)))
+    assert logcap.trim(path, cap=10, keep=4096)            # rotation 2: g0's .1 is gone
+    with open(path, "a") as fh:
+        fh.write("g2 0\n")
+    got = follower.read()
+    assert got[0].startswith("… 1 rotation(s) went by between two reads"), got
+    assert got[1:] == ["g1 0", "g1 1", "g1 2", "g1 3", "g2 0"], got
+
+
+def test_a_sidecar_from_before_rotations_were_counted_still_reads(tmp_path):
+    path = tmp_path / "daemon.log"
+    (tmp_path / "daemon.log.1.start").write_text("42")
+    assert logcap._read_start(path) == 42 and logcap._read_rotation(path) == (None, 42)
+    path.write_text("x" * 20 + "\n")
+    assert logcap.trim(path, cap=10, keep=4096)
+    assert logcap._read_rotation(path) == (1, 0)
