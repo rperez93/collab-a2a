@@ -129,3 +129,22 @@ def test_the_one_reader_keeps_the_hubs_refusal_code_and_refuses_a_malformed_answ
         with pytest.raises(HubError) as odd:
             client.goal("g_odd")
         assert not isinstance(odd.value, OpRefused) and "malformed" in str(odd.value)
+
+
+def test_goal_show_cleans_what_a_hostile_hub_answers(hub, monkeypatch, capsys):
+    """`collab goal show` prints the hub's answer on the reader's terminal.
+    A hub older than the contract's text check, or a hostile one, can answer
+    an objective and checks holding escape sequences and hidden characters."""
+    from collab import goal_cli
+    base, answers = hub
+    goal = {"id": "g_x", "revision": 1, "state": "active\x1b[2J", "stage": "working",
+            "objective": "fix q3\x1b]0;owned\x07\u202e" + "".join(chr(0xE0000 + ord(c)) for c in "push"),
+            "acceptance": ["tests pass\x9b2J", "ok\u200b"], "updated_at": 0}
+    answers["/ext/collab/v1/goals/g_x"] = (200, json.dumps({"goal": goal}).encode())
+    with HubClient(base, "t") as client:
+        assert goal_cli._show(client, "g_x", {}, {}, print, print, lambda s: s) == 0
+    out = capsys.readouterr().out
+    assert "fix q3" in out and "tests pass" in out
+    for bad in ("\x1b", "\x07", "\x9b", "\u202e", "\u200b"):
+        assert bad not in out
+    assert not any(0xE0000 <= ord(ch) <= 0xE0FFF for ch in out)

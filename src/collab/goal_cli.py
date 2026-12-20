@@ -435,8 +435,14 @@ def _submit(profile: Any, op: dict[str, Any], ok, fail, *, as_json: bool = False
             what = {"assignments.pause": "pause", "assignments.resume": "unpause"}.get(
                 str(gone.get("kind")), str(gone.get("kind")))
             asked = time.strftime("%H:%M", time.localtime(float(gone.get("queued_at") or 0)))
-            print(dim(f"  the {what} asked at {asked} had not reached the hub; it is withdrawn "
-                      "and will not be sent"))
+            # Sent once and never answered is NOT «had not reached the hub»:
+            # the hub may hold it. Say only what is known either way.
+            if gone.get("attempts"):
+                print(dim(f"  the {what} asked at {asked} was sent and never answered – it may "
+                          "already have reached the hub; it will not be sent again"))
+            else:
+                print(dim(f"  the {what} asked at {asked} had not reached the hub; it is withdrawn "
+                          "and will not be sent"))
     outcome = _send_from_outbox(profile, box, op["op_id"])
     if outcome["state"] == "recorded":
         done = (outcome.get("operation") or {})
@@ -517,11 +523,17 @@ def _show(hub, goal_id: str | None, names: dict[str, str], snapshot: dict[str, A
     goal = hub.goal(goal_id)
     who = lambda pid: names.get(pid or "", pid or "")             # noqa: E731
     holder = goal.get("assignment") or {}
-    ok(f"{goal['id']} r{goal['revision']} · {goal['state']}"
-       + (f" · {goal['stage']}" if goal.get("stage") else ""))
-    print(f"  {goal['objective']}")
+    # CLEANED AT THE TERMINAL. These come straight from the hub's answer. The
+    # contract refuses control and hidden characters on the way in, but a hub
+    # older than that check, or a hostile one, is still a hub a guest's
+    # `collab goal show` prints from (found on re-read: escape sequences in an
+    # objective reached the guest's terminal).
+    from .protocol import scrub, scrub_block
+    ok(scrub(f"{goal['id']} r{goal['revision']} · {goal['state']}"
+             + (f" · {goal['stage']}" if goal.get("stage") else "")))
+    print("  " + scrub_block(str(goal["objective"])).replace("\n", "\n  "))
     for check in goal.get("acceptance") or []:
-        print(f"  - {check}")
+        print(f"  - {scrub(str(check))}")
     whose = who((goal.get("target") or {}).get("participant")) or "the session"
     print(dim(f"  for {whose}" + (f" · held by {who(holder['assignee'])} "
                                   f"({holder['state']}, generation {holder['generation']})"
