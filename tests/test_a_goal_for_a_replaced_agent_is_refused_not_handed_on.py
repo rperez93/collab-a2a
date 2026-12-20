@@ -103,7 +103,10 @@ def test_a_replacement_before_arrival_is_refused_as_stale(world, capsys, tmp_pat
     holder = _holder(tmp_path, world.people["cal"], 4)          # replaced: generation moved on
     env = Envelope(kind=KIND_OP, sender="hal", body=event["body"])
     env.seq = seq
-    assert goal_delivery.from_event(holder, env) is True
+    # «stored»: newly queued for our thread (and acknowledged as such, since the
+    # daemon lane separated stored from submitted). Not «unsupported», and not
+    # False, which would mean it was never noted at all.
+    assert goal_delivery.from_event(holder, env) == "stored"
     with goal_delivery.Deliveries(holder.dir)._db() as db:
         noted = db.execute("SELECT handle, generation FROM goals").fetchone()
     assert (noted["handle"], noted["generation"]) == ("th_cal", 3), "noted for the one it was issued to"
