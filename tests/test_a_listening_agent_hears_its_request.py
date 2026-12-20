@@ -128,3 +128,31 @@ def test_collab_listen_says_once_when_the_hub_cannot_be_reached(profile, monkeyp
     finally:
         alive.clear()
         thread.join(timeout=5)
+
+
+def test_collab_listen_says_once_that_a_queued_request_was_not_run(profile, monkeypatch):
+    from collab.client import operations
+    from collab.client.hub_client import OpRefused
+    box = operations.Outbox(profile.dir)
+    op = {"op_id": "op_" + "5" * 32, "kind": "launch.request", "session": "s", "v": 1,
+          "body": {"slot": "builder"}}
+    box.enqueue(op)
+
+    class Hub:
+        def submit_op(self, sent):
+            raise OpRefused(403, "denied", "launches are off on that machine")
+
+    operations.send(box, op["op_id"], Hub(), background=True)
+    printed, alive = [], threading.Event()
+    alive.set()
+    thread = _listen(profile, monkeypatch, printed, alive)
+    try:
+        deadline = time.monotonic() + 5
+        while not any("op_5555" in p for p in printed) and time.monotonic() < deadline:
+            time.sleep(0.02)
+        time.sleep(0.3)
+        lines = [p for p in printed if "op_5555" in p]
+        assert len(lines) == 1 and "was refused by the hub and was not run" in lines[0]
+    finally:
+        alive.clear()
+        thread.join(timeout=5)

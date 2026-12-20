@@ -159,6 +159,12 @@ class Outbox:
                        "lease_until REAL NOT NULL DEFAULT 0, deferred_until REAL NOT NULL DEFAULT 0, "
                        "answer TEXT NOT NULL DEFAULT '{}', finished_at REAL NOT NULL DEFAULT 0)")
             db.execute("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+            # C5: an op settled by the daemon, not in front of the person who
+            # asked, is `background` until it has been said (`told`).
+            columns = {r[1] for r in db.execute("PRAGMA table_info(ops)")}
+            for column in ("background", "told"):
+                if column not in columns:
+                    db.execute(f"ALTER TABLE ops ADD COLUMN {column} INTEGER NOT NULL DEFAULT 0")
             yield db
             db.execute("COMMIT")
         except BaseException:
@@ -224,7 +230,19 @@ class Outbox:
             if row is None or row[0] != "queued" or row[1] > now:
                 return None
             db.execute("UPDATE ops SET lease_until=? WHERE op_id=?", (now + LEASE, op_id))
-            return self._row(db, op_id)
+            claimed = self._row(db, op_id)
+            if claimed is not None and not claimed["op"].get("unreadable"):
+                return claimed
+            if claimed is not None:
+                # ONE UNREADABLE ROW MUST NOT HOLD THE QUEUE (review C11): it
+                # failed every pass and everything behind it waited for ever.
+                # Ended as refused-unreadable, said like any other not run.
+                db.execute("UPDATE ops SET state='refused', answer=?, finished_at=?, lease_until=0,"
+                           " background=1 WHERE op_id=?",
+                           (json.dumps({"code": "unreadable",
+                                        "detail": "this request's record here could not be read"}),
+                            now, op_id))
+            return None
 
     def due(self, *, now: float | None = None, limit: int = 32) -> list[str]:
         """Unanswered ops whose next attempt is due and nobody holds, oldest first."""
@@ -236,14 +254,38 @@ class Outbox:
                 "ORDER BY queued_at LIMIT ?", (now, now, limit))]
 
     def settle(self, op_id: str, state: str, answer: dict[str, Any], *,
-               now: float | None = None) -> None:
-        """A definitive answer: recorded, refused or expired."""
+               now: float | None = None, background: bool = False) -> None:
+        """A definitive answer: recorded, refused or expired. `background`:
+        settled by the daemon, with nobody in front of it to be told."""
         assert state in FINISHED
         now = time.time() if now is None else now
         with self._db() as db:
-            db.execute("UPDATE ops SET state=?, answer=?, finished_at=?, lease_until=0 "
+            db.execute("UPDATE ops SET state=?, answer=?, finished_at=?, lease_until=0, background=? "
                        "WHERE op_id=? AND state='queued'",
-                       (state, json.dumps(answer)[:4096], now, op_id))
+                       (state, _bounded_answer(answer), now, int(background), op_id))
+
+    def untold(self) -> list[dict[str, Any]]:
+        """Ops the daemon settled as NOT RUN — refused or expired — that the
+        person who asked has not been told about yet (review C5)."""
+        if not self.path.exists():
+            return []
+        with self._db() as db:
+            rows = db.execute("SELECT op_id, op, state, answer, finished_at FROM ops WHERE"
+                              " background=1 AND told=0 AND state IN ('refused','expired')"
+                              " ORDER BY finished_at").fetchall()
+        out = []
+        for op_id, text, state, answer, at in rows:
+            kind, said = "", {}
+            with contextlib.suppress(ValueError, AttributeError):
+                kind = str(json.loads(text).get("kind", ""))
+            with contextlib.suppress(ValueError):
+                said = json.loads(answer or "{}")
+            out.append({"op_id": op_id, "kind": kind, "state": state, "answer": said, "at": at})
+        return out
+
+    def told(self, op_id: str) -> None:
+        with self._db() as db:
+            db.execute("UPDATE ops SET told=1 WHERE op_id=?", (op_id,))
 
     def unanswered(self, op_id: str, *, retry_after: float | None = None,
                    now: float | None = None) -> None:
@@ -273,7 +315,7 @@ class Outbox:
         whether the hub asked to wait, and whether the outbox is full."""
         now = time.time() if now is None else now
         empty = {"queued": 0, "queued_bytes": 0, "oldest_age_s": 0, "deferred_until": None,
-                 "full": False}
+                 "full": False, "not_run": []}
         if not self.path.exists():
             return empty
         # READ-ONLY, and it creates nothing: `collab status` asks this, and a
@@ -283,10 +325,15 @@ class Outbox:
             db = sqlite3.connect(f"file:{self.path}?mode=ro", uri=True, timeout=2)
         except sqlite3.Error:
             return empty
+        not_run: list[dict[str, Any]] = []
         try:
             count, size, oldest, deferred = db.execute(
                 "SELECT COUNT(*), COALESCE(SUM(size),0), MIN(queued_at), MAX(deferred_until) "
                 "FROM ops WHERE state='queued'").fetchone()
+            with contextlib.suppress(sqlite3.Error):     # a file from before the columns
+                not_run = [{"op_id": r[0], "state": r[1]} for r in db.execute(
+                    "SELECT op_id, state FROM ops WHERE background=1 AND told=0 AND state IN"
+                    " ('refused','expired') ORDER BY finished_at LIMIT 10")]
         except sqlite3.Error:
             return empty
         finally:
@@ -294,7 +341,9 @@ class Outbox:
         return {"queued": count, "queued_bytes": size,
                 "oldest_age_s": round(now - oldest) if oldest else 0,
                 "deferred_until": deferred if deferred and deferred > now else None,
-                "full": count >= MAX_QUEUED or size >= MAX_QUEUED_BYTES - 16_384}
+                "full": count >= MAX_QUEUED or size >= MAX_QUEUED_BYTES - 16_384,
+                # C5: requests the daemon settled as not run, not yet said.
+                "not_run": not_run}
 
     def meta(self, key: str) -> str | None:
         with self._db() as db:
@@ -311,8 +360,16 @@ class Outbox:
                          "FROM ops WHERE op_id=?", (op_id,)).fetchone()
         if row is None:
             return None
-        return {"op": json.loads(row[0]), "state": row[1], "attempts": row[2], "next_at": row[3],
-                "deferred_until": row[4], "answer": json.loads(row[5] or "{}"), "queued_at": row[6]}
+        def readable(text: str, fallback: dict[str, Any]) -> dict[str, Any]:
+            try:
+                value = json.loads(text)
+            except ValueError:
+                return fallback
+            return value if isinstance(value, dict) else fallback
+
+        return {"op": readable(row[0], {"op_id": op_id, "unreadable": True}), "state": row[1],
+                "attempts": row[2], "next_at": row[3], "deferred_until": row[4],
+                "answer": readable(row[5] or "{}", {}), "queued_at": row[6]}
 
     @staticmethod
     def _prune(db, now: float) -> None:
@@ -381,7 +438,31 @@ def ask_again(hub: Any, op: dict[str, Any]) -> dict[str, Any]:
     return {"state": "recorded", **answer}
 
 
-def send(outbox: Outbox, op_id: str, hub: Any) -> dict[str, Any]:
+def _bounded_answer(answer: dict[str, Any]) -> str:
+    """The answer as JSON, at most 4 KiB — never cut mid-JSON (review C11):
+    a truncated document could not be read back, and the row behind it
+    failed every read."""
+    text = json.dumps(answer)
+    if len(text) <= 4096:
+        return text
+    small = {k: (str(v)[:300] if isinstance(v, str) else v) for k, v in answer.items()
+             if k in ("status", "code", "detail", "replayed", "operation")}
+    text = json.dumps(small)
+    return text if len(text) <= 4096 else json.dumps({k: small[k] for k in ("status", "code")
+                                                      if k in small})
+
+
+def describe_untold(row: dict[str, Any]) -> str:
+    """One line for a person: which request, what became of it, and why."""
+    from ..protocol import scrub
+    answer = row.get("answer") or {}
+    why = scrub(str(answer.get("detail") or answer.get("code") or row["state"]))[:200]
+    what = "expired before it reached the hub" if row["state"] == "expired" else "was refused by the hub"
+    return (f"Collab: your {scrub(str(row.get('kind') or 'request'))} request {row['op_id']} {what} "
+            f"and was not run – {why}")
+
+
+def send(outbox: Outbox, op_id: str, hub: Any, *, background: bool = False) -> dict[str, Any]:
     """One attempt at one op, if it is unanswered and nobody holds it.
 
     Returns `{"state": queued|recorded|refused|expired, ...}`. `recorded`
@@ -397,7 +478,7 @@ def send(outbox: Outbox, op_id: str, hub: Any) -> dict[str, Any]:
         # Settled `expired` here, and said to whoever queued it (C5's figures).
         outbox.settle(op_id, "expired", {"code": "expired_unsent",
                                          "detail": "not sent: the hub was away for longer than "
-                                                   "this request's lifetime"})
+                                                   "this request's lifetime"}, background=background)
         return {"state": "expired", "code": "expired_unsent",
                 "detail": "not sent: the hub was away for longer than this request's lifetime"}
     if row is None:
@@ -414,11 +495,12 @@ def send(outbox: Outbox, op_id: str, hub: Any) -> dict[str, Any]:
         return {"state": "queued", "reason": "deferred", "retry_after": exc.retry_after}
     except OpRefused as exc:
         if exc.status == 410 or exc.code == "expired":
-            outbox.settle(op_id, "expired", {"status": exc.status, "code": exc.code})
+            outbox.settle(op_id, "expired", {"status": exc.status, "code": exc.code},
+                          background=background)
             return {"state": "expired", "status": exc.status, "code": exc.code,
                     "detail": exc.detail}
         outbox.settle(op_id, "refused", {"status": exc.status, "code": exc.code,
-                                         "detail": str(exc.detail)[:500]})
+                                         "detail": str(exc.detail)[:500]}, background=background)
         return {"state": "refused", "status": exc.status, "code": exc.code, "detail": exc.detail}
     except HubError as exc:
         outbox.unanswered(op_id)
@@ -431,5 +513,5 @@ def send(outbox: Outbox, op_id: str, hub: Any) -> dict[str, Any]:
     return {"state": "recorded", **answer}
 
 
-__all__ = ["Backpressure", "OpIdReused", "Outbox", "send", "MAX_QUEUED", "MAX_QUEUED_BYTES", "KEEP_FINISHED",
+__all__ = ["Backpressure", "OpIdReused", "Outbox", "describe_untold", "send", "MAX_QUEUED", "MAX_QUEUED_BYTES", "KEEP_FINISHED",
            "LEASE", "FINISHED", "ask_again", "backoff", "submit"]

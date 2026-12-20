@@ -148,14 +148,34 @@ def _ref(profile: Any, intake_id: str) -> dict[str, Any]:
 def create(profile: Any, text: str, *, to: str = "", supersedes: dict[str, Any] | None = None,
            reply_room: str = "") -> dict[str, Any]:
     """A new request (or a new revision of one, with `supersedes`)."""
-    intake_id = supersedes["id"] if supersedes else new_id()
-    body: dict[str, Any] = {"id": intake_id, "text": text}
-    if reply_room:
-        body["reply_room"] = reply_room
-    if supersedes:
-        body["supersedes"] = supersedes
-    op = build(profile, "intake.create", body, target=to)
-    outcome = _submitted(profile, op)
+    # THE SAME REQUEST, RETRIED, IS THE SAME INTAKE (review C5). With no
+    # answer the id used to be lost, and typing the command again made a
+    # second request. Kept here by a digest of what was asked — never the
+    # words — and the queued op itself is sent again.
+    import hashlib
+    from .operations import Outbox
+    asked = hashlib.sha256(json.dumps([text, to, supersedes, reply_room]).encode()).hexdigest()[:24]
+    retry = next((k for k, row in known(profile).items()
+                  if row.get("asked") == asked and row.get("state") == "queued" and row.get("op_id")),
+                 None)
+    queued = Outbox(profile.dir).get(known(profile)[retry]["op_id"]) if retry else None
+    if queued is not None and queued["state"] == "queued":
+        intake_id, op = retry, queued["op"]
+    else:
+        intake_id = supersedes["id"] if supersedes else new_id()
+        body: dict[str, Any] = {"id": intake_id, "text": text}
+        if reply_room:
+            body["reply_room"] = reply_room
+        if supersedes:
+            body["supersedes"] = supersedes
+        op = build(profile, "intake.create", body, target=to)
+    remember(profile, intake_id, role="requester", revision=1, state="queued", asked=asked,
+             op_id=op["op_id"])
+    try:
+        outcome = _submitted(profile, op)
+    except IntakeError as exc:
+        raise IntakeError(f"{exc} – request {intake_id}; the same command again sends the same "
+                          "request, not a second one") from None
     revision = int(outcome.get("revision") or 1)
     remember(profile, intake_id, role="requester", revision=revision,
              state=str(outcome.get("result") or "received"))

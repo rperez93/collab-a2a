@@ -489,7 +489,7 @@ class Daemon:
                 return 0
             with HubClient(self.profile.url, self.profile.token, **options(self.profile)) as hub:
                 for op_id in due:
-                    outcome = send(box, op_id, hub)
+                    outcome = send(box, op_id, hub, background=True)
                     if outcome.get("reason") in ("no_answer", "deferred"):
                         break           # the hub is not answering: the rest wait their turn
             return len(due)

@@ -281,3 +281,21 @@ async def test_a_line_already_shown_is_never_typed_again_from_a_stale_list(profi
     mark(profile, "in_x", "q:1:q_1")                     # shown meanwhile, by listen or a turn
     assert not await subject._maybe_intake_notice()
     assert typed == [] and subject._intake_due == []
+
+
+def test_a_request_with_no_answer_keeps_its_id_and_a_retry_sends_the_same_one(pair, monkeypatch):
+    """C5: with no answer, `collab intake new` used to lose the id it had
+    chosen, and the same command again made a second request."""
+    from collab.client import operations as ops
+    ann, hal = pair["ann"], pair["hal"]
+    real_send = ops.send
+    monkeypatch.setattr(ops, "send", lambda box, op_id, hub, **k: (
+        box.unanswered(op_id) or {"state": "queued", "reason": "no_answer", "error": "HubError"}))
+    with pytest.raises(intake.IntakeError) as caught:
+        intake.create(ann, "rename the flag", to=hal.participant_id)
+    queued_id = next(iter(intake.known(ann)))
+    assert queued_id in str(caught.value) and "same request, not a second" in str(caught.value)
+    monkeypatch.setattr(ops, "send", real_send)
+    again = intake.create(ann, "rename the flag", to=hal.participant_id)
+    assert again["id"] == queued_id and len(intake.known(ann)) == 1
+    assert ops.Outbox(ann.dir).figures()["queued"] == 0

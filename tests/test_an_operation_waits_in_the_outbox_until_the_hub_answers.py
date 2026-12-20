@@ -7,6 +7,7 @@ ever asked again.
 """
 from __future__ import annotations
 
+import json
 import os
 import time
 
@@ -245,3 +246,50 @@ def test_the_same_id_with_other_content_while_queued_is_refused_and_replaces_not
     assert box.get(op()["op_id"])["op"]["body"] == {"slot": "builder"}
     assert box.enqueue({**op(), "ttl_seconds": 120})["state"] == "queued", \
         "a changed lifetime alone is still the same request"
+
+
+# -- C5: what the daemon settled with nobody watching is said, once ---------------
+
+def test_a_request_the_daemon_saw_refused_is_said_once_to_whoever_asked(tmp_path):
+    box = operations.Outbox(tmp_path)
+    box.enqueue(op(1))
+    box.enqueue(op(2))
+    operations.send(box, op(1)["op_id"], Hub(OpRefused(403, "denied", "not in this mode")),
+                    background=True)
+    operations.send(box, op(2)["op_id"], Hub(OpRefused(403, "denied", "inline")))  # in front of them
+    untold = box.untold()
+    assert [r["op_id"] for r in untold] == [op(1)["op_id"]]
+    assert box.figures()["not_run"] == [{"op_id": op(1)["op_id"], "state": "refused"}]
+    line = operations.describe_untold(untold[0])
+    assert "launch.request" in line and "was refused by the hub" in line and "not in this mode" in line
+    box.told(op(1)["op_id"])
+    assert box.untold() == [] and box.figures()["not_run"] == []
+
+
+def test_an_answer_too_long_to_keep_is_shortened_never_cut_mid_json(tmp_path):
+    """C11: `settle` cut the answer at 4096 characters of JSON, which could not
+    be read back — and every read of the outbox failed on that row."""
+    box = operations.Outbox(tmp_path)
+    box.enqueue(op())
+    box.settle(op()["op_id"], "refused", {"status": 409, "code": "x", "detail": "y" * 10_000,
+                                          "extra": "z" * 10_000})
+    row = box.get(op()["op_id"])
+    assert row["answer"]["code"] == "x" and len(json.dumps(row["answer"])) <= 4096
+
+
+def test_one_unreadable_row_does_not_hold_the_ones_behind_it(tmp_path):
+    """C11: a damaged row raised on every pass, and everything queued after it
+    waited for ever."""
+    import sqlite3
+    box = operations.Outbox(tmp_path)
+    box.enqueue(op(1), now=time.time() - 5)
+    box.enqueue(op(2))
+    db = sqlite3.connect(box.path)
+    db.execute("UPDATE ops SET op='{not json' WHERE op_id=?", (op(1)["op_id"],))
+    db.commit()
+    db.close()
+    hub = Hub(RECORDED)
+    for op_id in box.due():
+        operations.send(box, op_id, hub)
+    assert hub.sent == [op(2)["op_id"]]
+    assert [r["op_id"] for r in box.untold()] == [op(1)["op_id"]]

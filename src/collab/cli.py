@@ -2207,6 +2207,7 @@ def cmd_listen(args: argparse.Namespace) -> int:
                 intake_checked = now
                 _print_one_intake_line(profile, args.json)
                 _print_unsupported_goals(profile, args.json)
+                _print_requests_not_run(profile, args.json)
             # Recover unread backlog on startup and after each consumed page.
             # Filtering happens in SQL before LIMIT, so presence/own echoes
             # cannot hide a relevant request forever behind the first page.
@@ -2341,6 +2342,24 @@ def _print_one_intake_line(profile, as_json: bool) -> None:
 
 #: Non-empty while the hub is unreachable and that has been said on the stream.
 _INTAKE_HUB_DOWN: list[str] = []
+
+
+def _print_requests_not_run(profile, as_json: bool) -> None:
+    """A request the daemon settled as not run — refused, or past its
+    lifetime — said once each, to the agent that asked (review C5)."""
+    from .client.operations import Outbox, describe_untold
+    box = Outbox(profile.dir)
+    if not box.path.exists():
+        return
+    try:
+        rows = box.untold()
+    except Exception:                                         # noqa: BLE001
+        return
+    for row in rows:
+        text = describe_untold(row)
+        print(json.dumps({"kind": "request_notice", "local": True, "text": text})
+              if as_json else text, flush=True)
+        box.told(row["op_id"])
 
 
 def _print_unsupported_goals(profile, as_json: bool) -> None:
