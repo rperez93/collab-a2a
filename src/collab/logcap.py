@@ -773,10 +773,14 @@ class Follower:
                     self._fh.seek(size)
             elif rid is not None and rid != self._rotated_id:
                 self._rotated_id = rid
-                where = self._before if self._before is not None else self._fh.tell()
+                # Already read from 0 since the shrink? Then the live file is
+                # where it is: seeking to 0 again repeated those lines.
+                shrunk = self._before is not None
+                where = self._before if shrunk else self._fh.tell()
                 self._before = None
                 out.extend(self._unread_from_rotated(where))
-                self._fh.seek(0)
+                if not shrunk:
+                    self._fh.seek(0)
             elif os.fstat(self._fh.fileno()).st_size < self._fh.tell():
                 # Shrunk: a trim truncated it, and its `.1` may not be in place
                 # yet. Where this follower had got to is kept for when it is.

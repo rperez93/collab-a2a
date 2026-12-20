@@ -1778,3 +1778,31 @@ def test_identical_repeated_lines_unread_before_a_rotation_are_all_printed(tmp_p
     with open(path, "a") as fh:
         fh.write("after\n")
     assert follower.read() == ["tick", "tick", "tick", "after"]
+
+
+def test_a_poll_inside_a_trim_neither_loses_nor_repeats_a_line(tmp_path, monkeypatch):
+    """Review C8's second half: a poll between the truncate and `.1` being put
+    in place saw the shrink, read the new file from 0, and the next poll then
+    printed `.1` again and re-read the live file — both repeated."""
+    path = tmp_path / "daemon.log"
+    path.write_text("".join(f"seen {i}\n" for i in range(3)))
+    follower = logcap.Follower(path)
+    follower.read()
+    with open(path, "a") as fh:
+        fh.write("".join(f"unread {i}\n" for i in range(3)))
+    got = []
+    real_replace = logcap.os.replace
+
+    def replace(src, dst):
+        if str(dst).endswith(".1"):
+            with open(path, "a") as fh:
+                fh.write("during the trim\n")
+            got.extend(follower.read())               # the poll lands in the gap
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(logcap.os, "replace", replace)
+    assert logcap.trim(path, cap=10, keep=4096)
+    monkeypatch.setattr(logcap.os, "replace", real_replace)
+    got.extend(follower.read())
+    got.extend(follower.read())
+    assert sorted(got) == sorted(["unread 0", "unread 1", "unread 2", "during the trim"]), got
