@@ -75,6 +75,17 @@ def _holder(tmp_path, cal, generation):
     profile.dir.mkdir(exist_ok=True)
     thread_binding._save(profile, {"handle": "th_cal", "generation": generation,
                                    "target": {"adapter": "tmux-pane", "pane": "%1"}})
+    # A wake that can type is armed too. A binding file alone no longer makes a
+    # goal deliverable: since the «unsupported» report, an agent whose armed
+    # wake cannot type (a `collab listen` stream, or none) records the goal as
+    # unsupported whatever an older binding file says – which is what this
+    # fixture was, and why the case below answered «unsupported» instead of
+    # noting the goal under the generation it was issued to.
+    from collab import wake
+    from collab.client.daemon_files import DaemonPaths
+    wake.write_config(DaemonPaths(profile.dir).root, wake.WakeConfig(
+        command=["/usr/bin/collab", "wake", "deliver", "--to", "tmux", "--target", "%1",
+                 "--expect-pid", "4242", "--expect-command", "python3"]))
     return profile
 
 
