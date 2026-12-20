@@ -3818,6 +3818,8 @@ def run(profile: SessionProfile, view: str = "both", limit: int = OPEN_WITH,
     tui = Tui(model, view=view, follow_layout=follow_layout and view != "dashboard")
     if tui.dash is not None:
         tui.dash.recap = _dashboard_recap(model)
+        from .panels import since as since_panel
+        since_panel.start_hub_fetch(tui)       # M5.3: the hub's record, off the UI thread
 
     def loop(win) -> int:
         _init_colors()
@@ -3903,7 +3905,7 @@ def run(profile: SessionProfile, view: str = "both", limit: int = OPEN_WITH,
     finally:
         _THEME_POLLING[0] = False
         if tui.dash is not None:
-            _dashboard_closed(model)
+            _dashboard_closed(model, tui.dash.recap if tui.dash is not None else None)
 
 
 #: Events the dashboard opens with.
@@ -3922,12 +3924,17 @@ def _dashboard_recap(model):
         return None
 
 
-def _dashboard_closed(model) -> None:
-    """Move the dashboard's own «last seen» cursor; the inbox's read marks stay put."""
+def _dashboard_closed(model, recap=None) -> None:
+    """Move the dashboard's own «last seen» cursor, and the hub record's visit mark
+    to what this dashboard showed (M5.3); the inbox's read marks stay put."""
     from .panels import since
     try:
         since.write_cursor(model.profile.dir, model.inbox.last_seq())
     except Exception:  # noqa: BLE001 – failing to remember must not fail the exit
+        pass
+    try:
+        since.close_record(model.profile, recap)
+    except Exception:  # noqa: BLE001
         pass
 
 

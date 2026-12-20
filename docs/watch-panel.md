@@ -49,7 +49,7 @@ a message is shown, never obeyed.
 | TEAM | each participant, local or REMOTE by machine, what they are doing, and their context and quota – «?» where nothing was reported, never 0 |
 | TASKS | owner, state and the last evidence; a task whose dependencies are not verified yet says «waits for T_a, T_b» |
 | CONVERSATION | the newest conversation rows that fit |
-| SINCE YOU LEFT | what arrived after the dashboard last closed, from a cursor of its own – reading it marks nothing read |
+| SINCE YOU LEFT | what arrived after the dashboard last closed, from a cursor of its own – reading it marks nothing read; and, «on the session's record», what happened to the work since your last visit (goals reported, verified, cancelled; tasks handed off; pauses; failed launches), counted by the hub over what you may read. The visit mark moves, when the dashboard closes, to what it showed. A first visit, or a hub without the record, shows no record lines |
 | HEALTH | the session's machinery – see below |
 | TIMELINE | what happened to the work, newest last: task moves, joins, files (hidden by default) |
 | GOAL | the goal and its acceptance checks (hidden by default; its line is always pinned) |

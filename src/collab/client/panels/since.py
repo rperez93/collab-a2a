@@ -5,6 +5,18 @@ directory (``dashboard-seen.json``), separate from the inbox's read marks:
 opening the dashboard, or reading the recap, moves no read position, so a
 worker or `collab inbox` still sees every message as unread that was.
 The cursor moves only when the dashboard closes.
+
+AND WHAT THE SESSION'S RECORD SAYS, per user (M5.3). The hub keeps a timeline
+of what happened to the work – goals revised, reported, verified, cancelled,
+released; tasks reported, verified, handed off; pauses; blocked goals;
+launches or wakes that failed – and counts it for THIS reader, over the rows
+it may read, after the visit mark this machine keeps (`memory_cli.visit_mark`;
+the mark lives here, never at the hub). Fetched once when the dashboard opens,
+OFF the UI thread (`start_hub_fetch`); when it closes, the mark moves to the
+`complete_to_seq` of that answer – what was shown, never further and never
+back (`memory_cli.mark_visit`). An older hub without the route, a hub that
+cannot be reached, or a mark the hub does not hold yet: no record lines at all,
+rather than a «nothing happened» nobody said.
 """
 from __future__ import annotations
 
@@ -28,6 +40,63 @@ class Recap:
     since_at: float | None
     counts: dict[str, int] = field(default_factory=dict)
     truncated: bool = False
+    #: The hub's per-reader counts since this machine's visit mark (M5.3), or
+    #: None when they were not (yet) read; `record_to` is the answer's
+    #: `complete_to_seq` – where the mark moves when the dashboard closes.
+    record: dict[str, int] | None = None
+    record_from: int | None = None
+    record_to: int | None = None
+
+
+#: The longest record label drawn; the hub's are a fixed vocabulary well under it.
+LABEL_CHARS = 40
+
+
+def fetch_record(profile) -> dict | None:
+    """`{counts, from, to}` from the hub's «since:<visit mark>», or None when it cannot be told."""
+    from ... import memory_cli
+    from ...routes import options
+    from ..hub_client import HubClient
+    mark = memory_cli.visit_mark(profile)
+    try:
+        with HubClient(profile.url, profile.token, timeout=5.0, **options(profile)) as hub:
+            answer = hub.memory_summary(f"since:{mark}")
+    except Exception:  # noqa: BLE001 – an older hub, no route, a mark it does not hold: say nothing
+        return None
+    counts = answer.get("counts") if isinstance(answer, dict) else None
+    to = answer.get("complete_to_seq") if isinstance(answer, dict) else None
+    if not isinstance(counts, dict) or type(to) is not int:
+        return None
+    clean = {str(k)[:LABEL_CHARS]: int(v) for k, v in counts.items()
+             if isinstance(k, str) and type(v) is int and v > 0}
+    return {"counts": clean, "from": mark, "to": to}
+
+
+def start_hub_fetch(tui) -> None:
+    """Read the record on a thread; the recap is REPLACED when it lands, so the
+    frame key (its id) moves exactly once."""
+    import dataclasses
+    import threading
+    dash, profile = tui.dash, tui.model.profile
+    if dash is None or not getattr(profile, "url", "") or not getattr(profile, "token", ""):
+        return
+
+    def go() -> None:
+        found = fetch_record(profile)
+        if found is None:
+            return
+        base = dash.recap if isinstance(dash.recap, Recap) else Recap(None, None)
+        dash.recap = dataclasses.replace(base, record=found["counts"], record_from=found["from"],
+                                         record_to=found["to"])
+
+    threading.Thread(target=go, daemon=True, name="collab-dashboard-record").start()
+
+
+def close_record(profile, rc) -> None:
+    """Move the visit mark to what was shown; never further, never back."""
+    if isinstance(rc, Recap) and type(rc.record_to) is int:
+        from ... import memory_cli
+        memory_cli.mark_visit(profile, rc.record_to)
 
 
 def read_cursor(directory: Path) -> tuple[int | None, float | None]:
@@ -78,10 +147,16 @@ def recap(directory: Path, inbox, ctx_like) -> Recap:
     return Recap(seq, at, counts, truncated=len(events) >= MAX_EVENTS)
 
 
+def _record_words(rc: Recap | None) -> list[str]:
+    if rc is None or rc.record is None or not rc.record_from:
+        return []          # not read, or a first visit: the whole record is not «since» anything
+    return [f"{n} {label}" for label, n in rc.record.items() if n]
+
+
 def summary(rc: Recap | None) -> str:
     if rc is None or rc.since_seq is None:
         return "first visit – nothing to compare with yet"
-    words = [f"{n} {name}" for name, n in rc.counts.items() if n]
+    words = [f"{n} {name}" for name, n in rc.counts.items() if n] + _record_words(rc)
     when = time.strftime("%H:%M", time.localtime(rc.since_at)) if rc.since_at else "last close"
     body = " · ".join(words) if words else "nothing new"
     return f"since {when}: {'at least ' if rc.truncated else ''}{body}"
@@ -95,6 +170,11 @@ def render(ctx: Context, width: int, height: int) -> list[Line]:
     lines: list[Line] = [(f"since {when}", "accent")]
     shown = [(f"{n} {name}", "bad" if name == "failed" else "text") for name, n in rc.counts.items() if n]
     lines += shown or [("nothing new", "dim")]
+    if rc.record is not None and rc.record_from:
+        record = _record_words(rc)
+        lines.append(("on the session's record:", "accent"))
+        lines += [(text, "bad" if "fail" in text or "blocked" in text else "text") for text in record] \
+            or [("nothing recorded", "dim")]
     if rc.truncated:
         lines.append((f"(at least: only the last {MAX_EVENTS} events were read)", "dim"))
     return lines
