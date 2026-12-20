@@ -368,7 +368,7 @@ class Daemon:
     _notice_delivered_at: float = 0.0
     #: S2.12: intake lines due for this agent, the pass that finds them, and
     #: when one last ran. Class defaults for the `__new__` tests.
-    _intake_due: list = []
+    _intake_due: tuple | list = ()             # never a shared mutable default (review C12)
     _intake_checking: Any = None
     _intake_at: float = 0.0
     #: What the last wake proved: arrived, not_now, not_sent or uncertain.
@@ -411,6 +411,7 @@ class Daemon:
         """
         if not self._intake_due:
             return False
+        self._intake_due = list(self._intake_due)  # this instance's own list
         # A MONITOR IS ARMED: `collab listen` shows these lines itself, one a
         # pass, so the wake path leaves them to it and none is shown twice.
         if watchers(self.profile):
@@ -423,6 +424,19 @@ class Daemon:
         if self.waker.failed_at and now - self.waker.failed_at < self.waker.retry_pause:
             return False
         if now - self.waker.last_attempt < 15:
+            return False
+        # SHOWN ALREADY? (review C2) The list is a pass's snapshot: a pass that
+        # ran while a delivery was in flight put that line back before it was
+        # marked, and a `collab listen` monitor may have printed and marked it
+        # since. The record of what was shown decides, read now.
+        from .intake import known as known_intakes
+        while self._intake_due:
+            intake_id, key, line = self._intake_due[0]
+            shown = set((known_intakes(self.profile).get(intake_id) or {}).get("notified") or [])
+            if key not in shown:
+                break
+            self._intake_due.pop(0)
+        if not self._intake_due:
             return False
         intake_id, key, line = self._intake_due.pop(0)
 

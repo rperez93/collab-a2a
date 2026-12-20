@@ -253,3 +253,31 @@ def profile(tmp_path):
                        token="t", home=str(tmp_path / "ann"), participant_id="p_ann")
     p.save(make_current=False)
     return p
+
+
+@pytest.mark.asyncio
+async def test_a_line_already_shown_is_never_typed_again_from_a_stale_list(profile):
+    """Review C2: a pass that ran while the line's delivery was in flight put
+    it back before it was marked; or a `collab listen` monitor printed and
+    marked it. Whatever the list says, the record of what was shown decides."""
+    from collab import wake
+    from collab.client.daemon import Daemon, DaemonPaths
+    from collab.client.intake_notices import mark
+    intake.remember(profile, "in_x", role="requester", revision=1)
+    subject = Daemon.__new__(Daemon)
+    subject.profile, subject.paths = profile, DaemonPaths(profile.dir)
+    wake.write_config(profile.dir, wake.WakeConfig(command=["true"], delivery="full",
+                                                   since_seq=0, settle=0, min_gap=0))
+    subject.waker = wake.Waker(profile.dir, "s_in", attended=lambda: False, now=lambda: 1000.0)
+    subject._waking = None
+    typed = []
+
+    async def arrives(batch, reminder):
+        typed.append(reminder)
+        subject.waker.succeeded(batch)
+
+    subject._wake = arrives
+    subject._intake_due = [("in_x", "q:1:q_1", "Collab intake in_x (revision 1): …")]
+    mark(profile, "in_x", "q:1:q_1")                     # shown meanwhile, by listen or a turn
+    assert not await subject._maybe_intake_notice()
+    assert typed == [] and subject._intake_due == []
