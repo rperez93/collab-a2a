@@ -415,9 +415,22 @@ def install(app, hub, store, session_id: str, require) -> None:
         user = require(request)
         from . import memory
         scope = request.query_params.get("scope", "session")[:80]
+        if scope.startswith("since:"):
+            # «SINCE YOU LEFT» (M5.3): counts only, over what this reader may
+            # read now. The visit mark is the caller's, kept on its own
+            # machine; a seq outside the record is refused, never clamped.
+            try:
+                after = int(scope.split(":", 1)[1])
+                return await asyncio.to_thread(memory.since, store, user.id, after)
+            except ValueError as exc:
+                raise Refused(400, "invalid_since", str(exc) if "seq from" in str(exc)
+                              else "since is a whole number") from None
         if scope != "session" and not scope.startswith("goal:"):
-            raise Refused(400, "invalid_scope", "scope is session or goal:<id>")
-        return await asyncio.to_thread(memory.summary, store, user.id, scope)
+            raise Refused(400, "invalid_scope", "scope is session, goal:<id> or since:<seq>")
+        found = await asyncio.to_thread(memory.summary, store, user.id, scope)
+        # Ids in the cached body; today's names, cleaned, at serve time only.
+        text, names = await asyncio.to_thread(memory.named, store, found["body"])
+        return {**found, "body_ids": found["body"], "body": text, "names": names}
 
     @app.delete(f"{EXT_PREFIX}/proposals/{{proposal_id}}", tags=["collab"])
     async def withdraw_proposal(request: Request, proposal_id: str) -> dict[str, Any]:

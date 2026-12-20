@@ -282,3 +282,53 @@ def test_the_build_never_stalls_live_delivery_on_a_100000_event_log(client, team
     # saturated one.
     assert max(holds) < 0.4, f"longest hold {max(holds) * 1000:.0f} ms"
     assert wall < 10, f"first read after upgrade took {wall:.1f} s"
+
+
+# --- names at serve time, and «since you left» (M5.3) -------------------------
+
+def test_names_are_served_cleaned_and_never_stored(client, team, story):
+    store, hal = team["store"], team["hal"]
+    with store._lock:
+        store._db.execute("UPDATE participants SET name=? WHERE id=?",
+                          ("h\x1b[2Jal\u202eevil", hal["id"]))
+        store._db.commit()
+    served = _summary(client, team["ann"])
+    assert hal["id"] in served["body_ids"] and hal["id"] not in served["body"]
+    assert "\x1b" not in served["body"] and "\u202e" not in served["body"]
+    assert served["names"][hal["id"]] == "h[2Jalevil"
+    assert set(served["names"]) <= set(memory._PARTICIPANT.findall(served["body_ids"]))
+    with store._lock:
+        cached = store._db.execute("SELECT body FROM memory_summaries").fetchall()
+    assert all(hal["id"] in row[0] and "evil" not in row[0] for row in cached), "ids stored"
+    assert team["olde"]["id"] not in served["names"], "no name for a participant not in it"
+
+
+def _since(client, who, after):
+    return client.get(f"/ext/collab/v1/memory/summary?scope=since:{after}",
+                      headers=_headers(who["token"]))
+
+
+def test_since_counts_only_what_the_reader_may_read_now(client, team):
+    hal, cal = team["hal"], team["cal"]
+    def post(who, path, body):
+        r = client.post(path, headers=_headers(who["token"]), json=body)
+        assert r.status_code == 200, r.text
+        return r.json()
+    post(hal, "/ext/collab/v1/rooms", {"name": "secret", "private": True, "members": ["cal"]})
+    task = post(hal, "/ext/collab/v1/tasks", {"action": "propose", "title": "x", "room": "secret"})["task"]
+    post(hal, "/ext/collab/v1/tasks", {"action": "claim", "id": task["id"]})
+    post(hal, "/ext/collab/v1/tasks", {"action": "handoff", "id": task["id"], "to": "cal"})
+    counted = lambda who: _since(client, team[who], 0).json()["counts"]  # noqa: E731
+    assert counted("cal") == {"tasks handed off": 1}
+    assert counted("ann") == {}, "not a member: nothing counted, not even a number"
+    team["store"].remove_room_member("secret", cal["id"])
+    assert counted("cal") == {}, "removed since: the count changes"
+
+
+def test_since_outside_the_record_is_refused_not_clamped(client, team, story):
+    head = _since(client, team["ann"], 0).json()
+    assert head["counts"]["goals revised"] == 1 and head["counts"]["pauses"] == 1
+    assert head["counts"]["edits kept aside"] == 1
+    for bad in (-1, 10**9, "x"):
+        r = _since(client, team["ann"], bad)
+        assert r.status_code == 400 and r.json()["detail"]["code"] == "invalid_since", r.text

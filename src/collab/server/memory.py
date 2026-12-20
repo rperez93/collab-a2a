@@ -46,6 +46,7 @@ tests/test_a_deleted_summary_is_rebuilt_the_same.py.
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 import time
 from typing import Any
@@ -393,6 +394,64 @@ def summary(store, viewer: str, scope: str = "session") -> dict[str, Any]:
             db.rollback()
             raise
     return {"scope": scope, "complete_to_seq": up_to, "body": body, "cached": False}
+
+
+#: A participant id as the store mints it (`new_participant_id`).
+_PARTICIPANT = re.compile(r"\bp_[0-9a-f]{12}\b")
+
+
+def named(store, body: str) -> tuple[str, dict[str, str]]:
+    """`body` with participant ids replaced by today's names, and the map.
+
+    AT SERVE TIME, NEVER STORED: the cached body keeps ids, so a rename
+    neither invalidates it nor makes a rebuild differ. A name is text its
+    participant chose, so it is cleaned for the terminal (`protocol.scrub`)
+    before it is shown. Only ids that appear in `body` are mapped — and
+    `body` holds only rows this reader may read — so the map tells nobody of
+    a participant they had not already seen."""
+    from ..protocol import scrub
+    names: dict[str, str] = {}
+    for pid in sorted(set(_PARTICIPANT.findall(body))):
+        person = store.participant_by_id(pid)
+        if person is not None:
+            names[pid] = scrub(person.name)[:64] or pid
+    return _PARTICIPANT.sub(lambda m: names.get(m.group(0), m.group(0)), body), names
+
+
+#: What `scope=since:<seq>` counts, by timeline row kind and result.
+COUNTED = {
+    "goal.revise": "goals revised", "goal.complete": "goals reported",
+    "goal.verify": "goals verified or rejected", "goal.cancel": "goals cancelled",
+    "goal.release": "goals released", "task.report": "tasks reported",
+    "task.verify": "tasks verified or rejected", "task.handoff": "tasks handed off",
+    "assignments.pause": "pauses",
+}
+
+
+def since(store, viewer: str, after: int) -> dict[str, Any]:
+    """COUNTS of what happened after seq `after`, over the rows this reader may
+    read NOW — for «since you left». The caller keeps `after` (the visit mark
+    lives on the user's own machine, never here) and must not ask beyond the
+    record: `ValueError` for a negative seq or one past the committed head."""
+    state = catch_up(store)
+    if after < 0 or after > state["committed"]:
+        raise ValueError(f"since is a seq from 0 to {state['committed']}")
+    rows = [r for r in _visible_rows(store, viewer, "session", state["built_to"])
+            if int(r["seq"]) > after]
+    counts: dict[str, int] = {}
+    for r in rows:
+        detail = json.loads(r["detail"]) if isinstance(r["detail"], str) else r["detail"]
+        label = COUNTED.get(r["kind"])
+        if r["kind"] == "goal.revise" and detail.get("result") in ("conflict", "dispute"):
+            label = "edits kept aside"
+        elif r["kind"] == "goal.progress" and detail.get("stage") == "blocked":
+            label = "blocked"
+        elif r["kind"] in ("launch.status", "wake.status") and detail.get("state") == "failed":
+            label = "launches or wakes failed"
+        if label:
+            counts[label] = counts.get(label, 0) + 1
+    return {"scope": f"since:{after}", "since": after, "complete_to_seq": state["built_to"],
+            "full": bool(state["full_at"]), "counts": dict(sorted(counts.items()))}
 
 
 def _trim_summaries(db: sqlite3.Connection) -> None:

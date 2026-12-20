@@ -278,7 +278,13 @@ def scrub(text: str) -> str:
     quieter version of the same thing to a column. For a whole message that is
     ALLOWED to span lines, use `scrub_block`.
     """
-    return "".join(ch for ch in text if unicodedata.category(ch) != "Cc")
+    from .orchestration_schema import RESHAPING
+    # AND THE RESHAPING CHARACTERS the contract refuses on the way in (bidi
+    # overrides and isolates, the Unicode line breaks): a name chosen before
+    # that check, or text from a path that never met it, must not reach a
+    # terminal able to make a line read as something other than it says.
+    return "".join(ch for ch in text
+                   if unicodedata.category(ch) != "Cc" and ch not in RESHAPING)
 
 
 def scrub_block(text: str) -> str:
@@ -294,8 +300,10 @@ def scrub_block(text: str) -> str:
     included, because CR is the character that paints a forged line over a real
     one, and it is no part of a line break that ``\\n`` does not already carry.
     """
+    from .orchestration_schema import RESHAPING
     return "".join(ch for ch in text
-                   if ch in "\n\t" or unicodedata.category(ch) != "Cc")
+                   if ch in "\n\t" or (unicodedata.category(ch) != "Cc"
+                                        and ch not in RESHAPING))
 
 
 #: Bounds on the free text a participant declares about itself. Every one of
