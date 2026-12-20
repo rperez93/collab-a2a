@@ -422,6 +422,20 @@ class HubClient:
         """One intake, whole, to its requester or handler (GET /intakes/{id})."""
         return self._coded("GET", f"{EXT_PREFIX}/intakes/{quote(intake_id, safe='')}")["intake"]
 
+    def memory_timeline(self, after: int = 0, limit: int = 500) -> dict[str, Any]:
+        """One page of the session timeline this participant may read (M5.1):
+        `{rows, cursor, complete_to_seq, full, committed_seq, names}`. Read
+        with the bounded reader: at most 1 MiB, 15 s, 5 s between bytes."""
+        return self._bounded_get(f"{EXT_PREFIX}/memory/timeline",
+                                 params={"after": int(after), "limit": int(limit)},
+                                 maximum=1024 * 1024, label="timeline")
+
+    def memory_summary(self, scope: str = "session") -> dict[str, Any]:
+        """A summary (`session`, `goal:<id>`) or «since you left» counts
+        (`since:<seq>`) for this participant."""
+        return self._bounded_get(f"{EXT_PREFIX}/memory/summary", params={"scope": scope},
+                                 maximum=1024 * 1024, label="summary")
+
     def policy(self) -> dict[str, Any]:
         """The session's current policy: revision, mode, orchestrator, record."""
         return self._coded("GET", f"{EXT_PREFIX}/policy")

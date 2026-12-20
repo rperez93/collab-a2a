@@ -205,6 +205,8 @@ def classify(kind: str, payload: dict[str, Any], sender_id: str,
             detail["proposal"] = outcome["proposal_id"]
     elif op_kind == "goal.progress":
         detail["stage"] = op_body.get("stage", "")
+        if op_body.get("note"):
+            detail["note"] = _short(op_body["note"])
     elif op_kind in ("goal.cancel", "goal.release"):
         if op_body.get("reason"):
             detail["reason"] = _short(op_body["reason"])

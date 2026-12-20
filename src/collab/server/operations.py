@@ -406,7 +406,10 @@ def install(app, hub, store, session_id: str, require) -> None:
             raise Refused(400, "invalid_cursor", "after and limit are whole numbers") from None
         if after < 0 or not 1 <= limit <= 1000:
             raise Refused(400, "invalid_cursor", "after ≥ 0, limit 1 to 1000")
-        return await asyncio.to_thread(memory.timeline, store, user.id, after=after, limit=limit)
+        page = await asyncio.to_thread(memory.timeline, store, user.id, after=after, limit=limit)
+        # Today's names for the ids on THIS page, cleaned; the rows keep ids.
+        _, names = await asyncio.to_thread(memory.named, store, json.dumps(page["rows"]))
+        return {**page, "names": names}
 
     @app.get(f"{EXT_PREFIX}/memory/summary", tags=["collab"])
     async def memory_summary(request: Request) -> dict[str, Any]:
