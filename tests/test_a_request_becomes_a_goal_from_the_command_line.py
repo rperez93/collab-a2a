@@ -146,15 +146,10 @@ def test_1b_a_request_is_handed_over_as_itself_not_as_a_standing_reminder(world)
         assert wrong not in said, (wrong, said)
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    "PRODUCT (independent review C13; the hub lane is fixing it): the request's words reach "
-    "the handler's INBOX before it claims. The "
-    "intake.create operation event is addressed to the target and carries the request in "
-    "`body.op.body.text`; an agent that reads its inbox (`collab recv`, which an ordinary wake "
-    "tells it to run) prints «please requestWORDS-…» before `collab intake claim`. The line "
-    "it is shown withholds them; the event it can read does not"))
 def test_1c_the_handler_cannot_read_the_requests_words_in_its_inbox_before_claiming(world):
-    """Catches a request's words handed to its handler before it has claimed it."""
+    """Catches a request's words handed to its handler before it has claimed it – in its
+    inbox, its replay or its wakes' own reads (independent review C13, fixed by b24e8877:
+    every event withholds the words from the participant it is addressed to until it claims)."""
     # Whatever its wakes already had it read, and its inbox as the hub holds it
     # for this participant (`--repair` reads it back from the hub's history).
     said = builder_runs(world, "collab recv --repair --peek --json") + builder_log(world)
@@ -196,10 +191,13 @@ def ready_request(world, text: str, objective: str, checks=("c",)) -> str:
 
 
 def commit(world, intake: str):
-    """`collab goal set --intake … --to builder`, by the person: (process, goal id or None)."""
-    done = run(world, "goal", "set", "--intake", intake, "--to", "builder")
-    found = re.search(r"\b(g_[0-9a-f]+): committed", done.stdout)
-    return done, (found.group(1) if found else None)
+    """`collab goal set --intake … --to builder`, by the builder from its own pane – the
+    request's handler commits the goal it settled (7dae1baf). (result, goal id or None):
+    `result.returncode`, and `result.stdout` holding what the command printed."""
+    said = builder_runs(world, f"collab goal set --intake {intake} --to builder")
+    rc = int(said.split(" ", 1)[0])
+    found = re.search(r"\b(g_[0-9a-f]+): committed", said)
+    return subprocess.CompletedProcess([], rc, said, ""), (found.group(1) if found else None)
 
 
 def deliveries(world) -> dict:
@@ -224,7 +222,8 @@ def daemon_stamp(world, name: str):
 def test_3_the_answered_request_becomes_a_goal_that_says_exactly_what_was_settled(world):
     """Catches a goal whose objective or checks differ from what the handler settled, and a
     goal that is not the same for everybody. Two steps since 3d37ef57: `intake ready`
-    settles the brief; `goal set --intake … --to builder` commits it for its holder."""
+    settles the brief; `goal set --intake … --to builder`, run by the handler (7dae1baf),
+    commits it for its holder. Anybody else committing it is refused."""
     intake, question = world.facts["intake"], world.facts["question"]
     answered = run(world, "intake", "answer", intake, question, f"billing-api {ANSWER}")
     assert answered.returncode == 0, answered.stdout + answered.stderr
@@ -232,6 +231,8 @@ def test_3_the_answered_request_becomes_a_goal_that_says_exactly_what_was_settle
     checks = " ".join(f'--check "{c}"' for c in CHECKS)
     said = builder_runs(world, f'collab intake ready {intake} --objective "{OBJECTIVE}" {checks}')
     assert said.startswith("0") and "is ready" in said, said
+    stranger = run(world, "goal", "set", "--intake", intake, "--to", "builder")
+    assert stranger.returncode != 0 and "not_handler" in stranger.stdout + stranger.stderr, stranger.stdout
     done, goal = commit(world, intake)
     assert done.returncode == 0 and goal, done.stdout + done.stderr
     assert re.search(r"addressed to builder's bound thread \(generation \d+\)", done.stdout), done.stdout
