@@ -498,17 +498,20 @@ class Daemon:
         except Exception as exc:                              # noqa: BLE001
             logger.warning("noting a goal failed (%s)", type(exc).__name__)
             return
-        if noted == "unsupported":
-            # Reported once, off the loop: there is no thread to type it into.
-            from .goal_delivery import report_unsupported
+        if noted in ("unsupported", "stored"):
+            # Off the loop, once: «unsupported» is reported as stopped, there
+            # being no thread to type it into; «stored» is acknowledged as
+            # queued here (`goal.ack stored`), a fact of its own before typing.
+            from .goal_delivery import ack_stored, report_unsupported
             body = env.body.get("outcome") if isinstance(env.body.get("outcome"), dict) else {}
             if not body and isinstance(outcome, dict):
                 body = outcome
+            send = report_unsupported if noted == "unsupported" else ack_stored
             args = (self.profile, str(body.get("goal_id") or ""), int(body.get("revision") or 1))
             try:
-                asyncio.get_running_loop().run_in_executor(None, report_unsupported, *args)
+                asyncio.get_running_loop().run_in_executor(None, send, *args)
             except RuntimeError:                      # no loop: a direct caller
-                report_unsupported(*args)
+                send(*args)
 
     async def _maybe_deliver_goal(self) -> bool:
         """Type the oldest pending goal into the bound thread. True if begun.

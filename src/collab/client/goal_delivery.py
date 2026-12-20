@@ -216,11 +216,17 @@ def from_event(profile: Any, env: Any, outcome: Any = None) -> bool:
         target = {**target, "thread": bound["handle"], "generation": bound["generation"]}
     elif target.get("thread") != bound["handle"]:
         return False
-    return box.note(goal_id=goal_id, revision=revision,
+    return "stored" if box.note(goal_id=goal_id, revision=revision,
                     handle=str(target.get("thread")), generation=int(target.get("generation") or 0),
                     seq=int(getattr(env, "seq", 0) or 0), issuer=str(body.get("issuer") or ""),
                     intake=intake, objective=str(goal.get("objective") or ""),
-                    checks=[str(c) for c in goal.get("acceptance") or []])
+                    checks=[str(c) for c in goal.get("acceptance") or []]) else False
+
+
+def ack_stored(profile: Any, goal_id: str, revision: int) -> None:
+    """`goal.ack stored` for a goal just queued here. Never raises."""
+    with contextlib.suppress(Exception):
+        acknowledge(profile, {"goal_id": goal_id, "revision": revision}, stage="stored")
 
 
 def brief_line(row: dict[str, Any], issuer_name: str) -> str:
@@ -243,12 +249,18 @@ def brief_line(row: dict[str, Any], issuer_name: str) -> str:
             "settled if you are a party to it.")
 
 
-def acknowledge(profile: Any, row: dict[str, Any]) -> None:
-    """`goal.ack` stage `submitted`, through the outbox: typed, not yet started."""
+def acknowledge(profile: Any, row: dict[str, Any], stage: str = "submitted") -> None:
+    """`goal.ack`, through the outbox. Two facts, each its own ack:
+
+    * `stored` — the receiver has the goal queued for its thread (D4.3's
+      «stored by receiver»), sent when it is recorded here;
+    * `submitted` — it was typed into the thread. Not yet started: only the
+      agent can say that (`goal.progress started`).
+    """
     from .intake import build
     from .operations import Backpressure, submit
     op = build(profile, "goal.ack", {"goal_id": row["goal_id"], "revision": int(row["revision"]),
-                                     "stage": "submitted"})
+                                     "stage": stage})
     with contextlib.suppress(Backpressure):
         submit(profile, op)
 
@@ -348,5 +360,5 @@ def listen_line(row: dict[str, Any]) -> str:
             f"`collab goal show {row['goal_id']}`; arm a tmux or codex wake to have goals typed in.")
 
 
-__all__ = ["Deliveries", "NotHeld", "UNSUPPORTED", "acknowledge", "brief_line", "figures",
+__all__ = ["Deliveries", "NotHeld", "UNSUPPORTED", "ack_stored", "acknowledge", "brief_line", "figures",
            "from_event", "listen_line", "received", "report_unsupported", "retype"]

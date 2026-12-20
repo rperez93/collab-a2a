@@ -60,7 +60,9 @@ def daemon(profile, agent, monkeypatch):
         subject.waker.succeeded(batch)
 
     subject._wake = arrives
-    monkeypatch.setattr(goal_delivery, "acknowledge", lambda profile, row: subject.acked.append(
+    subject.stored = []
+    monkeypatch.setattr(goal_delivery, "acknowledge", lambda profile, row, stage="submitted": (
+        subject.acked if stage == "submitted" else subject.stored).append(
         (row["goal_id"], row["revision"])))
     monkeypatch.setattr(Daemon, "_report_goal_refused",
                         lambda self, row, state: subject.reported.append((row["goal_id"], state)))
@@ -365,3 +367,24 @@ def test_the_figures_create_nothing_where_no_goal_was_ever_delivered(profile):
     assert goal_delivery.figures(profile) == {"pending": 0, "delivered": 0, "uncertain": [],
                                               "unsupported": [], "refused": 0}
     assert sorted(p.name for p in profile.dir.iterdir()) == before
+
+
+@pytest.mark.asyncio
+async def test_a_queued_goal_is_acknowledged_stored_before_it_is_typed(daemon):
+    """D4.3's «stored by receiver» is a fact of its own: `goal.ack stored` when
+    the goal is queued here, `submitted` only once it is typed."""
+    daemon._note_goal(_goal(daemon))
+    assert daemon.stored == [("g_1", 1)] and daemon.acked == []
+    daemon._note_goal(_goal(daemon))                       # a replay acknowledges nothing again
+    assert daemon.stored == [("g_1", 1)]
+    await _turn(daemon)
+    assert daemon.acked == [("g_1", 1)]
+
+
+def test_the_stored_ack_is_a_goal_ack_with_stage_stored(profile, monkeypatch):
+    from collab.client import operations
+    seen = []
+    monkeypatch.setattr(operations, "submit", lambda p, op: seen.append(op) or {"state": "recorded"})
+    goal_delivery.ack_stored(profile, "g_4", 3)
+    assert seen[0]["kind"] == "goal.ack"
+    assert seen[0]["body"] == {"goal_id": "g_4", "revision": 3, "stage": "stored"}

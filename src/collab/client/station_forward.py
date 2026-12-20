@@ -487,11 +487,12 @@ def catch_up_from_feed(profile, hub) -> dict[str, int]:
                 # S2.5: a goal for this agent's bound thread, or its cancel —
                 # found here too, so one missed on the live feed is not lost.
                 with contextlib.suppress(Exception):
-                    from .goal_delivery import from_event, report_unsupported
-                    if from_event(profile, env, item.get("outcome")) == "unsupported":
+                    from .goal_delivery import ack_stored, from_event, report_unsupported
+                    noted = from_event(profile, env, item.get("outcome"))
+                    if noted in ("unsupported", "stored"):
                         found = item.get("outcome") or {}
-                        report_unsupported(profile, str(found.get("goal_id") or ""),
-                                           int(found.get("revision") or 1))
+                        (report_unsupported if noted == "unsupported" else ack_stored)(
+                            profile, str(found.get("goal_id") or ""), int(found.get("revision") or 1))
             events.append(env)
         counts["operations"] += len(events)
         reached = catch_up(profile, sorted(events, key=lambda e: e.seq or 0), skip=frozenset(skip))
