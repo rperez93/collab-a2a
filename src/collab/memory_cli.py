@@ -46,13 +46,18 @@ DEADLINE = 10.0
 VISIT_FILE = "memory_visit.json"
 
 #: (intent, its words, the sentence that says it was picked).
+#: (intent, its words, the sentence that says it was picked) — MOST SPECIFIC
+#: FIRST, matched as WHOLE WORDS or word stems (review r3 client F11): «why is
+#: the goal blocked?» is about what is blocked, not about plan changes; and
+#: «shown» is not «own». A stem ends in «*»; anything else must be the word.
 INTENTS = (
-    ("changes", ("why", "chang", "revis", "revers", "plan"), "why the plan changed"),
-    ("blocked", ("block", "stuck", "wait", "paus"), "what is blocked or paused"),
-    ("unfinished", ("unfinish", "open", "left", "remain", "pending", "outstanding"),
+    ("blocked", ("block*", "stuck", "wait*", "paus*"), "what is blocked or paused"),
+    ("done", ("verif*", "done", "report*", "finish*", "complet*"), "what was reported and verified"),
+    ("holders", ("who", "hold*", "assign*", "own", "owns", "owner*", "handoff*", "hand*"),
+     "who holds what"),
+    ("unfinished", ("unfinish*", "open", "left", "remain*", "pending", "outstanding"),
      "what is unfinished"),
-    ("done", ("verif", "done", "report", "finish", "complet"), "what was reported and verified"),
-    ("holders", ("who", "hold", "assign", "own", "handoff", "hand"), "who holds what"),
+    ("changes", ("why", "chang*", "revis*", "revers*", "plan*"), "why the plan changed"),
 )
 
 CANNOT = ("rows only: decisions and dissent, test runs, reasoning turns and chat are not in "
@@ -106,9 +111,14 @@ def read_rows(hub, *, after: int = 0) -> dict[str, Any]:
     rows: list[dict[str, Any]] = []
     names: dict[str, str] = {}
     cursor, complete, full, stopped = after, after, False, None
+    strange = 0
     for _ in range(MAX_PAGES):
         page = hub.memory_timeline(after=cursor, limit=PAGE)
-        rows.extend(r for r in page.get("rows") or [] if isinstance(r, dict))
+        for r in page.get("rows") or [] if isinstance(page.get("rows"), list) else []:
+            if _understood(r):
+                rows.append(r)
+            else:
+                strange += 1
         names.update({k: v for k, v in (page.get("names") or {}).items()
                       if isinstance(k, str) and isinstance(v, str)})
         complete, full = int(page.get("complete_to_seq") or 0), bool(page.get("full"))
@@ -123,16 +133,31 @@ def read_rows(hub, *, after: int = 0) -> dict[str, Any]:
     else:
         stopped = cursor
     return {"rows": rows, "names": names, "complete_to_seq": complete, "full": full,
-            "stopped_at": stopped}
+            "stopped_at": stopped, "not_understood": strange}
 
 
 def pick(question: str) -> tuple[str, str]:
     """(intent, its sentence) for the question, or ("", "") when none matches."""
-    words = question.lower()
+    words = re.findall(r"[a-z]+", question.lower())
+
+    def said(key: str) -> bool:
+        if key.endswith("*"):
+            return any(w.startswith(key[:-1]) for w in words)
+        return key in words
     for intent, keys, sentence in INTENTS:
-        if any(k in words for k in keys):
+        if any(said(k) for k in keys):
             return intent, sentence
     return "", ""
+
+
+def _understood(row: Any) -> bool:
+    """A row of the shape this reads: anything else is skipped and counted,
+    never a traceback (review r3 client F11)."""
+    return (isinstance(row, dict) and isinstance(row.get("kind"), str)
+            and isinstance(row.get("subject", ""), str)
+            and isinstance(row.get("detail", {}), dict)
+            and all(isinstance((row.get("detail") or {}).get(k, ""), str)
+                    for k in ("target", "to", "owner", "result", "stage", "state", "action")))
 
 
 def _words(question: str) -> list[str]:
@@ -228,6 +253,9 @@ def run(args: Any, profile: Any) -> int:
     except (HubError, OpRefused) as exc:
         fail(f"no answer from the hub, so nothing to read: {scrub(str(exc))[:200]}")
         return 1
+    if counts is not None and not (isinstance(counts, dict) and all(
+            isinstance(k, str) and type(v) is int for k, v in counts.items())):
+        counts, read["not_understood"] = {}, read["not_understood"] + 1
     found = answer(question, read, args.goal)
     if args.since_last:
         mark_visit(profile, read["stopped_at"] or read["complete_to_seq"])
@@ -235,17 +263,19 @@ def run(args: Any, profile: Any) -> int:
         print(json.dumps({k: found[k] for k in ("intent", "rows", "left_out", "complete_to_seq",
                                                  "full", "stopped_at")}
                          | {"names": read["names"], "since": after if args.since_last else None,
-                            "counts": counts}))
+                            "counts": counts, "not_understood": read["not_understood"]}))
         return 0
     print(f"{scrub(question)[:200]}   (record complete to seq {found['complete_to_seq']})")
     print(dim(found["head"]))
     if counts is not None:
-        print(dim("since you last asked: " + (", ".join(f"{n} {label}" for label, n in counts.items())
+        print(dim("since you last asked: " + (", ".join(f"{n} {scrub(label)}" for label, n in counts.items())
                                               or "nothing new")))
     for said in found["lines"] or ["nothing in the record answers that"]:
         print(f"  {said}")
     if found["left_out"]:
         print(dim(f"  … {found['left_out']} earlier row(s) left out to keep the answer short"))
+    if read["not_understood"]:
+        print(dim(f"  {read['not_understood']} row(s) not understood, left out"))
     if found["stopped_at"] is not None:
         print(dim(f"stopped reading at seq {found['stopped_at']}: the record is longer than one "
                   "question reads"))

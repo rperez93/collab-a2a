@@ -633,10 +633,17 @@ def install(app, hub, store, session_id: str, require) -> None:
             # candidate may never claim — while `GET /intakes/{id}` serves the
             # words to the requester and the HANDLER only. So the event says
             # that a request exists, from whom, for whom: never what it says.
-            # The ledger keeps the op whole (its digest is of the op as sent),
-            # and every reader of events — live, /replay, /ops/feed, history,
-            # the timeline, a client's inbox and `collab listen --json` — sees
-            # the same redacted copy.
+            # The WORDS are kept in one place only: the intake row, which
+            # `intakes.apply` writes from the op as sent (and a supersede
+            # overwrites, so a request's earlier words are not kept). The
+            # ledger keeps the op's DIGEST, which is of the op as sent — so a
+            # retry is matched and answered from its recorded outcome, which
+            # carries no words — and an empty payload; `Store.operation()`
+            # rebuilds an op from its event, redacted (review r3 F8: nothing
+            # relies on the whole op being kept; only a test reads it). Every
+            # reader of events — live, /replay, /ops/feed, history, the
+            # timeline, a client's inbox and `collab listen --json` — sees the
+            # same redacted copy.
             announced = {**op, "body": {k: v for k, v in op["body"].items() if k != "text"}
                          | {"text_withheld": True}}
         env = Envelope(kind=KIND_OP, sender=user.name, sender_id=user.id,

@@ -146,12 +146,13 @@ def apply(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float
         if body.get("supersedes"):
             return _supersede(db, op, issuer_id, now)
         intake_id = body.get("id") or "in_" + secrets.token_hex(6)
-        taken = db.execute("SELECT requester_id FROM intakes WHERE id=?", (intake_id,)).fetchone()
-        if taken is not None:
-            # Somebody else's id says only that the id is taken — never whose,
-            # in what state, at what revision (review H15).
-            if taken["requester_id"] == issuer_id:
-                raise Refused(409, "intake_exists", f"{intake_id} exists; a new request needs a new id")
+        if not intake_id.startswith("in_"):
+            # AN INTAKE ID LOOKS LIKE ONE (review r3 F14), as a goal id begins
+            # g_: one beginning g_ joined a goal's summary scope.
+            raise Refused(400, "bad_intake_id", "a request id begins in_")
+        if db.execute("SELECT 1 FROM intakes WHERE id=?", (intake_id,)).fetchone():
+            # ONE ANSWER, whoever's it is (review r3 F13): a taken id says only
+            # that it is taken.
             raise Refused(409, "id_unavailable", "that id is not available; a new request needs a new id")
         open_now = db.execute(
             "SELECT COUNT(*) FROM intakes WHERE requester_id=? AND state NOT IN (?,?)",
@@ -356,7 +357,7 @@ def committed_goal(db: sqlite3.Connection, intake: dict[str, Any], goal: dict[st
     already check."""
     row = db.execute("SELECT * FROM intakes WHERE id=?", (intake["id"],)).fetchone()
     if row is None:
-        raise Refused(404, "unknown_intake", f"no intake {intake['id']}")
+        raise Refused(404, "unknown_intake", f"no intake {intake['id']} of yours")
     if issuer_id not in (row["requester_id"], row["handler_id"]):
         raise Refused(404, "unknown_intake", f"no intake {intake['id']} of yours")
     if row["revision"] != intake["revision"] or row["state"] != "ready":
@@ -365,6 +366,12 @@ def committed_goal(db: sqlite3.Connection, intake: dict[str, Any], goal: dict[st
     if issuer_id != row["handler_id"]:
         raise Refused(403, "not_handler", "the request's handler commits the goal it settled")
     brief = json.loads(row["brief"] or "{}")
+    if goal.get("batch") is not None:
+        # A BATCH IS NOT SETTLED BY A REQUEST (review r3 F4): the brief has no
+        # such field, so a goal from a request carries none — not one the
+        # committer added, not one a revision carried over.
+        raise Refused(409, "intake_mismatch",
+                      "a goal from a request carries only what the request settled (batch)")
     for field in BRIEF_FIELDS:
         if goal.get(field) != brief.get(field):
             raise Refused(409, "intake_mismatch",

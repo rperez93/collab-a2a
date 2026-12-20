@@ -55,8 +55,8 @@ HEALTHY_EVERY = 60.0
 RETRY_FIRST, RETRY_MAX = 5.0, 300.0
 
 #: Verdict states.
-VERIFIED, WRONG_SESSION, UNREACHABLE, REDIRECTED, BAD_ANSWER = (
-    "verified", "wrong_session", "unreachable", "redirected", "bad_answer")
+VERIFIED, WRONG_SESSION, UNREACHABLE, REDIRECTED, BAD_ANSWER, RATE_LIMITED = (
+    "verified", "wrong_session", "unreachable", "redirected", "bad_answer", "rate_limited")
 
 
 @dataclass(frozen=True)
@@ -134,6 +134,12 @@ def probe(public_url: str, session_id: str, *, deadline: float = DEADLINE,
     if state != "answer":
         return Verdict(state, str(value), wall)
     status, body = value
+    if status == 429:
+        # STRANGERS SHARE A BUCKET (review r3 F12): behind a provider that
+        # forwards no client address, every caller of /identity is one
+        # address, and 60 anonymous requests a minute make the hub's own probe
+        # see 429. The route answered — it is not «unreachable».
+        return Verdict(RATE_LIMITED, "the address answered, rate-limited by other callers", wall)
     if status != 200:
         return Verdict(UNREACHABLE, f"answered {status}", wall)
     try:
@@ -164,6 +170,11 @@ class Watcher:
 
     def record(self, verdict: Verdict, now: float) -> None:
         self.last, self.at = verdict, now
+        if verdict.state == RATE_LIMITED:
+            # Its own state, asked again on the healthy cadence: not a failure,
+            # and not a reason to back off as though the route were down.
+            self.next_at = now + HEALTHY_EVERY
+            return
         if verdict.ok:
             self.failures = 0
             self.next_at = now + HEALTHY_EVERY

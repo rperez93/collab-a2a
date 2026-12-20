@@ -293,6 +293,8 @@ A subject is a goal revision for `goal.progress`, or a request for `launch.statu
 | `blocked`, the stage that waits on a person | The first 64, however many ordinary reports came before. The 64th carries its own notice. |
 | True endings: for goal progress `stopped`, `finished_anyway`, `uncertain`; for status reports `joined`, `failed`, `uncertain`, `unavailable`, `needs_local_action` | The first of each ending. A repeat of the same ending is not written. A different ending is. |
 
+Delivery acks (`goal.ack` `stored`, then `submitted`) are written once each per revision and holder, whatever else was reported. A second `goal.complete` with the same evidence is answered `already_reported`; with different evidence it is a correction (`report_corrected`), and `GET /goals/{id}` shows the latest report to its verifier.
+
 So one goal revision writes at most 256 + 64 + 3 progress events. Measured under an alternating flood, that is about 240 KB of log.
 
 A report past its budget is still applied: the goal's stage still moves. It is answered `noted_quietly` with `quiet`, which says why, for example «applied, not written to the log: 64 blocked reports already recorded for this revision». `collab goal show` repeats that line for the current revision.

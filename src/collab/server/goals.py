@@ -91,6 +91,16 @@ CREATE TABLE IF NOT EXISTS goal_late_results (
     body        TEXT NOT NULL,
     at          REAL NOT NULL
 );
+-- Each completion report a holder made on a revision, the latest first read:
+-- a verifier judges the evidence as last reported (review r3 F6).
+CREATE TABLE IF NOT EXISTS goal_reports (
+    goal_id     TEXT NOT NULL,
+    revision    INTEGER NOT NULL,
+    reporter_id TEXT NOT NULL,
+    evidence    TEXT NOT NULL,
+    at          REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS goal_reports_goal ON goal_reports(goal_id, revision, at);
 CREATE TABLE IF NOT EXISTS proposals (
     id           TEXT PRIMARY KEY,
     subject      TEXT NOT NULL,
@@ -364,7 +374,7 @@ def apply(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float
             # settled, and none it left out — a field an earlier revision had
             # and this brief dropped is dropped, not carried over (review H3).
             from .intake import BRIEF_FIELDS
-            for field in BRIEF_FIELDS:
+            for field in (*BRIEF_FIELDS, "batch"):
                 if field not in body:
                     new.pop(field, None)
         digest = _digest(_content(new))
@@ -465,19 +475,40 @@ def apply(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float
         if row["state"] in ("cancelled", "verified"):
             raise Refused(409, f"goal_{row['state']}", f"{goal_id} is {row['state']}")
         if kind == "goal.complete":
+            evidence = encode(body.get("evidence") or []).decode()
+            last = db.execute("SELECT evidence FROM goal_reports WHERE goal_id=? AND revision=?"
+                              " ORDER BY at DESC, rowid DESC LIMIT 1",
+                              (goal_id, current)).fetchone()
             if row["state"] == "reported" and row["reported_by"] == issuer_id:
-                # THE SAME REPORT AGAIN (review H5): it is reported already, and
-                # a hundred of them were a hundred events. Answered, no event.
-                return {"goal_id": goal_id, "revision": current, "result": "already_reported"}
+                if last is not None and last["evidence"] == evidence:
+                    # THE SAME REPORT AGAIN (review H5): answered, no event.
+                    return {"goal_id": goal_id, "revision": current,
+                            "result": "already_reported"}
+                # A CORRECTION (review r3 F6): other evidence while still
+                # reported is recorded — on the revision's report budget — and
+                # the verifier reads the LATEST report.
+                from .report_budget import spend
+                quiet = spend(db, "goal.complete", f"goal:{goal_id}:{current}", "reported")
+                db.execute("INSERT INTO goal_reports (goal_id, revision, reporter_id, evidence, at)"
+                           " VALUES (?,?,?,?,?)", (goal_id, current, issuer_id, evidence, now))
+                return {"goal_id": goal_id, "revision": current, "result": "report_corrected",
+                        **quiet}
             db.execute("UPDATE goals SET state='reported', reported_by=?, updated_at=?"
                        " WHERE goal_id=?", (issuer_id, now, goal_id))
+            db.execute("INSERT INTO goal_reports (goal_id, revision, reporter_id, evidence, at)"
+                       " VALUES (?,?,?,?,?)", (goal_id, current, issuer_id, evidence, now))
             return {"goal_id": goal_id, "revision": current, "result": "reported"}
         db.execute("UPDATE goals SET stage=?, updated_at=? WHERE goal_id=?",
                    (body["stage"], now, goal_id))
         from .report_budget import spend
+        subject = f"goal:{goal_id}:{current}"
+        if kind == "goal.ack":
+            # Per holder GENERATION: a goal given to somebody new is delivered
+            # again, and its delivery evidence is new evidence.
+            held_now = _assignment(db, goal_id)
+            subject += f":ack:g{held_now['generation'] if held_now is not None else 0}"
         return {"goal_id": goal_id, "revision": current, "result": "noted",
-                "stage": body["stage"],
-                **spend(db, kind, f"goal:{goal_id}:{current}", body["stage"])}
+                "stage": body["stage"], **spend(db, kind, subject, body["stage"])}
 
     if kind == "goal.verify":
         if row["state"] != "reported":
@@ -552,6 +583,11 @@ def read(store, goal_id: str, viewer_id: str) -> dict[str, Any] | None:
                                  (goal_id,)).fetchone()[0]
         from .report_budget import quiet_now, spent
         budget = spent(store._db, f"goal:{goal_id}:{int(row['revision'])}")
+        latest = store._db.execute(
+            "SELECT reporter_id, evidence, at FROM goal_reports WHERE goal_id=? AND revision=?"
+            " ORDER BY at DESC, rowid DESC LIMIT 1", (goal_id, int(row["revision"]))).fetchone()
+        report = ({"by": latest["reporter_id"], "evidence": json.loads(latest["evidence"]),
+                   "at": latest["at"]} if latest is not None else None)
         mine = [int(r[0]) for r in store._db.execute(
             "SELECT generation FROM goal_assignments WHERE goal_id=? AND assignee_id=?"
             " ORDER BY generation", (goal_id, viewer_id))]
@@ -580,6 +616,8 @@ def read(store, goal_id: str, viewer_id: str) -> dict[str, Any] | None:
             # A SPENT REPORT BUDGET IS VISIBLE: reports on this revision still
             # move the stage, but the log no longer records them.
             "report_budget": budget, "quiet": quiet_now(budget),
+            # THE LATEST REPORT on this revision, as the verifier judges it.
+            "report": report,
             "proposals": [p for p in proposals_for(store, viewer_id) if p["subject"] == goal_id]}
 
 

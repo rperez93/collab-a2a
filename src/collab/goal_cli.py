@@ -137,6 +137,7 @@ def add_pause_parsers(sub: Any, add_session_flag: Any, func: Any) -> None:
 
 def run_pause(args: Any, profile: Any) -> int:
     from .cli import fail, ok
+    ok, fail = _cleaned(ok), _cleaned(fail)
     reason = (args.reason or "").strip()
     if args.pause_action == "pause" and not reason:
         fail("say why: everybody's dashboard shows the reason beside your name")
@@ -147,6 +148,7 @@ def run_pause(args: Any, profile: Any) -> int:
 
 def run(args: Any, profile: Any) -> int:
     from .cli import _client, dim, fail, ok
+    ok, fail, dim = _cleaned(ok), _cleaned(fail), _cleaned(dim)
     from .client.hub_client import HubError, OpRefused
 
     action = getattr(args, "goal_action", None) or "show"
@@ -328,6 +330,15 @@ def _commit(raw: str) -> dict[str, Any]:
     return {"id": sha, "kind": "commit", "sha": sha}
 
 
+def _cleaned(printer):
+    """`printer` with its text cleaned for the terminal first (review r3
+    client F12): a pause reason, a name, a proposal id and an objective are
+    text the hub relays from other participants, and `ok`/`fail`/`dim` do
+    not clean what they print. One rule, the contract's (`protocol.scrub`)."""
+    from .protocol import scrub
+    return lambda text: printer(scrub(str(text)))
+
+
 class _Said(Exception):
     """A refusal this command makes itself, before anything is sent."""
 
@@ -431,6 +442,7 @@ def _submit(profile: Any, op: dict[str, Any], ok, fail, *, as_json: bool = False
     # happen – silence would leave them believing a pause was still coming.
     if not as_json:
         from .cli import dim
+        dim = _cleaned(dim)
         for gone in (queued or {}).get("withdrawn") or []:
             what = {"assignments.pause": "pause", "assignments.resume": "unpause"}.get(
                 str(gone.get("kind")), str(gone.get("kind")))

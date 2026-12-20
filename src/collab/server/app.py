@@ -272,7 +272,16 @@ def create_app(
         raise ValueError("session route exceeds 2048 characters")
 
     def session_snapshot(viewer: str, *, history: int = 20, remote_consent: bool = False) -> dict[str, Any]:
-        return {**hub.snapshot(viewer=viewer, history=history, remote_consent=remote_consent), "routes": routes()}
+        shot = {**hub.snapshot(viewer=viewer, history=history, remote_consent=remote_consent),
+                "routes": routes()}
+        # THE PUBLIC ROUTE CHECK (M5.5), to the HOST only (review r3 F12): it
+        # is the host's route and the host's to repair; nobody else's snapshot
+        # carries it.
+        person = store.participant_by_id(viewer)
+        watcher = getattr(app.state, "route_check", None)
+        if person is not None and person.is_host and watcher is not None:
+            shot["route_check"] = watcher.state()
+        return shot
 
     card = build_agent_card(live_url(), session_id=session_id, host_name=host_name)
 

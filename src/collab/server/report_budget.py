@@ -59,6 +59,11 @@ BLOCKED_NOTICE = "further blocked reports on this subject are recorded without e
 #: written.
 TRUE_ENDINGS = {
     "goal.progress": frozenset({"stopped", "finished_anyway", "uncertain"}),
+    # DELIVERY EVIDENCE (review r3 F7): an ack of each stage, the first of
+    # each always written — `stored`, then `submitted` — so the evidence that
+    # a goal reached its thread is never swallowed by a long «working» loop.
+    # Their subject carries the holder generation (see goals.apply).
+    "goal.ack": frozenset({"stored", "submitted"}),
     "launch.status": frozenset({"joined", "failed", "uncertain", "unavailable",
                                 "needs_local_action"}),
     "wake.status": frozenset({"joined", "failed", "uncertain", "unavailable",

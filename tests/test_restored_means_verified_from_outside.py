@@ -1,5 +1,9 @@
 """«Restored» means verified from outside: the route probe, the hub half (M5.5).
 
+HUB HALF ONLY: restore on resume, `url-changed` verified before adoption and
+the standby fallback are the daemon lane's and are NOT built or covered here;
+this file holds the probe they will call and the hub's own route check.
+
 A live tunnel process is not a working route, so the hub asks its own public
 address which session answers — with no credentials, no redirects, and three
 bounds. These tests run the probe against the REAL app on loopback and

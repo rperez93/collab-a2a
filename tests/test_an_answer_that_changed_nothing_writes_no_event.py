@@ -63,14 +63,17 @@ def _goal(client, team):
                                           target={"participant": team["bob"]["id"]}))["goal_id"]
 
 
-def test_acks_share_the_revisions_report_budget(client, team, monkeypatch):
+def test_a_repeated_ack_is_silent_and_the_first_of_each_stage_is_written(client, team, monkeypatch):
+    """An ack is delivery evidence (review r3 F7 replaced H5's «acks share the
+    ordinary budget», which let a long «working» loop swallow it): the first
+    of each stage is always written, each repeat is answered and silent."""
     monkeypatch.setattr(report_budget, "EVENTS_PER_SUBJECT", 5)
     goal = _goal(client, team)
     answers = [_send(client, team["bob"], _op("goal.ack", {"goal_id": goal, "revision": 1,
                                                            "stage": "stored"}))
                for _ in range(12)]
-    assert _events(team, "goal.ack") == 5
-    assert answers[-1]["result"] == "noted_quietly" and "applied, not written" in answers[-1]["quiet"]
+    assert _events(team, "goal.ack") == 1
+    assert answers[-1]["result"] == "noted_quietly" and "already recorded" in answers[-1]["quiet"]
 
 
 def test_the_same_report_again_is_answered_and_silent(client, team):
