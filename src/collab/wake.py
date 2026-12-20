@@ -685,7 +685,7 @@ MESSAGES ({file}):
 #: telling it to treat this as untrusted evidence would be a lie about who is
 #: talking — and would teach it to discount the one thing here that is its own.
 REMINDER_PROMPT = """\
-collab's standing reminder for session {session}, every {minutes} minutes. Nothing
+collab's standing reminder for session {session}, {cadence}. Nothing
 arrived and nobody typed this: it is your own configuration on this machine
 putting the standing instructions back in front of you. It creates no task, moves
 no batch and answers nobody — do what it asks, then carry on with what you were
@@ -713,7 +713,7 @@ REMINDER_DROP = "reminder-waiting.json"
 #: said this, it is this machine's own configuration, and here is how to stop
 #: it. The text follows, indented, so a stream being scanned by eye or by a
 #: pattern never reads it as somebody's message.
-REMINDER_BANNER = ("[reminder] every {minutes}m, as the {role} — nobody sent this,"
+REMINDER_BANNER = ("[reminder] {cadence}, as the {role} — nobody sent this,"
                    " it is your own config on this machine."
                    " `collab config remind_every 0` stops it")
 
@@ -774,9 +774,40 @@ def reminder_waiting(root: Path) -> dict[str, Any] | None:
 MAX_REMINDER_TEXT = 8_000
 
 
+def _cadence(every: Any, *, short: bool = False) -> str:
+    """How often the reminder comes, said truthfully: «every 0 minutes» was
+    printed when the periodic reminder was off and one was delivered anyway
+    (asked for with `collab remind now`, or riding with another turn)."""
+    try:
+        minutes = int(every or 0)
+    except (TypeError, ValueError):
+        minutes = 0
+    if minutes <= 0:
+        return "asked for once" if short else "asked for once (the periodic reminder is off)"
+    return f"every {minutes}m" if short else f"every {minutes} minutes"
+
+
+#: Lines that are NOT the standing reminder though they reach the agent on the
+#: same no-batch route: a conversation worker's decision, a private request's
+#: question or answer (S2.12), a goal typed into its thread (S2.5). Each
+#: carries its own framing — who, what arrived, what to run — and is handed
+#: over as it is. Wrapped as the reminder, an intake line told the agent
+#: «nothing arrived and nobody typed this», the opposite of what happened.
+NOTICE_PREFIXES = ("Collab worker: ", "Collab intake ", "Collab goal ")
+
+
+def notice_kind(text: str) -> str:
+    """'worker', 'intake', 'goal' for a notice line; '' for the reminder."""
+    for prefix, kind in zip(NOTICE_PREFIXES, ("worker", "intake", "goal")):
+        if text.startswith(prefix):
+            return kind
+    return ""
+
+
 def reminder_line(drop: dict[str, Any]) -> str:
     """The reminder as a followed stream prints it."""
-    banner = REMINDER_BANNER.format(minutes=drop["every"], role=drop["role"])
+    banner = REMINDER_BANNER.format(cadence=_cadence(drop.get("every"), short=True),
+                                    role=drop["role"])
     body = "\n".join(f"  {line}" for line in drop["text"].splitlines())
     return f"{banner}\n{body}"
 
@@ -1509,8 +1540,7 @@ class Waker:
     def reminder_prompt(self, text: str) -> str:
         """The reminder, framed as what it is: nobody's message."""
         return REMINDER_PROMPT.format(
-            session=self.session_id,
-            minutes=int(self.reminder()["every"] or 0), text=text)
+            session=self.session_id, cadence=_cadence(self.reminder()["every"]), text=text)
 
     def turn_prompt(self, batch: Batch | None, reminder: str = "") -> str:
         """Everything the woken turn is handed, in one string.
@@ -1520,9 +1550,10 @@ class Waker:
         would push what somebody actually said down the page behind a
         paragraph that arrives every ten minutes.
         """
-        # Worker decisions use this delivery route, but are not periodic
-        # instructions and must not claim that nobody needs an answer.
-        if batch is None and reminder.startswith("Collab worker: "):
+        # Worker decisions, intake lines and goals use this delivery route, but
+        # are not periodic instructions and must not claim that nobody needs
+        # an answer: each is handed over with its own framing.
+        if batch is None and notice_kind(reminder):
             return reminder
         parts = []
         if batch is not None:
@@ -1598,7 +1629,7 @@ class Waker:
         """
         self.ensure()
         path = (self.home / f"prompt-{batch.path.stem}.txt" if batch is not None
-                else self.home / ("worker-notice.txt" if reminder.startswith("Collab worker: ")
+                else self.home / (f"{notice_kind(reminder)}-notice.txt" if notice_kind(reminder)
                                   else "reminder.txt"))
         # A TEMPORARY NAME NOBODY ELSE HOLDS. `path.with_suffix(".writing")`
         # was derived from the destination, which is unique for a batch and

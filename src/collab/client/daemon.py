@@ -2421,7 +2421,13 @@ class Daemon:
         config = self.waker.config()
         worker_notice = batch is None and reminder.startswith("Collab worker: ")
         task_notice = batch is None and reminder.startswith("Collab batch: ")
-        carrying = batch.name if batch is not None else ("a worker decision notice" if worker_notice else "a batch pickup notice" if task_notice else "the standing reminder")
+        # S2.12/S2.5: a private request's line or a goal — something ARRIVED,
+        # never «the standing reminder».
+        other_notice = wake.notice_kind(reminder) if batch is None and not worker_notice else ""
+        carrying = batch.name if batch is not None else (
+            "a worker decision notice" if worker_notice else "a batch pickup notice" if task_notice
+            else f"an {other_notice} notice" if other_notice == "intake"
+            else f"a {other_notice} notice" if other_notice else "the standing reminder")
         logger.info("waking the agent with %s", carrying)
         # Both are given, because the two ways of delivering want different
         # things: a fresh run reads the prompt off stdin, while a keystroke into
@@ -2437,7 +2443,7 @@ class Daemon:
                # context in its backing file. Do not expose that mixed path to
                # custom recipes; stdin and COLLAB_WAKE_PROMPT are filtered.
                "COLLAB_WAKE_BATCH": str(batch.path) if batch is not None and not batch.for_main_only else "",
-               "COLLAB_WAKE_KIND": "messages" if batch is not None else ("worker" if worker_notice else "task" if task_notice else "reminder"),
+               "COLLAB_WAKE_KIND": "messages" if batch is not None else ("worker" if worker_notice else "task" if task_notice else other_notice or "reminder"),
                "COLLAB_SESSION": self.profile.session_id}
         try:
             proc = await asyncio.create_subprocess_exec(
