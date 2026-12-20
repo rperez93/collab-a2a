@@ -204,7 +204,7 @@ def owning_machine(db, op: dict[str, Any], issuer_id: str, now: float,
         raise Refused(403, "not_a_member", "this participant is no longer in the session")
     here = _machine(issuer)
     kind = op["kind"]
-    if kind.startswith(("goal.", "intake.", "assignments.")):
+    if kind.startswith(("goal.", "intake.", "assignments.", "checkpoint.")):
         # A goal belongs to the session, not to a machine: where it runs is
         # the target daemon's to decide (4.6). Its own rules are `goals.apply`;
         # an intake's are `intake.apply`.
@@ -534,7 +534,8 @@ def install(app, hub, store, session_id: str, require) -> None:
         # refusal of the operation: 429 says «not now», and `submit_op` hands
         # it back as no answer, to be sent again — same op_id — after
         # `retry_after`.
-        reports = set(STATUSES) | {"goal.ack", "goal.progress", "goal.complete"}
+        reports = set(STATUSES) | {"goal.ack", "goal.progress", "goal.complete",
+                                   "checkpoint.promise"}
         family = budgets["status" if op["kind"] in reports else "request"]
         if not family.allow(user.id):
             wait = family.retry_after(user.id) or 60
@@ -718,6 +719,17 @@ def install(app, hub, store, session_id: str, require) -> None:
 
             def apply(db):
                 return intakes.apply(db, op, user.id, now, may_handle=may_handle)
+        elif op["kind"] == "checkpoint.promise":
+            # A HOLDER'S PROMISE (R3.3, the hub half): what evidence will exist,
+            # and by when, on the revision it holds — so a reviewer reads
+            # «overdue» from the record, never from silence.
+            if getattr(decided, "mode", "legacy") == "legacy":
+                raise Refused(409, "legacy_session",
+                              "goals need a session that has an orchestration mode")
+            from . import goals
+
+            def apply(db):
+                return goals.promise(db, op, user.id, now)
         elif op["kind"].startswith("goal."):
             # NO GOALS IN A SESSION WITHOUT A MODE. In a legacy session the
             # permission matrix answers «allowed» to everything, on purpose:

@@ -15,9 +15,10 @@ build that is `launch.request`, `launch.status`, `wake.request`,
 `wake.status`; the goal kinds – `goal.set`, `goal.revise`, `goal.cancel`,
 `goal.ack`, `goal.progress`, `goal.complete`, `goal.release` and
 `goal.verify`; the intake kinds – `intake.create`, `intake.claim`,
-`intake.clarify`, `intake.respond`, `intake.ready` and `intake.cancel`; and
-`assignments.pause` and `assignments.resume`. A launch or wake aimed at
-another machine is refused.
+`intake.clarify`, `intake.respond`, `intake.ready` and `intake.cancel`;
+`assignments.pause` and `assignments.resume`; and `checkpoint.promise`. A
+launch aimed at another machine goes to the one station there its owner opened
+to remote launches (below); a wake aimed at another machine is refused.
 
 A goal changes only against the revision its author saw. A revision decided
 against an older one is not applied: it is kept as a proposal and answered
@@ -300,6 +301,23 @@ So one goal revision writes at most 256 + 64 + 3 progress events. Measured under
 A report past its budget is still applied: the goal's stage still moves. It is answered `noted_quietly` with `quiet`, which says why, for example «applied, not written to the log: 64 blocked reports already recorded for this revision». `collab goal show` repeats that line for the current revision.
 
 A new revision starts new budgets. In a shared session the holder may revise its own goal. Three things bound that: the request rate of 24 a minute, 1,000 revisions per goal, and the need for a new ready request revision behind each committed revision.
+
+### Checkpoint promises
+
+A goal's holder can say which evidence will exist and by when, on the revision it holds:
+
+`checkpoint.promise` with `{goal_id, revision, evidence_kind: commit | test | pr | review, due_in_seconds, note}`
+
+The rules:
+- Only the holder may promise. A holder that released the goal may not, and only on the goal's current revision.
+- There is one promise per evidence kind per revision.
+- Repeating the same promise is answered `already_promised` and writes no event. A new due time is a renewal; after 16 renewals the hub refuses another (`promise_renewals`), so the holder reports `blocked` instead.
+
+`GET /goals/{id}` lists the promises on the current revision. Each carries:
+- `kept`: the goal was reported after the promise was made;
+- `overdue`: the due time passed and the promise is not kept.
+
+A reviewer reads «overdue» from this record, never from silence. Classifying whether a live but quiet agent is making progress is the daemon's review loop's job.
 
 ### Reporting from the command line
 

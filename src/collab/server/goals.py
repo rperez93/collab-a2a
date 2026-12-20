@@ -101,6 +101,24 @@ CREATE TABLE IF NOT EXISTS goal_reports (
     at          REAL NOT NULL
 );
 CREATE INDEX IF NOT EXISTS goal_reports_goal ON goal_reports(goal_id, revision, at);
+-- A HOLDER'S PROMISES (R3.3): what evidence will exist, and by when, per goal
+-- revision. A reviewer reads «overdue» from these, never from silence.
+CREATE TABLE IF NOT EXISTS goal_renewals (
+    goal_id       TEXT NOT NULL,
+    revision      INTEGER NOT NULL,
+    evidence_kind TEXT NOT NULL,
+    at            REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS goal_promises (
+    goal_id       TEXT NOT NULL,
+    revision      INTEGER NOT NULL,
+    evidence_kind TEXT NOT NULL,
+    promiser_id   TEXT NOT NULL,
+    due_at        REAL NOT NULL,
+    note          TEXT NOT NULL DEFAULT '',
+    at            REAL NOT NULL,
+    PRIMARY KEY (goal_id, revision, evidence_kind)
+);
 CREATE TABLE IF NOT EXISTS proposals (
     id           TEXT PRIMARY KEY,
     subject      TEXT NOT NULL,
@@ -588,6 +606,8 @@ def read(store, goal_id: str, viewer_id: str) -> dict[str, Any] | None:
             " ORDER BY at DESC, rowid DESC LIMIT 1", (goal_id, int(row["revision"]))).fetchone()
         report = ({"by": latest["reporter_id"], "evidence": json.loads(latest["evidence"]),
                    "at": latest["at"]} if latest is not None else None)
+        import time as _time
+        promises = promises_of(store._db, goal_id, int(row["revision"]), _time.time())
         mine = [int(r[0]) for r in store._db.execute(
             "SELECT generation FROM goal_assignments WHERE goal_id=? AND assignee_id=?"
             " ORDER BY generation", (goal_id, viewer_id))]
@@ -618,7 +638,86 @@ def read(store, goal_id: str, viewer_id: str) -> dict[str, Any] | None:
             "report_budget": budget, "quiet": quiet_now(budget),
             # THE LATEST REPORT on this revision, as the verifier judges it.
             "report": report,
+            # THE HOLDER'S PROMISES on this revision (R3.3), each with
+            # `overdue` read off the record.
+            "promises": promises,
             "proposals": [p for p in proposals_for(store, viewer_id) if p["subject"] == goal_id]}
+
+
+#: Promises one holder may renew on one (goal revision, evidence kind) — one
+#: row each, so the table is bounded by revisions × four evidence kinds; a
+#: renewal moves the due time, and this many renewals is a loop putting off a
+#: deadline, not progress.
+MAX_PROMISE_RENEWALS = 16
+
+
+def promise(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str,
+            now: float) -> dict[str, Any]:
+    """`checkpoint.promise`: the HOLDER of the goal's current revision says
+    which evidence will exist and by when. Inside the op's commit.
+
+    Only the holder (`owner`, and not after it released the goal), only on an
+    open goal, only on its current revision. The same promise again is
+    `already_promised` and writes no event; a new due time is a renewal,
+    counted, and refused past `MAX_PROMISE_RENEWALS`. Whether it is KEPT is
+    read off the record — `promises_of` — never inferred from activity: a
+    fresh heartbeat is not progress (the plan's R3.3; the classifier that
+    uses this is the daemon's)."""
+    body = op["body"]
+    row = _row(db, body["goal_id"])
+    record = json.loads(row["record"])
+    if row["state"] in ("cancelled", "verified"):
+        raise Refused(409, f"goal_{row['state']}", f"{row['goal_id']} is {row['state']}")
+    if body["revision"] != int(row["revision"]):
+        raise Refused(409, "stale_revision",
+                      f"{row['goal_id']} is at revision {row['revision']}, not {body['revision']}")
+    holder = owner(db, row["goal_id"], record)
+    held = _assignment(db, row["goal_id"])
+    if issuer_id != holder or (held is not None and held["state"] != "active"):
+        raise Refused(403, "not_target", f"only {row['goal_id']}'s holder promises on it")
+    due = now + int(body["due_in_seconds"])
+    kept = db.execute("SELECT due_at, note, at FROM goal_promises WHERE goal_id=? AND revision=?"
+                      " AND evidence_kind=?", (row["goal_id"], body["revision"],
+                                               body["evidence_kind"])).fetchone()
+    note = body.get("note") or ""
+    if kept is not None and abs(kept["due_at"] - due) < 1 and kept["note"] == note:
+        return {"goal_id": row["goal_id"], "revision": body["revision"],
+                "result": "already_promised"}
+    renewals = db.execute("SELECT COUNT(*) FROM goal_renewals WHERE goal_id=? AND revision=?"
+                          " AND evidence_kind=?", (row["goal_id"], body["revision"],
+                                                   body["evidence_kind"])).fetchone()[0] \
+        if kept is not None else 0
+    if renewals >= MAX_PROMISE_RENEWALS:
+        raise Refused(409, "promise_renewals",
+                      f"this promise was moved {renewals} times; say what is blocking it "
+                      f"(`goal.progress` blocked) instead of moving it again")
+    if kept is not None:
+        db.execute("INSERT INTO goal_renewals (goal_id, revision, evidence_kind, at)"
+                   " VALUES (?,?,?,?)", (row["goal_id"], body["revision"], body["evidence_kind"], now))
+    db.execute("INSERT INTO goal_promises (goal_id, revision, evidence_kind, promiser_id, due_at,"
+               " note, at) VALUES (?,?,?,?,?,?,?) ON CONFLICT(goal_id, revision, evidence_kind)"
+               " DO UPDATE SET due_at=excluded.due_at, note=excluded.note, at=excluded.at",
+               (row["goal_id"], body["revision"], body["evidence_kind"], issuer_id, due, note, now))
+    return {"goal_id": row["goal_id"], "revision": body["revision"],
+            "result": "renewed" if kept is not None else "promised"}
+
+
+def promises_of(db: sqlite3.Connection, goal_id: str, revision: int,
+                now: float) -> list[dict[str, Any]]:
+    """The promises on one goal revision, each with `overdue`: its due time
+    passed and the goal has not been REPORTED since it was made. At most four
+    rows (one per evidence kind)."""
+    reported = db.execute("SELECT MAX(at) FROM goal_reports WHERE goal_id=? AND revision=?",
+                          (goal_id, revision)).fetchone()[0]
+    out = []
+    for p in db.execute("SELECT evidence_kind, promiser_id, due_at, note, at FROM goal_promises"
+                        " WHERE goal_id=? AND revision=? ORDER BY due_at LIMIT 8",
+                        (goal_id, revision)):
+        kept = reported is not None and reported >= p["at"]
+        out.append({"evidence_kind": p["evidence_kind"], "by": p["promiser_id"],
+                    "due_at": p["due_at"], "note": p["note"], "kept": kept,
+                    "overdue": not kept and now > p["due_at"]})
+    return out
 
 
 def proposals_for(store, viewer_id: str | None) -> list[dict[str, Any]]:

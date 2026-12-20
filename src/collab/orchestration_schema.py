@@ -624,6 +624,8 @@ ENABLED: frozenset[str] = frozenset({"launch.request", "launch.status",
                                      # released, and the session can be paused
                                      # (server/goals.py, policy.write_pause).
                                      "goal.release",
+                                     # R3.3 hub half: a holder's checkpoint promise.
+                                     "checkpoint.promise",
                                      "assignments.pause", "assignments.resume",
                                      # S2.12: private intake (server/intake.py).
                                      "intake.create", "intake.claim", "intake.clarify",
