@@ -226,3 +226,15 @@ def test_show_with_no_hub_does_not_say_nothing_was_sent(shared, capsys, monkeypa
     assert shared.run("bob", "show", "g_1") == 1
     err = capsys.readouterr().err
     assert "no answer from the hub" in err and "nothing was sent" not in err
+
+
+
+def test_an_id_still_queued_with_other_content_is_refused_not_raised(shared, capsys, monkeypatch):
+    from collab.client import operations
+    g = shared.goal()
+
+    def reused(self, op):
+        raise operations.OpIdReused(op["op_id"])
+    monkeypatch.setattr(operations.Outbox, "enqueue", reused)
+    assert shared.run("bob", "progress", g, "working") == 1
+    assert "not sent" in capsys.readouterr().err

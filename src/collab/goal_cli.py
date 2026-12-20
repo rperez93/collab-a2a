@@ -418,6 +418,11 @@ def _submit(profile: Any, op: dict[str, Any], ok, fail, *, as_json: bool = False
         queued = box.enqueue(op)
     except operations.Backpressure as full:
         return _refuse(f"{full}   {tag}", as_json, fail, code="outbox_full")
+    except operations.OpIdReused as reused:
+        # SAME ID, OTHER CONTENT, STILL QUEUED (review C18): refused as the hub
+        # would refuse it. This command mints a new id for every op, so it is
+        # never expected — and never an unhandled traceback either.
+        return _refuse(f"not sent: {reused}   {tag}", as_json, fail, code="op_id_reused")
     # WHAT THIS ONE WITHDREW. A pause that never reached the hub used to stay
     # queued: `collab unpause` was answered, the listener then sent the old
     # pause, and the session ended paused with nobody told (probed in review).
