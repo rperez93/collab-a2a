@@ -3486,10 +3486,23 @@ def cmd_dashboard(args: argparse.Namespace) -> int:
             and 0 <= age <= runtime_setting("participant_stale_after"))
     own = read_stats(profile) if not share_stats_enabled() else None
     rows = dashboard_rows(snapshot, skills, live=live, own_stats=own)
+    # THE PRIVATE REQUESTS THIS MACHINE IS A PARTY TO (D4.8), from the local
+    # record alone – like everything else here, no hub is asked. That record
+    # holds ids, roles, states and revisions and NEVER a request's words, so
+    # nothing private can reach this output. What it cannot say, and so does
+    # not: whether a question is waiting. That is the hub's answer, and the
+    # local state is only what this machine last saw – `collab intake show`
+    # asks.
+    requests = []
+    with contextlib.suppress(Exception):
+        from .client.intake import known as known_intakes
+        requests = [{"id": key, "roles": [str(r) for r in (row.get("roles") or [])][:4],
+                     "state": str(row.get("state") or ""), "revision": row.get("revision")}
+                    for key, row in sorted(known_intakes(profile).items())][:64]
     if args.json:
         print(json.dumps({"fetched_at": snapshot.get("fetched_at"), "stale": not live,
                           "skills_fetched_at": (skills or {}).get("fetched_at"),
-                          "untrusted": True, "participants": rows},
+                          "untrusted": True, "participants": rows, "requests": requests},
                          indent=2, ensure_ascii=True))
         return 0
     note = f"roster {int(age)}s old" + ("" if live else ", not live: quota unknown")
@@ -3515,6 +3528,9 @@ def cmd_dashboard(args: argparse.Namespace) -> int:
             print(f"      skills: {names}{more}")
         else:
             print(dim(f"      skills: {row['skills_state']}"))
+    for request in requests:
+        print(dim(f"  request {said(request['id'])} · {said('/'.join(request['roles']))}"
+                  f" · {said(request['state'])} (as last seen here; `collab intake show` asks)"))
     return 0
 
 
