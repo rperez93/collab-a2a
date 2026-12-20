@@ -195,3 +195,34 @@ def test_a_spent_budget_is_said_by_the_report_and_by_show(shared, capsys, monkey
     assert "applied, not written to the log: 1 blocked reports already recorded" in said
     assert shared.run("ann", "show", g) == 0
     assert "applied, not written to the log: 1 blocked reports" in _said(capsys)
+
+
+
+def test_a_cancel_that_was_kept_aside_is_not_a_success(shared, capsys, monkeypatch):
+    """Review C16: a cancel answered `conflict` — the goal was revised between
+    the command's read and its cancel — was printed in green with exit 0, so
+    `collab goal cancel X && …` went on as though X were cancelled."""
+    from collab import goal_cli
+    g = shared.goal()
+    real = goal_cli._op
+
+    def stale(kind, body, **extra):
+        if kind == "goal.cancel":
+            shared.op("ann", "goal.revise", {"goal_id": g, "objective": "moved"}, expected_revision=1)
+        return real(kind, body, **extra)
+    monkeypatch.setattr(goal_cli, "_op", stale)
+    assert shared.run("ann", "cancel", g) == 1
+    out = capsys.readouterr()
+    assert "not applied" in out.err and "kept aside" in out.err and out.out == ""
+    assert shared.row(g)["state"] == "active"
+    assert shared.run("cal", "cancel", g, "--json") == 0
+    said = json.loads(capsys.readouterr().out)
+    assert said["applied"] is True and said["operation"]["result"] == "cancelled"
+
+
+def test_show_with_no_hub_does_not_say_nothing_was_sent(shared, capsys, monkeypatch):
+    from collab.client.hub_client import HubClient
+    monkeypatch.setattr(cli, "_client", lambda profile: HubClient("http://127.0.0.1:9", "x"))
+    assert shared.run("bob", "show", "g_1") == 1
+    err = capsys.readouterr().err
+    assert "no answer from the hub" in err and "nothing was sent" not in err

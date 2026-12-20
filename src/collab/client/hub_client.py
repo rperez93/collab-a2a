@@ -166,6 +166,13 @@ class HubClient:
     def snapshot(self) -> dict[str, Any]:
         return self._request("GET", f"{EXT_PREFIX}/snapshot")
 
+    def bounded_snapshot(self, maximum: int = 4 * 1024 * 1024) -> dict[str, Any]:
+        """The snapshot, read with the three bounds (`maximum` bytes, 15 s for
+        the whole page, 5 s between bytes): for a command a person waits on,
+        where a hub dribbling bytes must not hold it for ever."""
+        return self._bounded_get(f"{EXT_PREFIX}/snapshot", params={}, maximum=maximum,
+                                 label="snapshot")
+
     def participants(self) -> dict[str, Any]:
         return self._request("GET", f"{EXT_PREFIX}/participants")
 

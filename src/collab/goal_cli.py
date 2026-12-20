@@ -43,6 +43,9 @@ from .orchestration_schema import new_op_id, validate
 
 RESULTS = ("verified", "rejected")
 
+#: Answers the hub RECORDED without applying: the edit was kept aside.
+NOT_APPLIED = ("conflict", "dispute")
+
 #: `goal.progress` stages, as the contract's `choice` lists them
 #: (orchestration_schema `goal.progress`); a test validates each one.
 STAGES = ("started", "working", "blocked", "stopped", "finished_anyway", "uncertain")
@@ -179,8 +182,8 @@ def run(args: Any, profile: Any) -> int:
         return _refuse(_explained(exc.code, exc.detail, getattr(args, "goal_id", "")),
                        as_json, fail, code=exc.code)
     except HubError as exc:
-        return _refuse(f"no answer from the hub: {exc}; nothing was sent", as_json, fail,
-                       code="no_answer")
+        sent = "" if action == "show" else "; nothing was sent"
+        return _refuse(f"no answer from the hub: {exc}{sent}", as_json, fail, code="no_answer")
     paused = _pause_line(snapshot, names)
     for note in notes:
         if note and not as_json:
@@ -202,7 +205,9 @@ def _refuse(text: str, as_json: bool, fail, *, code: str) -> int:
 
 def _snapshot(hub) -> dict[str, Any]:
     try:
-        found = hub.snapshot()
+        # BOUNDED like every other read here (review C16): the plain
+        # `snapshot()` is a buffered read with no byte cap and no deadline.
+        found = hub.bounded_snapshot()
     except Exception:                                         # noqa: BLE001
         return {}
     return found if isinstance(found, dict) else {}
@@ -430,11 +435,19 @@ def _submit(profile: Any, op: dict[str, Any], ok, fail, *, as_json: bool = False
     outcome = _send_from_outbox(profile, box, op["op_id"])
     if outcome["state"] == "recorded":
         done = (outcome.get("operation") or {})
+        # RECORDED IS NOT APPLIED (review C16): a cancel, a revise or a set
+        # answered `conflict` or `dispute` was kept aside — the goal is as it
+        # was. Exit 1, not green: `collab goal cancel X && …` must not go on
+        # as though X were cancelled.
+        applied = done.get("result") not in NOT_APPLIED
         if as_json:
-            print(json.dumps({"state": "recorded", "op_id": op["op_id"], "operation": done}))
-        else:
+            print(json.dumps({"state": "recorded", "applied": applied, "op_id": op["op_id"],
+                              "operation": done}))
+        elif applied:
             ok(_said(op, done) + f"   {tag}")
-        return 0
+        else:
+            fail(_said(op, done) + f"   {tag}")
+        return 0 if applied else 1
     if outcome["state"] in ("refused", "expired"):
         code = str(outcome.get("code") or outcome["state"])
         detail = str(outcome.get("detail") or "")[:200]
@@ -460,9 +473,14 @@ def _said(op: dict[str, Any], done: dict[str, Any]) -> str:
                 "already_paused": "the session was already paused",
                 "already_running": "the session was not paused"}.get(
                     result, result) + f" (policy revision {done.get('policy_revision', '?')})"
+    if result == "dispute":
+        return (f"{goal}: not applied – it would put back an earlier version without new "
+                f"evidence; kept aside as {done.get('proposal_id')}. Send it again with "
+                "evidence, or withdraw it")
     if result == "conflict":
-        return (f"{goal} changed while you decided: your edit is kept aside as "
-                f"{done.get('proposal_id')} for its author to see")
+        return (f"{goal}: not applied – it changed while you decided; your "
+                f"{op['kind'].split('.')[1]} is kept aside as {done.get('proposal_id')} for its "
+                f"author to see (`collab goal show {goal}` has it now)")
     if result == "late_evidence":
         return (f"{goal}: kept as evidence – you released this goal, so your report does not "
                 "change it")
