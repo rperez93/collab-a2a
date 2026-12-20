@@ -16,6 +16,9 @@ Two rules keep that from hiding anything:
 * AN ENDING IS ALWAYS WRITTEN. A report that ends something — stopped,
   finished anyway, uncertain, failed, joined — is written however many came
   before: a flood of «working» must never swallow the one report that matters.
+  So is `blocked` (decided 2026-12-19, revertible by deleting the one word):
+  not an ending, but the stage that needs a human, and a holder that blocks
+  after 256 «working» reports must not block in silence.
 """
 
 from __future__ import annotations
@@ -30,9 +33,10 @@ EVENTS_PER_SUBJECT = 256
 
 NOTICE = "further reports on this subject are recorded without events"
 
-#: States that END what they report on, per kind; always written.
+#: States ALWAYS written, per kind: those that END what they report on, and
+#: for a goal `blocked`, which waits on a human.
 ENDINGS = {
-    "goal.progress": frozenset({"stopped", "finished_anyway", "uncertain"}),
+    "goal.progress": frozenset({"stopped", "finished_anyway", "uncertain", "blocked"}),
     "launch.status": frozenset({"joined", "failed", "uncertain", "unavailable",
                                 "needs_local_action"}),
     "wake.status": frozenset({"joined", "failed", "uncertain", "unavailable",

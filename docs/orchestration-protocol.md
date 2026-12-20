@@ -277,7 +277,7 @@ Each subject writes at most 256 report events: a goal revision for `goal.progres
 - Past that, a report is still applied, so the goal's stage still moves. It is answered `noted_quietly` and writes no event.
 - The 256th event carries `outcome.notice` («further reports on this subject are recorded without events»), so the log says why it went quiet.
 - A report that ends something is always written, however many came before it:
-  - for goal progress: `stopped`, `finished_anyway` or `uncertain`;
+  - for goal progress: `stopped`, `finished_anyway` or `uncertain` – and `blocked`, which is not an ending but waits on a person;
   - for status reports: `joined`, `failed`, `uncertain`, `unavailable` or `needs_local_action`.
 - A new goal revision starts a new count.
 

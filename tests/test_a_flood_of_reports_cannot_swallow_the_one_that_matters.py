@@ -58,7 +58,7 @@ def test_past_the_budget_progress_is_applied_without_an_event_and_the_last_one_s
         client, session, goal):
     ann, bob, goal_id = goal
     answers = [_post(client, bob["token"], _progress(goal_id, stage)).json()["operation"]
-               for stage in ("started", "working", "working", "working", "blocked")]
+               for stage in ("started", "working", "working", "working", "started")]
     assert [a["result"] for a in answers] == ["noted"] * BUDGET + ["noted_quietly"] * 2
     written = _events(client, ann, "goal.progress")
     assert len(written) == BUDGET
@@ -67,9 +67,9 @@ def test_past_the_budget_progress_is_applied_without_an_event_and_the_last_one_s
     with session["store"]._lock:
         stage = session["store"]._db.execute("SELECT stage FROM goals WHERE goal_id=?",
                                              (goal_id,)).fetchone()[0]
-    assert stage == "blocked", "a quiet report is still applied"
+    assert stage == "started", "a quiet report is still applied"
     # A retry of a quiet report is the same quiet answer, and writes nothing.
-    again = _post(client, bob["token"], {**_progress(goal_id, "blocked"),
+    again = _post(client, bob["token"], {**_progress(goal_id, "started"),
                                          "op_id": answers[-1]["op_id"]})
     assert again.json()["operation"]["result"] == "noted_quietly"
     assert len(_events(client, ann, "goal.progress")) == BUDGET
@@ -110,3 +110,19 @@ def test_a_status_flood_on_one_request_goes_quiet_and_its_ending_is_kept(client,
         "Collab-Protocol-Major": "2", "Collab-Version": "2.0.0",
         "Authorization": f"Bearer {a['token']}"}).json()["events"]}
     assert 0 not in live
+
+
+def test_blocked_is_written_at_event_257_and_after(client, session, goal, monkeypatch):
+    """At the REAL budget: a holder that blocks after 256 reports must not
+    block in silence — `blocked` waits on a human."""
+    monkeypatch.setattr(report_budget, "EVENTS_PER_SUBJECT", 256)
+    ann, bob, goal_id = goal
+    for n in range(256):
+        _post(client, bob["token"], _progress(goal_id, "started" if n == 0 else "working"))
+    assert len(_events(client, ann, "goal.progress")) == 256
+    quiet = _post(client, bob["token"], _progress(goal_id, "working")).json()["operation"]
+    assert quiet["result"] == "noted_quietly"
+    blocked = _post(client, bob["token"], _progress(goal_id, "blocked")).json()["operation"]
+    assert blocked["result"] == "noted", "event 257 and the stage that needs a human"
+    stages = [e["body"]["op"]["body"]["stage"] for e in _events(client, ann, "goal.progress")]
+    assert len(stages) == 257 and stages[-1] == "blocked"

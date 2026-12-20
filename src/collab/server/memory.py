@@ -277,7 +277,11 @@ def _write_page(store, read_from: int, reach: int, made: list[tuple[int, dict[st
                             (row["subject"], row["revision"])).fetchone()
                         last_stage[key] = json.loads(prior[0]).get("stage", "") if prior else ""
                     stage = row["detail"].get("stage", "")
-                    plain = (stage not in ENDINGS["goal.progress"] and "notice" not in row["detail"]
+                    # `blocked` is always WRITTEN to the log, but a repeated
+                    # «blocked» is no more news in the timeline than a
+                    # repeated «working»: only the true endings always are.
+                    plain = (stage not in ENDINGS["goal.progress"] - {"blocked"}
+                             and "notice" not in row["detail"]
                              and row["detail"].get("result") != "reconciled")
                     if plain and stage == last_stage[key]:
                         continue
