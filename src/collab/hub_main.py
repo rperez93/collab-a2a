@@ -347,6 +347,14 @@ def main() -> int:
     for sig in (signal.SIGTERM, signal.SIGINT):
         with contextlib.suppress(ValueError, OSError):
             signal.signal(sig, lambda signum, frame: _stopped_while_starting(cfg))
+    # THIS HUB RUNS NOW, so no «stopped on purpose» record stands (review
+    # H16, C17). Only `spawn_hub` cleared it, from the parent, and a
+    # predecessor still exiting wrote its record AFTER that clear; a hub
+    # started any other way carried an old record on its whole-object save. A
+    # hub left marked «stopped» while running was never revived after a crash.
+    cfg.stopped = None
+    from .server.session import update_fields as _update_fields
+    _update_fields(cfg.dir, stopped=None)
 
     cfg.pid = os.getpid()
     # BOTH of the files this process and its children write to, capped while
@@ -485,10 +493,14 @@ def main() -> int:
         # `kill` of its pid, `collab kill`, or this hub stopping itself because
         # its agent had gone) was started again by the daemon. Only the
         # graceful path reaches here without an exception; SIGKILL never does.
+        # NO SECOND SIGNAL MID-CLEAN-UP (review H8): `_graceful_stop` stayed
+        # installed here, and a second SIGTERM or Ctrl-C raised out of the
+        # clean-up, leaving the tunnel child running.
+        for sig in (signal.SIGTERM, signal.SIGINT):
+            with contextlib.suppress(ValueError, OSError):
+                signal.signal(sig, signal.SIG_IGN)
         if not crashed:
-            from .server.session import update_fields
-            import time as _time
-            update_fields(cfg.dir, stopped={"at": _time.time(), "why": _STOP_WHY})
+            _record_stop(cfg, _STOP_WHY)
         registry.stop()
         if supervisor is not None:
             supervisor.stop()
@@ -497,11 +509,25 @@ def main() -> int:
     return 0
 
 
+def _record_stop(cfg, why: str) -> None:
+    """Record a deliberate stop — ONLY while hub.json still names THIS process
+    (review H16). An exiting predecessor used to write its record over the
+    successor's start, so the successor ran marked «stopped» and a later crash
+    of it was never revived."""
+    from .server.session import HubConfig as _Hub, update_fields
+    import time as _time
+    current = _Hub.load(cfg.session_id, cfg.home)
+    if current is None or current.pid != os.getpid():
+        return
+    update_fields(cfg.dir, stopped={"at": _time.time(), "why": why})
+
+
 def _stopped_while_starting(cfg) -> None:
     """A stop that arrived before the server was serving: record it, then go."""
-    from .server.session import update_fields
-    import time as _time
-    update_fields(cfg.dir, stopped={"at": _time.time(), "why": "signal"})
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        with contextlib.suppress(ValueError, OSError):
+            signal.signal(sig, signal.SIG_IGN)
+    _record_stop(cfg, "signal")
     raise SystemExit(0)
 
 

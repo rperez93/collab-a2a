@@ -9,6 +9,7 @@ revives only when there is no such record; starting a hub clears it.
 """
 from __future__ import annotations
 
+import contextlib
 import os
 import signal
 import subprocess
@@ -251,3 +252,74 @@ def test_a_hub_records_that_it_serves_and_a_respawn_clears_it(cfg, monkeypatch):
     finally:
         os.kill(child, signal.SIGKILL)
         os.waitpid(child, 0)
+
+
+def test_an_exiting_hub_never_marks_its_successor_stopped(cfg, monkeypatch):
+    """Review H16, the reviewer's sequence: hub A serving; SIGTERM A; at once
+    a new hub is spawned (a resume, a revive). A, finishing its exit, wrote
+    `stopped` AFTER `spawn_hub` had cleared it, so the successor ran marked
+    «stopped» and its later crash was never revived. A records its stop only
+    while hub.json still names A."""
+    import httpx
+    from collab.server.session import spawn_hub
+    hub = _hub(cfg)
+    hub.send_signal(signal.SIGTERM)
+    successor = spawn_hub(cfg, {**os.environ, "COLLAB_HOME": cfg.home}, cfg.dir / "hub.log")
+    try:
+        assert hub.wait(timeout=20) == 0
+        deadline = time.monotonic() + 30          # the successor waits out A's lock, then serves
+        now = HubConfig.load(cfg.session_id, cfg.home)
+        while time.monotonic() < deadline and not (now.pid == successor and now.ready_pid == successor):
+            time.sleep(0.2)
+            now = HubConfig.load(cfg.session_id, cfg.home)
+        assert now.pid == successor and now.ready_pid == successor, "the successor never served"
+        assert now.stopped is None, "the old hub marked the new one stopped"
+        os.kill(successor, signal.SIGKILL)       # its crash must be revived
+        os.waitpid(successor, 0)
+        assert len(_revived(cfg, monkeypatch)) == 1
+    finally:
+        with contextlib.suppress(ProcessLookupError, ChildProcessError):
+            os.kill(successor, signal.SIGKILL)
+            os.waitpid(successor, 0)
+
+
+def test_a_hub_started_without_spawn_hub_clears_an_old_record(cfg, monkeypatch):
+    """Review C17: started directly, by an older collab, or winning the race
+    against the parent's clear, a hub kept the old «stopped» record on its
+    whole-object save — and a crash of it was never revived."""
+    from collab.server.session import update_fields
+    update_fields(cfg.dir, stopped={"at": 1.0, "why": "signal"})
+    hub = _hub(cfg)
+    try:
+        assert HubConfig.load(cfg.session_id, cfg.home).stopped is None
+    finally:
+        hub.send_signal(signal.SIGKILL)
+        hub.wait(timeout=20)
+    assert HubConfig.load(cfg.session_id, cfg.home).stopped is None
+    assert len(_revived(cfg, monkeypatch)) == 1, "a crash of a running hub must be revived"
+
+
+def test_a_second_signal_during_the_clean_up_does_not_cut_it_short(cfg, tmp_path):
+    """Review H8: `_graceful_stop` stayed installed through `finally`, so a
+    second SIGTERM there raised out of the clean-up and left the tunnel child
+    running. Here the second signal lands inside `registry.stop()`; the rest of
+    the clean-up — the supervisor, the store — still runs, and the hub exits 0."""
+    done = tmp_path / "cleaned"
+    script = (
+        "import os, signal\n"
+        "real = h.RegistryHeartbeat.stop\n"
+        "def stop(self):\n"
+        "    os.kill(os.getpid(), signal.SIGTERM)\n"
+        "    return real(self)\n"
+        "h.RegistryHeartbeat.stop = stop\n"
+        "from collab.server import store as st\n"
+        "close = st.Store.close\n"
+        "def closed(self):\n"
+        f"    open({str(done)!r}, 'w').write('yes')\n"
+        "    return close(self)\n"
+        "st.Store.close = closed\n")
+    hub = _hub(cfg, script)
+    hub.send_signal(signal.SIGTERM)
+    assert hub.wait(timeout=30) == 0, "a second signal cut the clean-up short"
+    assert done.exists(), "the store was never closed"
+    assert HubConfig.load(cfg.session_id, cfg.home).stopped["why"] == "signal"
