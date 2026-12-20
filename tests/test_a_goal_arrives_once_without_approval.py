@@ -439,6 +439,10 @@ def test_a_policy_refusal_is_reported_with_its_own_reason(profile, monkeypatch):
     assert seen == ["denied: this machine does not take goals"]
 
 
+#: What the hub's goal record says while this agent holds g_1.
+HELD_HERE = {"holder": "p_ann", "assignment": {"generation": 1, "assignee": "p_ann", "state": "active"}}
+
+
 def _revise(daemon, *, revision=2, body=None, target=None, seq=20):
     op = {"op_id": schema.new_op_id(), "kind": "goal.revise", "session": "s_goal",
           "body": {"goal_id": "g_1", **(body or {})}, "expected_revision": revision - 1,
@@ -460,7 +464,7 @@ async def test_a_revise_that_omits_its_target_supersedes_the_pending_revision(da
     await _noted(daemon, _goal(daemon, objective="OLD objective"))
     await _noted(daemon, _revise(daemon, body={"acceptance": ["new check"]}))
     monkeypatch.setattr(HubClient, "goal", lambda self, goal_id: {
-        "revision": 2, "objective": "NEW objective", "acceptance": ["new check"]})
+        "revision": 2, "objective": "NEW objective", "acceptance": ["new check"], **HELD_HERE})
     monkeypatch.setattr("collab.routes.options", lambda p: {})
     box = goal_delivery.Deliveries(daemon.profile.dir)
     assert box.get("g_1", 1)["state"] == "cancelled"
@@ -476,7 +480,7 @@ async def test_a_revise_of_a_delivered_goal_is_typed_so_the_holder_learns_it_cha
     await _turn(daemon)
     await _noted(daemon, _revise(daemon, body={"objective": "changed"}))
     monkeypatch.setattr(HubClient, "goal", lambda self, goal_id: {
-        "revision": 2, "objective": "changed", "acceptance": ["q3 totals unchanged"]})
+        "revision": 2, "objective": "changed", "acceptance": ["q3 totals unchanged"], **HELD_HERE})
     monkeypatch.setattr("collab.routes.options", lambda p: {})
     assert await _turn(daemon)
     assert len(daemon.typed) == 2 and "revision 2" in daemon.typed[1]
@@ -498,6 +502,76 @@ def test_a_revise_that_moves_the_goal_to_someone_else_stops_the_pending_one(daem
     daemon._note_goal(_goal(daemon))
     daemon._note_goal(_revise(daemon, target={"participant": "p_bob"}))
     assert goal_delivery.Deliveries(daemon.profile.dir).get("g_1", 1)["state"] == "cancelled"
+
+
+def _released(daemon, *, issuer="p_ann", seq=15):
+    op = {"op_id": schema.new_op_id(), "kind": "goal.release", "session": "s_goal",
+          "body": {"goal_id": "g_1", "revision": 1}}
+    return Envelope(kind=KIND_OP, sender="ann", sender_id=issuer, seq=seq,
+                    body={"op": op, "issuer": issuer,
+                          "outcome": {"result": "released", "goal_id": "g_1", "revision": 1,
+                                      "generation": 1}})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("away", ["released", "retargeted"])
+async def test_a_target_less_revise_after_letting_go_is_not_ours(daemon, monkeypatch, away):
+    """F3: «held here» meant «has a row here». Released here, or revised to
+    bob, the goal still had rows, so the next revise that named no target was
+    taken for ours – acknowledged as stored, and typed – though the hub had
+    it assigned elsewhere or to nobody."""
+    from collab.client.hub_client import HubClient
+    asked = []
+    monkeypatch.setattr(HubClient, "goal", lambda self, goal_id: asked.append(goal_id))
+    await _noted(daemon, _goal(daemon))
+    await _turn(daemon)
+    await _noted(daemon, _released(daemon) if away == "released"
+                 else _revise(daemon, target={"participant": "p_bob"}))
+    await _noted(daemon, _revise(daemon, revision=3, body={"objective": "for whoever holds it"}, seq=30))
+    box = goal_delivery.Deliveries(daemon.profile.dir)
+    assert box.get("g_1", 3) is None and daemon.stored == [("g_1", 1)], "taken for ours"
+    assert not await _turn(daemon) and len(daemon.typed) == 1 and asked == []
+
+
+@pytest.mark.asyncio
+async def test_a_release_by_somebody_else_ends_nothing_here(daemon):
+    await _noted(daemon, _goal(daemon))
+    await _noted(daemon, _released(daemon, issuer="p_bob"))
+    assert goal_delivery.Deliveries(daemon.profile.dir).holding("g_1")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("record, ours", [
+    (HELD_HERE, True),
+    ({"holder": "p_ann", "assignment": {"generation": 1, "assignee": "p_ann", "state": "released"}},
+     False),
+    ({"holder": "p_bob", "assignment": {"generation": 2, "assignee": "p_bob", "state": "active"}},
+     False),
+    ({"holder": "p_hal", "assignment": None}, False),
+])
+async def test_a_target_less_revise_is_acknowledged_and_typed_only_once_the_hub_says_it_is_held_here(
+        daemon, monkeypatch, record, ours):
+    """F3: decided BEFORE `goal.ack stored`. The revise is noted to confirm;
+    the hub's record is read before typing, and only a record whose ACTIVE
+    assignment is this agent acknowledges it and types it. A released
+    assignment still names its holder – the hub keeps it to recognise late
+    reports – so `holder` alone would have said yes."""
+    from collab.client.hub_client import HubClient
+    await _noted(daemon, _goal(daemon))
+    await _turn(daemon)
+    await _noted(daemon, _revise(daemon, body={"objective": "changed"}))
+    assert daemon.stored == [("g_1", 1)], "acknowledged as stored before the hub was asked"
+    monkeypatch.setattr(HubClient, "goal", lambda self, goal_id: {
+        "revision": 2, "objective": "changed", "acceptance": [], **record})
+    monkeypatch.setattr("collab.routes.options", lambda p: {})
+    assert bool(await _turn(daemon)) is ours
+    await daemon._goal_notes_drained()
+    box = goal_delivery.Deliveries(daemon.profile.dir)
+    if ours:
+        assert daemon.stored == [("g_1", 1), ("g_1", 2)] and len(daemon.typed) == 2
+    else:
+        assert daemon.stored == [("g_1", 1)] and len(daemon.typed) == 1
+        assert box.get("g_1", 2)["state"] == "cancelled" and not box.holding("g_1")
 
 
 @pytest.mark.asyncio

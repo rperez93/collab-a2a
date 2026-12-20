@@ -82,6 +82,10 @@ class Deliveries:
                        " state TEXT NOT NULL, reason TEXT NOT NULL DEFAULT '', updated_at REAL NOT NULL,"
                        " PRIMARY KEY (goal_id, revision))")
             db.execute("CREATE TABLE IF NOT EXISTS cancelled (goal_id TEXT PRIMARY KEY, at REAL NOT NULL)")
+            # Goals this agent has LET GO of – released, or revised to somebody
+            # else (F3). A revise that names no target is ours only while the
+            # goal is not in here; one addressed to us by name takes it back.
+            db.execute("CREATE TABLE IF NOT EXISTS let_go (goal_id TEXT PRIMARY KEY, at REAL NOT NULL)")
             yield db
             db.execute("COMMIT")
         except BaseException:
@@ -93,13 +97,21 @@ class Deliveries:
 
     def note(self, *, goal_id: str, revision: int, handle: str, generation: int, seq: int,
              issuer: str, intake: dict[str, Any], objective: str, checks: list[str],
-             state: str = "pending", fetch: bool = False) -> bool:
+             state: str = "pending", fetch: bool = False, confirm: bool = False) -> bool:
         """A goal for us arrived. True if it is new. A later revision of the
-        same goal supersedes an earlier one that was never typed."""
+        same goal supersedes an earlier one that was never typed.
+
+        `confirm`: ours only if the hub's record says we hold it – a revise
+        that named no target. Not a claim; checked when the record is read
+        (`resolve_brief`), and acknowledged only then. Anything else addressed
+        to us is a claim, and undoes an earlier letting go."""
         brief = json.dumps({"objective": objective, "acceptance": list(checks),
-                            **({"fetch": True} if fetch else {})})
+                            **({"fetch": True} if fetch else {}),
+                            **({"confirm": True} if confirm else {})})
         now = time.time()
         with self._db() as db:
+            if not confirm:
+                db.execute("DELETE FROM let_go WHERE goal_id=?", (goal_id,))
             if db.execute("SELECT 1 FROM goals WHERE goal_id=? AND revision=?",
                           (goal_id, revision)).fetchone():
                 return False
@@ -114,6 +126,23 @@ class Deliveries:
                        (goal_id, revision, handle, generation, seq, issuer,
                         json.dumps(intake), brief, state, reason, now))
             return state in ("pending", "unsupported", "refused")
+
+    def let_go(self, goal_id: str, reason: str) -> None:
+        """This agent no longer holds `goal_id`: what is pending here is not
+        typed, and a later revise that names no target is not ours."""
+        now = time.time()
+        with self._db() as db:
+            db.execute("INSERT OR REPLACE INTO let_go VALUES (?,?)", (goal_id, now))
+            db.execute("UPDATE goals SET state='cancelled', reason=?, updated_at=? WHERE goal_id=?"
+                       " AND state='pending'", (reason[:200], now, goal_id))
+
+    def holding(self, goal_id: str) -> bool:
+        """Was this goal last addressed to us, and not let go since?"""
+        with self._db() as db:
+            if db.execute("SELECT 1 FROM let_go WHERE goal_id=?", (goal_id,)).fetchone():
+                return False
+            return db.execute("SELECT 1 FROM goals WHERE goal_id=? LIMIT 1",
+                              (goal_id,)).fetchone() is not None
 
     def latest(self, goal_id: str) -> dict[str, Any] | None:
         with self._db() as db:
@@ -280,6 +309,14 @@ def from_event(profile: Any, env: Any, outcome: Any = None) -> bool:
         if goal_id and box.path.exists():
             box.cancel(goal_id)
         return False
+    if kind == "goal.release" and result.get("result") == "released":
+        # OUR OWN RELEASE ENDS OUR CLAIM (F3): nothing pending is typed, and
+        # a later revise that names no target is not taken for ours.
+        goal_id = str((op.get("body") or {}).get("goal_id") or result.get("goal_id") or "")
+        if goal_id and box.path.exists() \
+                and str(body.get("issuer") or "") == str(getattr(profile, "participant_id", "")):
+            box.let_go(goal_id, "released here before it was typed")
+        return False
     if kind not in ("goal.set", "goal.revise") or result.get("result") != "committed":
         return False
     target = op.get("target") if isinstance(op.get("target"), dict) else {}
@@ -288,17 +325,30 @@ def from_event(profile: Any, env: Any, outcome: Any = None) -> bool:
     revision = int(result.get("revision") or 1)
     revise = kind == "goal.revise"
     held = box.latest(goal_id) if revise and goal_id and box.path.exists() else None
+    confirm = False
     if revise and not target and held is not None:
         # A REVISE THAT DOES NOT RESTATE ITS TARGET — the schema's default — of
         # a goal held HERE is ours (review C7). It used to fail the
         # participant check below, so a still-pending older revision was
         # typed later with its old objective, and a delivered one was never
         # followed by the change.
+        # BUT ONLY WHILE WE HOLD IT (F3). A goal released here, or revised to
+        # somebody else, still has rows here, and «held here» used to mean
+        # «has a row here»: the next target-less revise was taken for ours,
+        # acknowledged as stored and typed, though the hub had it assigned
+        # elsewhere. Let go of → not ours. Otherwise ours to CONFIRM: the
+        # hub's record names the holder, read before anything is typed or
+        # acknowledged (`resolve_brief`).
+        if not box.holding(goal_id):
+            return False
         target = {"participant": getattr(profile, "participant_id", None)}
+        confirm = True
     if target.get("participant") != getattr(profile, "participant_id", None):
         if revise and held is not None and box.path.exists():
-            # Revised AWAY from us: what is still pending here is not ours now.
+            # Revised AWAY from us: what is still pending here is not ours
+            # now, nor is a later revise that does not name us.
             box.supersede(goal_id, revision)
+            box.let_go(goal_id, "revised to another participant before it was typed")
         return False
     intake = op.get("intake")
     if not isinstance(intake, dict):
@@ -341,12 +391,17 @@ def from_event(profile: Any, env: Any, outcome: Any = None) -> bool:
                     fetch=bool(goal.get("fetch"))):
             return "other_thread"
         return False
-    return "stored" if box.note(goal_id=goal_id, revision=revision,
-                    handle=str(target.get("thread")), generation=int(target.get("generation") or 0),
-                    seq=int(getattr(env, "seq", 0) or 0), issuer=str(body.get("issuer") or ""),
-                    intake=intake, objective=str(goal.get("objective") or ""),
-                    checks=[str(c) for c in goal.get("acceptance") or []],
-                    fetch=bool(goal.get("fetch"))) else False
+    noted = box.note(goal_id=goal_id, revision=revision,
+                     handle=str(target.get("thread")), generation=int(target.get("generation") or 0),
+                     seq=int(getattr(env, "seq", 0) or 0), issuer=str(body.get("issuer") or ""),
+                     intake=intake, objective=str(goal.get("objective") or ""),
+                     checks=[str(c) for c in goal.get("acceptance") or []],
+                     fetch=bool(goal.get("fetch")), confirm=confirm)
+    if not noted:
+        return False
+    # «to_confirm» is acknowledged by `resolve_brief`, once the hub's record
+    # has said the goal is held here; «stored», now.
+    return "to_confirm" if confirm else "stored"
 
 
 def resolve_brief(profile: Any, row: dict[str, Any]) -> dict[str, Any] | None:
@@ -366,10 +421,33 @@ def resolve_brief(profile: Any, row: dict[str, Any]) -> dict[str, Any] | None:
         box.move(row["goal_id"], row["revision"], frm="pending", to="cancelled",
                  reason="superseded by a later revision before it was typed")
         return None
+    if not holds(record, str(getattr(profile, "participant_id", ""))):
+        # THE HUB SAYS SOMEBODY ELSE HOLDS IT (F3): released here, given to
+        # another, or never ours. Not typed, not acknowledged, and a later
+        # target-less revise is not taken for ours either.
+        box.let_go(row["goal_id"], "not held here by the hub's record; not typed")
+        return None
     objective = str(record.get("objective") or "")
     checks = [str(c) for c in record.get("acceptance") or []]
     box.set_brief(row["goal_id"], row["revision"], objective, checks)
+    if brief.get("confirm"):
+        ack_stored(profile, row["goal_id"], int(row["revision"]))
     return {**row, "brief": json.dumps({"objective": objective, "acceptance": checks})}
+
+
+def holds(record: dict[str, Any], participant_id: str) -> bool:
+    """Does the hub's goal record name `participant_id` as its CURRENT holder?
+
+    The active assignment's assignee when there is an assignment – `holder`
+    alone is not enough, since the hub keeps naming a holder that RELEASED
+    the goal, so its late reports are known for a former holder's.
+    """
+    if not participant_id:
+        return False
+    held = record.get("assignment")
+    if isinstance(held, dict):
+        return held.get("assignee") == participant_id and held.get("state") == "active"
+    return record.get("holder") == participant_id
 
 
 def ack_stored(profile: Any, goal_id: str, revision: int) -> None:
