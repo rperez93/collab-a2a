@@ -833,7 +833,9 @@ positional arguments:
     claim               handle a request that is open to claim
     ask                 ask the requester a question (handler only)
     answer              answer a question about your request
-    ready               settle the brief and commit the goal (handler only)
+    ready               mark the request ready with the brief it settled
+                        (handler only); `collab goal set --intake ID` then
+                        commits the goal
     cancel              withdraw a request
 
 options:

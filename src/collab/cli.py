@@ -9874,7 +9874,8 @@ def build_parser() -> argparse.ArgumentParser:
     ik_answer.add_argument("id")
     ik_answer.add_argument("question_id")
     ik_answer.add_argument("text")
-    ik_ready = iks.add_parser("ready", help="settle the brief and commit the goal (handler only)")
+    ik_ready = iks.add_parser("ready", help="mark the request ready with the brief it settled (handler only);"
+                                              " `collab goal set --intake ID` then commits the goal")
     ik_ready.add_argument("id")
     ik_ready.add_argument("--objective", required=True, help="what is to be done")
     ik_ready.add_argument("--check", action="append", default=[],
