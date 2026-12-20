@@ -43,7 +43,20 @@ from typing import Any, Iterator
 OBJECTIVE_MAX = 1200
 CHECK_MAX = 300
 
-STATES = ("pending", "typing", "delivered", "refused", "cancelled", "uncertain", "unsupported")
+STATES = ("pending", "typing", "delivered", "refused", "cancelled", "uncertain", "unsupported",
+          "held")
+
+#: How long a goal is offered to a pane that does not hold its agent before it
+#: is HELD (F13). «Not now» – copy mode, a pager, a shell in front while the
+#: agent runs a command – passes in seconds; an agent that has exited back to
+#: its shell does not, and the goal went pending → typing → pending every 15 s
+#: for ever, reported to nobody. 40 tries is ten minutes at the 15 s floor
+#: between wakes; 15 minutes bounds it when wakes are further apart.
+HOLD_AFTER_TRIES = 40
+HOLD_AFTER_SECONDS = 15 * 60
+
+#: The class a held goal is reported stopped under.
+AGENT_ABSENT = "agent_absent"
 
 #: What a goal for an agent with no bindable thread is reported as — the
 #: `note` of `goal.progress` stage `stopped`; free text in the schema, so no
@@ -86,6 +99,10 @@ class Deliveries:
             # else (F3). A revise that names no target is ours only while the
             # goal is not in here; one addressed to us by name takes it back.
             db.execute("CREATE TABLE IF NOT EXISTS let_go (goal_id TEXT PRIMARY KEY, at REAL NOT NULL)")
+            # Tries that typed nothing, per row (F13).
+            db.execute("CREATE TABLE IF NOT EXISTS tries (goal_id TEXT NOT NULL, revision INTEGER"
+                       " NOT NULL, count INTEGER NOT NULL, first_at REAL NOT NULL,"
+                       " PRIMARY KEY (goal_id, revision))")
             yield db
             db.execute("COMMIT")
         except BaseException:
@@ -230,6 +247,26 @@ class Deliveries:
                               " goal_id=? AND revision=? AND state='pending'",
                               (now, goal_id, revision))
             return "" if done.rowcount == 1 else "no longer pending"
+
+    def not_typed(self, goal_id: str, revision: int, outcome: str, *,
+                  now: float | None = None) -> bool:
+        """A try that provably typed nothing: back to `pending` – or, past
+        `HOLD_AFTER_TRIES` or `HOLD_AFTER_SECONDS` since the first such try,
+        `held`. True when it was held now."""
+        now = time.time() if now is None else now
+        with self._db() as db:
+            db.execute("INSERT INTO tries VALUES (?,?,1,?) ON CONFLICT(goal_id, revision)"
+                       " DO UPDATE SET count=count+1", (goal_id, revision, now))
+            count, first = db.execute("SELECT count, first_at FROM tries WHERE goal_id=? AND"
+                                      " revision=?", (goal_id, revision)).fetchone()
+            hold = count >= HOLD_AFTER_TRIES or now - first >= HOLD_AFTER_SECONDS
+            reason = (f"not typed {count} time(s) over {int(now - first) // 60} min ({outcome}): the "
+                      "pane does not hold the agent; held – `collab goal retype` types it once "
+                      "the agent is back") if hold else f"not sent ({outcome}); tried again"
+            done = db.execute("UPDATE goals SET state=?, reason=?, updated_at=? WHERE goal_id=?"
+                              " AND revision=? AND state='typing'",
+                              ("held" if hold else "pending", reason, now, goal_id, revision))
+            return hold and done.rowcount == 1
 
     def recover(self) -> list[str]:
         """At start: whatever a dead process left `typing` is `uncertain` —
@@ -559,7 +596,8 @@ class NotHeld(RuntimeError):
     """Said to the person: nothing of theirs to decide here."""
 
 
-def _uncertain_row(profile: Any, goal_id: str, revision: int | None) -> dict[str, Any]:
+def _uncertain_row(profile: Any, goal_id: str, revision: int | None,
+                   states: tuple[str, ...] = ("uncertain",)) -> dict[str, Any]:
     box = Deliveries(profile.dir)
     if not box.path.exists():
         raise NotHeld(f"no goal delivery of yours here named {goal_id}")
@@ -571,7 +609,7 @@ def _uncertain_row(profile: Any, goal_id: str, revision: int | None) -> dict[str
     if not rows:
         raise NotHeld(f"no goal delivery of yours here named {goal_id}")
     row = rows[0]
-    if row["state"] != "uncertain":
+    if row["state"] not in states:
         # WITH ITS REASON (F10): «cancelled» alone did not say whether the goal
         # was withdrawn or replaced, and so whether there is a newer one to read.
         why = f" ({row['reason']})" if row.get("reason") else ""
@@ -588,7 +626,8 @@ def retype(profile: Any, goal_id: str, revision: int | None = None) -> dict[str,
     already be in the agent's thread, and only the agent can say it is not.
     Back to `pending`; the daemon revalidates the binding and types it.
     """
-    row = _uncertain_row(profile, goal_id, revision)
+    # HELD too (F13): never typed, so typing it again cannot type it twice.
+    row = _uncertain_row(profile, goal_id, revision, ("uncertain", "held"))
     box = Deliveries(profile.dir)
     with box._db() as db:
         newer = db.execute("SELECT MAX(revision) FROM goals WHERE goal_id=?", (goal_id,)).fetchone()[0]
@@ -600,7 +639,7 @@ def retype(profile: Any, goal_id: str, revision: int | None = None) -> dict[str,
     if why:
         # A RETYPE OF WHAT IS NO LONGER THE GOAL (F10) is refused, saying why.
         raise NotHeld(f"{goal_id} revision {row['revision']} is not typed again: {why}")
-    if not box.move(row["goal_id"], row["revision"], frm="uncertain", to="pending",
+    if not box.move(row["goal_id"], row["revision"], frm=row["state"], to="pending",
                     reason="the holder said it never arrived; typed again"):
         raise NotHeld(f"{goal_id} revision {row['revision']} changed meanwhile; nothing was done")
     return {"goal_id": row["goal_id"], "revision": row["revision"], "state": "pending"}
@@ -624,7 +663,8 @@ def figures(profile: Any) -> dict[str, Any]:
     words. Read-only: creates nothing where there is no delivery store.
     """
     path = Path(profile.dir) / "goal-deliveries.db"
-    empty = {"pending": 0, "delivered": 0, "uncertain": [], "unsupported": [], "refused": 0}
+    empty = {"pending": 0, "delivered": 0, "uncertain": [], "unsupported": [], "held": [],
+             "refused": 0}
     if not path.exists():
         return empty
     try:
@@ -637,9 +677,9 @@ def figures(profile: Any) -> dict[str, Any]:
         return empty
     finally:
         db.close()
-    out = dict(empty, uncertain=[], unsupported=[])
+    out = dict(empty, uncertain=[], unsupported=[], held=[])
     for goal_id, revision, state in rows:
-        if state in ("uncertain", "unsupported"):
+        if state in ("uncertain", "unsupported", "held"):
             out[state].append({"goal_id": goal_id, "revision": revision})
         elif state in ("pending", "delivered", "refused"):
             out[state] += 1

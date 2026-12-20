@@ -736,10 +736,19 @@ class Daemon:
                     # stopped before any keystroke (no pane, another process in
                     # it, no thread, no codex). Pending again; the next attempt
                     # revalidates the binding first, so a pane that is gone for
-                    # good is refused as stale rather than retried for ever.
-                    await asyncio.to_thread(box.move, row["goal_id"], row["revision"],
-                                            frm="typing", to="pending",
-                                            reason=f"not sent ({outcome}); tried again")
+                    # good is refused as stale. An agent back at its SHELL is
+                    # neither: the pane and process are the bound ones, so the
+                    # goal was offered every 15 s for ever (F13). Past the
+                    # bound it is held, and reported stopped once.
+                    if await asyncio.to_thread(box.not_typed, row["goal_id"], row["revision"],
+                                               outcome):
+                        from .goal_delivery import AGENT_ABSENT
+                        with contextlib.suppress(Exception):
+                            await asyncio.to_thread(
+                                self._report_goal_refused, row, AGENT_ABSENT,
+                                "the agent's pane has not held the agent for every try "
+                                "since; held here, typed when its holder says `collab goal "
+                                "retype`")
                 else:
                     await asyncio.to_thread(
                         box.move, row["goal_id"], row["revision"], frm="typing", to="uncertain",

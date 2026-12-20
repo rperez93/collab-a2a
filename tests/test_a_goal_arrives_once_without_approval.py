@@ -387,7 +387,7 @@ async def test_the_holder_can_say_an_uncertain_goal_did_arrive(daemon):
 def test_the_figures_create_nothing_where_no_goal_was_ever_delivered(profile):
     before = sorted(p.name for p in profile.dir.iterdir())
     assert goal_delivery.figures(profile) == {"pending": 0, "delivered": 0, "uncertain": [],
-                                              "unsupported": [], "refused": 0}
+                                              "unsupported": [], "held": [], "refused": 0}
     assert sorted(p.name for p in profile.dir.iterdir()) == before
 
 
@@ -660,3 +660,45 @@ async def test_a_record_that_cannot_be_read_never_holds_the_goals_behind_it(
     assert state == ("refused" if ends else "pending")
     assert (("g_1", f"unreadable_{fault if fault != 'bad_record' else 'malformed'}")
             in daemon.reported) is reported
+
+
+# -- F13: an agent back at its shell holds the goal, reported once ------------------
+
+@pytest.mark.asyncio
+async def test_a_goal_offered_to_an_agent_back_at_its_shell_is_held_and_reported_once(
+        daemon, monkeypatch):
+    """F13: «not now» (the bound pane showing its shell) put the goal back to
+    pending, and it was offered every 15 s for ever, reported to nobody.
+    Past the bound it is HELD – not typed, not dropped – and reported
+    `goal.progress stopped` as `agent_absent`, once; `collab goal retype`
+    puts it back once the agent has returned."""
+    monkeypatch.setattr(goal_delivery, "HOLD_AFTER_TRIES", 3)
+
+    async def shell_in_front(batch, reminder):
+        daemon._wake_outcome = "not_now"
+
+    daemon._wake = shell_in_front
+    await _noted(daemon, _goal(daemon))
+    box = goal_delivery.Deliveries(daemon.profile.dir)
+    for n in range(3):
+        assert await _turn(daemon), f"try {n + 1} was not made"
+    assert box.get("g_1", 1)["state"] == "held"
+    assert daemon.reported == [("g_1", "agent_absent")]
+    assert not await _turn(daemon) and daemon.reported == [("g_1", "agent_absent")], \
+        "offered or reported again after it was held"
+    assert goal_delivery.figures(daemon.profile)["held"] == [{"goal_id": "g_1", "revision": 1}]
+    with pytest.raises(goal_delivery.NotHeld):
+        goal_delivery.received(daemon.profile, "g_1")
+    assert goal_delivery.retype(daemon.profile, "g_1")["state"] == "pending"
+
+
+def test_a_goal_is_held_after_the_time_bound_even_with_few_tries(tmp_path):
+    box = goal_delivery.Deliveries(tmp_path)
+    box.note(goal_id="g_1", revision=1, handle="th", generation=1, seq=1, issuer="p_hal",
+             intake={"id": "in_1"}, objective="x", checks=[])
+    assert box.begin_typing("g_1", 1) == ""
+    assert not box.not_typed("g_1", 1, "not_now", now=1000.0)
+    assert box.get("g_1", 1)["state"] == "pending"
+    assert box.begin_typing("g_1", 1) == ""
+    assert box.not_typed("g_1", 1, "not_now", now=1000.0 + goal_delivery.HOLD_AFTER_SECONDS)
+    assert box.get("g_1", 1)["state"] == "held"
