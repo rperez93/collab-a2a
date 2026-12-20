@@ -15,8 +15,10 @@ the mark lives here, never at the hub). Fetched once when the dashboard opens,
 OFF the UI thread (`start_hub_fetch`); when it closes, the mark moves to the
 `complete_to_seq` of that answer – what was shown, never further and never
 back (`memory_cli.mark_visit`). An older hub without the route, a hub that
-cannot be reached, or a mark the hub does not hold yet: no record lines at all,
-rather than a «nothing happened» nobody said.
+cannot be reached, or a mark the hub does not hold yet: «not read (hub did not
+answer)» – never zeros that mean «unknown». Read and empty: «nothing new». A
+first visit (no mark yet) shows no record lines: the whole record is not
+«since» anything.
 """
 from __future__ import annotations
 
@@ -46,6 +48,8 @@ class Recap:
     record: dict[str, int] | None = None
     record_from: int | None = None
     record_to: int | None = None
+    #: The record was asked for and could not be read.
+    record_failed: bool = False
 
 
 #: The longest record label drawn; the hub's are a fixed vocabulary well under it.
@@ -83,9 +87,10 @@ def start_hub_fetch(tui) -> None:
 
     def go() -> None:
         found = fetch_record(profile)
-        if found is None:
-            return
         base = dash.recap if isinstance(dash.recap, Recap) else Recap(None, None)
+        if found is None:
+            dash.recap = dataclasses.replace(base, record_failed=True)
+            return
         dash.recap = dataclasses.replace(base, record=found["counts"], record_from=found["from"],
                                          record_to=found["to"])
 
@@ -170,11 +175,13 @@ def render(ctx: Context, width: int, height: int) -> list[Line]:
     lines: list[Line] = [(f"since {when}", "accent")]
     shown = [(f"{n} {name}", "bad" if name == "failed" else "text") for name, n in rc.counts.items() if n]
     lines += shown or [("nothing new", "dim")]
-    if rc.record is not None and rc.record_from:
+    if rc.record_failed:
+        lines.append(("on the session's record: not read (hub did not answer)", "dim"))
+    elif rc.record is not None and rc.record_from:
         record = _record_words(rc)
         lines.append(("on the session's record:", "accent"))
         lines += [(text, "bad" if "fail" in text or "blocked" in text else "text") for text in record] \
-            or [("nothing recorded", "dim")]
+            or [("nothing new", "dim")]
     if rc.truncated:
         lines.append((f"(at least: only the last {MAX_EVENTS} events were read)", "dim"))
     return lines

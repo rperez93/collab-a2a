@@ -110,15 +110,45 @@ def test_a_first_visit_draws_no_record_since_the_beginning(hub):
     assert "on the session's record:" not in lines, lines
 
 
-def test_an_older_or_silent_hub_draws_no_record_lines(hub, monkeypatch):
+def test_an_older_or_silent_hub_is_said_as_not_read_never_as_nothing(hub, monkeypatch):
     from collab.client import hub_client
     ann = hub["profile"]("ann")
     memory_cli.mark_visit(ann, 1)
     monkeypatch.setattr(hub_client.HubClient, "memory_summary",
                         lambda self, scope="session": (_ for _ in ()).throw(hub_client.HubError("summary failed (404)")))
     assert S.fetch_record(ann) is None
-    lines = [t for t, _ in S.render(_ctx(S.Recap(1, None, {"messages": 2})), 80, 20)]
-    assert "on the session's record:" not in lines and "nothing recorded" not in lines
+    lines = [t for t, _ in S.render(_ctx(S.Recap(1, None, {"messages": 2}, record_failed=True)), 80, 20)]
+    assert "on the session's record: not read (hub did not answer)" in lines, lines
+    assert "nothing new" not in " ".join(lines[1:]).replace("2 messages", "")
+
+
+def test_a_record_read_and_empty_is_nothing_new(hub):
+    ann = hub["profile"]("ann")
+    memory_cli.mark_visit(ann, hub["committed"]())
+    found = S.fetch_record(ann)
+    assert found is not None and found["counts"] == {}
+    rc = S.Recap(1, None, {}, record=found["counts"], record_from=found["from"], record_to=found["to"])
+    lines = [t for t, _ in S.render(_ctx(rc), 80, 20)]
+    assert lines[-2:] == ["on the session's record:", "nothing new"], lines
+
+
+def test_the_fetch_marks_a_failure_on_the_recap(tmp_path, monkeypatch):
+    """The thread that reads the record says so when it could not: the recap is replaced
+    with `record_failed`, so the panel says «not read», never leaves it blank."""
+    monkeypatch.setattr(S, "fetch_record", lambda profile: None)
+
+    class Model:
+        profile = type("P", (), {"url": "http://127.0.0.1:1", "token": "t"})()
+
+    class Tui:
+        model = Model()
+        dash = type("D", (), {"recap": S.Recap(1, None, {})})()
+    tui = Tui()
+    S.start_hub_fetch(tui)
+    deadline = time.monotonic() + 5
+    while not tui.dash.recap.record_failed and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert tui.dash.recap.record_failed
 
 
 @pytest.mark.parametrize("size", [(80, 24), (40, 12)])
