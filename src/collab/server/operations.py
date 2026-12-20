@@ -625,12 +625,10 @@ def install(app, hub, store, session_id: str, require) -> None:
                 if not decision:
                     raise Refused(403, decision.code, decision.reason)
 
-            def may_verify(row) -> None:
-                import json as _json
-                record = _json.loads(row["record"])
-                owner = (record.get("target") or {}).get("participant") or record.get("issuer")
+            def may_verify(row, holder: str) -> None:
+                # `holder` is `goals.owner`'s answer, the one owner rule.
                 decision = allowed("task.verify", actor, decided,
-                                   {"owner_id": owner or "", "reporter_id": row["reported_by"]})
+                                   {"owner_id": holder or "", "reporter_id": row["reported_by"]})
                 if not decision:
                     raise Refused(403, decision.code, decision.reason)
 

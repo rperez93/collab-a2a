@@ -273,3 +273,36 @@ def test_a_released_goal_may_be_given_back_to_its_former_holder(client, team):
     noted = _ok(_send(client, team["bob"], _op("goal.progress",
                                                {"goal_id": goal, "revision": 2, "stage": "working"})))
     assert noted["result"] == "noted"
+
+
+# --- review H13: a goal is held by a participant, and only its holder reports ---
+
+def test_a_machine_only_target_cannot_take_a_held_goal(client, team):
+    """It used to replace the record's target, skip the release rule, lock the
+    holder out (`not_target` on its own release) and let the ISSUER report the
+    goal done."""
+    goal = _assign(client, team, "bob")
+    taken = _send(client, team["cal"], _op("goal.revise", {"goal_id": goal, "objective": "B"},
+                                           expected_revision=1,
+                                           target={"machine": "m_00000000000000aa"}))
+    _refused(taken, 400, "target_needs_participant")
+    _refused(_send(client, team["ann"], _op("goal.complete", {
+        "goal_id": goal, "revision": 1,
+        "evidence": [{"id": "e1", "kind": "test", "result": "passed"}]})), 403, "not_target")
+    assert _ok(_send(client, team["bob"], _op("goal.release", {"goal_id": goal, "revision": 1})))[
+        "result"] == "released"
+
+
+def test_a_goal_set_with_a_machine_only_target_is_refused(client, team):
+    _refused(_send(client, team["ann"], _op("goal.set", {"objective": "x"},
+                                            target={"machine": "m_00000000000000aa"})),
+             400, "target_needs_participant")
+
+
+def test_the_holder_is_the_assignment_not_the_record(client, team):
+    """GET /goals/{id} names the holder by the same rule the report check uses."""
+    goal = _assign(client, team, "bob")
+    _ok(_send(client, team["bob"], _op("goal.release", {"goal_id": goal, "revision": 1})))
+    _ok(_move(client, team, goal, 1, "cal"))
+    seen = client.get(f"/ext/collab/v1/goals/{goal}", headers=_headers(team["ann"]["token"])).json()
+    assert seen["goal"]["holder"] == team["cal"]["id"]

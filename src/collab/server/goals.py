@@ -184,6 +184,13 @@ def _commit(db, goal_id: str, revision: int, state: str, record: dict[str, Any],
 def _check_target(db: sqlite3.Connection, op: dict[str, Any]) -> None:
     """A goal aimed at somebody who cannot receive it is refused, not stored:
     nobody would ever report on it, and it would sit «active» for ever."""
+    if "target" in op and not (op.get("target") or {}).get("participant"):
+        # A GOAL IS HELD BY A PARTICIPANT (review H13). A machine-only target
+        # used to replace the record's target, skip the release rule, and
+        # leave `owner` to fall back to the ISSUER — who could then report the
+        # goal done while its real holder was refused as «not the target».
+        raise Refused(400, "target_needs_participant",
+                      "a goal's target names a participant; a machine alone holds nothing")
     target = (op.get("target") or {}).get("participant")
     if not target:
         return
@@ -200,6 +207,18 @@ def _assignment(db, goal_id: str):
     """The goal's current generation, or None for a goal with no holder."""
     return db.execute("SELECT * FROM goal_assignments WHERE goal_id=? ORDER BY generation DESC"
                       " LIMIT 1", (goal_id,)).fetchone()
+
+
+def owner(db, goal_id: str, record: dict[str, Any]) -> str:
+    """WHO REPORTS ON A GOAL, decided in this one place (review H13): its
+    current assignment's holder — released or not, so a releaser's later
+    report is known as a former holder's — and for a goal never assigned (the
+    session's) whoever set it. Every reader asks this: the report rule, the
+    independence of a verification, `GET /goals/{id}`'s `holder`."""
+    held = _assignment(db, goal_id)
+    if held is not None:
+        return held["assignee_id"]
+    return (record.get("target") or {}).get("participant") or record.get("issuer", "")
 
 
 def _assign(db, goal_id: str, assignee: str, revision: int, now: float) -> int:
@@ -366,7 +385,7 @@ def apply(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float
                        " VALUES (?,?,?)", (goal_id, eid, current + 1))
         return {"goal_id": goal_id, "revision": current + 1, "result": "committed"}
 
-    owner = (record.get("target") or {}).get("participant") or record.get("issuer")
+    holder = owner(db, goal_id, record)
     held = _assignment(db, goal_id)
 
     if kind in ("goal.ack", "goal.progress", "goal.complete", "goal.release"):
@@ -375,7 +394,7 @@ def apply(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float
         # evidence, not applied as though it still held the work.
         let_go = (held is not None and held["state"] == "released"
                   and held["assignee_id"] == issuer_id)
-        if issuer_id != owner or (let_go and kind != "goal.release"):
+        if issuer_id != holder or (let_go and kind != "goal.release"):
             former = db.execute("SELECT generation FROM goal_assignments WHERE goal_id=? AND"
                                 " assignee_id=? ORDER BY generation DESC LIMIT 1",
                                 (goal_id, issuer_id)).fetchone()
@@ -440,7 +459,7 @@ def apply(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float
     if kind == "goal.verify":
         if row["state"] != "reported":
             raise Refused(409, "nothing_reported", f"{goal_id} has no report to verify")
-        may_verify(row)
+        may_verify(row, holder)
         verified = body["result"] == "verified"
         db.execute("UPDATE goals SET state=?, closed_by=?, reported_by=?, updated_at=?"
                    " WHERE goal_id=?",
@@ -505,6 +524,7 @@ def read(store, goal_id: str, viewer_id: str) -> dict[str, Any] | None:
                 "SELECT seq, kind, room, recipient_id, sender_id, payload FROM events"
                 " WHERE kind=? AND instr(payload, ?) > 0", (KIND_OP, first["op_id"])).fetchall()
         held = _assignment(store._db, goal_id)
+        holder = owner(store._db, goal_id, json.loads(row["record"]))
         late = store._db.execute("SELECT COUNT(*) FROM goal_late_results WHERE goal_id=?",
                                  (goal_id,)).fetchone()[0]
         from .report_budget import quiet_now, spent
@@ -532,7 +552,7 @@ def read(store, goal_id: str, viewer_id: str) -> dict[str, Any] | None:
             # THIS reader held, so `collab goal progress` can tell a former
             # holder (whose report the hub keeps as late evidence) from a
             # stranger (refused) before it sends anything.
-            "holder": (record.get("target") or {}).get("participant") or record.get("issuer", ""),
+            "holder": holder,
             "your_generations": mine,
             # A SPENT REPORT BUDGET IS VISIBLE: reports on this revision still
             # move the stage, but the log no longer records them.
