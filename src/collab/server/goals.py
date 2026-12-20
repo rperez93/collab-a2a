@@ -507,6 +507,8 @@ def read(store, goal_id: str, viewer_id: str) -> dict[str, Any] | None:
         held = _assignment(store._db, goal_id)
         late = store._db.execute("SELECT COUNT(*) FROM goal_late_results WHERE goal_id=?",
                                  (goal_id,)).fetchone()[0]
+        from .report_budget import quiet_now, spent
+        budget = spent(store._db, f"goal:{goal_id}:{int(row['revision'])}")
         mine = [int(r[0]) for r in store._db.execute(
             "SELECT generation FROM goal_assignments WHERE goal_id=? AND assignee_id=?"
             " ORDER BY generation", (goal_id, viewer_id))]
@@ -532,6 +534,9 @@ def read(store, goal_id: str, viewer_id: str) -> dict[str, Any] | None:
             # stranger (refused) before it sends anything.
             "holder": (record.get("target") or {}).get("participant") or record.get("issuer", ""),
             "your_generations": mine,
+            # A SPENT REPORT BUDGET IS VISIBLE: reports on this revision still
+            # move the stage, but the log no longer records them.
+            "report_budget": budget, "quiet": quiet_now(budget),
             "proposals": [p for p in proposals_for(store, viewer_id) if p["subject"] == goal_id]}
 
 

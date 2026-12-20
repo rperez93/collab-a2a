@@ -272,14 +272,19 @@ is not a path: the sender does not know, and may not choose, where work happens.
 
 ### When reports flood
 
-Each subject writes at most 256 report events: a goal revision for `goal.progress`, a request for `launch.status` and `wake.status`.
+A subject is a goal revision for `goal.progress`, or a request for `launch.status` and `wake.status`. Each subject has three report budgets, and no one of them can spend another:
 
-- Past that, a report is still applied, so the goal's stage still moves. It is answered `noted_quietly` and writes no event.
-- The 256th event carries `outcome.notice` («further reports on this subject are recorded without events»), so the log says why it went quiet.
-- A report that ends something is always written, however many came before it:
-  - for goal progress: `stopped`, `finished_anyway` or `uncertain` – and `blocked`, which is not an ending but waits on a person;
-  - for status reports: `joined`, `failed`, `uncertain`, `unavailable` or `needs_local_action`.
-- A new goal revision starts a new count.
+| Reports | Events written per subject |
+|---|---|
+| Ordinary reports (`started`, `working` and the like) | The first 256. The 256th carries `outcome.notice`: «further reports on this subject are recorded without events». |
+| `blocked`, the stage that waits on a person | The first 64, however many ordinary reports came before. The 64th carries its own notice. |
+| True endings: for goal progress `stopped`, `finished_anyway`, `uncertain`; for status reports `joined`, `failed`, `uncertain`, `unavailable`, `needs_local_action` | The first of each ending. A repeat of the same ending is not written. A different ending is. |
+
+So one goal revision writes at most 256 + 64 + 3 progress events. Measured under an alternating flood, that is about 240 KB of log.
+
+A report past its budget is still applied: the goal's stage still moves. It is answered `noted_quietly` with `quiet`, which says why, for example «applied, not written to the log: 64 blocked reports already recorded for this revision». `collab goal show` repeats that line for the current revision.
+
+A new revision starts new budgets. In a shared session the holder may revise its own goal. Three things bound that: the request rate of 24 a minute, 1,000 revisions per goal, and the need for a new ready request revision behind each committed revision.
 
 ### Reporting from the command line
 

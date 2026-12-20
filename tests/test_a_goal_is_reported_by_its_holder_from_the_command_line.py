@@ -181,3 +181,17 @@ def test_the_parser_still_takes_no_objective():
         cli.build_parser().parse_args(["goal", "set", "--objective", "anything"])
     with pytest.raises(SystemExit):
         cli.build_parser().parse_args(["goal", "progress", "g_1", "nearly"])
+
+
+def test_a_spent_budget_is_said_by_the_report_and_by_show(shared, capsys, monkeypatch):
+    """Past its budget a report is applied but not logged: never plain success."""
+    from collab.server import report_budget
+    monkeypatch.setattr(report_budget, "BLOCKED_PER_SUBJECT", 1)
+    g = shared.goal()
+    assert shared.run("bob", "progress", g, "blocked") == 0
+    _said(capsys)
+    assert shared.run("bob", "progress", g, "blocked") == 0
+    said = _said(capsys)
+    assert "applied, not written to the log: 1 blocked reports already recorded" in said
+    assert shared.run("ann", "show", g) == 0
+    assert "applied, not written to the log: 1 blocked reports" in _said(capsys)

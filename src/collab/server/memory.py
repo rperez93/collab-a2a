@@ -51,7 +51,7 @@ import time
 from typing import Any
 
 from ..protocol import KIND_OP, KIND_TASK
-from .report_budget import ENDINGS
+from .report_budget import ENDINGS, TRUE_ENDINGS
 
 #: Timeline rows kept per session. At ~300 bytes a row (the plan's figure,
 #: measured below for this schema) 50,000 rows are about 15 MB; a full goal
@@ -280,7 +280,7 @@ def _write_page(store, read_from: int, reach: int, made: list[tuple[int, dict[st
                     # `blocked` is always WRITTEN to the log, but a repeated
                     # «blocked» is no more news in the timeline than a
                     # repeated «working»: only the true endings always are.
-                    plain = (stage not in ENDINGS["goal.progress"] - {"blocked"}
+                    plain = (stage not in TRUE_ENDINGS["goal.progress"]
                              and "notice" not in row["detail"]
                              and row["detail"].get("result") != "reconciled")
                     if plain and stage == last_stage[key]:

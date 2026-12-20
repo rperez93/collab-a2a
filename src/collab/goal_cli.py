@@ -408,8 +408,8 @@ def _said(op: dict[str, Any], done: dict[str, Any]) -> str:
         return (f"{goal}: cancelled while you worked – noted how it ended "
                 f"({done.get('stage', op['body'].get('stage', ''))})")
     if result == "noted_quietly":
-        return (f"{goal}: {op['body'].get('stage', '')} noted – without an event: this revision "
-                "has used its report budget")
+        return (f"{goal}: {op['body'].get('stage', '')} – "
+                + (done.get("quiet") or "applied, not written to the log"))
     if result == "noted":
         return f"{goal}: {op['body'].get('stage', '')} noted (revision {done.get('revision', '?')})"
     return f"{goal}: {result} (revision {done.get('revision', '?')})"
@@ -444,6 +444,8 @@ def _show(hub, goal_id: str | None, names: dict[str, str], snapshot: dict[str, A
         print(dim(f"  {goal['late_results']} late result(s) from a former holder kept as evidence"))
     for p in goal.get("proposals") or []:
         print(dim(f"  your kept-aside edit {p['id']} ({p['kind']}, on r{p['based_on']})"))
+    for quiet in goal.get("quiet") or []:
+        print(dim(f"  {quiet}"))
     if _pause_line(snapshot, names):
         print(dim(f"  {_pause_line(snapshot, names)}"))
     print(dim(f"  changed {time.strftime('%Y-%m-%d %H:%M', time.localtime(goal['updated_at']))}"))

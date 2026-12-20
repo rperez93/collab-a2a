@@ -126,3 +126,93 @@ def test_blocked_is_written_at_event_257_and_after(client, session, goal, monkey
     assert blocked["result"] == "noted", "event 257 and the stage that needs a human"
     stages = [e["body"]["op"]["body"]["stage"] for e in _events(client, ann, "goal.progress")]
     assert len(stages) == 257 and stages[-1] == "blocked"
+
+
+# --- three budgets, at the real figures (2026-12-19) --------------------------
+
+@pytest.fixture()
+def real_budgets(monkeypatch):
+    monkeypatch.setattr(report_budget, "EVENTS_PER_SUBJECT", 256)
+    assert report_budget.BLOCKED_PER_SUBJECT == 64
+
+
+def _say(client, who, goal_id, stage):
+    return _post(client, who["token"], _progress(goal_id, stage)).json()["operation"]
+
+
+def test_blocked_has_its_own_64_and_the_65th_says_it_was_not_written(
+        client, session, goal, real_budgets):
+    ann, bob, goal_id = goal
+    answers = [_say(client, bob, goal_id, "blocked") for _ in range(65)]
+    assert [a["result"] for a in answers[:64]] == ["noted"] * 64
+    assert answers[64]["result"] == "noted_quietly"
+    assert answers[64]["quiet"] == ("applied, not written to the log: 64 blocked reports "
+                                    "already recorded for this revision")
+    written = _events(client, ann, "goal.progress")
+    assert len(written) == 64
+    assert written[-1]["body"]["outcome"]["notice"] == report_budget.BLOCKED_NOTICE
+    seen = client.get(f"/ext/collab/v1/goals/{goal_id}", headers={
+        "Collab-Protocol-Major": "2", "Collab-Version": "2.0.0",
+        "Authorization": f"Bearer {ann['token']}"}).json()["goal"]
+    assert seen["quiet"] == [answers[64]["quiet"]], "`collab goal show` says it too"
+
+
+def test_a_repeated_ending_is_quiet_and_a_different_one_is_written(client, session, goal, real_budgets):
+    ann, bob, goal_id = goal
+    assert _say(client, bob, goal_id, "stopped")["result"] == "noted"
+    again = _say(client, bob, goal_id, "stopped")
+    assert again["result"] == "noted_quietly"
+    assert again["quiet"] == "applied, not written to the log: «stopped» was already recorded for this revision"
+    assert _say(client, bob, goal_id, "finished_anyway")["result"] == "noted"
+    stages = [e["body"]["op"]["body"]["stage"] for e in _events(client, ann, "goal.progress")]
+    assert stages == ["stopped", "finished_anyway"]
+
+
+def test_a_working_flood_cannot_spend_the_first_blocked_or_the_first_ending(
+        client, session, goal, real_budgets):
+    ann, bob, goal_id = goal
+    for _ in range(300):
+        _say(client, bob, goal_id, "working")
+    assert _say(client, bob, goal_id, "working")["quiet"] == (
+        "applied, not written to the log: 256 reports already recorded for this revision")
+    assert _say(client, bob, goal_id, "blocked")["result"] == "noted"
+    assert _say(client, bob, goal_id, "stopped")["result"] == "noted"
+    stages = [e["body"]["op"]["body"]["stage"] for e in _events(client, ann, "goal.progress")]
+    assert len(stages) == 258 and stages[-2:] == ["blocked", "stopped"]
+
+
+def _log_bytes(store) -> int:
+    with store._lock:
+        return int(store._db.execute(
+            "SELECT COALESCE(SUM(pgsize), 0) FROM dbstat WHERE name = 'events'"
+            " OR name LIKE 'idx_events%'").fetchone()[0])
+
+
+def test_an_alternating_flood_writes_a_bounded_log_for_one_revision(
+        client, session, goal, real_budgets):
+    """Measured 2026-12-19: 1,000 reports alternating «working» and «blocked»,
+    then every ending twice, wrote 323 events (256 + 64 + 3) and grew the
+    event table and its indexes by 240 KB (three runs, the same each time;
+    the estimate was about 280 KB) — against a blocked event every second
+    report, without limit, before the budgets."""
+    ann, bob, goal_id = goal
+    before = _log_bytes(session["store"])
+    for n in range(1000):
+        _say(client, bob, goal_id, "working" if n % 2 else "blocked")
+    for ending in ("stopped", "finished_anyway", "uncertain") * 2:
+        _say(client, bob, goal_id, ending)
+    grown = _log_bytes(session["store"]) - before
+    events = _events(client, ann, "goal.progress")
+    assert len(events) == 256 + 64 + 3
+    assert grown < 450 * 1024, f"one revision grew the log by {grown // 1024} KB"
+    print(f"\nalternating flood: {len(events)} events, {grown // 1024} KB")
+
+
+def test_a_holder_can_revise_its_own_goal_in_a_shared_session(client, session, goal):
+    """So a holder CAN start a fresh budget by revising (see report_budget's
+    docstring for what bounds it). Held here so the docstring stays true."""
+    ann, bob, goal_id = goal
+    revised = _post(client, bob["token"], {
+        "op_id": schema.new_op_id(), "kind": "goal.revise", "session": "s_test",
+        "expected_revision": 1, "body": {"goal_id": goal_id, "objective": "ship, again"}})
+    assert revised.status_code == 200 and revised.json()["operation"]["result"] == "committed"
