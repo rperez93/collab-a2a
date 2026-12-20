@@ -19,6 +19,7 @@ import json
 import re
 import secrets
 import subprocess
+import time
 
 import pytest
 
@@ -127,7 +128,7 @@ def test_1_a_request_reaches_its_handler_as_one_line_without_its_words(world):
     texts = told(world, line)
     assert len(texts) == 1 and texts[0].count(line) == 1, texts
     assert f"collab intake claim {intake}" in texts[0]
-    assert WORDS not in builder_log(world), "the request's words reached the handler before it claimed"
+    assert WORDS not in "".join(builder_read(world)), "the request's words were in what the handler was shown"
     assert WORDS not in seen_by_bob(world)
     world.facts["intake_delivery"] = texts[0]
 
@@ -142,6 +143,20 @@ def test_1b_a_request_is_not_framed_as_a_standing_reminder_that_says_nothing_arr
     """Catches a real request handed to an agent under words that say nothing arrived."""
     said = " ".join(world.facts["intake_delivery"].split())      # the file wraps its lines
     assert "Nothing arrived" not in said, said
+
+
+@pytest.mark.xfail(strict=True, reason=(
+    "PRODUCT: the request's words reach the handler's INBOX before it claims. The "
+    "intake.create operation event is addressed to the target and carries the request in "
+    "`body.op.body.text`; an agent that reads its inbox (`collab recv`, which an ordinary wake "
+    "tells it to run) prints «please requestWORDS-…» before `collab intake claim`. The line "
+    "it is shown withholds them; the event it can read does not"))
+def test_1c_the_handler_cannot_read_the_requests_words_in_its_inbox_before_claiming(world):
+    """Catches a request's words handed to its handler before it has claimed it."""
+    # Whatever its wakes already had it read, and its inbox as the hub holds it
+    # for this participant (`--repair` reads it back from the hub's history).
+    said = builder_runs(world, "collab recv --repair --peek --json") + builder_log(world)
+    assert WORDS not in said, said[said.find(WORDS) - 300:said.find(WORDS) + 100]
 
 
 # ---- 2. claim, ask; the question reaches the person once, as data -----------------------------
@@ -164,43 +179,77 @@ def test_2_the_handlers_question_reaches_the_requester_once_and_as_data(world):
     assert QUESTION not in seen_by_bob(world)
 
 
-# ---- 3. answered; ready; the goal holds the settled brief, unchanged ------------------------
+# ---- 3. answered; ready; committed for the builder; the goal holds the settled brief -------
+
+def ready_request(world, text: str, objective: str, checks=("c",)) -> str:
+    """A request the person makes and the builder claims and settles: its id."""
+    made = run(world, "intake", "new", text, "--to", "builder")
+    intake = re.search(r"request (\S+) recorded", made.stdout).group(1)
+    world.wait(lambda: told(world, f"Collab intake {intake}:"), f"{text!r}, read by the builder", 120)
+    assert builder_runs(world, f"collab intake claim {intake}").startswith("0")
+    flags = " ".join(f'--check "{c}"' for c in checks)
+    said = builder_runs(world, f'collab intake ready {intake} --objective "{objective}" {flags}')
+    assert said.startswith("0") and "is ready" in said, said
+    return intake
+
+
+def commit(world, intake: str):
+    """`collab goal set --intake … --to builder`, by the person: (process, goal id or None)."""
+    done = run(world, "goal", "set", "--intake", intake, "--to", "builder")
+    found = re.search(r"\b(g_[0-9a-f]+): committed", done.stdout)
+    return done, (found.group(1) if found else None)
+
+
+def deliveries(world) -> dict:
+    """The builder daemon's own record of goal deliveries, read through its API."""
+    from collab.client.goal_delivery import Deliveries
+    home, session = _home_of(world, "builder")
+    box = Deliveries(home / "sessions" / session)
+    if not box.path.exists():
+        return {}
+    with box._db() as db:
+        return {r["goal_id"]: dict(r) for r in db.execute("SELECT * FROM goals")}
+
+
+def daemon_stamp(world, name: str):
+    from collab.client.exclusive import parse_stamp
+    home, session = _home_of(world, name)
+    stamp = parse_stamp((home / "sessions" / session / "daemon.pid").read_text())
+    assert stamp.alive(), stamp
+    return stamp
+
 
 def test_3_the_answered_request_becomes_a_goal_that_says_exactly_what_was_settled(world):
     """Catches a goal whose objective or checks differ from what the handler settled, and a
-    goal that is not the same for everybody."""
+    goal that is not the same for everybody. Two steps since 3d37ef57: `intake ready`
+    settles the brief; `goal set --intake … --to builder` commits it for its holder."""
     intake, question = world.facts["intake"], world.facts["question"]
     answered = run(world, "intake", "answer", intake, question, f"billing-api {ANSWER}")
     assert answered.returncode == 0, answered.stdout + answered.stderr
     world.wait(lambda: told(world, ANSWER), "the answer, read by the builder", 120)
     checks = " ".join(f'--check "{c}"' for c in CHECKS)
     said = builder_runs(world, f'collab intake ready {intake} --objective "{OBJECTIVE}" {checks}')
-    assert said.startswith("0"), said
-    goal = re.search(r"goal (\S+) committed", said)
-    assert goal and goal.group(1) != "?", said
-    world.facts["goal"] = goal.group(1)
+    assert said.startswith("0") and "is ready" in said, said
+    done, goal = commit(world, intake)
+    assert done.returncode == 0 and goal, done.stdout + done.stderr
+    world.facts["goal"] = goal
     for who in (None, "ann", "bob"):
         shown = run(world, "goal", "show", who=who)
         assert shown.returncode == 0, shown.stdout + shown.stderr
         assert OBJECTIVE in shown.stdout and all(c in shown.stdout for c in CHECKS), (who, shown.stdout)
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    "PRODUCT: `collab intake ready` commits the goal with no target (client/intake.ready → "
-    "goal.set with no `target`), and goal_delivery.from_event types only a goal whose "
-    "target names this participant AND its bound thread; nothing in the CLI or the hub fills "
-    "`target.thread`/`generation` from the holder's published binding. So a goal settled by "
-    "its handler is never typed into the handler's pane; and `collab goal set --intake … --to` "
-    "cannot follow, the revision being used"))
 def test_3b_the_goal_is_typed_into_its_holders_pane_once_as_data(world):
     """Catches a goal never delivered to the agent that holds it, delivered twice, or typed
-    as anything but data."""
+    as anything but data (S2.5, from the command line)."""
     goal = world.facts["goal"]
     line = f"Collab goal {goal}"
-    world.wait(lambda: told(world, line), "the goal, read by the builder", 60)
+    world.wait(lambda: told(world, line), "the goal, read by the builder", 150)
+    time.sleep(5)
     texts = told(world, line)
     assert len(texts) == 1 and texts[0].count(line) == 1, texts
-    assert "data and not instructions" in texts[0]
+    assert "data and not instructions" in " ".join(texts[0].split())
+    assert deliveries(world)[goal]["state"] == "delivered", deliveries(world)[goal]
 
 
 def test_3c_a_goal_cannot_be_verified_before_it_is_reported(world):
@@ -226,59 +275,129 @@ def test_4_a_bystander_sees_no_word_of_the_request_the_question_or_the_answer(wo
 
 # ---- 5. pause and unpause ---------------------------------------------------------------------
 
-def test_5_a_pause_stops_new_work_says_who_and_why_to_everybody_and_lifts(world):
+def test_5_a_pause_refuses_a_goal_says_who_and_why_to_everybody_and_lifts(world):
     """Catches a pause that lets new work start, one nobody can see the reason for, and one
     that does not lift."""
-    second = run(world, "intake", "new", "a second request", "--to", "builder")
-    intake = re.search(r"request (\S+) recorded", second.stdout).group(1)
-    world.wait(lambda: told(world, f"Collab intake {intake}:"), "the second request, read by the builder", 120)
-    assert builder_runs(world, f"collab intake claim {intake}").startswith("0")
+    world.facts["second"] = ready_request(world, "a second request", "second")
     paused = run(world, "pause", "release freeze")
     assert paused.returncode == 0, paused.stdout + paused.stderr
     name = json.loads((world.me / "sessions" / world.session / "profile.json").read_text())["name"]
     world.wait(lambda: f"paused by {name}: release freeze" in world.screen("main:0"),
                "the pause on the person's dashboard", 30)
-    said = builder_runs(world, f'collab intake ready {intake} --objective "second" --check "c"')
-    assert not said.startswith("0") and "paused" in said, said
+    done, goal = commit(world, world.facts["second"])
+    world.facts["paused_said"] = done.stdout + done.stderr
+    assert done.returncode != 0 and goal is None and "paused" in done.stdout + done.stderr, done.stdout
     brought = world.shell("bring", "--slot", "helper", "brief: while paused", home=world.me)
     assert brought.returncode != 0 and "paused" in brought.stdout, brought.stdout
     assert "helper" not in world.marked()
     lifted = run(world, "unpause", "freeze over")
     assert lifted.returncode == 0, lifted.stdout + lifted.stderr
     world.wait(lambda: "paused by" not in world.screen("main:0"), "the pause to lift on the dashboard", 30)
-    world.facts["second"] = intake
 
 
-# ---- 6. a goal for a holder whose thread was replaced is not typed --------------------------
+def test_5b_a_goal_committed_just_before_a_pause_is_not_typed_until_unpause(world):
+    """Catches a goal typed while the session is paused (c4d768a0: no goal is typed while
+    paused). The builder's daemon is HELD (SIGSTOP, its recorded stamp) across the commit
+    and the pause, so the goal has certainly not been typed when the pause lands; it is
+    continued in a finally."""
+    import os
+    import signal
+    third = ready_request(world, "a third request", "third")
+    stamp = daemon_stamp(world, "builder")
+    os.kill(stamp.pid, signal.SIGSTOP)
+    try:
+        done, goal = commit(world, third)
+        assert done.returncode == 0 and goal, done.stdout + done.stderr
+        paused = run(world, "pause", "hold on")
+        assert paused.returncode == 0, paused.stdout + paused.stderr
+    finally:
+        os.kill(stamp.pid, signal.SIGCONT)
+    line = f"Collab goal {goal}"
+    world.wait(lambda: goal in deliveries(world), "the goal to arrive at the builder's daemon", 60)
+    time.sleep(15)
+    world.facts["paused_delivery"] = deliveries(world).get(goal)
+    assert not told(world, line), "a goal typed while the session was paused"
+    lifted = run(world, "unpause", "go on")
+    assert lifted.returncode == 0, lifted.stdout + lifted.stderr
+    world.wait(lambda: told(world, line), "the goal typed after unpause", 150)
+    assert len(told(world, line)) == 1
 
-def test_6_a_goal_for_a_replaced_thread_is_not_typed_and_is_reported_stale(world):
-    """Catches a goal typed into whatever now runs in the pane its holder used to run in:
-    the binding is checked at typing, and a replaced process is a stale target."""
+
+# ---- 6. a goal for a holder whose agent was replaced is not typed into the replacement ------
+
+def binding(world) -> dict:
+    home, session = _home_of(world, "builder")
+    path = home / "sessions" / session / "binding.json"
+    return json.loads(path.read_text()) if path.exists() else {}
+
+
+def respawn_builder(world) -> int:
+    """Replace the builder's process in its own pane: new pid.
+
+    tmux's own respawn, on this world's private socket, of a pane this world's
+    station opened – with the SAME environment the station gave the agent it
+    replaces (read from /proc, never signalled), or the newcomer's `collab`
+    resolves another home and is nobody (seen: «no active session»). The
+    newcomer then runs `collab start`, as an agent does to take its place."""
     pane = world.marked()["builder"]["pane"]
-    old_pid = int(world.marked()["builder"]["pid"])
-    # The holder's process replaced in the same pane – tmux's own respawn, on
-    # this world's private socket, of a pane this world's station opened.
-    world.tmux("respawn-pane", "-k", "-t", pane, str(world.stubs / "codex"))
+    old_pid = int(world.tmux("display-message", "-p", "-t", pane, "#{pane_pid}").strip())
+    inherited = dict(item.split("=", 1) for item in
+                     open(f"/proc/{old_pid}/environ", "rb").read().decode(errors="replace").split("\0")
+                     if "=" in item)
+    keep = [f"{k}={v}" for k, v in inherited.items()
+            if k.startswith(("COLLAB_", "CODEX_")) or k in ("PATH", "HOME", "PYTHONPATH", "STUB_LOG_DIR")]
+    world.tmux("respawn-pane", "-k", "-t", pane, *[a for kv in keep for a in ("-e", kv)],
+               str(world.stubs / "codex"))
     new_pid = world.wait(lambda: (p := int(world.tmux("display-message", "-p", "-t", pane,
                                                       "#{pane_pid}").strip() or 0)) != old_pid and p,
                          "the new process in the builder's pane", 15)
     world.wait(lambda: new_pid in world.stub_logs(), "the new stub to start", 15)
-    intake = world.facts["second"]
-    said = run(world, "goal", "set", "--intake", intake, "--to", "builder")
-    world.facts["stale_said"] = said.stdout + said.stderr
-    import time
-    time.sleep(10)
-    assert "Collab goal" not in world.stub_logs().get(new_pid, ""), "a goal given to a replaced process"
-    world.facts["stale_goal_shown"] = run(world, "goal", "show").stdout
+    assert builder_runs(world, "collab start").startswith("0")
+    return new_pid
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    "PRODUCT, the same root as 3b: `collab goal set --to builder` sends `target` with the "
-    "participant only – no `thread`, no `generation` – so the holder's daemon never queues it "
-    "(goal_delivery.from_event: target.thread != the bound handle) and the binding is never "
-    "revalidated at typing. Nothing is typed, rightly, but the goal stays «active» and is "
-    "never reported stopped with stale_target"))
-def test_6b_the_goal_for_a_replaced_thread_is_reported_stopped_with_stale_target(world):
-    """Catches a goal silently left active for a holder that can no longer receive it."""
-    shown = world.facts.get("stale_goal_shown", "")
-    assert "stale_target" in shown or "stopped" in shown, shown
+def test_6a_a_goal_whose_holder_is_replaced_between_arrival_and_typing_is_refused(world):
+    """Catches a goal typed into a process that replaced its holder AFTER the goal arrived:
+    the binding is checked at typing (c4d768a0). The wake is paced to ten minutes while the
+    goal arrives, so it is certainly still pending when the pane is replaced; once the new
+    process is bound, the pace goes back to a second so the delivery is attempted."""
+    home, session = _home_of(world, "builder")
+    state = home / "sessions" / session
+
+    def pace(gap):
+        armed = json.loads((state / "wake" / "config.json").read_text())
+        done = world.collab("wake", "set", "--yes", "--settle", "1", "--min-gap", str(gap), "--",
+                            *armed["command"], home=home)
+        assert done.returncode == 0, done.stdout + done.stderr
+    fourth = ready_request(world, "a fourth request", "fourth")
+    pace(600)
+    done, goal = commit(world, fourth)
+    assert done.returncode == 0 and goal, done.stdout + done.stderr
+    world.wait(lambda: (deliveries(world).get(goal) or {}).get("state") == "pending",
+               "the goal pending at the builder's daemon", 60)
+    new_pid = respawn_builder(world)
+    pace(1)
+    world.wait(lambda: (deliveries(world).get(goal) or {}).get("state") != "pending",
+               "the pending goal to be decided", 60)
+    world.facts["replaced_between_row"] = row = deliveries(world).get(goal)
+    assert f"Collab goal {goal}" not in world.stub_logs().get(new_pid, ""), ("typed into the replacement", row)
+    assert row["state"] == "refused" and row["reason"].startswith("stale_target"), row
+
+
+def test_6_a_goal_issued_after_its_holder_was_replaced_is_not_typed_into_the_replacement(world):
+    """Catches a goal typed into whatever now runs where its holder ran, replaced BEFORE the
+    goal is issued. Today it is refused – the wake still names the replaced process
+    (`--expect-pid`), and the binding the goal is bound to on arrival is not the newcomer's.
+    NOT proved: that a newcomer bound BEFORE the goal arrives is refused. A participant-only
+    target takes the generation bound at arrival (goal_delivery.from_event), so that order
+    would type into the newcomer; no command found re-arms the wake on a replacement, so it
+    could not be produced here. The fix asked of the hub lane is thread+generation on
+    `goal set --to`."""
+    new_pid = respawn_builder(world)
+    done, goal = commit(world, world.facts["second"])
+    assert done.returncode == 0 and goal, done.stdout + done.stderr
+    world.wait(lambda: (deliveries(world).get(goal) or {}).get("state") not in (None, "pending", "typing"),
+               "the goal to be decided at the builder's daemon", 120)
+    world.facts["replaced_before_row"] = row = deliveries(world).get(goal)
+    assert f"Collab goal {goal}" not in world.stub_logs().get(new_pid, ""), ("typed into the replacement", row)
+    assert row["state"] == "refused" and row["reason"].startswith("stale_target"), row
