@@ -539,5 +539,19 @@ def _show(hub, goal_id: str | None, names: dict[str, str], snapshot: dict[str, A
         print(dim(f"  {quiet}"))
     if _pause_line(snapshot, names):
         print(dim(f"  {_pause_line(snapshot, names)}"))
+    # WHAT IS KNOWN OF ITS DELIVERY AND OUTCOME, each line from its own event
+    # and none inferred from another (D4.3): «submitted to its thread» is not
+    # «read», and «reported» is not «verified». A fact this reader may not
+    # see, or that nobody observed, is drawn «not reported», never left out –
+    # an absent line reads as «it did not happen». Read from the operation
+    # feed with its own bounds; a hub that will not answer costs the reader
+    # these lines and nothing else, since the goal above is already printed.
+    try:
+        from .goal_evidence import from_feed, lines
+        from .protocol import scrub
+        for text in lines(from_feed(hub, goal["id"], goal["revision"])):
+            print(dim("  " + scrub(text)))
+    except Exception:                                         # noqa: BLE001
+        print(dim("  delivery and outcome: not read (the hub did not answer for them)"))
     print(dim(f"  changed {time.strftime('%Y-%m-%d %H:%M', time.localtime(goal['updated_at']))}"))
     return 0

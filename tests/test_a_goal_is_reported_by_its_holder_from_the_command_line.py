@@ -238,3 +238,22 @@ def test_an_id_still_queued_with_other_content_is_refused_not_raised(shared, cap
     monkeypatch.setattr(operations.Outbox, "enqueue", reused)
     assert shared.run("bob", "progress", g, "working") == 1
     assert "not sent" in capsys.readouterr().err
+
+
+def test_goal_show_says_what_is_known_of_delivery_and_outcome_and_no_more(shared, capsys):
+    """`collab goal show` draws each fact from its own event. Before a report,
+    «reported» must read as not yet; after the holder reports it, it names who,
+    and «verified» still does not appear as done – a report is not a
+    verification. Nothing was typed into any thread here, so the delivery
+    facts say «not reported» rather than being left out."""
+    goal = shared.goal()
+    assert shared.run("bob", "show", goal) == 0
+    before = capsys.readouterr().out
+    assert "committed by hub #" in before
+    assert "not reported" in before, "an unobserved delivery fact is said, not omitted"
+    assert "reported by" not in before and "verified by" not in before
+    assert shared.run("bob", "complete", goal, "--commit", "a" * 40) == 0
+    capsys.readouterr()
+    assert shared.run("cal", "show", goal) == 0
+    after = capsys.readouterr().out
+    assert "reported by bob" in after and "verified by" not in after
