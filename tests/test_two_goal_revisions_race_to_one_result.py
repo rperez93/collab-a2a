@@ -450,14 +450,25 @@ def test_a_kept_aside_edit_ends_when_the_goal_moves_or_a_party_withdraws_it(clie
 
 
 # --- the same races with the intake gate ON, as production runs ----------------
+# A goal is revised from a new revision of the request that set it (r3 F16):
+# `_again` supersedes that request and readies the new brief.
 
 def _ready(client, team, objective, *, requester="dave", handler="bob"):
     made = _outcome(_send(client, team[requester], _op("intake.create", {"text": "x"})))
     ref = {"id": made["intake_id"], "revision": 1}
     _outcome(_send(client, team[handler], _op("intake.claim", {"intake": ref})))
     _outcome(_send(client, team[handler], _op("intake.ready", {"intake": ref, "objective": objective,
-                                                                  "acceptance": ["a"]})))
+                                                                "acceptance": ["a"]})))
     return ref
+
+
+def _again(client, team, ref, objective, *, requester="dave", handler="bob"):
+    made = _outcome(_send(client, team[requester], _op("intake.create",
+                                                       {"text": "x", "supersedes": ref})))
+    new = {"id": ref["id"], "revision": made["revision"]}
+    _outcome(_send(client, team[handler], _op("intake.ready", {"intake": new, "objective": objective,
+                                                                "acceptance": ["a"]})))
+    return new
 
 
 def _gated(monkeypatch):
@@ -465,35 +476,40 @@ def _gated(monkeypatch):
     monkeypatch.setattr(policy, "INTAKE_REQUIRED_FOR_COMMITTED_GOALS", True)
 
 
+def _set_from(client, team, ref, objective="A"):
+    return _outcome(_send(client, team["bob"], _op("goal.set", {"objective": objective, "acceptance": ["a"]},
+                                                   intake=ref)))["goal_id"]
+
+
+def _revise_from(client, team, who, goal_id, ref, objective, expected, **extra):
+    return _send(client, team[who], _op("goal.revise", {"goal_id": goal_id, "objective": objective,
+                                                        "acceptance": ["a"], **extra},
+                                        intake=ref, expected_revision=expected))
+
+
 def test_two_edits_on_one_revision_with_the_intake_gate_on(client, team, monkeypatch):
     _gated(monkeypatch)
-    goal_id = _outcome(_send(client, team["bob"], _op("goal.set", {"objective": "A", "acceptance": ["a"]},
-                                                      intake=_ready(client, team, "A"))))["goal_id"]
-    q3, q4 = _ready(client, team, "q3"), _ready(client, team, "q4", handler="carol")
-    first = _outcome(_send(client, team["bob"], _op("goal.revise", {"goal_id": goal_id, "objective": "q3", "acceptance": ["a"]},
-                                                    intake=q3, expected_revision=1)))
-    second = _outcome(_send(client, team["carol"], _op("goal.revise", {"goal_id": goal_id, "objective": "q4", "acceptance": ["a"]},
-                                                       intake=q4, expected_revision=1)))
-    assert (first["result"], second["result"]) == ("committed", "conflict")
-    page = client.get(f"/ext/collab/v1/intakes/{q4['id']}", headers=_headers(team["carol"]["token"]))
-    assert page.json()["intake"]["state"] == "ready", "a kept-aside edit commits nothing from its request"
+    first = _ready(client, team, "A")
+    goal_id = _set_from(client, team, first)
+    q3 = _again(client, team, first, "q3")
+    won = _outcome(_revise_from(client, team, "bob", goal_id, q3, "q3", 1))
+    lost = _outcome(_revise_from(client, team, "carol", goal_id, q3, "q4", 1))
+    assert (won["result"], lost["result"]) == ("committed", "conflict")
 
 
 def test_racing_revisions_from_threads_with_the_intake_gate_on(client, session, team, monkeypatch):
     _gated(monkeypatch)
     for limiter in session["app"].state.operation_budgets.values():
-        monkeypatch.setattr(limiter, "allow", lambda key: True)   # 8 requests refined first
-    goal_id = _outcome(_send(client, team["bob"], _op("goal.set", {"objective": "A", "acceptance": ["a"]},
-                                                      intake=_ready(client, team, "A"))))["goal_id"]
-    refs = [_ready(client, team, f"version {n}") for n in range(8)]
+        monkeypatch.setattr(limiter, "allow", lambda key: True)
+    first = _ready(client, team, "A")
+    goal_id = _set_from(client, team, first)
+    ref = _again(client, team, first, "B")
     gate = threading.Barrier(8)
     results: list[dict] = []
 
     def go(n):
         gate.wait()
-        results.append(_outcome(_send(client, team["bob"], _op(
-            "goal.revise", {"goal_id": goal_id, "objective": f"version {n}", "acceptance": ["a"]},
-            intake=refs[n], expected_revision=1))))
+        results.append(_outcome(_revise_from(client, team, "bob", goal_id, ref, "B", 1)))
     threads = [threading.Thread(target=go, args=(n,)) for n in range(8)]
     for t in threads:
         t.start()
@@ -505,16 +521,13 @@ def test_racing_revisions_from_threads_with_the_intake_gate_on(client, session, 
 
 def test_a_dispute_with_the_intake_gate_on_keeps_its_request(client, team, monkeypatch):
     _gated(monkeypatch)
-    goal_id = _outcome(_send(client, team["bob"], _op("goal.set", {"objective": "A", "acceptance": ["a"]},
-                                                      intake=_ready(client, team, "A"))))["goal_id"]
-    _outcome(_send(client, team["bob"], _op("goal.revise", {"goal_id": goal_id, "objective": "B", "acceptance": ["a"]},
-                                            intake=_ready(client, team, "B"), expected_revision=1)))
-    back = _ready(client, team, "A")
-    disputed = _outcome(_send(client, team["bob"], _op("goal.revise", {"goal_id": goal_id, "objective": "A", "acceptance": ["a"]},
-                                                       intake=back, expected_revision=2)))
+    first = _ready(client, team, "A")
+    goal_id = _set_from(client, team, first)
+    b = _again(client, team, first, "B")
+    _outcome(_revise_from(client, team, "bob", goal_id, b, "B", 1))
+    back = _again(client, team, b, "A")
+    disputed = _outcome(_revise_from(client, team, "bob", goal_id, back, "A", 2))
     assert disputed["result"] == "dispute"
-    decided = _outcome(_send(client, team["bob"], _op(
-        "goal.revise", {"goal_id": goal_id, "objective": "A", "acceptance": ["a"],
-                        "evidence": [{"id": "tr_88", "kind": "test"}]},
-        intake=back, expected_revision=2)))
+    decided = _outcome(_revise_from(client, team, "bob", goal_id, back, "A", 2,
+                                    evidence=[{"id": "tr_88", "kind": "test"}]))
     assert decided["result"] == "committed" and decided["revision"] == 3

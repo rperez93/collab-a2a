@@ -121,9 +121,12 @@ objective and acceptance checks at least. A goal is set or revised only from a
 READY intake revision, by the request's handler, carrying EVERY field the brief
 settled (objective, checks, scope, dependencies, budget, ownership) unchanged –
 who does it is named then, not in the brief – and at most one goal comes from
-each revision; a request that produced a goal, revised (`supersedes`), can only
-revise that goal, and a ready brief is settled: a different one is a new
-revision. The gate guarantees a settled brief that cannot change on its way to a
+each revision; a goal is revised only from a new revision (`supersedes`) of the
+request that set it – never from another request – and a request whose goal
+was cancelled may set a new one; a ready brief is settled: a different one is a
+new revision. Changing only who holds a goal is not a change of what is done:
+a revise that names a new target and touches no other field needs no request,
+under the same permission and release rules. The gate guarantees a settled brief that cannot change on its way to a
 goal; it does not guarantee a second party – a requester may handle its own
 request, and its ready event then says `self_refined: true`; a launch or wake that names a
 goal names one that came from an intake. Every intake event reaches only the

@@ -134,10 +134,13 @@ def test_h4_a_request_one_agent_refined_alone_says_so(client, team):
 
 
 def test_h10_a_disputed_revise_does_not_use_up_its_request(client, team):
-    goal = _ok(_send(client, team["hal"], _op("goal.set", A, intake=_ready(client, team, A))))["goal_id"]
+    first = _ready(client, team, A)
+    goal = _ok(_send(client, team["hal"], _op("goal.set", A, intake=first)))["goal_id"]
+    # Each change comes from a new revision of the SAME request (r3 F16).
+    second = _ready(client, team, B, supersedes=first)
     _ok(_send(client, team["hal"], _op("goal.revise", {"goal_id": goal, **B},
-                                       intake=_ready(client, team, B), expected_revision=1)))
-    back = _ready(client, team, A)
+                                       intake=second, expected_revision=1)))
+    back = _ready(client, team, A, supersedes=second)
     disputed = _ok(_send(client, team["hal"], _op("goal.revise", {"goal_id": goal, **A},
                                                   intake=back, expected_revision=2)))
     assert disputed["result"] == "dispute"
@@ -153,7 +156,7 @@ def test_h10_a_disputed_revise_does_not_use_up_its_request(client, team):
 def test_h11_each_revision_names_its_own_request(client, team):
     first = _ready(client, team, A)
     goal = _ok(_send(client, team["hal"], _op("goal.set", A, intake=first)))["goal_id"]
-    second = _ready(client, team, B)
+    second = _ready(client, team, B, supersedes=first)
     _ok(_send(client, team["hal"], _op("goal.revise", {"goal_id": goal, **B}, intake=second,
                                        expected_revision=1)))
     import json

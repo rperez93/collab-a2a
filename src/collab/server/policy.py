@@ -214,7 +214,14 @@ def check(op: Any, layers: list[Layer], *, counts: dict[str, int] | None = None,
     # or a daemon checking a goal record it read back from the hub. Until
     # intakes exist (4.1.1) that commit is the team's agreement; anything else
     # calling itself a goal needs the ready intake it came from.
-    if kind in GOAL_KINDS and "intake" not in clean \
+    # A REASSIGNMENT IS NOT A CHANGE OF WHAT IS DONE (review r3 F15): a
+    # revise that names a new target and touches no other field of the goal
+    # needs no new request — the same permission and release rules apply in
+    # `goals.apply`. Without it a goal whose holder was released or removed
+    # could never be given to anybody.
+    reassigning = (kind == "goal.revise" and "target" in clean
+                   and set((clean.get("body") or {})) <= {"goal_id", "reason"})
+    if kind in GOAL_KINDS and "intake" not in clean and not reassigning \
             and (not committed or INTAKE_REQUIRED_FOR_COMMITTED_GOALS):
         # WHAT TO DO, not only what is wrong: after the flip a session that
         # was setting goals directly must not be stranded by a bare code.

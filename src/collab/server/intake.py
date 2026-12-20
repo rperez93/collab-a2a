@@ -354,10 +354,33 @@ def committed_goal(db: sqlite3.Connection, intake: dict[str, Any], goal: dict[st
         if goal.get(field) != brief.get(field):
             raise Refused(409, "intake_mismatch",
                           f"a goal carries every field its request settled, unchanged ({field})")
-    if row["goal_id"] and (not revising or row["goal_id"] != goal_id):
-        raise Refused(409, "intake_used",
-                      f"{row['id']} already produced {row['goal_id']}; a change to it revises "
-                      "that goal")
+    # LINEAGE (review r3 F16, F17). A request produces one goal and changes
+    # only THAT goal: a goal is revised from a revision of the request that
+    # set it, never from somebody else's fresh one — or any member could
+    # rewrite any goal by refining a request of their own and naming it.
+    if revising:
+        lineage = row["goal_id"] == goal_id
+        if not lineage:
+            goal = db.execute("SELECT record FROM goals WHERE goal_id=?", (goal_id,)).fetchone()
+            record = json.loads(goal["record"]) if goal else {}
+            # A goal set before requests were required has no lineage: its
+            # SETTER may give it one, from a request of its own not yet used.
+            lineage = (not row["goal_id"] and not record.get("intake")
+                       and record.get("issuer") == issuer_id)
+        if not lineage:
+            raise Refused(409, "intake_not_this_goals",
+                          f"{goal_id} is revised from a new revision of the request that set "
+                          "it (intake.create with supersedes), not from another request")
+    elif row["goal_id"]:
+        produced = db.execute("SELECT state FROM goals WHERE goal_id=?",
+                              (row["goal_id"],)).fetchone()
+        # The goal it produced was CANCELLED: the request may set a new one
+        # from a new revision (F17) — otherwise a ready brief nothing can
+        # commit is a dead end no party can leave.
+        if produced is not None and produced["state"] != "cancelled":
+            raise Refused(409, "intake_used",
+                          f"{row['id']} already produced {row['goal_id']}; a change to it revises "
+                          "that goal")
     try:
         db.execute("INSERT INTO intake_goals (intake_id, revision, goal_id) VALUES (?,?,?)",
                    (row["id"], row["revision"], goal_id))
