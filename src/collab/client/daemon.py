@@ -643,8 +643,10 @@ class Daemon:
                                     to="refused", reason=f"{state}: {why}")
             await asyncio.to_thread(self._report_goal_refused, row, state, why)
             return False
-        if not await asyncio.to_thread(box.move, row["goal_id"], row["revision"],
-                                       frm="pending", to="typing"):
+        # CANCELLED OR SUPERSEDED IS ASKED LAST (F10), with the move to
+        # `typing` in the same transaction: the policy and the binding take
+        # time, and a cancel noted meanwhile must still stop the typing.
+        if await asyncio.to_thread(box.begin_typing, row["goal_id"], row["revision"]):
             return False
         names = {str(p.get("id")): str(p.get("name") or "")
                  for p in (self.snapshot or {}).get("participants", []) if isinstance(p, dict)}

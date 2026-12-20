@@ -102,3 +102,58 @@ def test_status_shows_what_is_held_and_the_command_that_settles_it(profile, caps
     assert "g_1 r1" in line and "collab goal received ID" in line and "collab goal retype ID" in line
     assert "1 waiting to be typed" in line
     assert "ship the q3 report" not in text, "a goal's words are never printed by status"
+
+
+# -- F10: what is no longer the goal is never typed again --------------------------
+
+@pytest.mark.parametrize("ended_by, reason", [
+    ("cancel", "cancelled while its delivery was uncertain"),
+    ("revision", "superseded by a later revision"),
+    ("let_go", "released here"),
+])
+def test_a_cancel_or_a_newer_revision_ends_an_uncertain_delivery_and_retype_says_why(
+        profile, capsys, ended_by, reason):
+    """F10: cancel and supersede moved only `pending` rows. An uncertain one
+    stayed uncertain, and `collab goal retype` then put a cancelled goal – or
+    the revision a newer one replaced – back to be typed."""
+    box = _hold(profile)
+    if ended_by == "cancel":
+        box.cancel("g_1")
+    elif ended_by == "revision":
+        box.note(goal_id="g_1", revision=2, handle="th_ann", generation=2, seq=42, issuer="p_hal",
+                 intake={"id": "in_1", "revision": 2}, objective="ship it", checks=[])
+    else:
+        box.let_go("g_1", "released here before it was typed")
+    assert box.get("g_1", 1)["state"] == "cancelled"
+    with pytest.raises(goal_delivery.NotHeld) as caught:
+        goal_delivery.retype(profile, "g_1", 1)
+    assert reason in str(caught.value), "refused without the reason"
+    assert box.get("g_1", 1)["state"] == "cancelled"
+
+
+@pytest.mark.parametrize("ended_by", ["cancel", "revision", "let_go"])
+def test_the_last_check_before_typing_stops_what_ended_meanwhile(profile, ended_by):
+    """F10: the policy and the binding are read between the pending row and the
+    keystrokes; a cancel noted meanwhile must still stop the typing. Asked in
+    the same transaction as the move to `typing`."""
+    box = goal_delivery.Deliveries(profile.dir)
+    box.note(goal_id="g_1", revision=1, handle="th_ann", generation=2, seq=41, issuer="p_hal",
+             intake={"id": "in_1", "revision": 1}, objective="ship", checks=[])
+    with box._db() as db:              # what a racing note leaves, without its own clean-up
+        if ended_by == "cancel":
+            db.execute("INSERT INTO cancelled VALUES ('g_1', 0)")
+        elif ended_by == "let_go":
+            db.execute("INSERT INTO let_go VALUES ('g_1', 0)")
+        else:
+            db.execute("INSERT INTO goals VALUES ('g_1', 2, 'th_ann', 2, 42, 'p_hal', '{}', '{}',"
+                       " 'delivered', '', 0)")
+    assert box.begin_typing("g_1", 1) != ""
+    assert box.get("g_1", 1)["state"] == "cancelled"
+
+
+def test_begin_typing_moves_a_goal_nothing_has_ended(profile):
+    box = goal_delivery.Deliveries(profile.dir)
+    box.note(goal_id="g_1", revision=1, handle="th_ann", generation=2, seq=41, issuer="p_hal",
+             intake={"id": "in_1", "revision": 1}, objective="ship", checks=[])
+    assert box.begin_typing("g_1", 1) == "" and box.get("g_1", 1)["state"] == "typing"
+    assert box.begin_typing("g_1", 1) == "no longer pending", "typed twice"

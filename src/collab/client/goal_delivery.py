@@ -115,9 +115,9 @@ class Deliveries:
             if db.execute("SELECT 1 FROM goals WHERE goal_id=? AND revision=?",
                           (goal_id, revision)).fetchone():
                 return False
-            db.execute("UPDATE goals SET state='cancelled', reason='superseded by a later revision',"
-                       " updated_at=? WHERE goal_id=? AND revision<? AND state='pending'",
-                       (now, goal_id, revision))
+            db.execute("UPDATE goals SET state='cancelled', reason=?, updated_at=? WHERE goal_id=?"
+                       " AND revision<? AND state IN ('pending','uncertain')",
+                       (SUPERSEDED, now, goal_id, revision))
             if db.execute("SELECT 1 FROM cancelled WHERE goal_id=?", (goal_id,)).fetchone():
                 state = "cancelled"
             reason = {"cancelled": "cancelled before it was typed",
@@ -134,7 +134,7 @@ class Deliveries:
         with self._db() as db:
             db.execute("INSERT OR REPLACE INTO let_go VALUES (?,?)", (goal_id, now))
             db.execute("UPDATE goals SET state='cancelled', reason=?, updated_at=? WHERE goal_id=?"
-                       " AND state='pending'", (reason[:200], now, goal_id))
+                       " AND state IN ('pending','uncertain')", (reason[:200], now, goal_id))
 
     def holding(self, goal_id: str) -> bool:
         """Was this goal last addressed to us, and not let go since?"""
@@ -151,11 +151,12 @@ class Deliveries:
             return dict(row) if row else None
 
     def supersede(self, goal_id: str, revision: int) -> None:
-        """Every undelivered revision below `revision` stops: never typed."""
+        """Every undelivered revision below `revision` stops: never typed –
+        nor retyped, if its delivery was uncertain (F10)."""
         with self._db() as db:
-            db.execute("UPDATE goals SET state='cancelled', reason='superseded by a later revision',"
-                       " updated_at=? WHERE goal_id=? AND revision<? AND state='pending'",
-                       (time.time(), goal_id, revision))
+            db.execute("UPDATE goals SET state='cancelled', reason=?, updated_at=? WHERE goal_id=?"
+                       " AND revision<? AND state IN ('pending','uncertain')",
+                       (SUPERSEDED, time.time(), goal_id, revision))
 
     def set_brief(self, goal_id: str, revision: int, objective: str, checks: list[str]) -> None:
         with self._db() as db:
@@ -169,6 +170,11 @@ class Deliveries:
             db.execute("INSERT OR REPLACE INTO cancelled VALUES (?,?)", (goal_id, now))
             db.execute("UPDATE goals SET state='cancelled', reason='cancelled before it was typed',"
                        " updated_at=? WHERE goal_id=? AND state='pending'", (now, goal_id))
+            # AN UNCERTAIN DELIVERY ENDS WITH ITS GOAL (F10). It stayed
+            # uncertain, and `collab goal retype` then typed a cancelled goal.
+            db.execute("UPDATE goals SET state='cancelled', reason='cancelled while its delivery "
+                       "was uncertain; not typed again', updated_at=? WHERE goal_id=? AND"
+                       " state='uncertain'", (now, goal_id))
 
     def untold(self, state: str = "unsupported") -> list[dict[str, Any]]:
         """Rows in `state` the listen stream has not said yet."""
@@ -199,6 +205,32 @@ class Deliveries:
                               (to, reason[:200], time.time(), goal_id, revision, frm))
             return done.rowcount == 1
 
+    def begin_typing(self, goal_id: str, revision: int) -> str:
+        """`pending` → `typing`, as the LAST check before a goal is typed
+        (F10): "" when it may be typed, else why not – the goal was cancelled,
+        let go of, or a later revision has arrived. One transaction, so no
+        cancel noted on another thread can fall between the check and the move.
+        """
+        now = time.time()
+        with self._db() as db:
+            why = ""
+            if db.execute("SELECT 1 FROM cancelled WHERE goal_id=?", (goal_id,)).fetchone():
+                why = "cancelled before it was typed"
+            elif db.execute("SELECT 1 FROM let_go WHERE goal_id=?", (goal_id,)).fetchone():
+                why = "no longer held here; not typed"
+            elif db.execute("SELECT 1 FROM goals WHERE goal_id=? AND revision>?",
+                            (goal_id, revision)).fetchone():
+                why = SUPERSEDED
+            if why:
+                db.execute("UPDATE goals SET state='cancelled', reason=?, updated_at=? WHERE"
+                           " goal_id=? AND revision=? AND state='pending'",
+                           (why, now, goal_id, revision))
+                return why
+            done = db.execute("UPDATE goals SET state='typing', reason='', updated_at=? WHERE"
+                              " goal_id=? AND revision=? AND state='pending'",
+                              (now, goal_id, revision))
+            return "" if done.rowcount == 1 else "no longer pending"
+
     def recover(self) -> list[str]:
         """At start: whatever a dead process left `typing` is `uncertain` —
         held, never typed again."""
@@ -217,6 +249,9 @@ class Deliveries:
                              (goal_id, revision)).fetchone()
             return dict(row) if row else None
 
+
+#: Why an older revision is not typed, nor retyped.
+SUPERSEDED = "superseded by a later revision"
 
 #: Held rows a damaged store is searched for before it is set aside: each is
 #: reported stopped, since nothing will type it from a fresh store.
@@ -513,7 +548,10 @@ def _uncertain_row(profile: Any, goal_id: str, revision: int | None) -> dict[str
         raise NotHeld(f"no goal delivery of yours here named {goal_id}")
     row = rows[0]
     if row["state"] != "uncertain":
-        raise NotHeld(f"{goal_id} revision {row['revision']} is {row['state']}, not uncertain: "
+        # WITH ITS REASON (F10): «cancelled» alone did not say whether the goal
+        # was withdrawn or replaced, and so whether there is a newer one to read.
+        why = f" ({row['reason']})" if row.get("reason") else ""
+        raise NotHeld(f"{goal_id} revision {row['revision']} is {row['state']}{why}, not uncertain: "
                       "there is nothing to decide")
     return row
 
@@ -527,8 +565,20 @@ def retype(profile: Any, goal_id: str, revision: int | None = None) -> dict[str,
     Back to `pending`; the daemon revalidates the binding and types it.
     """
     row = _uncertain_row(profile, goal_id, revision)
-    Deliveries(profile.dir).move(row["goal_id"], row["revision"], frm="uncertain", to="pending",
-                                 reason="the holder said it never arrived; typed again")
+    box = Deliveries(profile.dir)
+    with box._db() as db:
+        newer = db.execute("SELECT MAX(revision) FROM goals WHERE goal_id=?", (goal_id,)).fetchone()[0]
+        why = ("it was cancelled" if db.execute("SELECT 1 FROM cancelled WHERE goal_id=?",
+                                                (goal_id,)).fetchone() else
+               "it is no longer held here" if db.execute("SELECT 1 FROM let_go WHERE goal_id=?",
+                                                         (goal_id,)).fetchone() else
+               f"revision {newer} replaced it" if newer and newer > row["revision"] else "")
+    if why:
+        # A RETYPE OF WHAT IS NO LONGER THE GOAL (F10) is refused, saying why.
+        raise NotHeld(f"{goal_id} revision {row['revision']} is not typed again: {why}")
+    if not box.move(row["goal_id"], row["revision"], frm="uncertain", to="pending",
+                    reason="the holder said it never arrived; typed again"):
+        raise NotHeld(f"{goal_id} revision {row['revision']} changed meanwhile; nothing was done")
     return {"goal_id": row["goal_id"], "revision": row["revision"], "state": "pending"}
 
 
