@@ -457,9 +457,19 @@ def describe_untold(row: dict[str, Any]) -> str:
     from ..protocol import scrub
     answer = row.get("answer") or {}
     why = scrub(str(answer.get("detail") or answer.get("code") or row["state"]))[:200]
-    what = "expired before it reached the hub" if row["state"] == "expired" else "was refused by the hub"
-    return (f"Collab: your {scrub(str(row.get('kind') or 'request'))} request {row['op_id']} {what} "
-            f"and was not run – {why}")
+    code = answer.get("code")
+    # EACH SAYS ONLY WHAT IS KNOWN (F4). «Before it reached the hub» was said
+    # of the hub's own 410 too – an answer FROM the hub – and of an op sent
+    # and never answered, which may well have run.
+    if row["state"] != "expired":
+        what = "was refused by the hub and was not run"
+    elif code == "expired_unsent":
+        what = "expired before it was ever sent and was not run"
+    elif code == "expired_unanswered":
+        what = "may or may not have run"
+    else:
+        what = "was answered «expired» by the hub and was not run"
+    return f"Collab: your {scrub(str(row.get('kind') or 'request'))} request {row['op_id']} {what} – {why}"
 
 
 def send(outbox: Outbox, op_id: str, hub: Any, *, background: bool = False) -> dict[str, Any]:
@@ -474,13 +484,23 @@ def send(outbox: Outbox, op_id: str, hub: Any, *, background: bool = False) -> d
     from .hub_client import HubError, OpDeferred, OpRefused
     row = outbox.claim(op_id)
     if row is not None and time.time() - float(row["queued_at"]) > _lifetime(row["op"]):
-        # PAST ITS LIFETIME, COUNTED FROM WHEN THE PERSON ASKED: never sent.
-        # Settled `expired` here, and said to whoever queued it (C5's figures).
-        outbox.settle(op_id, "expired", {"code": "expired_unsent",
-                                         "detail": "not sent: the hub was away for longer than "
-                                                   "this request's lifetime"}, background=background)
-        return {"state": "expired", "code": "expired_unsent",
-                "detail": "not sent: the hub was away for longer than this request's lifetime"}
+        # PAST ITS LIFETIME, COUNTED FROM WHEN THE PERSON ASKED: not sent
+        # again. Settled `expired` here, and said to whoever queued it.
+        # «NOT SENT» ONLY IF IT NEVER WAS (F4). An attempt with no answer may
+        # have been recorded – the hub answered and the answer was lost – so
+        # calling it «expired, not run» could tell somebody a launch had not
+        # happened while it ran. Nor can it be sent again to find out: the hub
+        # counts an op's window from when IT first sees it, so a hub that
+        # never did would record it now, hours late (C14). So it is said for
+        # what it is: unknown.
+        said = ({"code": "expired_unsent", "detail": "not sent: the hub was away for longer "
+                                                     "than this request's lifetime"}
+                if not int(row.get("attempts") or 0) else
+                {"code": "expired_unanswered",
+                 "detail": f"unknown: the hub was sent it {int(row['attempts'])} time(s) and never "
+                           "answered within its lifetime, so it may have been recorded"})
+        outbox.settle(op_id, "expired", said, background=background)
+        return {"state": "expired", **said}
     if row is None:
         current = outbox.get(op_id)
         if current is None:

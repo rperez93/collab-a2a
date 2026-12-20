@@ -119,6 +119,10 @@ def _submitted(profile: Any, op: dict[str, Any]) -> dict[str, Any]:
     state = outcome.get("state")
     if state == "recorded":
         return outcome.get("operation") if isinstance(outcome.get("operation"), dict) else {}
+    if outcome.get("code") == "expired_unanswered":
+        # Sent, never answered, past its lifetime (F4): unknown, not refused.
+        raise IntakeError(f"{str(outcome.get('detail') or '')[:200]}; it is not sent again – "
+                          "`collab intake show` says whether it landed")
     if state in ("refused", "expired"):
         raise IntakeError(f"refused by the hub ({outcome.get('code') or state}: "
                           f"{str(outcome.get('detail') or '')[:200]})")

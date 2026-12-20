@@ -233,6 +233,36 @@ def test_an_op_queued_longer_than_its_lifetime_is_never_sent(tmp_path):
     assert hub.sent == [] and box.get(op()["op_id"])["state"] == "expired"
 
 
+def test_an_op_sent_without_an_answer_and_then_past_its_lifetime_is_unknown_not_unsent(tmp_path):
+    """F4: one attempt went out and no answer came back – the hub may have
+    recorded and run it. Settling it «expired_unsent» told the person a launch
+    had not happened while it ran. Nor is it sent again to find out: a hub
+    that never saw it would record it now, late (C14)."""
+    box = operations.Outbox(tmp_path)
+    box.enqueue({**op(), "ttl_seconds": 300}, now=time.time() - 301)
+    box.unanswered(op()["op_id"], now=time.time() - 300)
+    hub = Hub(RECORDED)
+    outcome = operations.send(box, op()["op_id"], hub, background=True)
+    assert outcome["state"] == "expired" and outcome["code"] == "expired_unanswered"
+    assert "unknown" in outcome["detail"] and "1 time(s)" in outcome["detail"]
+    assert hub.sent == [], "sent again past its lifetime"
+    line = operations.describe_untold(box.untold()[0])
+    assert "may or may not have run" in line
+    assert "reached the hub" not in line and "was not run" not in line
+
+
+@pytest.mark.parametrize("answer, said, unsaid", [
+    ({"code": "expired_unsent", "detail": "not sent"}, "expired before it was ever sent", "by the hub"),
+    ({"status": 410, "code": "expired"}, "was answered «expired» by the hub", "before it"),
+])
+def test_an_expiry_is_said_for_what_is_known(answer, said, unsaid):
+    """F4: the hub's own 410 is an answer FROM the hub; it used to be said
+    as «expired before it reached the hub»."""
+    line = operations.describe_untold({"op_id": op()["op_id"], "kind": "launch.request",
+                                       "state": "expired", "answer": answer})
+    assert said in line and unsaid not in line
+
+
 def test_a_later_unpause_withdraws_a_pause_that_never_reached_the_hub(tmp_path):
     """C15, the reviewer's sequence: `collab pause` queued (hub away), then
     `collab unpause` answered at once; the daemon then sent the old pause and

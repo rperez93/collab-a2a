@@ -895,6 +895,15 @@ def request(profile: Any, op: dict[str, Any], *, station: Any = None, terminal: 
     if outcome["state"] == "recorded":
         hub_seq = hub_seq_of(outcome)
         submitted(op, began, "ok", hub_seq=hub_seq)
+    elif outcome.get("code") == "expired_unanswered":
+        submitted(op, began, "uncertain", error_class="network")
+        # SENT, NEVER ANSWERED, NOW PAST ITS LIFETIME (F4): not «refused by
+        # the hub» – the hub said nothing – and not «not run», since it may
+        # have been recorded and run. Unknown, said as such; it is not sent
+        # again, because a hub that never saw it would run it late.
+        return "uncertain", (f"unknown – {str(outcome.get('detail') or '')[:200]}; it is not sent "
+                             f"again on its own. `--request {op['op_id']}` asks the hub, and has it "
+                             f"recorded now if it never arrived   {tag}")
     elif outcome["state"] in ("refused", "expired"):
         submitted(op, began, "failed", error_class="denied")
         code = str(outcome.get("code") or outcome["state"])
