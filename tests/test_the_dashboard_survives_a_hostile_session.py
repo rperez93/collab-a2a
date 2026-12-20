@@ -544,3 +544,39 @@ def test_a_hostile_route_detail_is_drawn_as_text(tmp_path, size):
     viewer.dash.station_at = viewer.dash.intakes_at = time.monotonic() + 3600
     for y, x, text, _tone in D.frame(viewer, *size):
         assert not _clean(text), (y, x, text, _clean(text))
+
+
+# --- goals held on this machine ---------------------------------------------------------------
+
+def test_goals_held_here_ask_the_holder_and_name_the_commands_that_settle_them(tmp_path):
+    """Catches an uncertain delivery (maybe typed) or a goal with no thread here that only
+    `collab status` ever showed: NEEDS YOU asks, with the commands; ids are cleaned."""
+    from collab.client import panels as P
+    world = World(tmp_path)
+    viewer = T.Tui(world, view="dashboard")
+    viewer.dash.station_at = viewer.dash.intakes_at = time.monotonic() + 3600
+    viewer.dash.goals_at = time.monotonic() + 3600
+    viewer.dash.held_goals = {"pending": 1, "uncertain": [{"goal_id": "g_1a2b", "revision": 2}],
+                              "unsupported": [{"goal_id": "g_\x1b[2Jx", "revision": 1}]}
+    needs = " | ".join(t for t, _ in P.render("needs_you", D.context(viewer), 300, 20))
+    assert ("goal g_1a2b r2: did it reach you? collab goal received g_1a2b · collab goal retype g_1a2b"
+            in needs), needs
+    assert "cannot be typed here: no thread bound" in needs and "\x1b" not in needs
+
+
+def test_the_held_goals_are_read_from_the_local_record_off_the_ui_thread(tmp_path):
+    """The poll reads the real delivery store (goal_delivery.figures) on its own thread."""
+    from collab.client.goal_delivery import Deliveries
+    world = World(tmp_path)
+    world.profile.dir.mkdir(parents=True, exist_ok=True)
+    box = Deliveries(world.profile.dir)
+    box.note(goal_id="g_held", revision=1, handle="th", generation=1, seq=3, issuer="p",
+             intake={"id": "in_1", "revision": 1}, objective="o", checks=["c"])
+    box.move("g_held", 1, frm="pending", to="uncertain", reason="test")
+    viewer = T.Tui(world, view="dashboard")
+    viewer.dash.station_at = viewer.dash.intakes_at = time.monotonic() + 3600
+    D.poll_goals(viewer)
+    deadline = time.monotonic() + 5
+    while not viewer.dash.held_goals and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert viewer.dash.held_goals.get("uncertain") == [{"goal_id": "g_held", "revision": 1}]

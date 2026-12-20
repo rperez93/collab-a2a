@@ -65,6 +65,10 @@ class Context:
     #: – `mine` only intakes this participant is a party to, as the hub serves
     #: them. Empty for an older hub, which has no intake routes.
     intakes: dict[str, Any] = field(default_factory=dict)
+    #: Goals held on THIS machine for this participant (`goal_delivery.figures`):
+    #: pending count, uncertain and unsupported rows by id and revision. Read off
+    #: the UI thread; empty until read.
+    held_goals: dict[str, Any] = field(default_factory=dict)
 
 
 def private_to_others(env: Any, ctx: Context) -> bool:

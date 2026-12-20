@@ -29,6 +29,12 @@ that does not report one draws nothing for it, never «none»:
   pause from an approved policy edit has no reason and says «paused by X».
   `paused` absent or null – a running session, or an older hub – draws nothing.
 
+* GOALS HELD ON THIS MACHINE (`goal_delivery.figures`, a local file read by
+  the viewer): an `uncertain` delivery – maybe typed, never retyped on a guess –
+  asks «did it reach you?» with the two commands that settle it; an
+  `unsupported` one has no thread here to be typed into. Ids are the hub's and
+  are cleaned; never a goal's words.
+
 Approval requests addressed to you are not in the snapshot yet; the strip
 says so rather than showing «none».
 """
@@ -138,6 +144,25 @@ def paused(ctx: Context) -> str:
     return f"paused by {who}" + (f": {reason}" if reason else "") + " · no new work starts until resumed"
 
 
+def held(ctx: Context) -> list[str]:
+    """Goals held on this machine that need the holder: uncertain, then unsupported."""
+    from ...protocol import scrub
+    found = ctx.held_goals if isinstance(ctx.held_goals, dict) else {}
+    out = []
+    for kind in ("uncertain", "unsupported"):
+        for row in (found.get(kind) or [])[:4]:
+            if not isinstance(row, dict) or not isinstance(row.get("goal_id"), str):
+                continue
+            goal = " ".join(scrub(row["goal_id"]).split())[:40]
+            rev = f" r{row['revision']}" if type(row.get("revision")) is int else ""
+            if kind == "uncertain":
+                out.append(f"goal {goal}{rev}: did it reach you? collab goal received {goal} · "
+                           f"collab goal retype {goal}")
+            else:
+                out.append(f"goal {goal}{rev} cannot be typed here: no thread bound · collab goal show {goal}")
+    return out
+
+
 def items(ctx: Context) -> list[str]:
     found = [line for line in (paused(ctx),) if line]
     stats = (ctx.own_stats or {}).get("worker")
@@ -149,6 +174,7 @@ def items(ctx: Context) -> list[str]:
     if pending:
         found.append(f"{_plural(pending, 'worker decision')} pending · collab worker decisions")
     found += intakes(ctx)
+    found += held(ctx)
     found += [line for line in (outbox(ctx), worker(ctx)) if line]
     return found
 

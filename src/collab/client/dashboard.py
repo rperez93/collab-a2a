@@ -96,6 +96,11 @@ class State:
         self.intakes_at = float("-inf")
         self.intakes_busy = False
         self.intakes_gone = False
+        #: Goals held on this machine (`goal_delivery.figures`), read OFF the UI
+        #: thread every GOALS_EVERY seconds; see `poll_goals`.
+        self.held_goals: dict[str, Any] = {}
+        self.goals_at = float("-inf")
+        self.goals_busy = False
 
 
 _RECORD: dict[str, Any] = {}
@@ -198,6 +203,39 @@ def poll_intakes(tui) -> None:
             dash.intakes_busy = False
 
     threading.Thread(target=ask, daemon=True, name="collab-dashboard-intakes").start()
+
+
+#: How often the goals held here are read: a local, read-only SQLite file, but
+#: never more often than the dashboard's other polls (the polls CPU test bounds
+#: them together).
+GOALS_EVERY = 10.0
+
+
+def poll_goals(tui) -> None:
+    """Read `goal_delivery.figures(profile)` on a thread, at most every GOALS_EVERY.
+
+    Local and read-only (it opens the file `mode=ro` and creates nothing), but
+    still never on the UI thread: a busy writer can make a reader wait for its
+    two-second timeout. A new dict only when the figures changed, so the frame
+    key moves only then."""
+    dash, profile = tui.dash, tui.model.profile
+    now = time.monotonic()
+    if dash.goals_busy or now - dash.goals_at < GOALS_EVERY or not getattr(profile, "dir", None):
+        return
+    dash.goals_at, dash.goals_busy = now, True
+
+    def read() -> None:
+        try:
+            from .goal_delivery import figures
+            found = figures(profile)
+            if isinstance(found, dict) and found != dash.held_goals:
+                dash.held_goals = dict(found)
+        except Exception:  # noqa: BLE001 – a store that cannot be read draws nothing new
+            pass
+        finally:
+            dash.goals_busy = False
+
+    threading.Thread(target=read, daemon=True, name="collab-dashboard-goals").start()
 
 
 def poll_station(tui) -> None:
@@ -307,7 +345,7 @@ def context(tui, *, now: float | None = None) -> panels.Context:
         recap=dash.recap, conversation=conversation,
         tick=frame_tick(time.monotonic(), 2, dash.started), reduced_motion=reduced,
         selected=dash.selected, scene_cache=dash.scene_cache, diagnostics=diag,
-        station=dict(dash.station), intakes=dash.intakes)
+        station=dict(dash.station), intakes=dash.intakes, held_goals=dash.held_goals)
 
 
 def frame(tui, width: int, height: int, *, now: float | None = None) -> list[tuple[int, int, str, str]]:
@@ -324,6 +362,7 @@ def frame(tui, width: int, height: int, *, now: float | None = None) -> list[tup
                               if isinstance(p, dict) and p.get("id")), "") or ""
     poll_station(tui)
     poll_intakes(tui)
+    poll_goals(tui)
     key = _frame_key(tui, width, height, now)
     if key == dash.frame_key:
         # NOTHING ON SCREEN COULD HAVE CHANGED, so nothing is laid out again.
@@ -408,6 +447,7 @@ def _frame_key(tui, width: int, height: int, now: float | None) -> tuple:
             # identity would rebuild every frame. Four small values; the
             # station's dict is replaced only when re-asked, so its id serves.
             _status_key(getattr(model, "status", None)), id(dash.station), id(dash.intakes),
+            id(dash.held_goals),
             events[-1].seq if events else None, len(events),
             repr(load_config().get("dashboard_layout")), id(dash.override), dash.prompt, dash.prompt_kind,
             model.state() if hasattr(model, "state") else "", int(now // 30),

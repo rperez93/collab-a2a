@@ -1,8 +1,9 @@
 """The dashboard's background polls cost almost nothing, measured for the WHOLE process.
 
 Every ten seconds the viewer asks the station for its status and the hub for
-private intake, each on a thread of its own (`dashboard.poll_station`,
-`dashboard.poll_intakes`). The idle test in test_the_dashboard_survives_a_
+private intake, and reads the goals held on this machine, each on a thread of
+its own (`dashboard.poll_station`, `dashboard.poll_intakes`,
+`dashboard.poll_goals` – the last finds no store here and reads nothing). The idle test in test_the_dashboard_survives_a_
 hostile_session measures the DRAWING thread only, so it cannot see them. This
 one measures `getrusage(RUSAGE_SELF)` – every thread of the process – over the
 same frames with the polls running and with them off, against a real hub on

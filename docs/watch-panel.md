@@ -97,6 +97,11 @@ nothing waiting · approval requests not shown here yet». It can show:
 - «the hub asked to wait: N requests queued, next try in Ns · collab status» –
   the hub answered «not now»; they are sent again, with the same ids, when the
   wait is over;
+- «goal g_… r1: did it reach you? collab goal received g_… · collab goal retype
+  g_…» – a goal this machine may have typed into your agent's window but cannot
+  be sure of; it is never typed again on a guess, so you say which. «goal g_… r1
+  cannot be typed here: no thread bound» – a goal addressed to you while your
+  agent had no window to type it into;
 - «worker failing; messages delivered directly (class · N failed turns) ·
   collab worker status» – your worker has failed enough turns in a row to let
   go of the inbox, so peer messages now come to your agent directly;
