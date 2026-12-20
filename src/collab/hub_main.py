@@ -13,6 +13,7 @@ import os
 import signal
 import sys
 import threading
+import time
 from pathlib import Path
 
 import uvicorn
@@ -310,6 +311,7 @@ def main() -> int:
         # The lock names its holder by Stamp, so kill and revive can find the
         # hub that runs even when hub.json still names one that lost.
         hub_lock.note(exclusive.stamp_for().encode())
+        _STARTING["lock_held"] = True
 
     # THE INVITE hub.json NAMES MUST BE ONE THE DATABASE KNOWS. A rotation that
     # died between its database commit and its hub.json write left a link that
@@ -402,6 +404,10 @@ def main() -> int:
                 log_path=str(cfg.dir / "ngrok.log"),
                 domain=cfg.domain or None,
             )
+        # NAMED BEFORE IT STARTS ANYTHING (F11): a stop in the start window
+        # ends what this supervisor started, and a stop DURING `start()` finds
+        # the child by walking this process's own children.
+        _STARTING["supervisor"] = supervisor
         supervisor.start()
 
     if getattr(supervisor, 'shared', False):
@@ -427,6 +433,9 @@ def main() -> int:
             logger.warning("tunnel did not start: %s", cfg.tunnel_error)
     # Written before serving so `collab host` can print the real URL.
     save_at_start(cfg)
+    # hub.json names this process from here: that alone decides `_record_stop`
+    # again, so an exiting hub never leans on a lock flag from its own start.
+    _STARTING["lock_held"] = False
 
     def on_url(url: str, address_changed: bool) -> None:
         remember_url(cfg, supervisor, url, address_changed)
@@ -462,10 +471,13 @@ def main() -> int:
     # `server.run` and nothing below ran: not the store's close, not the
     # supervisor's stop, not this record — measured, the hub exited -15. With
     # this handler the re-raised signal ends `server.run` as `_GracefulStop`.
-    for sig in (signal.SIGTERM, signal.SIGINT):
-        with contextlib.suppress(ValueError, OSError):
-            signal.signal(sig, _graceful_stop)
     try:
+        # INSIDE THE `try` (F11). Installed just above it, a signal between
+        # the two raised `_GracefulStop` where nothing caught it: the process
+        # died with a traceback, nothing recorded, the tunnel left running.
+        for sig in (signal.SIGTERM, signal.SIGINT):
+            with contextlib.suppress(ValueError, OSError):
+                signal.signal(sig, _graceful_stop)
         # `log_config=None`: uvicorn's default config gives its loggers their
         # own stderr handlers, which write the log file directly and around
         # the write-time cap. Without one they propagate to the root logger,
@@ -517,18 +529,101 @@ def _record_stop(cfg, why: str) -> None:
     from .server.session import HubConfig as _Hub, update_fields
     import time as _time
     current = _Hub.load(cfg.session_id, cfg.home)
-    if current is None or current.pid != os.getpid():
+    # OR, IN THE START WINDOW, WHILE THIS PROCESS HOLDS hub.lock (F11). Until `save_at_start`
+    # hub.json still names the predecessor, so a stop in the early start
+    # window was recorded nowhere and the stopped hub was revived. The lock is
+    # the stronger fact – the exiting predecessor of H16 never holds it.
+    if current is None or (current.pid != os.getpid() and not _STARTING.get("lock_held")):
         return
     update_fields(cfg.dir, stopped={"at": _time.time(), "why": why})
 
 
 def _stopped_while_starting(cfg) -> None:
-    """A stop that arrived before the server was serving: record it, then go."""
+    """A stop that arrived before the server was serving: end what was
+    started, record it, then go."""
     for sig in (signal.SIGTERM, signal.SIGINT):
         with contextlib.suppress(ValueError, OSError):
             signal.signal(sig, signal.SIG_IGN)
+    with contextlib.suppress(Exception):
+        _end_what_was_started(cfg)
     _record_stop(cfg, "signal")
     raise SystemExit(0)
+
+
+#: What the start window has begun, for a stop in that window to end (F11).
+_STARTING: dict = {"supervisor": None, "lock_held": False}
+
+#: How long a started child is given to go after SIGTERM before SIGKILL.
+#: ngrok exits in well under a second on SIGTERM; the stop as a whole must
+#: still finish inside `collab kill`'s own wait.
+_CHILD_GRACE = 3.0
+
+
+def _own_session_children() -> list[tuple[int, str]]:
+    """(pid, argv[0..1]) of this process's DIRECT children that lead a session
+    of their own – what `start_new_session=True` makes: the tunnel agent and
+    its log collector. Nothing else on the machine qualifies: the parent must
+    be this process, which a stranger's process never has."""
+    me, found = os.getpid(), []
+    for entry in os.listdir("/proc"):
+        if not entry.isdigit():
+            continue
+        try:
+            fields = Path(f"/proc/{entry}/stat").read_text().rsplit(")", 1)[1].split()
+            if int(fields[1]) != me or int(fields[3]) != int(entry):
+                continue
+            argv = Path(f"/proc/{entry}/cmdline").read_bytes().split(b"\0")
+        except (OSError, ValueError, IndexError):
+            continue
+        found.append((int(entry), " ".join(a.decode("utf-8", "replace") for a in argv[:3])))
+    return found
+
+
+def _end_what_was_started(cfg) -> None:
+    """F11: the tunnel a stop in the start window would have left running.
+
+    RECORDED FIRST, so that if this process dies part way the next start or
+    `collab kill` knows the child (`HubConfig.record_tunnel`); then its
+    process group is ended – the tunnel runs in a session of its own, which a
+    signal to this process never reaches; then the supervisor's own stop.
+    """
+    from .server.session import update_fields
+    supervisor = _STARTING.get("supervisor")
+    own = 0
+    with contextlib.suppress(Exception):
+        own = int(supervisor.own_pid()) if supervisor is not None else 0
+    children = _own_session_children()
+    # DURING `start()` the supervisor does not name its child yet: the child
+    # that is not the log collector is the tunnel.
+    tunnel = own or next((pid for pid, argv in children if "collab.logpipe" not in argv), 0)
+    if tunnel:
+        cfg.record_tunnel(tunnel)
+        with contextlib.suppress(Exception):
+            update_fields(cfg.dir, tunnel_pid=cfg.tunnel_pid, tunnel_stamp=cfg.tunnel_stamp)
+    pids = sorted({pid for pid, _argv in children} | ({own} if own else set()))
+    for pid in pids:
+        with contextlib.suppress(OSError):
+            if os.getpgid(pid) == pid:
+                os.killpg(pid, signal.SIGTERM)
+    deadline = time.monotonic() + _CHILD_GRACE
+    left = set(pids)
+    while left and time.monotonic() < deadline:
+        for pid in list(left):
+            try:
+                done, _status = os.waitpid(pid, os.WNOHANG)
+            except ChildProcessError:
+                done = pid
+            if done:
+                left.discard(pid)
+        if left:
+            time.sleep(0.05)
+    for pid in left:
+        with contextlib.suppress(OSError):
+            if os.getpgid(pid) == pid:
+                os.killpg(pid, signal.SIGKILL)
+    if supervisor is not None:
+        with contextlib.suppress(Exception):
+            supervisor.stop()
 
 
 class _GracefulStop(BaseException):
