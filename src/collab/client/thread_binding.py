@@ -31,6 +31,7 @@ says what they can do.
 from __future__ import annotations
 
 import json
+import os
 import secrets
 import threading
 import time
@@ -119,11 +120,88 @@ def bind(profile: Any, command: Any) -> dict[str, Any]:
         current = load(profile)
         if current is not None and _same(current["target"], target):
             return current
+        if target["adapter"] == "tmux-pane" and not _alive(target):
+            # A WAKE ARMED ON A DEAD PROCESS IS NOT A NEW THREAD (review B).
+            # The Stamp of a pid that has exited reads differently from the
+            # one recorded while it ran, so this used to mint generation 2
+            # still naming the dead pid — a generation that points at nobody,
+            # to which every goal was then refused. Nothing new is bound until
+            # the wake is armed on a live process (`rearm_if_replaced`).
+            if current is not None:
+                return current
+            raise Unsupported("the armed pane's agent has exited: `collab start` from the new "
+                              "agent in that pane, or `collab wake set --agent tmux`, binds it")
         data = {"handle": current["handle"] if current else "th_" + secrets.token_hex(12),
                 "generation": (current["generation"] + 1) if current else 1,
                 "target": target, "bound_at": time.time()}
         _save(profile, data)
         return data
+
+
+def _alive(target: dict[str, Any]) -> bool:
+    from .exclusive import decode as stamp_decode
+    return stamp_decode(target.get("stamp") or "").alive()
+
+
+def _inside(pid: int) -> bool:
+    """Does this process run inside `pid`'s process tree? (Linux /proc.)"""
+    here = os.getpid()
+    for _ in range(64):
+        if here == pid:
+            return True
+        try:
+            fields = Path(f"/proc/{here}/stat").read_text().rsplit(")", 1)[1].split()
+            here = int(fields[1])
+        except (OSError, ValueError, IndexError):
+            return False
+        if here <= 1:
+            return False
+    return False
+
+
+def rearm_if_replaced(profile: Any, *, pane: str | None = None, runner=None,
+                      inside=None) -> str:
+    """An agent replaced in its own pane re-arms the wake on itself.
+
+    Review A: the pane's process was replaced (tmux respawn-pane, the same
+    environment, so the same participant), and the new agent's `collab start`
+    left the wake on `--expect-pid <old pid>`: every later wake was refused by
+    the pid guard, and nothing could be typed to the new agent at all.
+
+    Re-armed ONLY when all hold: the armed wake is a tmux pane whose process
+    has exited; the caller is IN that pane (`$TMUX_PANE`); and the caller runs
+    inside the pane's NEW process tree — so it is that pane's new agent asking,
+    not a stranger. The wake moves to the new process and command, and the
+    binding to a NEW generation: a goal addressed to the replaced agent stays
+    refused. Returns the sentence to say once, or "" when nothing changed.
+    """
+    from .. import wake
+    from .daemon_files import DaemonPaths
+    root = DaemonPaths(profile.dir).root
+    config = wake.read_config(root)
+    try:
+        armed = decode(list(config.command))
+    except Unsupported:
+        return ""
+    if armed["adapter"] != "tmux-pane":
+        return ""
+    if _alive(_pins(armed)):
+        return ""
+    here = pane if pane is not None else os.environ.get("TMUX_PANE", "")
+    if not here or here != armed["pane"]:
+        return ""
+    pid, _mode, what = wake.pane_identity(here, runner)
+    if not pid or not str(pid).isdigit() or int(pid) == armed["pid"] or not what:
+        return ""
+    if not (inside or _inside)(int(pid)):
+        return ""
+    command = wake.recipe("tmux").command(target=here, pid=str(pid), running=what,
+                                          collab=str(config.command[0]))
+    wake.write_config(root, wake.WakeConfig(**{**config.to_dict(), "command": command}))
+    bound = bind_from_wake(profile)
+    return (f"the agent in pane {here} was replaced (process {armed['pid']} → {pid}): the wake now "
+            f"reaches the new one, thread generation {bound['generation']}; goals addressed to "
+            "the replaced one are refused")
 
 
 def bind_from_wake(profile: Any) -> dict[str, Any]:
@@ -178,4 +256,4 @@ def _wake_command(profile: Any) -> list[str]:
 
 
 __all__ = ["SUPPORTED", "Unsupported", "bind", "bind_from_wake", "decode", "load", "public",
-           "revalidate"]
+           "rearm_if_replaced", "revalidate"]
