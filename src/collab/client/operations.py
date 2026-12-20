@@ -63,7 +63,31 @@ BACKOFF_CAP = 60.0
 #: if they ever did, the hub's `replayed` makes it harmless.
 LEASE = 20.0
 
-FINISHED = ("recorded", "refused", "expired")
+FINISHED = ("recorded", "refused", "expired", "withdrawn")
+
+#: Ops whose ORDER is the person's intent: a later one of the family replaces
+#: any still unsent (review C15). `collab pause` queued while the hub was
+#: away, then `collab unpause` answered at once, used to end PAUSED: the
+#: daemon sent the old pause after the new resume. The latest word wins, and
+#: the withdrawn op is said.
+ORDERED_FAMILIES = (frozenset({"assignments.pause", "assignments.resume"}),)
+
+
+def _family(kind: str) -> frozenset | None:
+    return next((f for f in ORDERED_FAMILIES if kind in f), None)
+
+
+def _lifetime(op: dict[str, Any]) -> float:
+    """How long after the person asked an op may still be sent: its own
+    `ttl_seconds` (the schema's default 300 s, at most an hour), counted from
+    when it was QUEUED HERE — the hub counts from its own stamp, which for an
+    op queued while it was away is whenever it came back (review C14)."""
+    from .. import orchestration_schema as schema
+    ttl = op.get("ttl_seconds", schema.TTL_DEFAULT)
+    try:
+        return float(min(max(int(ttl), schema.TTL_MIN), schema.TTL_MAX))
+    except (TypeError, ValueError):
+        return float(schema.TTL_DEFAULT)
 
 
 class Backpressure(RuntimeError):
@@ -139,15 +163,28 @@ class Outbox:
             self._prune(db, now)
             row = db.execute("SELECT * FROM ops WHERE op_id=?", (op["op_id"],)).fetchone()
             if row is not None:
-                return self._row(db, op["op_id"])
+                return {**self._row(db, op["op_id"]), "withdrawn": []}
             count, size, oldest, deferred = db.execute(
                 "SELECT COUNT(*), COALESCE(SUM(size),0), MIN(queued_at), MAX(deferred_until) "
                 "FROM ops WHERE state='queued'").fetchone()
             if count >= MAX_QUEUED or size + len(text) > MAX_QUEUED_BYTES:
                 raise Backpressure(count, size, now - (oldest or now), deferred or 0.0)
+            withdrawn = []
+            family = _family(str(op.get("kind") or ""))
+            if family:
+                for other_id, other_text, other_at in db.execute(
+                        "SELECT op_id, op, queued_at FROM ops WHERE state='queued'").fetchall():
+                    if json.loads(other_text).get("kind") in family:
+                        db.execute("UPDATE ops SET state='withdrawn', answer=?, finished_at=?,"
+                                   " lease_until=0 WHERE op_id=?",
+                                   (json.dumps({"code": "withdrawn", "by": op["op_id"]}), now, other_id))
+                        withdrawn.append({"op_id": other_id, "kind": json.loads(other_text)["kind"],
+                                          "queued_at": other_at})
             db.execute("INSERT INTO ops (op_id, op, size, state, queued_at) VALUES (?,?,?,?,?)",
                        (op["op_id"], text, len(text), "queued", now))
-            return self._row(db, op["op_id"])
+            row = self._row(db, op["op_id"])
+            row["withdrawn"] = withdrawn
+            return row
 
     def claim(self, op_id: str, *, now: float | None = None) -> dict[str, Any] | None:
         """Take an unanswered op to send it now; None if it is finished or
@@ -261,10 +298,19 @@ def submit(profile: Any, op: dict[str, Any]) -> dict[str, Any]:
     answer. Raises `Backpressure` when the outbox is full. Returns `send`'s
     outcome; an op held by the daemon mid-send is waited for, up to the lease.
     """
-    from ..routes import options
-    from .hub_client import HubClient, HubError
     box = Outbox(profile.dir)
     row = box.enqueue(op)
+    outcome = _first_attempt(profile, box, op, row)
+    if row.get("withdrawn"):
+        # SAID BY THE COMMAND: an older op of the same family that had not
+        # reached the hub will not be sent now (C15).
+        outcome = {**outcome, "withdrawn": row["withdrawn"]}
+    return outcome
+
+
+def _first_attempt(profile: Any, box: "Outbox", op: dict[str, Any], row: dict[str, Any]) -> dict[str, Any]:
+    from ..routes import options
+    from .hub_client import HubClient, HubError
     if row["state"] in FINISHED:
         return {"state": row["state"], **row["answer"]}
     try:
@@ -317,6 +363,14 @@ def send(outbox: Outbox, op_id: str, hub: Any) -> dict[str, Any]:
     """
     from .hub_client import HubError, OpDeferred, OpRefused
     row = outbox.claim(op_id)
+    if row is not None and time.time() - float(row["queued_at"]) > _lifetime(row["op"]):
+        # PAST ITS LIFETIME, COUNTED FROM WHEN THE PERSON ASKED: never sent.
+        # Settled `expired` here, and said to whoever queued it (C5's figures).
+        outbox.settle(op_id, "expired", {"code": "expired_unsent",
+                                         "detail": "not sent: the hub was away for longer than "
+                                                   "this request's lifetime"})
+        return {"state": "expired", "code": "expired_unsent",
+                "detail": "not sent: the hub was away for longer than this request's lifetime"}
     if row is None:
         current = outbox.get(op_id)
         if current is None:

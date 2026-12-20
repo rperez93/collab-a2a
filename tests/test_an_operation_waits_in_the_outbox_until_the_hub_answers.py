@@ -50,7 +50,7 @@ def test_an_op_is_on_disk_before_it_is_sent_and_recorded_when_the_hub_answers(tm
 
 def test_no_answer_keeps_it_and_backs_off(tmp_path):
     box = operations.Outbox(tmp_path)
-    box.enqueue(op(), now=1000.0)
+    box.enqueue(op())
     hub = Hub(HubError("down"), HubError("down"), {"operation": {"seq": 7}, "replayed": True})
     assert operations.send(box, op()["op_id"], hub)["state"] == "queued"
     row = box.get(op()["op_id"])
@@ -190,3 +190,43 @@ def test_status_shows_what_waits_with_no_daemon_running(status_profile, capsys):
     status(json=True)
     payload = _json.loads(capsys.readouterr().out)
     assert payload["operations"]["queued"] == 1 and payload["operations"]["full"] is False
+
+
+# -- review C14/C15: an op's age, and the order of the person's intent --------------
+
+def test_an_op_queued_longer_than_its_lifetime_is_never_sent(tmp_path):
+    """C14: queued while the hub was away; the hub back the next morning used
+    to record and run it as if just made. Its own ttl, counted from when the
+    person asked, ends it here — expired, not sent."""
+    box = operations.Outbox(tmp_path)
+    box.enqueue({**op(), "ttl_seconds": 300}, now=time.time() - 301)
+    hub = Hub(RECORDED)
+    outcome = operations.send(box, op()["op_id"], hub)
+    assert outcome["state"] == "expired" and outcome["code"] == "expired_unsent"
+    assert hub.sent == [] and box.get(op()["op_id"])["state"] == "expired"
+
+
+def test_a_later_unpause_withdraws_a_pause_that_never_reached_the_hub(tmp_path):
+    """C15, the reviewer's sequence: `collab pause` queued (hub away), then
+    `collab unpause` answered at once; the daemon then sent the old pause and
+    the session ended PAUSED. The latest word wins; the withdrawal is said."""
+    box = operations.Outbox(tmp_path)
+
+    def pause_op(n, kind):
+        return {"op_id": f"op_{n:032x}", "kind": kind, "session": "s_test", "v": 1,
+                "body": {"reason": "deploy"}}
+
+    box.enqueue(pause_op(1, "assignments.pause"), now=time.time() - 30)
+    row = box.enqueue(pause_op(2, "assignments.resume"))
+    assert [w["kind"] for w in row["withdrawn"]] == ["assignments.pause"]
+    assert box.get(pause_op(1, "")["op_id"])["state"] == "withdrawn"
+    assert box.due(now=time.time() + 3600) == [pause_op(2, "")["op_id"]]
+    hub = Hub(RECORDED)
+    assert operations.send(box, pause_op(1, "")["op_id"], hub)["state"] == "withdrawn"
+    assert hub.sent == [], "a withdrawn pause was sent"
+
+
+def test_an_unrelated_op_withdraws_nothing(tmp_path):
+    box = operations.Outbox(tmp_path)
+    box.enqueue(op(1))
+    assert box.enqueue(op(2))["withdrawn"] == []
