@@ -220,7 +220,9 @@ here yet is said at the end.
 - **Pause the session.** `collab pause "the deploy is broken"` stops new work
   for everybody – running work, reports and verification go on – and
   everybody sees who paused, when and why; `collab unpause` lets work start
-  again. (`collab resume` is still the command that reopens a kept session.)
+  again, and is never refused: one participant may pause three times in ten
+  minutes, and anybody may lift each one.
+  (`collab resume` is still the command that reopens a kept session.)
 - **Resuming is safer.** Two resumes started together spawn one hub and end
   with one valid invite; two bare `collab` commands started together make one
   session.

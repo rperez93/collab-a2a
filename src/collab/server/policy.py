@@ -283,8 +283,9 @@ def session_layer(store) -> Layer:
                  current.revision)
 
 
-#: Pause/resume flips allowed in `PAUSE_FLIP_WINDOW` seconds, session-wide.
-PAUSE_FLIPS = 6
+#: Pauses ONE PARTICIPANT may make in `PAUSE_FLIP_WINDOW` seconds. A resume is
+#: never counted and never refused: see `write_pause`.
+PAUSES_PER_PARTICIPANT = 3
 PAUSE_FLIP_WINDOW = 600
 
 
@@ -303,21 +304,45 @@ def write_pause(db, paused: bool, by_id: str, now: float, reason: str = "") -> d
     if bool(doc.get("paused")) == paused:
         return {"result": "already_paused" if paused else "already_running",
                 "policy_revision": int(row["revision"]) if row else 0}
-    # A BOUND ON FLIPPING (review L1): each pause or resume is a new policy
-    # revision, and every operation decided under the old one is refused
-    # `stale_policy`. Anybody may pause in a shared session, so a buggy or
-    # hostile peer toggling at the request rate kept everyone's work failing.
-    # Six flips in ten minutes is a person changing their mind twice; more is
-    # a loop.
-    flips = db.execute("SELECT COUNT(*) FROM session_policy WHERE set_at > ? AND"
-                       " json_extract(body, '$.pause') IS NOT NULL",
-                       (now - PAUSE_FLIP_WINDOW,)).fetchone()[0]
-    if flips >= PAUSE_FLIPS:
-        from .operations import Refused
-        raise Refused(429, "pause_flipping",
-                      f"the session was paused or resumed {flips} times in "
-                      f"{PAUSE_FLIP_WINDOW // 60:.0f} minutes; wait before flipping it again",
-                      retry_after=60)
+    # A BOUND ON PAUSING, PER PARTICIPANT, AND NONE ON RESUMING.
+    #
+    # Each pause or resume is a new policy revision, and every operation
+    # decided under the old one is refused `stale_policy`; anybody may pause in
+    # a shared session, so a buggy or hostile peer toggling at the request rate
+    # kept everyone's work failing (review L1). The first bound was six flips
+    # in ten minutes for the WHOLE SESSION, refusing every flip once spent –
+    # and that let one participant hold the session paused against everybody:
+    # with the session paused and the window empty, resume-pause three times
+    # in a millisecond spends all six and ends PAUSED, and every resume after
+    # that, the host's included, was refused for ten minutes; the six age out
+    # together, at a moment the sender knows, so it could be done again
+    # (probed through the real route over three cycles).
+    #
+    # So: a RESUME is never refused here. It is the safe direction, and the
+    # way out of a pause must not be something a member can close. PAUSES are
+    # counted per participant – three in ten minutes is somebody changing
+    # their mind twice – so nobody can spend anybody else's. Resumes are
+    # bounded by that already: one changes anything only after a pause.
+    # Only rows this function wrote are counted (`pause.at` is the row's own
+    # time): a revision that copies an earlier pause record forward, as a mode
+    # change does, is not a pause.
+    # What a member can still do: pause three times in ten minutes, each
+    # lifted by anybody. Removing that member is the remedy for more.
+    if paused:
+        mine = [float(at) for (at,) in db.execute(
+            "SELECT set_at FROM session_policy WHERE set_at > ?"
+            " AND json_extract(body, '$.pause.paused') = 1"
+            " AND json_extract(body, '$.pause.by') = ?"
+            " AND json_extract(body, '$.pause.at') = set_at ORDER BY set_at",
+            (now - PAUSE_FLIP_WINDOW, by_id))]
+        if len(mine) >= PAUSES_PER_PARTICIPANT:
+            from .operations import Refused
+            wait = max(1, int(mine[0] + PAUSE_FLIP_WINDOW - now) + 1)
+            raise Refused(429, "pause_flipping",
+                          f"you paused the session {len(mine)} times in "
+                          f"{PAUSE_FLIP_WINDOW // 60:.0f} minutes; you can pause again in "
+                          f"{wait} s (anybody may still resume it)",
+                          retry_after=wait)
     doc["paused"] = paused
     revision = (int(row["revision"]) if row else 0) + 1
     db.execute("INSERT INTO session_policy (revision, mode, orchestrator_id, set_by, set_at, body)"

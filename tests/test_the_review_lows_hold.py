@@ -52,12 +52,47 @@ def _code(r):
     return r.json()["detail"]["code"]
 
 
-def test_l1_flipping_the_pause_is_bounded(client, team):
-    answers = [_send(client, team["cal"], _op(kind, {"reason": "x"})).status_code
-               for kind in ("assignments.pause", "assignments.resume") * 4]
-    assert answers[:policy.PAUSE_FLIPS] == [200] * policy.PAUSE_FLIPS
+def test_l1_one_participants_pauses_are_bounded_and_nobody_elses_are_spent(client, team):
+    """Three pauses in ten minutes for one participant; the fourth is refused
+    with the real wait. Another participant's pause is still accepted."""
+    for _ in range(policy.PAUSES_PER_PARTICIPANT):
+        assert _send(client, team["cal"], _op("assignments.pause", {"reason": "x"})).status_code == 200
+        assert _send(client, team["ann"], _op("assignments.resume", {})).status_code == 200
     late = _send(client, team["cal"], _op("assignments.pause", {"reason": "again"}))
     assert late.status_code == 429 and _code(late) == "pause_flipping"
+    wait = late.json()["detail"]["retry_after"] if "retry_after" in late.json()["detail"] \
+        else int(late.headers.get("retry-after", "0"))
+    assert policy.PAUSE_FLIP_WINDOW - 30 <= wait <= policy.PAUSE_FLIP_WINDOW + 1, wait
+    assert _send(client, team["bob"], _op("assignments.pause", {"reason": "mine"})).status_code == 200
+
+
+def test_a_resume_is_never_refused_so_no_member_can_hold_the_session_paused(client, team):
+    """The review's burst: with the session paused, one member sends
+    resume, pause, resume, pause, resume, pause as fast as it can. Under the
+    session-wide cap that spent every flip and ended PAUSED, and the host's
+    resume was refused for ten minutes – repeatably. Now the burst runs out of
+    pauses, and anybody's resume is accepted however many flips came before."""
+    assert _send(client, team["bob"], _op("assignments.pause", {"reason": "start paused"})).status_code == 200
+    burst = [_send(client, team["cal"], _op(kind, {"reason": "burst"})).status_code
+             for kind in ("assignments.resume", "assignments.pause") * 6]
+    assert burst.count(429) >= 1, "the member ran out of pauses"
+    lifted = _send(client, team["ann"], _op("assignments.resume", {}))
+    assert lifted.status_code == 200, lifted.text
+    assert policy.pause_state(team["store"]) is None, "anybody can end the pause"
+    # and again, at once: still nothing stops a resume
+    assert _send(client, team["bob"], _op("assignments.pause", {"reason": "bob"})).status_code == 200
+    assert _send(client, team["ann"], _op("assignments.resume", {})).status_code == 200
+
+
+def test_a_revision_that_copies_a_pause_forward_is_not_counted_as_a_pause(client, team):
+    """A mode change written without a body carries the earlier pause record
+    forward (so it cannot drop a pause). Counting every row with a record
+    would have charged those copies to the pauser."""
+    assert _send(client, team["cal"], _op("assignments.pause", {"reason": "x"})).status_code == 200
+    for _ in range(5):
+        team["store"].set_policy("shared", set_by="the-human")
+    assert _send(client, team["ann"], _op("assignments.resume", {})).status_code == 200
+    assert _send(client, team["cal"], _op("assignments.pause", {"reason": "second"})).status_code == 200
 
 
 def test_l2_one_unreadable_old_revision_does_not_break_the_snapshot(client, team):
