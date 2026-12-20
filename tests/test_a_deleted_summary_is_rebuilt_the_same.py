@@ -410,7 +410,29 @@ def test_a_full_timeline_summary_is_bounded_cached_and_never_holds_the_lock_long
             holds.append(time.perf_counter() - self.t)
             inner.release()
 
+    fetched: list[int] = []
+    real_db = store._db
+
+    class Counting:
+        """The store's connection, counting the rows each select returns."""
+        def __getattr__(self, name):
+            return getattr(real_db, name)
+
+        def execute(self, *args, **kw):
+            cursor = real_db.execute(*args, **kw)
+
+            class Rows:
+                def __getattr__(self, name):
+                    return getattr(cursor, name)
+
+                def fetchall(self):
+                    rows = cursor.fetchall()
+                    fetched.append(len(rows))
+                    return rows
+            return Rows()
+
     store._lock = Timed()
+    store._db = Counting()
     try:
         began = time.perf_counter()
         first = memory.summary(store, viewer)
@@ -425,13 +447,19 @@ def test_a_full_timeline_summary_is_bounded_cached_and_never_holds_the_lock_long
         blind_hold = max(holds[holds_before:])
     finally:
         store._lock = inner
-    assert blind["body"].count("\n") == 1 and blind_hold < 0.05 and blind_wall < 5
+        store._db = real_db
+    assert blind["body"].count("\n") == 1 and blind_hold < 0.4 and blind_wall < 5
     print(f"\nH6 a reader of none walks all 50,000: {blind_wall:.3f} s wall, longest hold "
           f"{blind_hold * 1000:.1f} ms")
     assert len(first["body"].encode()) < memory.SUMMARY_BODY + 4096
     assert first["earlier_left_out"] is True and "earlier rows, before seq" in first["body"]
     assert second["cached"] is True and second["body"] == first["body"]
-    assert max(holds) < 0.05, f"longest hold {max(holds) * 1000:.0f} ms"
+    # THE STRUCTURE, not only the clock: no locked select returned more than
+    # one chunk (the fault was ONE select of every row). The clock bound is
+    # the suite's 0.4 s — a loaded run measured one 68 ms hold where a quiet
+    # one measures 4–7 ms, and the fault was 98–115 ms quiet.
+    assert max(fetched) <= memory.CHUNK, f"one select returned {max(fetched)} rows"
+    assert max(holds) < 0.4, f"longest hold {max(holds) * 1000:.0f} ms"
     assert wall < 2, f"first summary {wall:.2f} s"
     print(f"\nH6 summary over 50,000 rows: {wall:.3f} s wall, longest hold "
           f"{max(holds) * 1000:.1f} ms, {len(first['body'].encode()) // 1024} KiB")
