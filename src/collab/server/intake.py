@@ -186,7 +186,8 @@ def apply(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float
         _revision(row, body["intake"])
         if row["handler_id"]:
             if row["handler_id"] == issuer_id:
-                return {"intake_id": row["id"], "revision": row["revision"], "result": "claimed"}
+                return {"intake_id": row["id"], "revision": row["revision"],
+                        "result": "already_claimed"}
             raise Refused(409, "intake_claimed", f"{row['id']} already has its handler")
         db.execute("UPDATE intakes SET handler_id=?, state='refining', updated_at=? WHERE id=?",
                    (issuer_id, now, row["id"]))

@@ -461,14 +461,15 @@ def apply(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float
         if row["state"] in ("cancelled", "verified"):
             raise Refused(409, f"goal_{row['state']}", f"{goal_id} is {row['state']}")
         if kind == "goal.complete":
+            if row["state"] == "reported" and row["reported_by"] == issuer_id:
+                # THE SAME REPORT AGAIN (review H5): it is reported already, and
+                # a hundred of them were a hundred events. Answered, no event.
+                return {"goal_id": goal_id, "revision": current, "result": "already_reported"}
             db.execute("UPDATE goals SET state='reported', reported_by=?, updated_at=?"
                        " WHERE goal_id=?", (issuer_id, now, goal_id))
             return {"goal_id": goal_id, "revision": current, "result": "reported"}
         db.execute("UPDATE goals SET stage=?, updated_at=? WHERE goal_id=?",
                    (body["stage"], now, goal_id))
-        if kind == "goal.ack":
-            return {"goal_id": goal_id, "revision": current, "result": "noted",
-                    "stage": body["stage"]}
         from .report_budget import spend
         return {"goal_id": goal_id, "revision": current, "result": "noted",
                 "stage": body["stage"],

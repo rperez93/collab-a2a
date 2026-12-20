@@ -61,6 +61,18 @@ TOMBSTONE_SECONDS = 7 * 24 * 3600
 MAX_TOMBSTONES = 200_000
 
 
+#: Answers that CHANGED NOTHING (review H5): a report past its budget, and
+#: every idempotent repeat — a second claim by the handler, a question
+#: answered again, a cancel of a cancelled goal, a pause of a paused session,
+#: a ready brief readied again, a completion reported again. Each is answered
+#: and kept in the ledger for retries, and writes NO event: an event says that
+#: something happened, and a loop of repeats would otherwise fill the log
+#: with nothing.
+UNCHANGED = frozenset({"noted_quietly", "already_claimed", "already_answered",
+                       "already_cancelled", "already_paused", "already_running",
+                       "already_ready", "already_reported"})
+
+
 class OperationExpired(Exception):
     """An op_id whose record has been pruned: too old to be answered, and
     never to be recorded again as though it were new."""
@@ -1054,9 +1066,10 @@ class Store:
                     env.to_id, env.to = other["against_id"], other["name"] or other["against_id"]
                     db.execute("UPDATE events SET recipient_id=?, recipient=? WHERE seq=?",
                                (env.to_id, env.to, seq))
-            if outcome.get("result") == "noted_quietly":
-                # PAST THE REPORT BUDGET (`report_budget`): applied, answered,
-                # kept in the ledger for retries — and NO EVENT. The row this
+            if outcome.get("result") in UNCHANGED:
+                # PAST THE REPORT BUDGET (`report_budget`), or a repeat that
+                # changed nothing (`UNCHANGED`): answered, kept in the ledger
+                # for retries — and NO EVENT. The row this
                 # transaction wrote goes, and the ledger points at none, so a
                 # seq SQLite reuses for the next event is never taken for it.
                 db.execute("DELETE FROM events WHERE seq=?", (seq,))
