@@ -4043,8 +4043,31 @@ def cmd_resume(args: argparse.Namespace) -> int:
     rows = saved_sessions(home)
     matches = [row for row in rows if row["session_id"] == args.session_id]
     if not matches:
-        fail(f"no saved session {args.session_id}; use `collab sessions`")
-        return 1
+        # NOT AN ID: a few words, or nothing at all (M5.4). The picker matches
+        # words against project, title and goal, and a day against last
+        # activity – keywords, no model – and NEVER chooses between two that
+        # fit equally: it lists them and asks. With nobody to ask (a script, a
+        # pipe) a question would read end-of-file and resume nothing in
+        # silence, so say what to give instead and list what there is.
+        from .resume_picker import candidates, line as picker_line, match, pick
+        found = candidates(home)
+        if not sys.stdin.isatty():
+            best = match(found, args.session_id) if args.session_id else found
+            if args.session_id and len(best) == 1:
+                print("resuming " + picker_line(1, best[0]))
+                chosen = best[0].session_id
+            else:
+                fail((f"no saved session matches «{scrub(args.session_id)}»" if args.session_id and not best
+                      else "more than one saved session fits" if best else "no saved sessions here")
+                     + "; give its id: `collab resume SESSION_ID`")
+                for index, candidate in enumerate(best or found, 1):
+                    print(picker_line(index, candidate))
+                return 1
+        else:
+            chosen = pick(found, request=args.session_id)
+        if not chosen:
+            return 1
+        args.session_id = chosen
     profile = SessionProfile.load_from(home / "sessions" / args.session_id)
     cfg = HubConfig.load(args.session_id, home)
     # Older records may have stored a relative home. Bind to the directory
@@ -4085,6 +4108,23 @@ def cmd_resume(args: argparse.Namespace) -> int:
     os.environ["COLLAB_HOME"] = str(home)
     try:
         os.chdir(directory)
+        # WHAT THIS RESUME FINDS, in one line, BEFORE anything is started
+        # (M5.4): who is still running and will be reattached, what will be
+        # started on a new thread, who is offline, what is already done, and
+        # what is uncertain and therefore held, not replayed – so a second
+        # resume is seen to duplicate nothing. It only reads. The public route
+        # is asked only when the hub is up: with the hub down the address
+        # cannot answer, and five seconds of waiting would say nothing new.
+        with contextlib.suppress(Exception):
+            from .client.station_ipc import station_dir
+            from .resume_report import build as resume_facts, line as resume_line
+            sdir = station_dir(args.session_id, create=False)
+            hub_up = bool(cfg and cfg.hub_stamp().alive())
+            print(dim("  " + scrub(resume_line(resume_facts(
+                home / "sessions" / args.session_id,
+                station_dir=sdir if sdir.is_dir() else None,
+                public_url=(cfg.public_url if hub_up else "") or "",
+                session_id=args.session_id)))))
         if cfg and not cfg.hub_stamp().alive():
             host_args = build_parser().parse_args([
                 "host", "--resume", args.session_id, "--home", str(home),
@@ -9548,7 +9588,9 @@ def build_parser() -> argparse.ArgumentParser:
     ss.set_defaults(func=cmd_sessions)
 
     rs = sub.add_parser("resume", help="resume a saved session in its original working path")
-    rs.add_argument("session_id", help="saved session id from `collab sessions`")
+    rs.add_argument("session_id", nargs="?", default="",
+                    help="saved session id from `collab sessions`, or a few words – project, goal, a"
+                         " day («yesterday's billing work»); with none, the saved sessions are listed")
     rs.add_argument("--home", default="", metavar="FOLDER", help="explicit participant state folder")
     rs.add_argument("--keep", action="store_true", help="keep this session after the coding agent exits")
     rs.add_argument("--no-daemon", action="store_true", help="do not start listening")

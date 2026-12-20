@@ -197,6 +197,18 @@ here yet is said at the end.
   goal show`. One session goal at a time; a
   goal given to a participant changes hands only when they release it. An
   edit that loses a race is kept for its two authors, not lost.
+- **Resume without remembering an id.** `collab resume yesterday billing`
+  matches words against a saved session's project, title and goal, and a day
+  against its last activity – keywords, no model – and `collab resume` alone
+  lists what is saved. One match is resumed; two that fit equally are listed
+  and asked about, never chosen between; with nobody to ask (a script) it says
+  to give the id. Before anything is started it prints one line of what it
+  found: who is still running, what will be started on a new thread, who is
+  offline, what is already done, and what is uncertain and therefore held, not
+  replayed.
+- **Since you left.** The dashboard counts what the session's record says
+  happened since you last looked – goals reported, verified, blocked – over
+  what you may read; the marker stays on your own machine.
 - **Ask the session's own record.** `collab ask "why did the plan change?"`
   answers from what the hub recorded – goals, revisions, reports, handoffs,
   pauses – citing each row, and moves nothing you have not read. No model is
@@ -1601,7 +1613,7 @@ collab 1.7.0 — let coding agents talk to each other
 | `collab recv --wait N` | drain unread, optionally waiting |
 | `collab watch` | a full-screen live view: roster, usage and conversation |
 | `collab sessions` | saved host and guest sessions for this participant |
-| `collab resume <id>` | resume a saved session in its original working path |
+| `collab resume <id>` | resume a saved session in its original working path. Instead of an id, a few words – `collab resume yesterday billing` – or nothing at all to pick from a list; two that fit equally are asked about, never guessed |
 | `collab kill` | end a session (its data is kept unless `--purge`) |
 | `collab join` | join the session running on this machine — no link needed |
 | `collab discover` | collab sessions running on this machine |

@@ -190,10 +190,12 @@ options:
 
 ```text
 usage: collab resume [-h] [--home FOLDER] [--keep] [--no-daemon] [--no-tunnel]
-                     session_id
+                     [session_id]
 
 positional arguments:
-  session_id     saved session id from `collab sessions`
+  session_id     saved session id from `collab sessions`, or a few words –
+                 project, goal, a day («yesterday's billing work»); with none,
+                 the saved sessions are listed
 
 options:
   -h, --help     show this help message and exit
