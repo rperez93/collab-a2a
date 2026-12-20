@@ -507,6 +507,9 @@ def read(store, goal_id: str, viewer_id: str) -> dict[str, Any] | None:
         held = _assignment(store._db, goal_id)
         late = store._db.execute("SELECT COUNT(*) FROM goal_late_results WHERE goal_id=?",
                                  (goal_id,)).fetchone()[0]
+        mine = [int(r[0]) for r in store._db.execute(
+            "SELECT generation FROM goal_assignments WHERE goal_id=? AND assignee_id=?"
+            " ORDER BY generation", (goal_id, viewer_id))]
     event = next((c for c in candidates
                   if ((json.loads(c["payload"]).get("body") or {}).get("op") or {})
                   .get("op_id") == first["op_id"]), None)
@@ -522,6 +525,13 @@ def read(store, goal_id: str, viewer_id: str) -> dict[str, Any] | None:
             "assignment": ({"generation": int(held["generation"]), "assignee": held["assignee_id"],
                             "state": held["state"]} if held is not None else None),
             "late_results": int(late),
+            # WHO REPORTS ON IT, as `apply` decides: the target, or for a goal
+            # with none (the session's) whoever set it. And the generations
+            # THIS reader held, so `collab goal progress` can tell a former
+            # holder (whose report the hub keeps as late evidence) from a
+            # stranger (refused) before it sends anything.
+            "holder": (record.get("target") or {}).get("participant") or record.get("issuer", ""),
+            "your_generations": mine,
             "proposals": [p for p in proposals_for(store, viewer_id) if p["subject"] == goal_id]}
 
 

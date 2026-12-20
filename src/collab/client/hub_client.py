@@ -12,6 +12,7 @@ import hashlib
 import re
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 from ..protocol import EXT_PREFIX, Envelope, RPC_PATH, new_id
 
@@ -410,6 +411,16 @@ class HubClient:
         if not isinstance(parsed, dict):
             raise HubError(f"{path}: not an object")
         return parsed
+
+    def goal(self, goal_id: str) -> dict[str, Any]:
+        """One goal (GET /goals/{id}), as far as this participant may read it.
+        `OpRefused` `unknown_goal` for one that does not exist or is not theirs
+        to read — the hub gives both the same answer."""
+        return self._coded("GET", f"{EXT_PREFIX}/goals/{quote(goal_id, safe='')}")["goal"]
+
+    def intake(self, intake_id: str) -> dict[str, Any]:
+        """One intake, whole, to its requester or handler (GET /intakes/{id})."""
+        return self._coded("GET", f"{EXT_PREFIX}/intakes/{quote(intake_id, safe='')}")["intake"]
 
     def policy(self) -> dict[str, Any]:
         """The session's current policy: revision, mode, orchestrator, record."""

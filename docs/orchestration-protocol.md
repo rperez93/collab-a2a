@@ -281,6 +281,16 @@ Each subject writes at most 256 report events: a goal revision for `goal.progres
   - for status reports: `joined`, `failed`, `uncertain`, `unavailable` or `needs_local_action`.
 - A new goal revision starts a new count.
 
+### Reporting from the command line
+
+The agent holding a goal reports on it with three commands. They refuse anyone who never held the goal before anything is sent.
+
+- `collab goal progress ID STAGE [--note TEXT]` reports where the work stands, using a progress stage.
+- `collab goal complete ID --pr NUMBER --commit SHA` is the report. Evidence is given as pointers: a URL is reduced to its number. The goal counts as done once someone else runs `collab goal verify`.
+- `collab goal release ID [--reason TEXT]` lets the goal go.
+
+A former holder's report is kept as evidence and does not change the goal. All three take `--json`.
+
 ### Pausing the session
 
 `assignments.pause` and `assignments.resume` (`body.reason`) write a **new** session-policy revision with `paused` set:

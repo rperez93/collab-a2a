@@ -5,6 +5,10 @@
     collab goal cancel ID [--reason TEXT]
     collab goal verify ID --result verified|rejected [--note TEXT]
 
+    collab goal progress ID STAGE [--note TEXT]   the holder: started, working, blocked, …
+    collab goal complete ID (--pr N | --commit SHA)…   the holder reports it done
+    collab goal release ID [--reason TEXT]        the holder lets it go
+
 NO FREE-TEXT OBJECTIVE, EVER. A committed goal comes from a request its
 requester answered for (S2.12): `set` reads the ready intake — which only its
 requester and its handler can — and submits its brief's objective and
@@ -13,8 +17,15 @@ else (`intake_mismatch`, `intake_not_ready`, `intake_used`), so a flag here that
 took an objective would only be a way to be refused. A goal is changed by
 refining its request again, not by retyping it.
 
-Acknowledging, reporting progress and completing are the target agent's, done
-by its daemon; there is no human verb for them.
+THE HOLDER REPORTS. A goal the daemon typed into an agent's thread is only
+ever verified if that agent says what happened, so `progress`, `complete` and
+`release` are the HOLDER's commands: refused here, before anything is sent, for
+somebody who never held the goal; sent for a FORMER holder too, whose report
+the hub keeps as evidence (`late_evidence`) without touching the goal — and
+this says so rather than «reported». A report is evidence as POINTERS (a pull
+request's number, a commit's sha), never prose: the schema has no field for a
+URL, so a URL is reduced to its number and the command says what it recorded.
+Acknowledging is still the daemon's, when it types the goal.
 
 Every operation goes through this machine's OUTBOX, as a launch does: on disk
 before it is sent, sent again — the same op_id — by the daemon if the hub gave
@@ -31,6 +42,16 @@ from typing import Any
 from .orchestration_schema import new_op_id, validate
 
 RESULTS = ("verified", "rejected")
+
+#: `goal.progress` stages, as the contract's `choice` lists them
+#: (orchestration_schema `goal.progress`); a test validates each one.
+STAGES = ("started", "working", "blocked", "stopped", "finished_anyway", "uncertain")
+
+#: The holder's three verbs.
+REPORTS = ("progress", "complete", "release")
+
+LEGACY = ("this session has no orchestration mode, so it has no goals – the host's human can "
+          "give it one with `collab mode set shared`")
 
 
 def add_parser(sub: Any, add_session_flag: Any, func: Any) -> None:
@@ -54,7 +75,24 @@ def add_parser(sub: Any, add_session_flag: Any, func: Any) -> None:
     verify.add_argument("goal_id", metavar="ID")
     verify.add_argument("--result", required=True, choices=RESULTS)
     verify.add_argument("--note", default="", metavar="TEXT")
-    for p in (g, show, put, cancel, verify):
+    progress = g_sub.add_parser("progress", help="the goal's holder: say where the work stands")
+    progress.add_argument("goal_id", metavar="ID")
+    progress.add_argument("stage", choices=STAGES)
+    progress.add_argument("--note", default="", metavar="TEXT")
+    complete = g_sub.add_parser("complete", help="the goal's holder: report it done, with"
+                                                 " evidence; someone else verifies it")
+    complete.add_argument("goal_id", metavar="ID")
+    complete.add_argument("--pr", action="append", default=[], metavar="NUMBER",
+                          help="a pull request: its number (a URL is reduced to it); repeatable")
+    complete.add_argument("--commit", action="append", default=[], metavar="SHA",
+                          help="a commit's sha; repeatable")
+    release = g_sub.add_parser("release", help="the goal's holder: let it go, so it can be"
+                                               " given to somebody else")
+    release.add_argument("goal_id", metavar="ID")
+    release.add_argument("--reason", default="", metavar="TEXT")
+    for p in (put, cancel, verify, progress, complete, release):
+        p.add_argument("--json", action="store_true", help="print the hub's answer as JSON")
+    for p in (g, show, put, cancel, verify, progress, complete, release):
         add_session_flag(p)
     g.set_defaults(func=func)
 
@@ -94,17 +132,24 @@ def run(args: Any, profile: Any) -> int:
     from .client.hub_client import HubError, OpRefused
 
     action = getattr(args, "goal_action", None) or "show"
+    as_json = bool(getattr(args, "json", False))
+    notes: list[str] = []
     try:
         with _client(profile) as hub:
-            names = _names(hub)
+            snapshot = _snapshot(hub)
+            names = _names(snapshot)
             if action == "show":
                 return _show(hub, args.goal_id if hasattr(args, "goal_id") else None,
-                             names, ok, fail, dim)
-            note = ""
+                             names, snapshot, ok, fail, dim)
+            if (hub.policy().get("mode") or "legacy") == "legacy":
+                raise _Said(LEGACY)
             if action == "set":
                 op, note = _from_intake(hub, args, names)
+                notes.append(note)
+            elif action in REPORTS:
+                op = _report(hub, args, profile, names, notes)
             else:
-                goal = hub._coded("GET", f"/ext/collab/v1/goals/{args.goal_id}")["goal"]
+                goal = hub.goal(args.goal_id)
                 op = _op("goal.cancel", {"goal_id": goal["id"],
                                          **({"reason": args.reason} if args.reason else {})},
                          expected_revision=goal["revision"]) if action == "cancel" else \
@@ -112,18 +157,116 @@ def run(args: Any, profile: Any) -> int:
                                         "result": args.result,
                                         **({"note": args.note} if args.note else {})})
     except _Said as said:
-        fail(str(said))
-        return 1
+        return _refuse(str(said), as_json, fail, code="refused_here")
     except OpRefused as exc:
-        fail(f"{exc.code}: {exc.detail}" if exc.detail else exc.code)
-        return 1
+        return _refuse(_explained(exc.code, exc.detail, getattr(args, "goal_id", "")),
+                       as_json, fail, code=exc.code)
     except HubError as exc:
-        fail(f"no answer from the hub: {exc}; nothing was sent")
-        return 1
-    status = _submit(profile, op, ok, fail)
-    if note and status == 0:
-        print(dim(f"  {note}"))
+        return _refuse(f"no answer from the hub: {exc}; nothing was sent", as_json, fail,
+                       code="no_answer")
+    paused = _pause_line(snapshot, names)
+    for note in notes:
+        if note and not as_json:
+            print(dim(f"  {note}"))
+    status = _submit(profile, op, ok, fail, as_json=as_json, paused=paused)
+    if paused and status == 0 and not as_json and action in REPORTS:
+        print(dim(f"  {paused} – reports, cancellations and verification still count"))
     return status
+
+
+def _refuse(text: str, as_json: bool, fail, *, code: str) -> int:
+    if as_json:
+        import json
+        print(json.dumps({"state": "refused", "code": code, "detail": text}))
+    else:
+        fail(text)
+    return 1
+
+
+def _snapshot(hub) -> dict[str, Any]:
+    try:
+        found = hub.snapshot()
+    except Exception:                                         # noqa: BLE001
+        return {}
+    return found if isinstance(found, dict) else {}
+
+
+def _pause_line(snapshot: dict[str, Any], names: dict[str, str]) -> str:
+    """«paused by ann: outage», or "" while the session runs."""
+    paused = snapshot.get("paused")
+    if not isinstance(paused, dict):
+        return ""
+    who = names.get(paused.get("by") or "", paused.get("by") or "somebody")
+    return f"the session is paused by {who}" + (f": {paused['reason']}" if paused.get("reason") else "")
+
+
+#: What to do next, by the hub's refusal code.
+NEXT = {
+    "not_target": "you do not hold {goal} – `collab goal show {goal}` says who does",
+    "stale_revision": "{goal} has moved on – `collab goal show {goal}` has its revision now; "
+                      "report on that",
+    "goal_cancelled": "{goal} was cancelled – there is nothing left to report on it",
+    "goal_verified": "{goal} is verified – there is nothing left to report on it",
+    "nothing_held": "{goal} is not yours to release – `collab goal show {goal}` says who holds it",
+    "nothing_reported": "{goal} has no report to verify yet – its holder reports it with "
+                        "`collab goal complete {goal} --pr N`",
+    "unknown_goal": "no goal {goal} that you can read – `collab goal show` lists the current one",
+    "late_evidence_full": "{goal} already keeps all the late results it can",
+}
+
+
+def _explained(code: str, detail: str, goal: str) -> str:
+    hint = NEXT.get(code, "")
+    said = f"{code}: {detail}" if detail else code
+    return f"{said} – {hint.format(goal=goal)}" if hint else said
+
+
+def _report(hub, args: Any, profile: Any, names: dict[str, str], notes: list[str]) -> dict[str, Any]:
+    """The holder's progress, complete or release, on the revision the hub holds."""
+    goal = hub.goal(args.goal_id)
+    me = getattr(profile, "participant_id", "")
+    if goal.get("holder") != me and not goal.get("your_generations"):
+        holder = goal.get("holder") or ""
+        raise _Said(f"you do not hold {goal['id']} – {names.get(holder, holder) or 'nobody'} "
+                    f"does; only its holder reports on it (`collab goal show {goal['id']}`)")
+    base = {"goal_id": goal["id"], "revision": goal["revision"]}
+    if args.goal_action == "progress":
+        return _op("goal.progress", {**base, "stage": args.stage,
+                                     **({"note": args.note} if args.note else {})})
+    if args.goal_action == "release":
+        return _op("goal.release", {**base, **({"reason": args.reason} if args.reason else {})})
+    evidence = [_pr(raw, notes) for raw in args.pr] + [_commit(raw) for raw in args.commit]
+    if not evidence:
+        raise _Said(f"a report needs evidence: `collab goal complete {goal['id']} --pr NUMBER` or "
+                    f"`--commit SHA` (if there is none, `collab goal progress {goal['id']} "
+                    "finished_anyway --note …` says what happened instead)")
+    if len(evidence) > 16:
+        raise _Said("at most 16 pieces of evidence in one report")
+    return _op("goal.complete", {**base, "evidence": evidence})
+
+
+def _pr(raw: str, notes: list[str]) -> dict[str, Any]:
+    """A pull request as the schema's pointer: `{kind: "pr", id: <number or slug>}`."""
+    import re
+    from .orchestration_schema import Invalid, ident
+    text = str(raw).strip()
+    number = re.search(r"/pulls?/(\d+)", text) or re.fullmatch(r"#?(\d+)", text)
+    value = number.group(1) if number else text
+    try:
+        ident(value, "--pr")
+    except Invalid:
+        raise _Said(f"--pr {raw!r} is neither a pull request number nor a URL ending in one") from None
+    if value != text:
+        notes.append(f"recorded --pr {text} as pr {value}")
+    return {"id": value, "kind": "pr"}
+
+
+def _commit(raw: str) -> dict[str, Any]:
+    import re
+    sha = str(raw).strip().lower()
+    if not re.fullmatch(r"[0-9a-f]{7,64}", sha):
+        raise _Said(f"--commit {raw!r} is not a commit sha (7 to 64 hex characters)")
+    return {"id": sha, "kind": "commit", "sha": sha}
 
 
 class _Said(Exception):
@@ -136,17 +279,14 @@ def _op(kind: str, body: dict[str, Any], **extra: Any) -> dict[str, Any]:
     return {"op_id": new_op_id(), "kind": kind, "body": body, **extra}
 
 
-def _names(hub) -> dict[str, str]:
+def _names(snapshot: dict[str, Any]) -> dict[str, str]:
     """participant id → name, from the roster."""
-    try:
-        people = hub.snapshot().get("participants") or []
-    except Exception:                                         # noqa: BLE001
-        return {}
+    people = snapshot.get("participants") or []
     return {p.get("id", ""): p.get("name", "") for p in people if isinstance(p, dict)}
 
 
 def _from_intake(hub, args: Any, names: dict[str, str]) -> dict[str, Any]:
-    intake = hub._coded("GET", f"/ext/collab/v1/intakes/{args.intake}")["intake"]
+    intake = hub.intake(args.intake)
     if intake.get("state") != "ready" or not intake.get("brief"):
         raise _Said(f"{args.intake} is {intake.get('state')}, not ready: a goal comes from a "
                     "request its handler has marked ready (`collab intake ready`)")
@@ -197,37 +337,51 @@ def _binding(hub, participant_id: str) -> dict[str, Any] | None:
     return None
 
 
-def _submit(profile: Any, op: dict[str, Any], ok, fail) -> int:
+def _submit(profile: Any, op: dict[str, Any], ok, fail, *, as_json: bool = False,
+            paused: str = "") -> int:
+    """Through the outbox. Exit 0 only for an answer the hub recorded."""
+    import json
     from .client import operations
     from .launch_cli import _not_negotiated, _send_from_outbox, _with_policy
 
     from .orchestration_schema import Invalid
     tag = f"[{op['op_id']}]"
+    goal = op["body"].get("goal_id", "")
     try:
         op = validate({**_with_policy(profile, op), "session": profile.session_id})
     except Invalid as bad:
-        fail(f"not sent: {bad}   {tag}")
-        return 1
+        return _refuse(f"not sent: {bad}   {tag}", as_json, fail, code="invalid")
     refusal = _not_negotiated(profile, op)
     if refusal:
-        fail(f"{refusal}   {tag}")
-        return 1
+        return _refuse(f"{refusal}   {tag}", as_json, fail, code="not_negotiated")
     box = operations.Outbox(profile.dir)
     try:
         box.enqueue(op)
     except operations.Backpressure as full:
-        fail(f"{full}   {tag}")
-        return 1
+        return _refuse(f"{full}   {tag}", as_json, fail, code="outbox_full")
     outcome = _send_from_outbox(profile, box, op["op_id"])
     if outcome["state"] == "recorded":
         done = (outcome.get("operation") or {})
-        ok(_said(op, done) + f"   {tag}")
+        if as_json:
+            print(json.dumps({"state": "recorded", "op_id": op["op_id"], "operation": done}))
+        else:
+            ok(_said(op, done) + f"   {tag}")
         return 0
     if outcome["state"] in ("refused", "expired"):
-        fail(f"refused by the hub ({outcome.get('code') or outcome['state']}: "
-             f"{str(outcome.get('detail') or '')[:200]})   {tag}")
+        code = str(outcome.get("code") or outcome["state"])
+        detail = str(outcome.get("detail") or "")[:200]
+        if code == "paused" and paused:
+            detail = f"{detail} ({paused}; `collab unpause` lifts it)"
+        if as_json:
+            print(json.dumps({"state": outcome["state"], "op_id": op["op_id"], "code": code,
+                              "detail": detail}))
+        else:
+            fail(f"refused by the hub ({_explained(code, detail, goal)})   {tag}")
         return 1
-    fail(f"not answered yet: it stays queued on this machine and is sent again   {tag}")
+    if as_json:
+        print(json.dumps({"state": "queued", "op_id": op["op_id"]}))
+    else:
+        fail(f"not answered yet: it stays queued on this machine and is sent again   {tag}")
     return 1
 
 
@@ -241,17 +395,35 @@ def _said(op: dict[str, Any], done: dict[str, Any]) -> str:
     if result == "conflict":
         return (f"{goal} changed while you decided: your edit is kept aside as "
                 f"{done.get('proposal_id')} for its author to see")
+    if result == "late_evidence":
+        return (f"{goal}: kept as evidence – you released this goal, so your report does not "
+                "change it")
+    if result == "reported":
+        return (f"{goal}: reported – it counts as done once someone else verifies it: "
+                f"`collab goal verify {goal} --result verified|rejected`")
+    if result == "released":
+        return (f"{goal}: released – it is no longer yours; whoever sets goals can give it to "
+                "somebody else")
+    if result == "reconciled":
+        return (f"{goal}: cancelled while you worked – noted how it ended "
+                f"({done.get('stage', op['body'].get('stage', ''))})")
+    if result == "noted_quietly":
+        return (f"{goal}: {op['body'].get('stage', '')} noted – without an event: this revision "
+                "has used its report budget")
+    if result == "noted":
+        return f"{goal}: {op['body'].get('stage', '')} noted (revision {done.get('revision', '?')})"
     return f"{goal}: {result} (revision {done.get('revision', '?')})"
 
 
-def _show(hub, goal_id: str | None, names: dict[str, str], ok, fail, dim) -> int:
+def _show(hub, goal_id: str | None, names: dict[str, str], snapshot: dict[str, Any],
+          ok, fail, dim) -> int:
     if not goal_id:
-        current = hub.snapshot().get("goal")
+        current = snapshot.get("goal")
         if not current:
             ok("no goal yet: a goal comes from a ready request (`collab intake new`)")
             return 0
         goal_id = current["id"]
-    goal = hub._coded("GET", f"/ext/collab/v1/goals/{goal_id}")["goal"]
+    goal = hub.goal(goal_id)
     who = lambda pid: names.get(pid or "", pid or "")             # noqa: E731
     holder = goal.get("assignment") or {}
     ok(f"{goal['id']} r{goal['revision']} · {goal['state']}"
@@ -272,5 +444,7 @@ def _show(hub, goal_id: str | None, names: dict[str, str], ok, fail, dim) -> int
         print(dim(f"  {goal['late_results']} late result(s) from a former holder kept as evidence"))
     for p in goal.get("proposals") or []:
         print(dim(f"  your kept-aside edit {p['id']} ({p['kind']}, on r{p['based_on']})"))
+    if _pause_line(snapshot, names):
+        print(dim(f"  {_pause_line(snapshot, names)}"))
     print(dim(f"  changed {time.strftime('%Y-%m-%d %H:%M', time.localtime(goal['updated_at']))}"))
     return 0
