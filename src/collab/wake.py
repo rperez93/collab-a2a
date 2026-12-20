@@ -801,12 +801,12 @@ def _cadence(every: Any, *, short: bool = False) -> str:
 #: carries its own framing — who, what arrived, what to run — and is handed
 #: over as it is. Wrapped as the reminder, an intake line told the agent
 #: «nothing arrived and nobody typed this», the opposite of what happened.
-NOTICE_PREFIXES = ("Collab worker: ", "Collab intake ", "Collab goal ")
+NOTICE_PREFIXES = ("Collab worker: ", "Collab intake ", "Collab goal ", "Collab request: ")
 
 
 def notice_kind(text: str) -> str:
-    """'worker', 'intake', 'goal' for a notice line; '' for the reminder."""
-    for prefix, kind in zip(NOTICE_PREFIXES, ("worker", "intake", "goal")):
+    """'worker', 'intake', 'goal', 'request' for a notice line; '' for the reminder."""
+    for prefix, kind in zip(NOTICE_PREFIXES, ("worker", "intake", "goal", "request")):
         if text.startswith(prefix):
             return kind
     return ""

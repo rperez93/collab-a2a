@@ -455,6 +455,48 @@ class Daemon:
         self._waking = asyncio.create_task(deliver())
         return True
 
+    async def _maybe_request_notice(self) -> bool:
+        """Say one request the daemon settled as not run – or as unknown –
+        to the agent that asked, through the wake. True if begun.
+
+        F5: only `collab listen` said these (C5), so an agent woken by tmux
+        or codex, with no monitor, never heard that its launch was refused or
+        expired: the command had said «queued», and nothing said more. Now
+        the wake says it too, as its own kind of notice («Collab request: »).
+        With a monitor armed, listen says it and the wake leaves it, so no
+        notice is said twice; it is marked told only once it ARRIVED.
+        """
+        if watchers(self.profile):
+            return False
+        cfg = self.waker.config()
+        if not cfg.enabled:
+            return False
+        now = time.time()
+        if self.waker.failed_at and now - self.waker.failed_at < self.waker.retry_pause:
+            return False
+        if now - self.waker.last_attempt < 15:
+            return False
+        from .operations import Outbox, describe_untold
+        box = Outbox(self.profile.dir)
+        if not box.path.exists():
+            return False
+        untold = await asyncio.to_thread(box.untold)
+        if not untold:
+            return False
+        row = untold[0]
+        line = describe_untold(row)
+
+        async def deliver() -> None:
+            before = self.waker.last_delivery
+            await self._wake(None, line)
+            if self.waker.last_delivery > before:
+                with contextlib.suppress(Exception):
+                    await asyncio.to_thread(box.told, row["op_id"])
+
+        self._waking_batch = None
+        self._waking = asyncio.create_task(deliver())
+        return True
+
     def _feed_pass(self) -> dict[str, int]:
         """One pass over the scoped operation feed, on a worker thread."""
         from ..routes import options
@@ -2414,6 +2456,11 @@ class Daemon:
         except Exception as exc:                              # noqa: BLE001
             with contextlib.suppress(Exception):
                 await asyncio.to_thread(self._set_aside_goal_store, exc)
+        try:
+            if await self._maybe_request_notice():
+                return
+        except Exception as exc:                              # noqa: BLE001
+            self._say_once("requests", f"not-run notices skipped ({type(exc).__name__})")
 
         # W1: a worker failing turn after turn RELEASES the inbox. While it
         # is released the ordinary wake path delivers peer messages to the

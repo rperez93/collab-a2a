@@ -207,14 +207,25 @@ class Outbox:
             withdrawn = []
             family = _family(str(op.get("kind") or ""))
             if family:
-                for other_id, other_text, other_at in db.execute(
-                        "SELECT op_id, op, queued_at FROM ops WHERE state='queued'").fetchall():
-                    if json.loads(other_text).get("kind") in family:
+                for other_id, other_text, other_at, tries in db.execute(
+                        "SELECT op_id, op, queued_at, attempts FROM ops WHERE state='queued'").fetchall():
+                    try:
+                        other_kind = json.loads(other_text).get("kind")
+                    except (ValueError, AttributeError):
+                        # AN UNREADABLE ROW IS NOT OF THIS FAMILY (F5): the
+                        # scan raised on it, and so did every later pause or
+                        # unpause – none could be queued at all. `claim` ends
+                        # that row on its own (C11).
+                        continue
+                    if other_kind in family:
                         db.execute("UPDATE ops SET state='withdrawn', answer=?, finished_at=?,"
                                    " lease_until=0 WHERE op_id=?",
                                    (json.dumps({"code": "withdrawn", "by": op["op_id"]}), now, other_id))
-                        withdrawn.append({"op_id": other_id, "kind": json.loads(other_text)["kind"],
-                                          "queued_at": other_at})
+                        # `attempts`: an op sent at least once with no answer
+                        # may have been recorded; whoever says it was
+                        # withdrawn must not say it never reached the hub.
+                        withdrawn.append({"op_id": other_id, "kind": other_kind,
+                                          "queued_at": other_at, "attempts": int(tries or 0)})
             db.execute("INSERT INTO ops (op_id, op, size, state, queued_at) VALUES (?,?,?,?,?)",
                        (op["op_id"], text, len(text), "queued", now))
             row = self._row(db, op["op_id"])
@@ -469,7 +480,11 @@ def describe_untold(row: dict[str, Any]) -> str:
         what = "may or may not have run"
     else:
         what = "was answered «expired» by the hub and was not run"
-    return f"Collab: your {scrub(str(row.get('kind') or 'request'))} request {row['op_id']} {what} – {why}"
+    # «Collab request: » is the line's KIND (`wake.notice_kind`): typed through
+    # the wake it gets its own notice file and its own reason on the typed
+    # line, never «messages arrived» (F5).
+    return (f"Collab request: your {scrub(str(row.get('kind') or 'request'))} request "
+            f"{row['op_id']} {what} – {why}")
 
 
 def send(outbox: Outbox, op_id: str, hub: Any, *, background: bool = False) -> dict[str, Any]:

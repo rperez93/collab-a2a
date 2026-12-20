@@ -349,3 +349,98 @@ def test_one_unreadable_row_does_not_hold_the_ones_behind_it(tmp_path):
         operations.send(box, op_id, hub)
     assert hub.sent == [op(2)["op_id"]]
     assert [r["op_id"] for r in box.untold()] == [op(1)["op_id"]]
+
+
+# -- F5: the family scan, what a withdrawal knows, and not-run said by the wake ------
+
+def _pause(n, kind="assignments.pause"):
+    return {"op_id": f"op_{n:032x}", "kind": kind, "session": "s_test", "v": 1,
+            "body": {"reason": "deploy"}}
+
+
+def test_an_unreadable_queued_row_never_stops_a_pause_being_queued(tmp_path):
+    """F5(b): the family scan read every queued row's JSON unguarded; one
+    damaged row raised there, and no later pause or unpause could be queued."""
+    import sqlite3
+    box = operations.Outbox(tmp_path)
+    box.enqueue(op(1))
+    with sqlite3.connect(box.path) as db:
+        db.execute("UPDATE ops SET op='{not json' WHERE op_id=?", (op(1)["op_id"],))
+    row = box.enqueue(_pause(2))
+    assert row["state"] == "queued" and row["withdrawn"] == []
+
+
+def test_a_withdrawal_says_whether_the_op_had_been_sent(tmp_path):
+    """F5(a): «had not reached the hub» was said of a pause sent once with no
+    answer – which the hub may have recorded. Each withdrawal now carries
+    its attempts, so whoever reports it can tell the two apart."""
+    box = operations.Outbox(tmp_path)
+    box.enqueue(_pause(1), now=time.time() - 60)
+    box.unanswered(_pause(1)["op_id"])
+    sent = box.enqueue(_pause(2, "assignments.resume"))["withdrawn"]
+    unsent = box.enqueue(_pause(3))["withdrawn"]
+    assert [(w["op_id"], w["attempts"]) for w in sent] == [(_pause(1)["op_id"], 1)]
+    assert [(w["op_id"], w["attempts"]) for w in unsent] == [(_pause(2)["op_id"], 0)]
+
+
+@pytest.fixture
+def woken(tmp_path, monkeypatch):
+    """A daemon with a wake armed and nothing else: what `_maybe_wake` uses."""
+    from collab import wake
+    from collab.client import daemon as d
+    from collab.client.daemon_files import DaemonPaths
+    from collab.config import SessionProfile
+    profile = SessionProfile(session_id="s_req", url="http://127.0.0.1:1", name="ann", host_name="h",
+                             token="t", home=str(tmp_path / "ann"), participant_id="p_ann")
+    profile.save(make_current=False)
+    wake.write_config(DaemonPaths(profile.dir).root, wake.WakeConfig(
+        command=["true"], delivery="full", settle=0, min_gap=0))
+    dm = d.Daemon.__new__(d.Daemon)
+    dm.profile, dm.paths = profile, DaemonPaths(profile.dir)
+    dm.waker = wake.Waker(DaemonPaths(profile.dir).root, "s_req", attended=lambda: False)
+    dm._waking = None
+    dm.typed = []
+    dm.arrives = True
+
+    async def deliver(batch, reminder):
+        dm.typed.append(reminder)
+        if dm.arrives:
+            dm.waker.succeeded(batch)
+
+    dm._wake = deliver
+    monkeypatch.setattr(d, "watchers", lambda profile: [])
+    return dm
+
+
+@pytest.mark.asyncio
+async def test_a_request_settled_as_not_run_is_said_through_the_wake_as_its_own_kind(woken):
+    """F5(c): only `collab listen` said these, so an agent woken by tmux or
+    codex never heard its launch was refused. Typed as a «request» notice –
+    its own notice file and reason, not the standing reminder – and marked
+    told only once it arrived."""
+    from collab import wake
+    box = operations.Outbox(woken.profile.dir)
+    box.enqueue(op(1))
+    operations.send(box, op(1)["op_id"], Hub(OpRefused(403, "denied", "not in this mode")),
+                    background=True)
+    woken.arrives = False
+    assert await woken._maybe_request_notice()
+    await woken._waking
+    assert len(box.untold()) == 1, "marked told though it never arrived"
+    woken.arrives = True
+    assert await woken._maybe_request_notice()
+    await woken._waking
+    line = woken.typed[-1]
+    assert line.startswith("Collab request: ") and wake.notice_kind(line) == "request"
+    assert "was refused by the hub and was not run" in line and box.untold() == []
+    assert not await woken._maybe_request_notice(), "said twice"
+
+
+@pytest.mark.asyncio
+async def test_with_a_monitor_armed_the_wake_leaves_it_to_listen(woken, monkeypatch):
+    from collab.client import daemon as d
+    box = operations.Outbox(woken.profile.dir)
+    box.enqueue(op(1))
+    operations.send(box, op(1)["op_id"], Hub(OpRefused(403, "denied", "x")), background=True)
+    monkeypatch.setattr(d, "watchers", lambda profile: ["a monitor"])
+    assert not await woken._maybe_request_notice() and woken.typed == []
