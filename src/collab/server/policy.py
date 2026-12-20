@@ -269,6 +269,15 @@ def _matches(path: str, pattern: str) -> bool:
     return fnmatchcase(path, pattern)
 
 
+def unreadable(extra: Any) -> bool:
+    """A revision whose envelope is PRESENT and not a readable policy — the one
+    reading (review r3 F9) shared by enforcement (`session_layer`: paused),
+    the snapshot (`pause_state`: «policy unreadable») and `write_pause` (a
+    resume WRITES a good policy instead of answering `already_running`)."""
+    return isinstance(extra, dict) and "policy" in extra and not (
+        isinstance(extra["policy"], dict) and extra["policy"])
+
+
 def session_layer(store) -> Layer:
     """The session policy as a layer: the current revision's record, or the
     default for a shared session that has stored none, or no restriction for
@@ -278,7 +287,7 @@ def session_layer(store) -> Layer:
         return Layer("session policy", {}, 0)
     extra = current.extra if isinstance(current.extra, dict) else {}
     doc = extra.get("policy")
-    if "policy" in extra and not (isinstance(doc, dict) and doc):
+    if unreadable(extra):
         # PRESENT AND EMPTY IS NOT «NO RESTRICTION» (review, the open pause
         # case): a revision whose envelope is unreadable stops new work until
         # somebody writes a readable one. Missing altogether is the default —
@@ -307,7 +316,13 @@ def write_pause(db, paused: bool, by_id: str, now: float, reason: str = "") -> d
     import json as _json
     row = db.execute("SELECT * FROM session_policy ORDER BY revision DESC LIMIT 1").fetchone()
     body = _json.loads(row["body"] or "{}") if row else {}
-    doc = dict(body.get("policy") or DEFAULT_SESSION_POLICY)
+    if unreadable(body):
+        # Enforcement reads this as PAUSED; so does this. A resume writes the
+        # default envelope, unpaused — a good policy — and a pause writes it
+        # paused.
+        doc = {**DEFAULT_SESSION_POLICY, "paused": True}
+    else:
+        doc = dict(body.get("policy") or DEFAULT_SESSION_POLICY)
     if bool(doc.get("paused")) == paused:
         return {"result": "already_paused" if paused else "already_running",
                 "policy_revision": int(row["revision"]) if row else 0}
@@ -380,6 +395,9 @@ def pause_state(store) -> dict[str, Any] | None:
     are the revision's, with no reason."""
     import json as _json
     current = store.policy()
+    if current.mode != "legacy" and unreadable(current.extra):
+        return {"by": "", "at": current.set_at, "reason": "policy unreadable",
+                "policy_revision": current.revision}
     doc = current.extra.get("policy") if isinstance(current.extra, dict) else None
     if current.mode == "legacy" or not (doc or {}).get("paused"):
         return None

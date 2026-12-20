@@ -185,3 +185,19 @@ def test_l10_a_pause_keeps_the_modes_setter(client, team):
     current = team["store"].policy()
     assert current.set_by == "the-human"
     assert current.extra["pause"]["by"] == team["cal"]["id"]
+
+
+
+def test_r3_f9_an_unreadable_envelope_reads_paused_everywhere_and_a_resume_repairs_it(client, team):
+    """Enforcement read an empty envelope as PAUSED while the snapshot said
+    running and a resume answered `already_running`, writing nothing: the only
+    exit was pause-then-resume. One reading now, and a resume writes a good
+    policy."""
+    store = team["store"]
+    store.set_policy("shared", set_by="the-human", body={"policy": {}})
+    seen = client.get("/ext/collab/v1/snapshot", headers=_h(team["ann"]["token"])).json()
+    assert seen["paused"]["reason"] == "policy unreadable"
+    resumed = _send(client, team["cal"], _op("assignments.resume", {"reason": "repair"}))
+    assert resumed.status_code == 200 and resumed.json()["operation"]["result"] == "resumed"
+    assert policy.session_layer(store).doc["paused"] is False
+    assert client.get("/ext/collab/v1/snapshot", headers=_h(team["ann"]["token"])).json()["paused"] is None
