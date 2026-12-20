@@ -476,3 +476,33 @@ def test_a_revise_that_moves_the_goal_to_someone_else_stops_the_pending_one(daem
     daemon._note_goal(_goal(daemon))
     daemon._note_goal(_revise(daemon, target={"participant": "p_bob"}))
     assert goal_delivery.Deliveries(daemon.profile.dir).get("g_1", 1)["state"] == "cancelled"
+
+
+@pytest.mark.asyncio
+async def test_a_damaged_goal_store_never_stops_ordinary_wakes(daemon):
+    """Review C10: a damaged goal-deliveries.db raised on every beat at the head
+    of `_maybe_wake`, and peer messages were never typed into the agent again.
+    It is set aside, said once, and the ordinary batch still goes."""
+    from collab.protocol import Envelope as Env
+    box = goal_delivery.Deliveries(daemon.profile.dir)
+    box.path.write_bytes(b"this is not a database" * 100)
+    daemon._intake_due = []
+    seen = []
+
+    async def deliver(batch, reminder):
+        seen.append([e["seq"] for e in batch.events()])
+        daemon.waker.succeeded(batch)
+
+    async def quiet():
+        pass
+
+    daemon._wake = deliver
+    daemon._maybe_worker_notice = daemon._maybe_task_pickup = quiet
+    daemon.clock[0] += 3600
+    daemon.waker.note(Env(kind="chat", sender="lead", text="hello", seq=30))
+    await daemon._maybe_wake()
+    if daemon._waking is not None:
+        await daemon._waking
+    assert seen == [[30]], "a damaged goal store stopped an ordinary wake"
+    assert not box.path.exists()
+    assert list(box.path.parent.glob("goal-deliveries.db.damaged-*"))

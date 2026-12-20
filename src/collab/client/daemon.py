@@ -611,6 +611,33 @@ class Daemon:
         self._waking = asyncio.create_task(deliver())
         return True
 
+    #: Faults already said, by subject: each is logged once, not every beat.
+    _said_once: frozenset = frozenset()
+
+    def _say_once(self, subject: str, text: str) -> None:
+        if subject in self._said_once:
+            return
+        self._said_once = self._said_once | {subject}
+        logger.warning("%s", text)
+        self._wake_note = text
+
+    def _set_aside_goal_store(self, exc: BaseException) -> None:
+        """A goal-delivery fault: if the store itself is damaged, move it
+        aside (kept, renamed, for whoever looks) so the next beat starts a
+        fresh one; say so once either way."""
+        import sqlite3 as _sqlite3
+        from .goal_delivery import Deliveries
+        path = Deliveries(self.profile.dir).path
+        if isinstance(exc, _sqlite3.DatabaseError) and path.exists():
+            aside = path.with_name(f"{path.name}.damaged-{int(time.time())}")
+            with contextlib.suppress(OSError):
+                os.replace(path, aside)
+            self._say_once("goals", f"goal deliveries were unreadable ({type(exc).__name__}); "
+                                    f"set aside as {aside.name} and started afresh")
+            self._said_once = self._said_once - {"goals"}     # a NEW damage is said again
+            return
+        self._say_once("goals", f"goal delivery skipped ({type(exc).__name__})")
+
     def _goal_policy(self, row: dict):
         """The three-layer verdict on starting this goal here, now. Never raises."""
         from . import station_ipc
@@ -2251,11 +2278,20 @@ class Daemon:
 
         # S2.12: a question about this agent's request, or an answer to its
         # own, goes before ordinary chat — a person is waiting on it.
-        if await self._maybe_intake_notice():
-            return
-        # S2.5: a committed goal for this agent's bound thread, typed once.
-        if await self._maybe_deliver_goal():
-            return
+        # NEITHER CAN STOP ORDINARY WAKES (review C10). A damaged
+        # goal-deliveries.db raised on every beat here, before the batch path,
+        # and no peer message reached the agent again. A fault in either is
+        # said once and skipped; a damaged store is set aside.
+        try:
+            if await self._maybe_intake_notice():
+                return
+        except Exception as exc:                              # noqa: BLE001
+            self._say_once("intake", f"request lines skipped ({type(exc).__name__})")
+        try:
+            if await self._maybe_deliver_goal():
+                return
+        except Exception as exc:                              # noqa: BLE001
+            self._set_aside_goal_store(exc)
 
         # W1: a worker failing turn after turn RELEASES the inbox. While it
         # is released the ordinary wake path delivers peer messages to the
