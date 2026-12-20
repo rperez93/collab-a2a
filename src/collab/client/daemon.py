@@ -3380,6 +3380,10 @@ class Daemon:
                     # installed) is re-sent; an unchanged one once a minute.
                     self._schedule_refresh("capabilities-put", self._publish_capabilities,
                                            interval=CAPABILITIES_EVERY)
+                    # A MOVED BINDING IS SENT THIS BEAT, not at the next
+                    # 15 s round: a goal addressed meanwhile names the old
+                    # generation and is refused as stale for nothing.
+                    self._schedule_refresh("capabilities-binding", self._publish_binding_if_moved)
                     # A request left behind the cursor (no station yet when it
                     # arrived) is handed over once one is running.
                     if time.monotonic() - self._op_forward_at >= OP_FORWARD_EVERY:
@@ -3548,6 +3552,39 @@ class Daemon:
             await asyncio.to_thread(capabilities.publish, self.profile, force=force)
         except (HubError, OSError, ValueError) as exc:
             logger.warning("publishing capabilities failed (%s)", type(exc).__name__)
+
+    #: The wake command and binding the capability document last carried,
+    #: or None before the first publish. Class-level for `__new__` tests.
+    _binding_seen: Any = None
+
+    async def _publish_binding_if_moved(self) -> None:
+        """Publish the capability document AT ONCE when the thread binding
+        moved – a first bind, a re-armed wake (`collab start` in a replaced
+        pane, another process), a new generation. Never raises.
+
+        The document was re-sent only on the 15 s round, so for up to 15 s
+        the hub held the OLD generation: a goal addressed in that window named
+        it, and was refused at delivery as `stale_target` though the agent
+        was there to take it. Read off the loop; one PUT when it moved.
+        """
+        from . import capabilities, thread_binding
+        from .hub_client import HubError
+
+        def state() -> tuple:
+            from .. import wake
+            command = tuple(wake.read_config(DaemonPaths(self.profile.dir).root).command or ())
+            return command, json.dumps(thread_binding.public(thread_binding.load(self.profile)))
+
+        try:
+            now = await asyncio.to_thread(state)
+            if now == self._binding_seen:
+                return
+            await asyncio.to_thread(capabilities.publish, self.profile)
+            # Read AFTER publishing: building the document binds, and may
+            # itself move the generation – that is the one now published.
+            self._binding_seen = await asyncio.to_thread(state)
+        except (HubError, OSError, ValueError) as exc:
+            logger.warning("publishing the binding failed (%s)", type(exc).__name__)
 
     def _maybe_read_capabilities(self) -> None:
         """Page what moved when the roster revision passed the cached one."""
