@@ -172,8 +172,18 @@ def apply(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float
     # CLAIM it is a party-to-be: the participant it was addressed to, or —
     # addressed to the team and not yet claimed — any participant.
     party = issuer_id in (row["requester_id"], row["handler_id"])
-    candidate = (kind == "intake.claim" and not row["handler_id"] and row["state"] == "received"
-                 and (not row["target_id"] or row["target_id"] == issuer_id))
+    # A HANDLER REMOVED FROM THE SESSION holds nothing (review L5): the
+    # request is open to claim again by whoever could have claimed it first
+    # — the participant it was addressed to, or anybody for a team request —
+    # with its questions and answers kept (4.1.1: «a replacement handler must
+    # be authorized for the same context»).
+    handler = db.execute("SELECT revoked FROM participants WHERE id=?",
+                         (row["handler_id"],)).fetchone() if row["handler_id"] else None
+    gone = handler is not None and bool(handler["revoked"])
+    candidate = (kind == "intake.claim" and (not row["handler_id"] or gone)
+                 and row["state"] not in FINAL
+                 and (not row["target_id"] or row["target_id"] == issuer_id
+                      or (gone and issuer_id == row["requester_id"])))
     if not party and not candidate:
         raise Refused(404, "unknown_intake", f"no intake {row['id']} of yours")
     if row["state"] in FINAL:
@@ -184,13 +194,14 @@ def apply(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float
 
     if kind == "intake.claim":
         _revision(row, body["intake"])
-        if row["handler_id"]:
+        if row["handler_id"] and not gone:
             if row["handler_id"] == issuer_id:
                 return {"intake_id": row["id"], "revision": row["revision"],
                         "result": "already_claimed"}
             raise Refused(409, "intake_claimed", f"{row['id']} already has its handler")
-        db.execute("UPDATE intakes SET handler_id=?, state='refining', updated_at=? WHERE id=?",
-                   (issuer_id, now, row["id"]))
+        db.execute("UPDATE intakes SET handler_id=?, state=?, updated_at=? WHERE id=?",
+                   (issuer_id, "refining" if row["state"] == "received" else row["state"],
+                    now, row["id"]))
         return {"intake_id": row["id"], "revision": row["revision"], "result": "claimed"}
 
     _party(row, issuer_id)

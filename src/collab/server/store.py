@@ -1159,6 +1159,18 @@ class Store:
                     "SELECT COALESCE(MAX(revision), 0) FROM session_policy").fetchone()[0])
                 if expected_revision is not None and expected_revision != current:
                     raise ValueError(f"the policy is at revision {current}, not {expected_revision}")
+                if body is None and current:
+                    # NO ENVELOPE GIVEN IS THE PREVIOUS ENVELOPE, not the
+                    # default: a mode change written without one used to drop
+                    # the session's policy — a pause included — back to the
+                    # unpaused default (review, the open pause case).
+                    prior = self._db.execute("SELECT body FROM session_policy WHERE revision=?",
+                                             (current,)).fetchone()
+                    try:
+                        kept = json.loads(prior["body"] or "{}") if prior else {}
+                    except ValueError:
+                        kept = {}
+                    body = {k: kept[k] for k in ("policy", "pause") if isinstance(kept, dict) and k in kept}
                 self._db.execute(
                     "INSERT INTO session_policy (revision, mode, orchestrator_id, set_by,"
                     " set_at, body) VALUES (?,?,?,?,?,?)",

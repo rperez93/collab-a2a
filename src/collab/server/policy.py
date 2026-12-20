@@ -269,9 +269,23 @@ def session_layer(store) -> Layer:
     current = store.policy()
     if current.mode == "legacy":
         return Layer("session policy", {}, 0)
-    doc = current.extra.get("policy") if isinstance(current.extra, dict) else None
+    extra = current.extra if isinstance(current.extra, dict) else {}
+    doc = extra.get("policy")
+    if "policy" in extra and not (isinstance(doc, dict) and doc):
+        # PRESENT AND EMPTY IS NOT «NO RESTRICTION» (review, the open pause
+        # case): a revision whose envelope is unreadable stops new work until
+        # somebody writes a readable one. Missing altogether is the default —
+        # and `Store.set_policy` now carries the previous envelope forward, so
+        # a revision written without one cannot drop a pause.
+        return Layer("session policy", {**DEFAULT_SESSION_POLICY, "paused": True},
+                     current.revision)
     return Layer("session policy", validate_layer(doc) if doc else DEFAULT_SESSION_POLICY,
                  current.revision)
+
+
+#: Pause/resume flips allowed in `PAUSE_FLIP_WINDOW` seconds, session-wide.
+PAUSE_FLIPS = 6
+PAUSE_FLIP_WINDOW = 600
 
 
 def write_pause(db, paused: bool, by_id: str, now: float, reason: str = "") -> dict[str, Any]:
@@ -289,11 +303,30 @@ def write_pause(db, paused: bool, by_id: str, now: float, reason: str = "") -> d
     if bool(doc.get("paused")) == paused:
         return {"result": "already_paused" if paused else "already_running",
                 "policy_revision": int(row["revision"]) if row else 0}
+    # A BOUND ON FLIPPING (review L1): each pause or resume is a new policy
+    # revision, and every operation decided under the old one is refused
+    # `stale_policy`. Anybody may pause in a shared session, so a buggy or
+    # hostile peer toggling at the request rate kept everyone's work failing.
+    # Six flips in ten minutes is a person changing their mind twice; more is
+    # a loop.
+    flips = db.execute("SELECT COUNT(*) FROM session_policy WHERE set_at > ? AND"
+                       " json_extract(body, '$.pause') IS NOT NULL",
+                       (now - PAUSE_FLIP_WINDOW,)).fetchone()[0]
+    if flips >= PAUSE_FLIPS:
+        from .operations import Refused
+        raise Refused(429, "pause_flipping",
+                      f"the session was paused or resumed {flips} times in "
+                      f"{PAUSE_FLIP_WINDOW // 60:.0f} minutes; wait before flipping it again",
+                      retry_after=60)
     doc["paused"] = paused
     revision = (int(row["revision"]) if row else 0) + 1
     db.execute("INSERT INTO session_policy (revision, mode, orchestrator_id, set_by, set_at, body)"
                " VALUES (?,?,?,?,?,?)",
-               (revision, row["mode"], row["orchestrator_id"], by_id, now,
+               # `set_by` is the MODE's setter, kept (review L10): it answers
+               # «only the human who set the mode may change it», and a pause
+               # must not make the pauser that person. Who paused is in the
+               # `pause` record below.
+               (revision, row["mode"], row["orchestrator_id"], row["set_by"], now,
                 _json.dumps({**{k: v for k, v in body.items() if k != "approved"},
                              "policy": doc,
                              # WHO, WHEN AND WHY, kept on the revision itself:
@@ -319,10 +352,18 @@ def pause_state(store) -> dict[str, Any] | None:
     if current.mode == "legacy" or not (doc or {}).get("paused"):
         return None
     with store._lock:
+        # BOUNDED (review L2): read on every snapshot, for every reader. The
+        # pause began within the last few hundred revisions or the flip bound
+        # was never in force; past that, the current revision answers.
         rows = store._db.execute("SELECT revision, set_by, set_at, body FROM session_policy"
-                                 " ORDER BY revision DESC").fetchall()
+                                 " ORDER BY revision DESC LIMIT 256").fetchall()
     for row in rows:
-        body = _json.loads(row["body"] or "{}")
+        try:
+            body = _json.loads(row["body"] or "{}")
+        except ValueError:
+            break       # one unreadable old revision must not break every snapshot
+        if not isinstance(body, dict):
+            break
         record = body.get("pause")
         if isinstance(record, dict) and record.get("paused"):
             return {"by": record.get("by", ""), "at": record.get("at", 0.0),

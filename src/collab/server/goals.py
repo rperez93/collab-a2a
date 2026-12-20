@@ -259,6 +259,10 @@ def apply(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float
 
     if kind == "goal.set":
         goal_id = body.get("goal_id") or "g_" + secrets.token_hex(4)
+        if not goal_id.startswith("g_"):
+            # A GOAL ID LOOKS LIKE ONE (review L7): «session», an op id or a
+            # task id as a goal id mixed other subjects' rows into its record.
+            raise Refused(400, "bad_goal_id", "a goal id begins g_")
         if db.execute("SELECT 1 FROM goals WHERE goal_id=?", (goal_id,)).fetchone():
             raise Refused(409, "goal_exists",
                           f"{goal_id} exists; revise it against its current revision")

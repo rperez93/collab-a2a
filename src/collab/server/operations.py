@@ -114,6 +114,12 @@ STATUSES_PER_MINUTE = 96
 #: generous for a person and a ceiling for a loop.
 SUMMARIES_PER_MINUTE = 30
 
+#: Reads of one goal per participant per minute (review L3). Normally an
+#: indexed lookup; for a goal set after the timeline filled, a scan of the
+#: log under the lock — so the route is bounded either way. `collab goal`
+#: reads one or two per command.
+GOAL_READS_PER_MINUTE = 60
+
 
 #: A refusal's HTTP status as the trace's error class
 #: (`orchestration_schema.ERROR_CLASSES`): the words a diagnostic may use.
@@ -269,6 +275,19 @@ def owning_machine(db, op: dict[str, Any], issuer_id: str, now: float) -> str:
     raise Refused(400, "kind_not_enabled", kind)
 
 
+def _goal_still_open(db, op: dict[str, Any]) -> None:
+    """INSIDE THE COMMIT (review L4): a goal-bearing launch or wake names a
+    goal that is still open. Checked before the transaction too, for a fast
+    refusal; checked here because a cancel can land in between, and a launch
+    recorded for a cancelled goal starts work nobody wants."""
+    goal_id = op["kind"] in REQUESTS and op["body"].get("goal_id")
+    if not goal_id:
+        return
+    row = db.execute("SELECT state FROM goals WHERE goal_id=?", (goal_id,)).fetchone()
+    if row is None or row["state"] in ("cancelled", "verified"):
+        raise Refused(404, "unknown_goal", f"no open goal {goal_id}")
+
+
 def _audience_peer(store, op: dict[str, Any], issuer_id: str):
     """The one other participant a `target`-audience operation is for: the
     named target, or — for a goal's own report, issued BY its target — the
@@ -323,6 +342,11 @@ def install(app, hub, store, session_id: str, require) -> None:
         if not diagnostics.tracing_enabled():
             return
         op_id = raw.get("op_id") if isinstance(raw, dict) and isinstance(raw.get("op_id"), str) else None
+        # ONLY A WELL-FORMED ID IS TRACED (review L6): a refused submission
+        # can carry any string, and the trace is not a place for it.
+        from ..orchestration_schema import OP_ID
+        if op_id is not None and not OP_ID.fullmatch(op_id):
+            op_id = None
         kind = raw.get("kind") if isinstance(raw, dict) and isinstance(raw.get("kind"), str) else None
         if op_id is None:
             return
@@ -388,10 +412,15 @@ def install(app, hub, store, session_id: str, require) -> None:
             raise Refused(404, "unknown_intake", "no intake of yours by that id")
         return {"intake": found}
 
+    goal_reads = RateLimiter(limit=GOAL_READS_PER_MINUTE, window=60)
+
     @app.get(f"{EXT_PREFIX}/goals/{{goal_id}}", tags=["collab"])
     async def read_goal(request: Request, goal_id: str) -> dict[str, Any]:
         """One goal, to whoever may read the event that set it (`_reader`)."""
         user = require(request)
+        if not goal_reads.allow(user.id):
+            wait = goal_reads.retry_after(user.id) or 60
+            raise Refused(429, "rate_limited", f"ask again in {wait} s", retry_after=wait)
         from . import goals
         found = await asyncio.to_thread(goals.read, store, goal_id[:64], user.id)
         if found is None:
@@ -439,8 +468,17 @@ def install(app, hub, store, session_id: str, require) -> None:
             except ValueError as exc:
                 raise Refused(400, "invalid_since", str(exc) if "seq from" in str(exc)
                               else "since is a whole number") from None
-        if scope != "session" and not scope.startswith("goal:"):
-            raise Refused(400, "invalid_scope", "scope is session, goal:<id> or since:<seq>")
+        from ..orchestration_schema import Invalid, ident
+        try:
+            if scope != "session":
+                # A SCOPE IS A GOAL ID, validated (review L9): any 80
+                # characters became a stored cache key each, and 200 of them
+                # evicted everybody's cached summaries.
+                if not scope.startswith("goal:g_"):
+                    raise Invalid("bad_scope", "scope")
+                ident(scope[5:], "scope")
+        except Invalid:
+            raise Refused(400, "invalid_scope", "scope is session, goal:<goal id> or since:<seq>") from None
         found = await asyncio.to_thread(memory.summary, store, user.id, scope)
         # Ids in the cached body; today's names, cleaned, at serve time only.
         text, names = await asyncio.to_thread(memory.named, store, found["body"])
@@ -664,7 +702,8 @@ def install(app, hub, store, session_id: str, require) -> None:
                 env, op=op, issuer_id=user.id, digest=op_digest(op),
                 expires_at=now + op["ttl_seconds"], apply=apply,
                 check=lambda db: (store._require_policy(decided.revision),
-                                  owning_machine(db, op, user.id, now))[1])
+                                  _goal_still_open(db, op),
+                                  owning_machine(db, op, user.id, now))[2])
         except PolicyChanged as exc:
             # Checked inside the commit: a mode change landing between the
             # permission check above and this write refuses the write.
