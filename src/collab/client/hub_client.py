@@ -212,25 +212,6 @@ class HubClient:
         return self._bounded_get(f"{EXT_PREFIX}/replay", params=params,
                                  maximum=8 * 1024 * 1024, label="replay")
 
-    def intake(self, intake_id: str) -> dict[str, Any]:
-        """One intake, whole, to its requester or its handler (S2.12): its
-        words, questions with their answers, and the settled brief once ready.
-        Raises `HubError` for one this participant is not a party to."""
-        answer = self._bounded_get(f"{EXT_PREFIX}/intakes/{intake_id}", params={},
-                                   maximum=256 * 1024, label="intake")
-        if not isinstance(answer, dict) or not isinstance(answer.get("intake"), dict):
-            raise HubError("the hub's intake answer is malformed")
-        return answer["intake"]
-
-    def goal(self, goal_id: str) -> dict[str, Any]:
-        """One goal, whole — objective, checks, revision, holder — to whoever
-        may read the event that set it."""
-        answer = self._bounded_get(f"{EXT_PREFIX}/goals/{goal_id}", params={},
-                                   maximum=256 * 1024, label="goal")
-        if not isinstance(answer, dict) or not isinstance(answer.get("goal"), dict):
-            raise HubError("the hub's goal answer is malformed")
-        return answer["goal"]
-
     def intakes(self) -> list[dict[str, Any]]:
         """Unclaimed requests this participant could claim: ids, revisions,
         requesters — never their words."""
@@ -388,7 +369,8 @@ class HubClient:
         return self._bounded_get(f"{EXT_PREFIX}/participant-skills", params=params,
                                  maximum=4 * 1024 * 1024, label='participant skill lists')
 
-    def _coded(self, method: str, path: str, body: dict[str, Any] | None = None) -> dict[str, Any]:
+    def _coded(self, method: str, path: str, body: dict[str, Any] | None = None, *,
+               maximum: int = MAX_OP_RESPONSE) -> dict[str, Any]:
         """A route that refuses with `{"detail": {"code", "detail"}}`, read with
         `submit_op`'s three bounds; `OpRefused` carries the code, `HubError`
         means no answer was had."""
@@ -407,8 +389,8 @@ class HubClient:
                 for chunk in response.iter_raw():
                     if time.monotonic() > deadline:
                         raise HubError(f"{path}: no complete answer within {OP_DEADLINE:g} s")
-                    if len(data) + len(chunk) > MAX_OP_RESPONSE:
-                        raise HubError(f"{path}: answer over {MAX_OP_RESPONSE // 1024} KiB")
+                    if len(data) + len(chunk) > maximum:
+                        raise HubError(f"{path}: answer over {maximum // 1024} KiB")
                     data.extend(chunk)
                 status = response.status_code
         except httpx.HTTPError as exc:
@@ -428,15 +410,44 @@ class HubClient:
             raise HubError(f"{path}: not an object")
         return parsed
 
+    #: One goal or one request, whole. A fully answered request is 32
+    #: questions of up to 1,000 characters with answers of up to 2,000 – about
+    #: 97 KB in ASCII, more in other scripts – so the 64 KiB that fits an
+    #: operation's answer does not fit it. 256 KiB does, with room.
+    MAX_RECORD = 256 * 1024
+
     def goal(self, goal_id: str) -> dict[str, Any]:
-        """One goal (GET /goals/{id}), as far as this participant may read it.
-        `OpRefused` `unknown_goal` for one that does not exist or is not theirs
-        to read — the hub gives both the same answer."""
-        return self._coded("GET", f"{EXT_PREFIX}/goals/{quote(goal_id, safe='')}")["goal"]
+        """One goal, whole (GET /goals/{id}), as far as this participant may
+        read it: objective, checks, revision, holder.
+
+        ONE DEFINITION, on purpose. There were two – one bounded at 256 KiB
+        for the daemon, which types the whole record, and one that kept the
+        hub's refusal code for the commands – added the same day by two
+        changes that merged without a textual conflict. Python kept the later
+        one, so the 256 KiB reader was dead code, the cap was 64 KiB, and a
+        fully answered request could be neither shown nor committed (found in
+        review, with a 97 KB record). This one has both properties: the
+        larger bound, and `OpRefused` with the hub's code (`unknown_goal` for
+        one that does not exist or is not theirs to read – the hub gives both
+        the same answer), which a caller needs to tell «never» from «not now».
+        `HubError` means no usable answer was had.
+        """
+        answer = self._coded("GET", f"{EXT_PREFIX}/goals/{quote(goal_id, safe='')}",
+                             maximum=self.MAX_RECORD)
+        if not isinstance(answer.get("goal"), dict):
+            raise HubError("the hub's goal answer is malformed")
+        return answer["goal"]
 
     def intake(self, intake_id: str) -> dict[str, Any]:
-        """One intake, whole, to its requester or handler (GET /intakes/{id})."""
-        return self._coded("GET", f"{EXT_PREFIX}/intakes/{quote(intake_id, safe='')}")["intake"]
+        """One request, whole (GET /intakes/{id}), to its requester or – once
+        it has claimed – its handler: the words, the questions with their
+        answers, the settled brief once ready. `OpRefused` for anybody else.
+        See `goal` for why there is one definition and what it is bounded at."""
+        answer = self._coded("GET", f"{EXT_PREFIX}/intakes/{quote(intake_id, safe='')}",
+                             maximum=self.MAX_RECORD)
+        if not isinstance(answer.get("intake"), dict):
+            raise HubError("the hub's intake answer is malformed")
+        return answer["intake"]
 
     def memory_timeline(self, after: int = 0, limit: int = 500) -> dict[str, Any]:
         """One page of the session timeline this participant may read (M5.1):
