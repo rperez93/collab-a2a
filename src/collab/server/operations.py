@@ -108,6 +108,12 @@ LATE_STATES = {"failed", "uncertain", "unavailable", "needs_local_action"}
 REQUESTS_PER_MINUTE = 24
 STATUSES_PER_MINUTE = 96
 
+#: Summaries per participant per minute (review H6). A summary walks the
+#: reader's whole visible timeline when its cache misses; a dashboard asks
+#: once on open and `collab ask --since-last` once per question, so 30 is
+#: generous for a person and a ceiling for a loop.
+SUMMARIES_PER_MINUTE = 30
+
 
 #: A refusal's HTTP status as the trace's error class
 #: (`orchestration_schema.ERROR_CLASSES`): the words a diagnostic may use.
@@ -411,11 +417,16 @@ def install(app, hub, store, session_id: str, require) -> None:
         _, names = await asyncio.to_thread(memory.named, store, json.dumps(page["rows"]))
         return {**page, "names": names}
 
+    summaries = RateLimiter(limit=SUMMARIES_PER_MINUTE, window=60)
+
     @app.get(f"{EXT_PREFIX}/memory/summary", tags=["collab"])
     async def memory_summary(request: Request) -> dict[str, Any]:
         """A summary of the session, or of one goal (`scope=goal:<id>`): a
         cache over the timeline, per reader, rebuilt the same if deleted."""
         user = require(request)
+        if not summaries.allow(user.id):
+            wait = summaries.retry_after(user.id) or 60
+            raise Refused(429, "rate_limited", f"ask again in {wait} s", retry_after=wait)
         from . import memory
         scope = request.query_params.get("scope", "session")[:80]
         if scope.startswith("since:"):

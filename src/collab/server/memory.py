@@ -334,26 +334,68 @@ def timeline(store, viewer: str, *, after: int = 0, limit: int = 200) -> dict[st
             "full": bool(state["full_at"]), "committed_seq": state["committed"]}
 
 
-def _visible_rows(store, viewer: str, scope: str, up_to: int) -> list[dict[str, Any]]:
+#: Rows read per locked select when a summary or a count walks the timeline:
+#: the lock is released between chunks, so live delivery waits for one chunk
+#: at most (review H6: one select of 50,000 rows held it 98–115 ms).
+CHUNK = 2000
+
+#: The rendered summary's ceiling. A summary is for reading: past this it
+#: shows the NEWEST rows and says that earlier ones are paged by the timeline
+#: route, instead of returning 7.7 MB (review H6) that no cache could keep.
+SUMMARY_BODY = 64 * 1024
+
+
+def _visible_rows(store, viewer: str, scope: str, up_to: int, *, after: int = 0,
+                  newest_bytes: int | None = None) -> tuple[list[dict[str, Any]], bool]:
+    """The rows `viewer` may read now, in seq order, between `after` and
+    `up_to` — and whether earlier ones were left out. Read in CHUNKS under
+    the lock, never all at once; with `newest_bytes`, walked from the newest
+    back and stopped once their rendered size would pass it."""
     subject = scope.split(":", 1)[1] if scope.startswith("goal:") else None
-    with store._lock:
-        rows = store._db.execute(
-            "SELECT t.*, e.kind AS e_kind, e.room AS e_room, e.recipient_id, e.sender_id"
-            " FROM timeline t JOIN events e ON e.seq = t.seq WHERE t.seq <= ?"
-            + (" AND t.subject = ?" if subject else "") + " ORDER BY t.seq",
-            (up_to, subject) if subject else (up_to,)).fetchall()
     may = store._reader(viewer)
-    return [dict(r) for r in rows
-            if may({"seq": r["seq"], "kind": r["e_kind"], "room": r["e_room"],
-                    "recipient_id": r["recipient_id"], "sender_id": r["sender_id"]})]
+    kept: list[dict[str, Any]] = []
+    size, cut = 0, False
+    newest_first = newest_bytes is not None
+    lo, hi = after, up_to
+    while True:
+        bound = ("t.seq > ? AND t.seq <= ?", (lo, hi))
+        with store._lock:
+            rows = store._db.execute(
+                "SELECT t.*, e.kind AS e_kind, e.room AS e_room, e.recipient_id, e.sender_id"
+                " FROM timeline t JOIN events e ON e.seq = t.seq WHERE " + bound[0]
+                + (" AND t.subject = ?" if subject else "")
+                + (" ORDER BY t.seq DESC" if newest_first else " ORDER BY t.seq") + " LIMIT ?",
+                (*bound[1], *((subject,) if subject else ()), CHUNK)).fetchall()
+        for r in rows:
+            if not may({"seq": r["seq"], "kind": r["e_kind"], "room": r["e_room"],
+                        "recipient_id": r["recipient_id"], "sender_id": r["sender_id"]}):
+                continue
+            if newest_first:
+                size += len(r["detail"]) + len(r["kind"]) + len(r["subject"]) + 64
+                if size > newest_bytes:
+                    cut = True
+                    break
+            kept.append(dict(r))
+        if cut or len(rows) < CHUNK:
+            break
+        if newest_first:
+            hi = int(rows[-1]["seq"]) - 1
+        else:
+            lo = int(rows[-1]["seq"])
+    if newest_first:
+        kept.reverse()
+    return kept, cut
 
 
-def render(rows: list[dict[str, Any]], up_to: int) -> str:
+def render(rows: list[dict[str, Any]], up_to: int, *, earlier_left_out: bool = False) -> str:
     """The summary text: deterministic in its input. Ids, not names (a name
     can change; the consumer maps ids to today's names); UTC times from the
     source events (their own `ts`); detail as sorted JSON. No clock is read
     here."""
     lines = [f"record complete to seq {up_to}"]
+    if earlier_left_out and rows:
+        lines.append(f"earlier rows, before seq {rows[0]['seq']}, are left out of this "
+                     "summary; the timeline route pages them")
     for r in rows:
         when = r["at"]
         rev = f" r{r['revision']}" if r["revision"] else ""
@@ -376,13 +418,14 @@ def summary(store, viewer: str, scope: str = "session") -> dict[str, Any]:
         cached = store._db.execute(
             "SELECT sources, body FROM memory_summaries WHERE viewer_id=? AND scope=? AND"
             " up_to_seq=?", (viewer, scope, up_to)).fetchone()
-    rows = _visible_rows(store, viewer, scope, up_to)
+    rows, cut = _visible_rows(store, viewer, scope, up_to, newest_bytes=SUMMARY_BODY)
     sources = [int(r["seq"]) for r in rows]
     if cached is not None and json.loads(cached["sources"]) == sources:
-        return {"scope": scope, "complete_to_seq": up_to, "body": cached["body"], "cached": True}
+        return {"scope": scope, "complete_to_seq": up_to, "body": cached["body"], "cached": True,
+                "earlier_left_out": cut}
     for r in rows:
         r["detail"] = json.loads(r["detail"]) if isinstance(r["detail"], str) else r["detail"]
-    body = render(rows, up_to)
+    body = render(rows, up_to, earlier_left_out=cut)
     with store._lock:
         db = store._db
         db.execute("BEGIN IMMEDIATE")
@@ -395,7 +438,8 @@ def summary(store, viewer: str, scope: str = "session") -> dict[str, Any]:
         except BaseException:
             db.rollback()
             raise
-    return {"scope": scope, "complete_to_seq": up_to, "body": body, "cached": False}
+    return {"scope": scope, "complete_to_seq": up_to, "body": body, "cached": False,
+            "earlier_left_out": cut}
 
 
 #: A participant id as the store mints it (`new_participant_id`).
@@ -438,8 +482,7 @@ def since(store, viewer: str, after: int) -> dict[str, Any]:
     state = catch_up(store)
     if after < 0 or after > state["committed"]:
         raise ValueError(f"since is a seq from 0 to {state['committed']}")
-    rows = [r for r in _visible_rows(store, viewer, "session", state["built_to"])
-            if int(r["seq"]) > after]
+    rows, _ = _visible_rows(store, viewer, "session", state["built_to"], after=after)
     counts: dict[str, int] = {}
     for r in rows:
         detail = json.loads(r["detail"]) if isinstance(r["detail"], str) else r["detail"]

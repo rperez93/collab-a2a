@@ -218,15 +218,53 @@ def test_at_its_cap_the_builder_stops_and_says_where_the_record_ends(client, tea
         f"record complete to seq {page['complete_to_seq']}\n")
 
 
-def test_two_builders_racing_for_one_page_write_it_once(team):
+def test_two_builders_racing_for_one_page_write_it_once(client, team, story):
+    """REALLY concurrent (review: the old version called `_write_page` twice
+    in a row, which races nothing): eight threads build the same timeline
+    from scratch at once, each released together by a barrier, with the
+    page small enough that they interleave page by page. Every row exists
+    once and the watermark is the log's head."""
     store = team["store"]
-    row = {"at": "", "actor_id": "p", "kind": "goal.cancel", "subject": "g_1", "revision": 1,
-           "detail": {"result": "cancelled"}}
-    memory._write_page(store, 0, 10, [(5, row)])
-    memory._write_page(store, 0, 10, [(5, row), (6, row)])       # read from a stale watermark
     with store._lock:
-        assert store._db.execute("SELECT COUNT(*) FROM timeline").fetchone()[0] == 1
-        assert memory._state(store._db) == (10, 0)
+        store._db.execute("DELETE FROM timeline")
+        store._db.execute("DELETE FROM memory_state")
+        store._db.commit()
+    barrier = threading.Barrier(8)
+    errors: list[BaseException] = []
+
+    def build():
+        try:
+            barrier.wait()
+            memory.catch_up(store)
+        except BaseException as exc:                      # noqa: BLE001
+            errors.append(exc)
+    real_page = memory.PAGE
+    memory.PAGE = 3
+    try:
+        threads = [threading.Thread(target=build) for _ in range(8)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(30)
+    finally:
+        memory.PAGE = real_page
+    assert not errors, errors
+    with store._lock:
+        rows = store._db.execute("SELECT COUNT(*), COUNT(DISTINCT seq) FROM timeline").fetchone()
+        head = store._db.execute("SELECT MAX(seq) FROM events").fetchone()[0]
+        state = memory._state(store._db)
+    assert rows[0] == rows[1] and rows[0] > 0
+    assert state == (head, 0)
+    # And the same rows a single builder makes.
+    with store._lock:
+        mine = [tuple(r) for r in store._db.execute("SELECT seq, kind, detail FROM timeline ORDER BY seq")]
+        store._db.execute("DELETE FROM timeline")
+        store._db.execute("DELETE FROM memory_state")
+        store._db.commit()
+    memory.catch_up(store)
+    with store._lock:
+        assert [tuple(r) for r in store._db.execute(
+            "SELECT seq, kind, detail FROM timeline ORDER BY seq")] == mine
 
 
 def test_a_quiet_subject_is_marked_where_it_went_quiet(client, team, monkeypatch):
@@ -332,3 +370,78 @@ def test_since_outside_the_record_is_refused_not_clamped(client, team, story):
     for bad in (-1, 10**9, "x"):
         r = _since(client, team["ann"], bad)
         assert r.status_code == 400 and r.json()["detail"]["code"] == "invalid_since", r.text
+
+
+def test_a_full_timeline_summary_is_bounded_cached_and_never_holds_the_lock_long(team):
+    """Review H6: past 50,000 rows a summary took 0.4 s, returned 7.7 MB,
+    held the store lock 98–115 ms in ONE select, and was never cached (the
+    trim deleted the entry just written). Now it reads in chunks, renders the
+    newest `SUMMARY_BODY` and says that earlier rows are paged elsewhere.
+    Measured 2026-12-19, 50,000 rows, three runs: the first summary
+    0.008–0.012 s wall, 60 KiB, longest lock hold 3.6–7.2 ms; the second
+    served from the cache; a reader who may read NONE of the rows walks all
+    25 chunks in 0.125–0.153 s, longest hold 5.8–7.2 ms."""
+    store, viewer = team["store"], team["ann"]["id"]
+    with store._lock:
+        db = store._db
+        top = int(db.execute("SELECT COALESCE(MAX(seq), 0) FROM events").fetchone()[0])
+        db.executemany(
+            "INSERT INTO events (seq, kind, room, sender, recipient, sender_id, recipient_id, ts, payload)"
+            " VALUES (?,?,?,?,?,?,?,?,?)",
+            [(top + n, "op", "general", "hal", None, team["hal"]["id"], None,
+              "2026-12-19T10:00:00Z", "{}") for n in range(1, 50_001)])
+        db.executemany(
+            "INSERT INTO timeline (seq, at, actor_id, kind, subject, revision, detail) VALUES (?,?,?,?,?,?,?)",
+            [(top + n, "2026-12-19T10:00:00Z", team["hal"]["id"], "goal.progress", f"g_{n % 500}", 1,
+              json.dumps({"result": "noted", "stage": "working", "note": "x" * 80}))
+             for n in range(1, 50_001)])
+        db.execute("INSERT OR REPLACE INTO memory_state (singleton, built_to, full_at) VALUES (1,?,0)",
+                   (top + 50_000,))
+        db.commit()
+    holds: list[float] = []
+    inner = store._lock
+
+    class Timed:
+        def __enter__(self):
+            inner.acquire()
+            self.t = time.perf_counter()
+
+        def __exit__(self, *exc):
+            holds.append(time.perf_counter() - self.t)
+            inner.release()
+
+    store._lock = Timed()
+    try:
+        began = time.perf_counter()
+        first = memory.summary(store, viewer)
+        wall = time.perf_counter() - began
+        second = memory.summary(store, viewer)
+        # A reader who may read NONE of it walks every chunk: still never one
+        # long hold.
+        holds_before = len(holds)
+        began = time.perf_counter()
+        blind = memory.summary(store, team["olde"]["id"])
+        blind_wall = time.perf_counter() - began
+        blind_hold = max(holds[holds_before:])
+    finally:
+        store._lock = inner
+    assert blind["body"].count("\n") == 1 and blind_hold < 0.05 and blind_wall < 5
+    print(f"\nH6 a reader of none walks all 50,000: {blind_wall:.3f} s wall, longest hold "
+          f"{blind_hold * 1000:.1f} ms")
+    assert len(first["body"].encode()) < memory.SUMMARY_BODY + 4096
+    assert first["earlier_left_out"] is True and "earlier rows, before seq" in first["body"]
+    assert second["cached"] is True and second["body"] == first["body"]
+    assert max(holds) < 0.05, f"longest hold {max(holds) * 1000:.0f} ms"
+    assert wall < 2, f"first summary {wall:.2f} s"
+    print(f"\nH6 summary over 50,000 rows: {wall:.3f} s wall, longest hold "
+          f"{max(holds) * 1000:.1f} ms, {len(first['body'].encode()) // 1024} KiB")
+
+
+def test_summaries_are_rate_bounded_per_reader(client, team):
+    from collab.server.operations import SUMMARIES_PER_MINUTE
+    codes = [client.get("/ext/collab/v1/memory/summary",
+                        headers=_headers(team["ann"]["token"])).status_code
+             for _ in range(SUMMARIES_PER_MINUTE + 1)]
+    assert codes[:SUMMARIES_PER_MINUTE] == [200] * SUMMARIES_PER_MINUTE and codes[-1] == 429
+    assert client.get("/ext/collab/v1/memory/summary",
+                      headers=_headers(team["hal"]["token"])).status_code == 200, "per reader"
