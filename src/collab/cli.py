@@ -5351,7 +5351,10 @@ def _wake_deliver(args: argparse.Namespace, wk) -> int:
             prompt = Path(path).read_text(encoding="utf-8")
     if not prompt:
         fail("nothing to deliver: no batch on stdin and no COLLAB_WAKE_PROMPT")
-        return 1
+        # NOT_SENT, not 1. To the listener, 1 means «a send was attempted and
+        # may have landed», so a goal behind this was held as uncertain though
+        # provably nothing was typed: there was nothing to type.
+        return wk.NOT_SENT
 
     target = args.target or ""
     if args.to == "tmux":

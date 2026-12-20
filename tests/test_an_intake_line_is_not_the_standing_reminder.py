@@ -151,3 +151,17 @@ def test_a_second_notice_does_not_overwrite_the_first_before_it_is_read(profile)
     for n in range(wake.NOTICES_KEPT + 5):
         waker.write_prompt(None, f"Collab goal g_{n + 10} (revision 1) for you")
     assert len(list(waker.home.glob("goal-notice-*.txt"))) == wake.NOTICES_KEPT
+
+
+def test_a_delivery_with_nothing_to_deliver_says_provably_nothing_was_sent(monkeypatch, tmp_path):
+    """`collab wake deliver` with no batch and no prompt file typed nothing, and
+    must say so in the one way the listener understands: exit `NOT_SENT`. With
+    exit 1 – «a send was attempted» – a goal behind it was held as uncertain
+    and never retried, for a delivery that had nothing to send."""
+    from collab import cli
+    monkeypatch.delenv("COLLAB_WAKE_PROMPT", raising=False)
+    monkeypatch.setattr(sys, "stdin", __import__("io").StringIO(""))
+    called = []
+    monkeypatch.setattr(wake, "deliver_to_tmux", lambda *a, **k: called.append(a) or (0, "typed"))
+    assert cli.main(["wake", "deliver", "--to", "tmux", "--target", "%7"]) == wake.NOT_SENT == 78
+    assert called == [], "nothing may be typed when there is nothing to deliver"
