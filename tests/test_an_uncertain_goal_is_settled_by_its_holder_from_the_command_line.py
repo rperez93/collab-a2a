@@ -157,3 +157,22 @@ def test_begin_typing_moves_a_goal_nothing_has_ended(profile):
              intake={"id": "in_1", "revision": 1}, objective="ship", checks=[])
     assert box.begin_typing("g_1", 1) == "" and box.get("g_1", 1)["state"] == "typing"
     assert box.begin_typing("g_1", 1) == "no longer pending", "typed twice"
+
+
+def test_status_names_a_goal_held_because_no_agent_was_in_the_pane(profile, capsys):
+    """An agent that exits back to its shell left its goals pending for ever,
+    tried every few seconds, with nobody told. After a bound the listener
+    holds such a goal; status names it and how to have it typed once the
+    agent is back – it was never typed, so that cannot double it."""
+    box = _hold(profile, state="pending")
+    assert box.move("g_1", 1, frm="pending", to="typing")
+    held = False
+    for _ in range(goal_delivery.HOLD_AFTER_TRIES + 1):
+        held = box.not_typed("g_1", 1, "not_now") or held
+        if _state(profile) == "pending":
+            assert box.move("g_1", 1, frm="pending", to="typing")
+    assert held and _state(profile) == "held"
+    assert cli.main(["status"]) == 0
+    line = next(ln for ln in capsys.readouterr().out.splitlines() if ln.strip().startswith("goals"))
+    assert "waiting for an agent in the pane: g_1 r1" in line and "collab goal retype ID" in line
+    assert _run(profile, "retype", "g_1") == 0 and _state(profile) == "pending"

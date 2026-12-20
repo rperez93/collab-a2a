@@ -6128,7 +6128,7 @@ def cmd_status(args: argparse.Namespace) -> int:
     with contextlib.suppress(Exception):
         from .client import goal_delivery
         held = goal_delivery.figures(profile)
-        if held["pending"] or held["uncertain"] or held["unsupported"]:
+        if held["pending"] or held["uncertain"] or held["unsupported"] or held.get("held"):
             payload["goals"] = held
     if isinstance(status.get("learnings"), dict):
         figures = {k: v for k, v in status["learnings"].items() if v}
@@ -6230,6 +6230,12 @@ def cmd_status(args: argparse.Namespace) -> int:
         if held["unsupported"]:
             parts.append(f"cannot be typed here: {named(held['unsupported'])} — "
                          "`collab goal show ID`")
+        if held.get("held"):
+            # Tried for minutes with no agent in the pane to type it into (the
+            # agent went back to its shell): never typed, so typing it again
+            # once the agent is back cannot double it.
+            parts.append(f"waiting for an agent in the pane: {named(held['held'])} — "
+                         "`collab goal retype ID` once it is back")
         # Ids come from a file the hub's events filled: scrubbed like every
         # value printed from one.
         print(f"  {'goals':<16} {scrub(' · '.join(parts))}")
