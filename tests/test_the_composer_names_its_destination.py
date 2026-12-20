@@ -126,7 +126,7 @@ def test_the_destination_line_is_on_screen_before_anything_can_be_sent(tmp_path)
 
 def test_yourself_is_not_offered_as_a_destination(tmp_path):
     """The roster includes the viewer; messaging yourself is never the intent."""
-    keys = [d.key for d in C.choices(_snapshot(), _profile(tmp_path))]
+    keys = [d.key for d in C.choices(_snapshot(), _profile(tmp_path)) if d.kind != "request"]
     assert keys == ["general", "design", "p_codex", "p_friday", "p_ghost"]
 
 
@@ -819,3 +819,86 @@ def test_the_quit_guard_is_disarmed_by_any_other_key_and_absent_without_a_draft(
     empty.handle(ord("m"))
     empty.handle(C.ESC)
     assert empty.handle(ord("q")) is False
+
+
+
+# --- the fifth kind: a work request (D4.8) ------------------------------------------------
+
+class RequestRecorder:
+    def __init__(self, receipt=None):
+        self.calls, self.receipt = [], receipt or C.Receipt(True, "request in_abc recorded (revision 1) · unclaimed")
+
+    def __call__(self, profile, **kwargs):
+        self.calls.append(kwargs)
+        return self.receipt
+
+
+def test_a_request_is_its_own_kind_to_the_team_or_to_the_orchestrator(tmp_path):
+    """Catches a work request that looks like a message, and an orchestrator offered in a
+    session that has none – or offered to itself."""
+    snap = _snapshot()
+    kinds = [(d.kind, d.key) for d in C.choices(snap, _profile(tmp_path))]
+    assert kinds[-1] == ("request", "") and ("request", "p_codex") not in kinds
+    assert C.label(C.Destination("request", "", "team"), snap, HERE) == "to: team · private request"
+    single = _snapshot(mode="single", orchestrator_id="p_codex")
+    assert ("request", "p_codex") in [(d.kind, d.key) for d in C.choices(single, _profile(tmp_path))]
+    assert C.label(C.Destination("request", "p_codex", "codex-1"), single, HERE) == \
+        "to: orchestrator codex-1 · private request"
+    mine = _snapshot(mode="single", orchestrator_id="p_me")
+    assert all(d.key != "p_me" for d in C.choices(mine, _profile(tmp_path)))
+
+
+def test_a_request_goes_through_client_intake_never_chat_and_names_its_id(tmp_path):
+    """Catches a request sent as a chat line (its words in the room), and a receipt that
+    does not name the request it made."""
+    chat, request = RequestRecorder(), RequestRecorder()
+    composer = C.Composer(_profile(tmp_path), snapshot=lambda: _snapshot(), send=chat,
+                          request=request, local_machine=HERE)
+    composer.open()
+    composer.destination = C.Destination("request", "", "team")
+    composer.field = "text"
+    for ch in "fix the q3 report":
+        composer.handle(ord(ch))
+    _enter(composer)
+    _settle(composer)
+    assert chat.calls == [] and request.calls == [{"text": "fix the q3 report", "to_id": ""}]
+    shown = " ".join(t for t, _ in composer.lines(160))
+    assert "to: team · private request" in shown and "request in_abc recorded" in shown
+
+
+def test_a_request_with_no_answer_names_its_id_and_keeps_the_draft(tmp_path):
+    """Catches the fault the review found in `collab intake new`: no answer, the id lost,
+    and the same text sent again made a second request. The composer names the id and
+    gives the draft back; client.intake sends the SAME request when it is sent again."""
+    failing = RequestRecorder(C.Receipt(False, "not answered",
+                                        "request in_9f – no answer from the hub; the same command again "
+                                        "sends the same request, not a second one", unknown=True))
+    composer = C.Composer(_profile(tmp_path), snapshot=lambda: _snapshot(), send=RequestRecorder(),
+                          request=failing, local_machine=HERE)
+    composer.open()
+    composer.destination = C.Destination("request", "", "team")
+    composer.field = "text"
+    for ch in "fix it":
+        composer.handle(ord(ch))
+    _enter(composer)
+    _settle(composer)
+    assert composer.text == "fix it"
+    assert "in_9f" in composer.notice and "same request" in composer.notice
+
+
+def test_send_request_is_client_intake_create(tmp_path, monkeypatch):
+    """The one path: `collab intake new`'s own function, with the composer's text and target."""
+    from collab.client import intake
+    seen = []
+    monkeypatch.setattr(intake, "create", lambda profile, text, *, to="", **kw:
+                        seen.append((text, to)) or {"id": "in_x1", "revision": 1, "result": "received"})
+    receipt = C.send_request(_profile(tmp_path), "fix it", to_id="p_codex")
+    assert seen == [("fix it", "p_codex")]
+    assert receipt.ok and receipt.state.startswith("request in_x1 recorded (revision 1)")
+
+    def no_answer(profile, text, *, to="", **kw):
+        raise intake.IntakeError("no answer from the hub – request in_x2; the same command again "
+                                 "sends the same request, not a second one")
+    monkeypatch.setattr(intake, "create", no_answer)
+    failed = C.send_request(_profile(tmp_path), "fix it")
+    assert not failed.ok and failed.unknown and "in_x2" in failed.detail

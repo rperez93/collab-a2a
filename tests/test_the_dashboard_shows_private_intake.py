@@ -78,7 +78,7 @@ def hub(live_server):
         r = c.post(f"{P_}/ops", headers=_h(people[who]["token"]), json=_op(kind, body))
         assert r.status_code == 200, r.text
         return r.json()["operation"]
-    return {"base": base, "client": c, "people": people, "send": send}
+    return {"base": base, "client": c, "people": people, "send": send, "invite": live_server["invite"]}
 
 
 def _viewer(hub, who):

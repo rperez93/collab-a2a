@@ -193,6 +193,16 @@ and keeps the draft; while it is open, every key, `q` included, is text. In a
 repository where two agents hold state and nothing says which one the viewer
 is, the composer refuses to send, as `collab send` does.
 
+The last destinations are not a room or a person but a **work request**:
+`to: team · private request`, and, in a session with one orchestrator,
+`to: orchestrator codex-1 · private request`. A request is not a message: it is
+what `collab intake new` makes, refined in private with whoever takes it up,
+and its words never reach the room. The line beneath names it at once –
+«request in_… recorded (revision 1) · unclaimed» – and when the hub does not
+answer it still names the id and gives the draft back: sending the same text
+again sends that same request, not a second one. Questions about it come back
+to you under NEEDS YOU.
+
 The legend reads «● working ○ idle ◌ unknown × offline»; the worker uses
 its own dot, with «off» when disabled. The legend abbreviates in narrow panes
 and is hidden when the roster is too short. Unknown activity is never called idle.

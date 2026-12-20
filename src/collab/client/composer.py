@@ -13,7 +13,11 @@ Public surface
 --------------
 
 ``Destination(kind, key, name)``
-    ``kind`` is ``room`` or ``direct``. For a direct message ``key`` is the
+    ``kind`` is ``room``, ``direct`` or ``request`` (the fifth kind of the plan's
+    table, D4.8: a work request to the team – ``key`` "" – or to the session's
+    orchestrator – ``key`` its participant id). A request is not chat: it goes
+    through ``client.intake.create``, the one path ``collab intake new`` takes,
+    and is refined in private with whoever handles it. For a direct message ``key`` is the
     PARTICIPANT ID, never the name: a participant renamed while the draft was
     being written must not redirect it to whoever takes the old name. If the id
     has left the roster the send is refused and the draft kept.
@@ -75,7 +79,7 @@ CTRL_R = 18
 
 @dataclass(frozen=True)
 class Destination:
-    kind: str           # "room" | "direct"
+    kind: str           # "room" | "direct" | "request"
     key: str            # room name, or participant id
     name: str = ""      # the participant's name when chosen; display only
 
@@ -114,7 +118,8 @@ def _me(snapshot: Mapping, profile) -> str:
 
 
 def choices(snapshot: Mapping, profile) -> list[Destination]:
-    """Rooms first, then everyone else in the roster, by id."""
+    """Rooms first, then everyone else in the roster, by id; then a work request to
+    the session's orchestrator (single mode, when it is somebody else) and to the team."""
     rooms = [r for r in (snapshot.get("rooms") or []) if isinstance(r, str) and r]
     if not rooms:
         rooms = [getattr(profile, "room", "") or "general"]
@@ -122,6 +127,12 @@ def choices(snapshot: Mapping, profile) -> list[Destination]:
     found = [Destination("room", r, r) for r in rooms]
     found += [Destination("direct", p["id"], str(p.get("name") or "?"))
               for p in _people(snapshot) if p["id"] != me]
+    lead = str(snapshot.get("orchestrator_id") or "")
+    if snapshot.get("mode") == "single" and lead and lead != me:
+        person = next((p for p in _people(snapshot) if p["id"] == lead), None)
+        if person is not None:
+            found.append(Destination("request", lead, str(person.get("name") or "?")))
+    found.append(Destination("request", "", "team"))
     return found
 
 
@@ -131,6 +142,12 @@ def label(destination: Destination | None, snapshot: Mapping, local_machine: str
         return "to: (choose a destination)"
     if destination.kind == "room":
         return f"to: room {destination.key}"
+    if destination.kind == "request":
+        if not destination.key:
+            return "to: team · private request"
+        person = next((p for p in _people(snapshot) if p["id"] == destination.key), None)
+        name = str((person or {}).get("name") or destination.name)
+        return f"to: orchestrator {name} · private request"
     person = next((p for p in _people(snapshot) if p["id"] == destination.key), None)
     if person is None:
         return f"to: {destination.name} (no longer in the roster) · direct"
@@ -313,6 +330,23 @@ def send_chat(profile, text: str, *, to: str = "", to_id: str = "", room: str = 
 
 # --- the composer ----------------------------------------------------------------
 
+def send_request(profile, text: str, *, to_id: str = "") -> Receipt:
+    """One work request through `client.intake.create` – the path `collab intake new`
+    takes, never a second implementation. Its receipt names the request id: on an
+    answer, «request in_… recorded»; on none, the id all the same, so the same text
+    sent again is the SAME request (create keeps it by a digest of what was asked)."""
+    from .intake import IntakeError, create
+    try:
+        done = create(profile, text, to=to_id)
+    except IntakeError as exc:
+        said = str(exc)
+        found = next((w for w in said.replace(";", " ").split() if w.startswith("in_")), "")
+        return Receipt(False, "not answered", (f"request {found} – " if found and found not in said[:3]
+                                               else "") + said, unknown=True)
+    handler = "unclaimed" if not to_id else "waiting for its handler"
+    return Receipt(True, f"request {done['id']} recorded (revision {done['revision']}) · {handler}")
+
+
 class _Worker:
     """One daemon thread draining a bounded queue of sends.
 
@@ -366,7 +400,8 @@ class Composer:
     """What `m` opens. Driven entirely by the viewer's own loop: no timer."""
 
     def __init__(self, profile, *, snapshot: Callable[[], Mapping] | None = None,
-                 send: Callable[..., Receipt] = send_chat, local_machine: str | None = None) -> None:
+                 send: Callable[..., Receipt] = send_chat, local_machine: str | None = None,
+                 request: Callable[..., Receipt] = send_request) -> None:
         self.profile = profile
         self._snapshot = snapshot or (lambda: {})
         self._local_machine = local_machine
@@ -379,7 +414,11 @@ class Composer:
         self.items: list[Sent] = []
         self.unsent: list[tuple[Destination, str]] = []
         self._ids = itertools.count(1)
-        self._worker = _Worker(lambda **kw: send(self.profile, **kw))
+        # ONE queue for both kinds, so a request and a message keep the order
+        # they were written in; a job naming `request` goes to client.intake.
+        self._worker = _Worker(lambda **kw: request(self.profile, **{k: v for k, v in kw.items()
+                                                                     if k != "request"})
+                               if kw.get("request") else send(self.profile, **kw))
         self._utf8 = codecs.getincrementaldecoder("utf-8")(errors="replace")
         self._enter = False
 
@@ -522,7 +561,10 @@ class Composer:
             self.notice = problem + " · draft kept"
             return False
         to = to_id = room = ""
-        if self.destination.kind == "room":
+        job: dict[str, Any]
+        if self.destination.kind == "request":
+            job = {"request": True, "text": text, "to_id": self.destination.key}
+        elif self.destination.kind == "room":
             room = self.destination.key
         else:
             person = next((p for p in _people(self.snapshot) if p["id"] == self.destination.key), None)
@@ -531,9 +573,11 @@ class Composer:
                                "draft kept – choose another destination")
                 return False
             to, to_id = str(person.get("name") or ""), self.destination.key
+        if self.destination.kind != "request":
+            job = {"text": text, "to": to, "to_id": to_id, "room": room}
         shown = label(self.destination, self.snapshot, self.local_machine)
         item = Sent(next(self._ids), self.destination, text, shown, since=time.monotonic())
-        if not self._worker.submit((item.id, {"text": text, "to": to, "to_id": to_id, "room": room})):
+        if not self._worker.submit((item.id, job)):
             self.notice = "too many sends are waiting for the hub; not sent, draft kept"
             return False
         self.items.append(item)
