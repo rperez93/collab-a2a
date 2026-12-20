@@ -602,15 +602,21 @@ options:
 ## goal
 
 ```text
-usage: collab goal [-h] [--session SESSION] {show,set,cancel,verify} ...
+usage: collab goal [-h] [--session SESSION]
+                   {show,set,cancel,verify,progress,complete,release} ...
 
 positional arguments:
-  {show,set,cancel,verify}
+  {show,set,cancel,verify,progress,complete,release}
     show                the current goal, or the one named
     set                 commit the goal a READY request settled, unchanged
     cancel              cancel a goal; work under way is reconciled, not
                         undone
     verify              accept or reject a reported goal (not your own report)
+    progress            the goal's holder: say where the work stands
+    complete            the goal's holder: report it done, with evidence;
+                        someone else verifies it
+    release             the goal's holder: let it go, so it can be given to
+                        somebody else
 
 options:
   -h, --help            show this help message and exit
@@ -633,20 +639,22 @@ options:
 ## goal set
 
 ```text
-usage: collab goal set [-h] --intake ID [--to NAME] [--session SESSION]
+usage: collab goal set [-h] --intake ID [--to NAME] [--json]
+                       [--session SESSION]
 
 options:
   -h, --help         show this help message and exit
   --intake ID        the ready request (`collab intake list`); its brief is
                      the goal
   --to NAME          whose goal it is; without it, the session's goal
+  --json             print the hub's answer as JSON
   --session SESSION  act on this session id instead of the current one
 ```
 
 ## goal cancel
 
 ```text
-usage: collab goal cancel [-h] [--reason TEXT] [--session SESSION] ID
+usage: collab goal cancel [-h] [--reason TEXT] [--json] [--session SESSION] ID
 
 positional arguments:
   ID
@@ -654,6 +662,7 @@ positional arguments:
 options:
   -h, --help         show this help message and exit
   --reason TEXT
+  --json             print the hub's answer as JSON
   --session SESSION  act on this session id instead of the current one
 ```
 
@@ -661,7 +670,7 @@ options:
 
 ```text
 usage: collab goal verify [-h] --result {verified,rejected} [--note TEXT]
-                          [--session SESSION]
+                          [--json] [--session SESSION]
                           ID
 
 positional arguments:
@@ -671,7 +680,61 @@ options:
   -h, --help            show this help message and exit
   --result {verified,rejected}
   --note TEXT
+  --json                print the hub's answer as JSON
   --session SESSION     act on this session id instead of the current one
+```
+
+## goal progress
+
+```text
+usage: collab goal progress [-h] [--note TEXT] [--json] [--session SESSION]
+                            ID
+                            {started,working,blocked,stopped,finished_anyway,uncertain}
+
+positional arguments:
+  ID
+  {started,working,blocked,stopped,finished_anyway,uncertain}
+
+options:
+  -h, --help            show this help message and exit
+  --note TEXT
+  --json                print the hub's answer as JSON
+  --session SESSION     act on this session id instead of the current one
+```
+
+## goal complete
+
+```text
+usage: collab goal complete [-h] [--pr NUMBER] [--commit SHA] [--json]
+                            [--session SESSION]
+                            ID
+
+positional arguments:
+  ID
+
+options:
+  -h, --help         show this help message and exit
+  --pr NUMBER        a pull request: its number (a URL is reduced to it);
+                     repeatable
+  --commit SHA       a commit's sha; repeatable
+  --json             print the hub's answer as JSON
+  --session SESSION  act on this session id instead of the current one
+```
+
+## goal release
+
+```text
+usage: collab goal release [-h] [--reason TEXT] [--json] [--session SESSION]
+                           ID
+
+positional arguments:
+  ID
+
+options:
+  -h, --help         show this help message and exit
+  --reason TEXT
+  --json             print the hub's answer as JSON
+  --session SESSION  act on this session id instead of the current one
 ```
 
 ## pause

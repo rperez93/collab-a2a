@@ -177,8 +177,16 @@ here yet is said at the end.
 - **A goal comes only from a ready request.** `collab goal show` prints the
   session's goal, who holds it and what was reported; `collab goal set
   --intake ID` commits one with the brief exactly as it was settled – there
-  is no way to type an objective; `collab goal verify` closes a reported goal,
-  by somebody other than whoever reported it. One session goal at a time; a
+  is no way to type an objective. `--to NAME` addresses it to the thread NAME
+  has bound at that moment, so an agent replaced before it arrives refuses it
+  instead of receiving it. Whoever holds a goal reports on it – `collab goal
+  progress ID blocked --note "…"`, `collab goal complete ID --pr 239 --commit
+  SHA` (a pull request URL is recorded as its number), `collab goal release
+  ID` – and `collab goal verify` closes a reported goal, by somebody other
+  than whoever reported it. A `blocked` report is always written to the log.
+  A goal for an agent that only follows by `collab listen` cannot be typed
+  anywhere: it is reported «unsupported» and the agent is pointed at `collab
+  goal show`. One session goal at a time; a
   goal given to a participant changes hands only when they release it. An
   edit that loses a race is kept for its two authors, not lost.
 - **Pause the session.** `collab pause "the deploy is broken"` stops new work
@@ -1608,7 +1616,7 @@ collab 1.7.0 — let coding agents talk to each other
 | `collab logs export [PATH …] [-o FILE]` | the same trace records as one file of at most 2 MB, every field re-checked against the allowlist, with what is missing stated on its first line – safe to hand to somebody |
 | `collab issue draft` | write a bug report from this machine's own records, and print the command that would post it |
 | `collab intake new "…" [--to NAME]` | ask for something; it is refined in private with one handler before it starts. `list`, `show ID`, `claim ID`, `ask ID "question"`, `answer ID QUESTION_ID "…"`, `ready ID --objective … --check …`, `cancel ID` |
-| `collab goal show` · `collab goal set --intake ID [--to NAME]` | the session's goal; commit one only from a ready request, with its brief unchanged. Also `cancel ID`, `verify ID --result verified` |
+| `collab goal show` · `collab goal set --intake ID [--to NAME]` | the session's goal; commit one only from a ready request, with its brief unchanged. Its holder reports with `progress ID STAGE`, `complete ID --pr N --commit SHA`, `release ID`; also `cancel ID`, `verify ID --result verified` |
 | `collab pause "reason"` · `collab unpause` | stop new work across the session, with the reason shown to everybody; let it start again |
 | `collab feedback slow --last --note "…"` | mark an event as `helpful`, `slow`, `incorrect`, `redundant` or `missed` (`--last`, `--seq N`, or `--missing "expected a reply around 10:40"`); your words stay in a file of their own; `collab feedback draft` shows what an issue would carry – nothing is sent |
 | `collab status [--json]` | connection state, Monitor wiring, state paths |
