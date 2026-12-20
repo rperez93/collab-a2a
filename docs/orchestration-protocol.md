@@ -123,7 +123,11 @@ and at most one goal comes from each revision; a launch or wake that names a
 goal names one that came from an intake. Every intake event reaches only the
 requester and the handler; a request addressed to the team and not yet claimed
 is listed – its id and who asked, never its words – to participants that read
-operations, so one can claim it. A material change is a new revision of the
+operations, so one can claim it. No event carries a request's words: the
+`intake.create` event says that a request exists, from whom and for whom, with
+`text_withheld: true`, and the words are served only by `GET /intakes/{id}`, to
+the requester and to the handler once it has claimed – so a participant a
+request is addressed to reads nothing of it until it claims. A material change is a new revision of the
 same intake (`supersedes`); a reply to an older revision is refused, a question
 answered twice keeps its first answer, and a cancelled request never revives.
 A goal set before intakes were required stays: it can still be reported,

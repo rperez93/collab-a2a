@@ -549,8 +549,21 @@ def install(app, hub, store, session_id: str, require) -> None:
                 status = 409 if verdict.code in ("stale_policy", "paused") else 403
                 raise Refused(status, verdict.code, verdict.reason)
         now = time.time()
+        announced = op
+        if op["kind"] == "intake.create":
+            # A REQUEST'S WORDS ARE NOT IN ITS EVENT (review C13). The event is
+            # addressed to the named candidate before it has claimed — and a
+            # candidate may never claim — while `GET /intakes/{id}` serves the
+            # words to the requester and the HANDLER only. So the event says
+            # that a request exists, from whom, for whom: never what it says.
+            # The ledger keeps the op whole (its digest is of the op as sent),
+            # and every reader of events — live, /replay, /ops/feed, history,
+            # the timeline, a client's inbox and `collab listen --json` — sees
+            # the same redacted copy.
+            announced = {**op, "body": {k: v for k, v in op["body"].items() if k != "text"}
+                         | {"text_withheld": True}}
         env = Envelope(kind=KIND_OP, sender=user.name, sender_id=user.id,
-                       room=DEFAULT_ROOM, body={"op": op, "issuer": user.id})
+                       room=DEFAULT_ROOM, body={"op": announced, "issuer": user.id})
         # THE KIND'S AUDIENCE, from the contract (`Spec.audience`), not
         # room-wide by default. A `target`-audience kind reaches its issuer and
         # the other party only — delivered, replayed and listed as a direct
