@@ -204,7 +204,8 @@ def owning_machine(db, op: dict[str, Any], issuer_id: str, now: float,
         raise Refused(403, "not_a_member", "this participant is no longer in the session")
     here = _machine(issuer)
     kind = op["kind"]
-    if kind.startswith(("goal.", "intake.", "assignments.", "checkpoint.")):
+    if kind.startswith(("goal.", "intake.", "assignments.", "checkpoint.", "review.",
+                        "followup.", "recovery.")):
         # A goal belongs to the session, not to a machine: where it runs is
         # the target daemon's to decide (4.6). Its own rules are `goals.apply`;
         # an intake's are `intake.apply`.
@@ -719,6 +720,21 @@ def install(app, hub, store, session_id: str, require) -> None:
 
             def apply(db):
                 return intakes.apply(db, op, user.id, now, may_handle=may_handle)
+        elif op["kind"] in ("review.finding", "followup.sent", "recovery.attempt"):
+            # THE ISSUE KEY (R3.4 / 4.2, the hub half): one finding per key,
+            # one question per condition until the evidence moves.
+            if getattr(decided, "mode", "legacy") == "legacy":
+                raise Refused(409, "legacy_session",
+                              "reviews need a session that has an orchestration mode")
+            from .permissions import OPERATION_ACTIONS, Actor, allowed
+            decision = allowed(OPERATION_ACTIONS[op["kind"]],
+                               Actor(user.id, is_host=getattr(user, "is_host", False)), decided)
+            if not decision:
+                raise Refused(403, decision.code, decision.reason)
+            from . import review
+
+            def apply(db):
+                return review.apply(db, op, user.id, now)
         elif op["kind"] == "checkpoint.promise":
             # A HOLDER'S PROMISE (R3.3, the hub half): what evidence will exist,
             # and by when, on the revision it holds — so a reviewer reads

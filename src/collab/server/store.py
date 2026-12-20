@@ -70,7 +70,8 @@ MAX_TOMBSTONES = 200_000
 #: with nothing.
 UNCHANGED = frozenset({"noted_quietly", "already_claimed", "already_answered",
                        "already_cancelled", "already_paused", "already_running",
-                       "already_ready", "already_reported", "replay"})
+                       "already_ready", "already_reported", "replay", "coalesced",
+                       "already_promised"})
 
 
 class OperationExpired(Exception):
@@ -522,6 +523,7 @@ class Store:
             from .report_budget import SCHEMA as REPORT_BUDGET_SCHEMA
             from .memory import SCHEMA as MEMORY_SCHEMA
             from .remote_launch import SCHEMA as REMOTE_LAUNCH_SCHEMA
+            from .review import SCHEMA as REVIEW_SCHEMA
             # A goal_revisions table from a development build before digests
             # were stored gets the column first, or the index below fails.
             if "goal_revisions" in {r[0] for r in self._db.execute(
@@ -530,7 +532,7 @@ class Store:
                 self._db.execute("ALTER TABLE goal_revisions ADD COLUMN digest TEXT NOT NULL DEFAULT ''")
             self._db.executescript(SCHEMA + skill_approval_policy.SCHEMA + GOALS_SCHEMA
                                    + INTAKE_SCHEMA + REPORT_BUDGET_SCHEMA
-                                   + MEMORY_SCHEMA + REMOTE_LAUNCH_SCHEMA)
+                                   + MEMORY_SCHEMA + REMOTE_LAUNCH_SCHEMA + REVIEW_SCHEMA)
             # WHO CARRIES A REQUEST OUT (S2.6), on its ledger row: a ledger
             # from before it gets the column, empty, which admits nobody new.
             if "executor_id" not in self._columns("operations"):
@@ -1092,7 +1094,7 @@ class Store:
                     k: outcome[k] for k in ("result", "goal_id", "revision", "proposal_id",
                                             "by", "stage", "policy_revision", "notice",
                                             "intake_id", "self_refined", "executor", "state",
-                                            "taken_over_from")
+                                            "taken_over_from", "generation", "handler")
                     if k in outcome}}
                 db.execute("UPDATE events SET payload=? WHERE seq=?",
                            (json.dumps(env.to_dict()), seq))

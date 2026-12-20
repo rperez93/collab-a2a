@@ -16,7 +16,8 @@ build that is `launch.request`, `launch.status`, `wake.request`,
 `goal.ack`, `goal.progress`, `goal.complete`, `goal.release` and
 `goal.verify`; the intake kinds – `intake.create`, `intake.claim`,
 `intake.clarify`, `intake.respond`, `intake.ready` and `intake.cancel`;
-`assignments.pause` and `assignments.resume`; and `checkpoint.promise`. A
+`assignments.pause` and `assignments.resume`; `checkpoint.promise`; and
+`review.finding`, `followup.sent` and `recovery.attempt`. A
 launch aimed at another machine goes to the one station there its owner opened
 to remote launches (below); a wake aimed at another machine is refused.
 
@@ -318,6 +319,16 @@ The rules:
 - `overdue`: the due time passed and the promise is not kept.
 
 A reviewer reads «overdue» from this record, never from silence. Classifying whether a live but quiet agent is making progress is the daemon's review loop's job.
+
+### Findings and follow-ups
+
+Several reviewers may watch one session. The hub keeps one issue per key: audience, `subject`, `condition` and `evidence_revision`. The wording of a note or a question is never part of the key.
+
+- **`review.finding`.** The first finding for a key opens the issue, and the finder becomes its handler. Another finding for the same key is answered `coalesced`, with the same generation and handler, and writes no event. A finding on the same subject and condition at a higher evidence revision supersedes the open issue and opens the next generation; that is how a condition recurs. An older evidence revision is refused `stale_evidence`.
+- **`followup.sent`.** The question is asked once per key. A second is refused `already_asked` until the evidence revision moves. Only the issue's current handler asks; anyone else is refused `issue_held`. A handler removed from the session holds nothing: the asker takes the claim at the next generation.
+- **`recovery.attempt`.** One per key, like a finding, so a vanished machine raises one recovery however many reviewers noticed.
+
+A session keeps at most 10,000 open issues; beyond that, a new one is refused `issues_full`. Who counts as a reviewer, the review loop, and the wording of questions are not the hub's.
 
 ### Reporting from the command line
 

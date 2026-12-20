@@ -626,6 +626,8 @@ ENABLED: frozenset[str] = frozenset({"launch.request", "launch.status",
                                      "goal.release",
                                      # R3.3 hub half: a holder's checkpoint promise.
                                      "checkpoint.promise",
+                                     # R3.4 hub half: the issue key (server/review.py).
+                                     "review.finding", "followup.sent", "recovery.attempt",
                                      "assignments.pause", "assignments.resume",
                                      # S2.12: private intake (server/intake.py).
                                      "intake.create", "intake.claim", "intake.clarify",
