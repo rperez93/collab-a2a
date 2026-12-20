@@ -439,6 +439,18 @@ def from_event(profile: Any, env: Any, outcome: Any = None) -> bool:
     return "to_confirm" if confirm else "stored"
 
 
+class Unreadable(RuntimeError):
+    """The goal's record can NEVER be read as it stands (F7): the hub refused
+    it (`unknown_goal`, not this reader's), it is over the size bound, or the
+    answer is malformed. Reading again gives the same answer, so the row ends
+    – refused, reported – rather than wait at the head of the queue for ever.
+    Anything else (no answer, a 5xx, a deadline) is a `HubError`: try later."""
+
+    def __init__(self, code: str, why: str) -> None:
+        super().__init__(why)
+        self.code, self.why = code, why
+
+
 def resolve_brief(profile: Any, row: dict[str, Any]) -> dict[str, Any] | None:
     """The row with its brief from the hub's WHOLE goal record, for a revise
     noted without one. None when this revision is no longer current (it is
@@ -448,9 +460,21 @@ def resolve_brief(profile: Any, row: dict[str, Any]) -> dict[str, Any] | None:
     if not brief.get("fetch"):
         return row
     from ..routes import options
-    from .hub_client import HubClient
-    with HubClient(profile.url, profile.token, **options(profile)) as hub:
-        record = hub.goal(row["goal_id"])
+    from .hub_client import AnswerTooLarge, HubClient, MalformedAnswer, OpRefused
+    try:
+        with HubClient(profile.url, profile.token, **options(profile)) as hub:
+            record = hub.goal(row["goal_id"])
+    except OpRefused as exc:
+        raise Unreadable("unknown_goal" if exc.code == "unknown_goal" else "refused",
+                         f"the hub would not give its record ({exc.code})") from None
+    except AnswerTooLarge:
+        raise Unreadable("too_large", "its record is over the "
+                         f"{HubClient.MAX_RECORD // 1024} KiB this machine reads") from None
+    except MalformedAnswer:
+        raise Unreadable("malformed", "the hub's answer for it is malformed") from None
+    if type(record.get("revision")) is not int or not isinstance(record.get("objective", ""), str) \
+            or not isinstance(record.get("acceptance") or [], list):
+        raise Unreadable("malformed", "the hub's record for it is malformed")
     box = Deliveries(profile.dir)
     if int(record.get("revision") or 0) != int(row["revision"]):
         box.move(row["goal_id"], row["revision"], frm="pending", to="cancelled",

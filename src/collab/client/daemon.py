@@ -606,21 +606,45 @@ class Daemon:
         if now - self.waker.last_attempt < 15:
             return False
         rows = await asyncio.to_thread(box.pending)
-        if not rows:
+        row = None
+        fetched = 0
+        for candidate in rows:
+            # A REVISE NOTED WITHOUT ITS WHOLE BRIEF (review C7): read the
+            # goal record now. Superseded or not held here meanwhile → it is
+            # cancelled there, and the next row is looked at.
+            if json.loads(candidate["brief"]).get("fetch"):
+                if fetched >= self.FETCHES_PER_BEAT:
+                    break
+                fetched += 1
+                from .goal_delivery import Unreadable, resolve_brief
+                try:
+                    candidate = await asyncio.to_thread(resolve_brief, self.profile, candidate)
+                except Unreadable as never:
+                    # PERMANENT (F7): `unknown_goal`, over the size bound,
+                    # malformed. It used to wait at the head of the queue for
+                    # ever, and every goal behind it waited too. Ended, said.
+                    await asyncio.to_thread(box.move, candidate["goal_id"], candidate["revision"],
+                                            frm="pending", to="refused",
+                                            reason=f"unreadable: {never.why}")
+                    if never.code not in ("unknown_goal", "refused"):
+                        # Reported where the hub would take the report: it
+                        # refuses one about a goal it will not show us, and
+                        # that refusal would only come back as a «not run».
+                        await asyncio.to_thread(self._report_goal_refused, candidate,
+                                                f"unreadable_{never.code}", never.why)
+                    self._wake_note = f"a revised goal was not typed: {never.why}"
+                    continue
+                except Exception as exc:                      # noqa: BLE001
+                    # TRANSIENT: no answer, a 5xx. This one waits; the next
+                    # row – another goal – is not held behind it (F7).
+                    self._wake_note = f"a revised goal waits for its record ({type(exc).__name__})"
+                    continue
+                if candidate is None:
+                    continue
+            row = candidate
+            break
+        if row is None:
             return False
-        row = rows[0]
-        # A REVISE NOTED WITHOUT ITS WHOLE BRIEF (review C7): read the goal
-        # record now. Superseded meanwhile → it is cancelled here and the next
-        # beat looks again; unreadable → it waits.
-        if json.loads(row["brief"]).get("fetch"):
-            from .goal_delivery import resolve_brief
-            try:
-                row = await asyncio.to_thread(resolve_brief, self.profile, row)
-            except Exception as exc:                          # noqa: BLE001
-                self._wake_note = f"a revised goal waits for its record ({type(exc).__name__})"
-                return False
-            if row is None:
-                return False
         # THE SESSION'S POLICY, NOW (S2.9): session, consent and this
         # machine's own layers, narrowest winning. A PAUSED session starts no
         # new work — a goal is new work — so it stays pending and is typed when
@@ -684,6 +708,11 @@ class Daemon:
         self._waking_batch = None
         self._waking = asyncio.create_task(deliver())
         return True
+
+    #: Goal records read per beat, at most: each read may take the hub
+    #: client's whole 15 s deadline, and the beat is not the place to wait
+    #: for many of them. A queue of revises is worked through over beats.
+    FETCHES_PER_BEAT = 3
 
     #: Faults already said, by subject: each is logged once, not every beat.
     _said_once: frozenset = frozenset()

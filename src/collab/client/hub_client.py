@@ -52,6 +52,16 @@ class OpRefused(HubError):
         self.detail = detail
 
 
+class AnswerTooLarge(HubError):
+    """The hub's answer passed the reader's bound. A FACT ABOUT THE RECORD,
+    not the network: read again, it is as large again (F7)."""
+
+
+class MalformedAnswer(HubError):
+    """The hub answered, and the answer is not what the route returns: the
+    same read gives the same answer (F7)."""
+
+
 class InvalidCursor(HubError):
     """The hub would not page from this cursor (400 `invalid_cursor`)."""
 
@@ -390,7 +400,7 @@ class HubClient:
                     if time.monotonic() > deadline:
                         raise HubError(f"{path}: no complete answer within {OP_DEADLINE:g} s")
                     if len(data) + len(chunk) > maximum:
-                        raise HubError(f"{path}: answer over {maximum // 1024} KiB")
+                        raise AnswerTooLarge(f"{path}: answer over {maximum // 1024} KiB")
                     data.extend(chunk)
                 status = response.status_code
         except httpx.HTTPError as exc:
@@ -400,14 +410,14 @@ class HubClient:
         try:
             parsed = json.loads(data)
         except (ValueError, UnicodeError, RecursionError) as exc:
-            raise HubError(f"{path}: the answer is not JSON ({status})") from exc
+            raise MalformedAnswer(f"{path}: the answer is not JSON ({status})") from exc
         if status >= 300:
             detail = parsed.get("detail") if isinstance(parsed, dict) else None
             if isinstance(detail, dict) and isinstance(detail.get("code"), str):
                 raise OpRefused(status, detail["code"][:64], str(detail.get("detail") or "")[:500])
             raise OpRefused(status, "refused", str(detail or "")[:500])
         if not isinstance(parsed, dict):
-            raise HubError(f"{path}: not an object")
+            raise MalformedAnswer(f"{path}: not an object")
         return parsed
 
     #: One goal or one request, whole. A fully answered request is 32
@@ -435,7 +445,7 @@ class HubClient:
         answer = self._coded("GET", f"{EXT_PREFIX}/goals/{quote(goal_id, safe='')}",
                              maximum=self.MAX_RECORD)
         if not isinstance(answer.get("goal"), dict):
-            raise HubError("the hub's goal answer is malformed")
+            raise MalformedAnswer("the hub's goal answer is malformed")
         return answer["goal"]
 
     def intake(self, intake_id: str) -> dict[str, Any]:

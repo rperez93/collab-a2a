@@ -612,3 +612,51 @@ def test_a_goal_id_from_the_hub_that_is_not_an_id_never_reaches_the_line():
     assert "\x1b" not in line and line.startswith("Collab goal ? (revision 1)")
     assert "settled from request ?." in line
     assert "\x1b" not in goal_delivery.listen_line(row)
+
+
+# -- F7: a goal record that can never be read ends; one not read yet waits alone -----
+
+def _unreadable(fault):
+    from collab.client.hub_client import AnswerTooLarge, HubError, MalformedAnswer, OpRefused
+    return {"unknown_goal": OpRefused(404, "unknown_goal", "no such goal"),
+            "too_large": AnswerTooLarge("answer over 256 KiB"),
+            "malformed": MalformedAnswer("not an object"),
+            "bad_record": None,
+            "no_answer": HubError("connection reset")}[fault]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fault, ends, reported", [
+    ("unknown_goal", True, False),
+    ("too_large", True, True),
+    ("malformed", True, True),
+    ("bad_record", True, True),
+    ("no_answer", False, False),
+])
+async def test_a_record_that_cannot_be_read_never_holds_the_goals_behind_it(
+        daemon, monkeypatch, fault, ends, reported):
+    """F7: every failure to read a revise's record left it at the head of the
+    queue – «waits for its record» – and every goal behind it waited with it,
+    for ever if the failure was permanent. A permanent one now ends the row
+    (refused; reported where the hub would take the report); a transient one
+    leaves it pending, and the next goal is typed either way."""
+    from collab.client.hub_client import HubClient
+    await _noted(daemon, _goal(daemon))
+    await _turn(daemon)
+    await _noted(daemon, _revise(daemon, body={"objective": "changed"}))
+    await _noted(daemon, _goal(daemon, goal_id="g_2", seq=30, objective="the next goal"))
+    error = _unreadable(fault)
+
+    def goal(self, goal_id):
+        if error is not None:
+            raise error
+        return {"revision": "2", "objective": "x", "acceptance": [], **HELD_HERE}
+
+    monkeypatch.setattr(HubClient, "goal", goal)
+    monkeypatch.setattr("collab.routes.options", lambda p: {})
+    assert await _turn(daemon)
+    assert len(daemon.typed) == 2 and "the next goal" in daemon.typed[1], "held behind it"
+    state = goal_delivery.Deliveries(daemon.profile.dir).get("g_1", 2)["state"]
+    assert state == ("refused" if ends else "pending")
+    assert (("g_1", f"unreadable_{fault if fault != 'bad_record' else 'malformed'}")
+            in daemon.reported) is reported
