@@ -93,7 +93,9 @@ def test_a_goal_without_a_ready_intake_is_refused(client, team):
     assert bare.status_code == 403 and bare.json()["detail"]["code"] == "no_ready_intake"
     assert "intake.create" in bare.json()["detail"]["detail"], "the refusal says what to do"
     made = _ok(_send(client, team["ann"], _op("intake.create", {"text": "x"})))
-    unready = _send(client, team["hal"], _goal({"id": made["intake_id"], "revision": 1}))
+    ref = {"id": made["intake_id"], "revision": 1}
+    _ok(_send(client, team["hal"], _op("intake.claim", {"intake": ref})))
+    unready = _send(client, team["hal"], _goal(ref))
     assert unready.status_code == 409 and unready.json()["detail"]["code"] == "intake_not_ready"
 
 
@@ -143,7 +145,11 @@ def test_one_handler_claims_it(client, team):
            "revision": 1}
     _ok(_send(client, hal, _op("intake.claim", {"intake": ref})))
     second = _send(client, dave, _op("intake.claim", {"intake": ref}))
-    assert second.status_code == 409 and second.json()["detail"]["code"] == "intake_claimed"
+    # Somebody else's request now: the same answer as no request at all — a
+    # refusal tells an outsider nothing of its claim (review H15).
+    assert second.status_code == 404 and second.json()["detail"]["code"] == "unknown_intake"
+    again = _send(client, hal, _op("intake.claim", {"intake": ref}))
+    assert again.status_code == 200, "its handler claiming twice is one claim"
 
 
 def test_duplicate_crossing_and_stale_replies(client, team):
@@ -176,7 +182,9 @@ def test_a_cancelled_request_does_not_revive(client, team):
     revive = _send(client, ann, _op("intake.create", {"text": "again", "supersedes": ref}))
     assert revive.status_code == 409 and revive.json()["detail"]["code"] == "intake_cancelled"
     claim = _send(client, team["hal"], _op("intake.claim", {"intake": ref}))
-    assert claim.status_code == 409
+    assert claim.status_code == 404, "an outsider learns nothing of a cancelled request"
+    own = _send(client, ann, _op("intake.claim", {"intake": ref}))
+    assert own.status_code == 409 and own.json()["detail"]["code"] == "intake_cancelled"
 
 
 def test_a_legacy_session_takes_no_request(client, session):

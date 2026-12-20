@@ -118,8 +118,14 @@ in private between its requester and one handler (`intake.create`, `claim`,
 request answers its questions – a handler's guess, a worker summary or a
 timeout cannot – and the handler marks it ready with the brief it settled: an
 objective and acceptance checks at least. A goal is set or revised only from a
-READY intake revision, carrying that brief's objective and checks unchanged,
-and at most one goal comes from each revision; a launch or wake that names a
+READY intake revision, by the request's handler, carrying EVERY field the brief
+settled (objective, checks, scope, dependencies, budget, ownership) unchanged –
+who does it is named then, not in the brief – and at most one goal comes from
+each revision; a request that produced a goal, revised (`supersedes`), can only
+revise that goal, and a ready brief is settled: a different one is a new
+revision. The gate guarantees a settled brief that cannot change on its way to a
+goal; it does not guarantee a second party – a requester may handle its own
+request, and its ready event then says `self_refined: true`; a launch or wake that names a
 goal names one that came from an intake. Every intake event reaches only the
 requester and the handler; a request addressed to the team and not yet claimed
 is listed – its id and who asked, never its words – to participants that read

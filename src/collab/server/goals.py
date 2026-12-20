@@ -143,7 +143,10 @@ def _row(db: sqlite3.Connection, goal_id: str) -> sqlite3.Row:
 
 
 def _content(record: dict[str, Any]) -> dict[str, Any]:
-    return {k: record[k] for k in CONTENT if k in record}
+    """What a REVERSAL compares: the goal's own content. Not the request it
+    came from (review H11): putting back an earlier objective through a new
+    request is still putting it back."""
+    return {k: record[k] for k in CONTENT if k in record and k != "intake"}
 
 
 def _propose(db, *, subject: str, based_on: int, current: int, kind: str,
@@ -265,7 +268,7 @@ def apply(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float
             # FROM A READY INTAKE (S2.12): that revision, its brief unchanged,
             # once. Checked here, in the goal's own commit.
             from .intake import committed_goal
-            committed_goal(db, op["intake"], body, goal_id)
+            committed_goal(db, op["intake"], body, goal_id, issuer_id, revising=False)
         assignee = (op.get("target") or {}).get("participant")
         if not assignee:
             # THE SESSION GOAL is one shared record (S2.11): a second while one
@@ -341,17 +344,25 @@ def apply(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float
                                   "after they release it or are removed from the session")
                 db.execute("UPDATE goal_assignments SET state='ended', updated_at=? WHERE"
                            " goal_id=? AND generation=?", (now, goal_id, held["generation"]))
-        if "intake" in op and kind == "goal.revise":
-            from .intake import committed_goal
-            committed_goal(db, op["intake"], {**record, **body}, goal_id)
         changed = {k: v for k, v in body.items()
                    if k in CONTENT and k not in ("goal_id",)}
         if "target" in op:
             changed["target"] = op["target"]
+        if "intake" in op:
+            # EACH REVISION NAMES THE REQUEST IT CAME FROM (review H11).
+            changed["intake"] = op["intake"]
         if current >= MAX_REVISIONS:
             raise Refused(409, "revision_cap",
                           f"{goal_id} has {MAX_REVISIONS} revisions; set a new goal")
         new = {**record, **changed, "revision": current + 1}
+        if "intake" in op:
+            # A REVISION FROM A REQUEST IS THAT REQUEST'S BRIEF: every field it
+            # settled, and none it left out — a field an earlier revision had
+            # and this brief dropped is dropped, not carried over (review H3).
+            from .intake import BRIEF_FIELDS
+            for field in BRIEF_FIELDS:
+                if field not in body:
+                    new.pop(field, None)
         digest = _digest(_content(new))
         # ONE INDEXED LOOKUP, not every earlier revision re-read and re-hashed
         # (review G4: 8.9 ms a revise at 1,000 revisions). The digest is
@@ -375,6 +386,13 @@ def apply(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float
                                 against_id=row["author_id"], op=op, now=now)
             return {"goal_id": goal_id, "revision": current, "result": "dispute",
                     "proposal_id": proposal}
+        if "intake" in op:
+            # ONLY NOW, when this revision WILL be committed (review H10): a
+            # revise answered «conflict» or «dispute» commits nothing, so it
+            # must not use up its request — or the evidence a dispute asks
+            # for could never be sent with it.
+            from .intake import committed_goal
+            committed_goal(db, op["intake"], new, goal_id, issuer_id, revising=True)
         _commit(db, goal_id, current + 1, "active", new, author_id=issuer_id,
                 op_id=op["op_id"], now=now, reported_by="")
         if wanted and (held is None or held["assignee_id"] != wanted

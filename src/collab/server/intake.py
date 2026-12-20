@@ -5,9 +5,16 @@ its source and one handler. It is refined in private between the two: the
 handler asks grouped questions, ONLY the requester answers, and when nothing
 material is open the handler marks it READY with the brief it settled
 (objective and acceptance checks, at least). Only a ready intake revision can
-commit a goal, and at most one goal per revision. That is what gives every goal
-a human-approved origin: the requester's own answers, not a peer's guess, a
-worker summary or a timeout.
+commit a goal, and at most one goal per revision, and only its HANDLER commits
+it, carrying EVERY field of the brief unchanged.
+
+WHAT THE GATE GUARANTEES, and what it does not (review H4): a goal's brief was
+settled — the requester's own answers to the handler's questions, not a
+peer's guess, a worker summary or a timeout — and cannot be changed on the way
+to a goal. It does NOT guarantee a second party: a requester may claim its own
+request (a session of one agent must still be able to make a goal), and then
+one participant refines, readies and commits alone. The ready event says so
+(`self_refined: true`), so a reader can tell.
 
 States, 4.1.1's own::
 
@@ -15,10 +22,16 @@ States, 4.1.1's own::
                            │  (clarify / respond)
                            └──ready──▶ ready ──goal.set──▶ committed
     any non-final ──cancel──▶ cancelled        (final; never revived)
+    committed ──supersedes──▶ refining ──…──▶ ready ──goal.revise──▶ committed
+                           (of the SAME goal: never a second one)
 
 A material change is a new REVISION of the same intake (`intake.create` with
 `supersedes`), back to refining with the same handler; a goal names the
 revision it was committed from, and a reply to an older revision is refused.
+A COMMITTED intake superseded produced a goal already, so its next ready
+revision can only revise THAT goal (review H2); a ready revision's brief is
+settled, and a different brief is a new revision, not a second `ready`
+(review H1).
 
 PRIVATE TO ITS TWO PARTIES, on every route: each intake event is addressed to
 the other party (as a direct event), so `Store._reader` — the one visibility
@@ -93,6 +106,10 @@ MAX_OPEN_PER_REQUESTER = 64
 
 FINAL = ("committed", "cancelled")
 
+#: The fields a ready brief settles — every one of them carried unchanged by
+#: the goal committed from it (review H3).
+BRIEF_FIELDS = ("objective", "acceptance", "scope", "depends_on", "budget", "ownership")
+
 
 def _row(db: sqlite3.Connection, intake_id: str) -> sqlite3.Row:
     row = db.execute("SELECT * FROM intakes WHERE id=?", (intake_id,)).fetchone()
@@ -128,8 +145,13 @@ def apply(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float
         if body.get("supersedes"):
             return _supersede(db, op, issuer_id, now)
         intake_id = body.get("id") or "in_" + secrets.token_hex(6)
-        if db.execute("SELECT 1 FROM intakes WHERE id=?", (intake_id,)).fetchone():
-            raise Refused(409, "intake_exists", f"{intake_id} exists; a new request needs a new id")
+        taken = db.execute("SELECT requester_id FROM intakes WHERE id=?", (intake_id,)).fetchone()
+        if taken is not None:
+            # Somebody else's id says only that the id is taken — never whose,
+            # in what state, at what revision (review H15).
+            if taken["requester_id"] == issuer_id:
+                raise Refused(409, "intake_exists", f"{intake_id} exists; a new request needs a new id")
+            raise Refused(409, "id_unavailable", "that id is not available; a new request needs a new id")
         open_now = db.execute(
             "SELECT COUNT(*) FROM intakes WHERE requester_id=? AND state NOT IN (?,?)",
             (issuer_id, *FINAL)).fetchone()[0]
@@ -144,9 +166,21 @@ def apply(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float
         return {"intake_id": intake_id, "revision": 1, "result": "received"}
 
     row = _row(db, body["intake"]["id"])
+    # WHO MAY HEAR ANYTHING ABOUT IT, FIRST (review H15). Its state, revision
+    # and whether somebody claimed it are the parties' to know: a refusal to
+    # anybody else is the same 404 as an id that never existed. Who may still
+    # CLAIM it is a party-to-be: the participant it was addressed to, or —
+    # addressed to the team and not yet claimed — any participant.
+    party = issuer_id in (row["requester_id"], row["handler_id"])
+    candidate = (kind == "intake.claim" and not row["handler_id"] and row["state"] == "received"
+                 and (not row["target_id"] or row["target_id"] == issuer_id))
+    if not party and not candidate:
+        raise Refused(404, "unknown_intake", f"no intake {row['id']} of yours")
     if row["state"] in FINAL:
         raise Refused(409, f"intake_{row['state']}",
-                      f"{row['id']} is {row['state']}; a {row['state']} request does not revive")
+                      f"{row['id']} is {row['state']}; a {row['state']} request does not revive"
+                      if row["state"] == "cancelled" else
+                      f"{row['id']} produced its goal; a change is a new revision (supersedes)")
 
     if kind == "intake.claim":
         _revision(row, body["intake"])
@@ -154,8 +188,6 @@ def apply(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float
             if row["handler_id"] == issuer_id:
                 return {"intake_id": row["id"], "revision": row["revision"], "result": "claimed"}
             raise Refused(409, "intake_claimed", f"{row['id']} already has its handler")
-        if row["target_id"] and row["target_id"] != issuer_id:
-            raise Refused(404, "unknown_intake", f"no intake {row['id']} of yours")
         db.execute("UPDATE intakes SET handler_id=?, state='refining', updated_at=? WHERE id=?",
                    (issuer_id, now, row["id"]))
         return {"intake_id": row["id"], "revision": row["revision"], "result": "claimed"}
@@ -215,11 +247,22 @@ def apply(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float
             raise Refused(409, "questions_open", "the requester has questions to answer first")
         if row["state"] not in ("refining", "ready"):
             raise Refused(409, "intake_not_refining", f"{row['id']} is {row['state']}")
-        brief = {k: body[k] for k in ("objective", "acceptance", "scope", "depends_on",
-                                      "budget", "ownership") if k in body}
+        brief = {k: body[k] for k in BRIEF_FIELDS if k in body}
+        self_refined = row["handler_id"] == row["requester_id"]
+        if row["state"] == "ready":
+            # A READY BRIEF IS SETTLED (review H1): the same brief again is the
+            # same ready; a different one silently replaced what the requester
+            # had agreed to. A change is a new revision.
+            if json.loads(row["brief"] or "{}") != brief:
+                raise Refused(409, "brief_settled",
+                              f"{row['id']} revision {row['revision']} is ready with its brief; "
+                              "a change is a new revision (intake.create with supersedes)")
+            return {"intake_id": row["id"], "revision": row["revision"], "result": "already_ready",
+                    **({"self_refined": True} if self_refined else {})}
         db.execute("UPDATE intakes SET state='ready', brief=?, updated_at=? WHERE id=?",
                    (json.dumps(brief), now, row["id"]))
-        return {"intake_id": row["id"], "revision": row["revision"], "result": "ready"}
+        return {"intake_id": row["id"], "revision": row["revision"], "result": "ready",
+                **({"self_refined": True} if self_refined else {})}
 
     if kind == "intake.cancel":
         db.execute("UPDATE intakes SET state='cancelled', updated_at=? WHERE id=?", (now, row["id"]))
@@ -237,6 +280,14 @@ def _supersede(db, op: dict[str, Any], issuer_id: str, now: float) -> dict[str, 
     if row["state"] == "cancelled":
         raise Refused(409, "intake_cancelled", f"{row['id']} is cancelled; a cancelled request does not revive")
     _revision(row, named)
+    if row["state"] in FINAL:
+        # Back from committed to refining: open again, so counted again.
+        open_now = db.execute(
+            "SELECT COUNT(*) FROM intakes WHERE requester_id=? AND state NOT IN (?,?)",
+            (issuer_id, *FINAL)).fetchone()[0]
+        if open_now >= MAX_OPEN_PER_REQUESTER:
+            raise Refused(409, "intake_cap",
+                          f"{MAX_OPEN_PER_REQUESTER} of your requests are open; finish or cancel some")
     revision = int(row["revision"]) + 1
     db.execute("UPDATE intakes SET revision=?, state=?, text=?, brief='', updated_at=? WHERE id=?",
                (revision, "refining" if row["handler_id"] else "received", op["body"]["text"],
@@ -261,22 +312,40 @@ def audience_peer(db_or_store, op: dict[str, Any], issuer_id: str) -> str:
     return other or row["target_id"] or issuer_id
 
 
-def committed_goal(db: sqlite3.Connection, intake: dict[str, Any], goal_body: dict[str, Any],
-                   goal_id: str) -> None:
-    """Inside a goal.set's commit: the intake it names must be READY at that
-    revision, the goal must carry the brief's objective and acceptance as
-    settled, and no goal may already have come from that revision."""
+def committed_goal(db: sqlite3.Connection, intake: dict[str, Any], goal: dict[str, Any],
+                   goal_id: str, issuer_id: str, *, revising: bool) -> None:
+    """Inside a goal's commit — called only once the goal WILL be committed
+    (review H10): the intake it names must be READY at that revision; only its
+    HANDLER commits it (plan 4.1.1: the handler folds the replies into the
+    draft and commits one goal revision); the goal must carry EVERY field the
+    brief settled, unchanged, and nothing the brief did not (review H3); and a
+    request produces one goal — a goal.set from an intake that already
+    produced one is refused, and a revision from it may revise only that goal
+    (review H2). At most one goal change per intake revision.
+
+    THE TARGET is not the brief's: `intake.ready` settles WHAT is to be done
+    (3d37ef57), and who does it is named when the goal is committed — within
+    the committer's own permissions, which `goal.change` and the release rule
+    already check."""
     row = db.execute("SELECT * FROM intakes WHERE id=?", (intake["id"],)).fetchone()
     if row is None:
         raise Refused(404, "unknown_intake", f"no intake {intake['id']}")
+    if issuer_id not in (row["requester_id"], row["handler_id"]):
+        raise Refused(404, "unknown_intake", f"no intake {intake['id']} of yours")
     if row["revision"] != intake["revision"] or row["state"] != "ready":
         raise Refused(409, "intake_not_ready",
                       f"{intake['id']} revision {intake['revision']} is not ready")
+    if issuer_id != row["handler_id"]:
+        raise Refused(403, "not_handler", "the request's handler commits the goal it settled")
     brief = json.loads(row["brief"] or "{}")
-    if (goal_body.get("objective") != brief.get("objective")
-            or list(goal_body.get("acceptance") or []) != list(brief.get("acceptance") or [])):
-        raise Refused(409, "intake_mismatch",
-                      "a goal carries the objective and acceptance its intake settled")
+    for field in BRIEF_FIELDS:
+        if goal.get(field) != brief.get(field):
+            raise Refused(409, "intake_mismatch",
+                          f"a goal carries every field its request settled, unchanged ({field})")
+    if row["goal_id"] and (not revising or row["goal_id"] != goal_id):
+        raise Refused(409, "intake_used",
+                      f"{row['id']} already produced {row['goal_id']}; a change to it revises "
+                      "that goal")
     try:
         db.execute("INSERT INTO intake_goals (intake_id, revision, goal_id) VALUES (?,?,?)",
                    (row["id"], row["revision"], goal_id))
