@@ -446,6 +446,14 @@ def create_app(
         except ValueError as exc:
             # Refusing a spoofed hub label must not consume a one-use invite.
             raise HTTPException(status_code=400, detail=str(exc)) from None
+        # A NAME THAT READS AS SOMEBODY ELSE'S – the same letters with an
+        # invisible character among them – is refused here, BEFORE the invite
+        # is spent. An exact match is not this: that is a rejoin, handled
+        # below. Says nothing of whose name it resembles.
+        if await asyncio.to_thread(store.name_looks_like, requested):
+            raise HTTPException(
+                status_code=409,
+                detail="that name reads the same as one already in this session; choose another")
         ok, reason = await asyncio.to_thread(store.consume_invite, code)
         if not ok:
             raise HTTPException(status_code=401, detail=reason)
@@ -811,6 +819,10 @@ def create_app(
                 status_code=409,
                 detail=f"the name {new_name!r} is already taken in this session",
             )
+        if store.name_looks_like(new_name, except_id=user.id):
+            raise HTTPException(
+                status_code=409,
+                detail="that name reads the same as one already in this session; choose another")
         was = user.name
         final = await asyncio.to_thread(store.rename, user.id, new_name)
         # Renaming changes a label, not an identity: the id is unchanged, so

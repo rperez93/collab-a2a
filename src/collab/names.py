@@ -64,65 +64,64 @@ def validate_participant_name(name: str) -> None:
             or not _every_character_is_seen(name):
         raise ValueError("the name holds a character that would not be shown: control, "
                          "invisible or reshaping characters are not allowed in a name")
-    if blank(name):
+    if blank(name) or looks_empty(name):
         raise ValueError("the name would show as empty")
 
 
-def _pictograph(char: str) -> bool:
-    if not char:
-        return False
-    point = ord(char)
-    return unicodedata.category(char) == "So" or 0x1F000 <= point <= 0x1FAFF \
-        or 0x1F3FB <= point <= 0x1F3FF
+#: Characters a screen may draw as nothing, taken out before two names are
+#: compared. Wider than what a name may CONTAIN: a joiner inside a Persian or
+#: Hindi name is spelling and is allowed, but it does not make a second name.
+_NEVER_DRAWN = frozenset("\u2800\U0001d159")
 
 
-def _joining_script(char: str) -> bool:
-    """A letter or sign of a script whose spelling uses the zero-width joiners:
-    Arabic and its extensions, and the Indic scripts from Devanagari to Sinhala."""
-    if not char:
-        return False
-    point = ord(char)
-    return (0x0600 <= point <= 0x06FF or 0x0750 <= point <= 0x077F or 0x08A0 <= point <= 0x08FF
-            or 0x0900 <= point <= 0x0DFF or 0xFB50 <= point <= 0xFDFF or 0xFE70 <= point <= 0xFEFF)
+def key(name: str) -> str:
+    """What `name` LOOKS like, for telling whether two names are one name.
+
+    Passing as somebody else is a property of TWO names, so it is decided as a
+    collision and not by listing what one name may hold. Three rounds of rules
+    about where a joiner or a selector may stand each left a pair through:
+    «alice» with a joiner after it, then «राम» with a joiner inside it beside
+    the real «राम», «محمد» likewise, two robots with a joiner between them.
+    Deciding «a joiner only where it shapes» needs virama, joining-type and
+    emoji-sequence tables this module does not have and would get wrong a
+    fourth time.
+
+    So: everything a screen may not draw is removed – every format character,
+    every unassigned code point, the variation selectors, the blank fillers –
+    the rest is put in one composed form, and runs of space become one. Two
+    names with one key are one name to a reader. Nothing is stored under the
+    key and nobody is looked up by it; it only refuses the second of a pair.
+    Letters of another script that merely resemble are NOT folded here: only
+    the hub's own label is protected against those, above.
+    """
+    from .orchestration_schema import INVISIBLE
+    kept = []
+    for char in unicodedata.normalize("NFC", name):
+        point = ord(char)
+        if unicodedata.category(char) in ("Cf", "Cn", "Cc", "Co", "Cs") or char in INVISIBLE \
+                or char in _NEVER_DRAWN or 0xFE00 <= point <= 0xFE0F \
+                or 0xE0100 <= point <= 0xE01EF or 0x180B <= point <= 0x180F:
+            continue
+        kept.append(char)
+    return " ".join("".join(kept).split())
 
 
 def _every_character_is_seen(name: str) -> bool:
-    """A NAME IS HELD TO MORE THAN TEXT IS. In a brief, a joiner after a letter
-    or a style selector after a character is kept, because there it is spelling
-    or an emoji – and that same allowance let «alice» plus a zero-width joiner,
-    «al» non-joiner «ice», «alice» plus a style selector and «a» Braille-blank
-    «lice» all join beside the real alice and draw exactly like her (the first
-    fix was re-read and each of these still joined). A name is what people read
-    to know who spoke, so in a name:
+    """What a name may not hold at all, beyond what text may not: a code point
+    no character is assigned to (some terminals draw those as nothing, and a
+    name – unlike a brief – has no need of next year's emoji today), the two
+    characters that draw as blank without being space, the text-style
+    selector, and the direction marks. Joiners and the emoji-style selector
+    are allowed where the text rule allows them; whether such a name is
+    somebody else's is `key`'s business."""
+    return not any(unicodedata.category(char) in ("Cn", "Co", "Cs") or char in _NEVER_DRAWN
+                   or char in "\ufe0e\u200e\u200f\u061c" for char in name)
 
-    * a zero-width joiner or non-joiner stands only BETWEEN two characters of a
-      script that spells with them, or between two pictographs (an emoji
-      family);
-    * the emoji style selector stands only after a pictograph, or in a keycap;
-    * no other format character at all, no text-style selector, and no empty
-      Braille cell.
 
-    Letters of another script that merely look alike are a different problem;
-    only the hub's own label is protected against those.
-    """
-    last = len(name) - 1
-    for at, char in enumerate(name):
-        before = name[at - 1] if at else ""
-        after = name[at + 1] if at < last else ""
-        if char == "\u2800" or char == "\ufe0e":
-            return False
-        if char == "\ufe0f":
-            if not (_pictograph(before) or (before in "0123456789#*" and after == "\u20e3")):
-                return False
-        elif char in "\u200c\u200d":
-            # an emoji family joins across a style selector or a skin tone
-            behind = name[at - 2] if before == "\ufe0f" and at >= 2 else before
-            if not ((_joining_script(before) and _joining_script(after))
-                    or (char == "\u200d" and _pictograph(behind) and _pictograph(after))):
-                return False
-        elif unicodedata.category(char) == "Cf":
-            return False
-    return True
+def looks_empty(name: str) -> bool:
+    """Nothing left to read: only marks, selectors and what is never drawn."""
+    return not any(unicodedata.category(char)[0] not in "MZ" for char in key(name))
+
 
 # Derived Unicode data license follows.
 # UNICODE LICENSE V3

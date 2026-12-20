@@ -471,3 +471,42 @@ def test_a_message_to_clean_has_a_ceiling_and_says_what_it_cut():
     assert len(cleaned) < protocol.SCRUB_BLOCK_MAX + 100 and cleaned.endswith("shown)")
     assert spent < 0.5, f"{spent:.2f} s to clean what will not be read"
     assert protocol.scrub_block("short\nbody") == "short\nbody"
+
+
+@pytest.mark.parametrize("hidden", [
+    "pay 1\u200f\u200f,2", "1\u061c\u061c,2", "1\u200f\u061c-2", "10\u200f\u200f.5",
+    "x" + "\u200f" * 50, "\u200e\u061c1", "abc \u200fשלום",
+])
+def test_a_direction_mark_cannot_vouch_for_the_next_one(hidden):
+    """RLM is bidi class R and ALM is AL, so the rule «kept beside right-to-left
+    text» counted a mark as such text: two in a row were kept, and «1‹RLM›‹RLM›,2»
+    displays its digits and comma in another order. A mark is kept only directly
+    after right-to-left TEXT, one at a time."""
+    with pytest.raises(schema.Invalid) as refused:
+        schema.text(4000)(hidden, "field")
+    assert refused.value.code == "control_character"
+
+
+def test_the_rule_is_stable_over_three_hundred_thousand_strings():
+    """`shown(shown(x)) == shown(x)`, and whatever `shown` returns `text()`
+    accepts – so a display cleaner can never print what input would refuse.
+    The first positional rule failed this 5,805 times in 300,000 (a mark kept
+    for a neighbour that was then dropped); two hand-picked strings had not
+    noticed. Seeded, over the characters the rule treats specially."""
+    import random
+    rnd = random.Random(20261219)
+    pool = [chr(c) for c in (
+        0x200E, 0x200F, 0x061C, 0x200C, 0x200D, 0xFE0F, 0xFE0E, 0x2800, 0x2801, 0x0301, 0x05D0,
+        0x0627, 0x31, 0x2C, 0x20, 0x61, 0x1F3F4, 0xE0067, 0xE0062, 0xE007F, 0x1F469, 0x1F4BB,
+        0xAD, 0x200B, 0x0915, 0x094D, 0x1D173, 0x0600, 0x202E, 0xFEFF, 0x3164, 0xE0100, 0x180B)]
+    accept = schema.text(4000, empty=True)
+    unstable = refused = 0
+    for _ in range(300_000):
+        value = "".join(rnd.choice(pool) for _ in range(rnd.randint(1, 8)))
+        once = schema.shown(value)
+        unstable += schema.shown(once) != once
+        try:
+            accept(once, "field")
+        except schema.Invalid:
+            refused += 1
+    assert (unstable, refused) == (0, 0)

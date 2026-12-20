@@ -1,6 +1,8 @@
 """Only the server's event kind conveys authority; a label never does."""
 import pytest
 
+from collab import names
+
 from collab.names import is_reserved_participant_name
 
 
@@ -76,10 +78,11 @@ def test_every_extracted_official_target_is_reserved_in_the_corresponding_label_
 
 UNSHOWN = ['alice\u200b', 'al\xadice', '\u2800', '\u200b', 'ali\ufe0e\ufe0fce', 'ali\ufe01ce',
            'bob\u202e', 'a\U000e0062c', 'z' + '\u0301' * 40, 'eve\ufeff',
-           # each of these STILL joined beside «alice» after the first fix (found on re-read):
-           # a joiner or a style selector is spelling in a brief, and a disguise in a name
+           # found on the first re-read: each of these STILL joined beside «alice»
            'alice\u200d', 'al\u200cice', 'alice\ufe0f', 'ali\U0001d173ce', 'a\u2800lice',
-           'alice\ufe0e', 'alice\u200f', '1\ufe0f', 'a\u200d\U0001F4BB']
+           'alice\ufe0e', 'alice\u200f',
+           # found on the second: blank without being space, unassigned, or nothing but a mark
+           'alice\U0001d159', 'alice\u0378', '\u0301', '\u20dd', '\ufe0f']
 
 
 @pytest.mark.parametrize('name', UNSHOWN)
@@ -94,7 +97,9 @@ def test_a_name_that_would_not_be_shown_as_written_is_refused_without_spending_t
     session['store'].add_invite('once', max_uses=1)
     body = {'protocol_major': 2, 'version': '2.0.0', 'invite': 'once', 'name': name}
     response = client.post('/ext/collab/v1/join', json=body)
-    assert response.status_code == 400, response.text
+    # 400: the name itself is refused. 409: it is allowed as text (a joiner
+    # after a letter is spelling somewhere) but reads the same as alice's.
+    assert response.status_code in (400, 409), response.text
     assert len(session['store'].participants()) == before
     body['name'] = 'a real guest'
     assert client.post('/ext/collab/v1/join', json=body).status_code == 200
@@ -104,8 +109,51 @@ def test_a_name_that_would_not_be_shown_as_written_is_refused_without_spending_t
 def test_a_rename_to_a_name_that_would_not_be_shown_is_refused(client, session, host_headers, name):
     host = session['store'].participant_for_token(session['host_token'])
     response = client.post('/ext/collab/v1/rename', headers=host_headers, json={'name': name})
-    assert response.status_code == 400, response.text
-    assert session['store'].participant_by_id(host.id).name == 'alice'
+    if names.key(name) == 'alice':
+        # the host IS alice: renaming to a twin of her own name is no impersonation
+        assert response.status_code in (200, 400), response.text
+        session['store'].rename(host.id, 'alice') if response.status_code == 200 else None
+    else:
+        assert response.status_code == 400, response.text
+    assert names.key(session['store'].participant_by_id(host.id).name) == 'alice'
+
+
+PAIRS = [('राम', 'रा\u200dम'), ('محمد', 'مح\u200dمد'), ('🤖🤖', '🤖\u200d🤖'),
+         ('zoe', 'zoe\u200d'), ('carol', 'car\u200col'), ('dan', 'dan\ufe0f'),
+         ('علی‌رضا', 'علیرضا')]
+
+
+@pytest.mark.parametrize('real, twin', PAIRS)
+def test_a_name_that_reads_the_same_as_another_participants_is_refused_and_the_invite_kept(
+        client, session, real, twin):
+    """Passing as somebody else is a property of TWO names. A joiner inside
+    «राम» is spelling when it stands alone and impersonation beside the real
+    «राम»; three rounds of per-character rules each let such a pair through.
+    The second of a pair is refused, whichever arrives second, before a
+    one-use invite is spent; and it may not be renamed into either."""
+    for first, second in ((real, twin), (twin, real)):
+        store = session['store']
+        store.add_invite(f'one-{len(store.participants())}-{first == real}', max_uses=2)
+        code = f'one-{len(store.participants())}-{first == real}'
+        joined = client.post('/ext/collab/v1/join', json={'protocol_major': 2, 'version': '2.0.0',
+                                                           'invite': code, 'name': first})
+        assert joined.status_code == 200, (first, joined.text)
+        before = len(store.participants())
+        again = client.post('/ext/collab/v1/join', json={'protocol_major': 2, 'version': '2.0.0',
+                                                          'invite': code, 'name': second})
+        assert again.status_code == 409 and 'reads the same' in again.text, (second, again.text)
+        assert len(store.participants()) == before
+        other = client.post('/ext/collab/v1/join', json={'protocol_major': 2, 'version': '2.0.0',
+                                                          'invite': code, 'name': 'somebody else'})
+        assert other.status_code == 200, 'the refusal spent the invite'
+        token = other.json()['token']
+        renamed = client.post('/ext/collab/v1/rename', json={'name': second},
+                              headers={'Collab-Protocol-Major': '2', 'Collab-Version': '2.0.0',
+                                       'Authorization': f'Bearer {token}'})
+        assert renamed.status_code == 409, renamed.text
+        for person in store.participants():
+            if person.name in (first, 'somebody else'):
+                store.revoke(person.id)
 
 
 @pytest.mark.parametrize('name', ['👩‍💻 dev', 'Việt', 'שָׁלוֹם', 'می‌خواهم', 'tester ❤️', '⠓⠊',

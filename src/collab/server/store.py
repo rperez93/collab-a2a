@@ -1572,6 +1572,22 @@ class Store:
             person = self.participant_by_id(participant_id)
         return person
 
+    def name_looks_like(self, name: str, *, except_id: str = "") -> str:
+        """The current participant whose name READS the same as `name` without
+        being the same string, or "". See `names.key`: «राम» with an invisible
+        joiner inside it is somebody else's «राम» to everybody reading the
+        room. An exact match is not this method's business – that is
+        `name_taken`, and at join it means a rejoin. Bounded by the roster."""
+        from ..names import key
+        wanted = key(name)
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT id, name FROM participants WHERE revoked=0").fetchall()
+        for row in rows:
+            if row["id"] != except_id and row["name"] != name and key(row["name"]) == wanted:
+                return str(row["name"])
+        return ""
+
     def name_taken(self, name: str, *, except_id: str = "") -> bool:
         """Is this name currently held by somebody still in the session?
 

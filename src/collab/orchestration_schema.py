@@ -178,14 +178,21 @@ def _ignorable_unassigned(point: int) -> bool:
 
 
 def _rtl(character: str) -> bool:
-    return bool(character) and unicodedata.bidirectional(character) in ("R", "AL")
+    """Is this right-to-left TEXT? Never a direction mark: RLM is class R and
+    ALM is class AL, so counting them let one mark vouch for the next –
+    «pay 1‹RLM›‹RLM›,2» was accepted, and a run of fifty – and made the rule
+    unstable, since a second pass dropped what the first had kept because of a
+    neighbour it then removed (5,805 of 300,000 fuzzed strings)."""
+    return bool(character) and character not in _MARKS_BIDI \
+        and unicodedata.bidirectional(character) in ("R", "AL")
 
 
 def _base(out: list[str]) -> str:
-    """The last character that is not a combining mark: pointed Hebrew ends in
-    its points, and it is the letter under them that has a direction."""
+    """The last character that is neither a combining mark nor a direction
+    mark: pointed Hebrew ends in its points, and it is the letter under them
+    that has a direction."""
     for character in reversed(out):
-        if unicodedata.category(character) not in ("Mn", "Me"):
+        if character not in _MARKS_BIDI and unicodedata.category(character) not in ("Mn", "Me"):
             return character
     return ""
 
@@ -240,7 +247,11 @@ def shown(value: str) -> str:
             # Kept only beside right-to-left text, which is where a keyboard
             # puts one. Between digits and punctuation – «pay 1‹RLM›,‹RLM›2» –
             # it swaps what is read («2,1») and nothing on screen says so.
-            if not (_rtl(_base(out)) or _rtl(following)):
+            # ONE mark, and only directly after right-to-left text. «After» and
+            # not «beside»: whether the NEXT character survives is not known
+            # yet, and a mark kept for a neighbour that is then dropped is what
+            # made a second pass disagree with the first.
+            if (out and out[-1] in _MARKS_BIDI) or not _rtl(_base(out)):
                 continue
             out.append(character)
             continue
