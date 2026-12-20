@@ -400,9 +400,23 @@ def _submit(profile: Any, op: dict[str, Any], ok, fail, *, as_json: bool = False
         return _refuse(f"{refusal}   {tag}", as_json, fail, code="not_negotiated")
     box = operations.Outbox(profile.dir)
     try:
-        box.enqueue(op)
+        queued = box.enqueue(op)
     except operations.Backpressure as full:
         return _refuse(f"{full}   {tag}", as_json, fail, code="outbox_full")
+    # WHAT THIS ONE WITHDREW. A pause that never reached the hub used to stay
+    # queued: `collab unpause` was answered, the listener then sent the old
+    # pause, and the session ended paused with nobody told (probed in review).
+    # The outbox now withdraws the unsent opposite when this one is queued;
+    # the person who asked for that one is told here, once, that it will not
+    # happen – silence would leave them believing a pause was still coming.
+    if not as_json:
+        from .cli import dim
+        for gone in (queued or {}).get("withdrawn") or []:
+            what = {"assignments.pause": "pause", "assignments.resume": "unpause"}.get(
+                str(gone.get("kind")), str(gone.get("kind")))
+            asked = time.strftime("%H:%M", time.localtime(float(gone.get("queued_at") or 0)))
+            print(dim(f"  the {what} asked at {asked} had not reached the hub; it is withdrawn "
+                      "and will not be sent"))
     outcome = _send_from_outbox(profile, box, op["op_id"])
     if outcome["state"] == "recorded":
         done = (outcome.get("operation") or {})
