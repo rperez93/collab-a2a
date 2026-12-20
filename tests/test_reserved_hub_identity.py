@@ -72,3 +72,43 @@ def test_every_extracted_official_target_is_reserved_in_the_corresponding_label_
         for char in characters:
             value = 'collab'[:offset] + char + 'collab'[offset + len(target):]
             assert is_reserved_participant_name(value), (char, target, value)
+
+
+UNSHOWN = ['alice\u200b', 'al\xadice', '\u2800', '\u200b', 'ali\ufe0e\ufe0fce', 'ali\ufe01ce',
+           'bob\u202e', 'a\U000e0062c', 'z' + '\u0301' * 40, 'eve\ufeff']
+
+
+@pytest.mark.parametrize('name', UNSHOWN)
+def test_a_name_that_would_not_be_shown_as_written_is_refused_without_spending_the_invite(
+        client, session, name):
+    """With «alice» in the room, «alice» plus a zero-width space, a soft
+    hyphen inside it, a lone Braille blank and a run of variation selectors
+    all joined, and drew as «alice» or as nothing – in the roster and in the
+    summaries that print names (found in review). A name must be exactly what
+    a screen shows. Refusing it must not use up a one-use invite."""
+    before = len(session['store'].participants())
+    session['store'].add_invite('once', max_uses=1)
+    body = {'protocol_major': 2, 'version': '2.0.0', 'invite': 'once', 'name': name}
+    response = client.post('/ext/collab/v1/join', json=body)
+    assert response.status_code == 400, response.text
+    assert len(session['store'].participants()) == before
+    body['name'] = 'a real guest'
+    assert client.post('/ext/collab/v1/join', json=body).status_code == 200
+
+
+@pytest.mark.parametrize('name', UNSHOWN)
+def test_a_rename_to_a_name_that_would_not_be_shown_is_refused(client, session, host_headers, name):
+    host = session['store'].participant_for_token(session['host_token'])
+    response = client.post('/ext/collab/v1/rename', headers=host_headers, json={'name': name})
+    assert response.status_code == 400, response.text
+    assert session['store'].participant_by_id(host.id).name == 'alice'
+
+
+@pytest.mark.parametrize('name', ['👩‍💻 dev', 'Việt', 'שָׁלוֹם', 'می‌خواهم', 'tester ❤️', '⠓⠊'])
+def test_names_written_correctly_with_joiners_marks_and_emoji_still_join(client, session, name):
+    """A style selector on an emoji, a joiner inside a word, a few combining
+    marks and Braille are how these are written; none is refused."""
+    response = client.post('/ext/collab/v1/join', json={'protocol_major': 2, 'version': '2.0.0',
+        'invite': session['invite'], 'name': name})
+    assert response.status_code == 200, response.text
+    assert any(person.name == name for person in session['store'].participants())

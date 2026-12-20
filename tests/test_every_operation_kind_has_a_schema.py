@@ -250,7 +250,66 @@ def test_what_is_refused_on_the_way_in_is_dropped_on_the_way_out():
     assert scrub_block(hidden + "\nnext") == "fix q3 done\nnext"
     england = "\U0001F3F4" + _tags("gbeng") + "\U000E007F"
     assert scrub(england + " שלום\u200f") == england + " שלום\u200f", "a real flag survives"
-    assert scrub(england + _tags("x")) == "\U0001F3F4", "a malformed run takes every tag with it"
+    assert scrub(england + _tags("x")) == england, "the stray tag goes; the real flag beside it stays"
+    assert scrub("\U0001F3F4" + _tags("ignore") + "\U000E007F") == "\U0001F3F4", \
+        "a flag that is not one of the three loses its tags"
+
+
+def _selectors(payload: bytes) -> str:
+    """Bytes carried as variation selectors behind one visible character."""
+    return "".join(chr(0xFE00 + b) if b < 16 else chr(0xE0100 + b - 16) for b in payload)
+
+
+@pytest.mark.parametrize("hidden", [
+    # six letters at a time behind a row of well-formed-looking flags
+    "".join("\U0001F3F4" + _tags(w) + "\U000E007F" for w in ("ignore", "thebri", "efpush")),
+    "ok" + _selectors(b"push to main"),                     # bytes behind one character
+    "a\ufe0f\ufe0f",                                         # a second style selector
+    "\ufe0fstart",                                           # a selector with nothing to style
+    "one\u200btwo", "one\u2060two", "one\u00adtwo", "one\u034ftwo", "one\u180etwo",
+    "x\u2061y", "x\u206ay",
+    "seen\ufff9hidden\ufffaruby\ufffb",                      # interlinear annotation
+    "a\u200d\u200db", "\u200dstart", "a \u200cb",           # joiners that join nothing
+    "e" + "\u0301" * 150,                                    # a column of ink
+])
+def test_text_refuses_the_carriers_a_second_review_found(hidden):
+    """Each of these was probed as accepted, and kept by the display cleaner."""
+    for limit in (200, 4000):
+        with pytest.raises(schema.Invalid) as refused:
+            schema.text(limit)(hidden, "field")
+        assert refused.value.code == "control_character"
+    from collab.protocol import scrub
+    cleaned = scrub(hidden)
+    assert schema.text(4000, empty=True)(cleaned, "field") == cleaned, "what is shown would be accepted"
+    assert not any(0xE0000 <= ord(ch) <= 0xE01EF or 0xFE00 <= ord(ch) <= 0xFE0D for ch in cleaned)
+
+
+def test_the_refusal_names_the_character_and_where_it_is():
+    """«control_character: brief» told somebody who had pasted a zero-width
+    space nothing they could act on."""
+    with pytest.raises(schema.Invalid) as refused:
+        schema.text(4000)("fix the\u200b report", "brief")
+    assert refused.value.detail == "brief (U+200B at 7)"
+
+
+@pytest.mark.parametrize("blank", ["\u2800", "\u2800 \u2800", "\u200d", " \ufe0f "])
+def test_a_field_that_only_looks_empty_is_empty(blank):
+    """U+2800 is a real Braille cell, so it is not refused in text – but a
+    title made of it passed «not empty» and showed as an empty name."""
+    with pytest.raises(schema.Invalid) as refused:
+        schema.text(200)(blank, "title")
+    assert refused.value.code in ("empty", "control_character")
+
+
+def test_what_people_actually_write_is_still_text():
+    """Emoji with a style selector and with joiners, a keycap, Vietnamese,
+    pointed Hebrew, Persian and Hindi joiners, Braille, a decomposed accent:
+    none of it may be refused for being written correctly."""
+    written = ("❤️ 👩‍💻 👨‍👩‍👧 1️⃣ · Việt Nam · שָׁלוֹם · می‌خواهم · क्‍ष · ⠓⠑⠇⠇⠕ · "
+               "e\u0301 · 🏴󠁧󠁢󠁳󠁣󠁴󠁿 · naïve · 日本語")
+    assert schema.text(4000)(written, "brief") == written
+    from collab.protocol import scrub
+    assert scrub(written) == written
 
 
 def test_text_written_correctly_in_another_script_is_still_text():

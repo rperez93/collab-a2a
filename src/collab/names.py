@@ -44,9 +44,27 @@ def is_reserved_participant_name(name: str) -> bool:
 
 
 def validate_participant_name(name: str) -> None:
-    """Refuse the reserved label before any participant insertion or rename."""
+    """Refuse the reserved label before any participant insertion or rename,
+    and a name that would not be shown as it was written.
+
+    The second rule came from review: with «alice» in the room, «alice» plus a
+    zero-width space, «al» soft-hyphen «ice», a lone Braille blank and «ali»
+    with a variation selector all joined, and all drew as «alice» or as
+    nothing – in the roster, and in the summaries that now print names. A name
+    is a label people read to know who spoke, so it must be exactly what a
+    screen shows: no control character, nothing the display cleaner would drop
+    (`orchestration_schema.shown`), and not blank. Look-alike LETTERS from
+    another script are a different problem and are not solved here; only the
+    hub's own label is protected against those, above.
+    """
     if is_reserved_participant_name(name):
         raise ValueError("the name collab and its lookalikes are reserved for hub notices")
+    from .orchestration_schema import blank, shown
+    if any(unicodedata.category(char) == "Cc" for char in name) or shown(name) != name:
+        raise ValueError("the name holds a character that would not be shown: control, "
+                         "invisible or reshaping characters are not allowed in a name")
+    if blank(name):
+        raise ValueError("the name would show as empty")
 
 # Derived Unicode data license follows.
 # UNICODE LICENSE V3
