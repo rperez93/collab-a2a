@@ -488,3 +488,59 @@ def test_a_hostile_pause_reason_and_pauser_are_drawn_as_text(tmp_path, size):
     viewer.dash.station_at = viewer.dash.intakes_at = time.monotonic()
     for y, x, text, _tone in D.frame(viewer, *size):
         assert not _clean(text), (y, x, text, _clean(text))
+
+
+# --- the public route check (M5.5), the host's own ------------------------------------------
+
+def _route_lines(world, check, *, server=None, fetched=None):
+    from collab.client import panels as P
+    if check is None:
+        world.snapshot.pop("route_check", None)
+    else:
+        world.snapshot["route_check"] = check
+    now = time.time()
+    world.snapshot["server_time"] = server if server is not None else now
+    world.snapshot["fetched_at"] = fetched if fetched is not None else now
+    world.snapshot = dict(world.snapshot)
+    viewer = T.Tui(world, view="dashboard")
+    viewer.dash.station_at = viewer.dash.intakes_at = time.monotonic() + 3600
+    return [(t, tone) for t, tone in P.render("health", D.context(viewer), 300, 30) if "public route" in t]
+
+
+def test_the_route_check_says_its_state_and_its_age_and_never_verified_without_one(tmp_path):
+    """Catches «verified» drawn from anything but that state, a verdict without its age, an
+    hour-old verdict drawn as current, a wrong session or a dead route in a quiet tone, and
+    a guest (no key) shown anything new."""
+    world = World(tmp_path)
+    now = time.time()
+    assert _route_lines(world, None) == []                                      # a guest
+    assert _route_lines(world, {"state": "unchecked"}) == [
+        ("public route: not checked yet (the hub's own check)", "dim")]
+    fresh = _route_lines(world, {"state": "verified", "at": now - 120, "failures": 0}, server=now)
+    assert fresh == [("public route: verified 2 min ago (the hub's own check)", "good")], fresh
+    old = _route_lines(world, {"state": "verified", "at": now - 3600}, server=now)
+    assert old == [("public route: last checked 1 h ago (verified then)", "warn")], old
+    # The hub's clock today: `at` from time.monotonic() – no age can be proven from it.
+    mono = _route_lines(world, {"state": "verified", "at": 5123.4, "next_at": 5183.4}, server=now)
+    assert mono == [("public route: verified, age not reported (the hub's own check)", "warn")], mono
+    assert _route_lines(world, {"state": "verified", "age_s": 30}) == [
+        ("public route: verified 30 s ago (the hub's own check)", "good")]
+    dead = _route_lines(world, {"state": "unreachable", "at": now - 10, "failures": 3, "next_at": now + 40,
+                                "detail": "connect timed out"}, server=now)
+    assert dead[0][1] == "bad" and dead[0][0].startswith("public route: UNREACHABLE (3 tries, next in 40 s)"), dead
+    wrong = _route_lines(world, {"state": "wrong_session", "at": now - 5}, server=now)
+    assert wrong[0][0].startswith("public route: answers for ANOTHER SESSION") and wrong[0][1] == "bad"
+    limited = _route_lines(world, {"state": "rate_limited", "at": now - 5}, server=now)
+    assert limited[0][0].startswith("public route: rate-limited by other callers") and limited[0][1] == "text"
+
+
+@pytest.mark.parametrize("size", [(80, 24), (40, 12)])
+def test_a_hostile_route_detail_is_drawn_as_text(tmp_path, size):
+    world = World(tmp_path)
+    world.snapshot["route_check"] = {"state": "bad_answer", "detail": HOSTILE, "at": HOSTILE,
+                                     "failures": HOSTILE, "next_at": HOSTILE}
+    _health_layout(tmp_path)
+    viewer = T.Tui(world, view="dashboard")
+    viewer.dash.station_at = viewer.dash.intakes_at = time.monotonic() + 3600
+    for y, x, text, _tone in D.frame(viewer, *size):
+        assert not _clean(text), (y, x, text, _clean(text))

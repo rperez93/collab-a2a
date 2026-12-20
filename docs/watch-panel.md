@@ -107,6 +107,13 @@ nothing waiting · approval requests not shown here yet». It can show:
 nobody reports:
 
 - the host, and the daemon's state; how many agents are online; the tunnel;
+- for the HOST only, the hub's own check of the public route: «public route:
+  verified 2 min ago», «last checked 1 h ago (verified then)» once a verdict is
+  over five minutes old, «UNREACHABLE (3 tries, next in 40 s)», «answers for
+  ANOTHER SESSION», «rate-limited by other callers», or «not checked yet». The
+  age is always shown, and a verdict whose age the hub does not send is never
+  called verified without «age not reported». It is the hub asking its own
+  address, not proof that a guest elsewhere can reach it;
 - «assignments: running», or «PAUSED – see NEEDS YOU», or «not reported by
   this hub» for a hub from before the pause existed;
 - «station journal unreadable (class): launches cannot be checked · collab

@@ -64,6 +64,78 @@ def _station(ctx: Context) -> list[Line]:
     return out
 
 
+#: A route verdict older than this is not «verified» now: it is «last checked …
+#: ago». The hub checks a healthy route every 60 s (route_probe.HEALTHY_EVERY);
+#: five of those missed is a check that has stopped, not a quiet one.
+ROUTE_FRESH_S = 300
+
+ROUTE_FAULTS = {"unreachable": "UNREACHABLE", "redirected": "REDIRECTED", "bad_answer": "A BAD ANSWER"}
+
+
+def _span(seconds: float) -> str:
+    seconds = max(0, int(round(seconds)))
+    if seconds < 90:
+        return f"{seconds} s"
+    if seconds < 3600:
+        return f"{seconds // 60} min"
+    if seconds < 172800:
+        return f"{seconds // 3600} h"
+    return f"{seconds // 86400} d"
+
+
+def _number(value) -> float | None:
+    return float(value) if type(value) in (int, float) and value == value and abs(value) < 1e12 else None
+
+
+def _route(ctx: Context) -> Line | None:
+    """The hub's own check of the public route (M5.5), from the HOST's snapshot only.
+
+    The AGE is always said, and only an age the snapshot can prove: `age_s`
+    when the hub sends it, else `at` measured against the snapshot's own
+    `server_time` when both are wall-clock times, plus how old the snapshot is
+    here. A verdict older than ROUTE_FRESH_S is «last checked … ago», and one
+    whose age cannot be told is never called «verified» – it says so.
+    """
+    check = ctx.snapshot.get("route_check")
+    if not isinstance(check, dict):
+        return None                                  # a guest, or an older hub: nothing new
+    from ...protocol import scrub
+    state = check.get("state") if isinstance(check.get("state"), str) else ""
+    if state == "unchecked":
+        return ("public route: not checked yet (the hub's own check)", "dim")
+    server = _number(ctx.snapshot.get("server_time"))
+    fetched = _number(ctx.snapshot.get("fetched_at"))
+    since_fetch = max(0.0, ctx.now - fetched) if fetched else 0.0
+    age = _number(check.get("age_s"))
+    at = _number(check.get("at"))
+    if age is None and at and server and at > 1e9:
+        age = max(0.0, server - at)
+    age = None if age is None else age + since_fetch
+    nxt = _number(check.get("next_in_s"))
+    next_at = _number(check.get("next_at"))
+    if nxt is None and next_at and server and next_at > 1e9:
+        nxt = next_at - server - since_fetch
+    when = f"{_span(age)} ago" if age is not None else "age not reported"
+    detail = " ".join(scrub(str(check.get("detail") or "")).split())[:60]
+    if state == "verified":
+        if age is None:
+            return (f"public route: verified, {when} (the hub's own check)", "warn")
+        if age > ROUTE_FRESH_S:
+            return (f"public route: last checked {when} (verified then)", "warn")
+        return (f"public route: verified {when} (the hub's own check)", "good")
+    if state == "wrong_session":
+        return (f"public route: answers for ANOTHER SESSION · {when}", "bad")
+    if state == "rate_limited":
+        return (f"public route: rate-limited by other callers · {when}", "text")
+    if state in ROUTE_FAULTS:
+        tries = check.get("failures") if type(check.get("failures")) is int else None
+        extra = ", ".join(x for x in (f"{tries} tries" if tries else "",
+                                      f"next in {_span(nxt)}" if nxt is not None and nxt > 0 else "") if x)
+        return (f"public route: {ROUTE_FAULTS[state]}" + (f" ({extra})" if extra else "")
+                + f" · {when}" + (f" · {detail}" if detail else ""), "bad")
+    return (f"public route: an answer this build does not know · {when}", "warn")
+
+
 def render(ctx: Context, width: int, height: int) -> list[Line]:
     snap = ctx.snapshot
     people = [p for p in snap.get("participants") or [] if isinstance(p, dict)]
@@ -75,6 +147,8 @@ def render(ctx: Context, width: int, height: int) -> list[Line]:
     lines.append((f"agents online {online}/{len(people)}" if people else "agents: no roster yet", "text"))
     tunnel = (ctx.status or {}).get("tunnel") or (ctx.status or {}).get("tunnel_state")
     lines.append((f"tunnel: {tunnel}" if tunnel else "tunnel: not reported", "text" if tunnel else "dim"))
+    if (route := _route(ctx)) is not None:
+        lines.append(route)
     lines += _station(ctx)
     if (line := _outbox(ctx)) is not None:
         lines.append(line)
