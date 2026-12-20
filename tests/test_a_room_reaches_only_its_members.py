@@ -100,6 +100,9 @@ def test_every_get_route_is_listed_here(client, session):
     # Not about room content: the version handshake, health, the feed (tested
     # live below), and two routes keyed by an id the outsider would need first.
     exempt = {"/ext/collab/v1/compatibility", "/ext/collab/v1/health", "/ext/collab/v1/events",
+              # The session id and the host's term, nothing else (M5.5; held
+              # by test_restored_means_verified_from_outside).
+              "/ext/collab/v1/identity",
               "/ext/collab/v1/task-pr-capabilities", "/ext/collab/v1/projects/{project_id}",
               "/ext/collab/v1/shared-skills/{skill_id}",
               # Keyed by an intake id; swept with markers in a request, a

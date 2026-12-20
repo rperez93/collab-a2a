@@ -1995,6 +1995,26 @@ def create_app(
             raise HTTPException(status_code=404, detail=f"no removable participant {name!r}")
         return {"removed": name}
 
+    identity_limiter = RateLimiter(limit=60, window=60.0)
+
+    @app.get(f"{EXT_PREFIX}/identity", tags=["collab"])
+    async def identity(request: Request) -> dict[str, Any]:
+        """WHICH SESSION ANSWERS HERE, and nothing else (M5.5): what the route
+        probe asks of the public address. /health answers too, but it carries
+        the connected roster and the log's length; this carries the session
+        id — which the public agent card already names — and the host's term.
+        No token is read, so none is asked for. Rate-bounded per address like
+        /join: a probe asks once a minute, a scanner may not ask forever."""
+        client = request.client.host if request.client else "unknown"
+        if not identity_limiter.allow(client):
+            raise HTTPException(status_code=429, detail="too many identity checks, slow down")
+        # THE TERM: 1 until host transfer exists (H6); the field is here now so
+        # a probe written today reads a promoted host's later term unchanged.
+        return {"session_id": session_id, "term": 1}
+
+    from .route_probe import Watcher
+    app.state.route_check = Watcher()
+
     @app.get(f"{EXT_PREFIX}/health", tags=["collab"])
     async def health() -> dict[str, Any]:
         return {
@@ -2045,6 +2065,8 @@ def create_app(
                 # new pid — leaving `hub.json` naming a tunnel that had already
                 # died, which is a tunnel `collab kill` then walks past.
                 serving = supervisor.own_pid()
+                from . import route_probe
+                watcher = app.state.route_check
                 while True:
                     await asyncio.sleep(TUNNEL_CHECK_SECONDS)
                     try:
@@ -2053,6 +2075,17 @@ def create_app(
                         continue
                     if not url:
                         continue
+                    # A LIVE TUNNEL PROCESS IS NOT A WORKING ROUTE: ask the
+                    # public address, as anybody would, on the watcher's own
+                    # cadence (a minute while it holds, backing off when it
+                    # does not), and record what it said.
+                    if changed or watcher.due(time.monotonic()):
+                        verdict = await asyncio.to_thread(route_probe.probe, url, session_id)
+                        watcher.record(verdict, time.monotonic())
+                        if not verdict.ok:
+                            logger.warning("public route check: %s (%s); retry in %.0f s",
+                                           verdict.state, verdict.detail,
+                                           watcher.next_at - time.monotonic())
                     now_serving = supervisor.own_pid()
                     if not tunnel_worth_recording(changed, serving, now_serving):
                         continue
