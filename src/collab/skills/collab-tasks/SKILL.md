@@ -52,7 +52,7 @@ collab intake list                                         # yours, and the ones
 collab intake ask IN_ID 'Staging or production data?' --recommend 'staging'   # the handler
 collab intake answer IN_ID Q_ID 'Staging'                  # ONLY the requester
 collab intake ready IN_ID --objective 'q3 report passes on staging data' --check 'tests/test_q3.py passes'
-collab goal set --intake IN_ID --to codex-1                # commits the goal, and names who does it
+collab goal set --intake IN_ID --to codex-1                # ONLY the handler: commits the goal, names who does it
 collab goal show                                           # what is agreed, who holds it
 collab goal verify G_ID --result verified --note 'ran it'  # not by whoever reported it
 ```
@@ -61,7 +61,10 @@ collab goal verify G_ID --result verified --note 'ran it'  # not by whoever repo
   know (`--known`) and what you would choose (`--recommend`). Mark it ready
   only when nothing is open – that settles the brief; `collab goal set
   --intake` then commits the goal with exactly that objective and those
-  checks. Only the handler can mark it ready.
+  checks. Only the handler can mark it ready, and only the handler can commit
+  it; the requester's own `collab goal set --intake` is refused. A settled
+  brief cannot be readied again with different content – that needs a new
+  revision of the request.
 - A request addressed to you arrives as one line – «Collab intake in_…: NAME
   asks you to handle a request. Take it with `collab intake claim …`» – and a
   question about your own request as «Collab intake in_… (revision N): NAME

@@ -170,10 +170,18 @@ here yet is said at the end.
   one handler: the handler asks (`collab intake ask`), only you can answer
   (`collab intake answer ID QUESTION_ID "…"`), and when nothing is open the
   handler settles the brief (`collab intake ready ID --objective … --check
-  …`). The goal is then committed with `collab goal set --intake ID --to
-  NAME`, which also names who does it. Nobody else reads the request, its
-  questions or its answers – they see only that an unclaimed request exists
-  and who made it.
+  …`). The handler then commits the goal with `collab goal set --intake ID
+  --to NAME`, which also names who does it; nobody but the handler can, and
+  the goal must hold the whole brief exactly as settled – objective, checks,
+  scope, dependencies, budget and ownership. A settled brief does not change:
+  a different one is a new revision of the request. Nobody else reads the
+  request, its questions or its answers, in any feed or history – the words
+  are served only to the requester and, once it has claimed, to the handler;
+  everybody else sees that an unclaimed request exists and who made it, and
+  learns nothing of its state from a refusal. A requester may handle its own
+  request, so a session of one agent can still have goals: such a goal is
+  marked `self_refined`, and the gate promises a settled brief, not a second
+  person's agreement.
 - **A goal comes only from a ready request.** `collab goal show` prints the
   session's goal, who holds it and what was reported; `collab goal set
   --intake ID` commits one with the brief exactly as it was settled – there

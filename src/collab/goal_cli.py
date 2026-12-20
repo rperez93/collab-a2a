@@ -256,6 +256,16 @@ NEXT = {
                         "`collab goal complete {goal} --pr N`",
     "unknown_goal": "no goal {goal} that you can read – `collab goal show` lists the current one",
     "late_evidence_full": "{goal} already keeps all the late results it can",
+    # The intake gate's refusals at `goal set`. None names a goal – there is
+    # none yet – so none uses the placeholder.
+    "not_handler": "only the agent that handled the request commits its goal – "
+                   "`collab intake show ID` says who that is; ask them to run "
+                   "`collab goal set --intake ID --to NAME`",
+    "intake_used": "that request already produced a goal – `collab goal show` has it; a "
+                   "change to it starts as a new revision of the request",
+    "intake_not_ready": "the request is not settled yet – its handler marks it with "
+                        "`collab intake ready ID --objective … --check …`",
+    "target_needs_participant": "a goal is held by a participant – name one with `--to NAME`",
 }
 
 
