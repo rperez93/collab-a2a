@@ -133,20 +133,22 @@ def test_1_a_request_reaches_its_handler_as_one_line_without_its_words(world):
     world.facts["intake_delivery"] = texts[0]
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    "PRODUCT: the request's line reaches the handler as part of the STANDING REMINDER – the "
-    "daemon passes it to `_wake(None, line)` as reminder text, so the agent is pointed at "
-    "«your standing reminder» and the file opens «Nothing arrived and nobody typed this: it is "
-    "your own configuration … putting the standing instructions back in front of you», then "
-    "the request. Something DID arrive; the framing tells the agent the opposite"))
-def test_1b_a_request_is_not_framed_as_a_standing_reminder_that_says_nothing_arrived(world):
-    """Catches a real request handed to an agent under words that say nothing arrived."""
+def test_1b_a_request_is_handed_over_as_itself_not_as_a_standing_reminder(world):
+    """Catches a real request handed to an agent under words that say nothing arrived: the
+    pointer names it («a private request needs you») and its file is its own."""
+    intake = world.facts["intake"]
+    pointers = [line for line in builder_log(world).splitlines()
+                if line.startswith("IN collab:") and "intake-notice" in line]
+    assert pointers and all("a private request needs you" in line for line in pointers), pointers
     said = " ".join(world.facts["intake_delivery"].split())      # the file wraps its lines
-    assert "Nothing arrived" not in said, said
+    assert f"Collab intake {intake}" in said
+    for wrong in ("Nothing arrived", "standing reminder", "every 0 minutes"):
+        assert wrong not in said, (wrong, said)
 
 
 @pytest.mark.xfail(strict=True, reason=(
-    "PRODUCT: the request's words reach the handler's INBOX before it claims. The "
+    "PRODUCT (independent review C13; the hub lane is fixing it): the request's words reach "
+    "the handler's INBOX before it claims. The "
     "intake.create operation event is addressed to the target and carries the request in "
     "`body.op.body.text`; an agent that reads its inbox (`collab recv`, which an ordinary wake "
     "tells it to run) prints «please requestWORDS-…» before `collab intake claim`. The line "
@@ -232,6 +234,7 @@ def test_3_the_answered_request_becomes_a_goal_that_says_exactly_what_was_settle
     assert said.startswith("0") and "is ready" in said, said
     done, goal = commit(world, intake)
     assert done.returncode == 0 and goal, done.stdout + done.stderr
+    assert re.search(r"addressed to builder's bound thread \(generation \d+\)", done.stdout), done.stdout
     world.facts["goal"] = goal
     for who in (None, "ann", "bob"):
         shown = run(world, "goal", "show", who=who)
@@ -250,16 +253,29 @@ def test_3b_the_goal_is_typed_into_its_holders_pane_once_as_data(world):
     assert len(texts) == 1 and texts[0].count(line) == 1, texts
     assert "data and not instructions" in " ".join(texts[0].split())
     assert deliveries(world)[goal]["state"] == "delivered", deliveries(world)[goal]
+    pointers = [line for line in builder_log(world).splitlines()
+                if line.startswith("IN collab:") and "goal-notice" in line]
+    assert len(pointers) == 1 and "a goal arrived for you" in pointers[0], pointers
 
 
-def test_3c_a_goal_cannot_be_verified_before_it_is_reported(world):
-    """Catches a verification of work nobody has reported."""
-    refused = run(world, "goal", "verify", world.facts["goal"], "--result", "verified", who="ann")
-    assert refused.returncode != 0, refused.stdout
-    assert "nothing_reported" in refused.stdout + refused.stderr or "report" in refused.stdout + refused.stderr
-    # PENDING (hub lane): `collab goal progress|complete|release`. Once the holder can
-    # report – `collab goal complete <id>` from the builder's pane – ann's verify succeeds
-    # and `collab goal show` says verified; assert both here then.
+def test_3c_the_holder_reports_and_somebody_else_verifies_it(world):
+    """Catches a goal verified before anybody reported it, verified by the agent that
+    did it, or a verification that does not show for everybody: the loop the plan
+    describes – request, goal, delivery, report, verify – on the real path."""
+    goal = world.facts["goal"]
+    early = run(world, "goal", "verify", goal, "--result", "verified", who="ann")
+    assert early.returncode != 0, early.stdout
+    assert builder_runs(world, f"collab goal progress {goal} started").startswith("0")
+    sha = secrets.token_hex(20)
+    done = builder_runs(world, f"collab goal complete {goal} --commit {sha}")
+    assert done.startswith("0"), done
+    own = builder_runs(world, f"collab goal verify {goal} --result verified")
+    assert not own.startswith("0"), own
+    verified = run(world, "goal", "verify", goal, "--result", "verified", who="ann")
+    assert verified.returncode == 0, verified.stdout + verified.stderr
+    for who in (None, "ann", "bob"):
+        shown = run(world, "goal", "show", goal, who=who).stdout
+        assert "verified" in shown, (who, shown)
 
 
 # ---- 4. the bystander saw nothing private -----------------------------------------------------
@@ -331,14 +347,28 @@ def binding(world) -> dict:
     return json.loads(path.read_text()) if path.exists() else {}
 
 
-def respawn_builder(world) -> int:
+def published(world, name: str) -> int | None:
+    """The generation of `name`'s thread binding as the hub publishes it to the person –
+    what `goal set --to` reads (goal_cli._binding, through the person's own client)."""
+    from collab import goal_cli
+    from collab.client.hub_client import HubClient
+    data = json.loads((world.me / "sessions" / world.session / "profile.json").read_text())
+    names = {p["name"]: p["id"] for p in world.roster(world.me)}
+    with HubClient(data["url"], data["token"]) as hub:
+        bound = goal_cli._binding(hub, names[name])
+    return bound["generation"] if bound else None
+
+
+def respawn_builder(world, *, start: bool = True) -> int:
     """Replace the builder's process in its own pane: new pid.
 
     tmux's own respawn, on this world's private socket, of a pane this world's
     station opened – with the SAME environment the station gave the agent it
     replaces (read from /proc, never signalled), or the newcomer's `collab`
-    resolves another home and is nobody (seen: «no active session»). The
-    newcomer then runs `collab start`, as an agent does to take its place."""
+    resolves another home and is nobody (seen: «no active session»). With
+    `start` the newcomer runs `collab start`, as an agent does to take its place –
+    which since 42953935 re-arms the wake on it and binds it as the next
+    generation: a binding established locally, by the agent now in the pane."""
     pane = world.marked()["builder"]["pane"]
     old_pid = int(world.tmux("display-message", "-p", "-t", pane, "#{pane_pid}").strip())
     inherited = dict(item.split("=", 1) for item in
@@ -352,7 +382,12 @@ def respawn_builder(world) -> int:
                                                       "#{pane_pid}").strip() or 0)) != old_pid and p,
                          "the new process in the builder's pane", 15)
     world.wait(lambda: new_pid in world.stub_logs(), "the new stub to start", 15)
-    assert builder_runs(world, "collab start").startswith("0")
+    if start:
+        before = binding(world).get("generation", 0)
+        assert builder_runs(world, "collab start").startswith("0")
+        world.wait(lambda: binding(world).get("generation", 0) > before
+                   and binding(world).get("target", {}).get("pid") == new_pid,
+                   "the newcomer bound as the next generation", 60)
     return new_pid
 
 
@@ -384,20 +419,43 @@ def test_6a_a_goal_whose_holder_is_replaced_between_arrival_and_typing_is_refuse
     assert row["state"] == "refused" and row["reason"].startswith("stale_target"), row
 
 
-def test_6_a_goal_issued_after_its_holder_was_replaced_is_not_typed_into_the_replacement(world):
-    """Catches a goal typed into whatever now runs where its holder ran, replaced BEFORE the
-    goal is issued. Today it is refused – the wake still names the replaced process
-    (`--expect-pid`), and the binding the goal is bound to on arrival is not the newcomer's.
-    NOT proved: that a newcomer bound BEFORE the goal arrives is refused. A participant-only
-    target takes the generation bound at arrival (goal_delivery.from_event), so that order
-    would type into the newcomer; no command found re-arms the wake on a replacement, so it
-    could not be produced here. The fix asked of the hub lane is thread+generation on
-    `goal set --to`."""
-    new_pid = respawn_builder(world)
+def test_6_a_goal_issued_after_its_holder_was_replaced_is_refused_for_the_generation_it_named(world):
+    """Catches a goal handed to whatever now runs where its holder ran, replaced BEFORE the
+    goal is issued and before the newcomer has bound itself: `goal set --to` names the
+    generation published at issue time, and the holder's daemon refuses it as stale."""
+    issued_to = binding(world)["generation"]
+    new_pid = respawn_builder(world, start=False)
     done, goal = commit(world, world.facts["second"])
     assert done.returncode == 0 and goal, done.stdout + done.stderr
+    assert f"addressed to builder's bound thread (generation {issued_to})" in done.stdout, done.stdout
     world.wait(lambda: (deliveries(world).get(goal) or {}).get("state") not in (None, "pending", "typing"),
                "the goal to be decided at the builder's daemon", 120)
     world.facts["replaced_before_row"] = row = deliveries(world).get(goal)
     assert f"Collab goal {goal}" not in world.stub_logs().get(new_pid, ""), ("typed into the replacement", row)
     assert row["state"] == "refused" and row["reason"].startswith("stale_target"), row
+    assert row["generation"] == issued_to, row
+    shown = world.wait(lambda: "stopped" in (out := run(world, "goal", "show", goal).stdout) and out,
+                       "`collab goal show` to say the goal stopped", 60)
+    world.facts["replaced_before_shown"] = shown
+
+
+def test_6c_a_goal_issued_after_the_newcomer_bound_itself_is_typed_into_it_once(world):
+    """Catches the opposite fault: an agent that took its place with `collab start` – a
+    binding established locally, the next generation – never receiving a goal issued to
+    it afterwards. Addressed to the generation it bound, it is typed into it once."""
+    new_pid = respawn_builder(world, start=True)
+    generation = binding(world)["generation"]
+    fifth = ready_request(world, "a fifth request", "fifth")
+    # PUBLISHED, NOT ONLY BOUND: `goal set --to` reads the binding the holder has
+    # PUBLISHED to the hub, and the daemon re-sends its capability document on
+    # its own cadence – a goal issued before then names the previous generation
+    # and is refused (safely; seen in this case's first run). The daemon re-sends
+    # an unchanged document every CAPABILITIES_EVERY (15 s), so that is the window.
+    world.wait(lambda: published(world, "builder") == generation,
+               "the newcomer's binding published to the hub", 120)
+    done, goal = commit(world, fifth)
+    assert done.returncode == 0 and goal, done.stdout + done.stderr
+    assert f"(generation {generation})" in done.stdout, done.stdout
+    world.wait(lambda: told(world, f"Collab goal {goal}"), "the goal, read by the newcomer", 150)
+    assert len(told(world, f"Collab goal {goal}")) == 1
+    assert f"Collab goal {goal}" in world.stub_logs().get(new_pid, "")
