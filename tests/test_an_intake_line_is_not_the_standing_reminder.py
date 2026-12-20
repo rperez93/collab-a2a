@@ -71,7 +71,7 @@ def test_an_intake_line_is_handed_over_as_itself_not_as_the_reminder(profile, tm
     assert handed["kind"] == "intake"
     assert handed["stdin"] == LINE, "the line was wrapped in something else"
     written = open(handed["prompt"], encoding="utf-8").read()
-    assert written == LINE and handed["prompt"].endswith("intake-notice.txt")
+    assert written == LINE and "/intake-notice-" in handed["prompt"]
     for wrong in ("standing reminder", "Nothing arrived", "nobody typed this", "every 0 minutes"):
         assert wrong not in written
 
@@ -135,3 +135,19 @@ def test_the_typed_line_says_why_for_each_kind_the_daemon_names(
     assert cli.main(["wake", "deliver", "--to", "tmux", "--target", "%7"]) == 0
     assert handed["about"] == says
     assert handed["target"] == "%7" and handed["where"] == str(note)
+
+
+def test_a_second_notice_does_not_overwrite_the_first_before_it_is_read(profile):
+    """One file per kind lost notices: a second goal typed before the agent
+    read the first overwrote it (review C1). Each notice has its own file, the
+    newest NOTICES_KEPT of a kind are kept."""
+    waker = _daemon(profile, ["true"]).waker
+    first = waker.write_prompt(None, "Collab goal g_1 (revision 1) for you: first")
+    second = waker.write_prompt(None, "Collab goal g_2 (revision 1) for you: second")
+    assert first != second
+    assert first.read_text() == "Collab goal g_1 (revision 1) for you: first"
+    assert second.read_text() == "Collab goal g_2 (revision 1) for you: second"
+    assert waker.write_prompt(None, "Collab goal g_1 (revision 1) for you: first") == first
+    for n in range(wake.NOTICES_KEPT + 5):
+        waker.write_prompt(None, f"Collab goal g_{n + 10} (revision 1) for you")
+    assert len(list(waker.home.glob("goal-notice-*.txt"))) == wake.NOTICES_KEPT

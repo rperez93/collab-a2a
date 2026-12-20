@@ -360,7 +360,9 @@ def test_worker_wake_prompt_is_a_decision_notice_not_a_standing_reminder(tmp_pat
     text = "Collab worker: 1 decision(s) need your input. Run collab worker pending."
     assert waker.turn_prompt(None, text) == text
     path = waker.write_prompt(None, text)
-    assert path.name == "worker-notice.txt" and path.read_text() == text
+    # One file per notice (review C1): a second decision notice before the
+    # agent read the first used to overwrite it.
+    assert path.name.startswith("worker-notice-") and path.read_text() == text
 
 
 @pytest.mark.parametrize('agent', ['codex', 'claude'])

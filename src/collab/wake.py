@@ -812,6 +812,32 @@ def notice_kind(text: str) -> str:
     return ""
 
 
+#: Notice files kept per kind: one file PER NOTICE, because one per kind lost
+#: notices — a second goal typed before the agent read the first overwrote it,
+#: and the first was marked delivered and acknowledged without ever being
+#: readable (review C1). The newest 32 of each kind are kept; an agent reads a
+#: notice within a turn, and 32 is more than a day of goals and questions.
+NOTICES_KEPT = 32
+
+
+def _notice_name(text: str) -> str:
+    """`<kind>-notice-<digest>.txt`: the same line, the same file; any other
+    line, its own file."""
+    import hashlib
+    digest = hashlib.sha256(text.encode("utf-8", "replace")).hexdigest()[:16]
+    return f"{notice_kind(text)}-notice-{digest}.txt"
+
+
+def _prune_notices(home: Path, kind: str) -> None:
+    try:
+        files = sorted(home.glob(f"{kind}-notice-*.txt"), key=lambda p: p.stat().st_mtime)
+    except OSError:
+        return
+    for old in files[:-NOTICES_KEPT]:
+        with contextlib.suppress(OSError):
+            old.unlink()
+
+
 def reminder_line(drop: dict[str, Any]) -> str:
     """The reminder as a followed stream prints it."""
     banner = REMINDER_BANNER.format(cadence=_cadence(drop.get("every"), short=True),
@@ -1637,7 +1663,7 @@ class Waker:
         """
         self.ensure()
         path = (self.home / f"prompt-{batch.path.stem}.txt" if batch is not None
-                else self.home / (f"{notice_kind(reminder)}-notice.txt" if notice_kind(reminder)
+                else self.home / (_notice_name(reminder) if notice_kind(reminder)
                                   else "reminder.txt"))
         # A TEMPORARY NAME NOBODY ELSE HOLDS. `path.with_suffix(".writing")`
         # was derived from the destination, which is unique for a batch and
@@ -1659,6 +1685,8 @@ class Waker:
             # nobody else's business as the command line beside it — and that
             # one was the only file being protected.
             path.chmod(0o600)
+        if batch is None and notice_kind(reminder):
+            _prune_notices(self.home, notice_kind(reminder))
         return path
 
     # --- finishing -------------------------------------------------------------
