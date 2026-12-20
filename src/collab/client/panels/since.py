@@ -23,6 +23,7 @@ first visit (no mark yet) shows no record lines: the whole record is not
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from typing import Any
 import json
 import os
 from pathlib import Path
@@ -103,20 +104,22 @@ def fetch_record(profile) -> dict | None:
     """
     import re
     from ... import memory_cli
-    from ...routes import options
-    from ..hub_client import HubClient, HubError
+    from ..light_http import LightError, get_json   # not HubClient: see light_http
     mark, note = memory_cli.visit_mark(profile), ""
+
+    def summary(seq: int) -> Any:
+        return get_json(profile, "/ext/collab/v1/memory/summary", params={"scope": f"since:{seq}"},
+                        maximum=1024 * 1024)
     try:
-        with HubClient(profile.url, profile.token, timeout=5.0, **options(profile)) as hub:
-            try:
-                answer = hub.memory_summary(f"since:{mark}")
-            except HubError as exc:
-                found = re.search(r"invalid_since.*?seq from 0 to (\d+)", str(exc))
-                if not found or int(found.group(1)) >= mark:
-                    raise
-                mark, note = int(found.group(1)), RESET_NOTE
-                _reset_mark(profile, mark)
-                answer = hub.memory_summary(f"since:{mark}")
+        try:
+            answer = summary(mark)
+        except LightError as exc:
+            found = re.search(r"invalid_since.*?seq from 0 to (\d+)", str(exc))
+            if not found or int(found.group(1)) >= mark:
+                raise
+            mark, note = int(found.group(1)), RESET_NOTE
+            _reset_mark(profile, mark)
+            answer = summary(mark)
     except Exception:  # noqa: BLE001 – an older hub, no route, a silent hub: «not read»
         return None
     counts = answer.get("counts") if isinstance(answer, dict) else None

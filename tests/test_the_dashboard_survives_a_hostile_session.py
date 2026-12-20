@@ -580,3 +580,44 @@ def test_the_held_goals_are_read_from_the_local_record_off_the_ui_thread(tmp_pat
     while not viewer.dash.held_goals and time.monotonic() < deadline:
         time.sleep(0.02)
     assert viewer.dash.held_goals.get("uncertain") == [{"goal_id": "g_held", "revision": 1}]
+
+
+def test_a_goal_held_for_want_of_an_agent_in_the_pane_says_so(tmp_path):
+    """The fourth kind (daemon lane 39521203): offered to a pane that no longer holds its
+    agent, never typed – NEEDS YOU says so, with the command for when it is back."""
+    from collab.client import panels as P
+    viewer = T.Tui(World(tmp_path), view="dashboard")
+    viewer.dash.station_at = viewer.dash.intakes_at = viewer.dash.goals_at = time.monotonic() + 3600
+    viewer.dash.held_goals = {"pending": 0, "uncertain": [], "unsupported": [],
+                              "held": [{"goal_id": "g_9z", "revision": 1}]}
+    needs = " | ".join(t for t, _ in P.render("needs_you", D.context(viewer), 300, 20))
+    assert "goal g_9z r1: no agent in the pane · collab goal retype g_9z once it is back" in needs, needs
+
+
+def test_a_slow_delivery_store_slows_its_own_poll_and_keeps_four_of_each(tmp_path, monkeypatch):
+    """B2 on the viewer's side: the store is never pruned and `figures` reads every row. A read
+    slower than GOALS_SLOW_READ doubles the interval (to a cap); a fast one restores it; and
+    only four of each kind are kept."""
+    from collab.client import goal_delivery
+    rows = [{"goal_id": f"g_{i}", "revision": 1} for i in range(4000)]
+    monkeypatch.setattr(goal_delivery, "figures", lambda profile: (time.sleep(D.GOALS_SLOW_READ + 0.05) or
+                        {"pending": 0, "uncertain": rows, "unsupported": [], "held": []}))
+    world = World(tmp_path)
+    viewer = T.Tui(world, view="dashboard")
+
+    def one_read():
+        viewer.dash.goals_at = float("-inf")
+        D.poll_goals(viewer)
+        deadline = time.monotonic() + 5
+        while viewer.dash.goals_busy and time.monotonic() < deadline:
+            time.sleep(0.01)
+    one_read()
+    assert viewer.dash.goals_every == 2 * D.GOALS_EVERY
+    assert len(viewer.dash.held_goals["uncertain"]) == D.GOALS_KEEP
+    for _ in range(6):
+        one_read()
+    assert viewer.dash.goals_every == D.GOALS_MAX_EVERY
+    monkeypatch.setattr(goal_delivery, "figures", lambda profile: {"pending": 0, "uncertain": [],
+                                                                   "unsupported": [], "held": []})
+    one_read()
+    assert viewer.dash.goals_every == D.GOALS_EVERY

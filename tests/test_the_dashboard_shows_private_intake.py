@@ -149,13 +149,13 @@ def test_a_hostile_question_is_drawn_as_text_at_every_size(hub):
 
 def test_an_older_hub_draws_nothing_and_is_not_asked_again(hub, monkeypatch):
     """A hub without intake routes answers 404: nothing drawn, and no further polls."""
-    from collab.client import hub_client
+    from collab.client import light_http
     calls = []
 
-    def no_routes(self, path, **kw):
+    def no_routes(profile, path, **kw):
         calls.append(path)
-        raise hub_client.HubError("intakes failed (404): Not Found")
-    monkeypatch.setattr(hub_client.HubClient, "_bounded_get", no_routes)
+        raise light_http.LightError("failed (404): Not Found", 404)
+    monkeypatch.setattr(light_http, "get_json", no_routes)
     viewer = _viewer(hub, "dave")
     drawn = _polled(viewer)
     assert "team request" not in drawn and "asks:" not in drawn and viewer.dash.intakes_gone

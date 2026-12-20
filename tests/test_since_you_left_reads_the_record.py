@@ -111,11 +111,11 @@ def test_a_first_visit_draws_no_record_since_the_beginning(hub):
 
 
 def test_an_older_or_silent_hub_is_said_as_not_read_never_as_nothing(hub, monkeypatch):
-    from collab.client import hub_client
+    from collab.client import light_http
     ann = hub["profile"]("ann")
     memory_cli.mark_visit(ann, 1)
-    monkeypatch.setattr(hub_client.HubClient, "memory_summary",
-                        lambda self, scope="session": (_ for _ in ()).throw(hub_client.HubError("summary failed (404)")))
+    monkeypatch.setattr(light_http, "get_json", lambda *a, **k: (_ for _ in ()).throw(
+        light_http.LightError("failed (404): Not Found", 404)))
     assert S.fetch_record(ann) is None
     lines = [t for t, _ in S.render(_ctx(S.Recap(1, None, {"messages": 2}, record_failed=True)), 80, 20)]
     assert "on the session's record: not read (hub did not answer)" in lines, lines
@@ -174,12 +174,11 @@ def test_a_hostile_complete_to_seq_moves_the_mark_no_further_than_the_head_this_
         hub, monkeypatch):
     """A3: a hub answering complete_to_seq 10**12 put the mark there, and every later visit
     asked past the record. Capped at the roster snapshot's committed head."""
-    from collab.client import hub_client
+    from collab.client import light_http
     ann = hub["profile"]("ann")
     memory_cli.mark_visit(ann, 3)
     (ann.dir / "snapshot.json").write_text('{"seq": 40}')
-    monkeypatch.setattr(hub_client.HubClient, "memory_summary",
-                        lambda self, scope="session": {"counts": {}, "complete_to_seq": 10 ** 12})
+    monkeypatch.setattr(light_http, "get_json", lambda *a, **k: {"counts": {}, "complete_to_seq": 10 ** 12})
     found = S.fetch_record(ann)
     assert found["to"] == 40, found
     S.close_record(ann, S.Recap(1, None, {}, record={}, record_from=found["from"], record_to=found["to"]))

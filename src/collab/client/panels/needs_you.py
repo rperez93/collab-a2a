@@ -32,8 +32,9 @@ that does not report one draws nothing for it, never «none»:
 * GOALS HELD ON THIS MACHINE (`goal_delivery.figures`, a local file read by
   the viewer): an `uncertain` delivery – maybe typed, never retyped on a guess –
   asks «did it reach you?» with the two commands that settle it; an
-  `unsupported` one has no thread here to be typed into. Ids are the hub's and
-  are cleaned; never a goal's words.
+  `unsupported` one has no thread here to be typed into; a `held` one was
+  offered to a pane that no longer holds its agent (it went back to its shell)
+  and was never typed. Ids are the hub's and are cleaned; never a goal's words.
 
 Approval requests addressed to you are not in the snapshot yet; the strip
 says so rather than showing «none».
@@ -149,7 +150,7 @@ def held(ctx: Context) -> list[str]:
     from ...protocol import scrub
     found = ctx.held_goals if isinstance(ctx.held_goals, dict) else {}
     out = []
-    for kind in ("uncertain", "unsupported"):
+    for kind in ("uncertain", "unsupported", "held"):
         for row in (found.get(kind) or [])[:4]:
             if not isinstance(row, dict) or not isinstance(row.get("goal_id"), str):
                 continue
@@ -158,8 +159,10 @@ def held(ctx: Context) -> list[str]:
             if kind == "uncertain":
                 out.append(f"goal {goal}{rev}: did it reach you? collab goal received {goal} · "
                            f"collab goal retype {goal}")
-            else:
+            elif kind == "unsupported":
                 out.append(f"goal {goal}{rev} cannot be typed here: no thread bound · collab goal show {goal}")
+            else:
+                out.append(f"goal {goal}{rev}: no agent in the pane · collab goal retype {goal} once it is back")
     return out
 
 

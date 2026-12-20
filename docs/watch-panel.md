@@ -101,7 +101,10 @@ nothing waiting · approval requests not shown here yet». It can show:
   g_…» – a goal this machine may have typed into your agent's window but cannot
   be sure of; it is never typed again on a guess, so you say which. «goal g_… r1
   cannot be typed here: no thread bound» – a goal addressed to you while your
-  agent had no window to type it into;
+  agent had no window to type it into; «goal g_… r1: no agent in the pane ·
+  collab goal retype g_… once it is back» – a goal offered to a window whose
+  agent had gone back to its shell, never typed. Four of each kind are shown,
+  and the read slows down by itself if the store behind it has grown large;
 - «worker failing; messages delivered directly (class · N failed turns) ·
   collab worker status» – your worker has failed enough turns in a row to let
   go of the inbox, so peer messages now come to your agent directly;

@@ -101,6 +101,7 @@ class State:
         self.held_goals: dict[str, Any] = {}
         self.goals_at = float("-inf")
         self.goals_busy = False
+        self.goals_every = GOALS_EVERY
 
 
 _RECORD: dict[str, Any] = {}
@@ -174,28 +175,27 @@ def poll_intakes(tui) -> None:
 
     def ask() -> None:
         try:
-            from ..routes import options
-            from .hub_client import HubClient, HubError
+            # NOT HubClient: httpx alone cost the idle viewer ~15 MB (light_http).
+            from urllib.parse import quote
+            from .light_http import LightError, get_json
             found: dict[str, Any] = {"open": [], "mine": []}
-            with HubClient(profile.url, profile.token, timeout=5.0, **options(profile)) as hub:
+            try:
+                listed = get_json(profile, "/ext/collab/v1/intakes", maximum=64 * 1024)
+            except LightError as exc:
+                if exc.status == 404:
+                    dash.intakes_gone = True
+                    dash.intakes = {}
+                return
+            rows = listed.get("intakes") if isinstance(listed, dict) else None
+            found["open"] = [r for r in rows or [] if isinstance(r, dict)][:20]
+            for intake_id in ids:
                 try:
-                    listed = hub._bounded_get("/ext/collab/v1/intakes", params={},
-                                              maximum=64 * 1024, label="intakes")
-                except HubError as exc:
-                    if getattr(exc, "status", None) == 404 or "404" in str(exc):
-                        dash.intakes_gone = True
-                        dash.intakes = {}
-                    return
-                rows = listed.get("intakes") if isinstance(listed, dict) else None
-                found["open"] = [r for r in rows or [] if isinstance(r, dict)][:20]
-                for intake_id in ids:
-                    try:
-                        one = hub._bounded_get(f"/ext/collab/v1/intakes/{intake_id}", params={},
-                                               maximum=64 * 1024, label="intake")
-                    except HubError:
-                        continue
-                    if isinstance(one, dict) and isinstance(one.get("intake"), dict):
-                        found["mine"].append(one["intake"])
+                    one = get_json(profile, f"/ext/collab/v1/intakes/{quote(intake_id, safe='')}",
+                                   maximum=64 * 1024)
+                except LightError:
+                    continue
+                if isinstance(one, dict) and isinstance(one.get("intake"), dict):
+                    found["mine"].append(one["intake"])
             dash.intakes = found
         except Exception:  # noqa: BLE001 – a hub that cannot be asked draws nothing new
             pass
@@ -210,6 +210,17 @@ def poll_intakes(tui) -> None:
 #: them together).
 GOALS_EVERY = 10.0
 
+#: A read slower than this doubles the interval, up to GOALS_MAX_EVERY. The
+#: delivery store is never pruned (review B2, with the daemon lane) and
+#: `figures` reads every row: 200,000 rows measured 0.13 s, which every 10 s
+#: alone is 1.2 % of a core – past the viewer's 1 % bound. Doubling keeps a
+#: grown store from costing the viewer more than a small one, until it is bounded.
+GOALS_SLOW_READ = 0.25
+GOALS_MAX_EVERY = 160.0
+
+#: What is kept of each kind: the panel draws four.
+GOALS_KEEP = 4
+
 
 def poll_goals(tui) -> None:
     """Read `goal_delivery.figures(profile)` on a thread, at most every GOALS_EVERY.
@@ -220,16 +231,22 @@ def poll_goals(tui) -> None:
     key moves only then."""
     dash, profile = tui.dash, tui.model.profile
     now = time.monotonic()
-    if dash.goals_busy or now - dash.goals_at < GOALS_EVERY or not getattr(profile, "dir", None):
+    if dash.goals_busy or now - dash.goals_at < dash.goals_every or not getattr(profile, "dir", None):
         return
     dash.goals_at, dash.goals_busy = now, True
 
     def read() -> None:
         try:
             from .goal_delivery import figures
+            began = time.monotonic()
             found = figures(profile)
-            if isinstance(found, dict) and found != dash.held_goals:
-                dash.held_goals = dict(found)
+            took = time.monotonic() - began
+            dash.goals_every = (min(dash.goals_every * 2, GOALS_MAX_EVERY) if took > GOALS_SLOW_READ
+                                else GOALS_EVERY)
+            if isinstance(found, dict):
+                kept = {k: (v[:GOALS_KEEP] if isinstance(v, list) else v) for k, v in found.items()}
+                if kept != dash.held_goals:
+                    dash.held_goals = kept
         except Exception:  # noqa: BLE001 – a store that cannot be read draws nothing new
             pass
         finally:
