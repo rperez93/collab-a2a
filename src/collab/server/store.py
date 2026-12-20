@@ -70,7 +70,7 @@ MAX_TOMBSTONES = 200_000
 #: with nothing.
 UNCHANGED = frozenset({"noted_quietly", "already_claimed", "already_answered",
                        "already_cancelled", "already_paused", "already_running",
-                       "already_ready", "already_reported"})
+                       "already_ready", "already_reported", "replay"})
 
 
 class OperationExpired(Exception):
@@ -521,6 +521,7 @@ class Store:
             from .intake import SCHEMA as INTAKE_SCHEMA
             from .report_budget import SCHEMA as REPORT_BUDGET_SCHEMA
             from .memory import SCHEMA as MEMORY_SCHEMA
+            from .remote_launch import SCHEMA as REMOTE_LAUNCH_SCHEMA
             # A goal_revisions table from a development build before digests
             # were stored gets the column first, or the index below fails.
             if "goal_revisions" in {r[0] for r in self._db.execute(
@@ -529,7 +530,12 @@ class Store:
                 self._db.execute("ALTER TABLE goal_revisions ADD COLUMN digest TEXT NOT NULL DEFAULT ''")
             self._db.executescript(SCHEMA + skill_approval_policy.SCHEMA + GOALS_SCHEMA
                                    + INTAKE_SCHEMA + REPORT_BUDGET_SCHEMA
-                                   + MEMORY_SCHEMA)
+                                   + MEMORY_SCHEMA + REMOTE_LAUNCH_SCHEMA)
+            # WHO CARRIES A REQUEST OUT (S2.6), on its ledger row: a ledger
+            # from before it gets the column, empty, which admits nobody new.
+            if "executor_id" not in self._columns("operations"):
+                self._db.execute("ALTER TABLE operations ADD COLUMN executor_id TEXT NOT NULL"
+                                 " DEFAULT ''")
             # WAL before the migration, not after: the back-fills below are DML,
             # sqlite3 opens an implicit transaction for them, and journal_mode
             # cannot change inside one.  Run after, the pragma quietly does
@@ -1085,15 +1091,17 @@ class Store:
                 env.body = {**(env.body or {}), "outcome": {
                     k: outcome[k] for k in ("result", "goal_id", "revision", "proposal_id",
                                             "by", "stage", "policy_revision", "notice",
-                                            "intake_id", "self_refined")
+                                            "intake_id", "self_refined", "executor", "state")
                     if k in outcome}}
                 db.execute("UPDATE events SET payload=? WHERE seq=?",
                            (json.dumps(env.to_dict()), seq))
             db.execute(
                 "INSERT INTO operations (op_id, issuer_id, kind, digest, payload, seq,"
-                " machine_id, created_at, expires_at, outcome) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                " machine_id, created_at, expires_at, outcome, executor_id)"
+                " VALUES (?,?,?,?,?,?,?,?,?,?,?)",
                 (op_id, issuer_id, op["kind"], digest, "", outcome["seq"],
-                 owner.get("machine", ""), now, expires_at, json.dumps(outcome)))
+                 owner.get("machine", ""), now, expires_at, json.dumps(outcome),
+                 str(outcome.get("executor") or "")))
             return outcome
 
         return self._append_keyed(env, recorded=recorded, check=checked, remember=remember)

@@ -101,11 +101,14 @@ def test_a_status_flood_on_one_request_goes_quiet_and_its_ending_is_kept(client,
     wake = _post(client, a["token"], _wake(b["id"])).json()["operation"]
     status = lambda state: {"op_id": schema.new_op_id(), "kind": "wake.status",  # noqa: E731
                             "session": "s_test", "body": {"of": wake["op_id"], "state": state}}
-    for _ in range(BUDGET + 3):
-        assert _post(client, b["token"], status("started")).status_code == 200
+    answers = [_post(client, b["token"], status("started")) for _ in range(BUDGET + 3)]
+    assert all(r.status_code == 200 for r in answers)
+    # Forward-only (S2.6): the same state again is a REPLAY of what stands —
+    # answered, silent — so a status flood writes one event per state.
+    assert {r.json()["operation"]["result"] for r in answers[1:]} == {"replay"}
     assert _post(client, b["token"], status("joined")).status_code == 200
     states = [e["body"]["op"]["body"]["state"] for e in _events(client, a, "wake.status")]
-    assert states == ["started"] * BUDGET + ["joined"]
+    assert states == ["started", "joined"]
     live = {e["seq"] for e in client.get("/ext/collab/v1/history?limit=500", headers={
         "Collab-Protocol-Major": "2", "Collab-Version": "2.0.0",
         "Authorization": f"Bearer {a['token']}"}).json()["events"]}

@@ -213,7 +213,9 @@ def test_a_launch_naming_a_machine_that_is_not_the_requesters_is_refused(client,
           "target": {"machine": "m_elsewhere"},
           "body": {"agent_kind": "codex", "brief": "review"}}
     r = _post(client, a["token"], op)
-    assert r.status_code == 403 and _code(r) == "remote_not_enabled"
+    # S2.6: a remote launch is routed to that machine's station — and with no
+    # participant there opened to remote launches, there is nobody to route to.
+    assert r.status_code == 409 and _code(r) == "no_executor"
     local = {**op, "op_id": schema.new_op_id(), "target": {"machine": "m_here"}}
     assert _post(client, a["token"], local).status_code == 200
 

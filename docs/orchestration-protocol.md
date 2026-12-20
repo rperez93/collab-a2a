@@ -319,6 +319,33 @@ A former holder's report is kept as evidence and does not change the goal. All t
 
 The pause covers the whole session; there is no per-goal pause. From the command line: `collab pause REASON` and `collab unpause` (not `collab resume`, which reopens a kept session).
 
+## Remote launch
+
+A `launch.request` aimed at another machine names that machine (`target.machine`) and a slot. It never names a participant or a command: a launch that names a participant is refused with `launch_names_no_participant`.
+
+**Choosing who carries it out.** The hub picks the executor inside the commit. It is the one participant on that machine that is:
+- not revoked;
+- fresh: its feed is open, or it re-sent its capabilities within 15 minutes;
+- carrying `station: {"remote_launch": "ask" | "allow"}` in its capability document. The daemon that runs the machine's station publishes that only once the machine's owner has turned remote launches on; a missing field means deny.
+
+If nobody qualifies, the request is refused `no_executor`. If two qualify, it is refused `ambiguous_executor`: the hub never guesses. The executor is recorded on the request's ledger row and in its outcome (`executor`), so every reader sees who was picked.
+
+The choice is routing only. The executing station checks its own consent and limits last, and reports a refusal as `needs_local_action` or `unavailable`.
+
+**Who may report.** A request's status is reported by its issuer, by the participant a wake names, or by the recorded executor. Nobody else may report, including another participant on the same machine. An executor revoked after being picked is refused, and the issuer can still end the request, for example with `unavailable`.
+
+**State only moves forward.** Each request's state has a rank:
+
+| Rank | State |
+|---|---|
+| 0 | `requested` |
+| 1 | `reserved` |
+| 2 | `started` |
+| 3 | `uncertain` |
+| 4 | `joined`, `failed`, `unavailable` or `needs_local_action` (terminal) |
+
+A report whose rank is not above the current one is answered `replay`, with the state that stands. That covers an earlier state, the same state again, and a second terminal state after the first. A replay writes no event and changes nothing. `uncertain` may be followed by a terminal state; that is how an uncertain launch is resolved. The first terminal state wins.
+
 ## Capabilities
 
 What a participant says about itself at join, resume and reconnect, at most

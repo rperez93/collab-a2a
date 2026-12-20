@@ -190,7 +190,9 @@ def _machine(meta: dict[str, Any]) -> str:
     return value if isinstance(value, str) else ""
 
 
-def owning_machine(db, op: dict[str, Any], issuer_id: str, now: float) -> str:
+def owning_machine(db, op: dict[str, Any], issuer_id: str, now: float,
+                   chosen: dict[str, str] | None = None,
+                   connected: Any = None) -> str:
     """Refuse what M1 does not allow, inside the commit; else the owner machine.
 
     Read on the transaction's own connection, under its write lock, so a
@@ -210,6 +212,13 @@ def owning_machine(db, op: dict[str, Any], issuer_id: str, now: float) -> str:
 
     if kind in REQUESTS:
         target = op.get("target") or {}
+        if kind == "launch.request" and "participant" in target:
+            # A LAUNCH NAMES A MACHINE AND A SLOT (S2.6), never a participant:
+            # the participant it will become does not exist yet, and one that
+            # does is woken, not launched.
+            raise Refused(400, "launch_names_no_participant",
+                          "a launch names a machine (and a slot), not a participant; "
+                          "wake a participant instead")
         there = here
         if "participant" in target:
             aimed = _participant(db, target["participant"])
@@ -223,11 +232,23 @@ def owning_machine(db, op: dict[str, Any], issuer_id: str, now: float) -> str:
             # nobody meant.
             raise Refused(409, "stale_target", "the target machine is not that participant's")
         there = target.get("machine") or there
-        if not here or not there or here != there:
+        if not here or not there:
             raise Refused(403, "remote_not_enabled",
-                          "this build launches and wakes only on the requester's own "
-                          "machine" + ("" if here and there
-                                       else " — a participant here has reported no machine"))
+                          "a participant here has reported no machine")
+        if kind == "launch.request" and here != there:
+            # REMOTE LAUNCH (S2.6): the hub picks the one station on that
+            # machine its owner opened to remote launches, and records it.
+            from .remote_launch import executor
+            picked = executor(db, there, now, connected)
+        elif here != there:
+            raise Refused(403, "remote_not_enabled",
+                          "this build wakes only on the requester's own machine")
+        else:
+            # On the requester's own machine: its own station (a launch), or
+            # the participant a wake names.
+            picked = target.get("participant") or issuer_id
+        if chosen is not None:
+            chosen["executor"] = picked
         return there
 
     if kind in STATUSES:
@@ -239,9 +260,8 @@ def owning_machine(db, op: dict[str, Any], issuer_id: str, now: float) -> str:
             raise Refused(410, "expired", f"{of} is too old to be reported on")
         if row is None or row["kind"] != STATUSES[kind]:
             raise Refused(404, "unknown_operation", f"no {STATUSES[kind]} {of} in this session")
-        if not here or here != row["machine_id"]:
-            raise Refused(403, "not_owner",
-                          "only the machine that owns a request reports on it")
+        executor_id = db.execute("SELECT executor_id FROM operations WHERE op_id=?",
+                                 (of,)).fetchone()["executor_id"]
         # AND ONLY A PARTY TO IT. The machine is a routing fact each client
         # reports about itself, and a status id is derived from the request's
         # id, which every participant reads on the feed. Checked by machine
@@ -259,10 +279,18 @@ def owning_machine(db, op: dict[str, Any], issuer_id: str, now: float) -> str:
             named = (request.get("target") or {}).get("participant")
         except (ValueError, AttributeError, TypeError):
             named = None            # unreadable: nobody is named, so only the issuer may report
-        if issuer_id not in (row["issuer_id"], named):
+        # The RECORDED EXECUTOR too (S2.6) — and nobody else. A revoked one is
+        # nobody (`_participant` refused it above), so its request can still
+        # end through its issuer.
+        if issuer_id not in (row["issuer_id"], named, executor_id or None):
             raise Refused(403, "not_owner",
-                          "only the participant that issued a request, or the one it names, "
-                          "reports on it")
+                          "only the participant that issued a request, the one it names, "
+                          "or the station chosen to carry it out reports on it")
+        if issuer_id != row["issuer_id"] and (not here or here != row["machine_id"]):
+            # The one carrying it out is on the machine it runs on; the issuer
+            # may say how it ended from wherever it is.
+            raise Refused(403, "not_owner",
+                          "only the machine that owns a request reports on it")
         if now > row["expires_at"] and op["body"]["state"] not in LATE_STATES:
             raise Refused(409, "expired",
                           f"{of} expired before this report; only a failure or an "
@@ -631,13 +659,26 @@ def install(app, hub, store, session_id: str, require) -> None:
             peer = await asyncio.to_thread(store.participant_by_id, peer_id)
             env.to_id, env.to = (peer.id, peer.name) if peer else (user.id, user.name)
         apply = None
-        if op["kind"] in STATUSES:
+        # WHO CARRIES IT OUT, chosen inside the commit by `owning_machine` and
+        # recorded in the outcome (and on the ledger row) for every reader.
+        chosen: dict[str, str] = {}
+        if op["kind"] in REQUESTS:
+            def apply(db):
+                return {"executor": chosen.get("executor", "")}
+        elif op["kind"] in STATUSES:
             # A STATUS FLOOD GOES QUIET after its budget, an ending never does
             # (`report_budget`).
+            from .remote_launch import advance
             from .report_budget import spend
 
             def apply(db):
-                return spend(db, op["kind"], f"op:{op['body']['of']}", op["body"]["state"])
+                # FORWARD ONLY (S2.6): an earlier state, the same one again or
+                # a second ending is a replay of what stands — no event.
+                moved = advance(db, op["body"]["of"], op["body"]["state"], user.id, now)
+                if moved["result"] == "replay":
+                    return moved
+                return {**moved, **spend(db, op["kind"], f"op:{op['body']['of']}",
+                                         op["body"]["state"])}
         elif op["kind"] in ("assignments.pause", "assignments.resume"):
             # SESSION-WIDE PAUSE (S2.11): the policy record's `paused`, the
             # writer it lacked. Who may: the matrix row — anyone in shared
@@ -703,7 +744,8 @@ def install(app, hub, store, session_id: str, require) -> None:
                 expires_at=now + op["ttl_seconds"], apply=apply,
                 check=lambda db: (store._require_policy(decided.revision),
                                   _goal_still_open(db, op),
-                                  owning_machine(db, op, user.id, now))[2])
+                                  owning_machine(db, op, user.id, now, chosen,
+                                                 hub.is_connected))[2])
         except PolicyChanged as exc:
             # Checked inside the commit: a mode change landing between the
             # permission check above and this write refuses the write.

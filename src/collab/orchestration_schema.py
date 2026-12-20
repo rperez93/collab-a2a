@@ -657,6 +657,9 @@ CAPABILITIES = record({
     "skills": record({"count": integer(0, 10_000), "rev": REVISION, "page_size": integer(1, 200)}),
     "share_threads": choice("none", "work", "excerpt"),
     "wake": choice("permitted", "needs_local_action", "none"),
+    # S2.6: published by the daemon that runs this machine's station, and only
+    # once its owner has turned remote launches on. Absent is deny.
+    "station": record({"remote_launch": choice("ask", "allow")}),
 }, ("rev", "cli"))
 
 #: The fields a version-2 diagnostic record may carry (plan 4.12). Anything
