@@ -100,8 +100,9 @@ def run(args: Any, profile: Any) -> int:
             if action == "show":
                 return _show(hub, args.goal_id if hasattr(args, "goal_id") else None,
                              names, ok, fail, dim)
+            note = ""
             if action == "set":
-                op = _from_intake(hub, args, names)
+                op, note = _from_intake(hub, args, names)
             else:
                 goal = hub._coded("GET", f"/ext/collab/v1/goals/{args.goal_id}")["goal"]
                 op = _op("goal.cancel", {"goal_id": goal["id"],
@@ -119,7 +120,10 @@ def run(args: Any, profile: Any) -> int:
     except HubError as exc:
         fail(f"no answer from the hub: {exc}; nothing was sent")
         return 1
-    return _submit(profile, op, ok, fail)
+    status = _submit(profile, op, ok, fail)
+    if note and status == 0:
+        print(dim(f"  {note}"))
+    return status
 
 
 class _Said(Exception):
@@ -147,13 +151,50 @@ def _from_intake(hub, args: Any, names: dict[str, str]) -> dict[str, Any]:
         raise _Said(f"{args.intake} is {intake.get('state')}, not ready: a goal comes from a "
                     "request its handler has marked ready (`collab intake ready`)")
     extra: dict[str, Any] = {"intake": {"id": intake["id"], "revision": intake["revision"]}}
+    note = ""
     if args.to:
         ids = [pid for pid, name in names.items() if name == args.to]
         if len(ids) != 1:
             raise _Said(f"no participant called {args.to!r} in this session")
         extra["target"] = {"participant": ids[0]}
+        # THE THREAD BOUND NOW, not whichever is bound when the goal lands.
+        # Addressed to the participant only, a goal issued to an agent that
+        # was replaced before it arrived went to the replacement — work handed
+        # to a process nobody chose. With the handle and generation published
+        # at issue time, the holder's daemon refuses a goal for a generation
+        # it no longer has (`stale_target`) and reports it.
+        bound = _binding(hub, ids[0])
+        if bound:
+            extra["target"].update({"thread": bound["handle"], "generation": bound["generation"]})
+            note = (f"addressed to {args.to}'s bound thread (generation {bound['generation']}): "
+                    "if that agent is replaced before it arrives, it is refused, not handed on")
+        else:
+            note = (f"{args.to} publishes no bound thread (an agent following by `collab listen`, "
+                    "or a wake not armed): addressed to the participant, it goes to whatever "
+                    f"{args.to} has bound when it arrives")
     # THE BRIEF, UNCHANGED: every field the request settled, nothing added.
-    return _op("goal.set", dict(intake["brief"]), **extra)
+    op = _op("goal.set", dict(intake["brief"]), **extra)
+    return op, note
+
+
+def _binding(hub, participant_id: str) -> dict[str, Any] | None:
+    """`participant_id`'s published thread binding ({handle, generation}), or
+    None. Read from the capabilities roster, which shows a binding only to a
+    reader allowed to send that participant a goal (`binding_visible`)."""
+    since, pages = 0, 0
+    while pages < 50:
+        page = hub.capabilities(since=since, limit=200)
+        for person in page.get("participants") or []:
+            if isinstance(person, dict) and person.get("id") == participant_id:
+                bound = (person.get("capabilities") or {}).get("binding")
+                if (isinstance(bound, dict) and isinstance(bound.get("handle"), str)
+                        and type(bound.get("generation")) is int):
+                    return {"handle": bound["handle"], "generation": bound["generation"]}
+                return None
+        if not page.get("next"):
+            return None
+        since, pages = page["next"], pages + 1
+    return None
 
 
 def _submit(profile: Any, op: dict[str, Any], ok, fail) -> int:
