@@ -504,3 +504,46 @@ def test_a_profile_told_nothing_is_not_checked_here(world, monkeypatch):
     monkeypatch.setattr(PROFILE, "orchestration", None, raising=False)
     state, _ = bring(world)
     assert state in launch_cli.GOING and len(world.hub.ops) == 1
+
+
+def test_start_rearms_an_agent_replaced_in_its_pane_and_says_so_once(world, monkeypatch, capsys):
+    """`collab start` is what a new agent in an old pane runs.
+
+    The wake stayed armed on the pid of the agent that had gone, so the
+    replacement could never be typed into, and its thread record moved to a
+    generation naming the dead process. The binding module decides whether to
+    re-arm and answers a sentence or nothing; this holds that `collab start`
+    asks it, with the caller's own profile, says what it answered, and that a
+    failure there never stops the start.
+    """
+    from collab import cli, config, hosttool, runtime_settings
+    from collab.client import thread_binding
+    monkeypatch.setattr(config.SessionProfile, "current", classmethod(lambda cls: PROFILE))
+    monkeypatch.setattr(cli, "_is_listening", lambda profile, status: True)
+    monkeypatch.setattr(cli, "read_status", lambda profile: {})
+    monkeypatch.setattr(hosttool, "detect", lambda *a, **k: "codex")
+    monkeypatch.setattr(runtime_settings, "get", lambda name: {"team": TEAM, "launch_profiles": {},
+                                                               "terminal_backend": "auto"}[name])
+    monkeypatch.setattr(launch_cli, "terminal_line", lambda setting: ("tmux", True, None))
+    monkeypatch.setattr(launch_cli.shutil, "which", lambda program: f"/usr/bin/{program}")
+    asked = []
+    answers = iter(["the agent in pane %7 was replaced (process 41 → 42): the wake now reaches "
+                    "the new one, thread generation 2", ""])
+
+    def rearm(profile):
+        asked.append(profile)
+        return next(answers)
+
+    monkeypatch.setattr(thread_binding, "rearm_if_replaced", rearm)
+    args = argparse.Namespace(bring=None, slot="", agent="", request="", no_tunnel=False, terminal="")
+    assert launch_cli.cmd_start(args) == 0
+    assert asked == [PROFILE]
+    assert "was replaced (process 41 → 42)" in capsys.readouterr().out
+    assert launch_cli.cmd_start(args) == 0
+    assert "was replaced" not in capsys.readouterr().out, "nothing to say the second time"
+
+    def broken(profile):
+        raise RuntimeError("tmux is gone")
+
+    monkeypatch.setattr(thread_binding, "rearm_if_replaced", broken)
+    assert launch_cli.cmd_start(args) == 0, "a fault while re-arming never stops a start"

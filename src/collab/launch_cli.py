@@ -21,6 +21,7 @@ started by the station (`client.station`), the one component allowed to.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import shutil
@@ -1024,6 +1025,19 @@ def cmd_start(args: Any, *, out: Callable[[str], None] = print) -> int:
         except LaunchBusy as busy:
             out(f"collab: {busy}")
             return 1
+    # AN AGENT REPLACED IN ITS OWN PANE IS RE-ARMED HERE, because this is the
+    # command the new agent runs. The wake stayed armed on the pid of the agent
+    # that had gone, so the replacement could never be typed into at all –
+    # every wake was refused by the pid guard – and its thread record moved to
+    # a generation that named the dead process (the whole-loop acceptance runs
+    # found both). The binding module decides whether to: only when the armed
+    # pane's process has exited, the caller is in that pane and inside the new
+    # process's tree. It answers a sentence to say once, or nothing; a failure
+    # there must never stop a start.
+    with contextlib.suppress(Exception):
+        from .client.thread_binding import rearm_if_replaced
+        if said := rearm_if_replaced(profile):
+            out(f"collab: {said}")
     kind = hosttool.detect()
     team = runtime_settings.get("team")
     line, automation, context = _terminal_or_none(
