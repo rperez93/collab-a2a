@@ -163,6 +163,9 @@ def test_2_the_handlers_question_reaches_the_requester_once_and_as_data(world):
     else; and one drawn as anything but text."""
     intake = world.facts["intake"]
     assert builder_runs(world, f"collab intake claim {intake}").startswith("0")
+    # CLAIMED, the words are the handler's to read – through `collab intake show`.
+    shown = builder_runs(world, f"collab intake show {intake}")
+    assert shown.startswith("0") and WORDS in shown, shown
     said = builder_runs(world, f'collab intake ask {intake} "which repository? {QUESTION}"')
     assert said.startswith("0"), said
     question = re.search(r"asked (\S+) on", said)
@@ -231,8 +234,11 @@ def test_3_the_answered_request_becomes_a_goal_that_says_exactly_what_was_settle
     checks = " ".join(f'--check "{c}"' for c in CHECKS)
     said = builder_runs(world, f'collab intake ready {intake} --objective "{OBJECTIVE}" {checks}')
     assert said.startswith("0") and "is ready" in said, said
+    # THE REQUESTER'S OWN ATTEMPT is refused, and the sentence says who can.
     stranger = run(world, "goal", "set", "--intake", intake, "--to", "builder")
-    assert stranger.returncode != 0 and "not_handler" in stranger.stdout + stranger.stderr, stranger.stdout
+    said = " ".join((stranger.stdout + stranger.stderr).split())
+    assert stranger.returncode != 0, said
+    assert "only the agent that handled the request commits its goal" in said, said
     done, goal = commit(world, intake)
     assert done.returncode == 0 and goal, done.stdout + done.stderr
     assert re.search(r"addressed to builder's bound thread \(generation \d+\)", done.stdout), done.stdout
