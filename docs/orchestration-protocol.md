@@ -17,7 +17,7 @@ build that is `launch.request`, `launch.status`, `wake.request`,
 `goal.verify`; the intake kinds – `intake.create`, `intake.claim`,
 `intake.clarify`, `intake.respond`, `intake.ready` and `intake.cancel`;
 `assignments.pause` and `assignments.resume`; `checkpoint.promise`; and
-`review.finding`, `followup.sent` and `recovery.attempt`. A
+`review.finding`, `followup.sent`, `recovery.attempt` and `review.assign`. A
 launch aimed at another machine goes to the one station there its owner opened
 to remote launches (below); a wake aimed at another machine is refused.
 
@@ -328,7 +328,17 @@ Several reviewers may watch one session. The hub keeps one issue per key: audien
 - **`followup.sent`.** The question is asked once per key. A second is refused `already_asked` until the evidence revision moves. Only the issue's current handler asks; anyone else is refused `issue_held`. A handler removed from the session holds nothing: the asker takes the claim at the next generation.
 - **`recovery.attempt`.** One per key, like a finding, so a vanished machine raises one recovery however many reviewers noticed.
 
-A session keeps at most 10,000 open issues; beyond that, a new one is refused `issues_full`. Who counts as a reviewer, the review loop, and the wording of questions are not the hub's.
+A session keeps at most 10,000 open issues; beyond that, a new one is refused `issues_full`.
+
+**`review.assign`**, with `{subject, reviewer, roster_generation}`, is how the hub confirms who reviews a subject:
+- An assignment computed from an older roster is refused `stale_roster`. The roster generation is `roster_rev` on `GET /capabilities`; recompute and send again.
+- The same assignment again is answered `already_assigned` and writes no event.
+- A different reviewer opens the next generation.
+- From then on, a follow-up about that subject is the current reviewer's to send. A former reviewer — a client that missed the change — is refused `not_reviewer`. It may keep checking locally, but cannot claim a new shared follow-up.
+- A reviewer removed from the session reviews nobody.
+- The confirmed reviewer may take over an issue another participant found.
+
+How assignments are computed (rendezvous hashing), the review loop, and the wording of questions are not the hub's.
 
 ### Reporting from the command line
 

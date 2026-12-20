@@ -61,6 +61,15 @@ CREATE TABLE IF NOT EXISTS issues (
 );
 CREATE INDEX IF NOT EXISTS issues_condition ON issues(audience, family, subject, condition, state);
 CREATE INDEX IF NOT EXISTS issues_open ON issues(audience, state);
+-- WHO REVIEWS WHOM (R3.2, the hub half): one current reviewer per subject, by
+-- generation, confirmed against the roster generation it was computed from.
+CREATE TABLE IF NOT EXISTS review_assignments (
+    subject           TEXT PRIMARY KEY,
+    reviewer_id       TEXT NOT NULL,
+    generation        INTEGER NOT NULL,
+    roster_generation INTEGER NOT NULL,
+    at                REAL NOT NULL
+);
 """
 
 #: Open issues per session. A review pass emits findings for real conditions
@@ -68,7 +77,57 @@ CREATE INDEX IF NOT EXISTS issues_open ON issues(audience, state);
 #: in a loop, refused rather than stored.
 MAX_OPEN_ISSUES = 10_000
 
-KINDS = frozenset({"review.finding", "followup.sent", "recovery.attempt"})
+KINDS = frozenset({"review.finding", "followup.sent", "recovery.attempt", "review.assign"})
+
+
+def roster_generation(db: sqlite3.Connection) -> int:
+    """The roster's generation: the capabilities revision, which moves on a
+    join, a removal and a capability change — what a reviewer's rendezvous
+    hashing is computed over."""
+    return int(db.execute("SELECT COALESCE(MAX(rev), 0) FROM capabilities").fetchone()[0])
+
+
+def current_reviewer(db: sqlite3.Connection, subject: str) -> str | None:
+    """The subject's assigned reviewer, if one is assigned and still a member."""
+    row = db.execute("SELECT r.reviewer_id FROM review_assignments r JOIN participants p"
+                     " ON p.id = r.reviewer_id WHERE r.subject=? AND p.revoked=0",
+                     (subject,)).fetchone()
+    return row["reviewer_id"] if row is not None else None
+
+
+def assign(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float) -> dict[str, Any]:
+    """`review.assign`: the HUB CONFIRMS a reviewer assignment computed by a
+    client from the roster at `roster_generation` (4.4 «The hub confirms each
+    assignment generation before action»). An assignment computed from an
+    older roster is refused `stale_roster` — recompute and send again — so two
+    clients that hashed different rosters cannot both win. The same assignment
+    again is `already_assigned` (no event); a different reviewer opens the
+    next generation, and from then on the earlier one's follow-ups are
+    refused: a partitioned client may keep checking locally, but cannot claim
+    new shared follow-ups."""
+    from .operations import Refused
+    body = op["body"]
+    current = roster_generation(db)
+    if int(body["roster_generation"]) != current:
+        raise Refused(409, "stale_roster",
+                      f"computed from roster generation {body['roster_generation']}; it is "
+                      f"{current} now — recompute and send again")
+    reviewer = db.execute("SELECT revoked, meta FROM participants WHERE id=?",
+                          (body["reviewer"],)).fetchone()
+    if reviewer is None or reviewer["revoked"]:
+        raise Refused(404, "unknown_reviewer", f"no participant {body['reviewer']} in this session")
+    held = db.execute("SELECT reviewer_id, generation, roster_generation FROM review_assignments"
+                      " WHERE subject=?", (body["subject"],)).fetchone()
+    if held is not None and held["reviewer_id"] == body["reviewer"]:
+        return {"result": "already_assigned", "generation": int(held["generation"]),
+                "handler": held["reviewer_id"]}
+    generation = (int(held["generation"]) if held is not None else 0) + 1
+    db.execute("INSERT INTO review_assignments (subject, reviewer_id, generation, roster_generation, at)"
+               " VALUES (?,?,?,?,?) ON CONFLICT(subject) DO UPDATE SET"
+               " reviewer_id=excluded.reviewer_id, generation=excluded.generation,"
+               " roster_generation=excluded.roster_generation, at=excluded.at",
+               (body["subject"], body["reviewer"], generation, current, now))
+    return {"result": "assigned", "generation": generation, "handler": body["reviewer"]}
 
 
 def _family(kind: str) -> str:
@@ -78,7 +137,16 @@ def _family(kind: str) -> str:
 
 def apply(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float) -> dict[str, Any]:
     from .operations import Refused
+    if op["kind"] == "review.assign":
+        return assign(db, op, issuer_id, now)
     body = op["body"]
+    assigned = current_reviewer(db, body["subject"]) if op["kind"] == "followup.sent" else None
+    if assigned is not None and assigned != issuer_id:
+        # THE SUBJECT HAS A CONFIRMED REVIEWER, and it is somebody else: a
+        # follow-up is that reviewer's to send (HR2).
+        raise Refused(409, "not_reviewer",
+                      f"{body['subject']} is reviewed by another participant now; a follow-up "
+                      "is theirs to send")
     audience, family = "session", _family(op["kind"])
     subject, condition, evidence = body["subject"], body["condition"], int(body["evidence_revision"])
     row = db.execute("SELECT * FROM issues WHERE audience=? AND family=? AND subject=? AND"
@@ -122,7 +190,11 @@ def apply(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float
                       f"{subject} was already asked about {condition} at evidence revision "
                       f"{evidence}; ask again when the evidence changes")
     generation, handler = int(row["generation"]), row["handler_id"]
-    if issuer_id != handler:
+    if issuer_id != handler and assigned == issuer_id:
+        # The confirmed reviewer takes the claim from whoever found it first.
+        generation += 1
+        handler = issuer_id
+    elif issuer_id != handler:
         holder = db.execute("SELECT revoked FROM participants WHERE id=?", (handler,)).fetchone()
         if holder is not None and not holder["revoked"]:
             raise Refused(409, "issue_held",
@@ -136,4 +208,5 @@ def apply(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float
     return {"result": "asked", "generation": generation, "handler": handler}
 
 
-__all__ = ["KINDS", "MAX_OPEN_ISSUES", "SCHEMA", "apply"]
+__all__ = ["KINDS", "MAX_OPEN_ISSUES", "SCHEMA", "apply", "assign", "current_reviewer",
+           "roster_generation"]
