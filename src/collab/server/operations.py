@@ -702,9 +702,15 @@ def install(app, hub, store, session_id: str, require) -> None:
                               "requests are refined in a session that has an orchestration mode; "
                               "this one keeps the rules it was created with")
             from . import intake as intakes
+            from .permissions import Actor, allowed
+
+            def may_handle(who: str) -> bool:
+                # WHO MAY HANDLE A REQUEST is who may commit the goal it
+                # becomes (review r3 F3): in single mode, the orchestrator.
+                return bool(allowed("goal.change", Actor(who), decided))
 
             def apply(db):
-                return intakes.apply(db, op, user.id, now)
+                return intakes.apply(db, op, user.id, now, may_handle=may_handle)
         elif op["kind"].startswith("goal."):
             # NO GOALS IN A SESSION WITHOUT A MODE. In a legacy session the
             # permission matrix answers «allowed» to everything, on purpose:

@@ -137,7 +137,8 @@ def _open_questions(db, row) -> int:
         (row["id"], row["revision"])).fetchone()[0])
 
 
-def apply(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float) -> dict[str, Any]:
+def apply(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float,
+          may_handle: Any = None) -> dict[str, Any]:
     """Apply one intake operation inside its commit; return what the outcome adds."""
     kind, body = op["kind"], op["body"]
 
@@ -180,9 +181,18 @@ def apply(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float
     handler = db.execute("SELECT revoked FROM participants WHERE id=?",
                          (row["handler_id"],)).fetchone() if row["handler_id"] else None
     gone = handler is not None and bool(handler["revoked"])
+    # A HANDLER WHO MAY NOT COMMIT holds nothing either (review r3 F3): in
+    # single mode a participant that claimed a request — before the mode
+    # changed, say — can never commit its goal, so the orchestrator may take
+    # it over, and the outcome records from whom.
+    squatted = (kind == "intake.claim" and bool(row["handler_id"]) and not gone
+                and row["handler_id"] != issuer_id and may_handle is not None
+                and not may_handle(row["handler_id"]) and may_handle(issuer_id))
+    if squatted:
+        gone = True
     candidate = (kind == "intake.claim" and (not row["handler_id"] or gone)
                  and row["state"] not in FINAL
-                 and (not row["target_id"] or row["target_id"] == issuer_id
+                 and (not row["target_id"] or row["target_id"] == issuer_id or squatted
                       or (gone and issuer_id == row["requester_id"])))
     if not party and not candidate:
         raise Refused(404, "unknown_intake", f"no intake {row['id']} of yours")
@@ -194,6 +204,10 @@ def apply(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float
 
     if kind == "intake.claim":
         _revision(row, body["intake"])
+        if may_handle is not None and not may_handle(issuer_id) and row["handler_id"] != issuer_id:
+            raise Refused(403, "not_permitted",
+                          "only a participant who may commit the goal it becomes handles a "
+                          "request; in this session that is the orchestrator")
         if row["handler_id"] and not gone:
             if row["handler_id"] == issuer_id:
                 return {"intake_id": row["id"], "revision": row["revision"],
@@ -202,7 +216,8 @@ def apply(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float
         db.execute("UPDATE intakes SET handler_id=?, state=?, updated_at=? WHERE id=?",
                    (issuer_id, "refining" if row["state"] == "received" else row["state"],
                     now, row["id"]))
-        return {"intake_id": row["id"], "revision": row["revision"], "result": "claimed"}
+        return {"intake_id": row["id"], "revision": row["revision"], "result": "claimed",
+                **({"taken_over_from": row["handler_id"]} if squatted else {})}
 
     _party(row, issuer_id)
     _revision(row, body["intake"])
