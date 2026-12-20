@@ -253,6 +253,84 @@ def acknowledge(profile: Any, row: dict[str, Any]) -> None:
         submit(profile, op)
 
 
+# --- the holder's own answer to «uncertain» ------------------------------------------
+
+class NotHeld(RuntimeError):
+    """Said to the person: nothing of theirs to decide here."""
+
+
+def _uncertain_row(profile: Any, goal_id: str, revision: int | None) -> dict[str, Any]:
+    box = Deliveries(profile.dir)
+    if not box.path.exists():
+        raise NotHeld(f"no goal delivery of yours here named {goal_id}")
+    with box._db() as db:
+        rows = [dict(r) for r in db.execute(
+            "SELECT * FROM goals WHERE goal_id=? ORDER BY revision DESC", (goal_id,))]
+    if revision is not None:
+        rows = [r for r in rows if r["revision"] == revision]
+    if not rows:
+        raise NotHeld(f"no goal delivery of yours here named {goal_id}")
+    row = rows[0]
+    if row["state"] != "uncertain":
+        raise NotHeld(f"{goal_id} revision {row['revision']} is {row['state']}, not uncertain: "
+                      "there is nothing to decide")
+    return row
+
+
+def retype(profile: Any, goal_id: str, revision: int | None = None) -> dict[str, Any]:
+    """THE HOLDER says the goal did not reach them: type it again.
+
+    Only from `uncertain`, only on the holder's own machine and profile — the
+    row exists nowhere else — and never automatically: an uncertain goal may
+    already be in the agent's thread, and only the agent can say it is not.
+    Back to `pending`; the daemon revalidates the binding and types it.
+    """
+    row = _uncertain_row(profile, goal_id, revision)
+    Deliveries(profile.dir).move(row["goal_id"], row["revision"], frm="uncertain", to="pending",
+                                 reason="the holder said it never arrived; typed again")
+    return {"goal_id": row["goal_id"], "revision": row["revision"], "state": "pending"}
+
+
+def received(profile: Any, goal_id: str, revision: int | None = None) -> dict[str, Any]:
+    """THE HOLDER says the goal did reach them: record it delivered and
+    acknowledge it (`goal.ack submitted`), so nobody types it again."""
+    row = _uncertain_row(profile, goal_id, revision)
+    Deliveries(profile.dir).move(row["goal_id"], row["revision"], frm="uncertain", to="delivered",
+                                 reason="the holder said it arrived")
+    acknowledge(profile, row)
+    return {"goal_id": row["goal_id"], "revision": row["revision"], "state": "delivered"}
+
+
+def figures(profile: Any) -> dict[str, Any]:
+    """What `collab status` and the dashboard show about goal deliveries.
+
+    Counts by state, and the goals that wait on the holder (`uncertain`) or
+    cannot be typed here (`unsupported`), by id and revision — never a goal's
+    words. Read-only: creates nothing where there is no delivery store.
+    """
+    path = Path(profile.dir) / "goal-deliveries.db"
+    empty = {"pending": 0, "delivered": 0, "uncertain": [], "unsupported": [], "refused": 0}
+    if not path.exists():
+        return empty
+    try:
+        db = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=2)
+    except sqlite3.Error:
+        return empty
+    try:
+        rows = db.execute("SELECT goal_id, revision, state FROM goals").fetchall()
+    except sqlite3.Error:
+        return empty
+    finally:
+        db.close()
+    out = dict(empty, uncertain=[], unsupported=[])
+    for goal_id, revision, state in rows:
+        if state in ("uncertain", "unsupported"):
+            out[state].append({"goal_id": goal_id, "revision": revision})
+        elif state in ("pending", "delivered", "refused"):
+            out[state] += 1
+    return out
+
+
 def report_unsupported(profile: Any, goal_id: str, revision: int) -> None:
     """`goal.progress` stage `stopped`, saying there is nowhere to type it."""
     from .intake import IntakeError, build
@@ -270,5 +348,5 @@ def listen_line(row: dict[str, Any]) -> str:
             f"`collab goal show {row['goal_id']}`; arm a tmux or codex wake to have goals typed in.")
 
 
-__all__ = ["Deliveries", "UNSUPPORTED", "acknowledge", "brief_line", "from_event", "listen_line",
-           "report_unsupported"]
+__all__ = ["Deliveries", "NotHeld", "UNSUPPORTED", "acknowledge", "brief_line", "figures",
+           "from_event", "listen_line", "received", "report_unsupported", "retype"]

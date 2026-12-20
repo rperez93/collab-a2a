@@ -454,6 +454,14 @@ def pane_holds_an_agent(target: str, runner=None, *, expect_pid: str = "",
 #: healthy wake broken for doing its job. 75 is the conventional EX_TEMPFAIL.
 TRY_AGAIN = 75
 
+#: «Nothing was sent», for a delivery that stopped BEFORE anything reached the
+#: pane or thread: no pane, a pane that does not hold the expected agent, no
+#: thread, a `codex` that is missing or would not start. Distinct from 1, which
+#: now means only that a send was attempted and failed — keystrokes may have
+#: landed. Goal delivery retries the first and holds the second (S2.5): a goal
+#: is never typed twice on a guess. 78 is EX_CONFIG: the target, not the text.
+NOT_SENT = 78
+
 
 def deliver_to_tmux(target: str, prompt_path: str, *, runner=None,
                     expect_pid: str = "", expect_command: str = "",
@@ -466,7 +474,7 @@ def deliver_to_tmux(target: str, prompt_path: str, *, runner=None,
     been misled by its own tooling about what it is looking at.
     """
     if not target:
-        return 1, "no pane to deliver to"
+        return NOT_SENT, "no pane to deliver to"
     holds, what = pane_holds_an_agent(target, runner, expect_pid=expect_pid,
                                       expect_command=expect_command)
     if not holds:
@@ -475,7 +483,7 @@ def deliver_to_tmux(target: str, prompt_path: str, *, runner=None,
         # now, is permanent and is counted.
         transient = ("copy mode" in what or "not the" in what
                      or "not an agent" in what)
-        return (TRY_AGAIN if transient else 1), what
+        return (TRY_AGAIN if transient else NOT_SENT), what
     line = (f"collab: {about} — read {prompt_path} at the next safe task boundary")
     code, said = send_keys(target, line, runner=runner)
     if code != 0:
@@ -508,16 +516,16 @@ def deliver_to_codex(target: str, prompt: str, *, runner=None) -> tuple[int, str
     passed through rather than smoothed over.
     """
     if not target:
-        return 1, "no thread to deliver to"
+        return NOT_SENT, "no thread to deliver to"
     runner = runner or subprocess.run
     try:
         done = runner(["codex", "queue", "--thread", target,
                        "--message", prompt],
                       capture_output=True, text=True, timeout=120, check=False)
     except FileNotFoundError:
-        return 1, "codex is not on PATH"
+        return NOT_SENT, "codex is not on PATH"
     except (OSError, subprocess.SubprocessError) as exc:
-        return 1, f"codex would not run ({exc})"
+        return NOT_SENT, f"codex would not run ({exc})"
     said = ((done.stderr or "") + (done.stdout or "")).strip()
     if done.returncode != 0:
         return int(done.returncode), said[:300] or "codex queue failed"

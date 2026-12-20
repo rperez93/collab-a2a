@@ -282,3 +282,86 @@ def test_report_unsupported_sends_the_stopped_progress_through_the_outbox(profil
     assert seen[0]["kind"] == "goal.progress"
     assert seen[0]["body"] == {"goal_id": "g_9", "revision": 2, "stage": "stopped",
                                "note": "unsupported: no thread a goal can be typed into"}
+
+
+# -- which failures are provably «nothing typed», and the holder's answer -----------
+
+def _real_wake(daemon, monkeypatch, exit_code):
+    """Swap the recording `_wake` for the real one, with a wake command that
+    exits `exit_code` — the adapter's own answer, through `_wake_once`."""
+    from collab.client.daemon import Daemon
+    wake.write_config(DaemonPaths(daemon.profile.dir).root, wake.WakeConfig(
+        command=[sys.executable, "-c", f"import sys; sys.stdin.read(); sys.exit({exit_code})"],
+        delivery="full", settle=0, min_gap=0))
+    monkeypatch.setattr(thread_binding, "revalidate", lambda *a: ("ok", ""))
+    for name in ("_waking_batch", "_wake_note", "_wake_activity", "_http"):
+        setattr(daemon, name, None if name != "_wake_note" else "")
+    daemon._notifying = set()
+    daemon._wake = Daemon._wake.__get__(daemon)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("exit_code, state", [
+    (wake.NOT_SENT, "pending"),        # stopped before any keystroke: sent again
+    (wake.TRY_AGAIN, "pending"),       # «not now»: sent again
+    (1, "uncertain"),                  # a send was attempted and failed: held
+    (2, "uncertain"),                  # anything else: held
+])
+async def test_only_a_delivery_that_provably_typed_nothing_is_tried_again(
+        daemon, monkeypatch, exit_code, state):
+    daemon._note_goal(_goal(daemon))
+    _real_wake(daemon, monkeypatch, exit_code)
+    assert await _turn(daemon)
+    assert goal_delivery.Deliveries(daemon.profile.dir).get("g_1", 1)["state"] == state
+
+
+@pytest.mark.asyncio
+async def test_an_uncertain_goal_waits_for_its_holder_and_is_never_retyped_on_its_own(daemon):
+    async def fails(batch, reminder):
+        daemon.typed.append(reminder)
+        daemon.waker.failed(batch)
+
+    daemon._wake = fails
+    daemon._note_goal(_goal(daemon))
+    await _turn(daemon)
+    for _ in range(3):
+        assert not await _turn(daemon)
+    assert len(daemon.typed) == 1
+    assert goal_delivery.figures(daemon.profile)["uncertain"] == [{"goal_id": "g_1", "revision": 1}]
+
+    with pytest.raises(goal_delivery.NotHeld):
+        goal_delivery.retype(daemon.profile, "g_other")
+    goal_delivery.retype(daemon.profile, "g_1")              # the holder: it never arrived
+
+    async def arrives(batch, reminder):
+        daemon.typed.append(reminder)
+        daemon.waker.succeeded(batch)
+
+    daemon._wake = arrives
+    assert await _turn(daemon) and len(daemon.typed) == 2
+    assert daemon.acked == [("g_1", 1)]
+    with pytest.raises(goal_delivery.NotHeld) as caught:
+        goal_delivery.retype(daemon.profile, "g_1")         # delivered: nothing to decide
+    assert "not uncertain" in str(caught.value)
+
+
+@pytest.mark.asyncio
+async def test_the_holder_can_say_an_uncertain_goal_did_arrive(daemon):
+    async def fails(batch, reminder):
+        daemon.typed.append(reminder)
+        daemon.waker.failed(batch)
+
+    daemon._wake = fails
+    daemon._note_goal(_goal(daemon))
+    await _turn(daemon)
+    assert goal_delivery.received(daemon.profile, "g_1")["state"] == "delivered"
+    assert daemon.acked == [("g_1", 1)]
+    figures = goal_delivery.figures(daemon.profile)
+    assert figures["uncertain"] == [] and figures["delivered"] == 1
+
+
+def test_the_figures_create_nothing_where_no_goal_was_ever_delivered(profile):
+    before = sorted(p.name for p in profile.dir.iterdir())
+    assert goal_delivery.figures(profile) == {"pending": 0, "delivered": 0, "uncertain": [],
+                                              "unsupported": [], "refused": 0}
+    assert sorted(p.name for p in profile.dir.iterdir()) == before

@@ -371,6 +371,8 @@ class Daemon:
     _intake_due: list = []
     _intake_checking: Any = None
     _intake_at: float = 0.0
+    #: What the last wake proved: arrived, not_now, not_sent or uncertain.
+    _wake_outcome: str = ""
     #: The outbox sender (S2.10): its task, and when it last looked.
     _outbox_sending: Any = None
     _outbox_at: float = 0.0
@@ -565,19 +567,29 @@ class Daemon:
         line = brief_line(row, names.get(row["issuer"], ""))
 
         async def deliver() -> None:
-            before, failures = self.waker.last_delivery, self.waker.failures
+            before = self.waker.last_delivery
+            self._wake_outcome = ""
             try:
                 await self._wake(None, line)
             finally:
-                if self.waker.last_delivery > before:
+                outcome = self._wake_outcome
+                if self.waker.last_delivery > before or outcome == "arrived":
                     box.move(row["goal_id"], row["revision"], frm="typing", to="delivered")
                     with contextlib.suppress(Exception):
                         await asyncio.to_thread(acknowledge, self.profile, row)
-                elif self.waker.failures == failures and self.waker.deferred_for > 0:
-                    box.move(row["goal_id"], row["revision"], frm="typing", to="pending")
+                elif outcome in ("not_now", "not_sent"):
+                    # PROVABLY NOTHING TYPED: «not now» (copy mode, a pager), or
+                    # stopped before any keystroke (no pane, another process in
+                    # it, no thread, no codex). Pending again; the next attempt
+                    # revalidates the binding first, so a pane that is gone for
+                    # good is refused as stale rather than retried for ever.
+                    box.move(row["goal_id"], row["revision"], frm="typing", to="pending",
+                             reason=f"not sent ({outcome}); tried again")
                 else:
                     box.move(row["goal_id"], row["revision"], frm="typing", to="uncertain",
-                             reason="the delivery did not say it arrived; held, not typed again")
+                             reason=("a send was attempted and not confirmed, or the turn was cut "
+                                     "off; held — `collab goal retype` or `collab goal received` "
+                                     "decides"))
 
         self._waking_batch = None
         self._waking = asyncio.create_task(deliver())
@@ -2473,6 +2485,7 @@ class Daemon:
             self.waker.failed(batch)
             self._wake_note = f"wake command would not start: {exc}"
             self._log_wake("would-not-start", type(exc).__name__, batch, reminder)
+            self._wake_outcome = "not_sent"
             return
         try:
             out, _ = await asyncio.wait_for(
@@ -2497,7 +2510,16 @@ class Daemon:
             self.waker.failed(batch)
             self._wake_note = f"the woken turn did not finish in {int(config.timeout)}s"
             self._log_wake("timed-out", f"{int(config.timeout)}s", batch, reminder)
+            self._wake_outcome = "uncertain"
             return
+        # WHAT THIS DELIVERY PROVES (S2.5). `arrived`; `not_now` and `not_sent`
+        # — nothing reached the pane or thread, so a goal may be sent again;
+        # `uncertain` — a send was attempted or the turn was cut off, and a
+        # goal is then held rather than typed a second time.
+        self._wake_outcome = ("arrived" if proc.returncode == 0
+                              else "not_now" if proc.returncode == wake.TRY_AGAIN
+                              else "not_sent" if proc.returncode == wake.NOT_SENT
+                              else "uncertain")
         if proc.returncode == 0:
             self.waker.succeeded(batch)
             self._log_wake("delivered", "", batch, reminder)
