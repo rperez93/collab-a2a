@@ -230,3 +230,18 @@ def test_an_unrelated_op_withdraws_nothing(tmp_path):
     box = operations.Outbox(tmp_path)
     box.enqueue(op(1))
     assert box.enqueue(op(2))["withdrawn"] == []
+
+
+def test_the_same_id_with_other_content_while_queued_is_refused_and_replaces_nothing(tmp_path):
+    """C18: `--request <id>` repeated with a CHANGED body while the first was
+    still queued: the hub recorded the OLD op and the station was handed the
+    NEW one. Refused here, as the hub would; the queued op stays as it was."""
+    box = operations.Outbox(tmp_path)
+    box.enqueue(op(pad=0))
+    changed = {**op(), "body": {"slot": "builder", "brief": "something else"}}
+    with pytest.raises(operations.OpIdReused) as caught:
+        box.enqueue(changed)
+    assert "nothing was replaced" in str(caught.value)
+    assert box.get(op()["op_id"])["op"]["body"] == {"slot": "builder"}
+    assert box.enqueue({**op(), "ttl_seconds": 120})["state"] == "queued", \
+        "a changed lifetime alone is still the same request"

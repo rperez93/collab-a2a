@@ -874,6 +874,12 @@ def request(profile: Any, op: dict[str, Any], *, station: Any = None, terminal: 
     except operations.Backpressure as full:
         submitted(op, began, "failed", error_class="rate_limit")
         return "full", f"{full}   {tag}"
+    except operations.OpIdReused as reused:
+        # SAME ID, OTHER CONTENT, STILL QUEUED (review C18): nothing is sent
+        # and nothing goes to the station — the hub would record the old op
+        # while the station ran the new one.
+        submitted(op, began, "failed", error_class="denied")
+        return "refused", f"not run: {reused}   {tag}"
     if row["state"] in operations.FINISHED:
         # `--request <id>` after the hub already answered: asked again with
         # the op as built now, so content that moved under the id is the

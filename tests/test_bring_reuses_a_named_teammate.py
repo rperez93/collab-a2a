@@ -547,3 +547,17 @@ def test_start_rearms_an_agent_replaced_in_its_pane_and_says_so_once(world, monk
 
     monkeypatch.setattr(thread_binding, "rearm_if_replaced", broken)
     assert launch_cli.cmd_start(args) == 0, "a fault while re-arming never stops a start"
+
+
+def test_a_repeated_request_id_with_other_content_while_queued_runs_nothing(world):
+    """C18, the reviewer's sequence: the first attempt got no answer and is
+    queued; `--request <id>` is repeated with a changed brief. The station used
+    to run the NEW content while the hub recorded the OLD."""
+    first = schema.new_op_id()
+    world.hub.answer = HubError("connection reset")
+    assert bring(world, request_id=first)[0] == "unanswered"
+    world.hub.answer = None
+    state, said = bring(world, request_id=first, brief="a different brief")
+    assert state == "refused" and "different content" in said and "nothing was replaced" in said
+    assert world.station.executed == []
+    assert [op["op_id"] for op in world.hub.ops] == [first], "the changed op was sent"

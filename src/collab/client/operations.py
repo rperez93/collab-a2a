@@ -73,6 +73,27 @@ FINISHED = ("recorded", "refused", "expired", "withdrawn")
 ORDERED_FAMILIES = (frozenset({"assignments.pause", "assignments.resume"}),)
 
 
+class OpIdReused(ValueError):
+    """`--request <id>` with content that differs from the op still queued
+    under that id. Nothing is replaced and nothing is sent."""
+
+    def __init__(self, op_id: str) -> None:
+        super().__init__(f"{op_id} is still waiting to reach the hub with different content; "
+                         "nothing was replaced. Repeat it unchanged, or make a new request "
+                         "without --request")
+        self.op_id = op_id
+
+
+def _same_request(old: dict[str, Any], new: dict[str, Any]) -> bool:
+    """The hub's own retry test (`orchestration_schema.digest`, ttl left out);
+    for an op the schema would not take, its exact JSON."""
+    from .. import orchestration_schema as schema
+    try:
+        return schema.digest(old) == schema.digest(new)
+    except schema.Invalid:
+        return json.dumps(old, sort_keys=True) == json.dumps(new, sort_keys=True)
+
+
 def _family(kind: str) -> frozenset | None:
     return next((f for f in ORDERED_FAMILIES if kind in f), None)
 
@@ -163,7 +184,15 @@ class Outbox:
             self._prune(db, now)
             row = db.execute("SELECT * FROM ops WHERE op_id=?", (op["op_id"],)).fetchone()
             if row is not None:
-                return {**self._row(db, op["op_id"]), "withdrawn": []}
+                existing = self._row(db, op["op_id"])
+                if existing["state"] == "queued" and not _same_request(existing["op"], op):
+                    # SAME ID, OTHER CONTENT, NOT YET ANSWERED (review C18).
+                    # Returning the queued row let the command hand the station
+                    # the NEW content while the hub recorded the OLD one: the
+                    # station ran what the hub never recorded. Refused here, as
+                    # the hub would (`op_id_reused`); the queued op is untouched.
+                    raise OpIdReused(op["op_id"])
+                return {**existing, "withdrawn": []}
             count, size, oldest, deferred = db.execute(
                 "SELECT COUNT(*), COALESCE(SUM(size),0), MIN(queued_at), MAX(deferred_until) "
                 "FROM ops WHERE state='queued'").fetchone()
@@ -402,5 +431,5 @@ def send(outbox: Outbox, op_id: str, hub: Any) -> dict[str, Any]:
     return {"state": "recorded", **answer}
 
 
-__all__ = ["Backpressure", "Outbox", "send", "MAX_QUEUED", "MAX_QUEUED_BYTES", "KEEP_FINISHED",
+__all__ = ["Backpressure", "OpIdReused", "Outbox", "send", "MAX_QUEUED", "MAX_QUEUED_BYTES", "KEEP_FINISHED",
            "LEASE", "FINISHED", "ask_again", "backoff", "submit"]
