@@ -178,6 +178,61 @@ def test_a_wake_on_a_live_agent_is_left_alone(pane, profile, tmp_path):
     assert _armed(profile) == before
 
 
+def _wrapper(tmp_path, name: str, runs: str) -> Path:
+    """A shell script called `name` that runs the real agent as `runs`."""
+    real = tmp_path / "real"
+    real.mkdir(exist_ok=True)
+    binary = real / runs
+    if not binary.exists():
+        binary.symlink_to(sys.executable)
+    script = tmp_path / "wrap" / name
+    script.parent.mkdir(exist_ok=True)
+    script.write_text(f'#!/bin/sh\n{binary} "$@"\n')
+    script.chmod(0o755)
+    return script
+
+
+def test_a_wrapper_script_named_like_an_agent_does_not_get_the_shell_armed(pane, profile, tmp_path):
+    """Found when the first fix was re-read. Real installs wrap their agent in
+    a shell script: `claude` is a script (comm «claude», argv[0] the shell)
+    that runs the real binary under a versioned name. The walk recognised the
+    script as the agent by its comm and then armed by argv[0] – the shell's
+    name – against a pane showing that same shell: the pane's own interactive
+    shell was armed, and once the wrapper exited delivery passed straight into
+    its prompt. Nothing may be armed, why is said, and the pane's shell is not
+    a place delivery will accept."""
+    script = _wrapper(tmp_path, "claude", "claude-9.9.9-linux")
+    _arm(profile, pane, _dead_pid(), "claude")
+    before = _armed(profile)
+    out = tmp_path / "wrapped.json"
+    caller = f"{sys.executable} {tmp_path / 'caller.py'} {tmp_path / 'profile.json'} {out}"
+    pane.type(f"{script} {tmp_path / 'agent.py'} {caller}")
+    deadline = time.monotonic() + 20
+    while not out.exists():
+        assert time.monotonic() < deadline, "the caller never answered"
+        time.sleep(0.05)
+    said = json.loads(out.read_text())["said"]
+    armed = _armed(profile)
+    assert armed == before, f"the wake moved: {armed} ({said})"
+    assert armed["command"] not in ("sh", "bash", "dash", "zsh")
+    assert "NOT re-armed" in said, said
+    holds, what = wake.pane_holds_an_agent(pane.id, pane.runner, expect_pid=str(pane.pid),
+                                           expect_command="sh")
+    # whatever tmux says of the pane, the wake on disk does not name its shell
+    assert (str(armed["pid"]), armed["command"]) != (str(pane.pid), "sh"), (holds, what)
+
+
+def test_a_runtime_in_front_is_not_armed_by_name_and_a_wake_set_on_one_is_left_alone(
+        pane, profile, tmp_path):
+    """A node-hosted agent shows as `node`. Re-arming on that name would also
+    reach a REPL or a server started in the pane afterwards; but a wake a
+    person armed on `node` with `collab wake set` is theirs and is not touched."""
+    _arm(profile, pane, pane.pid, "node")
+    before = _armed(profile)
+    assert _run(pane, tmp_path, "agent", "left") == ""
+    assert _armed(profile) == before
+
+
 @pytest.mark.parametrize("comm, argv, name", [
     ("claude", ["claude"], "claude"),
     ("node", ["node", "/usr/lib/node_modules/@openai/codex/bin/codex.js"], "codex"),

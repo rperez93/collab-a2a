@@ -207,7 +207,14 @@ def _agent_above(pane_pid: int, start: int | None = None) -> tuple[str, int, str
             return "not_inside", 0, "", passed
         parent, comm, argv = seen
         if _agent_name(comm, argv):
-            shown = os.path.basename(argv[0]) if argv else comm
+            # `comm`, NOT argv[0]: it is what tmux shows for a pane's process
+            # and what delivery's own check compares, so the agent is
+            # recognised and armed by the SAME field. Taking argv[0] here was
+            # the second fault in this function: a shebang script named
+            # `claude` has comm «claude» and argv[0] «bash», so it was
+            # recognised as the agent and then matched against a pane showing
+            # «bash» – and the pane's own interactive shell was armed.
+            shown = comm
             # Nearest first, but never past the pane: an agent ABOVE the
             # pane's process (the terminal's own launcher) is not in it.
             return ("agent", here, shown, passed) if _reaches(here, pane_pid) \
@@ -281,7 +288,10 @@ def rearm_if_replaced(profile: Any, *, pane: str | None = None, runner=None,
     if armed["adapter"] != "tmux-pane":
         return ""
     gone = not _alive(_pins(armed))
-    if not gone and _agent_name(armed["command"], [armed["command"]]):
+    # A live wake armed on an agent's name is left alone – and so is one armed
+    # on a runtime (`node`): `collab wake set` arms a node-hosted agent that
+    # way on purpose, and it is not this function's to second-guess.
+    if not gone and (armed["command"] in AGENT_CLIS or armed["command"] in _SCRIPT_HOSTS):
         return ""
     here = pane if pane is not None else os.environ.get("TMUX_PANE", "")
     if not here or here != armed["pane"]:
@@ -304,6 +314,18 @@ def rearm_if_replaced(profile: Any, *, pane: str | None = None, runner=None,
         return _said_once(profile, f"{was}; the agent here ({shown}, process {agent}) is not what "
                                    f"the pane shows in front ({what}), so a wake armed on it would "
                                    "be refused: the wake was NOT re-armed")
+    if what not in AGENT_CLIS:
+        # THE NAME DELIVERY WILL CHECK MUST ITSELF BE AN AGENT'S. The wake is
+        # armed on the pane's process and the name in front of it, and from
+        # then on anything in that pane with that name is typed into. A shell's
+        # name is the pane's own prompt once the agent exits (the wrapper-
+        # script case: goals were typed into bash); a runtime's name (`node`)
+        # is also a REPL or a server started there afterwards. `collab wake
+        # set`, run by a person looking at the pane, can still arm those.
+        return _said_once(profile, f"{was}; what the pane shows in front ({what}) is a shell or a "
+                                   "runtime, not an agent CLI by name, so the wake was NOT "
+                                   "re-armed on it. `collab wake set --agent tmux` in that pane "
+                                   "arms it deliberately")
     if int(pid) == armed["pid"] and what == armed["command"]:
         return ""
     command = wake.recipe("tmux").command(target=here, pid=str(pid), running=what,
