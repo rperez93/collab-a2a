@@ -329,6 +329,16 @@ def main() -> int:
         logger.error("could not listen on %s:%s: %s", cfg.bind, cfg.port, exc)
         return 1
 
+    # FROM HERE THIS PROCESS IS THE SESSION'S HUB (the lock and the port are
+    # its), and a stop is a stop. Until uvicorn installs its own handler —
+    # through the app's construction, the tunnel, the registry — a SIGTERM
+    # used to end the process by the default action with nothing recorded, and
+    # the host's daemon then revived a hub somebody had stopped. Recorded here
+    # and exited cleanly; the serving handler below replaces this one.
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        with contextlib.suppress(ValueError, OSError):
+            signal.signal(sig, lambda signum, frame: _stopped_while_starting(cfg))
+
     cfg.pid = os.getpid()
     # BOTH of the files this process and its children write to, capped while
     # they run. `ngrok.log` had no cap at all — ngrok's stdout, appended to for
@@ -467,6 +477,14 @@ def main() -> int:
         store.close()
         diagnostics.log("stop")
     return 0
+
+
+def _stopped_while_starting(cfg) -> None:
+    """A stop that arrived before the server was serving: record it, then go."""
+    from .server.session import update_fields
+    import time as _time
+    update_fields(cfg.dir, stopped={"at": _time.time(), "why": "signal"})
+    raise SystemExit(0)
 
 
 class _GracefulStop(BaseException):

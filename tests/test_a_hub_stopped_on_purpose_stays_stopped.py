@@ -187,3 +187,27 @@ def test_rotating_the_invite_after_a_stop_keeps_the_record(cfg, monkeypatch):
     after = HubConfig.load(cfg.session_id, cfg.home).stopped
     assert after and after["why"] == "signal", "a whole-file save erased the stopped record"
     assert _revived(cfg, monkeypatch) == []
+
+
+def test_a_hub_signalled_before_it_serves_is_recorded_as_stopped(cfg, monkeypatch):
+    """The window between holding the lock and the port, and the server
+    installing its handler: the hub's app is being built when the signal
+    lands. It used to die by the default action with nothing recorded, and
+    was revived. Driven by signalling inside `create_app`, which runs there."""
+    script = (
+        "import os, signal, time\n"
+        "real = h.create_app\n"
+        "def slow(*a, **k):\n"
+        "    os.kill(os.getpid(), signal.SIGTERM)\n"
+        "    time.sleep(5)\n"
+        "    return real(*a, **k)\n"
+        "h.create_app = slow\n")
+    program = ("import sys\nimport collab.hub_main as h\n" + script
+               + f"\nsys.argv = ['hub_main', {cfg.session_id!r}]\nsys.exit(h.main())\n")
+    child = subprocess.Popen([sys.executable, "-c", program],
+                             env={**os.environ, "COLLAB_HOME": cfg.home},
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    assert child.wait(timeout=30) == 0, "the hub did not exit cleanly on a stop while starting"
+    stopped = HubConfig.load(cfg.session_id, cfg.home).stopped
+    assert stopped and stopped["why"] == "signal"
+    assert _revived(cfg, monkeypatch) == []
