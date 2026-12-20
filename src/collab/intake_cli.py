@@ -27,6 +27,13 @@ def run(args: Any, profile: Any) -> int:
         if action == "new":
             target = _participant(profile, args.to) if getattr(args, "to", None) else ""
             done = intake.create(profile, args.text, to=target)
+            if done.get("result") == "already_sent":
+                # THE SAME WORDS, STILL OPEN (F9): not a second request.
+                ok(f"already sent as {done['id']} (revision {done['revision']}"
+                   f"{', ' + done['state'] if done.get('state') else ''}) – nothing new was sent")
+                print(dim(f"  `collab intake show {done['id']}` shows where it is; "
+                          f"`collab intake cancel {done['id']}` withdraws it"))
+                return 0
             ok(f"request {done['id']} recorded (revision {done['revision']})")
             print(dim("  the agent that handles it may ask you questions; "
                       "`collab intake show " + done["id"] + "` shows them"))

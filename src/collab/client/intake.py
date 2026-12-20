@@ -149,6 +149,11 @@ def _ref(profile: Any, intake_id: str) -> dict[str, Any]:
     return {"id": row["id"], "revision": int(row["revision"])}
 
 
+#: A request in one of these is over: the same words again are a NEW request.
+#: `gone` is the hub no longer showing it to us; `refused`, never recorded.
+CLOSED = ("committed", "cancelled", "gone", "refused", "expired")
+
+
 def create(profile: Any, text: str, *, to: str = "", supersedes: dict[str, Any] | None = None,
            reply_room: str = "") -> dict[str, Any]:
     """A new request (or a new revision of one, with `supersedes`)."""
@@ -159,12 +164,31 @@ def create(profile: Any, text: str, *, to: str = "", supersedes: dict[str, Any] 
     import hashlib
     from .operations import Outbox
     asked = hashlib.sha256(json.dumps([text, to, supersedes, reply_room]).encode()).hexdigest()[:24]
-    retry = next((k for k, row in known(profile).items()
-                  if row.get("asked") == asked and row.get("state") == "queued" and row.get("op_id")),
-                 None)
-    queued = Outbox(profile.dir).get(known(profile)[retry]["op_id"]) if retry else None
-    if queued is not None and queued["state"] == "queued":
-        intake_id, op = retry, queued["op"]
+    rows = known(profile)
+    # WHILE IT IS OPEN, NOT ONLY WHILE IT IS QUEUED (F9). Once the hub had
+    # recorded it the digest no longer matched a queued row, and the same
+    # command typed again – by a person who did not see the first answer –
+    # made a second request for the same thing.
+    same = next((k for k, row in reversed(list(rows.items()))
+                 if row.get("asked") == asked and row.get("state") not in CLOSED), None)
+    queued = Outbox(profile.dir).get(rows[same]["op_id"]) if same and rows[same].get("op_id") else None
+    if same and queued is not None and queued["state"] in ("refused", "withdrawn") or (
+            same and queued is not None and queued["state"] == "expired"
+            and queued["answer"].get("code") != "expired_unanswered"):
+        # NEVER RECORDED: over. The same words now are a new request.
+        remember(profile, same, state="refused")
+        same = None
+    if same and not (queued is not None and queued["state"] == "queued"):
+        # RECORDED – or sent and never answered, which may have been: it is
+        # that request, said as such. Recorded by the listener with nobody
+        # in front of it, the row here still said «queued»; now it does not.
+        if rows[same].get("state") == "queued":
+            remember(profile, same, state="received")
+        return {"id": same, "revision": int(rows[same].get("revision") or 1),
+                "result": "already_sent",
+                "state": "received" if rows[same].get("state") == "queued" else str(rows[same].get("state") or "")}
+    if same:
+        intake_id, op = same, queued["op"]
     else:
         intake_id = supersedes["id"] if supersedes else new_id()
         body: dict[str, Any] = {"id": intake_id, "text": text}

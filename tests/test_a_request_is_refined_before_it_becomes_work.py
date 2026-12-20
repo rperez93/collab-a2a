@@ -336,3 +336,71 @@ def test_an_id_from_the_hub_that_is_not_an_id_never_reaches_a_line():
     assert lines and all("\x1b" not in line and "\n" not in line for line in lines)
     assert all("Collab intake ? (revision 1)" in line for line in lines)
     assert len(lines) == 1, "a question with a malformed id was shown"
+
+
+# -- F9: the same words while the request is open are that request -----------------
+
+def test_the_same_request_again_while_it_is_open_is_said_already_sent_not_made_twice(pair):
+    """F9: the digest matched only a row still QUEUED. Once the hub had
+    recorded the request, the same command again – a person who missed the
+    first answer – made a second request for the same thing."""
+    ann, hal = pair["ann"], pair["hal"]
+    made = intake.create(ann, "rename the flag", to=hal.participant_id)
+    again = intake.create(ann, "rename the flag", to=hal.participant_id)
+    assert again["result"] == "already_sent" and again["id"] == made["id"]
+    assert len(intake.known(ann)) == 1
+    intake.claim(hal, made["id"])
+    intake.cancel(ann, made["id"])
+    fresh = intake.create(ann, "rename the flag", to=hal.participant_id)
+    assert fresh["id"] != made["id"] and fresh["result"] != "already_sent", \
+        "a closed request still swallowed the same words"
+
+
+def test_a_request_the_listener_recorded_is_already_sent_and_its_row_moves_on(pair, monkeypatch):
+    """F9: queued with no answer, then recorded by the daemon with nobody in
+    front of it – the row here still said «queued» and the outbox «recorded»,
+    and the same words made a new request."""
+    from collab.client import operations as ops
+    ann, hal = pair["ann"], pair["hal"]
+    real_send = ops.send
+    monkeypatch.setattr(ops, "send", lambda box, op_id, hub, **k: (
+        box.unanswered(op_id) or {"state": "queued", "reason": "no_answer", "error": "HubError"}))
+    with pytest.raises(intake.IntakeError):
+        intake.create(ann, "split the module", to=hal.participant_id)
+    queued_id = next(iter(intake.known(ann)))
+    monkeypatch.setattr(ops, "send", real_send)
+    from collab.client.hub_client import HubClient
+    box = ops.Outbox(ann.dir)
+    with HubClient(ann.url, ann.token) as hub:
+        assert ops.send(box, box.due(now=1e12)[0], hub, background=True)["state"] == "recorded"
+    again = intake.create(ann, "split the module", to=hal.participant_id)
+    assert again == {"id": queued_id, "revision": 1, "result": "already_sent", "state": "received"}
+    assert intake.known(ann)[queued_id]["state"] == "received"
+
+
+def test_a_request_the_hub_refused_leaves_the_same_words_free_to_ask_again(pair, monkeypatch):
+    from collab.client import operations as ops
+    from collab.client.hub_client import OpRefused
+    ann, hal = pair["ann"], pair["hal"]
+
+    class Refusing:
+        def __init__(self, *a, **k):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def submit_op(self, op):
+            raise OpRefused(403, "denied", "not now")
+
+    monkeypatch.setattr("collab.client.hub_client.HubClient", Refusing)
+    with pytest.raises(intake.IntakeError):
+        intake.create(ann, "drop the cache", to=hal.participant_id)
+    first = next(iter(intake.known(ann)))
+    monkeypatch.undo()
+    again = intake.create(ann, "drop the cache", to=hal.participant_id)
+    assert again["id"] != first and again.get("result") != "already_sent"
+    assert ops.Outbox(ann.dir).get(intake.known(ann)[first]["op_id"])["state"] == "refused"
