@@ -756,7 +756,7 @@ def _hub(profile: Any) -> Any:
     from .client.hub_client import HubClient
     from .routes import options
 
-    return HubClient(profile.url, profile.token, **options(profile))
+    return HubClient(profile.url, profile.token, session=getattr(profile, "session_id", ""), **options(profile))
 
 
 def _session_policy(profile: Any) -> dict[str, Any] | None:
@@ -936,7 +936,9 @@ def request(profile: Any, op: dict[str, Any], *, station: Any = None, terminal: 
         # hub gives a definite answer — so telling the person to repeat it was
         # asking them to do by hand what is already being done. What they can
         # usefully do is ASK how it ended; the same id is how.
-        return "unanswered", (f"no answer from the hub ({outcome.get('error') or 'held'}) – it stays queued "
+        why = outcome.get("detail") if outcome.get("error") == "WrongSession" else ""
+        return "unanswered", ((f"{why} – it stays queued " if why else
+                               f"no answer from the hub ({outcome.get('error') or 'held'}) – it stays queued ") +
                               f"on this machine and the listener sends it again, under the same id, until "
                               f"the hub answers; `--request {op['op_id']}` asks how it ended (the same id "
                               f"never starts anything twice)")
@@ -1080,7 +1082,7 @@ def cmd_start(args: Any, *, out: Callable[[str], None] = print) -> int:
         if mine is not None:
             notes.append(_adopt(profile, mine["slot"], context))
     plan = build_plan(directory=Path.cwd(), team=team, profiles=runtime_settings.get("launch_profiles"),
-                      expected=[], terminal=line, automation=automation, session=profile.session_id,
+                      expected=[], terminal=line, automation=automation, session=getattr(profile, "session_id", ""),
                       live=True, running=running, caller_slot=mine["slot"] if mine else "")
     failed = start_slots(profile, [slot.slot for slot in plan.starting], context,
                          wait=FOLLOW_BRIEFLY, out=out)

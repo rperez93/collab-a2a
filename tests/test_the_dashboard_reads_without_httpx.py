@@ -58,7 +58,9 @@ def _serve(answer: bytes, *, dribble: float = 0.0):
 
 
 def _profile(url):
-    return SimpleNamespace(url=url, token="t", dir=Path("/nonexistent"))
+    # No token: these one-shot servers test the transport's bounds, so the session
+    # check that precedes a bearer (L8, tested in its own file) is not asked for.
+    return SimpleNamespace(url=url, token="", dir=Path("/nonexistent"))
 
 
 def test_an_answer_over_the_bound_is_refused():

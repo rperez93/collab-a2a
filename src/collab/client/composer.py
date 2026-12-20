@@ -313,7 +313,7 @@ def send_chat(profile, text: str, *, to: str = "", to_id: str = "", room: str = 
         if client is None:
             from ..routes import options
             from .hub_client import HubClient
-            with HubClient(profile.url, profile.token, **options(profile)) as hub:
+            with HubClient(profile.url, profile.token, session=getattr(profile, "session_id", ""), **options(profile)) as hub:
                 answer = _post(hub, path, body)
         else:
             answer = _post(client, path, body)

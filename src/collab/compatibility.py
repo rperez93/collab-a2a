@@ -33,35 +33,59 @@ def header_advertisement(headers) -> dict[str, Any]:
             'version': headers.get(VERSION_HEADER)}
 
 
-async def check_host(client, base_url: str) -> None:
+async def check_host(client, base_url: str, session: str = "") -> None:
     """Bounded public preflight before a daemon exposes its authenticated client.
 
     No bearer is submitted, and redirects cannot silently move the proof to
     a different endpoint. An overall deadline also bounds dribbling responses.
+
+    With `session`, the host must also answer for that session (review L8):
+    a listener reconnecting to its saved address, after its hub moved port and
+    another session's hub took that one, would otherwise hand its bearer to
+    that hub on the first snapshot read. The cases are `HubClient`'s:
+    `/identity`, else `/health`, else (an older hub naming no session) proceed.
     """
     import asyncio
     import json
     from .protocol import EXT_PREFIX
 
-    async def read():
-        async with client.stream('GET', base_url.rstrip('/') + EXT_PREFIX + '/compatibility',
+    async def fetch(path, maximum):
+        async with client.stream('GET', base_url.rstrip('/') + EXT_PREFIX + path,
                 headers=request_headers(extra={'Accept-Encoding': 'identity'}),
                 timeout=5, follow_redirects=False) as response:
             if response.status_code != 200:
-                raise RuntimeError('host compatibility check failed; upgrade host and guest to stable Collab 2.x and restart the hub')
+                return None, response.status_code
             if response.headers.get('content-encoding', 'identity') != 'identity':
-                raise RuntimeError('host sent compressed compatibility data')
+                raise RuntimeError(f'host sent compressed {path[1:]} data')
             data = bytearray()
             async for chunk in response.aiter_raw():
-                if len(data) + len(chunk) > 65536:
-                    raise RuntimeError('host compatibility response exceeds 64 KiB')
+                if len(data) + len(chunk) > maximum:
+                    raise RuntimeError(f'host {path[1:]} response exceeds {maximum // 1024} KiB')
                 data.extend(chunk)
             try:
-                peer = json.loads(data)
+                return json.loads(data), 200
             except (ValueError, UnicodeError, RecursionError) as exc:
-                raise RuntimeError('host returned invalid compatibility data') from exc
-            if reason := incompatibility(peer, role='host'):
-                raise RuntimeError(reason)
+                raise RuntimeError(f'host returned invalid {path[1:]} data') from exc
+
+    async def read():
+        peer, status = await fetch('/compatibility', 65536)
+        if status != 200:
+            raise RuntimeError('host compatibility check failed; upgrade host and guest to stable Collab 2.x and restart the hub')
+        if reason := incompatibility(peer, role='host'):
+            raise RuntimeError(reason)
+        if not session:
+            return
+        for path, maximum in (('/identity', 4096), ('/health', 256 * 1024)):
+            try:
+                answer, _ = await fetch(path, maximum)
+            except RuntimeError:
+                continue
+            named = answer.get('session_id') if isinstance(answer, dict) else None
+            if isinstance(named, str) and named:
+                if named != session:
+                    from .client.hub_client import WRONG_SESSION
+                    raise RuntimeError(WRONG_SESSION)
+                return
     await asyncio.wait_for(read(), timeout=15)
 
 

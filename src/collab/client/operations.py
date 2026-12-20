@@ -421,7 +421,7 @@ def _first_attempt(profile: Any, box: "Outbox", op: dict[str, Any], row: dict[st
     if row["state"] in FINISHED:
         return {"state": row["state"], **row["answer"]}
     try:
-        with HubClient(profile.url, profile.token, **options(profile)) as hub:
+        with HubClient(profile.url, profile.token, session=getattr(profile, "session_id", ""), **options(profile)) as hub:
             outcome = send(box, op["op_id"], hub)
     except HubError as error:
         # the client itself could not be made: nothing was sent
@@ -507,7 +507,7 @@ def send(outbox: Outbox, op_id: str, hub: Any, *, background: bool = False) -> d
     `retry_after`). An op already finished returns its row's answer; one held
     by another sender returns `{"state": "held"}`.
     """
-    from .hub_client import HubError, OpDeferred, OpRefused
+    from .hub_client import HubError, OpDeferred, OpRefused, WrongSession
     row = outbox.claim(op_id)
     if row is not None and time.time() - float(row["queued_at"]) > _lifetime(row["op"]):
         # PAST ITS LIFETIME, COUNTED FROM WHEN THE PERSON ASKED: not sent
@@ -549,6 +549,13 @@ def send(outbox: Outbox, op_id: str, hub: Any, *, background: bool = False) -> d
         outbox.settle(op_id, "refused", {"status": exc.status, "code": exc.code,
                                          "detail": str(exc.detail)[:500]}, background=background)
         return {"state": "refused", "status": exc.status, "code": exc.code, "detail": exc.detail}
+    except WrongSession as exc:
+        # NOTHING WAS SENT (L8): the saved address answers for another session,
+        # found before any bearer left. Queued, for the listener to send once
+        # it has the hub's new address – never settled «refused».
+        outbox.unanswered(op_id, may_be_recorded=False)
+        return {"state": "queued", "reason": "no_answer", "error": type(exc).__name__,
+                "detail": str(exc)}
     except HubError as exc:
         outbox.unanswered(op_id)
         return {"state": "queued", "reason": "no_answer", "error": type(exc).__name__}

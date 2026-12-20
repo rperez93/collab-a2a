@@ -28,7 +28,9 @@ def _join(base, invite, name):
 
 
 def _profile(tmp_path, base, joined, name):
-    p = SessionProfile(session_id="s_caps", url=base, name=name, host_name="host",
+    # The suite hub's own session: a client checks, before its token goes, that the
+    # host answers for the session its profile names (L8).
+    p = SessionProfile(session_id="s_test", url=base, name=name, host_name="host",
                        token=joined["token"], home=str(tmp_path / name),
                        participant_id=joined["id"])
     p.save(make_current=False)

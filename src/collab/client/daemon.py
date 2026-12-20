@@ -393,7 +393,7 @@ class Daemon:
             from .intake_notices import pass_once
             names = {str(p.get("id")): str(p.get("name") or "")
                      for p in (self.snapshot or {}).get("participants", []) if isinstance(p, dict)}
-            with HubClient(self.profile.url, self.profile.token, **options(self.profile)) as hub:
+            with HubClient(self.profile.url, self.profile.token, session=getattr(self.profile, "session_id", ""), **options(self.profile)) as hub:
                 return pass_once(self.profile, hub, names)
 
         async def go() -> None:
@@ -502,7 +502,7 @@ class Daemon:
         from ..routes import options
         from .hub_client import HubClient
         from .station_forward import catch_up_from_feed
-        with HubClient(self.profile.url, self.profile.token, **options(self.profile)) as hub:
+        with HubClient(self.profile.url, self.profile.token, session=getattr(self.profile, "session_id", ""), **options(self.profile)) as hub:
             return catch_up_from_feed(self.profile, hub)
 
     def _send_outbox(self) -> None:
@@ -530,7 +530,7 @@ class Daemon:
             due = box.due()
             if not due:
                 return 0
-            with HubClient(self.profile.url, self.profile.token, **options(self.profile)) as hub:
+            with HubClient(self.profile.url, self.profile.token, session=getattr(self.profile, "session_id", ""), **options(self.profile)) as hub:
                 for op_id in due:
                     outcome = send(box, op_id, hub, background=True)
                     if outcome.get("reason") in ("no_answer", "deferred"):
@@ -3964,7 +3964,8 @@ class Daemon:
                         **routes.options(self.profile)) as client:
                     # Persisted v1 profiles skip /join entirely. Check the
                     # running host before heartbeat/worker code can use a token.
-                    await check_host(client, self.profile.url)
+                    await check_host(client, self.profile.url,
+                                     getattr(self.profile, "session_id", "") or "")
                     self._http = client
                     self._route_changed = asyncio.Event()
                     await self._refresh_snapshot(client)

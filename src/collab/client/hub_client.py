@@ -90,11 +90,41 @@ MAX_OP_RESPONSE = 64 * 1024
 OP_DEADLINE = 15.0
 
 
+#: Said when the saved address answers for another session (review L8). Never
+#: names that session: its id is not this person's to learn.
+WRONG_SESSION = ("the saved address now answers for another session – waiting for "
+                 "the listener to find the hub")
+
+
+class WrongSession(HubError):
+    """The host at the saved address answers for ANOTHER session (L8).
+
+    A session's hub restarts on a new port; until the listener rewrites
+    `profile.url`, commands read the old one – and if another session's hub
+    has taken that port, it passes `/compatibility` (which names no session)
+    and would be handed this session's bearer. Measured by the daemon lane:
+    an outbox op sent so came back 401 «invalid or revoked token» and was
+    SETTLED refused, «not run», though the right hub never saw it.
+
+    So this is «no answer», not a refusal: a `HubError`, which every outbox
+    sender already treats as «keep it queued, send the same op again» – and
+    it is raised before any request carrying `Authorization` is made."""
+
+    def __init__(self) -> None:
+        super().__init__(WRONG_SESSION)
+
+
 class HubClient:
     def __init__(self, base_url: str, token: str | None = None,
-                 *, timeout: float = DEFAULT_TIMEOUT, verify=True) -> None:
+                 *, timeout: float = DEFAULT_TIMEOUT, verify=True, session: str = "") -> None:
+        """`session` is the session this client expects to be talking to – the
+        profile's `session_id`. Given, no bearer is sent until the host has
+        said, without credentials, that it answers for that session (L8).
+        Left empty – join, discovery, the route probe, which do not yet know
+        or do not send a token – the client behaves as it always has."""
         self.base_url = base_url.rstrip("/")
         self.token = token
+        self.session = str(session or "")
         self._verified_url: str | None = None
         import httpx
 
@@ -128,7 +158,39 @@ class HubClient:
             raise HubError('cannot establish host compatibility; Collab 2.0.0 or newer stable 2.x is required on both sides — upgrade/restart the host or check its address. No invite or bearer was submitted') from exc
         if reason := incompatibility(peer, role='host'):
             raise HubError(reason + '; no invite or bearer was submitted')
+        if self.session:
+            self._check_session()
         self._verified_url = self.base_url
+
+    def _check_session(self) -> None:
+        """Does the host answer for `self.session`? Asked WITHOUT credentials,
+        once per client object (cached with the compatibility check), and with
+        the same three bounds as every read here (bytes, 15 s for the whole
+        answer, 5 s between bytes).
+
+        Three cases, in order:
+        1. `/identity` answers `{session_id}` (hubs since M5.5): compared.
+        2. It does not (an older hub: 404; or 429, its rate bound of 60 a
+           minute per address): `/health`, unauthenticated on every hub and
+           carrying `session_id` since 1.x – what `cmd_resume` reads for the
+           same question. Compared if it names one.
+        3. Neither names a session, from a hub that passed `/compatibility`:
+           proceed as before this check existed – an older hub must keep
+           working. A mismatch is never inferred from a missing answer.
+        """
+        named = None
+        for path, maximum in (("/identity", 4 * 1024), ("/health", 256 * 1024)):
+            try:
+                answer = self._bounded_request("GET", f"{EXT_PREFIX}{path}", maximum=maximum,
+                                               label="session check", authenticated=False)
+            except HubError:
+                continue
+            found = answer.get("session_id") if isinstance(answer, dict) else None
+            if isinstance(found, str) and found:
+                named = found
+                break
+        if named is not None and named != self.session:
+            raise WrongSession()
 
     def _request(self, method: str, path: str, **kw: Any) -> Any:
         import httpx

@@ -129,6 +129,9 @@ def _submitted(profile: Any, op: dict[str, Any]) -> dict[str, Any]:
     if outcome.get("reason") == "deferred":
         raise IntakeError(f"not recorded yet: the hub asked to wait {outcome.get('retry_after')} s; "
                           "it stays queued on this machine and is sent again then")
+    if outcome.get("error") == "WrongSession":
+        raise IntakeError(f"{outcome.get('detail')} – it stays queued on this machine and is sent "
+                          "again; `collab intake show` says when it has landed")
     raise IntakeError("no answer from the hub yet – it stays queued on this machine and is "
                       "sent again; `collab intake show` says when it has landed")
 
@@ -138,7 +141,7 @@ def _current(profile: Any, intake_id: str) -> dict[str, Any]:
     from ..routes import options
     from .hub_client import HubClient, HubError
     try:
-        with HubClient(profile.url, profile.token, **options(profile)) as hub:
+        with HubClient(profile.url, profile.token, session=getattr(profile, "session_id", ""), **options(profile)) as hub:
             return hub.intake(intake_id)
     except HubError as exc:
         raise IntakeError(f"cannot read {intake_id} ({exc})") from None
@@ -215,7 +218,7 @@ def claim(profile: Any, intake_id: str, revision: int | None = None) -> dict[str
         from ..routes import options
         from .hub_client import HubClient, HubError
         try:
-            with HubClient(profile.url, profile.token, **options(profile)) as hub:
+            with HubClient(profile.url, profile.token, session=getattr(profile, "session_id", ""), **options(profile)) as hub:
                 listed = {r.get("id"): r for r in hub.intakes()}
         except HubError as exc:
             raise IntakeError(f"cannot list open requests ({exc})") from None
@@ -293,7 +296,7 @@ def listing(profile: Any) -> dict[str, Any]:
     from ..routes import options
     from .hub_client import HubClient, HubError
     try:
-        with HubClient(profile.url, profile.token, **options(profile)) as hub:
+        with HubClient(profile.url, profile.token, session=getattr(profile, "session_id", ""), **options(profile)) as hub:
             open_rows = hub.intakes()
     except HubError as exc:
         raise IntakeError(f"cannot list open requests ({exc})") from None

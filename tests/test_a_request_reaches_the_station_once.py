@@ -15,6 +15,7 @@ import asyncio
 import threading
 import time
 
+import httpx
 import pytest
 
 from collab import orchestration_schema as schema
@@ -46,7 +47,7 @@ def hub(monkeypatch):
     seen = {"ops": [], "sent": [], "fail": 0}
 
     class FakeHub:
-        def __init__(self, url, token):
+        def __init__(self, url, token, **kw):
             pass
 
         def __enter__(self):
@@ -238,7 +239,7 @@ def _policy_hub(monkeypatch, answers, reads):
     from collab.client.hub_client import HubError
 
     class PolicyHub:
-        def __init__(self, url, token):
+        def __init__(self, url, token, **kw):
             pass
 
         def __enter__(self):
@@ -317,7 +318,7 @@ def test_a_status_the_hub_already_holds_is_recorded_not_retried(profile, monkeyp
     calls = []
 
     class ReusedHub:
-        def __init__(self, url, token):
+        def __init__(self, url, token, **kw):
             pass
 
         def __enter__(self):
@@ -376,7 +377,10 @@ def test_a_crash_between_sending_the_brief_and_remembering_it_still_delivers_onc
                 "name": name}).json()
 
     issuer, target = join("issuer"), join("target")
-    p = SessionProfile(session_id=live_server.get("session_id", "s_live"), url=live_server["base"],
+    # The hub's own session, as it says it: a client checks, before its token goes,
+    # that the host answers for the session its profile names (L8).
+    answers_for = httpx.get(live_server["base"] + "/ext/collab/v1/identity", timeout=5).json()["session_id"]
+    p = SessionProfile(session_id=answers_for, url=live_server["base"],
                        name="issuer", host_name="h", token=issuer["token"], home=str(tmp_path / "i"),
                        participant_id=issuer["id"])
     p.save(make_current=False)
@@ -414,7 +418,7 @@ def test_the_session_policy_has_three_answers_and_unreadable_is_not_legacy(profi
     answers = {"value": HubError("slow")}
 
     class Hub:
-        def __init__(self, url, token):
+        def __init__(self, url, token, **kw):
             pass
 
         def __enter__(self):

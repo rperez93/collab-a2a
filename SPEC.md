@@ -248,7 +248,13 @@ without a compatible advertisement receives `426`, including tokens restored
 from an older hub database. Invalid credentials still receive `401`.
 Clients preflight the public host advertisement before using a saved bearer;
 daemons repeat the check on reconnection before heartbeat or stream traffic.
-The public preflight sends no bearer and does not follow redirects.
+The public preflight sends no bearer and does not follow redirects. A client
+that knows its session also asks, without credentials, which session the host
+answers for (`GET /ext/collab/v1/identity`, else `/health`'s `session_id`); a
+host answering for another session – a hub that took the port this session's
+hub left – gets no bearer, and an operation stays queued for the listener to
+send once it has the hub's new address. A host naming no session (older than
+both) is used as before.
 
 The host checks compatibility before spending an invite or creating/rebinding
 an identity. It returns HTTP `426` on refusal. The guest refuses an older or

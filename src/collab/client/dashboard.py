@@ -191,7 +191,7 @@ def poll_intakes(tui) -> None:
             for intake_id in ids:
                 try:
                     one = get_json(profile, f"/ext/collab/v1/intakes/{quote(intake_id, safe='')}",
-                                   maximum=64 * 1024)
+                                   maximum=64 * 1024, checked=True)
                 except LightError:
                     continue
                 if isinstance(one, dict) and isinstance(one.get("intake"), dict):

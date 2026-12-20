@@ -157,7 +157,7 @@ def publish(profile: Any, *, force: bool = False, hub: Any = None, **facts: Any)
     doc = {"rev": rev, **doc}
     schema.CAPABILITIES(doc, "capabilities")
     if hub is None:
-        with HubClient(profile.url, profile.token, **options(profile)) as client:
+        with HubClient(profile.url, profile.token, session=getattr(profile, "session_id", ""), **options(profile)) as client:
             answer = client.put_capabilities(doc)
     else:
         answer = hub.put_capabilities(doc)
@@ -217,7 +217,7 @@ def read_all(profile: Any, *, hub: Any = None) -> dict[str, Any]:
             since = int(page["next"])
 
     if hub is None:
-        with HubClient(profile.url, profile.token, **options(profile)) as client:
+        with HubClient(profile.url, profile.token, session=getattr(profile, "session_id", ""), **options(profile)) as client:
             pages(client)
     else:
         pages(hub)

@@ -43,8 +43,54 @@ CHUNK = 64 * 1024
 
 
 def get_json(profile: Any, path: str, *, params: dict[str, Any] | None = None, maximum: int,
-             timeout: float = 5.0, deadline: float = 15.0) -> Any:
-    """GET `path` on this profile's hub, as JSON. Raises `LightError`, never anything else."""
+             timeout: float = 5.0, deadline: float = 15.0, checked: bool = False) -> Any:
+    """GET `path` on this profile's hub, as JSON. Raises `LightError`, never anything else.
+
+    BEFORE THE TOKEN LEAVES, the host is asked – without it – whether it is a
+    compatible Collab hub and whether it answers for this profile's session
+    (`check`), as `HubClient` does (L8). `checked=True` is for the second and
+    later reads of one poll round, after its first read made that check."""
+    token = getattr(profile, "token", "") or None
+    if token and not checked:
+        check(profile, timeout=timeout, deadline=deadline)
+    return _get(profile, path, params=params, maximum=maximum, token=token,
+                timeout=timeout, deadline=deadline)
+
+
+def check(profile: Any, *, timeout: float = 5.0, deadline: float = 15.0) -> None:
+    """The host at `profile.url` is a compatible hub, answering for
+    `profile.session_id`; asked without credentials. The same three cases as
+    `HubClient._check_session`: `/identity`, else `/health`, else (an older
+    hub that names no session) proceed. A mismatch raises `LightError` with
+    `WRONG_SESSION` and never names the other session."""
+    from ..compatibility import incompatibility
+    from .hub_client import WRONG_SESSION
+    from ..protocol import EXT_PREFIX
+    try:
+        peer = _get(profile, f"{EXT_PREFIX}/compatibility", maximum=64 * 1024, token=None,
+                    timeout=timeout, deadline=deadline)
+    except LightError as exc:
+        raise LightError(f"cannot establish host compatibility; no bearer was sent ({exc})") from None
+    if reason := incompatibility(peer, role="host"):
+        raise LightError(reason + "; no bearer was sent")
+    expected = str(getattr(profile, "session_id", "") or "")
+    if not expected:
+        return
+    for path, maximum in (("/identity", 4 * 1024), ("/health", 256 * 1024)):
+        try:
+            answer = _get(profile, f"{EXT_PREFIX}{path}", maximum=maximum, token=None,
+                          timeout=timeout, deadline=deadline)
+        except LightError:
+            continue
+        named = answer.get("session_id") if isinstance(answer, dict) else None
+        if isinstance(named, str) and named:
+            if named != expected:
+                raise LightError(WRONG_SESSION)
+            return
+
+
+def _get(profile: Any, path: str, *, params: dict[str, Any] | None = None, maximum: int,
+         token: str | None, timeout: float, deadline: float) -> Any:
     from ..compatibility import request_headers
     url = str(getattr(profile, "url", "") or "").rstrip("/") + path
     if params:
@@ -65,7 +111,7 @@ def get_json(profile: Any, path: str, *, params: dict[str, Any] | None = None, m
         handlers.append(urllib.request.HTTPSHandler(context=context))
     opener = urllib.request.build_opener(*handlers)
     request = urllib.request.Request(url, headers=request_headers(
-        getattr(profile, "token", "") or None, extra={"Accept": "application/json",
+        token, extra={"Accept": "application/json",
                                                       "Accept-Encoding": "identity"}))
     until = time.monotonic() + deadline
     data = bytearray()
