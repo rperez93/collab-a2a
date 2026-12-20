@@ -193,6 +193,32 @@ def test_status_shows_what_waits_with_no_daemon_running(status_profile, capsys):
     assert payload["operations"]["queued"] == 1 and payload["operations"]["full"] is False
 
 
+def test_status_names_what_the_listener_settled_as_not_run(status_profile, capsys):
+    """A request refused or expired by the listener's own attempt happened with
+    nobody watching. `collab status` names it – with nothing queued at all,
+    which used to print no operations line – until the listen stream has said
+    it; and it still creates nothing."""
+    import json as _json
+    profile, status = status_profile
+    box = operations.Outbox(profile.dir)
+    box.enqueue(op(1))
+    box.settle(op(1)["op_id"], "refused", {"code": "paused", "detail": "the session is paused"},
+               background=True)
+    before = _tree(profile.dir)
+    status()
+    text = capsys.readouterr().out
+    line = next(ln for ln in text.splitlines() if ln.strip().startswith("operations"))
+    assert "none waiting" in line and "NOT RUN: 1" in line
+    assert f"{op(1)['op_id']} refused" in line and "collab listen" in line
+    status(json=True)
+    assert _json.loads(capsys.readouterr().out)["operations"]["not_run"] == [
+        {"op_id": op(1)["op_id"], "state": "refused"}]
+    assert _tree(profile.dir) == before, "collab status wrote into the session directory"
+    box.told(op(1)["op_id"])
+    status()
+    assert "operations" not in capsys.readouterr().out, "said once, then gone from status"
+
+
 # -- review C14/C15: an op's age, and the order of the person's intent --------------
 
 def test_an_op_queued_longer_than_its_lifetime_is_never_sent(tmp_path):

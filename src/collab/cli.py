@@ -6028,7 +6028,11 @@ def cmd_status(args: argparse.Namespace) -> int:
     with contextlib.suppress(Exception):
         from .client.operations import Outbox
         waiting = Outbox(profile.dir).figures()
-        if waiting["queued"] or waiting["full"]:
+        # `not_run`: what the listener settled in the background as refused or
+        # expired. The person who asked was not in front of that attempt, so
+        # until this line a request could be refused an hour later and the
+        # only trace was a row in a file (the review's C5).
+        if waiting["queued"] or waiting["full"] or waiting.get("not_run"):
             payload["operations"] = waiting
     # GOALS HELD ON THIS MACHINE that somebody must act on. A goal whose
     # delivery may or may not have typed something is held as «uncertain» and
@@ -6149,7 +6153,13 @@ def cmd_status(args: argparse.Namespace) -> int:
     if waiting := payload.get("operations"):
         from .client.operations import _duration
         op_line = (f"{int(waiting['queued'])} waiting to reach the hub, oldest "
-                   f"{_duration(float(waiting['oldest_age_s'] or 0))}")
+                   f"{_duration(float(waiting['oldest_age_s'] or 0))}") if waiting["queued"] \
+            else "none waiting"
+        if gone := waiting.get("not_run"):
+            op_line += (f" · NOT RUN: {len(gone)} – "
+                        + ", ".join(f"{g['op_id']} {g['state']}" for g in gone[:3])
+                        + (" …" if len(gone) > 3 else "")
+                        + " (`collab listen` says why)")
         if waiting.get("deferred_until"):
             op_line += (" · hub asked to wait until "
                         + time.strftime("%H:%M:%S", time.localtime(float(waiting["deferred_until"]))))
