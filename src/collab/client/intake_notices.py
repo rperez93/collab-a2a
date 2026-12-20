@@ -100,13 +100,19 @@ def addressed(row: dict[str, Any], names: dict[str, str]) -> tuple[str, str]:
             f"`collab intake show {intake_id}` then has its words.")
 
 
-def pass_once(profile: Any, hub: Any, names: dict[str, str]) -> list[tuple[str, str, str]]:
-    """(intake_id, key, line) for everything due now. Blocking: run on a thread."""
+def pass_once(profile: Any, hub: Any, names: dict[str, str], *,
+              deadline: float | None = None) -> list[tuple[str, str, str]]:
+    """(intake_id, key, line) for everything due now. Blocking: run on a
+    thread. `deadline` (monotonic) ends the pass between reads: each read has
+    its own bounds, and this bounds them all together."""
+    import time as clock
     from . import intake
     from .hub_client import HubError
     me = str(getattr(profile, "participant_id", "") or "")
     out: list[tuple[str, str, str]] = []
     for intake_id, local in list(intake.known(profile).items())[-PASS_MAX:]:
+        if deadline is not None and clock.monotonic() > deadline:
+            break
         notified = set(local.get("notified") or [])
         roles = set(local.get("roles") or [])
         if roles == {"candidate"}:

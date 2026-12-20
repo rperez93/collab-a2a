@@ -2311,33 +2311,61 @@ def _format_reminder(drop: dict[str, Any], as_json: bool) -> str:
 INTAKE_LISTEN = 10.0
 
 
+#: The listen stream's intake pass, OFF THE LOOP (review C9): one bounded pass
+#: on a thread at a time, its answer picked up by a later turn of the loop. It
+#: used to run inline: against a hub that accepts and says nothing, one pass
+#: over 4 intakes held the stream 25.1 s, every 10 s — no message, no reminder.
+_INTAKE_PASS: dict[str, Any] = {"thread": None, "result": None}
+
+#: The whole pass's deadline, shared by every read in it.
+INTAKE_PASS_DEADLINE = 20.0
+
+
 def _print_one_intake_line(profile, as_json: bool) -> None:
-    """The first intake line due, printed and then marked shown. Never raises
-    on the hub's account; a broken pipe leaves the line due."""
+    """The first intake line due, printed and then marked shown. Never blocks
+    the stream: the hub is read on a thread, and what it found is printed on a
+    later turn. Never raises on the hub's account."""
+    import threading as _threading
     from .client import intake, intake_notices
-    if not any(row.get("state") not in ("committed", "cancelled", "superseded")
-               for row in intake.known(profile).values()):
+    state = _INTAKE_PASS
+    worker = state["thread"]
+    if worker is not None and worker.is_alive():
         return
-    try:
-        with _client(profile) as hub:
-            due = intake_notices.pass_once(profile, hub, _roster_names(hub))
-    except Exception as exc:                                  # noqa: BLE001
+    result, state["result"], state["thread"] = state["result"], None, None
+    if isinstance(result, BaseException):
         # SAID, ONCE AN OUTAGE: with the hub down no intake line can be read,
         # and a stream that simply went quiet looked like nothing was asked.
         if not _INTAKE_HUB_DOWN:
-            _INTAKE_HUB_DOWN.append(type(exc).__name__)
+            _INTAKE_HUB_DOWN.append(type(result).__name__)
             text = ("Collab intake: requests of yours are open, but the hub cannot be reached "
-                    f"({type(exc).__name__}); their questions and answers show here once it is back.")
+                    f"({type(result).__name__}); their questions and answers show here once it is back.")
             print(json.dumps({"kind": "intake_notice", "local": True, "text": text})
                   if as_json else text, flush=True)
+    elif isinstance(result, list):
+        _INTAKE_HUB_DOWN.clear()
+        for intake_id, key, line in result:
+            shown = set((intake.known(profile).get(intake_id) or {}).get("notified") or [])
+            if key in shown:
+                continue                    # the wake path, or an earlier turn, showed it
+            print(json.dumps({"kind": "intake_notice", "local": True, "text": scrub(line)})
+                  if as_json else scrub(line), flush=True)
+            intake_notices.mark(profile, intake_id, key)
+            break                           # one a pass
+    if not any(row.get("state") not in ("committed", "cancelled", "superseded")
+               for row in intake.known(profile).values()):
         return
-    _INTAKE_HUB_DOWN.clear()
-    if not due:
-        return
-    intake_id, key, line = due[0]
-    print(json.dumps({"kind": "intake_notice", "local": True, "text": line})
-          if as_json else line, flush=True)
-    intake_notices.mark(profile, intake_id, key)
+
+    def run() -> None:
+        try:
+            with _client(profile) as hub:
+                state["result"] = intake_notices.pass_once(
+                    profile, hub, _roster_names(profile),
+                    deadline=time.monotonic() + INTAKE_PASS_DEADLINE)
+        except BaseException as exc:                          # noqa: BLE001
+            state["result"] = exc
+
+    state["thread"] = _threading.Thread(target=run, daemon=True, name="collab-listen-intake")
+    state["thread"].start()
 
 
 #: Non-empty while the hub is unreachable and that has been said on the stream.
@@ -2380,11 +2408,15 @@ def _print_unsupported_goals(profile, as_json: bool) -> None:
         box.told(row["goal_id"], row["revision"])
 
 
-def _roster_names(hub) -> dict[str, str]:
-    """participant id → name, for the line's «who asked»; empty if unreadable."""
+def _roster_names(profile) -> dict[str, str]:
+    """participant id → name, for the line's «who asked», from the daemon's
+    snapshot on disk — no network read (the roster read had no byte cap and no
+    whole-exchange deadline, review C9). Empty if there is none."""
+    from .client.daemon_files import DaemonPaths
     try:
-        people = hub.participants().get("participants") or []
-    except Exception:                                         # noqa: BLE001
+        snapshot = json.loads((DaemonPaths(profile.dir).root / "snapshot.json").read_text())
+        people = snapshot.get("participants") or []
+    except (OSError, ValueError, AttributeError):
         return {}
     return {str(p.get("id")): str(p.get("name") or "") for p in people if isinstance(p, dict)}
 
