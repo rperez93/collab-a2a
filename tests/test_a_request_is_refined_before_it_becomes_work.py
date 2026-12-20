@@ -299,3 +299,40 @@ def test_a_request_with_no_answer_keeps_its_id_and_a_retry_sends_the_same_one(pa
     again = intake.create(ann, "rename the flag", to=hal.participant_id)
     assert again["id"] == queued_id and len(intake.known(ann)) == 1
     assert ops.Outbox(ann.dir).figures()["queued"] == 0
+
+
+def test_the_poll_keeps_the_hubs_state_and_stops_asking_about_a_finished_request(pair):
+    """Review C6: the local row stayed `ready` while the hub said `committed`,
+    and the 60 s net fetched it again every minute, for ever."""
+    ann, hal = pair["ann"], pair["hal"]
+    names = {hal.participant_id: "hal"}
+    made = intake.create(ann, "split the module", to=hal.participant_id)
+    intake.claim(hal, made["id"])
+    intake.cancel(ann, made["id"])
+    _pass(ann, names)
+    assert intake.known(ann)[made["id"]]["state"] == "cancelled"
+    from collab.client.intake_notices import mark
+    mark(ann, made["id"], "cancelled")
+    asked = []
+
+    class Counting:
+        def intake(self, intake_id):
+            asked.append(intake_id)
+            raise AssertionError("a finished request was fetched again")
+
+    from collab.client.intake_notices import pass_once
+    assert pass_once(ann, Counting(), names) == [] and asked == []
+
+
+def test_an_id_from_the_hub_that_is_not_an_id_never_reaches_a_line():
+    """Review C19: an escape or a newline in a hub-supplied id reached the
+    terminal, or forged a second line. Ids are matched to the schema's shape."""
+    from collab.client.intake_notices import due
+    row = {"id": "in_1\x1b]0;pwned\x07\nrm -rf ~", "revision": 1, "requester_id": "p_a",
+           "handler_id": "p_h", "state": "awaiting_clarification",
+           "questions": [{"question_id": "q_1\x1b[2J", "question": "which?"},
+                         {"question_id": "q_2", "question": "and?"}]}
+    lines = [line for _, line in due(row, "p_a", set(), {})]
+    assert lines and all("\x1b" not in line and "\n" not in line for line in lines)
+    assert all("Collab intake ? (revision 1)" in line for line in lines)
+    assert len(lines) == 1, "a question with a malformed id was shown"

@@ -3235,7 +3235,7 @@ class Daemon:
                         self._send_outbox()
                     if time.monotonic() - self._intake_at >= INTAKE_EVERY:
                         from .intake import known as known_intakes
-                        if any(row.get("state") not in ("committed", "cancelled", "superseded")
+                        if any(row.get("state") not in ("committed", "cancelled", "superseded", "gone")
                                for row in known_intakes(self.profile).values()):
                             self._check_intakes()
                         else:

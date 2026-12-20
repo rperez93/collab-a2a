@@ -2358,7 +2358,7 @@ def _print_one_intake_line(profile, as_json: bool) -> None:
                   if as_json else scrub(line), flush=True)
             intake_notices.mark(profile, intake_id, key)
             break                           # one a pass
-    if not any(row.get("state") not in ("committed", "cancelled", "superseded")
+    if not any(row.get("state") not in ("committed", "cancelled", "superseded", "gone")
                for row in intake.known(profile).values()):
         return
 
