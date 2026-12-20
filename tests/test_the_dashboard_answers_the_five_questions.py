@@ -151,8 +151,15 @@ def test_the_five_questions_are_answerable_at_both_plan_sizes(tmp_path, size):
     assert "T2" in screen and "claude-1" in screen and "T3" in screen and "codex-1" in screen
     # 3 blocked, and waiting for me
     assert "failed" in screen and "NEEDS YOU (1)" in screen and "worker decision" in screen
-    # 4 who is communicating
-    assert "friday" in screen and "please rerun the" in screen
+    # 4 who is communicating. NOT «please rerun the» as one string: that held
+    # only while the fixture's fixed date was TODAY. From the next day the time
+    # column reads «17 dec 05:30», the text column is that much narrower, and
+    # at 80×24 the line wraps after «please» – the words were all on screen and
+    # the test failed two days after it was written. The fixture's date is in
+    # the past for good now, so this is the narrow case every run; what is
+    # asserted is who spoke, to whom, and the words either side of the wrap.
+    assert "friday" in screen and "→codex-1" in screen and "rerun the" in screen
+    assert "voided" in screen, "the other speaker's line is on screen too"
     # 5 what happened since
     assert "since" in screen.lower() and ("messages" in screen or "failed" in screen)
 
