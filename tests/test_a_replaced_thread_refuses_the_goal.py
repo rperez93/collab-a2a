@@ -155,39 +155,16 @@ def test_with_no_binding_yet_a_dead_pid_binds_nothing(profile, agent):
     assert "exited" in str(caught.value)
 
 
-def test_an_agent_replaced_in_its_own_pane_rearms_on_itself(profile, agent, monkeypatch):
-    """Review A: respawned in the same pane, the new agent's `collab start` left
-    the wake on the dead pid, so nothing could be typed to it ever again. Now
-    it re-arms on itself — a NEW generation; the old one stays refused."""
-    _arm(profile, _tmux(agent.pid, pane="%7"))
-    old = thread_binding.bind_from_wake(profile)
-    agent.kill()
-    agent.wait()
-    new = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
-    try:
-        said = thread_binding.rearm_if_replaced(profile, pane="%7", runner=_pane_runner(new.pid),
-                                                inside=lambda pid: pid == new.pid)
-        assert f"→ {new.pid}" in said and "generation 2" in said
-        bound = thread_binding.load(profile)
-        assert bound["generation"] == old["generation"] + 1 and bound["target"]["pid"] == new.pid
-        assert thread_binding.revalidate(profile, old["handle"], old["generation"])[0] == "stale_target"
-        assert thread_binding.revalidate(profile, bound["handle"], bound["generation"]) == ("ok", "")
-        assert thread_binding.rearm_if_replaced(profile, pane="%7", runner=_pane_runner(new.pid),
-                                                inside=lambda pid: True) == "", "said twice"
-    finally:
-        new.kill()
-        new.wait()
-
-
-@pytest.mark.parametrize("why", ["alive", "another_pane", "not_inside"])
+@pytest.mark.parametrize("why", ["alive", "another_pane"])
 def test_nobody_else_can_rearm_a_pane(profile, agent, why):
-    _arm(profile, _tmux(agent.pid, pane="%7"))
+    """Re-arming from a real pane, with a shell and with an agent in it, is
+    `test_a_wake_is_rearmed_only_on_an_agent.py`; these stop before tmux."""
+    _arm(profile, _tmux(agent.pid, pane="%7", command="claude"))
     thread_binding.bind_from_wake(profile)
     if why != "alive":
         agent.kill()
         agent.wait()
     said = thread_binding.rearm_if_replaced(
-        profile, pane="%8" if why == "another_pane" else "%7", runner=_pane_runner(99999),
-        inside=lambda pid: why != "not_inside")
+        profile, pane="%8" if why == "another_pane" else "%7", runner=_pane_runner(99999))
     assert said == ""
     assert thread_binding.load(profile)["generation"] == 1

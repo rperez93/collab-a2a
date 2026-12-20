@@ -30,6 +30,7 @@ says what they can do.
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import secrets
@@ -143,24 +144,113 @@ def _alive(target: dict[str, Any]) -> bool:
     return stamp_decode(target.get("stamp") or "").alive()
 
 
-def _inside(pid: int) -> bool:
-    """Does this process run inside `pid`'s process tree? (Linux /proc.)"""
-    here = os.getpid()
-    for _ in range(64):
-        if here == pid:
+#: The agent CLIs a wake may be RE-ARMED on without a person saying so.
+#: An allowlist, not «anything that is not a shell» (F1): the denylist let a
+#: `collab start` typed at a bare shell arm the wake on that shell – the next
+#: notice is then run by it as a command – and a foreground `collab start`
+#: arm it on collab's own python, which types nobody. `collab wake set` is
+#: asked by a person who can read what it printed; this is not.
+AGENT_CLIS = frozenset({"claude", "codex", "agy", "gemini", "opencode", "cursor-agent"})
+
+#: Runtimes an agent CLI may be launched under (`node …/codex.js`). The
+#: process is then named after the runtime, so the script it runs is read.
+_SCRIPT_HOSTS = frozenset({"node", "nodejs", "bun", "deno"})
+
+#: How far up the walk goes before it gives up. A pane's tree is a handful
+#: deep (shell, agent, the agent's tool shell, collab); 64 is generous and
+#: still stops on a /proc that loops.
+_WALK_LIMIT = 64
+
+
+def _process(pid: int) -> tuple[int, str, list[str]] | None:
+    """(parent pid, comm, argv) for `pid`, or None once it has gone."""
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_text()
+        comm = stat[stat.index("(") + 1:stat.rindex(")")]
+        parent = int(stat.rsplit(")", 1)[1].split()[1])
+        argv = Path(f"/proc/{pid}/cmdline").read_bytes().decode("utf-8", "replace").split("\0")
+    except (OSError, ValueError, IndexError):
+        return None
+    return parent, comm, [a for a in argv if a]
+
+
+def _agent_name(comm: str, argv: list[str]) -> str:
+    """The agent CLI this process is, or "" for anything else – a shell, an
+    interpreter running collab, an editor, a runtime running some other script."""
+    first = os.path.basename(argv[0]) if argv else ""
+    for name in (comm, first):
+        if name in AGENT_CLIS:
+            return name
+    if first in _SCRIPT_HOSTS or comm in _SCRIPT_HOSTS:
+        script = next((a for a in argv[1:] if not a.startswith("-")), "")
+        stem = os.path.basename(script).split(".", 1)[0]
+        if stem in AGENT_CLIS:
+            return stem
+        if "claude-code" in Path(script).parts or "@anthropic-ai/claude-code" in script:
+            return "claude"
+    return ""
+
+
+def _agent_above(pane_pid: int, start: int | None = None) -> tuple[str, int, str, list[str]]:
+    """Walk from this process up to the pane's: the nearest agent CLI on the
+    way, as (verdict, pid, name tmux shows for it, names passed).
+
+    verdict is "agent", "not_inside" (the walk never reached the pane's
+    process: a stranger) or "no_agent" (it did, through nothing but shells,
+    interpreters and the like – `collab start` typed at a bare shell).
+    """
+    here = os.getpid() if start is None else start
+    passed: list[str] = []
+    for _ in range(_WALK_LIMIT):
+        seen = _process(here)
+        if seen is None:
+            return "not_inside", 0, "", passed
+        parent, comm, argv = seen
+        if _agent_name(comm, argv):
+            shown = os.path.basename(argv[0]) if argv else comm
+            # Nearest first, but never past the pane: an agent ABOVE the
+            # pane's process (the terminal's own launcher) is not in it.
+            return ("agent", here, shown, passed) if _reaches(here, pane_pid) \
+                else ("not_inside", 0, "", passed)
+        passed.append(comm)
+        if here == pane_pid:
+            return "no_agent", 0, "", passed
+        if parent <= 1:
+            return "not_inside", 0, "", passed
+        here = parent
+    return "not_inside", 0, "", passed
+
+
+def _reaches(pid: int, pane_pid: int) -> bool:
+    """Is `pane_pid` `pid` itself or one of its ancestors?"""
+    for _ in range(_WALK_LIMIT):
+        if pid == pane_pid:
             return True
-        try:
-            fields = Path(f"/proc/{here}/stat").read_text().rsplit(")", 1)[1].split()
-            here = int(fields[1])
-        except (OSError, ValueError, IndexError):
+        seen = _process(pid)
+        if seen is None or seen[0] <= 1:
             return False
-        if here <= 1:
-            return False
+        pid = seen[0]
     return False
 
 
+def _said_once(profile: Any, why: str) -> str:
+    """`why`, unless the last refusal said exactly this: one start after
+    another in the same wrong place is told once, not at every start."""
+    mark = Path(profile.dir) / "rearm-refused.txt"
+    try:
+        if mark.read_text(encoding="utf-8") == why:
+            return ""
+    except OSError:
+        pass
+    try:
+        mark.write_text(why, encoding="utf-8")
+    except OSError:
+        pass
+    return why
+
+
 def rearm_if_replaced(profile: Any, *, pane: str | None = None, runner=None,
-                      inside=None) -> str:
+                      start: int | None = None) -> str:
     """An agent replaced in its own pane re-arms the wake on itself.
 
     Review A: the pane's process was replaced (tmux respawn-pane, the same
@@ -168,12 +258,17 @@ def rearm_if_replaced(profile: Any, *, pane: str | None = None, runner=None,
     left the wake on `--expect-pid <old pid>`: every later wake was refused by
     the pid guard, and nothing could be typed to the new agent at all.
 
-    Re-armed ONLY when all hold: the armed wake is a tmux pane whose process
-    has exited; the caller is IN that pane (`$TMUX_PANE`); and the caller runs
-    inside the pane's NEW process tree — so it is that pane's new agent asking,
-    not a stranger. The wake moves to the new process and command, and the
-    binding to a NEW generation: a goal addressed to the replaced agent stays
-    refused. Returns the sentence to say once, or "" when nothing changed.
+    WARRANTED when the armed wake is a tmux pane and either its process has
+    exited, or it is armed on something that is not an agent CLI (a shell, an
+    interpreter – what the first version of this function could leave behind,
+    F1). DONE only when the caller is in that pane (`$TMUX_PANE`), and the
+    walk from the caller up to the pane's process meets an agent CLI
+    (`AGENT_CLIS`) which is what the pane shows in front – so the wake is
+    armed on an agent that its own delivery check will find there. A
+    `collab start` typed at a bare shell, in the foreground or in the
+    background, meets only the shell and python: nothing is armed, and why is
+    said once. The binding moves to a NEW generation: a goal addressed to the
+    replaced agent stays refused. Returns the sentence to say, or "".
     """
     from .. import wake
     from .daemon_files import DaemonPaths
@@ -185,23 +280,40 @@ def rearm_if_replaced(profile: Any, *, pane: str | None = None, runner=None,
         return ""
     if armed["adapter"] != "tmux-pane":
         return ""
-    if _alive(_pins(armed)):
+    gone = not _alive(_pins(armed))
+    if not gone and _agent_name(armed["command"], [armed["command"]]):
         return ""
     here = pane if pane is not None else os.environ.get("TMUX_PANE", "")
     if not here or here != armed["pane"]:
         return ""
     pid, _mode, what = wake.pane_identity(here, runner)
-    if not pid or not str(pid).isdigit() or int(pid) == armed["pid"] or not what:
+    if not pid or not str(pid).isdigit() or not what:
         return ""
-    if not (inside or _inside)(int(pid)):
+    verdict, agent, shown, passed = _agent_above(int(pid), start)
+    was = (f"the agent in pane {here} has exited (process {armed['pid']})" if gone else
+           f"the wake in pane {here} is armed on {armed['command']}, which is not an agent")
+    if verdict == "not_inside":
+        return _said_once(profile, f"{was}; this is not running inside that pane's "
+                                   "process, so the wake was left as it is")
+    if verdict == "no_agent":
+        return _said_once(profile, f"{was}, and nothing between here and the pane is an agent CLI "
+                                   f"({' → '.join(reversed(passed))}): the wake was NOT re-armed. "
+                                   "Run `collab start` from the agent in that pane, or "
+                                   "`collab wake set --agent tmux` there")
+    if shown != what:
+        return _said_once(profile, f"{was}; the agent here ({shown}, process {agent}) is not what "
+                                   f"the pane shows in front ({what}), so a wake armed on it would "
+                                   "be refused: the wake was NOT re-armed")
+    if int(pid) == armed["pid"] and what == armed["command"]:
         return ""
     command = wake.recipe("tmux").command(target=here, pid=str(pid), running=what,
                                           collab=str(config.command[0]))
     wake.write_config(root, wake.WakeConfig(**{**config.to_dict(), "command": command}))
     bound = bind_from_wake(profile)
-    return (f"the agent in pane {here} was replaced (process {armed['pid']} → {pid}): the wake now "
-            f"reaches the new one, thread generation {bound['generation']}; goals addressed to "
-            "the replaced one are refused")
+    with contextlib.suppress(OSError):
+        (Path(profile.dir) / "rearm-refused.txt").unlink()
+    return (f"{was}: the wake now reaches {what} (process {pid}), thread generation "
+            f"{bound['generation']}; goals addressed to the replaced one are refused")
 
 
 def bind_from_wake(profile: Any) -> dict[str, Any]:

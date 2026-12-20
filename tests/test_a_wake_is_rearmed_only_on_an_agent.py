@@ -1,0 +1,192 @@
+"""F1: `collab start` re-arms a replaced agent's wake only on an agent CLI.
+
+The first version re-armed on whatever the pane showed in front, provided the
+caller ran somewhere inside the pane's process. A `collab start` typed at a
+bare shell therefore armed the wake on the SHELL (backgrounded: the shell is
+in front) or on collab's own python (foreground) – the next notice is run by
+the shell as a command, or typed into nobody. Now the walk from the caller up
+to the pane's process must meet a named agent CLI, and that agent must be what
+the pane shows in front.
+
+Run on a REAL private tmux server: a shell in the pane, `collab start`'s
+re-arm run from it in the foreground and in the background, and from a stand-in
+agent named `claude` (a link to this python, so /proc and tmux both call it
+claude). Nothing about the pane or the process tree is injected.
+"""
+from __future__ import annotations
+
+import json
+import os
+import secrets
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+from collab import wake
+from collab.client import thread_binding
+from collab.client.daemon_files import DaemonPaths
+from collab.config import SessionProfile
+
+pytestmark = pytest.mark.skipif(not shutil.which("tmux"), reason="needs tmux")
+
+SRC = str(Path(thread_binding.__file__).resolve().parents[2])
+
+#: What the pane runs to re-arm: `rearm_if_replaced` exactly as `collab start`
+#: calls it, with the profile rebuilt from a file and its answer written out.
+CALLER = """
+import json, sys
+from collab.config import SessionProfile
+from collab.client import thread_binding
+fields, out = json.load(open(sys.argv[1])), sys.argv[2]
+said = thread_binding.rearm_if_replaced(SessionProfile(**fields))
+open(out + ".tmp", "w").write(json.dumps({"said": said}))
+import os; os.replace(out + ".tmp", out)
+"""
+
+#: The stand-in agent: runs the caller as its own child, as an agent runs
+#: `collab start` from its tool shell, then stays in front of the pane.
+AGENT = """
+import subprocess, sys, time
+subprocess.run([sys.argv[1], *sys.argv[2:]])
+time.sleep(30)
+"""
+
+
+class Pane:
+    def __init__(self, base: Path):
+        self.socket = f"collab-f1-{os.getpid()}-{secrets.token_hex(4)}"
+        self.base = base
+        self.env = {**os.environ, "PYTHONPATH": SRC}
+        self.tmux("-f", "/dev/null", "new-session", "-d", "-s", "t", "-x", "200", "-y", "50", "sh")
+        self.id = self.tmux("display-message", "-p", "-t", "t", "#{pane_id}").strip()
+        self.pid = int(self.tmux("display-message", "-p", "-t", "t", "#{pane_pid}"))
+
+    def tmux(self, *args: str) -> str:
+        return subprocess.run(["tmux", "-L", self.socket, *args], capture_output=True, text=True,
+                              check=True, timeout=15, env=self.env).stdout
+
+    def runner(self, argv, **kw):
+        """`wake`'s own tmux calls, pointed at this private server."""
+        return subprocess.run([argv[0], "-L", self.socket, *argv[1:]], **kw)
+
+    def type(self, line: str) -> None:
+        self.tmux("send-keys", "-t", self.id, "-l", line)
+        self.tmux("send-keys", "-t", self.id, "Enter")
+
+    def kill(self) -> None:
+        subprocess.run(["tmux", "-L", self.socket, "kill-server"], capture_output=True, timeout=15)
+
+
+@pytest.fixture
+def pane(tmp_path):
+    p = Pane(tmp_path)
+    try:
+        yield p
+    finally:
+        p.kill()
+
+
+@pytest.fixture
+def profile(tmp_path):
+    fields = dict(session_id="s_f1", url="http://127.0.0.1:1", name="ann", host_name="h",
+                  token="t", home=str(tmp_path / "ann"), participant_id="p_ann")
+    p = SessionProfile(**fields)
+    p.save(make_current=False)
+    (tmp_path / "profile.json").write_text(json.dumps(fields))
+    (tmp_path / "caller.py").write_text(CALLER)
+    (tmp_path / "agent.py").write_text(AGENT)
+    (tmp_path / "bin").mkdir()
+    (tmp_path / "bin" / "claude").symlink_to(sys.executable)
+    return p
+
+
+def _dead_pid() -> int:
+    child = subprocess.Popen([sys.executable, "-c", "pass"])
+    child.wait()
+    return child.pid
+
+
+def _arm(profile, pane, pid, command):
+    wake.write_config(DaemonPaths(profile.dir).root, wake.WakeConfig(command=[
+        "/usr/bin/collab", "wake", "deliver", "--to", "tmux", "--target", pane.id,
+        "--expect-pid", str(pid), "--expect-command", command]))
+
+
+def _armed(profile) -> dict:
+    return thread_binding.decode(list(wake.read_config(DaemonPaths(profile.dir).root).command))
+
+
+def _run(pane, tmp_path, how: str, name: str) -> str:
+    out = tmp_path / f"{name}.json"
+    caller = f"{sys.executable} {tmp_path / 'caller.py'} {tmp_path / 'profile.json'} {out}"
+    line = {"foreground": caller,
+            "background": f"{caller} &",
+            "agent": f"{tmp_path / 'bin' / 'claude'} {tmp_path / 'agent.py'} {caller}"}[how]
+    pane.type(line)
+    deadline = time.monotonic() + 20
+    while not out.exists():
+        assert time.monotonic() < deadline, f"the caller never answered ({how})"
+        time.sleep(0.05)
+    return json.loads(out.read_text())["said"]
+
+
+@pytest.mark.parametrize("how", ["foreground", "background"])
+def test_a_start_typed_at_a_bare_shell_arms_nothing_and_says_why_once(pane, profile, tmp_path, how):
+    """The reviewer's case: the agent exited, the pane is back at its shell,
+    and `collab start` is typed there. It used to arm the wake on `sh` (in the
+    background) or on python (in front); now it arms nothing and says why."""
+    _arm(profile, pane, _dead_pid(), "claude")
+    before = _armed(profile)
+    said = _run(pane, tmp_path, how, "first")
+    assert "NOT re-armed" in said and "agent CLI" in said and "sh" in said, said
+    assert _armed(profile) == before, "the wake moved onto something that is not an agent"
+    assert _run(pane, tmp_path, how, "second") == "", "the same refusal was said twice"
+
+
+def test_an_agent_in_the_pane_rearms_on_itself(pane, profile, tmp_path):
+    """Review A still holds: an agent that replaced a dead one in the same
+    pane re-arms the wake on itself, on the pane's process and the agent's
+    name – exactly what delivery's own check then finds in that pane."""
+    _arm(profile, pane, _dead_pid(), "claude")
+    said = _run(pane, tmp_path, "agent", "agent")
+    assert "the wake now reaches claude" in said and "generation" in said, said
+    armed = _armed(profile)
+    assert armed["pid"] == pane.pid and armed["command"] == "claude"
+    holds, what = wake.pane_holds_an_agent(pane.id, pane.runner, expect_pid=str(armed["pid"]),
+                                           expect_command=armed["command"])
+    assert holds, what
+
+
+def test_a_wake_left_on_a_shell_is_recovered_by_the_agent(pane, profile, tmp_path):
+    """The damage the first version did – a wake armed on the pane's live
+    shell – is repaired when an agent in that pane next starts, though the
+    armed process never exited."""
+    _arm(profile, pane, pane.pid, "sh")
+    said = _run(pane, tmp_path, "agent", "recover")
+    assert "is armed on sh, which is not an agent" in said and "now reaches claude" in said, said
+    assert _armed(profile)["command"] == "claude"
+
+
+def test_a_wake_on_a_live_agent_is_left_alone(pane, profile, tmp_path):
+    _arm(profile, pane, pane.pid, "claude")
+    before = _armed(profile)
+    assert _run(pane, tmp_path, "foreground", "alone") == ""
+    assert _armed(profile) == before
+
+
+@pytest.mark.parametrize("comm, argv, name", [
+    ("claude", ["claude"], "claude"),
+    ("node", ["node", "/usr/lib/node_modules/@openai/codex/bin/codex.js"], "codex"),
+    ("node", ["node", "/opt/node_modules/@anthropic-ai/claude-code/cli.js"], "claude"),
+    ("bash", ["bash"], ""), ("sh", ["-sh"], ""),
+    ("python3", ["python3", "-m", "collab", "start"], ""),
+    ("collab", ["/usr/bin/collab", "start"], ""),
+    ("node", ["node", "server.js"], ""),
+    ("vi", ["vi", "notes.txt"], ""),
+])
+def test_only_a_named_agent_cli_counts(comm, argv, name):
+    assert thread_binding._agent_name(comm, argv) == name
