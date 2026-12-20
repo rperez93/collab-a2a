@@ -5979,6 +5979,19 @@ def cmd_status(args: argparse.Namespace) -> int:
         waiting = Outbox(profile.dir).figures()
         if waiting["queued"] or waiting["full"]:
             payload["operations"] = waiting
+    # GOALS HELD ON THIS MACHINE that somebody must act on. A goal whose
+    # delivery may or may not have typed something is held as «uncertain» and
+    # never typed again by itself; one for an agent with nowhere to type it is
+    # «unsupported». Both were states in a local file that no command showed,
+    # so a tmux hiccup stranded a goal in silence (the handoff's 6h, and the
+    # review's C4). Ids and revisions only, never a goal's words; read-only,
+    # creating nothing, so it shows with no daemon running. Absent when there
+    # is nothing to act on: a session that never had a goal prints no line.
+    with contextlib.suppress(Exception):
+        from .client import goal_delivery
+        held = goal_delivery.figures(profile)
+        if held["pending"] or held["uncertain"] or held["unsupported"]:
+            payload["goals"] = held
     if isinstance(status.get("learnings"), dict):
         figures = {k: v for k, v in status["learnings"].items() if v}
         if figures:
@@ -6066,6 +6079,22 @@ def cmd_status(args: argparse.Namespace) -> int:
             said_parts.append(said(str(why)))
         if said_parts:
             print(f"  {'learnings':<16} {' · '.join(said_parts)}")
+    if held := payload.get("goals"):
+        def named(rows) -> str:
+            return ", ".join(f"{r['goal_id']} r{r['revision']}" for r in rows[:4]) + (
+                f" and {len(rows) - 4} more" if len(rows) > 4 else "")
+        parts = []
+        if held["pending"]:
+            parts.append(f"{int(held['pending'])} waiting to be typed")
+        if held["uncertain"]:
+            parts.append(f"uncertain: {named(held['uncertain'])} — say `collab goal received ID` "
+                         "if it reached you, `collab goal retype ID` if it did not")
+        if held["unsupported"]:
+            parts.append(f"cannot be typed here: {named(held['unsupported'])} — "
+                         "`collab goal show ID`")
+        # Ids come from a file the hub's events filled: scrubbed like every
+        # value printed from one.
+        print(f"  {'goals':<16} {scrub(' · '.join(parts))}")
     if waiting := payload.get("operations"):
         from .client.operations import _duration
         op_line = (f"{int(waiting['queued'])} waiting to reach the hub, oldest "

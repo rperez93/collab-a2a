@@ -90,9 +90,24 @@ def add_parser(sub: Any, add_session_flag: Any, func: Any) -> None:
                                                " given to somebody else")
     release.add_argument("goal_id", metavar="ID")
     release.add_argument("--reason", default="", metavar="TEXT")
-    for p in (put, cancel, verify, progress, complete, release):
-        p.add_argument("--json", action="store_true", help="print the hub's answer as JSON")
-    for p in (g, show, put, cancel, verify, progress, complete, release):
+    # The holder's answer about a goal THIS machine holds as «uncertain»: a
+    # delivery that may or may not have typed something. Nothing types such a
+    # goal again by itself – it may already be in the agent's thread, and only
+    # the agent can say it is not – so without these two it stayed held for
+    # good, with no command to end the hold. They act on the local delivery
+    # record alone and send nothing but the acknowledgement; letting the GOAL
+    # go is `collab goal release`, which is a different thing.
+    retype = g_sub.add_parser("retype", help="a goal held here as uncertain never reached you:"
+                                             " type it again")
+    received = g_sub.add_parser("received", help="a goal held here as uncertain did reach you:"
+                                                 " stop holding it")
+    for p in (retype, received):
+        p.add_argument("goal_id", metavar="ID")
+        p.add_argument("--revision", type=int, default=None, metavar="N",
+                       help="the revision, when more than one is held (default: the newest)")
+    for p in (put, cancel, verify, progress, complete, release, retype, received):
+        p.add_argument("--json", action="store_true", help="print the answer as JSON")
+    for p in (g, show, put, cancel, verify, progress, complete, release, retype, received):
         add_session_flag(p)
     g.set_defaults(func=func)
 
@@ -134,6 +149,8 @@ def run(args: Any, profile: Any) -> int:
     action = getattr(args, "goal_action", None) or "show"
     as_json = bool(getattr(args, "json", False))
     notes: list[str] = []
+    if action in ("retype", "received"):
+        return _decide_delivery(args, profile, action, as_json, ok, fail)
     try:
         with _client(profile) as hub:
             snapshot = _snapshot(hub)
@@ -198,6 +215,33 @@ def _pause_line(snapshot: dict[str, Any], names: dict[str, str]) -> str:
         return ""
     who = names.get(paused.get("by") or "", paused.get("by") or "somebody")
     return f"the session is paused by {who}" + (f": {paused['reason']}" if paused.get("reason") else "")
+
+
+def _decide_delivery(args: Any, profile: Any, action: str, as_json: bool, ok, fail) -> int:
+    """`collab goal retype|received`: the holder settles an uncertain delivery.
+
+    Local on purpose, and before any word with the hub: the record lives only
+    in the holder's own profile, so the hub being down must not stop somebody
+    saying «it never arrived». The refusals name the other way out, because
+    the commonest mistake is to reach for these when the goal itself is what
+    the holder wants rid of.
+    """
+    import json
+    from .client import goal_delivery
+    try:
+        done = getattr(goal_delivery, action)(profile, args.goal_id, args.revision)
+    except goal_delivery.NotHeld as exc:
+        return _refuse(f"{exc} – `collab status` lists what is held here; to give the goal "
+                       f"itself back, `collab goal release {args.goal_id}`",
+                       as_json, fail, code="not_held")
+    if as_json:
+        print(json.dumps({"state": done["state"], "goal_id": done["goal_id"],
+                          "revision": done["revision"]}))
+        return 0
+    ok(f"{done['goal_id']} revision {done['revision']}: " + (
+        "it will be typed again once its thread is checked" if action == "retype"
+        else "recorded as delivered and acknowledged – it will not be typed again"))
+    return 0
 
 
 #: What to do next, by the hub's refusal code.
