@@ -132,6 +132,9 @@ class HubConfig:
     #: gracefully; None while one runs, after a crash, or never stopped. The
     #: host's daemon revives a gone hub only when this is None.
     stopped: dict | None = None
+    #: The pid of the hub that has finished its start-up and serves (H7); 0
+    #: until then. `collab host` waits for it to equal `pid`.
+    ready_pid: int = 0
     home: str = ""
     #: The hub and the tunnel again, STAMPED — the pid with the start time and
     #: the boot that say whether it is still the same process. See
@@ -876,9 +879,9 @@ def spawn_hub(cfg: "HubConfig", env: dict[str, str], log_path: Path,
     # clears the record of the last deliberate stop: from now on its going
     # away is news again.
     if fresh.started:
-        update_fields(cfg.dir, pid=child.pid, pid_stamp=fresh.encode(), stopped=None)
+        update_fields(cfg.dir, pid=child.pid, pid_stamp=fresh.encode(), stopped=None, ready_pid=0)
     else:
-        update_fields(cfg.dir, pid=0, pid_stamp="", stopped=None)
+        update_fields(cfg.dir, pid=0, pid_stamp="", stopped=None, ready_pid=0)
     return child.pid
 
 

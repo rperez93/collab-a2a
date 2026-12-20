@@ -211,3 +211,43 @@ def test_a_hub_signalled_before_it_serves_is_recorded_as_stopped(cfg, monkeypatc
     stopped = HubConfig.load(cfg.session_id, cfg.home).stopped
     assert stopped and stopped["why"] == "signal"
     assert _revived(cfg, monkeypatch) == []
+
+
+def test_a_claimed_port_is_held_against_a_second_claimer(tmp_path):
+    """Review H7: bound but not listening, with SO_REUSEADDR, a second hub's
+    bind of the same port SUCCEEDED; both «claimed» it and the loser died in
+    uvicorn's start-up as a crash. Listening at once holds it: the second
+    claimer gets a port of its own."""
+    from types import SimpleNamespace
+    from collab import hub_main
+    from collab.server.tunnel import free_port
+    port = free_port()
+    first_cfg = SimpleNamespace(bind="127.0.0.1", port=port, dir=tmp_path)
+    second_cfg = SimpleNamespace(bind="127.0.0.1", port=port, dir=tmp_path)
+    first = hub_main.claim_port(first_cfg)
+    try:
+        second = hub_main.claim_port(second_cfg)
+        try:
+            assert first.getsockname()[1] == port
+            assert second.getsockname()[1] != port and second_cfg.port != port
+        finally:
+            second.close()
+    finally:
+        first.close()
+
+
+def test_a_hub_records_that_it_serves_and_a_respawn_clears_it(cfg, monkeypatch):
+    hub = _hub(cfg)
+    try:
+        assert HubConfig.load(cfg.session_id, cfg.home).ready_pid == hub.pid
+    finally:
+        hub.send_signal(signal.SIGTERM)
+        hub.wait(timeout=20)
+    from collab.server.session import spawn_hub
+    child = spawn_hub(cfg, {**os.environ, "COLLAB_HOME": cfg.home}, cfg.dir / "hub.log",
+                      command=[sys.executable, "-c", "import time; time.sleep(30)"])
+    try:
+        assert HubConfig.load(cfg.session_id, cfg.home).ready_pid == 0
+    finally:
+        os.kill(child, signal.SIGKILL)
+        os.waitpid(child, 0)

@@ -984,6 +984,13 @@ def _cmd_host(args: argparse.Namespace, resuming: contextlib.ExitStack) -> int:
         if latest is not None:
             cfg = latest
         try:
+            # READY, NOT MERELY CONNECTED (H7): the hub's socket listens from
+            # the moment it claims its port, so a connection is no sign it
+            # serves. Probed once the hub has recorded that its start-up ran
+            # — the tunnel's result is on record by then. A hub that records
+            # nothing (an older build) is probed as before.
+            if cfg.pid and cfg.ready_pid != cfg.pid and getattr(cfg, "pid_stamp", ""):
+                raise HubError("not ready yet")
             with HubClient(cfg.local_url, timeout=2.0) as probe:
                 probe.health()
             reachable = True

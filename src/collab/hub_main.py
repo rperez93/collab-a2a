@@ -69,6 +69,11 @@ def remember_url(cfg: HubConfig, supervisor: TunnelSupervisor | None,
         logger.info("tunnel relaunched on the same address")
 
 
+#: The listening socket's backlog until uvicorn serves on it: uvicorn's own
+#: default.
+BACKLOG = 2048
+
+
 def claim_port(cfg: HubConfig):
     """Bind the hub's listening socket now: the recorded port, or — if it is
     taken — a fresh one, recorded in hub.json for `collab host` to follow.
@@ -89,13 +94,17 @@ def claim_port(cfg: HubConfig):
         try:
             sock.setsockopt(sockets.SOL_SOCKET, sockets.SO_REUSEADDR, 1)
             sock.bind((host, port))
-            # BOUND, NOT LISTENING. Listening now would accept connections
-            # long before uvicorn serves them: `collab host`'s first health
-            # probe then sat in the backlog until the hub was up, and was
-            # answered with the record it had read BEFORE the hub wrote its
-            # tunnel result — so a refused tunnel's reason went unprinted.
-            # A bound socket that is not listening refuses, as no socket did;
-            # asyncio calls listen() when uvicorn starts serving on it.
+            # LISTENING AT ONCE (review H7). Bound but not listening, the port
+            # was not held: two sockets that both set SO_REUSEADDR may bind the
+            # same address while neither listens, so two hubs given the same
+            # port both «claimed» it and the loser died in uvicorn's start-up —
+            # as a crash, and was revived. A LISTENING socket excludes a second
+            # binder. The early health probe this used to avoid (a connection
+            # sitting in the backlog, answered with the record read before the
+            # tunnel result) is answered another way: the hub records
+            # `ready_pid` once its start-up has run, and `collab host` waits
+            # for that before it probes.
+            sock.listen(BACKLOG)
             return sock
         except BaseException:
             sock.close()
@@ -426,6 +435,15 @@ def main() -> int:
         supervisor=supervisor,
         on_url_change=on_url,
     )
+    @app.on_event("startup")
+    async def _record_ready() -> None:
+        """LAST of the start-up handlers (registered after `create_app`'s, so
+        after the tunnel's result is on record): this hub serves now. `collab
+        host` waits for this, not for a connection — the socket listens from
+        `claim_port`, long before anything answers on it (review H7)."""
+        from .server.session import update_fields
+        update_fields(cfg.dir, ready_pid=os.getpid())
+
     registry = RegistryHeartbeat(cfg)
     registry.start()
     crashed = True                      # until the server returns normally
