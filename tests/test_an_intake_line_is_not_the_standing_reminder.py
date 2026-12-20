@@ -95,3 +95,43 @@ def test_the_reminder_says_its_cadence_truthfully(profile, monkeypatch, every, s
     assert said in framed and "every 0 minutes" not in framed
     banner = wake.reminder_line({"every": every, "role": "host", "text": "the rules"})
     assert "every 0m" not in banner and ("asked for once" in banner) == (every == 0)
+
+
+@pytest.mark.parametrize("kind, says", [
+    ("intake", "a private request needs you"),
+    ("goal", "a goal arrived for you"),
+    ("reminder", "your standing reminder"),
+    ("worker", "a conversation worker needs input"),
+    ("messages", "messages arrived"),
+    ("", "messages arrived"),
+    ("a kind nobody named", "messages arrived"),
+])
+def test_the_typed_line_says_why_for_each_kind_the_daemon_names(
+        kind, says, tmp_path, monkeypatch):
+    """The line typed into the pane is all the agent sees before it opens the file.
+
+    A private request and a goal are in no room, so «messages arrived» sends
+    the agent looking for a message that does not exist – and before the daemon
+    named these kinds the line said «your standing reminder» over a request
+    somebody had just made. Driven through the real `collab wake deliver`
+    parser and command; only the last step, the keystrokes into tmux, is
+    replaced, and what is asserted is the half-sentence it was handed. A kind
+    the command does not know keeps the older wording instead of guessing.
+    """
+    from collab import cli
+
+    note = tmp_path / "intake-notice.txt"
+    note.write_text(LINE, encoding="utf-8")
+    handed = {}
+
+    def typed(target, where, **kw):
+        handed.update(target=target, where=where, **kw)
+        return 0, f"typed into {target}"
+
+    monkeypatch.setattr(wake, "deliver_to_tmux", typed)
+    monkeypatch.setenv("COLLAB_WAKE_PROMPT", str(note))
+    monkeypatch.setenv("COLLAB_WAKE_KIND", kind)
+    monkeypatch.setattr(sys, "stdin", __import__("io").StringIO(""))
+    assert cli.main(["wake", "deliver", "--to", "tmux", "--target", "%7"]) == 0
+    assert handed["about"] == says
+    assert handed["target"] == "%7" and handed["where"] == str(note)

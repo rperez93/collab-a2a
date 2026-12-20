@@ -5160,6 +5160,16 @@ def _wake_agents(wk) -> int:
     return 0
 
 
+#: The half-sentence the typed wake line gives for each kind the daemon names
+#: in `COLLAB_WAKE_KIND`. A kind missing here reads «messages arrived».
+WAKE_ABOUT = {
+    "reminder": "your standing reminder",
+    "worker": "a conversation worker needs input",
+    "intake": "a private request needs you",
+    "goal": "a goal arrived for you",
+}
+
+
 def _wake_deliver(args: argparse.Namespace, wk) -> int:
     """Put one batch in front of a live session. Run by the daemon, not typed.
 
@@ -5183,12 +5193,18 @@ def _wake_deliver(args: argparse.Namespace, wk) -> int:
     target = args.target or ""
     if args.to == "tmux":
         where = os.environ.get("COLLAB_WAKE_PROMPT") or "the batch"
-        # Why the line is being typed. The daemon says which of the two this
-        # is; anything else defaults to the older wording rather than guessing.
-        about = ("your standing reminder"
-                 if os.environ.get("COLLAB_WAKE_KIND") == "reminder"
-                 else "a conversation worker needs input" if os.environ.get("COLLAB_WAKE_KIND") == "worker"
-                 else "messages arrived")
+        # Why the line is being typed. The daemon says which this is;
+        # anything it does not name defaults to the older wording rather
+        # than guessing.
+        #
+        # `intake` and `goal` have words of their own because «messages
+        # arrived» sent the agent looking for a message that does not exist: a
+        # private request and a goal are not in any room, so the file the line
+        # points at is the only place they are. Before the daemon named these
+        # kinds at all, the same line said «your standing reminder» over a
+        # request somebody had just made (the whole-loop acceptance case
+        # found it), which is the opposite of what had happened.
+        about = WAKE_ABOUT.get(os.environ.get("COLLAB_WAKE_KIND") or "", "messages arrived")
         code, detail = wk.deliver_to_tmux(
             target, where, expect_pid=args.expect_pid or "",
             expect_command=args.expect_command or "", about=about)
