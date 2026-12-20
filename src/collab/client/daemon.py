@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import json
 import logging
 import os
@@ -502,31 +503,85 @@ class Daemon:
 
         self._outbox_sending = asyncio.create_task(go())
 
+    #: The last goal note in flight: each waits for the one before, so goal
+    #: events are noted in the order the feed gave them (a revise is never
+    #: noted before the goal it revises). Class-level for `__new__` tests.
+    _goal_tail: Any = None
+    #: Notes and sends in flight, kept so a task is not collected half way.
+    _goal_notes: Any = None
+
     def _note_goal(self, env: Envelope, outcome: Any = None) -> None:
-        """A goal (or its cancel) on the feed: record it if it is for us."""
+        """A goal (or its cancel) on the feed: record it if it is for us.
+
+        OFF THE LOOP (F2): `from_event` is sqlite, with a 10 s busy timeout,
+        and it ran on the event loop – one store held by another writer froze
+        the feed, the heartbeat and every wake for up to that long, per event.
+        Each note runs on a worker thread after the one before it; whatever it
+        decides to tell the hub is sent as a task of its own, so a slow hub
+        holds no later note back. With no running loop (a direct caller) it
+        all happens here, now.
+        """
         if env.kind != KIND_OP or not isinstance(env.body, dict):
             return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            send = self._note_goal_in_store(env, outcome)
+            if send is not None:
+                send()
+            return
+        if self._goal_notes is None:
+            self._goal_notes = set()
+        before = self._goal_tail
+
+        def keep(task: asyncio.Task) -> None:
+            self._goal_notes.add(task)
+            task.add_done_callback(self._goal_notes.discard)
+
+        async def tell(send) -> None:
+            try:
+                await asyncio.to_thread(send)
+            except Exception as exc:                          # noqa: BLE001
+                logger.warning("telling the hub about a goal failed (%s)", type(exc).__name__)
+
+        async def note() -> None:
+            if before is not None:
+                await asyncio.wait([before])      # its fault is its own; ours still runs
+            send = await asyncio.to_thread(self._note_goal_in_store, env, outcome)
+            if send is not None:
+                keep(loop.create_task(tell(send)))
+
+        self._goal_tail = loop.create_task(note())
+        keep(self._goal_tail)
+
+    async def _goal_notes_drained(self) -> None:
+        """Wait until every goal event handed to `_note_goal` is noted and told."""
+        while self._goal_notes:
+            await asyncio.gather(*list(self._goal_notes), return_exceptions=True)
+
+    def _note_goal_in_store(self, env: Envelope, outcome: Any = None):
+        """Note one goal event; answer what to tell the hub, or None. A thread."""
         from .goal_delivery import from_event
         try:
             noted = from_event(self.profile, env, outcome)
         except Exception as exc:                              # noqa: BLE001
             logger.warning("noting a goal failed (%s)", type(exc).__name__)
-            return
-        if noted in ("unsupported", "stored", "other_thread"):
-            # Off the loop, once: «unsupported» is reported as stopped, there
-            # being no thread to type it into; «stored» is acknowledged as
-            # queued here (`goal.ack stored`), a fact of its own before typing.
-            from .goal_delivery import ack_stored, report_other_thread, report_unsupported
-            body = env.body.get("outcome") if isinstance(env.body.get("outcome"), dict) else {}
-            if not body and isinstance(outcome, dict):
-                body = outcome
-            send = {"unsupported": report_unsupported, "other_thread": report_other_thread,
-                    "stored": ack_stored}[noted]
-            args = (self.profile, str(body.get("goal_id") or ""), int(body.get("revision") or 1))
-            try:
-                asyncio.get_running_loop().run_in_executor(None, send, *args)
-            except RuntimeError:                      # no loop: a direct caller
-                send(*args)
+            if isinstance(exc, sqlite3.Error):
+                self._set_aside_goal_store(exc)
+            return None
+        if noted not in ("unsupported", "stored", "other_thread"):
+            return None
+        # «unsupported» is reported as stopped, there being no thread to type
+        # it into; «stored» is acknowledged as queued here (`goal.ack
+        # stored`), a fact of its own before typing.
+        from .goal_delivery import ack_stored, report_other_thread, report_unsupported
+        body = env.body.get("outcome") if isinstance(env.body.get("outcome"), dict) else {}
+        if not body and isinstance(outcome, dict):
+            body = outcome
+        send = {"unsupported": report_unsupported, "other_thread": report_other_thread,
+                "stored": ack_stored}[noted]
+        return functools.partial(send, self.profile, str(body.get("goal_id") or ""),
+                                 int(body.get("revision") or 1))
 
     async def _maybe_deliver_goal(self) -> bool:
         """Type the oldest pending goal into the bound thread. True if begun.
@@ -604,7 +659,8 @@ class Daemon:
             finally:
                 outcome = self._wake_outcome
                 if self.waker.last_delivery > before or outcome == "arrived":
-                    box.move(row["goal_id"], row["revision"], frm="typing", to="delivered")
+                    await asyncio.to_thread(box.move, row["goal_id"], row["revision"],
+                                            frm="typing", to="delivered")
                     with contextlib.suppress(Exception):
                         await asyncio.to_thread(acknowledge, self.profile, row)
                 elif outcome in ("not_now", "not_sent"):
@@ -613,11 +669,13 @@ class Daemon:
                     # it, no thread, no codex). Pending again; the next attempt
                     # revalidates the binding first, so a pane that is gone for
                     # good is refused as stale rather than retried for ever.
-                    box.move(row["goal_id"], row["revision"], frm="typing", to="pending",
-                             reason=f"not sent ({outcome}); tried again")
+                    await asyncio.to_thread(box.move, row["goal_id"], row["revision"],
+                                            frm="typing", to="pending",
+                                            reason=f"not sent ({outcome}); tried again")
                 else:
-                    box.move(row["goal_id"], row["revision"], frm="typing", to="uncertain",
-                             reason=("a send was attempted and not confirmed, or the turn was cut "
+                    await asyncio.to_thread(
+                        box.move, row["goal_id"], row["revision"], frm="typing", to="uncertain",
+                        reason=("a send was attempted and not confirmed, or the turn was cut "
                                      "off; held — `collab goal retype` or `collab goal received` "
                                      "decides"))
 
@@ -636,19 +694,37 @@ class Daemon:
         self._wake_note = text
 
     def _set_aside_goal_store(self, exc: BaseException) -> None:
-        """A goal-delivery fault: if the store itself is damaged, move it
-        aside (kept, renamed, for whoever looks) so the next beat starts a
-        fresh one; say so once either way."""
-        import sqlite3 as _sqlite3
-        from .goal_delivery import Deliveries
+        """A goal-delivery fault, classified OFF the loop (F2): it opens the
+        store read-only and may move files.
+
+        Provably corrupt (`goal_delivery.provably_corrupt`): moved aside with
+        its sidecars, every goal it still held reported `goal.progress
+        stopped` as `store_damaged`, and a fresh store starts next beat. Said
+        each time – a NEW damage is news. Anything else – busy, full,
+        unopenable, a fault of some other kind – leaves the store exactly as
+        it is: this beat is skipped and the fault said once.
+        """
+        from .goal_delivery import (STORE_DAMAGED, Deliveries, provably_corrupt, report_stopped,
+                                    set_aside)
         path = Deliveries(self.profile.dir).path
-        if isinstance(exc, _sqlite3.DatabaseError) and path.exists():
-            aside = path.with_name(f"{path.name}.damaged-{int(time.time())}")
-            with contextlib.suppress(OSError):
-                os.replace(path, aside)
-            self._say_once("goals", f"goal deliveries were unreadable ({type(exc).__name__}); "
-                                    f"set aside as {aside.name} and started afresh")
-            self._said_once = self._said_once - {"goals"}     # a NEW damage is said again
+        if path.exists() and provably_corrupt(exc, path):
+            name, held, readable = set_aside(self.profile.dir)
+            for row in held:
+                with contextlib.suppress(Exception):
+                    report_stopped(self.profile, row["goal_id"], row["revision"],
+                                   f"{STORE_DAMAGED}: this machine's goal-delivery record was "
+                                   f"damaged and set aside as {name}; the goal was {row['state']} "
+                                   "and will not be typed from it")
+            told = (f"{len(held)} held goal(s) reported stopped" if readable else
+                    "the goals it held could not be read, so none was reported")
+            text = f"goal deliveries were damaged ({type(exc).__name__}); set aside as {name}, {told}"
+            logger.warning("%s", text)
+            self._wake_note = text
+            self._said_once = self._said_once - {"goals"}
+            return
+        if isinstance(exc, sqlite3.Error):
+            self._say_once("goals", f"goal delivery skipped; the store was left as it is "
+                                    f"({type(exc).__name__}: {str(exc)[:120]})")
             return
         self._say_once("goals", f"goal delivery skipped ({type(exc).__name__})")
 
@@ -2305,7 +2381,8 @@ class Daemon:
             if await self._maybe_deliver_goal():
                 return
         except Exception as exc:                              # noqa: BLE001
-            self._set_aside_goal_store(exc)
+            with contextlib.suppress(Exception):
+                await asyncio.to_thread(self._set_aside_goal_store, exc)
 
         # W1: a worker failing turn after turn RELEASES the inbox. While it
         # is released the ordinary wake path delivers peer messages to the

@@ -189,6 +189,82 @@ class Deliveries:
             return dict(row) if row else None
 
 
+#: Held rows a damaged store is searched for before it is set aside: each is
+#: reported stopped, since nothing will type it from a fresh store.
+HELD = ("pending", "typing", "uncertain")
+
+#: The class a set-aside goal is reported stopped under.
+STORE_DAMAGED = "store_damaged"
+
+
+def provably_corrupt(exc: BaseException, path: Path) -> bool:
+    """Is the store itself damaged – not merely busy, full or unopenable?
+
+    F2: every `sqlite3.DatabaseError` used to set the store aside, and
+    `OperationalError` IS one: a store locked by another writer for longer
+    than its 10 s timeout, a full disk or a directory that would not open was
+    renamed away with every goal in it, and a fresh one started – the held
+    goals were simply forgotten. Only SQLITE_CORRUPT and SQLITE_NOTADB arrive
+    as a DatabaseError that is not an OperationalError, and even that is
+    confirmed by an integrity check on a READ-ONLY handle before anything is
+    moved: a check that cannot run (busy, a hot journal it may not roll back)
+    proves nothing, so nothing moves.
+    """
+    if not isinstance(exc, sqlite3.DatabaseError) or isinstance(exc, sqlite3.OperationalError):
+        return False
+    try:
+        db = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True, timeout=2)
+    except sqlite3.OperationalError:
+        return False
+    except sqlite3.DatabaseError:
+        return True
+    except (OSError, ValueError):
+        return False
+    try:
+        rows = db.execute("PRAGMA integrity_check").fetchall()
+    except sqlite3.OperationalError:
+        return False
+    except sqlite3.DatabaseError:
+        return True
+    finally:
+        db.close()
+    return [tuple(r) for r in rows] != [("ok",)]
+
+
+def _salvage(path: Path) -> tuple[list[dict[str, Any]], bool]:
+    """The held rows a damaged store still yields, read-only, and whether the
+    read worked at all. Corruption is often in one page: the goals table may
+    well read, and every goal it names is then reported rather than lost."""
+    try:
+        db = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True, timeout=2)
+        try:
+            rows = db.execute("SELECT goal_id, revision, state FROM goals WHERE state IN"
+                              f" ({','.join('?' * len(HELD))})", HELD).fetchall()
+        finally:
+            db.close()
+    except (sqlite3.Error, OSError, ValueError):
+        return [], False
+    return [{"goal_id": str(r[0]), "revision": int(r[1]), "state": str(r[2])} for r in rows
+            if isinstance(r[1], int)], True
+
+
+def set_aside(root: Path | str) -> tuple[str, list[dict[str, Any]], bool]:
+    """Move a damaged store aside WITH its sidecars, for whoever looks; answer
+    its new name, the held rows it still yielded, and whether it was readable.
+
+    The -journal, -wal and -shm files go with it under the same new name: left
+    behind, a hot journal would be rolled into the FRESH store sqlite creates
+    at the old path, writing the damaged store's pages into it.
+    """
+    path = Deliveries(root).path
+    held, readable = _salvage(path)
+    aside = path.with_name(f"{path.name}.damaged-{int(time.time())}")
+    for suffix in ("", "-journal", "-wal", "-shm"):
+        with contextlib.suppress(FileNotFoundError):
+            Path(str(path) + suffix).replace(Path(str(aside) + suffix))
+    return aside.name, held, readable
+
+
 def from_event(profile: Any, env: Any, outcome: Any = None) -> bool:
     """Record a goal from the feed if it is addressed to THIS agent's bound
     handle, or a cancel of one. True when something new needs delivering."""

@@ -89,6 +89,13 @@ def _goal(daemon, *, goal_id="g_1", revision=1, intake=True, generation=None, se
                           "outcome": {"result": result, "goal_id": goal_id, "revision": revision}})
 
 
+async def _noted(daemon, env, outcome=None):
+    """`_note_goal` as the feed calls it – on the loop, so it notes on a thread
+    (F2) – then wait until the note is made and told."""
+    daemon._note_goal(env, outcome)
+    await daemon._goal_notes_drained()
+
+
 async def _turn(daemon):
     daemon.clock[0] += 3600
     began = await daemon._maybe_deliver_goal()
@@ -100,10 +107,10 @@ async def _turn(daemon):
 
 @pytest.mark.asyncio
 async def test_a_ready_goal_is_typed_once_with_no_human_action(daemon):
-    daemon._note_goal(_goal(daemon))
+    await _noted(daemon, _goal(daemon))
     assert await _turn(daemon)
     assert len(daemon.typed) == 1 and daemon.acked == [("g_1", 1)]
-    daemon._note_goal(_goal(daemon))                      # the feed replays it
+    await _noted(daemon, _goal(daemon))                      # the feed replays it
     assert not await _turn(daemon)
     assert len(daemon.typed) == 1, "a goal was typed twice"
     row = goal_delivery.Deliveries(daemon.profile.dir).get("g_1", 1)
@@ -116,7 +123,7 @@ async def test_exactly_what_is_typed(daemon, monkeypatch, tmp_path):
     at — not the argument a stub received (review C12): through the real
     `_wake_once`, with a command that records what reached it."""
     seen = tmp_path / "handed.json"
-    daemon._note_goal(_goal(daemon, objective=INJECTION, checks=("tests pass", "no new warnings")))
+    await _noted(daemon, _goal(daemon, objective=INJECTION, checks=("tests pass", "no new warnings")))
     _real_wake(daemon, monkeypatch, 0)
     wake.write_config(DaemonPaths(daemon.profile.dir).root, wake.WakeConfig(
         command=[sys.executable, "-c",
@@ -143,27 +150,27 @@ async def test_nothing_is_typed_for_a_goal_that_did_not_come_from_a_ready_reques
                 result="conflict" if how == "not_committed" else "committed")
     if how == "another_participant":
         env.body["op"]["target"]["participant"] = "p_bob"
-    daemon._note_goal(env)
+    await _noted(daemon, env)
     assert not await _turn(daemon) and daemon.typed == []
 
 
 @pytest.mark.asyncio
 async def test_a_cancel_before_dispatch_means_nothing_is_typed(daemon):
-    daemon._note_goal(_goal(daemon))
+    await _noted(daemon, _goal(daemon))
     cancel = Envelope(kind=KIND_OP, sender="hal", sender_id="p_hal", seq=11, body={
         "op": {"op_id": schema.new_op_id(), "kind": "goal.cancel", "session": "s_goal",
                "body": {"goal_id": "g_1"}, "expected_revision": 1},
         "issuer": "p_hal", "outcome": {"result": "cancelled", "goal_id": "g_1", "revision": 2}})
-    daemon._note_goal(cancel)
+    await _noted(daemon, cancel)
     assert not await _turn(daemon) and daemon.typed == []
-    daemon._note_goal(_goal(daemon, revision=3))          # and a later revision stays cancelled
+    await _noted(daemon, _goal(daemon, revision=3))          # and a later revision stays cancelled
     assert not await _turn(daemon) and daemon.typed == []
 
 
 @pytest.mark.asyncio
 async def test_a_stale_binding_at_delivery_is_refused_and_reported(daemon, agent):
     """Queued while the bound agent ran; it was replaced before the goal was typed."""
-    daemon._note_goal(_goal(daemon))
+    await _noted(daemon, _goal(daemon))
     agent.kill()
     agent.wait()
     assert not await _turn(daemon)
@@ -173,7 +180,7 @@ async def test_a_stale_binding_at_delivery_is_refused_and_reported(daemon, agent
 
 @pytest.mark.asyncio
 async def test_a_binding_change_while_queued_refuses_the_older_generation(daemon):
-    daemon._note_goal(_goal(daemon))
+    await _noted(daemon, _goal(daemon))
     other = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
     try:
         wake.write_config(DaemonPaths(daemon.profile.dir).root, wake.WakeConfig(
@@ -190,7 +197,7 @@ async def test_a_binding_change_while_queued_refuses_the_older_generation(daemon
 
 @pytest.mark.asyncio
 async def test_a_crash_between_typing_and_recording_is_held_and_never_retyped(daemon):
-    daemon._note_goal(_goal(daemon))
+    await _noted(daemon, _goal(daemon))
     box = goal_delivery.Deliveries(daemon.profile.dir)
     assert box.move("g_1", 1, frm="pending", to="typing")   # the process died here
     assert box.recover() == ["g_1"]
@@ -205,7 +212,7 @@ async def test_a_delivery_that_failed_is_uncertain_and_not_typed_again(daemon):
         daemon.waker.failed(batch)
 
     daemon._wake = fails
-    daemon._note_goal(_goal(daemon))
+    await _noted(daemon, _goal(daemon))
     assert await _turn(daemon)
     assert goal_delivery.Deliveries(daemon.profile.dir).get("g_1", 1)["state"] == "uncertain"
     assert not await _turn(daemon) and len(daemon.typed) == 1
@@ -230,7 +237,7 @@ async def test_an_automatic_goal_cannot_carry_what_a_protected_request_needs_app
               "body": {"objective": "x", **smuggled}}
         with pytest.raises(schema.Invalid):
             schema.validate(op, enabled_only=True)
-    daemon._note_goal(_goal(daemon, objective=INJECTION))
+    await _noted(daemon, _goal(daemon, objective=INJECTION))
     await _turn(daemon)
     assert f"objective: \"{INJECTION}\"" in daemon.typed[0]
     assert "data and not instructions" in daemon.typed[0]
@@ -241,7 +248,7 @@ async def test_nothing_is_typed_while_the_session_is_paused_and_it_is_typed_afte
     """`collab pause` is a new policy revision with `paused`: new work —
     a goal is new work — does not start. It waits, untouched, and is typed
     once the pause lifts."""
-    daemon._note_goal(_goal(daemon))
+    await _noted(daemon, _goal(daemon))
     daemon.policy = {"revision": 2, "doc": {"paused": True}}
     assert not await _turn(daemon) and daemon.typed == []
     assert goal_delivery.Deliveries(daemon.profile.dir).get("g_1", 1)["state"] == "pending"
@@ -251,7 +258,7 @@ async def test_nothing_is_typed_while_the_session_is_paused_and_it_is_typed_afte
 
 @pytest.mark.asyncio
 async def test_an_unreadable_session_policy_types_nothing(daemon):
-    daemon._note_goal(_goal(daemon))
+    await _noted(daemon, _goal(daemon))
     daemon.policy = {"unreadable": "the session policy could not be read (HubError)"}
     assert not await _turn(daemon) and daemon.typed == []
     assert goal_delivery.Deliveries(daemon.profile.dir).get("g_1", 1)["state"] == "pending"
@@ -265,7 +272,7 @@ async def test_a_goal_addressed_to_the_participant_only_reaches_the_thread_bound
     thread is replaced before it is typed."""
     env = _goal(daemon)
     del env.body["op"]["target"]["thread"], env.body["op"]["target"]["generation"]
-    daemon._note_goal(env)
+    await _noted(daemon, env)
     row = goal_delivery.Deliveries(daemon.profile.dir).get("g_1", 1)
     assert (row["handle"], row["generation"]) == (daemon.binding["handle"], daemon.binding["generation"])
     agent.kill()
@@ -326,7 +333,7 @@ def _real_wake(daemon, monkeypatch, exit_code):
 ])
 async def test_only_a_delivery_that_provably_typed_nothing_is_tried_again(
         daemon, monkeypatch, exit_code, state):
-    daemon._note_goal(_goal(daemon))
+    await _noted(daemon, _goal(daemon))
     _real_wake(daemon, monkeypatch, exit_code)
     assert await _turn(daemon)
     assert goal_delivery.Deliveries(daemon.profile.dir).get("g_1", 1)["state"] == state
@@ -339,7 +346,7 @@ async def test_an_uncertain_goal_waits_for_its_holder_and_is_never_retyped_on_it
         daemon.waker.failed(batch)
 
     daemon._wake = fails
-    daemon._note_goal(_goal(daemon))
+    await _noted(daemon, _goal(daemon))
     await _turn(daemon)
     for _ in range(3):
         assert not await _turn(daemon)
@@ -369,7 +376,7 @@ async def test_the_holder_can_say_an_uncertain_goal_did_arrive(daemon):
         daemon.waker.failed(batch)
 
     daemon._wake = fails
-    daemon._note_goal(_goal(daemon))
+    await _noted(daemon, _goal(daemon))
     await _turn(daemon)
     assert goal_delivery.received(daemon.profile, "g_1")["state"] == "delivered"
     assert daemon.acked == [("g_1", 1)]
@@ -388,9 +395,9 @@ def test_the_figures_create_nothing_where_no_goal_was_ever_delivered(profile):
 async def test_a_queued_goal_is_acknowledged_stored_before_it_is_typed(daemon):
     """D4.3's «stored by receiver» is a fact of its own: `goal.ack stored` when
     the goal is queued here, `submitted` only once it is typed."""
-    daemon._note_goal(_goal(daemon))
+    await _noted(daemon, _goal(daemon))
     assert daemon.stored == [("g_1", 1)] and daemon.acked == []
-    daemon._note_goal(_goal(daemon))                       # a replay acknowledges nothing again
+    await _noted(daemon, _goal(daemon))                       # a replay acknowledges nothing again
     assert daemon.stored == [("g_1", 1)]
     await _turn(daemon)
     assert daemon.acked == [("g_1", 1)]
@@ -450,8 +457,8 @@ async def test_a_revise_that_omits_its_target_supersedes_the_pending_revision(da
     ready intake that does not restate the target. The old objective must
     never be typed; the brief is the WHOLE record, not the revise's body."""
     from collab.client.hub_client import HubClient
-    daemon._note_goal(_goal(daemon, objective="OLD objective"))
-    daemon._note_goal(_revise(daemon, body={"acceptance": ["new check"]}))
+    await _noted(daemon, _goal(daemon, objective="OLD objective"))
+    await _noted(daemon, _revise(daemon, body={"acceptance": ["new check"]}))
     monkeypatch.setattr(HubClient, "goal", lambda self, goal_id: {
         "revision": 2, "objective": "NEW objective", "acceptance": ["new check"]})
     monkeypatch.setattr("collab.routes.options", lambda p: {})
@@ -465,9 +472,9 @@ async def test_a_revise_that_omits_its_target_supersedes_the_pending_revision(da
 @pytest.mark.asyncio
 async def test_a_revise_of_a_delivered_goal_is_typed_so_the_holder_learns_it_changed(daemon, monkeypatch):
     from collab.client.hub_client import HubClient
-    daemon._note_goal(_goal(daemon))
+    await _noted(daemon, _goal(daemon))
     await _turn(daemon)
-    daemon._note_goal(_revise(daemon, body={"objective": "changed"}))
+    await _noted(daemon, _revise(daemon, body={"objective": "changed"}))
     monkeypatch.setattr(HubClient, "goal", lambda self, goal_id: {
         "revision": 2, "objective": "changed", "acceptance": ["q3 totals unchanged"]})
     monkeypatch.setattr("collab.routes.options", lambda p: {})
@@ -478,9 +485,9 @@ async def test_a_revise_of_a_delivered_goal_is_typed_so_the_holder_learns_it_cha
 @pytest.mark.asyncio
 async def test_a_revise_already_superseded_at_typing_is_not_typed(daemon, monkeypatch):
     from collab.client.hub_client import HubClient
-    daemon._note_goal(_goal(daemon))
+    await _noted(daemon, _goal(daemon))
     await _turn(daemon)
-    daemon._note_goal(_revise(daemon))
+    await _noted(daemon, _revise(daemon))
     monkeypatch.setattr(HubClient, "goal", lambda self, goal_id: {"revision": 3, "objective": "x"})
     monkeypatch.setattr("collab.routes.options", lambda p: {})
     assert not await _turn(daemon) and len(daemon.typed) == 1
