@@ -67,3 +67,64 @@ async def test_the_wake_path_leaves_the_lines_to_an_armed_monitor(profile, monke
     monkeypatch.setattr(d, "watchers", lambda p: ["listen"])
     assert await subject._maybe_intake_notice() is False
     assert subject._intake_due, "the line was dropped instead of being left to the monitor"
+
+
+def _listen(profile, monkeypatch, printed, alive, **patches):
+    from collab import cli
+    for name, value in patches.items():
+        monkeypatch.setattr(cli, name, value, raising=False)
+    monkeypatch.setattr(cli, "INTAKE_LISTEN", 0.0)
+    monkeypatch.setattr(cli, "_require_profile", lambda _: profile)
+    monkeypatch.setattr(cli, "is_running", lambda _: 1 if alive.is_set() else None)
+    monkeypatch.setattr(cli, "print", lambda *a, **k: printed.append(str(a[0]) if a else ""),
+                        raising=False)
+    args = argparse.Namespace(follow=True, delivery="notice", replay=0, json=False, room=None,
+                              mine_too=False, exit_when_idle=True, limit=50)
+    thread = threading.Thread(target=cli.cmd_listen, args=(args,), daemon=True)
+    thread.start()
+    return thread
+
+
+def test_collab_listen_says_once_that_a_goal_waits_and_how_to_read_it(profile, monkeypatch):
+    from collab.client import goal_delivery
+    goal_delivery.Deliveries(profile.dir).note(
+        goal_id="g_7", revision=1, handle="", generation=0, seq=5, issuer="p_hal",
+        intake={"id": "in_1", "revision": 1}, objective="x", checks=["y"], state="unsupported")
+    printed, alive = [], threading.Event()
+    alive.set()
+    thread = _listen(profile, monkeypatch, printed, alive)
+    try:
+        deadline = time.monotonic() + 5
+        while not any("g_7" in p for p in printed) and time.monotonic() < deadline:
+            time.sleep(0.02)
+        time.sleep(0.3)                                   # further passes print nothing more
+        lines = [p for p in printed if "g_7" in p]
+        assert len(lines) == 1 and "`collab goal show g_7`" in lines[0]
+        assert "no thread a goal can be typed into" in lines[0]
+    finally:
+        alive.clear()
+        thread.join(timeout=5)
+
+
+def test_collab_listen_says_once_when_the_hub_cannot_be_reached(profile, monkeypatch):
+    from collab import cli
+    from collab.client.hub_client import HubError
+    intake.remember(profile, "in_l", role="requester", revision=1, state="awaiting_clarification")
+
+    def down(p):
+        raise HubError("cannot reach the hub")
+
+    monkeypatch.setattr(cli, "_INTAKE_HUB_DOWN", [])
+    printed, alive = [], threading.Event()
+    alive.set()
+    thread = _listen(profile, monkeypatch, printed, alive, _client=down)
+    try:
+        deadline = time.monotonic() + 5
+        while not any("cannot be reached" in p for p in printed) and time.monotonic() < deadline:
+            time.sleep(0.02)
+        time.sleep(0.3)
+        said = [p for p in printed if "cannot be reached" in p]
+        assert len(said) == 1 and "HubError" in said[0]
+    finally:
+        alive.clear()
+        thread.join(timeout=5)

@@ -255,3 +255,30 @@ async def test_a_goal_addressed_to_the_participant_only_reaches_the_thread_bound
     agent.wait()
     assert not await _turn(daemon) and daemon.typed == []
     assert daemon.reported == [("g_1", "stale_target")]
+
+
+def test_a_goal_for_an_agent_with_no_bindable_thread_is_reported_not_dropped(daemon, monkeypatch):
+    """A `collab listen` agent: the goal is recorded `unsupported` and reported
+    once as `goal.progress stopped` «unsupported: no thread a goal can be typed
+    into» — it used to vanish without a word."""
+    sent = []
+    monkeypatch.setattr(goal_delivery, "report_unsupported",
+                        lambda p, goal_id, revision: sent.append((goal_id, revision)))
+    wake.write_config(DaemonPaths(daemon.profile.dir).root, wake.WakeConfig(
+        command=["/usr/bin/collab", "wake", "deliver", "--to", "listen", "--target",
+                 wake.LISTEN_TARGET], delivery="full", settle=0, min_gap=0))
+    daemon._note_goal(_goal(daemon))
+    daemon._note_goal(_goal(daemon))                       # replayed: reported once
+    assert sent == [("g_1", 1)]
+    row = goal_delivery.Deliveries(daemon.profile.dir).get("g_1", 1)
+    assert row["state"] == "unsupported" and row["reason"] == goal_delivery.UNSUPPORTED
+
+
+def test_report_unsupported_sends_the_stopped_progress_through_the_outbox(profile, monkeypatch):
+    from collab.client import operations
+    seen = []
+    monkeypatch.setattr(operations, "submit", lambda p, op: seen.append(op) or {"state": "recorded"})
+    goal_delivery.report_unsupported(profile, "g_9", 2)
+    assert seen[0]["kind"] == "goal.progress"
+    assert seen[0]["body"] == {"goal_id": "g_9", "revision": 2, "stage": "stopped",
+                               "note": "unsupported: no thread a goal can be typed into"}

@@ -43,7 +43,23 @@ from typing import Any, Iterator
 OBJECTIVE_MAX = 1200
 CHECK_MAX = 300
 
-STATES = ("pending", "typing", "delivered", "refused", "cancelled", "uncertain")
+STATES = ("pending", "typing", "delivered", "refused", "cancelled", "uncertain", "unsupported")
+
+#: What a goal for an agent with no bindable thread is reported as — the
+#: `note` of `goal.progress` stage `stopped`; free text in the schema, so no
+#: closed vocabulary moves.
+UNSUPPORTED = "unsupported: no thread a goal can be typed into"
+
+
+def _bindable(profile: Any) -> bool:
+    """Is the wake armed now one a goal can be typed through? A `listen`
+    stream is not, whatever an older `binding.json` still says."""
+    from . import thread_binding
+    try:
+        thread_binding.decode(thread_binding._wake_command(profile))
+    except Exception:                                         # noqa: BLE001
+        return False
+    return True
 
 
 class Deliveries:
@@ -76,7 +92,8 @@ class Deliveries:
             db.close()
 
     def note(self, *, goal_id: str, revision: int, handle: str, generation: int, seq: int,
-             issuer: str, intake: dict[str, Any], objective: str, checks: list[str]) -> bool:
+             issuer: str, intake: dict[str, Any], objective: str, checks: list[str],
+             state: str = "pending") -> bool:
         """A goal for us arrived. True if it is new. A later revision of the
         same goal supersedes an earlier one that was never typed."""
         brief = json.dumps({"objective": objective, "acceptance": list(checks)})
@@ -88,13 +105,14 @@ class Deliveries:
             db.execute("UPDATE goals SET state='cancelled', reason='superseded by a later revision',"
                        " updated_at=? WHERE goal_id=? AND revision<? AND state='pending'",
                        (now, goal_id, revision))
-            state = "cancelled" if db.execute("SELECT 1 FROM cancelled WHERE goal_id=?",
-                                              (goal_id,)).fetchone() else "pending"
+            if db.execute("SELECT 1 FROM cancelled WHERE goal_id=?", (goal_id,)).fetchone():
+                state = "cancelled"
+            reason = {"cancelled": "cancelled before it was typed",
+                      "unsupported": UNSUPPORTED}.get(state, "")
             db.execute("INSERT INTO goals VALUES (?,?,?,?,?,?,?,?,?,?,?)",
                        (goal_id, revision, handle, generation, seq, issuer,
-                        json.dumps(intake), brief, state,
-                        "cancelled before it was typed" if state == "cancelled" else "", now))
-            return state == "pending"
+                        json.dumps(intake), brief, state, reason, now))
+            return state in ("pending", "unsupported")
 
     def cancel(self, goal_id: str) -> None:
         now = time.time()
@@ -102,6 +120,22 @@ class Deliveries:
             db.execute("INSERT OR REPLACE INTO cancelled VALUES (?,?)", (goal_id, now))
             db.execute("UPDATE goals SET state='cancelled', reason='cancelled before it was typed',"
                        " updated_at=? WHERE goal_id=? AND state='pending'", (now, goal_id))
+
+    def untold(self, state: str = "unsupported") -> list[dict[str, Any]]:
+        """Rows in `state` the listen stream has not said yet."""
+        with self._db() as db:
+            db.execute("CREATE TABLE IF NOT EXISTS told (goal_id TEXT NOT NULL, revision INTEGER"
+                       " NOT NULL, PRIMARY KEY (goal_id, revision))")
+            return [dict(r) for r in db.execute(
+                "SELECT g.* FROM goals g LEFT JOIN told t ON t.goal_id=g.goal_id AND"
+                " t.revision=g.revision WHERE g.state=? AND t.goal_id IS NULL ORDER BY g.seq",
+                (state,))]
+
+    def told(self, goal_id: str, revision: int) -> None:
+        with self._db() as db:
+            db.execute("CREATE TABLE IF NOT EXISTS told (goal_id TEXT NOT NULL, revision INTEGER"
+                       " NOT NULL, PRIMARY KEY (goal_id, revision))")
+            db.execute("INSERT OR IGNORE INTO told VALUES (?,?)", (goal_id, revision))
 
     def pending(self) -> list[dict[str, Any]]:
         with self._db() as db:
@@ -155,8 +189,24 @@ def from_event(profile: Any, env: Any, outcome: Any = None) -> bool:
     target = op.get("target") if isinstance(op.get("target"), dict) else {}
     if target.get("participant") != getattr(profile, "participant_id", None):
         return False
+    intake = op.get("intake")
+    if not isinstance(intake, dict):
+        return False                    # not from a ready intake: never typed
+    goal = op.get("body") or {}
+    goal_id = str(result.get("goal_id") or goal.get("goal_id") or "")
+    revision = int(result.get("revision") or 1)
     bound = thread_binding.load(profile)
-    if not bound:
+    if not bound or not _bindable(profile):
+        # FOR US, AND NOWHERE TO TYPE IT: an agent that follows by `collab
+        # listen` has no thread a goal can be typed into (S2.4). It used to be
+        # dropped without a word; now it is recorded `unsupported`, reported
+        # once (`goal.progress stopped`), and the listen stream says once that
+        # a goal is waiting and how to read it.
+        if box.note(goal_id=goal_id, revision=revision, handle="", generation=0,
+                    seq=int(getattr(env, "seq", 0) or 0), issuer=str(body.get("issuer") or ""),
+                    intake=intake, objective=str(goal.get("objective") or ""),
+                    checks=[str(c) for c in goal.get("acceptance") or []], state="unsupported"):
+            return "unsupported"
         return False
     if "thread" not in target:
         # ADDRESSED TO US, NOT TO A THREAD: `collab goal set --to NAME` names
@@ -166,12 +216,7 @@ def from_event(profile: Any, env: Any, outcome: Any = None) -> bool:
         target = {**target, "thread": bound["handle"], "generation": bound["generation"]}
     elif target.get("thread") != bound["handle"]:
         return False
-    intake = op.get("intake")
-    if not isinstance(intake, dict):
-        return False                    # not from a ready intake: never typed
-    goal = op.get("body") or {}
-    return box.note(goal_id=str(result.get("goal_id") or goal.get("goal_id") or ""),
-                    revision=int(result.get("revision") or 1),
+    return box.note(goal_id=goal_id, revision=revision,
                     handle=str(target.get("thread")), generation=int(target.get("generation") or 0),
                     seq=int(getattr(env, "seq", 0) or 0), issuer=str(body.get("issuer") or ""),
                     intake=intake, objective=str(goal.get("objective") or ""),
@@ -208,4 +253,22 @@ def acknowledge(profile: Any, row: dict[str, Any]) -> None:
         submit(profile, op)
 
 
-__all__ = ["Deliveries", "acknowledge", "brief_line", "from_event"]
+def report_unsupported(profile: Any, goal_id: str, revision: int) -> None:
+    """`goal.progress` stage `stopped`, saying there is nowhere to type it."""
+    from .intake import IntakeError, build
+    from .operations import Backpressure, submit
+    with contextlib.suppress(IntakeError, Backpressure):
+        submit(profile, build(profile, "goal.progress", {
+            "goal_id": goal_id, "revision": int(revision), "stage": "stopped",
+            "note": UNSUPPORTED}))
+
+
+def listen_line(row: dict[str, Any]) -> str:
+    """The one line `collab listen` prints for a goal it cannot be given."""
+    return (f"Collab goal {row['goal_id']} (revision {row['revision']}) is for you, but this agent "
+            "follows by `collab listen` and has no thread a goal can be typed into. Read it with "
+            f"`collab goal show {row['goal_id']}`; arm a tmux or codex wake to have goals typed in.")
+
+
+__all__ = ["Deliveries", "UNSUPPORTED", "acknowledge", "brief_line", "from_event", "listen_line",
+           "report_unsupported"]

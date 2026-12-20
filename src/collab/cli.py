@@ -2206,6 +2206,7 @@ def cmd_listen(args: argparse.Namespace) -> int:
             if now - intake_checked >= INTAKE_LISTEN:
                 intake_checked = now
                 _print_one_intake_line(profile, args.json)
+                _print_unsupported_goals(profile, args.json)
             # Recover unread backlog on startup and after each consumed page.
             # Filtering happens in SQL before LIMIT, so presence/own echoes
             # cannot hide a relevant request forever behind the first page.
@@ -2319,14 +2320,45 @@ def _print_one_intake_line(profile, as_json: bool) -> None:
     try:
         with _client(profile) as hub:
             due = intake_notices.pass_once(profile, hub, _roster_names(hub))
-    except Exception:                                         # noqa: BLE001
+    except Exception as exc:                                  # noqa: BLE001
+        # SAID, ONCE AN OUTAGE: with the hub down no intake line can be read,
+        # and a stream that simply went quiet looked like nothing was asked.
+        if not _INTAKE_HUB_DOWN:
+            _INTAKE_HUB_DOWN.append(type(exc).__name__)
+            text = ("Collab intake: requests of yours are open, but the hub cannot be reached "
+                    f"({type(exc).__name__}); their questions and answers show here once it is back.")
+            print(json.dumps({"kind": "intake_notice", "local": True, "text": text})
+                  if as_json else text, flush=True)
         return
+    _INTAKE_HUB_DOWN.clear()
     if not due:
         return
     intake_id, key, line = due[0]
     print(json.dumps({"kind": "intake_notice", "local": True, "text": line})
           if as_json else line, flush=True)
     intake_notices.mark(profile, intake_id, key)
+
+
+#: Non-empty while the hub is unreachable and that has been said on the stream.
+_INTAKE_HUB_DOWN: list[str] = []
+
+
+def _print_unsupported_goals(profile, as_json: bool) -> None:
+    """A goal for this agent with nowhere to type it: one line each, once.
+    Local only — the daemon recorded it and reported it to the hub."""
+    from .client.goal_delivery import Deliveries, listen_line
+    box = Deliveries(profile.dir)
+    if not box.path.exists():
+        return
+    try:
+        rows = box.untold()
+    except Exception:                                         # noqa: BLE001
+        return
+    for row in rows:
+        text = listen_line(row)
+        print(json.dumps({"kind": "goal_notice", "local": True, "text": text})
+              if as_json else text, flush=True)
+        box.told(row["goal_id"], row["revision"])
 
 
 def _roster_names(hub) -> dict[str, str]:
