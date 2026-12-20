@@ -4050,7 +4050,12 @@ def cmd_resume(args: argparse.Namespace) -> int:
         # pipe) a question would read end-of-file and resume nothing in
         # silence, so say what to give instead and list what there is.
         from .resume_picker import candidates, line as picker_line, match, pick
-        found = candidates(home)
+        try:
+            found = candidates(home)
+        except (Exception, RecursionError) as unread:         # noqa: BLE001
+            fail(f"the saved sessions could not be listed ({type(unread).__name__}); give the "
+                 "id: `collab resume SESSION_ID` (`collab sessions` lists them)")
+            return 1
         if not sys.stdin.isatty():
             best = match(found, args.session_id) if args.session_id else found
             if args.session_id and len(best) == 1:
@@ -4115,7 +4120,12 @@ def cmd_resume(args: argparse.Namespace) -> int:
         # resume is seen to duplicate nothing. It only reads. The public route
         # is asked only when the hub is up: with the hub down the address
         # cannot answer, and five seconds of waiting would say nothing new.
-        with contextlib.suppress(Exception):
+        # A report that cannot be built is SAID, never skipped: this line is
+        # where a person learns what is held and must not be replayed, and a
+        # resume that prints nothing reads as «nothing is held». (It was
+        # skipped in silence at first; a hostile or damaged record on disk –
+        # 200,000 «[» in a snapshot – was enough.) It never stops the resume.
+        try:
             from .client.station_ipc import station_dir
             from .resume_report import build as resume_facts, line as resume_line
             sdir = station_dir(args.session_id, create=False)
@@ -4125,6 +4135,9 @@ def cmd_resume(args: argparse.Namespace) -> int:
                 station_dir=sdir if sdir.is_dir() else None,
                 public_url=(cfg.public_url if hub_up else "") or "",
                 session_id=args.session_id)))))
+        except (Exception, RecursionError) as unread:         # noqa: BLE001
+            warn(f"resume report: could not be read ({type(unread).__name__}); what is held on "
+                 "this machine is NOT shown – `collab status` lists it once the session is up")
         if cfg and not cfg.hub_stamp().alive():
             host_args = build_parser().parse_args([
                 "host", "--resume", args.session_id, "--home", str(home),

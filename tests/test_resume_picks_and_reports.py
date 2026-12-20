@@ -171,3 +171,60 @@ def test_no_public_url_is_not_checked_and_an_unreadable_record_is_said(home, tmp
     said = Rep.line(Rep.build(session, station_dir=station))
     assert "public route: not checked" in said
     assert "could not read: station journal" in said
+
+
+def test_a_resume_whose_report_cannot_be_built_says_so_and_a_broken_list_names_the_way_by_id(
+        monkeypatch, capsys):
+    """The report line is where a person learns what is held and must not be
+    replayed; skipped in silence, a resume reads as «nothing is held». And a
+    picker that cannot list the saved sessions must end with the command that
+    still works, not a traceback. Both were reachable with one hostile
+    snapshot on disk (200,000 «[»)."""
+    import argparse
+    import contextlib
+    from collab import cli, resume_picker, resume_report
+
+    def deep(*args, **kwargs):
+        raise RecursionError("maximum recursion depth exceeded")
+
+    monkeypatch.setattr(resume_picker, "candidates", deep)
+    monkeypatch.setattr(cli, "collab_home", lambda: __import__("pathlib").Path("/nonexistent-home"))
+    args = argparse.Namespace(session_id="yesterday billing", home="", keep=False,
+                              no_daemon=True, no_tunnel=True)
+    assert cli.cmd_resume(args) == 1
+    said = capsys.readouterr()
+    assert "could not be listed (RecursionError)" in said.out + said.err
+    assert "collab resume SESSION_ID" in said.out + said.err
+
+
+def test_a_report_that_cannot_be_built_is_said_before_the_resume_goes_on(tmp_path, monkeypatch, capsys):
+    """Through the real `cmd_resume` on a saved session: the report raises, the
+    resume says the line could not be read and what to use instead, and then
+    carries on to its own next step (here a hub that is not there)."""
+    import argparse
+    from collab import cli, resume_report
+    from collab.config import SessionProfile
+    home = tmp_path / "home"
+    work = tmp_path / "work"
+    work.mkdir()
+    profile = SessionProfile(session_id="s_saved", url="http://127.0.0.1:9", name="me",
+                             host_name="host", token="t", home=str(home), participant_id="p_me")
+    profile.cwd = str(work) if hasattr(profile, "cwd") else None
+    profile.save(make_current=False)
+    from collab import saved_sessions as saved
+    monkeypatch.setattr(saved, "working_directory", lambda record: work)
+    monkeypatch.setattr(saved, "saved_sessions", lambda h: [{"session_id": "s_saved"}])
+
+    def deep(*args, **kwargs):
+        raise RecursionError("maximum recursion depth exceeded")
+
+    monkeypatch.setattr(resume_report, "build", deep)
+    monkeypatch.chdir(tmp_path)
+    args = argparse.Namespace(session_id="s_saved", home=str(home), keep=False,
+                              no_daemon=True, no_tunnel=True)
+    assert cli.cmd_resume(args) == 1                 # no hub at that address
+    said = capsys.readouterr()
+    text = said.out + said.err
+    assert "resume report: could not be read (RecursionError)" in text
+    assert "collab status" in text
+    assert "cannot resume s_saved" in text, "the resume went on to its own step after saying so"
