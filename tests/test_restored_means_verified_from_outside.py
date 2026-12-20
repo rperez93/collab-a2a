@@ -216,3 +216,15 @@ def test_the_watcher_probes_a_minute_apart_and_backs_off_to_five_minutes():
 @pytest.mark.parametrize("url", ["", "javascript:alert(1)", "http://"])
 def test_a_url_that_is_not_an_address_is_a_bad_answer_without_a_request(url):
     assert probe(url, "s_test").state == route_probe.BAD_ANSWER
+
+
+
+def test_the_served_state_is_ages_never_the_hubs_clock():
+    """`at`/`next_at` are monotonic seconds on the hub's machine; a client can
+    subtract nothing from them. The snapshot carries ages instead."""
+    w = Watcher()
+    w.record(Verdict(route_probe.VERIFIED, "ok", 0.01), 1000.0)
+    shown = w.state(now=1012.5)
+    assert shown["age_s"] == 12.5 and shown["next_in_s"] == 47.5
+    assert "at" not in shown and "next_at" not in shown
+    assert w.state(now=5000.0)["next_in_s"] == 0.0, "never negative"

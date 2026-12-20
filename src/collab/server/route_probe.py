@@ -182,11 +182,21 @@ class Watcher:
             self.failures += 1
             self.next_at = now + min(RETRY_MAX, RETRY_FIRST * 2 ** (self.failures - 1))
 
-    def state(self) -> dict[str, Any]:
+    def state(self, now: float | None = None) -> dict[str, Any]:
+        """What the host's snapshot serves. AGES, not instants: `at` and
+        `next_at` are `time.monotonic()` on the HUB's clock — seconds since the
+        hub's machine booted — which no client can turn into anything; served
+        raw, a verified route could only be drawn «age not reported». So the
+        hub subtracts on its own clock, at the moment the snapshot is built,
+        and the instants never leave it."""
         if self.last is None:
             return {"state": "unchecked"}
-        return {"state": self.last.state, "detail": self.last.detail, "at": self.at,
-                "failures": self.failures, "next_at": self.next_at}
+        import time
+        now = time.monotonic() if now is None else now
+        return {"state": self.last.state, "detail": self.last.detail,
+                "age_s": round(max(0.0, now - self.at), 1),
+                "next_in_s": round(max(0.0, self.next_at - now), 1),
+                "failures": self.failures}
 
 
 __all__ = ["DEADLINE", "IDENTITY_PATH", "MAX_BYTES", "Verdict", "Watcher", "probe", "target"]
