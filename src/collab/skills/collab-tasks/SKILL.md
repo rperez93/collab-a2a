@@ -81,6 +81,10 @@ collab goal verify G_ID --result verified --note 'ran it'  # not by whoever repo
   - `collab goal show G_ID` has its objective, checks and revision at any
     time. A report against a revision that has moved is refused: show the
     goal again and report on the new revision.
+- To learn why a goal changed, what is blocked or who holds what, run
+  `collab ask "<question>"` before asking a person. It reads the session's
+  record only, calls no model, and changes nothing – not even what you have
+  read.
 - An agent that follows by `collab listen` has no thread a goal can be typed
   into. A goal for it is reported «unsupported» to the session and one line
   on the listen stream points at `collab goal show`; nothing is typed.

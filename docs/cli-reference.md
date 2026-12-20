@@ -30,6 +30,7 @@ Generated from the command parser by `scripts/gen-cli-reference.py`. Existing co
 - [goal](#goal)
 - [pause](#pause)
 - [unpause](#unpause)
+- [ask](#ask)
 - [intake](#intake)
 - [feedback](#feedback)
 - [issue](#issue)
@@ -603,10 +604,10 @@ options:
 
 ```text
 usage: collab goal [-h] [--session SESSION]
-                   {show,set,cancel,verify,progress,complete,release} ...
+                   {show,set,cancel,verify,progress,complete,release,retype,received} ...
 
 positional arguments:
-  {show,set,cancel,verify,progress,complete,release}
+  {show,set,cancel,verify,progress,complete,release,retype,received}
     show                the current goal, or the one named
     set                 commit the goal a READY request settled, unchanged
     cancel              cancel a goal; work under way is reconciled, not
@@ -617,6 +618,10 @@ positional arguments:
                         someone else verifies it
     release             the goal's holder: let it go, so it can be given to
                         somebody else
+    retype              a goal held here as uncertain never reached you: type
+                        it again
+    received            a goal held here as uncertain did reach you: stop
+                        holding it
 
 options:
   -h, --help            show this help message and exit
@@ -647,7 +652,7 @@ options:
   --intake ID        the ready request (`collab intake list`); its brief is
                      the goal
   --to NAME          whose goal it is; without it, the session's goal
-  --json             print the hub's answer as JSON
+  --json             print the answer as JSON
   --session SESSION  act on this session id instead of the current one
 ```
 
@@ -662,7 +667,7 @@ positional arguments:
 options:
   -h, --help         show this help message and exit
   --reason TEXT
-  --json             print the hub's answer as JSON
+  --json             print the answer as JSON
   --session SESSION  act on this session id instead of the current one
 ```
 
@@ -680,7 +685,7 @@ options:
   -h, --help            show this help message and exit
   --result {verified,rejected}
   --note TEXT
-  --json                print the hub's answer as JSON
+  --json                print the answer as JSON
   --session SESSION     act on this session id instead of the current one
 ```
 
@@ -698,7 +703,7 @@ positional arguments:
 options:
   -h, --help            show this help message and exit
   --note TEXT
-  --json                print the hub's answer as JSON
+  --json                print the answer as JSON
   --session SESSION     act on this session id instead of the current one
 ```
 
@@ -717,7 +722,7 @@ options:
   --pr NUMBER        a pull request: its number (a URL is reduced to it);
                      repeatable
   --commit SHA       a commit's sha; repeatable
-  --json             print the hub's answer as JSON
+  --json             print the answer as JSON
   --session SESSION  act on this session id instead of the current one
 ```
 
@@ -733,7 +738,40 @@ positional arguments:
 options:
   -h, --help         show this help message and exit
   --reason TEXT
-  --json             print the hub's answer as JSON
+  --json             print the answer as JSON
+  --session SESSION  act on this session id instead of the current one
+```
+
+## goal retype
+
+```text
+usage: collab goal retype [-h] [--revision N] [--json] [--session SESSION] ID
+
+positional arguments:
+  ID
+
+options:
+  -h, --help         show this help message and exit
+  --revision N       the revision, when more than one is held (default: the
+                     newest)
+  --json             print the answer as JSON
+  --session SESSION  act on this session id instead of the current one
+```
+
+## goal received
+
+```text
+usage: collab goal received [-h] [--revision N] [--json] [--session SESSION]
+                            ID
+
+positional arguments:
+  ID
+
+options:
+  -h, --help         show this help message and exit
+  --revision N       the revision, when more than one is held (default: the
+                     newest)
+  --json             print the answer as JSON
   --session SESSION  act on this session id instead of the current one
 ```
 
@@ -760,6 +798,23 @@ positional arguments:
 
 options:
   -h, --help         show this help message and exit
+  --session SESSION  act on this session id instead of the current one
+```
+
+## ask
+
+```text
+usage: collab ask [-h] [--goal ID] [--since-last] [--json] [--session SESSION]
+                  question [question ...]
+
+positional arguments:
+  question           e.g. «why did the plan change?», «what is blocked?»
+
+options:
+  -h, --help         show this help message and exit
+  --goal ID          only this goal's record
+  --since-last       only what happened since you last asked with --since-last
+  --json             print the rows used and the coverage
   --session SESSION  act on this session id instead of the current one
 ```
 

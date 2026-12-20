@@ -8014,6 +8014,13 @@ def cmd_goal(args: argparse.Namespace) -> int:
     return goal_cli.run(args, _require_own_profile(args))
 
 
+def cmd_ask(args: argparse.Namespace) -> int:
+    """Answer a question about the session from its record: read-only, no model."""
+    from . import memory_cli
+
+    return memory_cli.run(args, _require_own_profile(args))
+
+
 def cmd_pause(args: argparse.Namespace) -> int:
     """Pause new work across the session, or let it start again."""
     from . import goal_cli
@@ -9780,6 +9787,8 @@ def build_parser() -> argparse.ArgumentParser:
     from .goal_cli import add_pause_parsers
     add_goal_parser(sub, add_session_flag, cmd_goal)
     add_pause_parsers(sub, add_session_flag, cmd_pause)
+    from .memory_cli import add_parser as add_ask_parser
+    add_ask_parser(sub, add_session_flag, cmd_ask)
 
     # THE REQUEST THAT A GOAL COMES FROM. Called `intake` and not `request`:
     # `--request <id>` already means an operation's id on `start` and `bring`,

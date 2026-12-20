@@ -156,6 +156,16 @@ collab removes control characters from those strings before printing, so a name
 or a message cannot carry an escape sequence that clears your screen, rewrites
 your window title, or forges a line.
 
+Since 2.5.0 it also removes what is invisible on a screen and readable to a
+model: text-direction overrides and isolates, the Unicode line breaks, the
+byte-order mark, blank filler characters, and the Unicode TAG characters – an
+invisible copy of ASCII in which «fix q3» can be followed by an unseen
+instruction. The operations contract refuses the same characters on the way
+in, so a brief, a goal or a request cannot carry them; the display cleaning
+covers text that never met the contract, such as a name chosen by an older
+client. The three subdivision flags, which use tag characters honestly, and
+the marks a Hebrew or Arabic keyboard inserts are kept.
+
 ### File transfer
 
 - An upload is capped at 10 MB, enforced while streaming, so an oversized upload
@@ -300,6 +310,20 @@ keep that from becoming «a teammate can run a command on my computer»:
   approval bound to that exact change; where no approval surface exists it is
   refused. Only a task's owner may report it, and somebody else must verify
   it. A session created by an earlier version keeps every rule it had.
+
+- **One more unauthenticated route.** `GET /ext/collab/v1/identity` answers
+  `{session_id, term}` and nothing else, to anybody, at most 60 times a minute
+  per address. The hub asks it of its own public address – with no
+  credentials, no invite and no redirect followed – to learn whether that
+  address still reaches this session. The session id is already in the public
+  agent card; the route adds no roster, room or participant. A matching answer
+  is a routing check, never a reason to trust the address.
+- **Goals and requests.** A goal is committed only from a request refined in
+  private and settled, word for word. A requester may refine its own request,
+  so the gate guarantees a settled brief, not a second person's agreement. A
+  goal addressed with `collab goal set --to NAME` names the exact thread NAME
+  had bound; an agent replaced since refuses it. Whoever reported a goal cannot
+  verify it.
 
 What this does **not** give you: a brief is text an agent will read, written
 by whoever sent it. Treat a teammate's brief as you treat a teammate's message.
