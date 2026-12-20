@@ -45,31 +45,33 @@ NOTE = "my-own-words-" + secrets.token_hex(6)
 @pytest.fixture(scope="module")
 def world(tmp_path_factory):
     w = _world(tmp_path_factory, "added", TEAM)
-    w._cmd = w.window("cmd", "/bin/sh")
-    # TRACES ON BEFORE ANYTHING STARTS (case 6): a writer reads the setting
-    # when it starts, so turning it on afterwards would test nothing.
-    for key in ("diagnostics", "diagnostics_trace"):
-        done = w.collab("config", key, "on")
-        assert done.returncode == 0, done.stdout + done.stderr
-    # No conversation worker here: `World.configure` turns it off for every
-    # world whose case is not about it (case 10 is, with a failing stub reasoner).
-    w.type("main:0", "collab")
-    w.wait(lambda: "nothing has started" in w.screen(), "the preview", 30)
-    w.tmux("send-keys", "-t", "main:0", "Enter")
-    w.wait(lambda: "SINCE YOU LEFT" in w.screen(), "the dashboard", 150)
-    w.wait(lambda: "builder" in w.marked(), "the builder's window", 60)
-    w.session = w.sessions()[0]
-    w.me = w.person()
     w.people = {}
     w.facts = {}
+    # THE TRY STARTS HERE, before the first thing that can fail (see the loop
+    # file's fixture: a failed setup left the World running).
     try:
+        w._cmd = w.window("cmd", "/bin/sh")
+        # TRACES ON BEFORE ANYTHING STARTS (case 6): a writer reads the setting
+        # when it starts, so turning it on afterwards would test nothing.
+        for key in ("diagnostics", "diagnostics_trace"):
+            done = w.collab("config", key, "on")
+            assert done.returncode == 0, done.stdout + done.stderr
+        # No conversation worker here: `World.configure` turns it off for every
+        # world whose case is not about it (case 10 is, with a failing stub reasoner).
+        w.type("main:0", "collab")
+        w.wait(lambda: "nothing has started" in w.screen(), "the preview", 30)
+        w.tmux("send-keys", "-t", "main:0", "Enter")
+        w.wait(lambda: "SINCE YOU LEFT" in w.screen(), "the dashboard", 150)
+        w.wait(lambda: "builder" in w.marked(), "the builder's window", 60)
+        w.session = w.sessions()[0]
+        w.me = w.person()
         for name in ("ann", "bob"):
             home = w.root / "people" / name / ".collab"
             home.mkdir(parents=True)
+            w.people[name] = home          # BEFORE the join: a join that fails half way may leave a daemon
             joined = w.collab("join", "--local", w.session, "--name", name, "--home", str(home),
                               "--no-update-check", home=home)
             assert joined.returncode == 0, joined.stdout + joined.stderr
-            w.people[name] = home
         w.wait(lambda: {"ann", "bob"} <= {p["name"] for p in w.roster(w.me)}, "ann and bob on the roster", 30)
         yield w
     finally:
@@ -570,17 +572,17 @@ def test_14_a_recovered_worker_does_not_answer_a_message_the_agent_already_read(
     import subprocess as sp
     from collab import worker as worker_store
     world = _world(tmp_path_factory, "r1", [], reasoner="switch")
-    settings = json.loads((world.root / "config.json").read_text())
-    settings.update(worker_retry_delay=1, worker_turn_gap=1)
-    (world.root / "config.json").write_text(json.dumps(settings))
-    (world.reasoners / "mode").write_text("fail")
     homes = {}
+    try:          # before the first step that can fail: a failed setup left the World running
+        settings = json.loads((world.root / "config.json").read_text())
+        settings.update(worker_retry_delay=1, worker_turn_gap=1)
+        (world.root / "config.json").write_text(json.dumps(settings))
+        (world.reasoners / "mode").write_text("fail")
 
-    def as_(name, *args, extra=None, timeout=120):
-        env = dict(world.env, COLLAB_HOME=str(homes[name]), **(extra or {}))
-        return sp.run([str(world.bin / "collab"), *args], env=env, cwd=world.repo, capture_output=True,
-                      text=True, timeout=timeout, stdin=sp.DEVNULL)
-    try:
+        def as_(name, *args, extra=None, timeout=120):
+            env = dict(world.env, COLLAB_HOME=str(homes[name]), **(extra or {}))
+            return sp.run([str(world.bin / "collab"), *args], env=env, cwd=world.repo, capture_output=True,
+                          text=True, timeout=timeout, stdin=sp.DEVNULL)
         homes["host"] = world.root / "people" / "host" / ".collab"
         homes["host"].mkdir(parents=True)
         hosted = as_("host", "host", "--no-tunnel", "--no-update-check", "--name", "host", "--home",
@@ -640,20 +642,20 @@ def test_15_a_listening_agent_hears_a_released_workers_message_and_the_worker_do
     import threading
     from collab import worker as worker_store
     world = _world(tmp_path_factory, "r1-listen", [], reasoner="switch")
-    settings = json.loads((world.root / "config.json").read_text())
-    settings.update(worker_retry_delay=1, worker_turn_gap=1, attention_settle=1, attention_gap=1)
-    (world.root / "config.json").write_text(json.dumps(settings))
-    (world.reasoners / "mode").write_text("fail")
     homes, monitor, heard = {}, None, []
-    claude = {"CLAUDECODE": "1"}
+    try:          # before the first step that can fail: a failed setup left the World running
+        settings = json.loads((world.root / "config.json").read_text())
+        settings.update(worker_retry_delay=1, worker_turn_gap=1, attention_settle=1, attention_gap=1)
+        (world.root / "config.json").write_text(json.dumps(settings))
+        (world.reasoners / "mode").write_text("fail")
+        claude = {"CLAUDECODE": "1"}
 
-    def env_of(name, extra=None):
-        return dict(world.env, COLLAB_HOME=str(homes[name]), **(extra or {}))
+        def env_of(name, extra=None):
+            return dict(world.env, COLLAB_HOME=str(homes[name]), **(extra or {}))
 
-    def as_(name, *args, extra=None):
-        return sp.run([str(world.bin / "collab"), *args], env=env_of(name, extra), cwd=world.repo,
-                      capture_output=True, text=True, timeout=120, stdin=sp.DEVNULL)
-    try:
+        def as_(name, *args, extra=None):
+            return sp.run([str(world.bin / "collab"), *args], env=env_of(name, extra), cwd=world.repo,
+                          capture_output=True, text=True, timeout=120, stdin=sp.DEVNULL)
         homes["host"] = world.root / "people" / "host" / ".collab"
         homes["host"].mkdir(parents=True)
         hosted = as_("host", "host", "--no-tunnel", "--no-update-check", "--name", "host",
@@ -726,11 +728,11 @@ def test_16_a_message_whose_wake_failed_is_answered_once_by_the_recovered_worker
     import subprocess as sp
     from collab import worker as worker_store
     world = _world(tmp_path_factory, "r2", [{"slot": "builder", "agent": "codex"}], reasoner="switch")
-    settings = json.loads((world.root / "config.json").read_text())
-    settings.update(worker_retry_delay=1, worker_turn_gap=1, follow_agent=False)
-    (world.root / "config.json").write_text(json.dumps(settings))
-    (world.reasoners / "mode").write_text("fail")
-    try:
+    try:          # before the first step that can fail: a failed setup left the World running
+        settings = json.loads((world.root / "config.json").read_text())
+        settings.update(worker_retry_delay=1, worker_turn_gap=1, follow_agent=False)
+        (world.root / "config.json").write_text(json.dumps(settings))
+        (world.reasoners / "mode").write_text("fail")
         world.window("cmd", "/bin/sh")
         world.type("main:0", "collab")
         world.wait(lambda: "nothing has started" in world.screen(), "the preview", 30)

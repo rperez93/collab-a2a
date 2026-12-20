@@ -437,9 +437,15 @@ def _world(tmp_path_factory, name: str, team: list[dict], profiles: dict | None 
     world.configure(team, profiles, worker=reasoner is not None)
     world.guard_programs()
     world.start_server()
-    version = world.collab("--version")
-    from collab import __version__
-    assert __version__ in version.stdout + version.stderr, "the wrapper must run THIS worktree's collab"
+    # A WORLD THAT FAILS ITS OWN CHECK IS STOPPED HERE: nobody else holds it yet,
+    # so no fixture's `finally` would end the tmux server just started.
+    try:
+        version = world.collab("--version")
+        from collab import __version__
+        assert __version__ in version.stdout + version.stderr, "the wrapper must run THIS worktree's collab"
+    except BaseException:
+        world.teardown()
+        raise
     return world
 
 
@@ -456,13 +462,13 @@ TEAM = [{"slot": "builder", "agent": "codex"}, {"slot": "reviewer", "agent": "cl
 def team(tmp_path_factory):
     world = _world(tmp_path_factory, "m1-team", TEAM)
     world.facts = {}
-    # Case 7's baseline: a window of the person's own, made BEFORE collab runs.
-    world.facts["own_pane"] = world.window("mine", "/bin/sh", "-c", "sleep 3600")
-    world.facts["own_row"] = world.panes()[world.facts["own_pane"]]
-    # The person's shell for typed commands (World.shell), opened now so no
-    # case's before/after pane count sees it appear.
-    world._cmd = world.window("cmd", "/bin/sh")
     try:
+        # Case 7's baseline: a window of the person's own, made BEFORE collab runs.
+        world.facts["own_pane"] = world.window("mine", "/bin/sh", "-c", "sleep 3600")
+        world.facts["own_row"] = world.panes()[world.facts["own_pane"]]
+        # The person's shell for typed commands (World.shell), opened now so no
+        # case's before/after pane count sees it appear.
+        world._cmd = world.window("cmd", "/bin/sh")
         yield world
     finally:
         left = world.teardown()

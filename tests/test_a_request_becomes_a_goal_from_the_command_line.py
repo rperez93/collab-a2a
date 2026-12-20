@@ -41,27 +41,31 @@ CHECKS = ("q3 totals unchanged", "no new warnings")
 @pytest.fixture(scope="module")
 def world(tmp_path_factory):
     w = _world(tmp_path_factory, "loop", TEAM)
-    settings = json.loads((w.root / "config.json").read_text())
-    settings.update(follow_agent=False)       # case 6 replaces the holder's process in its pane
-    (w.root / "config.json").write_text(json.dumps(settings))
-    w._cmd = w.window("cmd", "/bin/sh")
-    w.facts = {}
-    w.type("main:0", "collab")
-    w.wait(lambda: "nothing has started" in w.screen(), "the preview", 30)
-    w.tmux("send-keys", "-t", "main:0", "Enter")
-    w.wait(lambda: "SINCE YOU LEFT" in w.screen(), "the dashboard", 150)
-    w.wait(lambda: (m := w.marked().get("builder")) and m.get("stamp"), "the builder", 60)
-    w.session = w.sessions()[0]
-    w.me = w.person()
     w.people = {}
+    # THE TRY STARTS HERE, before the first thing that can fail: a setup that
+    # failed waiting for the dashboard left the World's tmux server, its hub,
+    # station and daemons running – four processes, found by the second
+    # adversarial pass with a forced failure (its teardown never ran).
     try:
+        settings = json.loads((w.root / "config.json").read_text())
+        settings.update(follow_agent=False)       # case 6 replaces the holder's process in its pane
+        (w.root / "config.json").write_text(json.dumps(settings))
+        w._cmd = w.window("cmd", "/bin/sh")
+        w.facts = {}
+        w.type("main:0", "collab")
+        w.wait(lambda: "nothing has started" in w.screen(), "the preview", 30)
+        w.tmux("send-keys", "-t", "main:0", "Enter")
+        w.wait(lambda: "SINCE YOU LEFT" in w.screen(), "the dashboard", 150)
+        w.wait(lambda: (m := w.marked().get("builder")) and m.get("stamp"), "the builder", 60)
+        w.session = w.sessions()[0]
+        w.me = w.person()
         for name in ("ann", "bob"):
             home = w.root / "people" / name / ".collab"
             home.mkdir(parents=True)
+            w.people[name] = home          # BEFORE the join: a join that fails half way may leave a daemon
             joined = w.collab("join", "--local", w.session, "--name", name, "--home", str(home),
                               "--no-update-check", home=home)
             assert joined.returncode == 0, joined.stdout + joined.stderr
-            w.people[name] = home
         yield w
     finally:
         for home in w.people.values():
