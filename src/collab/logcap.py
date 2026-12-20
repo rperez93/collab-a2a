@@ -190,7 +190,8 @@ def trim(path: Path | str, cap: int = GENERATION_CAP, *, sacrifice: bool = False
             copied_ok = False
             try:
                 with open(spare, "wb") as out:
-                    fh.seek(_tail_start(fh, size, keep))
+                    start = _tail_start(fh, size, keep)
+                    fh.seek(start)
                     done = _copy(fh, out, size)
                     # THE SLOW PART FIRST, THEN THE LATE ROUNDS, THEN AT ONCE
                     # THE TRUNCATE. Whatever a writer appends between the last
@@ -223,6 +224,14 @@ def trim(path: Path | str, cap: int = GENERATION_CAP, *, sacrifice: bool = False
                 _discard(spare)
                 if not sacrifice:
                     return False
+            if copied_ok:
+                # WHERE `.1` BEGAN in the live file's bytes, for a follower
+                # that was part-way through them (Follower): the unread part
+                # is found by POSITION. Found by the last line printed, a log
+                # of identical lines lost every unread copy but the last.
+                # Written before the truncate, so it is there when the
+                # follower first sees the file shrink.
+                _write_start(path, start)
             os.truncate(path, 0)
             if copied_ok:
                 os.replace(spare, rotated(path))
@@ -230,6 +239,27 @@ def trim(path: Path | str, cap: int = GENERATION_CAP, *, sacrifice: bool = False
     except OSError:
         _discard(spare)
         return False
+
+
+def _start_path(path: Path) -> Path:
+    return path.with_name(path.name + ".1.start")
+
+
+def _write_start(path: Path, start: int) -> None:
+    tmp = path.with_name(path.name + f".1.start.{os.getpid()}")
+    try:
+        tmp.write_text(str(int(start)))
+        os.replace(tmp, _start_path(path))
+    except OSError:
+        _discard(tmp)
+
+
+def _read_start(path: Path) -> int | None:
+    try:
+        text = _start_path(path).read_text().strip()
+    except OSError:
+        return None
+    return int(text) if text.isdigit() else None
 
 
 def _discard(path: Path) -> None:
@@ -709,6 +739,7 @@ class Follower:
         self._fh = None
         self._rotated_id: tuple[int, int] | None = None
         self._last = ""
+        self._before: int | None = None
 
     def _rot_id(self) -> tuple[int, int] | None:
         try:
@@ -742,10 +773,15 @@ class Follower:
                     self._fh.seek(size)
             elif rid is not None and rid != self._rotated_id:
                 self._rotated_id = rid
-                out.extend(self._unread_from_rotated())
+                where = self._before if self._before is not None else self._fh.tell()
+                self._before = None
+                out.extend(self._unread_from_rotated(where))
                 self._fh.seek(0)
             elif os.fstat(self._fh.fileno()).st_size < self._fh.tell():
-                self._fh.seek(0)                # truncated with no copy (a full disk)
+                # Shrunk: a trim truncated it, and its `.1` may not be in place
+                # yet. Where this follower had got to is kept for when it is.
+                self._before = self._fh.tell()
+                self._fh.seek(0)
             chunk = self._fh.read(FOLLOW_PASS)
             if chunk:
                 cut = chunk.rfind(b"\n")
@@ -763,7 +799,35 @@ class Follower:
             pass
         return out
 
-    def _unread_from_rotated(self) -> list[str]:
+    def _unread_by_position(self, where: int, start: int) -> list[str]:
+        """`.1` holds the live file's bytes from `start`; this follower had read
+        them up to `where`. What it had not read is `.1` from `where - start`."""
+        try:
+            with open(rotated(self.path), "rb") as fh:
+                size = os.fstat(fh.fileno()).st_size
+                skip = max(0, where - start)
+                lost = max(0, start - where)
+                unread = max(0, size - skip)
+                begin = skip + max(0, unread - FOLLOW_CATCHUP)
+                fh.seek(begin)
+                data = fh.read(min(unread, FOLLOW_CATCHUP)).decode("utf-8", "replace")
+        except OSError:
+            return []
+        lines = data.splitlines()
+        cut = begin - skip
+        if cut and lines:
+            lines = lines[1:]                       # the first is the back half of one
+        if lines:
+            self._last = lines[-1]
+        if lost or cut:
+            gone = (lost + cut) // 1024
+            return [f"… earlier lines lost to the rotation ({gone} KiB not shown)", *lines]
+        return lines
+
+    def _unread_from_rotated(self, where: int) -> list[str]:
+        start = _read_start(self.path)
+        if start is not None:
+            return self._unread_by_position(where, start)
         try:
             with open(rotated(self.path), "rb") as fh:
                 size = os.fstat(fh.fileno()).st_size

@@ -1762,3 +1762,19 @@ def test_following_an_idle_file_costs_almost_nothing(tmp_path):
         assert follower.read() == []
     spent = cpu() - began
     assert spent < 1.0, f"{spent:.2f} s of CPU for 10,000 idle passes"
+
+
+def test_identical_repeated_lines_unread_before_a_rotation_are_all_printed(tmp_path):
+    """Found by position, not by the last line printed: with every line the
+    same, «after the last line I printed» matched the LAST copy in `.1` and the
+    unread ones were skipped."""
+    path = tmp_path / "daemon.log"
+    path.write_text("tick\n" * 5)
+    follower = logcap.Follower(path)
+    assert follower.read() == []                          # at the end: five seen
+    with open(path, "a") as fh:
+        fh.write("tick\n" * 3)                            # three unread
+    assert logcap.trim(path, cap=10, keep=4096)
+    with open(path, "a") as fh:
+        fh.write("after\n")
+    assert follower.read() == ["tick", "tick", "tick", "after"]
