@@ -5326,6 +5326,10 @@ WAKE_ABOUT = {
     "worker": "a conversation worker needs input",
     "intake": "a private request needs you",
     "goal": "a goal arrived for you",
+    # A request this agent made that the listener settled as refused, expired
+    # or unanswered: said on the wake path as well as on `collab listen`, or an
+    # agent woken by keystrokes was never told.
+    "request": "a request of yours was not run, or may not have been",
 }
 
 

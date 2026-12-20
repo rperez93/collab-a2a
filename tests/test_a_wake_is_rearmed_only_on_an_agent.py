@@ -233,6 +233,48 @@ def test_a_runtime_in_front_is_not_armed_by_name_and_a_wake_set_on_one_is_left_a
     assert _armed(profile) == before
 
 
+def test_an_agent_that_is_the_panes_own_process_is_rearmed_though_it_shows_as_its_interpreter(
+        profile, tmp_path):
+    """Most agent CLIs are interpreter scripts: `codex` is `#!…/python3` or
+    `#!…/node`, so its comm is «codex» and tmux shows the interpreter. Started
+    as the pane's own process (`tmux respawn-pane … codex`) it must be re-armed
+    – the first form of the wrapper fix refused it for not showing an agent's
+    name, and the whole-loop acceptance case timed out waiting. It is safe
+    because the armed pid IS the agent: nothing started there later can match."""
+    script = tmp_path / "stubs" / "codex"
+    script.parent.mkdir()
+    out = tmp_path / "direct.json"
+    script.write_text(f"#!{sys.executable}\nimport subprocess, sys, time\n"
+                      f"subprocess.run([sys.executable, {str(tmp_path / 'caller.py')!r}, "
+                      f"{str(tmp_path / 'profile.json')!r}, {str(out)!r}])\ntime.sleep(30)\n")
+    script.chmod(0o755)
+    socket = f"collab-f1d-{os.getpid()}-{secrets.token_hex(4)}"
+    env = {**os.environ, "PYTHONPATH": SRC}
+
+    def tmux(*args):
+        return subprocess.run(["tmux", "-L", socket, *args], capture_output=True, text=True,
+                              check=True, timeout=15, env=env).stdout
+
+    try:
+        tmux("-f", "/dev/null", "new-session", "-d", "-s", "t", "-x", "200", "-y", "50", "sh")
+        pane_id = tmux("display-message", "-p", "-t", "t", "#{pane_id}").strip()
+        wake.write_config(DaemonPaths(profile.dir).root, wake.WakeConfig(command=[
+            "/usr/bin/collab", "wake", "deliver", "--to", "tmux", "--target", pane_id,
+            "--expect-pid", str(_dead_pid()), "--expect-command", "codex"]))
+        tmux("respawn-pane", "-k", "-t", pane_id, "-e", f"PYTHONPATH={SRC}", str(script))
+        deadline = time.monotonic() + 20
+        while not out.exists():
+            assert time.monotonic() < deadline, "the caller never answered"
+            time.sleep(0.05)
+        said = json.loads(out.read_text())["said"]
+        pane_pid = int(tmux("display-message", "-p", "-t", pane_id, "#{pane_pid}"))
+        armed = _armed(profile)
+        assert "the wake now reaches" in said, said
+        assert armed["pid"] == pane_pid, "armed on the agent's own pid, which dies with it"
+    finally:
+        subprocess.run(["tmux", "-L", socket, "kill-server"], capture_output=True, timeout=15)
+
+
 @pytest.mark.parametrize("comm, argv, name", [
     ("claude", ["claude"], "claude"),
     ("node", ["node", "/usr/lib/node_modules/@openai/codex/bin/codex.js"], "codex"),

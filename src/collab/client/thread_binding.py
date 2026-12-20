@@ -207,11 +207,13 @@ def _agent_above(pane_pid: int, start: int | None = None) -> tuple[str, int, str
             return "not_inside", 0, "", passed
         parent, comm, argv = seen
         if _agent_name(comm, argv):
-            # `comm`, NOT argv[0]: it is what tmux shows for a pane's process
-            # and what delivery's own check compares, so the agent is
-            # recognised and armed by the SAME field. Taking argv[0] here was
-            # the second fault in this function: a shebang script named
-            # `claude` has comm «claude» and argv[0] «bash», so it was
+            # `comm` is returned, and the caller requires BOTH that it equals
+            # what tmux shows in front and that what tmux shows is itself an
+            # agent's name. Neither check alone is enough, and they are not the
+            # same field: tmux (3.4, Linux) shows basename(argv[0]) of the
+            # pane's foreground process-group leader, not comm. Taking argv[0]
+            # here was the second fault in this function: a shebang script
+            # named `claude` has comm «claude» and argv[0] «bash», so it was
             # recognised as the agent and then matched against a pane showing
             # «bash» – and the pane's own interactive shell was armed.
             shown = comm
@@ -310,11 +312,29 @@ def rearm_if_replaced(profile: Any, *, pane: str | None = None, runner=None,
                                    f"({' → '.join(reversed(passed))}): the wake was NOT re-armed. "
                                    "Run `collab start` from the agent in that pane, or "
                                    "`collab wake set --agent tmux` there")
-    if shown != what:
+    # TWO CASES, and the difference is what pins the agent.
+    #
+    # The agent IS the pane's process (`tmux respawn-pane … codex`, or a
+    # terminal that starts the agent directly): the wake is armed on that pid,
+    # and the pid dies with the agent – nothing started in that pane afterwards
+    # can match it. So the name tmux shows need not be an agent's: an agent
+    # installed as an interpreter script (`#!/usr/bin/python3`, `#!…/node`)
+    # shows as its interpreter, and that is how most of them are installed.
+    # Requiring an agent's name here too – the first form of this fix – left
+    # exactly those agents unarmed, and the whole-loop acceptance case, whose
+    # stand-in is such a script, said so.
+    #
+    # The agent is a CHILD of the pane's process (started from the pane's
+    # shell, directly or through a wrapper): the pid armed is the SHELL's, it
+    # outlives the agent, and the name in front is then the only thing that
+    # tells the agent from the prompt it leaves behind. That name must be the
+    # agent's own, in both readings – the walk's and tmux's.
+    direct = agent == int(pid)
+    if not direct and shown != what:
         return _said_once(profile, f"{was}; the agent here ({shown}, process {agent}) is not what "
                                    f"the pane shows in front ({what}), so a wake armed on it would "
                                    "be refused: the wake was NOT re-armed")
-    if what not in AGENT_CLIS:
+    if not direct and what not in AGENT_CLIS:
         # THE NAME DELIVERY WILL CHECK MUST ITSELF BE AN AGENT'S. The wake is
         # armed on the pane's process and the name in front of it, and from
         # then on anything in that pane with that name is typed into. A shell's
