@@ -145,7 +145,9 @@ def test_the_last_check_before_typing_stops_what_ended_meanwhile(profile, ended_
         elif ended_by == "let_go":
             db.execute("INSERT INTO let_go VALUES ('g_1', 0)")
         else:
-            db.execute("INSERT INTO goals VALUES ('g_1', 2, 'th_ann', 2, 42, 'p_hal', '{}', '{}',"
+            db.execute("INSERT INTO goals (goal_id, revision, handle, generation, seq, issuer,"
+                       " intake, brief, state, reason, updated_at)"
+                       " VALUES ('g_1', 2, 'th_ann', 2, 42, 'p_hal', '{}', '{}',"
                        " 'delivered', '', 0)")
     assert box.begin_typing("g_1", 1) != ""
     assert box.get("g_1", 1)["state"] == "cancelled"

@@ -775,8 +775,13 @@ TRACE_EVENTS = frozenset({
     "intent.received", "schedule.chosen", "op.submitted", "op.recorded", "op.received",
     "launch.started", "launch.failed", "thread.bound", "goal.recorded", "goal.stored",
     "goal.submitted", "first_useful", "goal.completed", "wait", "suppressed_duplicate",
-    "first_reply.seen"})
-TRACE_STAGES = frozenset({"schedule", "transport", "launch", "goal", "thread", "intent", "op"})
+    "first_reply.seen",
+    # G7.7, goal delivery and a refined request (`client/goal_trace.py`): a goal
+    # refused at typing, a goal held rather than typed again, and the three
+    # steps of a request's refinement.
+    "goal.refused", "goal.held", "intake.asked", "intake.answered", "intake.ready"})
+TRACE_STAGES = frozenset({"schedule", "transport", "launch", "goal", "thread", "intent", "op",
+                          "intake"})
 #: Why a scheduling decision went the way it did, as classes — never the reasoning.
 TRACE_REASON_FACTORS = frozenset({"capacity_ok", "stale_quota", "no_capacity", "skill_missing",
                                   "skill", "profile"})

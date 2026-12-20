@@ -50,7 +50,9 @@ def _store(profile, *rows):
     box = goal_delivery.Deliveries(profile.dir)
     with box._db() as db:
         for goal_id, state in rows:
-            db.execute("INSERT INTO goals VALUES (?, 1, 'th_1', 1, 1, 'p_hal', '{}', '{}', ?, '', 0)",
+            db.execute("INSERT INTO goals (goal_id, revision, handle, generation, seq, issuer,"
+                       " intake, brief, state, reason, updated_at)"
+                       " VALUES (?, 1, 'th_1', 1, 1, 'p_hal', '{}', '{}', ?, '', 0)",
                        (goal_id, state))
         db.execute("INSERT INTO cancelled VALUES ('g_old', 0)")
     return box

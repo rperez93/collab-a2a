@@ -742,3 +742,139 @@ async def test_seventy_eight_proves_nothing_from_a_command_that_is_not_ours(
 
 async def _nothing():
     return None
+
+
+# -- G7.7: one goal's records, linked by its op, and no words in any of them ---------
+
+MARK_OBJECTIVE, MARK_QUESTION, MARK_ANSWER = "zq-objective-7731", "zq-question-7732", "zq-answer-7733"
+
+
+@pytest.fixture
+def traced(tmp_path, monkeypatch):
+    """The record attached, as the daemon attaches it, with the trace on."""
+    from collab import diagnostics
+    monkeypatch.setattr(diagnostics, "tracing_enabled", lambda: True)
+    diagnostics._record_read = (False, -1e9)
+    root = tmp_path / "trace"
+    diagnostics.begin(root, "daemon")
+
+    def read() -> list[dict]:
+        diagnostics.flush()
+        return [r for r in diagnostics.records(root) if r.get("v") == 2]
+
+    try:
+        yield read
+    finally:
+        diagnostics.flush()
+        diagnostics._root, diagnostics._proc = None, ""
+
+
+@pytest.mark.asyncio
+async def test_one_goals_records_run_from_stored_to_submitted_linked_by_its_op(daemon, traced):
+    env = _goal(daemon, objective=MARK_OBJECTIVE)
+    op_id = env.body["op"]["op_id"]
+    await _noted(daemon, env)
+    assert goal_delivery.Deliveries(daemon.profile.dir).get("g_1", 1)["op_id"] == op_id
+    await _turn(daemon)
+    await _noted(daemon, env)                                  # the feed replays it
+    records = traced()
+    mine = [(r["event"], r.get("stage")) for r in records if r.get("op") == op_id]
+    assert mine == [("goal.stored", "goal"), ("goal.submitted", "goal")], records
+    submitted = next(r for r in records if r["event"] == "goal.submitted")
+    assert submitted.get("outcome") == "ok" and isinstance(submitted.get("dur_ms"), int)
+    stored = next(r for r in records if r["event"] == "goal.stored")
+    assert stored.get("seq") == 10 and str(stored.get("who", "")).startswith("pp_")
+    assert [r.get("of") for r in records if r["event"] == "suppressed_duplicate"] == [op_id]
+
+
+@pytest.mark.asyncio
+async def test_a_refused_and_a_held_goal_each_leave_their_own_record(daemon, traced, monkeypatch):
+    stale = _goal(daemon)
+    await _noted(daemon, stale)
+    answer = [("stale_target", "an older generation")]
+    real = thread_binding.revalidate
+    monkeypatch.setattr(thread_binding, "revalidate",
+                        lambda *a: answer.pop() if answer else real(*a))
+    await _turn(daemon)
+
+    async def fails(batch, reminder):
+        daemon.typed.append(reminder)
+        daemon.waker.failed(batch)
+
+    held = _goal(daemon, goal_id="g_2", seq=20)
+    daemon._wake = fails
+    await _noted(daemon, held)
+    await _turn(daemon)
+    records = traced()
+    refused = [r for r in records if r["event"] == "goal.refused"]
+    assert [(r["op"], r.get("error_class")) for r in refused] == [
+        (stale.body["op"]["op_id"], "stale_target")]
+    assert [(r["op"], r.get("outcome")) for r in records if r["event"] == "goal.held"] == [
+        (held.body["op"]["op_id"], "uncertain")]
+
+
+def test_a_request_s_refinement_is_recorded_with_the_wait_for_its_answer(traced):
+    from collab.client import goal_trace
+    ask = {"op_id": schema.new_op_id(), "kind": "intake.clarify",
+           "body": {"intake": {"id": "in_1", "revision": 1}, "question_id": "q_1",
+                    "question": MARK_QUESTION}}
+    answer = {"op_id": schema.new_op_id(), "kind": "intake.respond",
+              "body": {"intake": {"id": "in_1", "revision": 2}, "question_id": "q_1",
+                       "answer": MARK_ANSWER}}
+    ready = {"op_id": schema.new_op_id(), "kind": "intake.ready",
+             "body": {"intake": {"id": "in_1", "revision": 3}, "objective": MARK_OBJECTIVE}}
+    goal_trace.intake_event(ask, {"result": "asked"})
+    goal_trace.intake_event(answer, {"result": "answered"})
+    goal_trace.intake_event(ready, {"result": "ready"})
+    records = traced()
+    assert [(r["event"], r.get("stage")) for r in records if r["event"].startswith("intake.")] == [
+        ("intake.asked", "intake"), ("intake.answered", "intake"), ("intake.ready", "intake")]
+    wait = next(r for r in records if r["event"] == "wait")
+    assert (wait["op"], wait.get("parent"), wait.get("wait")) == (
+        answer["op_id"], ask["op_id"], "clarification")
+    assert isinstance(wait.get("dur_ms"), int)
+
+
+@pytest.mark.asyncio
+async def test_no_objective_question_or_answer_reaches_a_trace_in_memory_or_on_disk(
+        daemon, traced, tmp_path):
+    """The markers go through every emitter: a goal stored and typed, a
+    request asked, answered and made ready. Then the record is searched where
+    it is held – the writer's queue and aggregates in memory, every file under
+    the record's directory on disk – and none of the three is anywhere."""
+    from collab import diagnostics
+    from collab.client import goal_trace
+    await _noted(daemon, _goal(daemon, objective=MARK_OBJECTIVE, checks=(MARK_OBJECTIVE,)))
+    await _turn(daemon)
+    goal_trace.intake_event({"op_id": schema.new_op_id(), "kind": "intake.clarify",
+                             "body": {"question_id": "q_9", "question": MARK_QUESTION}},
+                            {"result": "asked"})
+    goal_trace.intake_event({"op_id": schema.new_op_id(), "kind": "intake.respond",
+                             "body": {"question_id": "q_9", "answer": MARK_ANSWER}},
+                            {"result": "answered"})
+    in_memory = repr((list(diagnostics._pending), diagnostics._aggregate, goal_trace._marks))
+    records = traced()
+    on_disk = "".join(p.read_bytes().decode("utf-8", "replace")
+                      for p in (tmp_path / "trace").rglob("*") if p.is_file())
+    assert any(r["event"] == "goal.submitted" for r in records), "nothing was traced"
+    for marker in (MARK_OBJECTIVE, MARK_QUESTION, MARK_ANSWER):
+        assert marker not in in_memory, f"{marker} held in memory"
+        assert marker not in on_disk, f"{marker} written to the record"
+
+
+def test_a_store_from_before_op_ids_is_migrated_in_place(tmp_path):
+    import sqlite3
+    path = tmp_path / "goal-deliveries.db"
+    with sqlite3.connect(path) as db:
+        db.execute("CREATE TABLE goals (goal_id TEXT NOT NULL, revision INTEGER NOT NULL,"
+                   " handle TEXT NOT NULL, generation INTEGER NOT NULL, seq INTEGER NOT NULL,"
+                   " issuer TEXT NOT NULL, intake TEXT NOT NULL, brief TEXT NOT NULL,"
+                   " state TEXT NOT NULL, reason TEXT NOT NULL DEFAULT '', updated_at REAL NOT NULL,"
+                   " PRIMARY KEY (goal_id, revision))")
+        db.execute("INSERT INTO goals VALUES ('g_old', 1, 'th', 1, 1, 'p_hal', '{}', '{}',"
+                   " 'pending', '', 0)")
+    box = goal_delivery.Deliveries(tmp_path)
+    assert box.get("g_old", 1)["op_id"] == "" and box.pending()[0]["goal_id"] == "g_old"
+    assert box.note(goal_id="g_new", revision=1, handle="th", generation=1, seq=2, issuer="p_hal",
+                    intake={}, objective="x", checks=[], op_id="op_" + "a" * 32)
+    assert box.get("g_new", 1)["op_id"] == "op_" + "a" * 32

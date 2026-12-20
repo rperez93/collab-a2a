@@ -611,6 +611,16 @@ class Daemon:
             if isinstance(exc, sqlite3.Error):
                 self._set_aside_goal_store(exc)
             return None
+        from . import goal_trace
+        op = env.body.get("op") if isinstance(env.body.get("op"), dict) else {}
+        if noted == "replayed":
+            goal_trace.duplicate(str(op.get("op_id") or ""))
+            return None
+        if noted == "stored":
+            goal_trace.stored(str(op.get("op_id") or ""), seq=int(getattr(env, "seq", 0) or 0),
+                              issuer=str(env.body.get("issuer") or ""))
+        if noted in ("unsupported", "other_thread"):
+            goal_trace.refused(str(op.get("op_id") or ""), noted)
         if noted not in ("unsupported", "stored", "other_thread"):
             return None
         # «unsupported» is reported as stopped, there being no thread to type
@@ -668,6 +678,8 @@ class Daemon:
                     await asyncio.to_thread(box.move, candidate["goal_id"], candidate["revision"],
                                             frm="pending", to="refused",
                                             reason=f"unreadable: {never.why}")
+                    from . import goal_trace
+                    goal_trace.refused(candidate.get("op_id") or "", f"unreadable_{never.code}")
                     if never.code not in ("unknown_goal", "refused"):
                         # Reported where the hub would take the report: it
                         # refuses one about a goal it will not show us, and
@@ -696,9 +708,14 @@ class Daemon:
         if not verdict:
             if verdict.code in ("paused", "layer_unreadable"):
                 self._wake_note = f"a goal waits: {verdict.code}"
+                if verdict.code == "paused":
+                    from . import goal_trace
+                    goal_trace.paused(row.get("op_id") or "")
                 return False
             await asyncio.to_thread(box.move, row["goal_id"], row["revision"], frm="pending",
                                     to="refused", reason=f"{verdict.code}: {verdict.reason}")
+            from . import goal_trace
+            goal_trace.refused(row.get("op_id") or "", verdict.code)
             await asyncio.to_thread(self._report_goal_refused, row, verdict.code, verdict.reason)
             return False
         from . import thread_binding
@@ -707,6 +724,8 @@ class Daemon:
         if state != "ok":
             await asyncio.to_thread(box.move, row["goal_id"], row["revision"], frm="pending",
                                     to="refused", reason=f"{state}: {why}")
+            from . import goal_trace
+            goal_trace.refused(row.get("op_id") or "", state)
             await asyncio.to_thread(self._report_goal_refused, row, state, why)
             return False
         # CANCELLED OR SUPERSEDED IS ASKED LAST (F10), with the move to
@@ -726,9 +745,11 @@ class Daemon:
                 await self._wake(None, line)
             finally:
                 outcome = self._wake_outcome
+                from . import goal_trace
                 if self.waker.last_delivery > before or outcome == "arrived":
                     await asyncio.to_thread(box.move, row["goal_id"], row["revision"],
                                             frm="typing", to="delivered")
+                    goal_trace.submitted(row.get("op_id") or "")
                     with contextlib.suppress(Exception):
                         await asyncio.to_thread(acknowledge, self.profile, row)
                 elif outcome in ("not_now", "not_sent"):
@@ -742,6 +763,7 @@ class Daemon:
                     # bound it is held, and reported stopped once.
                     if await asyncio.to_thread(box.not_typed, row["goal_id"], row["revision"],
                                                outcome):
+                        goal_trace.held(row.get("op_id") or "", absent=True)
                         from .goal_delivery import AGENT_ABSENT
                         with contextlib.suppress(Exception):
                             await asyncio.to_thread(
@@ -750,6 +772,7 @@ class Daemon:
                                 "since; held here, typed when its holder says `collab goal "
                                 "retype`")
                 else:
+                    goal_trace.held(row.get("op_id") or "")
                     await asyncio.to_thread(
                         box.move, row["goal_id"], row["revision"], frm="typing", to="uncertain",
                         reason=("a send was attempted and not confirmed, or the turn was cut "
@@ -837,7 +860,9 @@ class Daemon:
         """An intake op addressed to this participant: look at the hub's record."""
         if env.kind != KIND_OP or not isinstance(env.body, dict):
             return
+        from . import goal_trace
         from .intake_notices import note_event
+        goal_trace.intake_event(env.body.get("op"), env.body.get("outcome"))
         try:
             if note_event(self.profile, env.body.get("op"), str(env.body.get("issuer") or ""),
                           str(getattr(env, "to_id", "") or "")):

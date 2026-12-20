@@ -93,7 +93,12 @@ class Deliveries:
                        " handle TEXT NOT NULL, generation INTEGER NOT NULL, seq INTEGER NOT NULL,"
                        " issuer TEXT NOT NULL, intake TEXT NOT NULL, brief TEXT NOT NULL,"
                        " state TEXT NOT NULL, reason TEXT NOT NULL DEFAULT '', updated_at REAL NOT NULL,"
-                       " PRIMARY KEY (goal_id, revision))")
+                       " op_id TEXT NOT NULL DEFAULT '', PRIMARY KEY (goal_id, revision))")
+            # THE OP THAT BROUGHT EACH REVISION (G7.7), so its trace records
+            # link by `op`. Added in place to a store from before: a row
+            # already there has none, and writes no record.
+            if "op_id" not in {r[1] for r in db.execute("PRAGMA table_info(goals)")}:
+                db.execute("ALTER TABLE goals ADD COLUMN op_id TEXT NOT NULL DEFAULT ''")
             db.execute("CREATE TABLE IF NOT EXISTS cancelled (goal_id TEXT PRIMARY KEY, at REAL NOT NULL)")
             # Goals this agent has LET GO of – released, or revised to somebody
             # else (F3). A revise that names no target is ours only while the
@@ -114,7 +119,8 @@ class Deliveries:
 
     def note(self, *, goal_id: str, revision: int, handle: str, generation: int, seq: int,
              issuer: str, intake: dict[str, Any], objective: str, checks: list[str],
-             state: str = "pending", fetch: bool = False, confirm: bool = False) -> bool:
+             state: str = "pending", fetch: bool = False, confirm: bool = False,
+             op_id: str = "") -> bool:
         """A goal for us arrived. True if it is new. A later revision of the
         same goal supersedes an earlier one that was never typed.
 
@@ -139,9 +145,11 @@ class Deliveries:
                 state = "cancelled"
             reason = {"cancelled": "cancelled before it was typed",
                       "unsupported": UNSUPPORTED, "refused": OTHER_THREAD}.get(state, "")
-            db.execute("INSERT INTO goals VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+            db.execute("INSERT INTO goals (goal_id, revision, handle, generation, seq, issuer,"
+                       " intake, brief, state, reason, updated_at, op_id)"
+                       " VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
                        (goal_id, revision, handle, generation, seq, issuer,
-                        json.dumps(intake), brief, state, reason, now))
+                        json.dumps(intake), brief, state, reason, now, str(op_id or "")))
             return state in ("pending", "unsupported", "refused")
 
     def let_go(self, goal_id: str, reason: str) -> None:
@@ -463,12 +471,15 @@ def from_event(profile: Any, env: Any, outcome: Any = None) -> bool:
                     fetch=bool(goal.get("fetch"))):
             return "other_thread"
         return False
+    if box.path.exists() and box.get(goal_id, revision) is not None:
+        # THE FEED REPLAYED IT: already stored here (a `suppressed_duplicate`).
+        return "replayed"
     noted = box.note(goal_id=goal_id, revision=revision,
                      handle=str(target.get("thread")), generation=int(target.get("generation") or 0),
                      seq=int(getattr(env, "seq", 0) or 0), issuer=str(body.get("issuer") or ""),
                      intake=intake, objective=str(goal.get("objective") or ""),
                      checks=[str(c) for c in goal.get("acceptance") or []],
-                     fetch=bool(goal.get("fetch")), confirm=confirm)
+                     fetch=bool(goal.get("fetch")), confirm=confirm, op_id=str(op.get("op_id") or ""))
     if not noted:
         return False
     # «to_confirm» is acknowledged by `resolve_brief`, once the hub's record
@@ -528,6 +539,9 @@ def resolve_brief(profile: Any, row: dict[str, Any]) -> dict[str, Any] | None:
     box.set_brief(row["goal_id"], row["revision"], objective, checks)
     if brief.get("confirm"):
         ack_stored(profile, row["goal_id"], int(row["revision"]))
+        from . import goal_trace
+        goal_trace.stored(row.get("op_id") or "", seq=int(row.get("seq") or 0),
+                          issuer=str(row.get("issuer") or ""))
     return {**row, "brief": json.dumps({"objective": objective, "acceptance": checks})}
 
 
