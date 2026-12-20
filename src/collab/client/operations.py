@@ -299,21 +299,31 @@ class Outbox:
             db.execute("UPDATE ops SET told=1 WHERE op_id=?", (op_id,))
 
     def unanswered(self, op_id: str, *, retry_after: float | None = None,
-                   now: float | None = None) -> None:
-        """No answer, or a deferral: the op waits for its next attempt."""
+                   now: float | None = None, may_be_recorded: bool = True) -> None:
+        """No answer, or a deferral: the op waits for its next attempt.
+
+        `attempts` MEANS «TIMES THE HUB MAY HAVE RECORDED IT», because that is
+        what its readers ask of it: an op past its lifetime with attempts ≥ 1
+        is reported «may or may not have run», and a withdrawn one «may
+        already have reached the hub». So an attempt that provably recorded
+        nothing is not counted: the hub could not be reached at all (no
+        connection was made), or it answered «later» (a deferral is an answer,
+        and it says not recorded). Counting those made every op queued while
+        the hub was simply DOWN read as «sent and never answered». The wait
+        before the next try still grows either way."""
         now = time.time() if now is None else now
         with self._db() as db:
             row = db.execute("SELECT attempts FROM ops WHERE op_id=? AND state='queued'",
                              (op_id,)).fetchone()
             if row is None:
                 return
-            attempts = row[0] + 1
+            attempts = row[0] + (1 if may_be_recorded else 0)
             if retry_after is not None:
                 db.execute("UPDATE ops SET attempts=?, next_at=?, deferred_until=?, lease_until=0 "
                            "WHERE op_id=?", (attempts, now + retry_after, now + retry_after, op_id))
             else:
                 db.execute("UPDATE ops SET attempts=?, next_at=?, lease_until=0 WHERE op_id=?",
-                           (attempts, now + backoff(attempts), op_id))
+                           (attempts, now + backoff(max(attempts, 1)), op_id))
 
     # -- reading -----------------------------------------------------------------
 
@@ -414,7 +424,8 @@ def _first_attempt(profile: Any, box: "Outbox", op: dict[str, Any], row: dict[st
         with HubClient(profile.url, profile.token, **options(profile)) as hub:
             outcome = send(box, op["op_id"], hub)
     except HubError as error:
-        box.unanswered(op["op_id"])
+        # the client itself could not be made: nothing was sent
+        box.unanswered(op["op_id"], may_be_recorded=False)
         return {"state": "queued", "reason": "no_answer", "error": type(error).__name__}
     deadline = time.monotonic() + LEASE
     while outcome["state"] == "held" and time.monotonic() < deadline:
@@ -526,7 +537,8 @@ def send(outbox: Outbox, op_id: str, hub: Any, *, background: bool = False) -> d
     try:
         answer = hub.submit_op(row["op"])
     except OpDeferred as exc:
-        outbox.unanswered(op_id, retry_after=float(exc.retry_after))
+        # «later» is an answer, and it says the hub did not record this
+        outbox.unanswered(op_id, retry_after=float(exc.retry_after), may_be_recorded=False)
         return {"state": "queued", "reason": "deferred", "retry_after": exc.retry_after}
     except OpRefused as exc:
         if exc.status == 410 or exc.code == "expired":

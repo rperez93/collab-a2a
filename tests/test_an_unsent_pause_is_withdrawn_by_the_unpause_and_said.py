@@ -43,7 +43,7 @@ def cal(live_server, monkeypatch, tmp_path):
         return args.func(args)
 
     return SimpleNamespace(store=store, profile=profile, reachable=reachable, run=run,
-                           box=operations.Outbox(profile.dir))
+                           box=operations.Outbox(profile.dir), base=live_server["base"])
 
 
 def _paused(store) -> bool:
@@ -82,3 +82,26 @@ def test_a_pause_after_an_unsent_unpause_withdraws_that_one_instead(cal, capsys)
     assert "the unpause asked at" in capsys.readouterr().out
     assert _states(cal.box) == {"assignments.resume": "withdrawn", "assignments.pause": "recorded"}
     assert _paused(cal.store)
+
+
+def test_a_pause_that_was_sent_and_never_answered_is_not_called_unsent(cal, capsys, monkeypatch):
+    """The other half: the request WAS put on the wire and no answer came. The
+    hub may hold it, so the withdrawal must not claim it «had not reached the
+    hub» – and a hub that was simply down (the case above) must not be
+    described as «sent and never answered»."""
+    from collab.client import hub_client
+
+    def lost(self, op):
+        raise HubError("no complete answer within 10 s")
+
+    monkeypatch.setattr(hub_client.HubClient, "submit_op", lost)
+    assert cal.run("pause", "prod incident") == 1
+    capsys.readouterr()
+    monkeypatch.undo()
+    monkeypatch.setattr(cli, "_client", lambda profile=None: HubClient(cal.base, "cal-token"))
+    monkeypatch.setattr(launch_cli, "_hub", lambda profile=None: HubClient(cal.base, "cal-token"))
+    monkeypatch.setattr(cli, "_require_own_profile", lambda args: cal.profile)
+    cal.run("unpause")
+    said = capsys.readouterr().out
+    assert "was sent and never answered" in said and "may already have reached the hub" in said
+    assert "had not reached the hub" not in said

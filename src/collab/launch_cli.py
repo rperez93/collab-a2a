@@ -822,8 +822,8 @@ def _send_from_outbox(profile: Any, box: Any, op_id: str) -> dict[str, Any]:
     try:
         with _hub(profile) as client:
             outcome = operations.send(box, op_id, client)
-    except HubError as error:            # the client itself could not be made
-        box.unanswered(op_id)
+    except HubError as error:            # the client itself could not be made: nothing was sent
+        box.unanswered(op_id, may_be_recorded=False)
         return {"state": "queued", "reason": "no_answer", "error": type(error).__name__}
     deadline = time.monotonic() + operations.LEASE
     while outcome["state"] == "held" and time.monotonic() < deadline:
