@@ -65,7 +65,7 @@ def daemon(profile, agent, monkeypatch):
         subject.acked if stage == "submitted" else subject.stored).append(
         (row["goal_id"], row["revision"])))
     monkeypatch.setattr(Daemon, "_report_goal_refused",
-                        lambda self, row, state: subject.reported.append((row["goal_id"], state)))
+                        lambda self, row, state, why="": subject.reported.append((row["goal_id"], state)))
     subject.binding = thread_binding.bind_from_wake(profile)
     # The session's policy, read the way the station reads it: a moded
     # session, current revision 1, nothing paused. Tests below change it.
@@ -388,3 +388,30 @@ def test_the_stored_ack_is_a_goal_ack_with_stage_stored(profile, monkeypatch):
     goal_delivery.ack_stored(profile, "g_4", 3)
     assert seen[0]["kind"] == "goal.ack"
     assert seen[0]["body"] == {"goal_id": "g_4", "revision": 3, "stage": "stored"}
+
+
+def test_a_goal_naming_another_thread_is_refused_and_reported_not_ignored(daemon, monkeypatch):
+    """The binding file was lost and a new handle minted: a goal addressed to
+    the old handle used to vanish — nothing typed, nobody told."""
+    sent = []
+    monkeypatch.setattr(goal_delivery, "report_other_thread",
+                        lambda p, goal_id, revision: sent.append((goal_id, revision)))
+    env = _goal(daemon)
+    env.body["op"]["target"]["thread"] = "th_a_handle_no_longer_bound_here"
+    daemon._note_goal(env)
+    daemon._note_goal(env)                                 # replayed: reported once
+    assert sent == [("g_1", 1)]
+    row = goal_delivery.Deliveries(daemon.profile.dir).get("g_1", 1)
+    assert row["state"] == "refused" and row["reason"] == goal_delivery.OTHER_THREAD
+
+
+def test_a_policy_refusal_is_reported_with_its_own_reason(profile, monkeypatch):
+    from collab.client.daemon import Daemon
+    seen = []
+    monkeypatch.setattr(goal_delivery, "report_stopped",
+                        lambda p, goal_id, revision, note: seen.append(note))
+    subject = Daemon.__new__(Daemon)
+    subject.profile = profile
+    subject._report_goal_refused({"goal_id": "g_1", "revision": 1}, "denied",
+                                 "this machine does not take goals")
+    assert seen == ["denied: this machine does not take goals"]

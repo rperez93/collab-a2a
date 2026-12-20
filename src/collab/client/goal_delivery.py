@@ -108,11 +108,11 @@ class Deliveries:
             if db.execute("SELECT 1 FROM cancelled WHERE goal_id=?", (goal_id,)).fetchone():
                 state = "cancelled"
             reason = {"cancelled": "cancelled before it was typed",
-                      "unsupported": UNSUPPORTED}.get(state, "")
+                      "unsupported": UNSUPPORTED, "refused": OTHER_THREAD}.get(state, "")
             db.execute("INSERT INTO goals VALUES (?,?,?,?,?,?,?,?,?,?,?)",
                        (goal_id, revision, handle, generation, seq, issuer,
                         json.dumps(intake), brief, state, reason, now))
-            return state in ("pending", "unsupported")
+            return state in ("pending", "unsupported", "refused")
 
     def cancel(self, goal_id: str) -> None:
         now = time.time()
@@ -215,6 +215,16 @@ def from_event(profile: Any, env: Any, outcome: Any = None) -> bool:
         # replaced between arrival and typing is refused all the same.
         target = {**target, "thread": bound["handle"], "generation": bound["generation"]}
     elif target.get("thread") != bound["handle"]:
+        # FOR US, BUT FOR ANOTHER THREAD: the binding file was lost and a new
+        # handle minted, or the issuer read an old one. Used to return here in
+        # silence — nothing typed, nobody told, the goal left «active». Now a
+        # recorded refusal, reported once like a stale generation.
+        if box.note(goal_id=goal_id, revision=revision, handle=str(target.get("thread") or ""),
+                    generation=int(target.get("generation") or 0),
+                    seq=int(getattr(env, "seq", 0) or 0), issuer=str(body.get("issuer") or ""),
+                    intake=intake, objective=str(goal.get("objective") or ""),
+                    checks=[str(c) for c in goal.get("acceptance") or []], state="refused"):
+            return "other_thread"
         return False
     return "stored" if box.note(goal_id=goal_id, revision=revision,
                     handle=str(target.get("thread")), generation=int(target.get("generation") or 0),
@@ -343,14 +353,28 @@ def figures(profile: Any) -> dict[str, Any]:
     return out
 
 
-def report_unsupported(profile: Any, goal_id: str, revision: int) -> None:
-    """`goal.progress` stage `stopped`, saying there is nowhere to type it."""
+def report_stopped(profile: Any, goal_id: str, revision: int, note: str) -> None:
+    """`goal.progress` stage `stopped`, with the reason as its note (≤ 500)."""
     from .intake import IntakeError, build
     from .operations import Backpressure, submit
     with contextlib.suppress(IntakeError, Backpressure):
         submit(profile, build(profile, "goal.progress", {
             "goal_id": goal_id, "revision": int(revision), "stage": "stopped",
-            "note": UNSUPPORTED}))
+            "note": str(note)[:500]}))
+
+
+def report_unsupported(profile: Any, goal_id: str, revision: int) -> None:
+    """`goal.progress` stage `stopped`, saying there is nowhere to type it."""
+    report_stopped(profile, goal_id, revision, UNSUPPORTED)
+
+
+#: A goal naming a thread that is not the one bound here (the binding file was
+#: lost and a new handle minted, or the goal was addressed elsewhere).
+OTHER_THREAD = "stale_target: the goal names another thread than the one bound here"
+
+
+def report_other_thread(profile: Any, goal_id: str, revision: int) -> None:
+    report_stopped(profile, goal_id, revision, OTHER_THREAD)
 
 
 def listen_line(row: dict[str, Any]) -> str:
@@ -361,4 +385,5 @@ def listen_line(row: dict[str, Any]) -> str:
 
 
 __all__ = ["Deliveries", "NotHeld", "UNSUPPORTED", "ack_stored", "acknowledge", "brief_line", "figures",
-           "from_event", "listen_line", "received", "report_unsupported", "retype"]
+           "from_event", "listen_line", "received", "report_other_thread", "report_stopped",
+           "report_unsupported", "retype"]

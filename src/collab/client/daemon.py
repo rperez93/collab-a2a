@@ -498,15 +498,16 @@ class Daemon:
         except Exception as exc:                              # noqa: BLE001
             logger.warning("noting a goal failed (%s)", type(exc).__name__)
             return
-        if noted in ("unsupported", "stored"):
+        if noted in ("unsupported", "stored", "other_thread"):
             # Off the loop, once: «unsupported» is reported as stopped, there
             # being no thread to type it into; «stored» is acknowledged as
             # queued here (`goal.ack stored`), a fact of its own before typing.
-            from .goal_delivery import ack_stored, report_unsupported
+            from .goal_delivery import ack_stored, report_other_thread, report_unsupported
             body = env.body.get("outcome") if isinstance(env.body.get("outcome"), dict) else {}
             if not body and isinstance(outcome, dict):
                 body = outcome
-            send = report_unsupported if noted == "unsupported" else ack_stored
+            send = {"unsupported": report_unsupported, "other_thread": report_other_thread,
+                    "stored": ack_stored}[noted]
             args = (self.profile, str(body.get("goal_id") or ""), int(body.get("revision") or 1))
             try:
                 asyncio.get_running_loop().run_in_executor(None, send, *args)
@@ -551,7 +552,7 @@ class Daemon:
                 return False
             await asyncio.to_thread(box.move, row["goal_id"], row["revision"], frm="pending",
                                     to="refused", reason=f"{verdict.code}: {verdict.reason}")
-            await asyncio.to_thread(self._report_goal_refused, row, verdict.code)
+            await asyncio.to_thread(self._report_goal_refused, row, verdict.code, verdict.reason)
             return False
         from . import thread_binding
         state, why = await asyncio.to_thread(thread_binding.revalidate, self.profile,
@@ -559,7 +560,7 @@ class Daemon:
         if state != "ok":
             await asyncio.to_thread(box.move, row["goal_id"], row["revision"], frm="pending",
                                     to="refused", reason=f"{state}: {why}")
-            await asyncio.to_thread(self._report_goal_refused, row, state)
+            await asyncio.to_thread(self._report_goal_refused, row, state, why)
             return False
         if not await asyncio.to_thread(box.move, row["goal_id"], row["revision"],
                                        frm="pending", to="typing"):
@@ -613,14 +614,13 @@ class Daemon:
                               station_dir=station_ipc.station_dir(self.profile.session_id, create=False),
                               session_policy=session_policy(self.profile))
 
-    def _report_goal_refused(self, row: dict, state: str) -> None:
-        """A goal refused at delivery: `goal.progress` stage `stopped`, its class."""
-        from .intake import IntakeError, build
-        from .operations import Backpressure, submit
-        with contextlib.suppress(IntakeError, Backpressure):
-            submit(self.profile, build(self.profile, "goal.progress", {
-                "goal_id": row["goal_id"], "revision": int(row["revision"]), "stage": "stopped",
-                "note": f"{state}: the bound thread is not the one this goal was addressed to"}))
+    def _report_goal_refused(self, row: dict, state: str, why: str = "") -> None:
+        """A goal refused at delivery: `goal.progress` stage `stopped`, with its
+        class and ITS OWN reason — a policy refusal used to be reported with
+        the stale-thread sentence (review C16)."""
+        from .goal_delivery import report_stopped
+        report_stopped(self.profile, row["goal_id"], int(row["revision"]),
+                       f"{state}: {why}" if why else state)
 
     def _note_intake(self, env: Envelope) -> None:
         """An intake op addressed to this participant: look at the hub's record."""
