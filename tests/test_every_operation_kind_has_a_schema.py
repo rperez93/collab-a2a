@@ -234,7 +234,7 @@ def test_the_three_subdivision_flags_and_right_to_left_marks_are_still_text():
     marks a Hebrew or Arabic keyboard inserts are how mixed-direction text is
     written correctly. Neither may be refused for being written correctly."""
     flags = ["\U0001F3F4" + _tags(code) + "\U000E007F" for code in ("gbeng", "gbsct", "gbwls")]
-    said = " ".join(flags) + " · שלום\u200f! · مرحبا\u061c 3 · left\u200eright"
+    said = " ".join(flags) + " · שלום\u200f! · مرحبا\u061c 3 · שָׁלוֹם\u200e (ok)"
     assert schema.text(4000)(said, "brief") == said
     assert schema.text(200)(flags[0] + flags[1], "title") == flags[0] + flags[1]
 
@@ -424,3 +424,50 @@ def test_the_page_says_which_kinds_this_build_accepts():
     paragraph = page[start:page.index("\n\n", start)]
     named = set(re.findall(r"`([a-z]+\.[a-z_]+)`", paragraph))
     assert named == set(schema.ENABLED), (sorted(named - set(schema.ENABLED)), sorted(set(schema.ENABLED) - named))
+
+
+@pytest.mark.parametrize("hidden", [
+    "ali\U0001d173ce", "x\U0001bca0y", "x\U00013430y",       # format controls nobody listed
+    "x\ufff0y", "x\u2065y", "x\U000e0080y", "x\U000e01f0y",   # unassigned, drawn as nothing
+    "a" + ("\u0301" * 8 + "\ufe0f") * 12,                      # the mark cap, restarted by a selector
+    "a" + ("\u0301" * 8 + "\u200d") * 12,                      # …and by a joiner
+    "see\u2800\u2800\u2800this", "\u2800lead", "a\u2800b",    # the empty Braille cell as a blank
+    "pay 1\u200f,\u200f2", "left\u200eright", "3\u061c4",     # a direction mark with nothing to direct
+])
+def test_text_refuses_what_the_re_read_of_the_fix_still_got_through(hidden):
+    """The first positional rule was re-read independently and each of these
+    was still accepted: format characters outside the listed ones, a mark cap
+    that any kept selector reset, an empty Braille cell used as a space that is
+    not whitespace, and a direction mark between digits – which displays
+    «pay 1,2» as «pay 2,1»."""
+    with pytest.raises(schema.Invalid) as refused:
+        schema.text(4000)(hidden, "field")
+    assert refused.value.code == "control_character"
+    from collab.protocol import scrub
+    assert schema.shown(scrub(hidden)) == scrub(hidden)
+
+
+def test_the_rule_is_stable_and_keeps_what_those_fixes_must_not_break():
+    """Applying it twice changes nothing more; Braille with a space between
+    cells, the Arabic number sign (a format character that draws), and marks
+    beside right-to-left text all stay."""
+    kept = "⠓⠑⠇⠇⠕\u2800⠺⠕⠗⠇⠙ · \u0600\u0661\u0662 · שלום\u200f! · e\u0301\u0302"
+    assert schema.shown(kept) == kept and schema.text(4000)(kept, "brief") == kept
+    for odd in ("a\u200d\u200d\ufe0f\u2800\U000e0041b", "x" + "\u0301" * 30 + "\ufe0f" + "\u0301" * 30):
+        once = schema.shown(odd)
+        assert schema.shown(once) == once
+
+
+def test_a_message_to_clean_has_a_ceiling_and_says_what_it_cut():
+    """`scrub_block` cleans error bodies – whatever a dead tunnel or a hostile
+    peer sent. A megabyte took 0.34 s (0.83 s as black flags) to print a few
+    lines; past the ceiling the rest is cut and said, and the cost is bounded."""
+    import time
+    from collab import protocol
+    huge = "\U0001F3F4" * (1024 * 1024)
+    began = time.perf_counter()
+    cleaned = protocol.scrub_block(huge)
+    spent = time.perf_counter() - began
+    assert len(cleaned) < protocol.SCRUB_BLOCK_MAX + 100 and cleaned.endswith("shown)")
+    assert spent < 0.5, f"{spent:.2f} s to clean what will not be read"
+    assert protocol.scrub_block("short\nbody") == "short\nbody"

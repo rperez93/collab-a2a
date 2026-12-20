@@ -547,6 +547,9 @@ def test_start_rearms_an_agent_replaced_in_its_pane_and_says_so_once(world, monk
 
     monkeypatch.setattr(thread_binding, "rearm_if_replaced", broken)
     assert launch_cli.cmd_start(args) == 0, "a fault while re-arming never stops a start"
+    said = capsys.readouterr().out
+    assert "could not check whether this agent replaced another" in said and "RuntimeError" in said
+    assert "collab wake set" in said, "and it is said, with the way to re-arm by hand"
 
 
 def test_a_repeated_request_id_with_other_content_while_queued_runs_nothing(world):

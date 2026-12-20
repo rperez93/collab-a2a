@@ -157,6 +157,43 @@ def _selector(point: int) -> bool:
         or 0x180B <= point <= 0x180D or point == 0x180F
 
 
+#: The direction MARKS (not the overrides and isolates, refused above). A
+#: Hebrew or Arabic keyboard inserts them and mixed-direction text needs them,
+#: so they are kept – beside right-to-left text. Anywhere else they have no
+#: honest use and one dishonest one: see `shown`.
+_MARKS_BIDI = frozenset("\u200e\u200f\u061c")
+
+#: Format characters that DRAW: the Arabic and Syriac number and verse signs
+#: that sit over the digits after them. Category Cf, and text.
+_VISIBLE_FORMAT = frozenset(chr(point) for point in (
+    *range(0x0600, 0x0606), 0x06DD, 0x070F, 0x0890, 0x0891, 0x08E2, 0x110BD, 0x110CD))
+
+
+def _ignorable_unassigned(point: int) -> bool:
+    """Code points no character is assigned to, in the ranges Unicode says to
+    draw as nothing: the rest of the TAG plane, and three small gaps. Not every
+    unassigned code point – a newer Unicode than this Python knows assigns new
+    emoji, and those must not be refused for being new."""
+    return point == 0x2065 or 0xFFF0 <= point <= 0xFFF8 or 0xE0000 <= point <= 0xE0FFF
+
+
+def _rtl(character: str) -> bool:
+    return bool(character) and unicodedata.bidirectional(character) in ("R", "AL")
+
+
+def _base(out: list[str]) -> str:
+    """The last character that is not a combining mark: pointed Hebrew ends in
+    its points, and it is the letter under them that has a direction."""
+    for character in reversed(out):
+        if unicodedata.category(character) not in ("Mn", "Me"):
+            return character
+    return ""
+
+
+def _dotted(character: str) -> bool:
+    return bool(character) and 0x2801 <= ord(character) <= 0x28FF
+
+
 #: Combining marks in a row on one character. Vietnamese stacks two, pointed
 #: Hebrew three or four, some transcription systems a few more; 500 on one
 #: letter (probed, accepted) is a column of ink that overwrites the lines
@@ -194,17 +231,50 @@ def shown(value: str) -> str:
                 marks = 0
                 continue
         at += 1
+        following = value[at] if at < end else ""
         if character in RESHAPING or character in INVISIBLE \
-                or _TAG_FIRST <= point <= _TAG_LAST or _selector(point):
+                or _selector(point) or _ignorable_unassigned(point):
             continue
         last = out[-1] if out else ""
+        if character in _MARKS_BIDI:
+            # Kept only beside right-to-left text, which is where a keyboard
+            # puts one. Between digits and punctuation – «pay 1‹RLM›,‹RLM›2» –
+            # it swaps what is read («2,1») and nothing on screen says so.
+            if not (_rtl(_base(out)) or _rtl(following)):
+                continue
+            out.append(character)
+            continue
+        if character == "\u2800":
+            # The empty Braille cell is a space between cells, and only that:
+            # one, beside a cell that has dots. A run of them inside ordinary
+            # text is a blank that is not whitespace.
+            if not (_dotted(last) or _dotted(following)):
+                continue
+            marks = 0
+            out.append(character)
+            continue
         if character in _STYLE:
             if not last or last in _STYLE or last in _JOINERS or last.isspace():
                 continue
-        elif character in _JOINERS:
+            # NOT a base: a selector or a joiner between two stacks of marks
+            # must not start the count again (eight marks, a selector, eight
+            # more, sixty times, was 540 marks on one letter and accepted).
+            out.append(character)
+            continue
+        if character in _JOINERS:
             if not last or last in _JOINERS or last.isspace():
                 continue
-        elif unicodedata.category(character) in ("Mn", "Me"):
+            out.append(character)
+            continue
+        category = unicodedata.category(character)
+        if category == "Cf" and character not in _VISIBLE_FORMAT:
+            # EVERY OTHER FORMAT CHARACTER. Two rounds of listing them one by
+            # one each left some out (musical and shorthand format controls,
+            # Egyptian hieroglyph joiners, …). The category is the rule; what
+            # is kept is named above, and the Arabic number signs, which are
+            # format characters that DRAW, are the one visible exception.
+            continue
+        if category in ("Mn", "Me"):
             marks += 1
             if marks > MARKS_MAX:
                 continue

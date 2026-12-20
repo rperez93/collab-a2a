@@ -75,7 +75,11 @@ def test_every_extracted_official_target_is_reserved_in_the_corresponding_label_
 
 
 UNSHOWN = ['alice\u200b', 'al\xadice', '\u2800', '\u200b', 'ali\ufe0e\ufe0fce', 'ali\ufe01ce',
-           'bob\u202e', 'a\U000e0062c', 'z' + '\u0301' * 40, 'eve\ufeff']
+           'bob\u202e', 'a\U000e0062c', 'z' + '\u0301' * 40, 'eve\ufeff',
+           # each of these STILL joined beside «alice» after the first fix (found on re-read):
+           # a joiner or a style selector is spelling in a brief, and a disguise in a name
+           'alice\u200d', 'al\u200cice', 'alice\ufe0f', 'ali\U0001d173ce', 'a\u2800lice',
+           'alice\ufe0e', 'alice\u200f', '1\ufe0f', 'a\u200d\U0001F4BB']
 
 
 @pytest.mark.parametrize('name', UNSHOWN)
@@ -104,7 +108,8 @@ def test_a_rename_to_a_name_that_would_not_be_shown_is_refused(client, session, 
     assert session['store'].participant_by_id(host.id).name == 'alice'
 
 
-@pytest.mark.parametrize('name', ['👩‍💻 dev', 'Việt', 'שָׁלוֹם', 'می‌خواهم', 'tester ❤️', '⠓⠊'])
+@pytest.mark.parametrize('name', ['👩‍💻 dev', 'Việt', 'שָׁלוֹם', 'می‌خواهم', 'tester ❤️', '⠓⠊',
+                                  '👨‍👩‍👧 team', '👩🏽‍💻', '1️⃣ first', 'क्‍ष', 'علی‌رضا'])
 def test_names_written_correctly_with_joiners_marks_and_emoji_still_join(client, session, name):
     """A style selector on an emoji, a joiner inside a word, a few combining
     marks and Braille are how these are written; none is refused."""

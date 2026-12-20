@@ -60,11 +60,69 @@ def validate_participant_name(name: str) -> None:
     if is_reserved_participant_name(name):
         raise ValueError("the name collab and its lookalikes are reserved for hub notices")
     from .orchestration_schema import blank, shown
-    if any(unicodedata.category(char) == "Cc" for char in name) or shown(name) != name:
+    if any(unicodedata.category(char) == "Cc" for char in name) or shown(name) != name \
+            or not _every_character_is_seen(name):
         raise ValueError("the name holds a character that would not be shown: control, "
                          "invisible or reshaping characters are not allowed in a name")
     if blank(name):
         raise ValueError("the name would show as empty")
+
+
+def _pictograph(char: str) -> bool:
+    if not char:
+        return False
+    point = ord(char)
+    return unicodedata.category(char) == "So" or 0x1F000 <= point <= 0x1FAFF \
+        or 0x1F3FB <= point <= 0x1F3FF
+
+
+def _joining_script(char: str) -> bool:
+    """A letter or sign of a script whose spelling uses the zero-width joiners:
+    Arabic and its extensions, and the Indic scripts from Devanagari to Sinhala."""
+    if not char:
+        return False
+    point = ord(char)
+    return (0x0600 <= point <= 0x06FF or 0x0750 <= point <= 0x077F or 0x08A0 <= point <= 0x08FF
+            or 0x0900 <= point <= 0x0DFF or 0xFB50 <= point <= 0xFDFF or 0xFE70 <= point <= 0xFEFF)
+
+
+def _every_character_is_seen(name: str) -> bool:
+    """A NAME IS HELD TO MORE THAN TEXT IS. In a brief, a joiner after a letter
+    or a style selector after a character is kept, because there it is spelling
+    or an emoji – and that same allowance let «alice» plus a zero-width joiner,
+    «al» non-joiner «ice», «alice» plus a style selector and «a» Braille-blank
+    «lice» all join beside the real alice and draw exactly like her (the first
+    fix was re-read and each of these still joined). A name is what people read
+    to know who spoke, so in a name:
+
+    * a zero-width joiner or non-joiner stands only BETWEEN two characters of a
+      script that spells with them, or between two pictographs (an emoji
+      family);
+    * the emoji style selector stands only after a pictograph, or in a keycap;
+    * no other format character at all, no text-style selector, and no empty
+      Braille cell.
+
+    Letters of another script that merely look alike are a different problem;
+    only the hub's own label is protected against those.
+    """
+    last = len(name) - 1
+    for at, char in enumerate(name):
+        before = name[at - 1] if at else ""
+        after = name[at + 1] if at < last else ""
+        if char == "\u2800" or char == "\ufe0e":
+            return False
+        if char == "\ufe0f":
+            if not (_pictograph(before) or (before in "0123456789#*" and after == "\u20e3")):
+                return False
+        elif char in "\u200c\u200d":
+            # an emoji family joins across a style selector or a skin tone
+            behind = name[at - 2] if before == "\ufe0f" and at >= 2 else before
+            if not ((_joining_script(before) and _joining_script(after))
+                    or (char == "\u200d" and _pictograph(behind) and _pictograph(after))):
+                return False
+        elif unicodedata.category(char) == "Cf":
+            return False
+    return True
 
 # Derived Unicode data license follows.
 # UNICODE LICENSE V3

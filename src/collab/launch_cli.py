@@ -1040,10 +1040,16 @@ def cmd_start(args: Any, *, out: Callable[[str], None] = print) -> int:
     # pane's process has exited, the caller is in that pane and inside the new
     # process's tree. It answers a sentence to say once, or nothing; a failure
     # there must never stop a start.
-    with contextlib.suppress(Exception):
+    try:
         from .client.thread_binding import rearm_if_replaced
         if said := rearm_if_replaced(profile):
             out(f"collab: {said}")
+    except Exception as fault:                               # noqa: BLE001
+        # Said, not swallowed (it was, at first): an agent whose wake could
+        # not be checked may be one that no message will ever reach, and the
+        # person starting it is the only one who can do anything about it.
+        out(f"collab: could not check whether this agent replaced another in its pane "
+            f"({type(fault).__name__}); if messages do not reach it, `collab wake set` re-arms it")
     kind = hosttool.detect()
     team = runtime_settings.get("team")
     line, automation, context = _terminal_or_none(

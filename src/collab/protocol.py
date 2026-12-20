@@ -289,6 +289,11 @@ def scrub(text: str) -> str:
     return shown("".join(ch for ch in text if unicodedata.category(ch) != "Cc"))
 
 
+#: The most of one message `scrub_block` will clean and return. 64 KiB is
+#: about a thousand terminal lines.
+SCRUB_BLOCK_MAX = 64 * 1024
+
+
 def scrub_block(text: str) -> str:
     """The same, for text that is a message rather than a field.
 
@@ -303,6 +308,13 @@ def scrub_block(text: str) -> str:
     one, and it is no part of a line break that ``\\n`` does not already carry.
     """
     from .orchestration_schema import shown
+    # A CEILING BEFORE THE WORK. This is called on error bodies, which are
+    # whatever a dead tunnel or a hostile peer sent: cleaning a megabyte
+    # measured 0.34 s, and a megabyte of black flags 0.83 s, on a path that
+    # exists to print a few lines. Nobody reads past the first screens of an
+    # error; what is cut is said.
+    if len(text) > SCRUB_BLOCK_MAX:
+        text = text[:SCRUB_BLOCK_MAX] + "\n… (cut: the rest was not cleaned or shown)"
     return shown("".join(ch for ch in text
                          if ch in "\n\t" or unicodedata.category(ch) != "Cc"))
 
