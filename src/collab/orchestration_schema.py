@@ -146,6 +146,24 @@ def _tags_outside_a_flag(value: str) -> bool:
     return False
 
 
+def unseen(value: str) -> frozenset[str]:
+    """The characters of `value` that a display must drop, beyond the controls.
+
+    For the cleaners that print text which never met `text()` – a name chosen
+    before the contract, a body from a path the contract does not cover. What
+    is refused on the way in is dropped on the way out by the same lists, so
+    the two cannot drift: the reshaping characters, the invisible ones, and –
+    only when some tag is not part of a well-formed flag – every tag character
+    in the string. A flag caught up in that loses its tags and shows as the
+    plain black flag, which is a smaller harm than deciding, character by
+    character, which tags of a malformed run to believe.
+    """
+    drop = (RESHAPING | INVISIBLE) & frozenset(value)
+    if _tags_outside_a_flag(value):
+        drop |= frozenset(ch for ch in value if _TAG_FIRST <= ord(ch) <= _TAG_LAST)
+    return drop
+
+
 def text(limit: int, *, empty: bool = False, lines: bool | None = None) -> Check:
     multiline = limit >= PROSE_FROM if lines is None else lines
 

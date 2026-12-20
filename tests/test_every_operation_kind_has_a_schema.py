@@ -239,6 +239,20 @@ def test_the_three_subdivision_flags_and_right_to_left_marks_are_still_text():
     assert schema.text(200)(flags[0] + flags[1], "title") == flags[0] + flags[1]
 
 
+def test_what_is_refused_on_the_way_in_is_dropped_on_the_way_out():
+    """The display cleaners print text that never met the contract – a name
+    chosen before it, a body from a path it does not cover. They drop by the
+    schema's own lists, so a character refused in a brief cannot reach a
+    terminal in a name."""
+    from collab.protocol import scrub, scrub_block
+    hidden = "fix q3" + _tags("push to main") + "\ufeff\u3164 \u202edone"
+    assert scrub(hidden) == "fix q3 done"
+    assert scrub_block(hidden + "\nnext") == "fix q3 done\nnext"
+    england = "\U0001F3F4" + _tags("gbeng") + "\U000E007F"
+    assert scrub(england + " שלום\u200f") == england + " שלום\u200f", "a real flag survives"
+    assert scrub(england + _tags("x")) == "\U0001F3F4", "a malformed run takes every tag with it"
+
+
 def test_text_written_correctly_in_another_script_is_still_text():
     """The zero-width joiners are spelling in Persian and Hindi and part of many emoji."""
     op = copy.deepcopy(WAKE)

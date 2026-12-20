@@ -278,13 +278,16 @@ def scrub(text: str) -> str:
     quieter version of the same thing to a column. For a whole message that is
     ALLOWED to span lines, use `scrub_block`.
     """
-    from .orchestration_schema import RESHAPING
-    # AND THE RESHAPING CHARACTERS the contract refuses on the way in (bidi
-    # overrides and isolates, the Unicode line breaks): a name chosen before
-    # that check, or text from a path that never met it, must not reach a
-    # terminal able to make a line read as something other than it says.
+    from .orchestration_schema import unseen
+    # AND WHAT THE CONTRACT REFUSES ON THE WAY IN, by the contract's own lists
+    # (bidi overrides and isolates, the Unicode line breaks, the invisible tag
+    # copy of ASCII, blank fillers): a name chosen before that check, or text
+    # from a path that never met it, must not reach a terminal able to make a
+    # line read as something other than it says – or carry, unseen, words a
+    # model reading the same line would see.
+    drop = unseen(text)
     return "".join(ch for ch in text
-                   if unicodedata.category(ch) != "Cc" and ch not in RESHAPING)
+                   if unicodedata.category(ch) != "Cc" and ch not in drop)
 
 
 def scrub_block(text: str) -> str:
@@ -300,10 +303,11 @@ def scrub_block(text: str) -> str:
     included, because CR is the character that paints a forged line over a real
     one, and it is no part of a line break that ``\\n`` does not already carry.
     """
-    from .orchestration_schema import RESHAPING
+    from .orchestration_schema import unseen
+    drop = unseen(text)
     return "".join(ch for ch in text
                    if ch in "\n\t" or (unicodedata.category(ch) != "Cc"
-                                        and ch not in RESHAPING))
+                                        and ch not in drop))
 
 
 #: Bounds on the free text a participant declares about itself. Every one of
