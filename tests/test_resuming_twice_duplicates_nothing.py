@@ -23,7 +23,7 @@ from pathlib import Path
 import pytest
 
 from test_a_request_becomes_a_goal_from_the_command_line import (  # noqa: F401  (fixture: world)
-    _home_of, binding, builder_runs, commit, published, ready_request, run, told, world)
+    _home_of, builder_runs, commit, deliveries, published, ready_request, run, told, world)
 
 pytestmark = pytest.mark.skipif(
     not __import__("shutil").which("tmux") or not __import__("shutil").which("git"),
@@ -69,12 +69,10 @@ def test_resuming_twice_creates_no_duplicate_agent_goal_or_message(world):
     retypes a delivered goal – and a second resume whose report does not say the agent
     is still running."""
     intake = ready_request(world, "a request before the resumes", "resume me")
-    # THE BUILDER'S THREAD BOUND AND PUBLISHED FIRST. A goal that arrives before the
-    # holder's daemon has bound its thread is recorded `unsupported` and never
-    # retried, even once the binding exists seconds later (seen in this case's
-    # first run: arrived 22:32:03, bound 22:32:14) – reported to the daemon lane.
-    world.wait(lambda: binding(world).get("generation") and published(world, "builder"),
-               "the builder's thread bound and published", 120)
+    # COMMITTED WITHOUT WAITING for the builder's thread to be bound: a goal that
+    # comes first is held and typed once it is. This case used to wait here,
+    # because such a goal was called undeliverable for good (seen in its first
+    # run: arrived 22:32:03, bound 22:32:14).
     done, goal = commit(world, intake)
     assert done.returncode == 0 and goal, done.stdout
     world.wait(lambda: told(world, f"Collab goal {goal}"), "the goal typed into the builder", 150)
@@ -121,3 +119,32 @@ def test_words_that_fit_one_session_alone_resume_it(world):
     assert resumed.returncode == 0, said
     assert f"resuming 1." in said and world.session in said and "s_twin0001" not in said, said
     assert counts(world) == before
+
+
+def test_a_goal_committed_before_its_holder_has_a_thread_is_typed_once_it_has(world):
+    """Catches a goal called undeliverable because it came first (6d). The order is
+    FORCED: by the time a request has been read in the builder's pane its thread is
+    bound, so the case above meets the early goal only by luck. Here the wake is taken
+    away until the hub shows no thread for the builder, the goal is committed, and only
+    then is the wake armed again."""
+    from collab import wake
+    from collab.client.daemon_files import DaemonPaths
+    intake = ready_request(world, "a request before the thread", "early bird")
+    home, session = _home_of(world, "builder")
+    root = DaemonPaths(home / "sessions" / session).root
+    armed = wake.read_config(root)
+    assert armed.enabled
+    wake.write_config(root, wake.WakeConfig())
+    try:
+        world.wait(lambda: published(world, "builder") is None, "the builder without a thread", 60)
+        done, goal = commit(world, intake)
+        assert done.returncode == 0 and goal, done.stdout
+        assert "publishes no bound thread" in " ".join(done.stdout.split()), done.stdout
+        row = world.wait(lambda: deliveries(world).get(goal), "the goal at the builder's daemon", 60)
+        assert (row["state"], row["handle"]) == ("pending", ""), row
+        assert not told(world, f"Collab goal {goal}")
+    finally:
+        wake.write_config(root, armed)
+    world.wait(lambda: told(world, f"Collab goal {goal}"), "the goal typed once the thread was back", 150)
+    world.wait(lambda: deliveries(world)[goal]["state"] == "delivered", "the delivery recorded", 30)
+    assert len(told(world, f"Collab goal {goal}")) == 1
