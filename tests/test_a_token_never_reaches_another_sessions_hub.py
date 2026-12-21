@@ -420,3 +420,76 @@ def test_one_route_that_answers_is_enough(tmp_path, old_port, monkeypatch):
                 client.snapshot()
         assert isinstance(caught.value, H.WrongSession) is not right
         assert bool(hub.leaked()) is right
+
+
+# --- the proof a returning guest sends in the /join body (review R6-5) ------------------------
+
+def _guest(tmp_path, monkeypatch, url):
+    monkeypatch.setenv("COLLAB_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("COLLAB_CONFIG", str(tmp_path / "config.json"))
+    _profile(tmp_path, url).save()
+
+
+def _join(url, invite="inv_" + "k" * 24):
+    from collab.client import onboard
+    return onboard.join_session(f"{url}/#{invite}", name="ann", start_daemon=False)
+
+
+def _joins(hub) -> list[bytes]:
+    return [r for r in hub.raw if r.startswith(b"POST") and b"/join " in r.split(b"\r\n")[0]]
+
+
+def test_a_new_session_on_an_old_address_is_not_given_the_old_sessions_token(tmp_path, old_port, monkeypatch):
+    """The saved profile matched by URL, so the hub of ANOTHER session, on a reused address and
+    joined under the same name, received the old token before anybody asked who it was."""
+    hub = old_port()
+    _guest(tmp_path, monkeypatch, hub.url)
+    with pytest.raises(H.HubError):                         # the stand-in refuses every join
+        _join(hub.url)
+    assert len(_joins(hub)) == 1, "the join itself must still go"
+    assert hub.leaked() == [], hub.leaked()
+
+
+def test_an_older_hub_that_names_no_session_is_joined_without_the_proof(tmp_path, old_port, monkeypatch):
+    hub = old_port(identity=None, health=None)
+    _guest(tmp_path, monkeypatch, hub.url)
+    with pytest.raises(H.HubError):
+        _join(hub.url)
+    assert len(_joins(hub)) == 1 and hub.leaked() == [], hub.leaked()
+
+
+def test_a_join_whose_host_does_not_say_whose_it_is_sends_nothing(tmp_path, monkeypatch):
+    hub = Mute("reset")
+    try:
+        _guest(tmp_path, monkeypatch, hub.url)
+        with pytest.raises(H.HubError, match="did not say which session.*nothing was joined"):
+            _join(hub.url)
+    finally:
+        hub.close()
+    assert _joins(hub) == [] and hub.leaked() == [], hub.raw
+
+
+def test_the_session_the_token_belongs_to_is_given_it_on_any_address(tmp_path, old_port, monkeypatch):
+    """The other side: the proof still reaches its own session – at a new address too, which
+    matching by URL missed – and a name never used here asks no extra question."""
+    hub = old_port(identity=MINE, health=MINE)
+    _guest(tmp_path, monkeypatch, "https://an-older-address.example")
+    with pytest.raises(H.HubError):
+        _join(hub.url)
+    assert len(_joins(hub)) == 1 and hub.leaked() == _joins(hub)
+    from collab.client import onboard
+    before = len(hub.raw)
+    with pytest.raises(H.HubError):
+        onboard.join_session(f"{hub.url}/#inv_{'k' * 24}", name="new", start_daemon=False)
+    asked = [r.split(b"\r\n")[0] for r in hub.raw[before:]]
+    assert not any(b"/identity" in r for r in asked) and len(hub.leaked()) == 1, asked
+
+
+def test_a_guest_who_comes_back_to_a_real_hub_is_the_same_participant(tmp_path, live_server, monkeypatch):
+    """Against the suite's real hub: the proof is chosen by session and still gives the row back."""
+    monkeypatch.setenv("COLLAB_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("COLLAB_CONFIG", str(tmp_path / "config.json"))
+    first, _, _ = _join(live_server["base"], live_server["invite"])
+    again, _, _ = _join(live_server["base"], live_server["invite"])
+    assert again.participant_id == first.participant_id and again.name == "ann"
+    assert again.token != first.token

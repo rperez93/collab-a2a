@@ -140,8 +140,11 @@ class HubClient:
         """`session` is the session this client expects to be talking to – the
         profile's `session_id`. Given, no bearer is sent until the host has
         said, without credentials, that it answers for that session (L8).
-        Left empty – join, discovery, the route probe, which do not yet know
-        or do not send a token – the client behaves as it always has."""
+        Left empty – discovery and the route probe, which send no token, and
+        join, which has none for this session yet – the client asks nothing.
+        JOIN MAY SEND ONE IN ITS BODY: `resume_token`, the proof that a
+        returning guest is who it was. The caller chooses it by what
+        `host_session` answers (onboard._resume_proof), never by address."""
         self.base_url = base_url.rstrip("/")
         self.token = token
         self.session = str(session or "")

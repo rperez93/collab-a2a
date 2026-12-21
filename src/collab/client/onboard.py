@@ -25,7 +25,7 @@ from . import context as ctx
 from . import exclusive
 from .daemon_files import (DaemonPaths, effective_state, is_running,
                            open_log, read_status)
-from .hub_client import HubClient, HubError
+from .hub_client import HubClient, HubError, WrongSession
 
 DAEMON_READY_TIMEOUT = 20.0
 
@@ -130,26 +130,48 @@ def ensure_daemon(profile: SessionProfile, *, wait: bool = True,
     return wait_until_live(profile) if wait else read_status(profile)
 
 
-def _resume_token(base: str, original: str, session_id: str, name: str) -> str:
-    """This state's own token for the same session and name, if it joined before.
+def _resume_tokens(name: str) -> dict[str, str]:
+    """This state's own guest tokens under `name`, by the session each belongs to.
 
-    The hub hands an offline participant's row back only to whoever proves
-    to be them; the token a previous join saved here is that proof. Nothing
-    is sent when no saved profile matches.
+    BY SESSION, NEVER BY ADDRESS (review R6-5). A profile used to match when its
+    URL equalled the link's, and an address outlives its session: a reserved
+    domain or a reused port, joined again under the same name, handed the NEW
+    session's hub the OLD session's token in the /join body.
     """
     from ..config import session_dir
-    roots = {base.rstrip("/"), original.rstrip("/")}
     try:
-        sessions = session_dir("probe").parent
-        candidates = sorted(sessions.glob("*/profile.json"))
+        candidates = sorted(session_dir("probe").parent.glob("*/profile.json"))
     except (OSError, ValueError):
-        return ""
+        return {}
+    found = {}
     for path in candidates:
         profile = SessionProfile.load_from(path.parent)
-        if (profile is not None and profile.token and profile.name == name and not profile.is_host
-                and (profile.session_id == session_id or profile.url.rstrip("/") in roots)):
-            return profile.token
-    return ""
+        if (profile is not None and profile.token and profile.session_id
+                and profile.name == name and not profile.is_host):
+            found[profile.session_id] = profile.token
+    return found
+
+
+def _resume_proof(client: HubClient, name: str) -> str:
+    """The token that proves to THIS host's session that we are its `name`, or "".
+
+    The hub hands an offline participant's row back only to whoever proves to be
+    them, and the token a previous join saved here is that proof. The host says
+    which session it answers for before any of them is chosen. Asked only when
+    there is one to send, so a first join costs nothing more. A hub that names
+    no session is given none; one that did not answer stops the join, because
+    going on without the proof ends in «the name belongs to a participant who is
+    offline» – said to that participant.
+    """
+    saved = _resume_tokens(name)
+    if not saved:
+        return ""
+    client.check_host()
+    try:
+        return saved.get(client.host_session(), "")
+    except WrongSession as exc:
+        raise HubError("the host did not say which session it answers for, so the saved proof "
+                       f"that you are {name!r} was not sent; nothing was joined – try again") from exc
 
 
 def receive_connection_goal(profile, result):
@@ -192,9 +214,8 @@ def join_session(
     hello = ctx.gather(focus, cwd=cwd)
     wanted = resolve_name(name)
 
-    resume = _resume_token(base, original, (hinted or {}).get("session_id", ""), wanted)
     with HubClient(base) as client:
-        result = client.join(invite, wanted, hello, resume_token=resume)
+        result = client.join(invite, wanted, hello, resume_token=_resume_proof(client, wanted))
     if hinted and result.get("session_id") != hinted["session_id"]:
         raise HubError("the join response belongs to a different session")
 
