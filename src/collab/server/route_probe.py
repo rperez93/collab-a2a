@@ -59,6 +59,21 @@ VERIFIED, WRONG_SESSION, UNREACHABLE, REDIRECTED, BAD_ANSWER, RATE_LIMITED = (
     "verified", "wrong_session", "unreachable", "redirected", "bad_answer", "rate_limited")
 
 
+def clock() -> float:
+    """Seconds since boot, the time asleep INCLUDED where the system can say.
+
+    Linux's `time.monotonic()` stops while the machine is suspended, so a
+    verdict from before the lid was closed read «verified 4 s ago» in the
+    morning (review R6-16). Only for ages and the watcher's schedule: a probe's
+    own deadline stays on `monotonic`, or a suspend in mid-probe would spend it."""
+    boot = getattr(time, "CLOCK_BOOTTIME", None)
+    return time.monotonic() if boot is None else time.clock_gettime(boot)
+
+
+#: The detail of the one verdict that is not a probe's.
+TUNNEL_DOWN = "the tunnel is not running"
+
+
 @dataclass(frozen=True)
 class Verdict:
     state: str
@@ -182,21 +197,34 @@ class Watcher:
             self.failures += 1
             self.next_at = now + min(RETRY_MAX, RETRY_FIRST * 2 ** (self.failures - 1))
 
+    def tunnel_down(self, now: float) -> bool:
+        """The hub KNOWS there is no tunnel: say so, and be due the moment there
+        is one. True the first time, for the log.
+
+        Not a probe that failed: nothing was asked, so it neither counts as a
+        try nor backs off — a tunnel that came back on the same address would
+        otherwise wait up to `RETRY_MAX` to be called verified. Until this was
+        recorded the last «verified» just aged, drawn green for five minutes
+        over a tunnel the hub had already seen die (review R6-15)."""
+        first = self.last is None or self.last.detail != TUNNEL_DOWN
+        self.last, self.at, self.next_at, self.failures = (
+            Verdict(UNREACHABLE, TUNNEL_DOWN, 0.0), now, now, 0)
+        return first
+
     def state(self, now: float | None = None) -> dict[str, Any]:
         """What the host's snapshot serves. AGES, not instants: `at` and
-        `next_at` are `time.monotonic()` on the HUB's clock — seconds since the
+        `next_at` are `clock()` on the HUB's machine — seconds since the
         hub's machine booted — which no client can turn into anything; served
         raw, a verified route could only be drawn «age not reported». So the
         hub subtracts on its own clock, at the moment the snapshot is built,
         and the instants never leave it."""
         if self.last is None:
             return {"state": "unchecked"}
-        import time
-        now = time.monotonic() if now is None else now
+        now = clock() if now is None else now
         return {"state": self.last.state, "detail": self.last.detail,
                 "age_s": round(max(0.0, now - self.at), 1),
                 "next_in_s": round(max(0.0, self.next_at - now), 1),
                 "failures": self.failures}
 
 
-__all__ = ["DEADLINE", "IDENTITY_PATH", "MAX_BYTES", "Verdict", "Watcher", "probe", "target"]
+__all__ = ["DEADLINE", "IDENTITY_PATH", "MAX_BYTES", "Verdict", "Watcher", "clock", "probe", "target"]

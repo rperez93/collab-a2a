@@ -228,3 +228,81 @@ def test_the_served_state_is_ages_never_the_hubs_clock():
     assert shown["age_s"] == 12.5 and shown["next_in_s"] == 47.5
     assert "at" not in shown and "next_at" not in shown
     assert w.state(now=5000.0)["next_in_s"] == 0.0, "never negative"
+
+
+def _health(watcher, now):
+    from types import SimpleNamespace
+
+    from collab.client.panels.health import _route
+    return _route(SimpleNamespace(snapshot={"route_check": watcher.state(now), "fetched_at": 1.7e9,
+                                            "server_time": 1.7e9}, now=1.7e9))
+
+
+def test_a_tunnel_the_hub_knows_is_down_is_not_drawn_green():
+    """The last «verified» only aged, green for five minutes (R6-15)."""
+    w = Watcher()
+    w.record(Verdict(route_probe.VERIFIED, "ok", 0.01), 1000.0)
+    assert w.tunnel_down(1015.0) is True and w.tunnel_down(1030.0) is False, "logged once"
+    words, colour = _health(w, 1031.0)
+    assert colour == "bad" and "UNREACHABLE" in words and "tunnel is not running" in words
+    assert w.due(1030.0) and w.failures == 0, "asked the moment there is a tunnel again"
+
+
+def test_the_hubs_own_loop_records_the_tunnel_going_and_coming_back(tmp_path, monkeypatch):
+    """The loop driven: it skipped the watcher altogether with no address."""
+    from starlette.testclient import TestClient
+
+    from collab.server import app as appmod
+    from collab.server.store import Store
+
+    class Supervisor:
+        public_url, restarts, breaks = "https://pinned.example", 0, False
+
+        def own_pid(self):
+            return 0
+
+        def ensure(self):
+            if self.breaks:
+                raise OSError("the check itself broke")
+            return self.public_url, False
+
+    monkeypatch.setattr(appmod, "TUNNEL_CHECK_SECONDS", 0.01)
+    monkeypatch.setattr(route_probe, "probe",
+                        lambda url, session_id: Verdict(route_probe.VERIFIED, "ok", 0.0))
+    supervisor, store = Supervisor(), Store(tmp_path / "hub.db")
+
+    def becomes(app, state):
+        end = time.monotonic() + 5
+        while app.state.route_check.state()["state"] != state and time.monotonic() < end:
+            time.sleep(0.01)
+        return app.state.route_check.state()["state"] == state
+    try:
+        app = appmod.create_app(store=store, session_id="s_t", host_name="alice",
+                                public_url=supervisor.public_url, supervisor=supervisor)
+        with TestClient(app):
+            assert becomes(app, "verified")
+            supervisor.public_url = ""
+            assert becomes(app, "unreachable")
+            supervisor.public_url = "https://pinned.example"
+            assert becomes(app, "verified"), "the same address, asked again at once"
+            supervisor.public_url, supervisor.breaks = "", True
+            assert becomes(app, "unreachable"), "a check that raises with no address left"
+    finally:
+        store.close()
+
+
+@pytest.mark.skipif(not hasattr(time, "CLOCK_BOOTTIME"), reason="no clock here counts time asleep")
+def test_a_verdicts_age_counts_the_time_the_machine_slept(monkeypatch):
+    """`time.monotonic()` stops in suspend, so an old verdict read seconds old (R6-16)."""
+    w = Watcher()
+    w.record(Verdict(route_probe.VERIFIED, "ok", 0.01), route_probe.clock())
+    real = time.clock_gettime
+    monkeypatch.setattr(time, "clock_gettime",
+                        lambda which: real(which) + (8 * 3600 if which == time.CLOCK_BOOTTIME else 0))
+    assert w.state()["age_s"] >= 8 * 3600 and w.due(route_probe.clock())
+    assert _health(w, None)[1] == "warn"
+
+
+def test_a_system_without_that_clock_still_has_an_age(monkeypatch):
+    monkeypatch.delattr(time, "CLOCK_BOOTTIME", raising=False)
+    assert abs(route_probe.clock() - time.monotonic()) < 1

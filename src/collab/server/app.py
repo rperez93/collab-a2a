@@ -2170,20 +2170,24 @@ def create_app(
                     try:
                         url, changed = await asyncio.to_thread(supervisor.ensure)
                     except Exception:
-                        continue
+                        # A check that broke says nothing about the tunnel: go
+                        # by the address it still holds, if it holds one.
+                        url, changed = supervisor.public_url, False
                     if not url:
+                        if watcher.tunnel_down(route_probe.clock()):
+                            logger.warning("public route check: %s", route_probe.TUNNEL_DOWN)
                         continue
                     # A LIVE TUNNEL PROCESS IS NOT A WORKING ROUTE: ask the
                     # public address, as anybody would, on the watcher's own
                     # cadence (a minute while it holds, backing off when it
                     # does not), and record what it said.
-                    if changed or watcher.due(time.monotonic()):
+                    if changed or watcher.due(route_probe.clock()):
                         verdict = await asyncio.to_thread(route_probe.probe, url, session_id)
-                        watcher.record(verdict, time.monotonic())
+                        watcher.record(verdict, route_probe.clock())
                         if not verdict.ok:
                             logger.warning("public route check: %s (%s); retry in %.0f s",
                                            verdict.state, verdict.detail,
-                                           watcher.next_at - time.monotonic())
+                                           watcher.next_at - route_probe.clock())
                     now_serving = supervisor.own_pid()
                     if not tunnel_worth_recording(changed, serving, now_serving):
                         continue
