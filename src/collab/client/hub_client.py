@@ -182,6 +182,14 @@ def _with_status(error: HubError, response: Any) -> HubError:
 
 
 class HubClient:
+    #: Class-level, for a client built with `__new__` that sets only what its
+    #: case needs: no expected session, nothing proved, nothing remembered.
+    session = ""
+    state_dir: Path | str | None = None
+    _verified_url: str | None = None
+    _verified_at = 0.0
+    _term_offered: int | None = None
+
     def __init__(self, base_url: str, token: str | None = None,
                  *, timeout: float = DEFAULT_TIMEOUT, verify=True, session: str = "",
                  state_dir: Path | str | None = None) -> None:
@@ -200,11 +208,11 @@ class HubClient:
         self.base_url = base_url.rstrip("/")
         self.token = token
         self.session = str(session or "")
-        self._verified_url: str | None = None
+        self._verified_url = None
         self._verified_at = 0.0
         self.state_dir = state_dir
         #: The term the host named, until it has accepted our token.
-        self._term_offered: int | None = None
+        self._term_offered = None
         import httpx
 
         self._client = httpx.Client(timeout=timeout, follow_redirects=True, verify=verify)
