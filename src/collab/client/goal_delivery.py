@@ -46,6 +46,13 @@ CHECK_MAX = 300
 STATES = ("pending", "typing", "delivered", "refused", "cancelled", "uncertain", "unsupported",
           "held")
 
+#: The states a goal WAITS in, for the daemon or for its holder: what a cancel,
+#: a later revision or a release ends. In one place, because `held` was added
+#: to the states and to none of the four UPDATEs that spelled this list out:
+#: a held goal outlived its own cancellation for good, and NEEDS YOU went on
+#: asking for a `collab goal retype` that then refused (R6-2).
+_WAITING = "('pending','uncertain','held')"
+
 #: How long a goal is offered to a pane that does not hold its agent before it
 #: is HELD (F13). «Not now» – copy mode, a pager, a shell in front while the
 #: agent runs a command – passes in seconds; an agent that has exited back to
@@ -188,7 +195,7 @@ class Deliveries:
                           (goal_id, revision)).fetchone():
                 return False
             db.execute("UPDATE goals SET state='cancelled', reason=?, updated_at=? WHERE goal_id=?"
-                       " AND revision<? AND state IN ('pending','uncertain')",
+                       f" AND revision<? AND state IN {_WAITING}",
                        (SUPERSEDED, now, goal_id, revision))
             if db.execute("SELECT 1 FROM cancelled WHERE goal_id=?", (goal_id,)).fetchone():
                 state = "cancelled"
@@ -208,7 +215,7 @@ class Deliveries:
         with self._db() as db:
             db.execute("INSERT OR REPLACE INTO let_go VALUES (?,?)", (goal_id, now))
             db.execute("UPDATE goals SET state='cancelled', reason=?, updated_at=? WHERE goal_id=?"
-                       " AND state IN ('pending','uncertain')", (reason[:200], now, goal_id))
+                       f" AND state IN {_WAITING}", (reason[:200], now, goal_id))
 
     def holding(self, goal_id: str) -> bool:
         """Was this goal last addressed to us, and not let go since?"""
@@ -229,7 +236,7 @@ class Deliveries:
         nor retyped, if its delivery was uncertain (F10)."""
         with self._db() as db:
             db.execute("UPDATE goals SET state='cancelled', reason=?, updated_at=? WHERE goal_id=?"
-                       " AND revision<? AND state IN ('pending','uncertain')",
+                       f" AND revision<? AND state IN {_WAITING}",
                        (SUPERSEDED, time.time(), goal_id, revision))
 
     def adopt(self, goal_id: str, revision: int, binding: dict[str, Any]) -> None:
@@ -260,7 +267,7 @@ class Deliveries:
         with self._db() as db:
             db.execute("INSERT OR REPLACE INTO cancelled VALUES (?,?)", (goal_id, now))
             db.execute("UPDATE goals SET state='cancelled', reason='cancelled before it was typed',"
-                       " updated_at=? WHERE goal_id=? AND state='pending'", (now, goal_id))
+                       " updated_at=? WHERE goal_id=? AND state IN ('pending','held')", (now, goal_id))
             # AN UNCERTAIN DELIVERY ENDS WITH ITS GOAL (F10). It stayed
             # uncertain, and `collab goal retype` then typed a cancelled goal.
             db.execute("UPDATE goals SET state='cancelled', reason='cancelled while its delivery "
@@ -296,6 +303,18 @@ class Deliveries:
                               (to, reason[:200], time.time(), goal_id, revision, frm))
             return done.rowcount == 1
 
+    @staticmethod
+    def _ended(db: sqlite3.Connection, goal_id: str, revision: int) -> str:
+        """Why this revision is no longer to be typed, or ""."""
+        if db.execute("SELECT 1 FROM cancelled WHERE goal_id=?", (goal_id,)).fetchone():
+            return "cancelled before it was typed"
+        if db.execute("SELECT 1 FROM let_go WHERE goal_id=?", (goal_id,)).fetchone():
+            return "no longer held here; not typed"
+        if db.execute("SELECT 1 FROM goals WHERE goal_id=? AND revision>?",
+                      (goal_id, revision)).fetchone():
+            return SUPERSEDED
+        return ""
+
     def begin_typing(self, goal_id: str, revision: int) -> str:
         """`pending` → `typing`, as the LAST check before a goal is typed
         (F10): "" when it may be typed, else why not – the goal was cancelled,
@@ -304,15 +323,7 @@ class Deliveries:
         """
         now = time.time()
         with self._db() as db:
-            why = ""
-            if db.execute("SELECT 1 FROM cancelled WHERE goal_id=?", (goal_id,)).fetchone():
-                why = "cancelled before it was typed"
-            elif db.execute("SELECT 1 FROM let_go WHERE goal_id=?", (goal_id,)).fetchone():
-                why = "no longer held here; not typed"
-            elif db.execute("SELECT 1 FROM goals WHERE goal_id=? AND revision>?",
-                            (goal_id, revision)).fetchone():
-                why = SUPERSEDED
-            if why:
+            if why := self._ended(db, goal_id, revision):
                 db.execute("UPDATE goals SET state='cancelled', reason=?, updated_at=? WHERE"
                            " goal_id=? AND revision=? AND state='pending'",
                            (why, now, goal_id, revision))
@@ -326,9 +337,19 @@ class Deliveries:
                   now: float | None = None) -> bool:
         """A try that provably typed nothing: back to `pending` – or, past
         `HOLD_AFTER_TRIES` or `HOLD_AFTER_SECONDS` since the first such try,
-        `held`. True when it was held now."""
+        `held`. True when it was held now.
+
+        ENDED WHILE IT WAS BEING TRIED, it is cancelled instead. A cancel does
+        not touch a row that is `typing`, and nothing looks at a `held` one
+        again, so one held here after its cancel would be asked about for good.
+        """
         now = time.time() if now is None else now
         with self._db() as db:
+            if why := self._ended(db, goal_id, revision):
+                db.execute("UPDATE goals SET state='cancelled', reason=?, updated_at=? WHERE"
+                           " goal_id=? AND revision=? AND state='typing'",
+                           (why, now, goal_id, revision))
+                return False
             db.execute("INSERT INTO tries VALUES (?,?,1,?) ON CONFLICT(goal_id, revision)"
                        " DO UPDATE SET count=count+1", (goal_id, revision, now))
             count, first = db.execute("SELECT count, first_at FROM tries WHERE goal_id=? AND"
@@ -365,8 +386,10 @@ class Deliveries:
 SUPERSEDED = "superseded by a later revision"
 
 #: Held rows a damaged store is searched for before it is set aside: each is
-#: reported stopped, since nothing will type it from a fresh store.
-HELD = ("pending", "typing", "uncertain")
+#: reported stopped, since nothing will type it from a fresh store. A `held` one
+#: too, though it was reported once: that report says its holder can have it
+#: typed with `collab goal retype`, which the fresh store makes untrue.
+HELD = ("pending", "typing", "uncertain", "held")
 
 #: The class a set-aside goal is reported stopped under.
 STORE_DAMAGED = "store_damaged"
