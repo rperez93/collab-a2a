@@ -560,12 +560,29 @@ _CHILD_GRACE = 3.0
 
 
 def _own_session_children() -> list[tuple[int, str]]:
-    """(pid, argv[0..1]) of this process's DIRECT children that lead a session
+    """(pid, argv[0..2]) of this process's DIRECT children that lead a session
     of their own – what `start_new_session=True` makes: the tunnel agent and
     its log collector. Nothing else on the machine qualifies: the parent must
-    be this process, which a stranger's process never has."""
+    be this process, which a stranger's process never has.
+
+    NEVER THE SHARED PROXY. `SharedProxy.start()` spawns `collab.proxy_main`
+    the same way, so the hub that happens to start it is its parent and it
+    leads its own session – and it serves every session on the machine. It is
+    left out here by what it is, whatever the supervisor says (review round 6,
+    R6-1: a stop in the start window ended it, and with it the public route of
+    every other session attached; measured with a real hub and a real proxy).
+
+    WITHOUT /proc (macOS) nothing can be listed, and that is said as an empty
+    answer and not an error: the caller still ends the child its supervisor
+    names and still calls the supervisor's own stop. It raised, the caller
+    suppressed it, and both of those were skipped with it (R6-14).
+    """
     me, found = os.getpid(), []
-    for entry in os.listdir("/proc"):
+    try:
+        entries = os.listdir("/proc")
+    except OSError:
+        return []
+    for entry in entries:
         if not entry.isdigit():
             continue
         try:
@@ -574,6 +591,8 @@ def _own_session_children() -> list[tuple[int, str]]:
                 continue
             argv = Path(f"/proc/{entry}/cmdline").read_bytes().split(b"\0")
         except (OSError, ValueError, IndexError):
+            continue
+        if b"collab.proxy_main" in argv:
             continue
         found.append((int(entry), " ".join(a.decode("utf-8", "replace") for a in argv[:3])))
     return found
@@ -586,9 +605,17 @@ def _end_what_was_started(cfg) -> None:
     `collab kill` knows the child (`HubConfig.record_tunnel`); then its
     process group is ended – the tunnel runs in a session of its own, which a
     signal to this process never reaches; then the supervisor's own stop.
+
+    A session ATTACHED TO THE SHARED PROXY started nothing of its own: the
+    proxy belongs to `proxy_main` and to every session using it
+    (`SharedProxy.stop`), so nothing is recorded as this session's tunnel and
+    nothing is signalled. Its route is withdrawn by the stop record, as on
+    any other stop.
     """
     from .server.session import update_fields
     supervisor = _STARTING.get("supervisor")
+    if getattr(supervisor, "shared", False):
+        return
     own = 0
     with contextlib.suppress(Exception):
         own = int(supervisor.own_pid()) if supervisor is not None else 0

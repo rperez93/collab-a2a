@@ -129,3 +129,139 @@ def test_a_signal_while_the_hub_starts_ends_the_tunnel_it_started(cfg, tmp_path,
             with open(f"/proc/{child}/cmdline", "rb") as f:
                 if b"time.sleep(120)" in f.read():
                     os.kill(child, signal.SIGKILL)
+
+
+#: Holds a REAL hub, attached to a REAL shared proxy, in the window after
+#: `supervisor.start()` and before the serving `try`.
+HELD_ON_THE_PROXY = """
+import sys, time
+import collab.hub_main as h
+held = h.save_at_start
+def save_at_start(cfg):
+    held(cfg)
+    open({held!r}, "w").write("1")
+    time.sleep(60)
+h.save_at_start = save_at_start
+sys.argv = ['hub_main', {session!r}]
+sys.exit(h.main())
+"""
+
+
+def _is_the_proxy(pid: int) -> bool:
+    try:
+        return b"collab.proxy_main" in Path(f"/proc/{pid}/cmdline").read_bytes()
+    except OSError:
+        return False
+
+
+def test_a_stop_while_the_hub_starts_leaves_the_shared_proxy_to_the_other_sessions(
+        cfg, tmp_path, monkeypatch):
+    """Review round 6, R6-1 – a regression of the F11 fix itself.
+
+    The shared proxy is started by whichever hub finds none running, with
+    `start_new_session=True`: that hub's direct child, leading its own session
+    – precisely what the start-window stop collected and ended. Every other
+    session on the machine then lost its public route, and the proxy's pid was
+    written into this session's record as «its» tunnel, for `collab kill` to
+    end later. The existing cases force `use_proxy` off, so they never met the
+    default mode. This one runs the real hub and the real `proxy_main`, with
+    no ngrok to be found, and signals only the hub it started.
+    """
+    import shutil
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    for tool in ("git", "openssl", "ps", "uname", "env"):
+        if found := shutil.which(tool):
+            (bin_dir / tool).symlink_to(found)
+    env = {**os.environ, "COLLAB_HOME": cfg.home, "PATH": str(bin_dir),
+           "COLLAB_PEERS_DIR": str(tmp_path / "peers"),
+           "COLLAB_STATE_DIR": str(tmp_path / "state"),
+           "COLLAB_CONFIG": str(tmp_path / "config.json"),
+           "HOME": str(tmp_path), "XDG_CONFIG_HOME": str(tmp_path / "xdg")}
+    for name in ("COLLAB_NO_TUNNEL", "NGROK_AUTHTOKEN"):
+        env.pop(name, None)
+    for name in ("COLLAB_STATE_DIR", "COLLAB_CONFIG", "HOME", "XDG_CONFIG_HOME"):
+        monkeypatch.setenv(name, env[name])
+    from collab import proxy
+    from collab.proxy_host import SharedProxy, use_proxy
+    assert use_proxy(cfg.tunnel_mode, ""), "the proxy is no longer the default: this case tests nothing"
+
+    held = tmp_path / "held"
+    program = HELD_ON_THE_PROXY.format(held=str(held), session=cfg.session_id)
+    log = open(tmp_path / "hub.err", "w")
+    hub = subprocess.Popen([sys.executable, "-c", program], env=env, stdout=log, stderr=log)
+    proxy_pid = 0
+    try:
+        deadline = time.monotonic() + 40
+        while not held.exists():
+            assert hub.poll() is None, (tmp_path / "hub.err").read_text()[-2000:]
+            assert time.monotonic() < deadline, "the hub never reached the window"
+            time.sleep(0.05)
+        state = proxy.ProxyState.load()
+        proxy_pid = state.pid
+        assert SharedProxy._alive(state), "the hub did not start a shared proxy"
+        fields = Path(f"/proc/{proxy_pid}/stat").read_text().rsplit(")", 1)[1].split()
+        # The shape the fault needs: this hub's child, leading its own session.
+        assert int(fields[1]) == hub.pid and int(fields[3]) == proxy_pid
+
+        hub.send_signal(signal.SIGTERM)
+        assert hub.wait(timeout=20) == 0
+        time.sleep(1.0)          # the proxy took under 0.1 s to die when it was signalled
+        assert SharedProxy._alive(state), \
+            "a hub stopped while starting ended the proxy every session on the machine shares"
+        record = HubConfig.load(cfg.session_id, cfg.home)
+        assert record.stopped and record.stopped["why"] == "signal"
+        assert record.tunnel_pid != proxy_pid, \
+            "the shared proxy was recorded as this session's own tunnel"
+    finally:
+        log.close()
+        if hub.poll() is None:
+            hub.kill()
+            hub.wait()
+        # Only the pid the proxy's own state file named, and only while it is
+        # still that program.
+        if proxy_pid and _is_the_proxy(proxy_pid):
+            os.kill(proxy_pid, signal.SIGTERM)
+            deadline = time.monotonic() + 5
+            while _is_the_proxy(proxy_pid) and not _gone(proxy_pid) and time.monotonic() < deadline:
+                time.sleep(0.05)
+
+
+def test_a_machine_without_proc_still_ends_the_child_its_supervisor_names(cfg, monkeypatch):
+    """R6-14: where /proc cannot be listed (macOS) the listing raised, the
+    caller suppressed it, and everything after went with it – the child the
+    supervisor NAMES was not signalled and `supervisor.stop()` never ran."""
+    import collab.hub_main as h
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"],
+                             start_new_session=True)
+    stopped = []
+
+    class Supervisor:
+        shared = False
+
+        def own_pid(self):
+            return child.pid
+
+        def stop(self):
+            stopped.append(True)
+
+    real = os.listdir
+
+    def listdir(path="."):
+        if str(path) == "/proc":
+            raise FileNotFoundError(path)
+        return real(path)
+
+    monkeypatch.setattr(h.os, "listdir", listdir)
+    monkeypatch.setitem(h._STARTING, "supervisor", Supervisor())
+    try:
+        h._end_what_was_started(cfg)
+        # Reaped by the function itself (`os.waitpid`), so the handle held
+        # here no longer learns the status; /proc says it is gone.
+        assert _gone(child.pid)
+        assert stopped == [True]
+        assert cfg.tunnel_pid == child.pid
+    finally:
+        if child.poll() is None:
+            child.kill()
+            child.wait()
