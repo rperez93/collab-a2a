@@ -110,3 +110,108 @@ def test_the_promise_table_stays_one_row_per_kind(client, team):
     with team["store"]._lock:
         n = team["store"]._db.execute("SELECT COUNT(*) FROM goal_promises").fetchone()[0]
     assert n == 4
+
+
+def _report(client, team, goal, *evidence, kind="goal.progress", revision=1):
+    body = {"goal_id": goal, "revision": revision,
+            "evidence": [{"id": i, "kind": k} for i, k in evidence]}
+    if kind == "goal.progress":
+        body["stage"] = "working"
+    r = _send(client, team["bob"], _op(kind, body))
+    assert r.status_code == 200, r.text
+
+
+def _later(team, seconds):
+    """Everything the hub noted moves into the past."""
+    with team["store"]._lock:
+        db = team["store"]._db
+        for table, columns in {"goals": ("updated_at",), "goal_promises": ("due_at", "at"),
+                               "goal_evidence_arrivals": ("at",), "goal_reports": ("at",),
+                               "goal_revisions": ("created_at",)}.items():
+            for column in columns:
+                db.execute(f"UPDATE {table} SET {column} = {column} - ?", (seconds,))
+        db.commit()
+
+
+def test_a_checkpoint_is_kept_before_the_goal_is_complete(client, team):
+    """Only `goal.complete` kept a promise, so a checkpoint reached on time,
+    with its evidence, still turned overdue."""
+    goal = _goal(client, team)
+    _send(client, team["bob"], _promise(goal, kind="test", due=1500))
+    _report(client, team, goal, ("tr_88", "test"))
+    _later(team, 1600)
+    seen = _seen(client, team, goal)
+    assert seen["state"] == "active"
+    assert (seen["promises"][0]["kept"], seen["promises"][0]["overdue"]) == (True, False)
+
+
+@pytest.mark.parametrize("report", ["goal.progress", "goal.complete"])
+def test_evidence_of_another_kind_keeps_nothing(client, team, report):
+    goal = _goal(client, team)
+    _send(client, team["bob"], _promise(goal, kind="test", due=30))
+    _report(client, team, goal, ("abc123", "commit"), kind=report)
+    _later(team, 60)
+    promise = _seen(client, team, goal)["promises"][0]
+    assert (promise["kept"], promise["overdue"]) == (False, True)
+
+
+def test_evidence_from_before_the_promise_does_not_keep_it(client, team):
+    """Sent again after the promise, the same run is still the old one."""
+    goal = _goal(client, team)
+    _report(client, team, goal, ("tr_1", "test"))
+    _later(team, 60)
+    _send(client, team["bob"], _promise(goal, kind="test", due=600))
+    _report(client, team, goal, ("tr_1", "test"))
+    assert _seen(client, team, goal)["promises"][0]["kept"] is False
+    _report(client, team, goal, ("tr_2", "test"))
+    assert _seen(client, team, goal)["promises"][0]["kept"] is True
+
+
+def test_the_record_says_when_evidence_last_arrived_and_working_does_not_move_it(client, team):
+    """`updated_at` moves on a bare «working», so a holder that only said so
+    reset every stall clock: the fresh heartbeat in another field."""
+    goal = _goal(client, team)
+    first = _seen(client, team, goal)
+    assert first["evidence_at"] is None and first["revision_at"] == pytest.approx(first["updated_at"], abs=1)
+    _report(client, team, goal, ("tr_1", "test"))
+    _later(team, 1000)
+    before = _seen(client, team, goal)
+    _report(client, team, goal)
+    _report(client, team, goal, ("tr_1", "test"))
+    after = _seen(client, team, goal)
+    assert after["evidence_at"] == before["evidence_at"] and after["revision_at"] == before["revision_at"]
+    assert after["updated_at"] > before["updated_at"] + 900
+    _report(client, team, goal, ("abc", "commit"))
+    assert _seen(client, team, goal)["evidence_at"] > before["evidence_at"] + 900
+
+
+def test_a_new_revision_starts_without_evidence(client, team):
+    goal = _goal(client, team)
+    _report(client, team, goal, ("tr_1", "test"))
+    _later(team, 1000)
+    _send(client, team["ann"], _op("goal.revise", {"goal_id": goal, "objective": "ship it"},
+                                   expected_revision=1))
+    seen = _seen(client, team, goal)
+    assert seen["evidence_at"] is None and seen["revision_at"] > seen["updated_at"] - 1
+
+
+def test_evidence_costs_one_row_a_kind_however_often_it_is_reported(client, team):
+    goal = _goal(client, team)
+    for n in range(20):
+        _report(client, team, goal, (f"tr_{n}", "test"), (f"c_{n}", "commit"))
+    with team["store"]._lock:
+        assert team["store"]._db.execute("SELECT COUNT(*) FROM goal_evidence_arrivals").fetchone()[0] == 2
+
+
+def test_the_page_names_the_states_the_hub_serves(client, team):
+    """The schema of a goal record said «open» and «completed», which no hub
+    ever served, and the first classifier was written to those words."""
+    from pathlib import Path
+    page = (Path(__file__).parents[1] / "docs/orchestration-protocol.md").read_text()
+    section = page.split("### A goal's state")[1].split("###")[0]
+    source = (Path(__file__).parents[1] / "src/collab/server/goals.py").read_text()
+    for state in ("active", "reported", "verified", "cancelled"):
+        assert f"| `{state}` |" in section and f"'{state}'" in source.replace('"', "'")
+        schema.GOAL_RECORD({"goal_id": "g_1", "revision": 1, "issuer": "p_1", "objective": "x",
+                            "state": state}, "goal")
+    assert _seen(client, team, _goal(client, team))["state"] == "active"

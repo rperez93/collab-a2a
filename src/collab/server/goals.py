@@ -120,6 +120,18 @@ CREATE TABLE IF NOT EXISTS goal_promises (
     at            REAL NOT NULL,
     PRIMARY KEY (goal_id, revision, evidence_kind)
 );
+-- WHEN EVIDENCE OF EACH KIND LAST ARRIVED on a revision (R3.3): one row per
+-- kind, so at most five a revision, however often its holder reports. `items`
+-- is a digest of the ids that arrived, so that sending the same ones again is
+-- not an arrival.
+CREATE TABLE IF NOT EXISTS goal_evidence_arrivals (
+    goal_id       TEXT NOT NULL,
+    revision      INTEGER NOT NULL,
+    evidence_kind TEXT NOT NULL,
+    items         TEXT NOT NULL,
+    at            REAL NOT NULL,
+    PRIMARY KEY (goal_id, revision, evidence_kind)
+) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS proposals (
     id           TEXT PRIMARY KEY,
     subject      TEXT NOT NULL,
@@ -251,6 +263,23 @@ def owner(db, goal_id: str, record: dict[str, Any]) -> str:
     if held is not None:
         return held["assignee_id"]
     return (record.get("target") or {}).get("participant") or record.get("issuer", "")
+
+
+def _arrived(db, goal_id: str, revision: int, evidence: list[dict[str, Any]], now: float) -> None:
+    """Note that a holder's report carried evidence, by kind.
+
+    The same items again are not an arrival: a holder that attaches one old
+    test run to every «working» would otherwise look as though it moved, which
+    is the fresh heartbeat in another field."""
+    kinds: dict[str, set[str]] = {}
+    for item in evidence:
+        kinds.setdefault(item["kind"], set()).add(item["id"])
+    for kind, ids in kinds.items():
+        items = hashlib.sha256("\0".join(sorted(ids)).encode()).hexdigest()
+        db.execute("INSERT INTO goal_evidence_arrivals (goal_id, revision, evidence_kind, items, at)"
+                   " VALUES (?,?,?,?,?) ON CONFLICT(goal_id, revision, evidence_kind) DO UPDATE SET"
+                   " items=excluded.items, at=excluded.at WHERE items != excluded.items",
+                   (goal_id, revision, kind, items, now))
 
 
 def _assign(db, goal_id: str, assignee: str, revision: int, now: float) -> int:
@@ -494,6 +523,7 @@ def apply(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float
     if kind in ("goal.ack", "goal.progress", "goal.complete"):
         if row["state"] in ("cancelled", "verified"):
             raise Refused(409, f"goal_{row['state']}", f"{goal_id} is {row['state']}")
+        _arrived(db, goal_id, current, body.get("evidence") or [], now)
         if kind == "goal.complete":
             evidence = encode(body.get("evidence") or []).decode()
             last = db.execute("SELECT evidence FROM goal_reports WHERE goal_id=? AND revision=?"
@@ -612,6 +642,12 @@ def read(store, goal_id: str, viewer_id: str) -> dict[str, Any] | None:
                    "at": latest["at"]} if latest is not None else None)
         import time as _time
         promises = promises_of(store._db, goal_id, int(row["revision"]), _time.time())
+        evidence_at = store._db.execute(
+            "SELECT MAX(at) FROM goal_evidence_arrivals WHERE goal_id=? AND revision=?",
+            (goal_id, int(row["revision"]))).fetchone()[0]
+        revision_at = store._db.execute(
+            "SELECT created_at FROM goal_revisions WHERE goal_id=? AND revision=?",
+            (goal_id, int(row["revision"]))).fetchone()[0]
         mine = [int(r[0]) for r in store._db.execute(
             "SELECT generation FROM goal_assignments WHERE goal_id=? AND assignee_id=?"
             " ORDER BY generation", (goal_id, viewer_id))]
@@ -627,6 +663,10 @@ def read(store, goal_id: str, viewer_id: str) -> dict[str, Any] | None:
             "target": record.get("target") or None, "intake": record.get("intake") or None,
             "author": row["author_id"], "reported_by": row["reported_by"],
             "closed_by": row["closed_by"], "updated_at": row["updated_at"],
+            # WHAT A STALL IS COUNTED FROM (R3.3), never `updated_at`, which a
+            # bare «working» moves: when evidence last arrived on this
+            # revision (null: none yet), and when the revision was committed.
+            "evidence_at": evidence_at, "revision_at": revision_at,
             "assignment": ({"generation": int(held["generation"]), "assignee": held["assignee_id"],
                             "state": held["state"]} if held is not None else None),
             "late_results": int(late),
@@ -708,16 +748,19 @@ def promise(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str,
 
 def promises_of(db: sqlite3.Connection, goal_id: str, revision: int,
                 now: float) -> list[dict[str, Any]]:
-    """The promises on one goal revision, each with `overdue`: its due time
-    passed and the goal has not been REPORTED since it was made. At most four
-    rows (one per evidence kind)."""
-    reported = db.execute("SELECT MAX(at) FROM goal_reports WHERE goal_id=? AND revision=?",
-                          (goal_id, revision)).fetchone()[0]
+    """The promises on one goal revision. KEPT: evidence OF ITS KIND arrived
+    after it was made, on a progress report or the completion. A checkpoint
+    comes before the end of the work, so it must not take a completion to keep
+    one, and evidence of another kind says nothing about it. What the evidence
+    shows is not judged here: a failed test run is the test evidence promised.
+    `overdue`: past its time and not kept. At most four rows (one per kind)."""
+    arrived = dict(db.execute("SELECT evidence_kind, at FROM goal_evidence_arrivals WHERE"
+                              " goal_id=? AND revision=?", (goal_id, revision)).fetchall())
     out = []
     for p in db.execute("SELECT evidence_kind, promiser_id, due_at, note, at FROM goal_promises"
                         " WHERE goal_id=? AND revision=? ORDER BY due_at LIMIT 8",
                         (goal_id, revision)):
-        kept = reported is not None and reported >= p["at"]
+        kept = arrived.get(p["evidence_kind"], -1.0) >= p["at"]
         out.append({"evidence_kind": p["evidence_kind"], "by": p["promiser_id"],
                     "due_at": p["due_at"], "note": p["note"], "kept": kept,
                     "overdue": not kept and now > p["due_at"]})

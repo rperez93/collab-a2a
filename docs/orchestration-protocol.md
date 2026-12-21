@@ -274,6 +274,19 @@ A goal revision, as an operation and as the committed record the hub returns:
 `ownership.worktree` is a label the receiver resolves to a place of its own. It
 is not a path: the sender does not know, and may not choose, where work happens.
 
+### A goal's state
+
+The `state` the hub serves is one of four:
+
+| `state` | Meaning |
+|---|---|
+| `active` | It is being worked on, or waits for its holder. A new revision or a rejected report returns a goal to this state |
+| `reported` | Its holder sent `goal.complete`; it waits for somebody else to verify it |
+| `verified` | Somebody else confirmed the report. Final |
+| `cancelled` | It was cancelled. Final |
+
+`stage` is separate: it is the holder's latest `goal.progress` or `goal.ack` stage.
+
 ### Who holds a goal
 
 - **The session goal.** A goal with no `target.participant` is the session's goal. There is one open at a time: a second is refused `session_goal_exists`, so revise the first instead. A goal with a target is that participant's.
@@ -316,8 +329,14 @@ The rules:
 - Repeating the same promise is answered `already_promised` and writes no event. A new due time is a renewal; after 16 renewals the hub refuses another (`promise_renewals`), so the holder reports `blocked` instead.
 
 `GET /goals/{id}` lists the promises on the current revision. Each carries:
-- `kept`: the goal was reported after the promise was made;
+- `kept`: evidence of the promised kind arrived after the promise was made, in the `evidence` of a `goal.progress` or a `goal.complete`. Evidence of another kind changes nothing, and neither does sending the same items again. A failed test run still keeps a `test` promise: the promise is that the evidence will exist;
 - `overdue`: the due time passed and the promise is not kept.
+
+The same answer gives the two times a stall is counted from:
+- `evidence_at`: when new evidence last arrived on the current revision, or null if none has. The hub keeps one time per evidence kind and revision;
+- `revision_at`: when the current revision was committed.
+
+`updated_at` is not one of them: a report with nothing attached moves it.
 
 A reviewer reads «overdue» from this record, never from silence. Classifying whether a live but quiet agent is making progress is the daemon's review loop's job.
 

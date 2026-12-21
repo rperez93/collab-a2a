@@ -60,8 +60,13 @@ def _seen(client, team, goal):
 
 
 def _age(team, seconds, *tables):
-    """Time passes on the hub's record: every time in the named tables moves back."""
-    columns = {"goals": ("updated_at",), "goal_promises": ("due_at", "at"), "goal_reports": ("at",)}
+    """Time passes on the hub's record: every time in the named tables moves back.
+    A goal's own times are in three: a stall is counted from when its revision
+    was committed and when evidence arrived, not from `updated_at`."""
+    columns = {"goals": ("updated_at",), "goal_promises": ("due_at", "at"), "goal_reports": ("at",),
+               "goal_revisions": ("created_at",), "goal_evidence_arrivals": ("at",)}
+    if "goals" in tables:
+        tables += ("goal_revisions", "goal_evidence_arrivals")
     with team["store"]._lock:
         for table in tables:
             for column in columns[table]:

@@ -732,7 +732,7 @@ def digest(op: dict[str, Any]) -> str:
 #: A committed goal as the hub returns it. `issuer` is here, and only here: the
 #: hub wrote it from authentication.
 GOAL_RECORD = record({**GOAL_FIELDS, "revision": REVISION, "issuer": ident, "intake": INTAKE,
-                      "target": TARGET, "state": choice("open", "cancelled", "completed", "verified"),
+                      "target": TARGET, "state": choice("active", "reported", "cancelled", "verified"),
                       "native": choice("native", "structured-instruction", "task-board")},
                      ("goal_id", "revision", "issuer", "objective"))
 
