@@ -403,7 +403,8 @@ class Daemon:
             from .intake_notices import pass_once
             names = {str(p.get("id")): str(p.get("name") or "")
                      for p in (self.snapshot or {}).get("participants", []) if isinstance(p, dict)}
-            with HubClient(self.profile.url, self.profile.token, session=getattr(self.profile, "session_id", ""), **options(self.profile)) as hub:
+            with HubClient(self.profile.url, self.profile.token, session=getattr(self.profile, "session_id", ""),
+                           state_dir=getattr(self.profile, "dir", None), **options(self.profile)) as hub:
                 return pass_once(self.profile, hub, names)
 
         async def go() -> None:
@@ -512,7 +513,8 @@ class Daemon:
         from ..routes import options
         from .hub_client import HubClient
         from .station_forward import catch_up_from_feed
-        with HubClient(self.profile.url, self.profile.token, session=getattr(self.profile, "session_id", ""), **options(self.profile)) as hub:
+        with HubClient(self.profile.url, self.profile.token, session=getattr(self.profile, "session_id", ""),
+                       state_dir=getattr(self.profile, "dir", None), **options(self.profile)) as hub:
             return catch_up_from_feed(self.profile, hub)
 
     def _send_outbox(self) -> None:
@@ -540,7 +542,8 @@ class Daemon:
             due = box.due()
             if not due:
                 return 0
-            with HubClient(self.profile.url, self.profile.token, session=getattr(self.profile, "session_id", ""), **options(self.profile)) as hub:
+            with HubClient(self.profile.url, self.profile.token, session=getattr(self.profile, "session_id", ""),
+                           state_dir=getattr(self.profile, "dir", None), **options(self.profile)) as hub:
                 for op_id in due:
                     outcome = send(box, op_id, hub, background=True)
                     if outcome.get("reason") in ("no_answer", "deferred"):
@@ -4286,8 +4289,12 @@ class Daemon:
                         **routes.options(self.profile)) as client:
                     # Persisted v1 profiles skip /join entirely. Check the
                     # running host before heartbeat/worker code can use a token.
-                    await check_host(client, self.profile.url,
-                                     getattr(self.profile, "session_id", "") or "")
+                    # And refuse one the session has moved away from: it names a
+                    # lower term than this profile has been served under (H6.1).
+                    from . import host_term
+                    self._term_offered = await check_host(
+                        client, self.profile.url, getattr(self.profile, "session_id", "") or "",
+                        host_term.known(self.profile.dir))
                     self._http = client
                     self._route_changed = asyncio.Event()
                     await self._refresh_snapshot(client)
@@ -4335,6 +4342,24 @@ class Daemon:
                     await asyncio.wait_for(self._stop.wait(), timeout=delay)
                 backoff = min(backoff * 2, BACKOFF_CAP)
 
+    #: The term the host named in the last preflight, not yet trusted.
+    _term_offered: int | None = None
+
+    async def _remember_term(self, response: Any) -> None:
+        """Keep the host's term, once it has opened OUR FEED for our token.
+
+        HERE, and not after the first snapshot: `_fetch_snapshot` records a
+        refusal and returns as if nothing had happened, so its return proves
+        nothing. The feed is the first read with the token whose failure
+        raises. And only a feed: a remembered term is never lowered, so a
+        stranger that says 200 to everything must not get to set it.
+        """
+        term, self._term_offered = self._term_offered, None
+        kind = str(getattr(response, "headers", {}).get("content-type", ""))
+        if term and kind.partition(";")[0].strip().lower() == "text/event-stream":
+            from . import host_term
+            await asyncio.to_thread(host_term.remember, self.profile.dir, term)
+
     async def _stream_once(self, client: httpx.AsyncClient) -> None:
         resume = self.inbox.last_seq()
         # Always sent, including 0: on a first connect that backfills everything
@@ -4349,6 +4374,7 @@ class Daemon:
                 self.write_status()
                 raise RuntimeError("hub rejected our token (removed from the session?)")
             source.response.raise_for_status()
+            await self._remember_term(source.response)
             self.state = "live"
             self.connected_since = time.time()
             # AFTER a drop and not on the first connect: «reconnected» in a

@@ -511,7 +511,7 @@ def unaccounted(profile: Any, events: list[Any], known: set[tuple[str, int]]) ->
             ids[str(outcome["goal_id"])] = None
     out = []
     with HubClient(profile.url, profile.token, session=getattr(profile, "session_id", ""),
-                   **options(profile)) as hub:
+                   state_dir=getattr(profile, "dir", None), **options(profile)) as hub:
         for goal_id in list(ids)[:ACCOUNT_FOR]:
             try:
                 record = hub.goal(goal_id)
