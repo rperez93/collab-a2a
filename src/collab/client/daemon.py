@@ -551,6 +551,18 @@ class Daemon:
     _goal_tail: Any = None
     #: Notes and sends in flight, kept so a task is not collected half way.
     _goal_notes: Any = None
+    #: THE GOAL CURSOR: every goal event up to this hub seq has been noted.
+    #: Kept in the outbox's store beside the feed cursor. The inbox's own
+    #: cursor moves when an event is RECORDED, and the note comes after, on a
+    #: thread: a daemon stopped between the two resumed past the event and the
+    #: goal was never stored, typed or refused (r4 C1). None until `run` has
+    #: read it; a daemon with none (`__new__` in tests) notes as events come.
+    _goal_seen: int | None = None
+    #: How long a stop waits for the notes and reports in flight. A note is
+    #: milliseconds, a report a queued line on disk and one attempt at the hub.
+    #: What takes longer is a store somebody has locked, and what is left is
+    #: noted by the next start: this only spares it the wait.
+    GOAL_DRAIN_SECONDS = 2.0
 
     def _note_goal(self, env: Envelope, outcome: Any = None) -> None:
         """A goal (or its cancel) on the feed: record it if it is for us.
@@ -572,13 +584,8 @@ class Daemon:
             if send is not None:
                 send()
             return
-        if self._goal_notes is None:
-            self._goal_notes = set()
         before = self._goal_tail
-
-        def keep(task: asyncio.Task) -> None:
-            self._goal_notes.add(task)
-            task.add_done_callback(self._goal_notes.discard)
+        keep = self._keep_goal_task
 
         async def tell(send) -> None:
             try:
@@ -589,12 +596,105 @@ class Daemon:
         async def note() -> None:
             if before is not None:
                 await asyncio.wait([before])      # its fault is its own; ours still runs
-            send = await asyncio.to_thread(self._note_goal_in_store, env, outcome)
+            send = await asyncio.to_thread(self._note_goal_once, env, outcome)
             if send is not None:
                 keep(loop.create_task(tell(send)))
 
         self._goal_tail = loop.create_task(note())
         keep(self._goal_tail)
+
+    def _keep_goal_task(self, task: asyncio.Task) -> None:
+        if self._goal_notes is None:
+            self._goal_notes = set()
+        self._goal_notes.add(task)
+        task.add_done_callback(self._goal_notes.discard)
+
+    def _note_goal_once(self, env: Envelope, outcome: Any = None):
+        """`_note_goal_in_store` under the goal cursor: an event at or below it
+        was noted by the replay. A thread, one at a time."""
+        seq = int(getattr(env, "seq", 0) or 0)
+        if self._goal_seen is not None and seq and seq <= self._goal_seen:
+            return None
+        send = self._note_goal_in_store(env, outcome)
+        op = env.body.get("op") if isinstance(env.body, dict) else None
+        if isinstance(op, dict) and str(op.get("kind", "")).startswith("goal."):
+            self._goal_noted_up_to(seq)
+        return send
+
+    def _goal_noted_up_to(self, seq: int) -> None:
+        """Move the goal cursor, never back. A cursor that could not be written
+        costs a second look at the same events, which note nothing twice."""
+        if self._goal_seen is None or seq <= self._goal_seen:
+            return
+        self._goal_seen = seq
+        from .operations import Outbox
+        with contextlib.suppress(sqlite3.Error, OSError):
+            Outbox(self.profile.dir).set_meta(self.GOAL_CURSOR, str(seq))
+
+    #: The goal cursor's key in the outbox's store.
+    GOAL_CURSOR = "goal_cursor"
+
+    async def _resume_goal_notes(self) -> None:
+        """At start, before the feed opens: read the goal cursor, and note from
+        the inbox whatever the last daemon recorded and did not note.
+
+        A profile with no cursor yet begins at the end of its inbox: the goals
+        before it were noted by a daemon that kept none, or are long over, and
+        reading them all again could type one a person has since dealt with.
+        """
+        from .operations import Outbox
+
+        def read() -> int:
+            box = Outbox(self.profile.dir)
+            kept = box.meta(self.GOAL_CURSOR)
+            if kept is not None and kept.isdigit():
+                return int(kept)
+            now = self.inbox.last_seq()
+            box.set_meta(self.GOAL_CURSOR, str(now))
+            return now
+
+        try:
+            self._goal_seen = await asyncio.to_thread(read)
+        except (sqlite3.Error, OSError) as exc:
+            logger.warning("the goal cursor could not be read (%s)", type(exc).__name__)
+            return
+        self._replay_goals()
+
+    def _replay_goals(self) -> None:
+        """Note, in order, the goal events in the inbox past the goal cursor.
+
+        A link in the same chain as the live notes, so nothing is noted out of
+        turn; a live event it reaches first is passed over when its own note
+        comes (`_note_goal_once`).
+        """
+        before = self._goal_tail
+
+        async def replay() -> None:
+            if before is not None:
+                await asyncio.wait([before])
+            while True:
+                after = self._goal_seen
+                events = await asyncio.to_thread(self.inbox.after, after, 200, only=KIND_OP)
+                for env in events:
+                    if not isinstance(env.body, dict):
+                        continue
+                    send = await asyncio.to_thread(self._note_goal_once, env)
+                    if send is not None:
+                        # In turn, not beside: there is no feed to hold up here.
+                        with contextlib.suppress(Exception):
+                            await asyncio.to_thread(send)
+                if events:
+                    await asyncio.to_thread(self._goal_noted_up_to, int(events[-1].seq or 0))
+                if len(events) < 200:
+                    return
+
+        self._goal_tail = asyncio.get_running_loop().create_task(replay())
+        self._keep_goal_task(self._goal_tail)
+
+    async def _finish_goal_notes(self) -> None:
+        """At stop: what is in flight is finished, within `GOAL_DRAIN_SECONDS`."""
+        with contextlib.suppress(asyncio.TimeoutError):
+            await asyncio.wait_for(self._goal_notes_drained(), self.GOAL_DRAIN_SECONDS)
 
     async def _goal_notes_drained(self) -> None:
         """Wait until every goal event handed to `_note_goal` is noted and told."""
@@ -3903,6 +4003,7 @@ class Daemon:
         with contextlib.suppress(Exception):
             from .goal_delivery import Deliveries
             await asyncio.to_thread(Deliveries(self.profile.dir).recover)
+        await self._resume_goal_notes()
 
         loop = asyncio.get_running_loop()
         for sig in (signal.SIGTERM, signal.SIGINT):
@@ -3958,6 +4059,7 @@ class Daemon:
             if poller is not None:
                 await poller.stop()
             await self._finish_any_wake()
+            await self._finish_goal_notes()
             await self.bridge.stop()
             self.state = "stopped"
             self.write_status()

@@ -622,10 +622,14 @@ class Inbox:
             ).fetchall()
         return [Envelope.from_dict(json.loads(r["payload"])) for r in reversed(rows)]
 
-    def after(self, seq: int, limit: int = 200, *,
-              exclude: tuple[str, ...] = ()) -> list[Envelope]:
-        """The ``limit`` events immediately after ``seq``, oldest first."""
+    def after(self, seq: int, limit: int = 200, *, exclude: tuple[str, ...] = (),
+              only: str = "") -> list[Envelope]:
+        """The ``limit`` events immediately after ``seq``, oldest first; of the
+        one kind ``only``, if given – in the query, for the reason `_without`
+        gives, and so a long chat is not decoded to find one operation."""
         clause, extra = _without(exclude)
+        if only:
+            clause, extra = clause + " AND kind = ?", [*extra, only]
         with self._lock:
             rows = self._db.execute(
                 f"SELECT payload FROM inbox WHERE seq > ?{clause} "

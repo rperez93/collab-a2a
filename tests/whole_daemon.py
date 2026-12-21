@@ -1,0 +1,106 @@
+"""A whole daemon against a real hub on loopback, started and stopped as a process is.
+
+Not a test file. What is asked with it – does a goal survive a stop, a start, a
+locked store – lives between the feed, the note, the stop and the next start,
+and a daemon built with `__new__` has none of the four.
+"""
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import sqlite3
+import threading
+import time
+
+from collab import orchestration_schema as schema
+from collab.client import goal_delivery
+from collab.client.daemon import Daemon
+from collab.client.hub_client import HubClient
+from collab.config import SessionProfile
+
+
+class World:
+    """hal settles and commits goals; cal's daemon is the one under test."""
+
+    def __init__(self, live, home):
+        self.live, self.store = live, live["store"]
+        self.store.set_policy("shared", set_by="test")
+        self.people = {n: self.store.add_participant(n, f"{n}-token", meta={"orchestration": 1})
+                       for n in ("ann", "hal", "cal")}
+        self.profile = SessionProfile(
+            session_id="s_test", url=live["base"], name="cal", host_name="alice", token="cal-token",
+            home=str(home), participant_id=self.people["cal"].id)
+        self.profile.save(make_current=False)
+
+    def op(self, who, kind, body, **extra):
+        with HubClient(self.live["base"], f"{who}-token") as hub:
+            return hub.submit_op({"op_id": schema.new_op_id(), "kind": kind, "session": "s_test",
+                                  "body": body, **extra})["operation"]
+
+    def goal(self, objective):
+        made = self.op("ann", "intake.create", {"text": objective})
+        ref = {"id": made["intake_id"], "revision": 1}
+        brief = {"objective": objective, "acceptance": ["c"]}
+        self.op("hal", "intake.claim", {"intake": ref})
+        self.op("hal", "intake.ready", {"intake": ref, **brief})
+        return self.op("hal", "goal.set", brief, intake=ref,
+                       target={"participant": self.people["cal"].id})["goal_id"]
+
+    def forget_outcomes(self):
+        """What the hub does two hours on: the ledger row goes, the event stays."""
+        with self.store._lock:
+            self.store._db.execute("DELETE FROM operations")
+            self.store._db.commit()
+
+    def noted(self, goal_id, revision=1):
+        box = goal_delivery.Deliveries(self.profile.dir)
+        return box.get(goal_id, revision) if box.path.exists() else None
+
+    @contextlib.contextmanager
+    def store_locked(self):
+        """Another writer holds the goal store."""
+        box = goal_delivery.Deliveries(self.profile.dir)
+        with box._db():
+            pass
+        db = sqlite3.connect(box.path, isolation_level=None, check_same_thread=False)
+        db.execute("BEGIN IMMEDIATE")
+        try:
+            yield
+        finally:
+            db.execute("ROLLBACK")
+            db.close()
+
+    def run(self, meanwhile, seconds=60):
+        """One life of the daemon: `meanwhile(daemon)` runs on a thread once the
+        feed is open, and its return is the SIGTERM. `asyncio.run`, as the
+        process does it, so what is cut off at the end is cut off here."""
+        failed = []
+
+        async def life():
+            daemon = Daemon(self.profile)
+
+            def drive():
+                try:
+                    until(lambda: daemon.state == "live", "the feed", seconds)
+                    meanwhile(daemon)
+                except BaseException as exc:              # noqa: BLE001
+                    failed.append(exc)
+                finally:
+                    loop.call_soon_threadsafe(daemon._stop.set)
+
+            loop = asyncio.get_running_loop()
+            threading.Thread(target=drive, daemon=True).start()
+            await daemon.run()
+
+        asyncio.run(life())
+        if failed:
+            raise failed[0]
+
+
+def until(ready, what, seconds=30):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        if ready():
+            return
+        time.sleep(0.02)
+    raise AssertionError(f"no {what} within {seconds} s")
