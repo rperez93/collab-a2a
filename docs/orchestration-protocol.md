@@ -355,7 +355,7 @@ Cancelling or verifying a goal ends every open issue about it.
 
 A session keeps at most 10,000 open issues; beyond that, a new condition is refused `issues_full`. New evidence on an open issue is still accepted. The 10,000 most recently ended issues are remembered.
 
-**`review.assign`**, with `{subject, reviewer, roster_generation}`, is how the hub confirms who reviews a participant. The reviewer is not the sender's choice: the hub computes the rule under [Capabilities](#capabilities) from its own roster and confirms only the reviewer that rule selects. In that roster a participant is a reviewer when it reads operations, publishes `review: periodic`, and is present: its feed is open, or it sent its capabilities within the last 15 minutes. A dispute may also be the subject; its rule is below.
+**`review.assign`**, with `{subject, reviewer, roster_generation}`, is how the hub confirms who reviews a participant. The reviewer is not the sender's choice: the hub computes the rule under [Capabilities](#capabilities) from its own roster and confirms only the reviewer that rule selects. In that roster a participant is a reviewer when it reads operations, publishes `review: periodic`, and is present, as defined under [Decisions](#decisions). A dispute may also be the subject; its rule is below.
 
 The answers:
 - An assignment computed from an older roster is refused `stale_roster`. The roster generation is `roster_rev` on `GET /capabilities`; recompute and send again. Presence does not move it, so a reviewer that has just gone away can also be the reason for the next refusal.
@@ -381,11 +381,13 @@ The review loop and the wording of questions are not the hub's.
 
 ### Decisions
 
-A revision that puts back an earlier version without new evidence opens a dispute. Its id is the `proposal_id` in the answer to that revision, which only its two parties receive. One participant, the tie-breaker, decides it.
+A revision that puts back an earlier version without new evidence opens a dispute. Its id is the `proposal_id` in the answer to that revision. One participant, the tie-breaker, decides it.
+
+**Who sees it.** `GET /ext/collab/v1/disputes` lists the open disputes the reader is a party to, or is the one to decide at that moment (`yours: true`): the id and revision, the parties, the tie-breaker, the change that was kept aside, and the goal as it stands. Nobody else sees them, and a tie-breaker that has been replaced no longer does. There is no notice: a tie-breaker finds out by reading the list.
 
 **Who decides.** The hub works it out when a decision arrives:
 - In single-orchestrator mode: the orchestrator.
-- In shared mode: of the members outside the dispute who are present, the one with the lowest hash of (dispute, participant). «Present» means its feed is open, or it sent its capabilities within the last 15 minutes.
+- In shared mode: of the members outside the dispute who are present, the one with the lowest hash of (dispute, participant). «Present» means its feed is open or closed less than 30 seconds ago. Where the hub has seen no feed of it, for example just after a restart, it means capabilities sent within the last 15 minutes.
 - If the session has no member outside the dispute: one of the two parties, by the lowest hash of (dispute, revision, participant).
 - If there are members outside it but none is present: nobody. The decision is refused `no_tie_breaker` and the dispute stays open.
 

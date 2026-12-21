@@ -162,16 +162,18 @@ def current_reviewer(db: sqlite3.Connection, subject: str) -> str | None:
 class Seat(NamedTuple):
     """One current member, as the rules that choose among members see it."""
 
-    present: bool       # an open feed, or capabilities fresh within FRESH_SECONDS
+    present: bool       # see `seats`
     machine: str
     reads: bool         # reads operations at all
     periodic: bool      # its daemon says it runs the review loop
 
 
 def seats(db: sqlite3.Connection, now: float,
-          connected: Callable[[str], bool] | None = None) -> dict[str, Seat]:
-    """Every current member. PRESENT is `remote_launch.executor`'s rule;
-    `last_seen` would not do: only a join writes it."""
+          presence: Callable[[str], bool | None] | None = None) -> dict[str, Seat]:
+    """Every current member. PRESENT is what its feed says (`Hub.presence`),
+    and only where that says nothing – a hub just restarted, a client that
+    opens no feed – capabilities re-sent within `FRESH_SECONDS`. `last_seen`
+    would not do: only a join writes it."""
     from ..protocol import supports_orchestration
     from .capabilities import FRESH_SECONDS
 
@@ -185,8 +187,9 @@ def seats(db: sqlite3.Connection, now: float,
     for row in db.execute("SELECT p.id, p.meta, c.doc, c.updated_at FROM participants p LEFT JOIN"
                           " capabilities c ON c.participant_id = p.id WHERE p.revoked = 0"):
         meta = parsed(row["meta"])
-        here = (connected is not None and connected(row["id"])) or \
-            now - float(row["updated_at"] or 0) <= FRESH_SECONDS
+        here = presence(row["id"]) if presence is not None else None
+        if here is None:
+            here = now - float(row["updated_at"] or 0) <= FRESH_SECONDS
         out[row["id"]] = Seat(bool(here), str(meta.get("machine_id") or ""),
                               supports_orchestration(meta),
                               parsed(row["doc"]).get("review") == "periodic")
@@ -194,16 +197,16 @@ def seats(db: sqlite3.Connection, now: float,
 
 
 def rule_for(db: sqlite3.Connection, subject: str, policy: Any, now: float,
-             connected: Callable[[str], bool] | None = None) -> review_rule.Assignment:
+             presence: Callable[[str], bool | None] | None = None) -> review_rule.Assignment:
     """What the shared rule says of `subject` on the roster as it is now."""
     members = [review_rule.Member(pid, seat.machine, seat.reads and seat.periodic and seat.present)
-               for pid, seat in seats(db, now, connected).items()]
+               for pid, seat in seats(db, now, presence).items()]
     return review_rule.reviewer_of(subject, members, mode=policy.mode,
                                    orchestrator=policy.orchestrator_id)
 
 
 def assign(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float, *,
-           policy: Any, connected: Callable[[str], bool] | None = None) -> dict[str, Any]:
+           policy: Any, presence: Callable[[str], bool | None] | None = None) -> dict[str, Any]:
     """`review.assign`: the HUB CONFIRMS a reviewer assignment computed by a
     client from the roster at `roster_generation` (4.4 «The hub confirms each
     assignment generation before action»). An assignment computed from an
@@ -232,11 +235,11 @@ def assign(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: floa
         raise Refused(404, "unknown_reviewer", f"no participant {reviewer} in this session")
     dispute = decisions.find(db, subject)
     if dispute is not None:
-        choice = decisions.tie_breaker(db, subject, dispute, policy, now, connected)
+        choice = decisions.tie_breaker(db, subject, dispute, policy, now, presence)
         coverage = "tie-breaker"
     else:
         subject = about(db, subject)
-        found = rule_for(db, subject, policy, now, connected)
+        found = rule_for(db, subject, policy, now, presence)
         choice, coverage = found.reviewer, found.kind
         if coverage == review_rule.UNCOVERED:
             raise Refused(409, "uncovered",
@@ -331,10 +334,10 @@ def _family(kind: str) -> str:
 
 
 def apply(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float, *,
-          policy: Any, connected: Callable[[str], bool] | None = None) -> dict[str, Any]:
+          policy: Any, presence: Callable[[str], bool | None] | None = None) -> dict[str, Any]:
     from .operations import Refused
     if op["kind"] == "review.assign":
-        return assign(db, op, issuer_id, now, policy=policy, connected=connected)
+        return assign(db, op, issuer_id, now, policy=policy, presence=presence)
     if op["kind"] == "review.resolve":
         return resolve(db, op, issuer_id, now)
     body = op["body"]

@@ -30,6 +30,12 @@ selects, as it does by its own rule for every other subject.
 
 PRESENT is `review.seats`' word: an open feed, or fresh capabilities.
 
+WHO SEES A DISPUTE (`readable`): its two parties, and whoever the rule selects
+at the moment of asking — a replacement as soon as it is one, the former
+tie-breaker no longer. The change kept aside is shown to nobody else; before,
+the one who had to decide was told neither that there was a dispute nor what
+it was about.
+
 ONE DECISION PER (dispute, revision). A second is refused `decided`.
 `decision.reopen` opens the next revision, and only on evidence this dispute
 has not weighed yet: an item cited once, by a decision or a reopen, cannot
@@ -43,9 +49,10 @@ ONLY DISPUTES THE HUB OPENED can be decided. A debate stalled in a chat thread
 has no record here, and no operation kind opens one; that and detecting the
 stall belong to the daemon's half.
 
-BOUNDS. A row points at its EVENT instead of copying it: the event log is
+BOUNDS. A decision points at its EVENT instead of copying it: the event log is
 never pruned and already holds the words. Not at its operation, whose ledger
-row is gone after two hours. `MAX_DECISIONS` caps a session and
+row is gone after two hours. The dispute does keep the change that was
+proposed: a reopened one is decided after its kept-aside edit has ended. `MAX_DECISIONS` caps a session and
 `MAX_REVISIONS` one dispute; figures beside each.
 """
 
@@ -63,7 +70,8 @@ CREATE TABLE IF NOT EXISTS disputes (
     subject    TEXT NOT NULL,
     parties    TEXT NOT NULL,
     revision   INTEGER NOT NULL,
-    state      TEXT NOT NULL
+    state      TEXT NOT NULL,
+    proposed   TEXT NOT NULL DEFAULT '{}'
 );
 CREATE TABLE IF NOT EXISTS decisions (
     dispute    TEXT NOT NULL,
@@ -86,12 +94,17 @@ CREATE TABLE IF NOT EXISTS dispute_evidence (
 #: sixteen is a question that evidence is not settling; a person should.
 MAX_REVISIONS = 16
 
-#: Decisions kept per session. Set against the worst a decision can store: its
-#: own rows plus 32 evidence ids of 64 characters (16 on the record, 16 on the
-#: reopen). MEASURED on the file, with every id at its longest: 5.7 KB a
-#: decision, so under 6 MB here
+#: Decisions kept per session. Set against the worst one can store: its own
+#: rows, 32 evidence ids of 64 characters (16 on the record, 16 on the reopen)
+#: and a proposed change as large as an operation may be, 16 KB. MEASURED on
+#: the file: 20 KB, so 20 MB here if every one were that; an ordinary decision,
+#: a sentence of change and two ids, takes 246 bytes
 #: (test_what_a_decision_costs_on_disk_is_what_its_cap_was_set_against).
 MAX_DECISIONS = 1000
+
+#: Disputes one read answers with. A participant with more open than this has
+#: a session to talk to, not a list to page.
+MAX_LISTED = 50
 
 KINDS = frozenset({"decision.record", "decision.reopen"})
 
@@ -103,23 +116,75 @@ def find(db: sqlite3.Connection, dispute: str) -> dict[str, Any] | None:
     row = db.execute("SELECT * FROM disputes WHERE dispute=?", (dispute,)).fetchone()
     if row is not None:
         return {"subject": row["subject"], "parties": json.loads(row["parties"]),
-                "revision": int(row["revision"]), "state": row["state"]}
-    proposal = db.execute("SELECT subject, issuer_id, against_id FROM proposals WHERE id=? AND"
+                "revision": int(row["revision"]), "state": row["state"],
+                "proposed": json.loads(row["proposed"])}
+    proposal = db.execute("SELECT subject, issuer_id, against_id, payload FROM proposals WHERE id=? AND"
                           " kind='dispute'", (dispute,)).fetchone()
     if proposal is None:
         return None
     return {"subject": proposal["subject"],
             "parties": sorted({proposal["issuer_id"], proposal["against_id"]} - {""}),
-            "revision": 1, "state": "open"}
+            "revision": 1, "state": "open", "proposed": _proposed(proposal["payload"])}
+
+
+def _proposed(payload: str) -> dict[str, Any]:
+    """What the kept-aside edit would change, and why its author said to: the
+    body of the operation, and the target it named."""
+    op = json.loads(payload)
+    return {**{k: v for k, v in op["body"].items() if k != "goal_id"},
+            **({"target": op["target"]} if "target" in op else {})}
+
+
+def readable(store, viewer_id: str,
+             presence: Callable[[str], bool | None] | None = None) -> list[dict[str, Any]]:
+    """The OPEN disputes this participant may read, at most `MAX_LISTED`:
+    those it is the one to decide, then those it is a party to."""
+    import time
+
+    from .review import seats
+    policy, now, out = store.policy(), time.time(), []
+    if policy.mode == "legacy":
+        return []
+    with store._lock:
+        db = store._db
+        # ONE roster for the whole list: read per dispute, it cost as much
+        # again for each (the test has the figure).
+        roster = seats(db, now, presence)
+        if viewer_id not in roster or not roster[viewer_id].reads:
+            return []
+        ids = [r[0] for r in db.execute(
+            "SELECT dispute FROM disputes WHERE state='open' UNION SELECT id FROM proposals WHERE"
+            " kind='dispute' AND id NOT IN (SELECT dispute FROM disputes)")]
+        found = {pid: find(db, pid) for pid in ids}
+        for dispute, one in found.items():
+            choice = tie_breaker(db, dispute, one, policy, now, roster=roster)
+            if viewer_id not in (*one["parties"], choice):
+                continue
+            goal = db.execute("SELECT revision, state, record, updated_at FROM goals WHERE goal_id=?",
+                              (one["subject"],)).fetchone()
+            record = json.loads(goal["record"]) if goal is not None else {}
+            out.append({"id": dispute, "revision": one["revision"], "parties": one["parties"],
+                        "tie_breaker": choice, "yours": choice == viewer_id,
+                        "proposed": one["proposed"],
+                        "goal": {"id": one["subject"], "revision": goal["revision"],
+                                 "state": goal["state"], "objective": record.get("objective", ""),
+                                 "acceptance": record.get("acceptance") or []}
+                        if goal is not None else None})
+    # Yours to decide first: that is what somebody is waiting for.
+    out.sort(key=lambda d: (not d["yours"], d["id"]))
+    return out[:MAX_LISTED]
 
 
 def tie_breaker(db: sqlite3.Connection, dispute: str, found: dict[str, Any], policy: Any,
-                now: float, connected: Callable[[str], bool] | None = None) -> str | None:
-    """Who decides this dispute's current revision, or None: see the module's rule."""
+                now: float, presence: Callable[[str], bool | None] | None = None,
+                roster: dict | None = None) -> str | None:
+    """Who decides this dispute's current revision, or None: see the module's
+    rule. `roster` is `review.seats`, for a caller that already read it."""
     from .review import seats
     if policy.mode == "single":
         return policy.orchestrator_id or None
-    members = {pid: seat for pid, seat in seats(db, now, connected).items() if seat.reads}
+    members = {pid: seat for pid, seat in
+               (seats(db, now, presence) if roster is None else roster).items() if seat.reads}
     neutral = [pid for pid in members if pid not in found["parties"]]
     if not neutral:
         return lowest((pid for pid in members if pid in found["parties"]),
@@ -140,7 +205,7 @@ def _weigh(db: sqlite3.Connection, dispute: str, revision: int, evidence: list[d
 
 
 def apply(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float,
-          policy: Any, connected: Callable[[str], bool] | None = None) -> dict[str, Any]:
+          policy: Any, presence: Callable[[str], bool | None] | None = None) -> dict[str, Any]:
     from .operations import Refused
     from .permissions import OPERATION_ACTIONS, Actor, allowed
     body = op["body"]
@@ -165,11 +230,11 @@ def apply(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float
                           "a decision is reopened on evidence this dispute has not weighed yet")
         db.execute("UPDATE disputes SET revision=?, state='open' WHERE dispute=?",
                    (revision + 1, dispute))
-        return {"result": "reopened", "revision": revision + 1}
+        return {"result": "reopened", "goal_id": found["subject"], "revision": revision + 1}
     if found["state"] == "decided":
         raise Refused(409, "decided", f"{dispute} revision {revision} is decided; reopen it "
                                       "with new evidence to decide again")
-    choice = tie_breaker(db, dispute, found, policy, now, connected)
+    choice = tie_breaker(db, dispute, found, policy, now, presence)
     if choice is None:
         raise Refused(409, "no_tie_breaker",
                       f"nobody who may decide {dispute} is here; it stays open")
@@ -181,16 +246,18 @@ def apply(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float
         # Not a 429: waiting frees nothing, and a client would resend for ever.
         raise Refused(409, "decisions_full", f"the session keeps {MAX_DECISIONS} decisions")
     # The parties are copied: the edit they come from ends when its goal moves on.
-    db.execute("INSERT INTO disputes (dispute, subject, parties, revision, state)"
-               " VALUES (?,?,?,?,'decided') ON CONFLICT(dispute) DO UPDATE SET state='decided'",
-               (dispute, found["subject"], json.dumps(found["parties"]), revision))
+    db.execute("INSERT INTO disputes (dispute, subject, parties, revision, state, proposed)"
+               " VALUES (?,?,?,?,'decided',?) ON CONFLICT(dispute) DO UPDATE SET state='decided'",
+               (dispute, found["subject"], json.dumps(found["parties"]), revision,
+                json.dumps(found["proposed"], ensure_ascii=False)))
     # The newest event IS this operation's: `append_operation` wrote it before
     # calling this, in the same write transaction.
     seq = db.execute("SELECT COALESCE(MAX(seq), 0) FROM events").fetchone()[0]
     db.execute("INSERT INTO decisions (dispute, revision, by_id, seq, at) VALUES (?,?,?,?,?)",
                (dispute, revision, issuer_id, seq, now))
     _weigh(db, dispute, revision, evidence)
-    return {"result": "decided", "revision": revision, "by": issuer_id}
+    return {"result": "decided", "goal_id": found["subject"], "revision": revision, "by": issuer_id}
 
 
-__all__ = ["KINDS", "MAX_DECISIONS", "MAX_REVISIONS", "SCHEMA", "apply", "find", "tie_breaker"]
+__all__ = ["KINDS", "MAX_DECISIONS", "MAX_REVISIONS", "SCHEMA", "apply", "find",
+           "readable", "tie_breaker"]

@@ -540,6 +540,11 @@ class Store:
             if "executor_id" not in self._columns("operations"):
                 self._db.execute("ALTER TABLE operations ADD COLUMN executor_id TEXT NOT NULL"
                                  " DEFAULT ''")
+            # The change a dispute is about (R3.5), on disputes decided before
+            # it was kept.
+            if "proposed" not in self._columns("disputes"):
+                self._db.execute("ALTER TABLE disputes ADD COLUMN proposed TEXT NOT NULL"
+                                 " DEFAULT '{}'")
             # How a reviewer came to be one (R3.2), on assignments from before
             # it was kept: empty, so the next confirmation writes it.
             if "coverage" not in self._columns("review_assignments"):

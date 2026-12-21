@@ -41,6 +41,14 @@ _CLOSED_TASK_STATES = ("TASK_STATE_COMPLETED", "TASK_STATE_CANCELED", "TASK_STAT
                        "TASK_STATE_REJECTED")
 
 
+#: How long a participant whose feed closed is still here. A daemon reconnects
+#: within seconds of a drop, and without a grace a two-second one changed the
+#: tie-breaker. Set against the plan's bound for replacing a reviewer that
+#: stopped, two review intervals (120 s at the default): half a minute leaves
+#: the replacement a whole interval to notice in.
+FEED_GRACE_SECONDS = 30.0
+
+
 class Hub:
     def __init__(self, store: Store, *, session_id: str, host_name: str,
                  title: str = "") -> None:
@@ -49,6 +57,9 @@ class Hub:
         self.title = title
         self._host_name = host_name
         self._subs: dict[str, list[Subscription]] = {}
+        #: When each participant's last feed closed (`presence`): one entry a
+        #: participant, gone while a feed of theirs is open.
+        self._left: dict[str, float] = {}
         self._lock = asyncio.Lock()
         self._publish_lock = asyncio.Lock()
         #: participant id -> when they last sent a message or a task change.
@@ -93,6 +104,7 @@ class Hub:
                 sub.queue.put_nowait(None)
                 return sub
             self._subs.setdefault(participant, []).append(sub)
+            self._left.pop(participant, None)
         return sub
 
     async def unsubscribe(self, sub: Subscription) -> None:
@@ -100,14 +112,28 @@ class Hub:
             subs = self._subs.get(sub.participant, [])
             if sub in subs:
                 subs.remove(sub)
-            if not subs:
-                self._subs.pop(sub.participant, None)
+            if not subs and self._subs.pop(sub.participant, None) is not None:
+                self._left[sub.participant] = time.time()
 
     def connected(self) -> set[str]:
         return {name for name, subs in self._subs.items() if subs}
 
     def is_connected(self, name: str) -> bool:
         return bool(self._subs.get(name))
+
+    def presence(self, participant: str) -> bool | None:
+        """Is this participant here, as far as its FEED says? True while one is
+        open and for `FEED_GRACE_SECONDS` after the last one closed; False past
+        that; None when this hub has seen none of its feeds close or open, so
+        that something else must say.
+
+        A feed seen to close and not come back is the one sure sign of leaving.
+        Fresh capabilities alone called such a participant present for up to a
+        quarter of an hour, holding its subjects and its disputes all the while."""
+        if self.is_connected(participant):
+            return True
+        left = self._left.get(participant)
+        return None if left is None else time.time() - left <= FEED_GRACE_SECONDS
 
     # --- publishing -----------------------------------------------------------
 

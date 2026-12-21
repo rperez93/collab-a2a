@@ -456,6 +456,18 @@ def install(app, hub, store, session_id: str, require) -> None:
             raise Refused(404, "unknown_goal", "no goal you can read by that id")
         return {"goal": found}
 
+    @app.get(f"{EXT_PREFIX}/disputes", tags=["collab"])
+    async def read_disputes(request: Request) -> dict[str, Any]:
+        """The open disputes this participant is a party to or is the one to
+        decide, as the rule selects NOW (R3.5) — and no others."""
+        user = require(request)
+        if not goal_reads.allow(user.id):
+            wait = goal_reads.retry_after(user.id) or 60
+            raise Refused(429, "rate_limited", f"ask again in {wait} s", retry_after=wait)
+        from . import decisions
+        return {"disputes": await asyncio.to_thread(decisions.readable, store, user.id,
+                                                    hub.presence)}
+
     @app.get(f"{EXT_PREFIX}/memory/timeline", tags=["collab"])
     async def memory_timeline(request: Request) -> dict[str, Any]:
         """The session's timeline (M5.1), as far as this reader may read it
@@ -736,7 +748,7 @@ def install(app, hub, store, session_id: str, require) -> None:
 
             def apply(db):
                 return review.apply(db, op, user.id, now, policy=decided,
-                                    connected=hub.is_connected)
+                                    presence=hub.presence)
         elif op["kind"] in ("decision.record", "decision.reopen"):
             # DECISIONS (R3.5, the hub half): one per dispute revision, by the
             # tie-breaker the rule selects from the current roster — checked
@@ -753,7 +765,7 @@ def install(app, hub, store, session_id: str, require) -> None:
             from . import decisions
 
             def apply(db):
-                return decisions.apply(db, op, user.id, now, decided, hub.is_connected)
+                return decisions.apply(db, op, user.id, now, decided, hub.presence)
         elif op["kind"] == "checkpoint.promise":
             # A HOLDER'S PROMISE (R3.3, the hub half): what evidence will exist,
             # and by when, on the revision it holds — so a reviewer reads

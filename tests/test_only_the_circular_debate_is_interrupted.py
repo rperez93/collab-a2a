@@ -281,16 +281,19 @@ def test_an_id_with_a_colon_is_not_mistaken_for_two_parts():
     assert lowest([], "a") is None
 
 
-def test_what_a_decision_costs_on_disk_is_what_its_cap_was_set_against(tmp_path):
-    """The worst a decision can store: 32 evidence ids of 64 characters. The
-    figure is the growth of the database file, indexes included: 5,652 bytes
-    (2026-12-21), 10,281 with the evidence ids held twice, in a table and its index."""
+@pytest.mark.parametrize("change, items, most", [(schema.MAX_OP_BYTES, 16, 22_000), (60, 1, 500)],
+                         ids=["the worst", "ordinary"])
+def test_what_a_decision_costs_on_disk_is_what_its_cap_was_set_against(tmp_path, change, items, most):
+    """The growth of the database file, indexes included. The worst stores 32
+    evidence ids of 64 characters and a change as large as an operation may be.
+    2026-12-21: 20,275 bytes at the worst, 246 for an ordinary one."""
     store = Store(tmp_path / "hub.db")
     policy = Policy(mode="single", orchestrator_id="p_judge")
     made, serial = 100, iter(range(10**6))
+    wide = 64 if items > 1 else 8
 
     def evidence():
-        return [{"id": f"{next(serial):064d}", "kind": "test"} for _ in range(16)]
+        return [{"id": f"{next(serial):0{wide}d}", "kind": "test"} for _ in range(items)]
 
     def pages():
         store._db.commit()
@@ -298,13 +301,137 @@ def test_what_a_decision_costs_on_disk_is_what_its_cap_was_set_against(tmp_path)
 
     before = pages()
     for n in range(made):
-        dispute = f"pr_{n:061d}"
-        store._db.execute("INSERT INTO disputes VALUES (?,?,?,1,'open')",
-                          (dispute, "g_" + "0" * 62, json.dumps(["p" * 64, "q" * 64])))
+        dispute = f"pr_{n:012x}"
+        store._db.execute("INSERT INTO disputes VALUES (?,?,?,1,'open',?)",
+                          (dispute, "g_1", json.dumps(["p_1", "p_2"]),
+                           json.dumps({"objective": "y" * change})))
         for kind in ("decision.record", "decision.reopen"):
             decisions.apply(store._db, {"kind": kind, "op_id": schema.new_op_id(), "body": {
                 "dispute": dispute, "revision": 1, "evidence": evidence()}}, "p_judge", 0.0, policy)
     each = (pages() - before) * store._db.execute("PRAGMA page_size").fetchone()[0] / made
     store.close()
-    print(f"{each:.0f} bytes a decision at its longest")
-    assert each < 6_500
+    print(f"{each:.0f} bytes a decision")
+    assert each < most
+
+
+def _sees(world, who):
+    r = world.client.get("/ext/collab/v1/disputes", headers=_h(world.people[who]["token"]))
+    assert r.status_code == 200, r.text
+    return r.json()["disputes"]
+
+
+def test_the_one_who_must_decide_sees_the_dispute_and_no_other_neutral_does(world):
+    """Only the two parties were ever told of it, so the tie-breaker was
+    waited for and did not know."""
+    first, second, third = world.ranked()
+    (seen,) = _sees(world, first)
+    assert (seen["id"], seen["revision"], seen["yours"]) == (world.dispute, 1, True)
+    assert seen["proposed"]["objective"] == "A" and seen["goal"]["objective"] == "B"
+    assert seen["parties"] == sorted([world.id("ann"), world.id("bob")])
+    for party in ("ann", "bob"):
+        (theirs,) = _sees(world, party)
+        assert (theirs["yours"], theirs["tie_breaker"]) == (False, world.id(first))
+    assert _sees(world, second) == _sees(world, third) == []
+
+
+def test_a_replacement_sees_it_and_the_former_tie_breaker_no_longer_does(world):
+    first, second, _ = world.ranked()
+    world.present(first, False)
+    assert _sees(world, first) == [] and _sees(world, second)[0]["yours"] is True
+    world.confirm(second, second)
+    world.present(first, True)
+    assert _sees(world, first) == [] and _sees(world, second)[0]["yours"] is True
+
+
+def test_a_reopened_dispute_still_shows_the_change_after_its_goal_moved_on(world):
+    """The kept-aside edit ends with the goal's next revision, and the check
+    that reopens a decision comes after somebody acted on it."""
+    winner = world.ranked()[0]
+    world.record(winner)
+    assert _sees(world, winner) == [], "a decided one waits for nobody"
+    world.done("bob", "goal.revise", {"goal_id": world.goal, "objective": "C"}, expected_revision=2)
+    world.reopen("bob", 1, "tr_93")
+    (seen,) = _sees(world, winner)
+    assert (seen["revision"], seen["proposed"]["objective"], seen["goal"]["objective"]) == (2, "A", "C")
+
+
+def test_a_client_that_reads_no_operations_sees_no_dispute(world, session, client):
+    assert _sees(world, "ann")
+    r = client.get("/ext/collab/v1/disputes", headers=_h(session["host_token"]))
+    assert r.json() == {"disputes": []}
+
+
+def test_decisions_and_reopenings_are_in_the_goals_timeline(world):
+    """Acceptance scenario 13: «cite both decisions and their evidence»."""
+    from collab.server import memory
+    winner = world.ranked()[0]
+    world.record(winner, evidence=[{"id": "tr_88", "kind": "test"}], dissent=[world.id("ann")])
+    world.reopen("bob", 1, "tr_93")
+    world.record(winner, revision=2, chosen="A")
+    rows = [r for r in memory.timeline(world.store, world.id("eve"))["rows"]
+            if r["kind"].startswith("decision.")]
+    said = [(r["kind"], r["subject"], r["detail"]["dispute_revision"], r["detail"].get("chosen"),
+             r["detail"]["evidence"]) for r in rows]
+    assert said == [("decision.record", world.goal, 1, "B", ["tr_88"]),
+                    ("decision.reopen", world.goal, 2, None, ["tr_93"]),
+                    ("decision.record", world.goal, 2, "A", [])]
+    assert rows[0]["detail"]["dissent"] == [world.id("ann")]
+    from collab.memory_cli import line
+    assert "chosen: B" in line(rows[0], {}) and world.dispute in line(rows[0], {})
+    counts = memory.since(world.store, world.id("eve"), 0)["counts"]
+    assert (counts["decisions"], counts["decisions reopened"]) == (2, 1)
+
+
+async def test_a_feed_that_drops_for_a_moment_is_still_presence_and_one_that_stays_shut_is_not(
+        tmp_path, monkeypatch):
+    """Both ways round: a two-second drop used to change the tie-breaker, and
+    one that left for good was called present for a quarter of an hour, on the
+    strength of the capabilities it sent on arriving."""
+    from collab.server import hub as hubmod
+    from collab.server.review import seats
+    store = Store(tmp_path / "hub.db")
+    try:
+        person = store.add_participant("ann", "t" * 32, meta={"orchestration": 1})
+        hub = hubmod.Hub(store, session_id="s_t", host_name="ann")
+        clock = [1_000_000.0]
+        monkeypatch.setattr(hubmod.time, "time", lambda: clock[0])
+
+        def here():
+            with store._lock:
+                return seats(store._db, clock[0], hub.presence)[person.id].present
+        store._db.execute("UPDATE capabilities SET updated_at=?", (clock[0],))
+        assert hub.presence(person.id) is None and here(), "no feed seen: its capabilities say"
+        feed, second = await hub.subscribe(person.id), await hub.subscribe(person.id)
+        await hub.unsubscribe(second)
+        clock[0] += 3600
+        assert here(), "one feed of two is still open"
+        await hub.unsubscribe(feed)
+        clock[0] += 2
+        assert here()
+        clock[0] += hubmod.FEED_GRACE_SECONDS
+        store._db.execute("UPDATE capabilities SET updated_at=?", (clock[0],))
+        assert not here(), "fresh capabilities do not outweigh a feed that shut"
+        await hub.subscribe(person.id)
+        assert here()
+    finally:
+        store.close()
+
+
+def test_listing_disputes_stays_cheap_with_many_open(world):
+    """One roster for the whole list, not one per dispute. Measured
+    2026-12-21: 21 ms of CPU for 801 open disputes and five members."""
+    import time
+    with world.store._lock:
+        db = world.store._db
+        payload = db.execute("SELECT payload FROM proposals WHERE id=?", (world.dispute,)).fetchone()[0]
+        db.executemany("INSERT INTO proposals (id, subject, based_on, current, kind, issuer_id,"
+                       " against_id, op_id, payload, created_at) VALUES (?,?,2,2,'dispute',?,?,'x',?,0)",
+                       [(f"pr_{n:012x}", world.goal, world.id("ann"), world.id("bob"), payload)
+                        for n in range(800)])
+        db.commit()
+    began = time.process_time()
+    listed = decisions.readable(world.store, world.id("ann"))
+    spent = time.process_time() - began
+    assert len(listed) == decisions.MAX_LISTED
+    print(f"{spent * 1000:.1f} ms for 801 open disputes")
+    assert spent < 0.25

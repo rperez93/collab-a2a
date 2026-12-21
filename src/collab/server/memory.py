@@ -112,6 +112,8 @@ DECISIONS: dict[str, frozenset[str]] = {
     "goal.verify": frozenset({"verified", "rejected"}),
     "goal.release": frozenset({"released"}),
     "goal.progress": frozenset({"noted", "reconciled"}),
+    "decision.record": frozenset({"decided"}),
+    "decision.reopen": frozenset({"reopened"}),
     "assignments.pause": frozenset({"paused"}),
     "assignments.resume": frozenset({"resumed"}),
     "intake.ready": frozenset({"ready"}),
@@ -192,6 +194,20 @@ def classify(kind: str, payload: dict[str, Any], sender_id: str,
         return {"at": at, "actor_id": sender_id, "kind": op_kind, "subject": "session",
                 "revision": 0, "detail": detail}
     goal_id = str(outcome.get("goal_id") or op_body.get("goal_id") or "")
+    if op_kind.startswith("decision."):
+        # UNDER ITS GOAL, so the goal's own history cites the decision and its
+        # reopening (acceptance scenario 13). The row's revision is a GOAL's
+        # everywhere else, so the dispute's goes in the detail.
+        detail.update({"dispute": str(op_body.get("dispute", "")),
+                       "dispute_revision": int(outcome.get("revision") or 0),
+                       "evidence": [e.get("id", "") for e in op_body.get("evidence") or []][:16]})
+        if op_kind == "decision.record":
+            detail["chosen"] = _short(op_body.get("chosen"))
+            detail["dissent"] = list(op_body.get("dissent") or [])[:16]
+        reason = op_body.get("rationale") or op_body.get("reason")
+        detail["reason"] = _short(reason)
+        return {"at": at, "actor_id": sender_id, "kind": op_kind, "subject": goal_id,
+                "revision": 0, "detail": detail}
     if op_kind in ("goal.set", "goal.revise"):
         if "objective" in op_body:
             detail["objective"] = _short(op_body["objective"])
@@ -470,7 +486,8 @@ COUNTED = {
     "goal.verify": "goals verified or rejected", "goal.cancel": "goals cancelled",
     "goal.release": "goals released", "task.report": "tasks reported",
     "task.verify": "tasks verified or rejected", "task.handoff": "tasks handed off",
-    "assignments.pause": "pauses",
+    "assignments.pause": "pauses", "decision.record": "decisions",
+    "decision.reopen": "decisions reopened",
 }
 
 
