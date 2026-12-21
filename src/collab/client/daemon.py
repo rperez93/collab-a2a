@@ -1074,6 +1074,24 @@ class Daemon:
 
         self._goals_accounting = asyncio.get_running_loop().create_task(go())
 
+    #: Finished goal deliveries are pruned this often – and again after a
+    #: minute while a pass was full, so a store grown for a year is not worked
+    #: off under one long lock.
+    PRUNE_GOALS_EVERY = 3600.0
+    PRUNE_GOALS_AGAIN = 60.0
+
+    async def _prune_goals(self) -> None:
+        """Delete finished deliveries past their time. A store that is busy or
+        shut is left for the next pass: who must know of it is told elsewhere."""
+        from .goal_delivery import PRUNE_BATCH, Deliveries
+        box = Deliveries(self.profile.dir)
+        try:
+            gone = await asyncio.to_thread(box.prune) if box.path.exists() else 0
+        except (sqlite3.Error, OSError):
+            gone = PRUNE_BATCH
+        if gone >= PRUNE_BATCH:
+            self._refresh_due["goal-prune"] = time.monotonic() + self.PRUNE_GOALS_AGAIN
+
     def _set_aside_goal_store(self, exc: BaseException) -> None:
         with self._set_aside_lock:
             self._classify_goal_store(exc)
@@ -3728,6 +3746,8 @@ class Daemon:
                         self._forward_operations()
                     self._retry_goal_notes()
                     self._account_for_goals()
+                    self._schedule_refresh("goal-prune", self._prune_goals,
+                                           interval=self.PRUNE_GOALS_EVERY)
                     if time.monotonic() - self._outbox_at >= OUTBOX_EVERY:
                         self._outbox_at = time.monotonic()
                         self._send_outbox()

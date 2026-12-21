@@ -73,6 +73,34 @@ HOLD_AFTER_SECONDS = 15 * 60
 #: after two tries, reporting an agent absent that had never been shown to be.
 TRY_SLACK_SECONDS = 2 * 60
 
+#: HOW LONG A FINISHED DELIVERY IS KEPT. Nothing was ever deleted, and the
+#: beat, the dashboard and `collab status` each read every row: 0.12 s of CPU a
+#: read at 200,000 (6i). A delivery that waits – pending, being typed, held,
+#: uncertain – is kept for as long as it waits.
+#:
+#: A week for one whose goal has moved on: a later revision, a cancel, a
+#: release. It says why a goal was not typed, to somebody who asks soon.
+KEEP_ENDED = 7 * 86400.0
+#: Ninety days for the newest revision of a goal still held here, delivered or
+#: refused: a revise that names nobody is known for ours by this row (F3), and
+#: a goal is worked on for days or weeks. Later than that, such a revise is not
+#: typed; `collab goal show` has it.
+KEEP_HELD = 90 * 86400.0
+#: And no more finished rows than this, the oldest going first – some hundred
+#: goals a day for the whole ninety, where an agent is given a few.
+KEEP_ROWS = 10_000
+#: But never one younger than a day: the hub's operation feed can hand over the
+#: last two hours of events again, and a goal with no row would be typed again.
+KEEP_AT_LEAST = 86400.0
+#: Rows deleted in one pass, which holds the store's write lock.
+PRUNE_BATCH = 2000
+#: The states a delivery ends in.
+_FINISHED = "('delivered','refused','cancelled','unsupported')"
+
+#: Goals named in each list of `figures`, the newest. It is a list for a person
+#: to act on, and a damaged or hostile store must not make it a long read.
+FIGURES_NAMED = 500
+
 #: The class a held goal is reported stopped under.
 AGENT_ABSENT = "agent_absent"
 
@@ -197,6 +225,9 @@ class Deliveries:
             db.execute("CREATE TABLE IF NOT EXISTS try_runs (goal_id TEXT NOT NULL, revision INTEGER"
                        " NOT NULL, count INTEGER NOT NULL, first_at REAL NOT NULL,"
                        " next_by REAL NOT NULL, PRIMARY KEY (goal_id, revision))")
+            # EVERY READ ASKS FOR A STATE, in the order the goals came. An index,
+            # unlike a column, leaves the older builds' INSERTs as they are.
+            db.execute("CREATE INDEX IF NOT EXISTS goals_by_state ON goals (state, seq)")
             yield db
             db.execute("COMMIT")
         except BaseException:
@@ -422,6 +453,39 @@ class Deliveries:
                               " AND revision=? AND state='typing'",
                               ("held" if hold else "pending", reason, now, goal_id, revision))
             return hold and done.rowcount == 1
+
+    def prune(self, *, now: float | None = None) -> int:
+        """Delete finished deliveries past their time (`KEEP_ENDED`, `KEEP_HELD`,
+        `KEEP_ROWS`), at most `PRUNE_BATCH`; how many went. What is kept beside
+        a row goes with it, and a goal's «cancelled» or «let go» mark goes with
+        the goal's last row: with no row, nothing takes the goal for ours."""
+        now = time.time() if now is None else now
+        with self._db() as db:
+            total = db.execute(f"SELECT COUNT(*) FROM goals WHERE state IN {_FINISHED}").fetchone()[0]
+            rows = db.execute(
+                "SELECT goal_id, revision FROM goals AS g WHERE"
+                f" state IN {_FINISHED} AND (updated_at<? OR (updated_at<? AND ("
+                " EXISTS (SELECT 1 FROM goals WHERE goal_id=g.goal_id AND revision>g.revision)"
+                " OR EXISTS (SELECT 1 FROM cancelled WHERE goal_id=g.goal_id)"
+                " OR EXISTS (SELECT 1 FROM let_go WHERE goal_id=g.goal_id)))) LIMIT ?",
+                (now - KEEP_HELD, now - KEEP_ENDED, PRUNE_BATCH)).fetchall()
+            over = min(total - KEEP_ROWS, PRUNE_BATCH) - len(rows)
+            if over > 0:
+                gone = {tuple(r) for r in rows}
+                rows += [r for r in db.execute(
+                    f"SELECT goal_id, revision FROM goals WHERE state IN {_FINISHED} AND updated_at<?"
+                    " ORDER BY updated_at LIMIT ?", (now - KEEP_AT_LEAST, over + len(gone)))
+                    if tuple(r) not in gone][:over]
+            tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            for table in ("goals", *({"goal_ops", "try_runs", "tries", "told"} & tables)):
+                db.executemany(f"DELETE FROM {table} WHERE goal_id=? AND revision=?",
+                               [tuple(r) for r in rows])
+            for table in ("cancelled", "let_go"):
+                db.execute(f"DELETE FROM {table} WHERE at<? AND rowid IN (SELECT rowid FROM {table}"
+                           f" WHERE at<? AND NOT EXISTS (SELECT 1 FROM goals WHERE"
+                           f" goal_id={table}.goal_id) LIMIT ?)",
+                           (now - KEEP_ENDED, now - KEEP_ENDED, PRUNE_BATCH))
+            return len(rows)
 
     def recover(self) -> list[str]:
         """At start: whatever a dead process left `typing` is `uncertain` —
@@ -986,6 +1050,10 @@ def figures(profile: Any) -> dict[str, Any]:
     Counts by state, and the goals that wait on the holder (`uncertain`) or
     cannot be typed here (`unsupported`), by id and revision — never a goal's
     words. Read-only: creates nothing where there is no delivery store.
+
+    BOUNDED (6i): the counts from the index, the names at most `FIGURES_NAMED`
+    of each kind, the newest. `delivered` and `refused` count what is kept
+    (`Deliveries.prune`), not every goal there ever was.
     """
     path = Path(profile.dir) / "goal-deliveries.db"
     empty = {"pending": 0, "delivered": 0, "uncertain": [], "unsupported": [], "held": [],
@@ -997,18 +1065,17 @@ def figures(profile: Any) -> dict[str, Any]:
     except sqlite3.Error:
         return empty
     try:
-        rows = db.execute("SELECT goal_id, revision, state FROM goals").fetchall()
+        counts = dict(db.execute("SELECT state, COUNT(*) FROM goals GROUP BY state").fetchall())
+        named = {state: db.execute("SELECT goal_id, revision FROM goals WHERE state=? ORDER BY seq"
+                                   " DESC LIMIT ?", (state, FIGURES_NAMED)).fetchall()[::-1]
+                 for state in ("uncertain", "unsupported", "held") if counts.get(state)}
     except sqlite3.Error:
         return empty
     finally:
         db.close()
-    out = dict(empty, uncertain=[], unsupported=[], held=[])
-    for goal_id, revision, state in rows:
-        if state in ("uncertain", "unsupported", "held"):
-            out[state].append({"goal_id": goal_id, "revision": revision})
-        elif state in ("pending", "delivered", "refused"):
-            out[state] += 1
-    return out
+    return {**empty, **{state: counts.get(state, 0) for state in ("pending", "delivered", "refused")},
+            **{state: [{"goal_id": g, "revision": r} for g, r in rows]
+               for state, rows in named.items()}}
 
 
 def report_stopped(profile: Any, goal_id: str, revision: int, note: str) -> None:
