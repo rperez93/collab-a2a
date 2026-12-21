@@ -185,7 +185,8 @@ class Deliveries:
     def note(self, *, goal_id: str, revision: int, handle: str, generation: int, seq: int,
              issuer: str, intake: dict[str, Any], objective: str, checks: list[str],
              state: str = "pending", fetch: bool = False, confirm: bool = False,
-             unbound: bool = False, op_id: str = "") -> bool:
+             unbound: bool = False, reassigned: bool = False, reason: str = "",
+             op_id: str = "") -> bool:
         """A goal for us arrived. True if it is new. A later revision of the
         same goal supersedes an earlier one that was never typed.
 
@@ -194,6 +195,9 @@ class Deliveries:
         state of its own: the goal IS pending, and everything that cancels,
         supersedes, salvages or counts a pending goal must do so to this one.
 
+        `reassigned`: it came without the request it was settled from, which
+        `resolve_brief` reads from the hub's record with the brief.
+
         `confirm`: ours only if the hub's record says we hold it – a revise
         that named no target. Not a claim; checked when the record is read
         (`resolve_brief`), and acknowledged only then. Anything else addressed
@@ -201,7 +205,8 @@ class Deliveries:
         brief = json.dumps({"objective": objective, "acceptance": list(checks),
                             **({"fetch": True} if fetch else {}),
                             **({"confirm": True} if confirm else {}),
-                            **({"unbound": True} if unbound else {})})
+                            **({"unbound": True} if unbound else {}),
+                            **({"reassigned": True} if reassigned else {})})
         now = time.time()
         with self._db() as db:
             if not confirm:
@@ -215,7 +220,7 @@ class Deliveries:
             if db.execute("SELECT 1 FROM cancelled WHERE goal_id=?", (goal_id,)).fetchone():
                 state = "cancelled"
             reason = {"cancelled": "cancelled before it was typed",
-                      "unsupported": UNSUPPORTED, "refused": OTHER_THREAD}.get(state, "")
+                      "unsupported": UNSUPPORTED, "refused": OTHER_THREAD}.get(state, reason)
             db.execute("INSERT INTO goals (goal_id, revision, handle, generation, seq, issuer,"
                        " intake, brief, state, reason, updated_at, op_id)"
                        " VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
@@ -271,10 +276,11 @@ class Deliveries:
                 db.execute("UPDATE goals SET handle=?, generation=? WHERE goal_id=? AND revision=?",
                            (binding["handle"], binding["generation"], goal_id, revision))
 
-    def set_brief(self, goal_id: str, revision: int, objective: str, checks: list[str]) -> None:
+    def set_brief(self, goal_id: str, revision: int, objective: str, checks: list[str],
+                  intake: str) -> None:
         with self._db() as db:
-            db.execute("UPDATE goals SET brief=? WHERE goal_id=? AND revision=?",
-                       (json.dumps({"objective": objective, "acceptance": list(checks)}),
+            db.execute("UPDATE goals SET brief=?, intake=? WHERE goal_id=? AND revision=?",
+                       (json.dumps({"objective": objective, "acceptance": list(checks)}), intake,
                         goal_id, revision))
 
     def cancel(self, goal_id: str) -> None:
@@ -567,6 +573,16 @@ def from_event(profile: Any, env: Any, outcome: Any = None) -> bool:
             box.let_go(goal_id, "revised to another participant before it was typed")
         return False
     intake = op.get("intake")
+    # A REASSIGNMENT CARRIES NO REQUEST, and needs none (6e): it names a new
+    # target and touches nothing else, so the hub takes it without one
+    # (`policy.check`, the same shape). Read as «not from a ready intake», it
+    # was dropped here, and a goal given to somebody new reached nobody. The
+    # request it was settled from is on the hub's record, and `resolve_brief`
+    # types nothing until it has read it there.
+    reassigned = (revise and "intake" not in op and bool(op.get("target"))
+                  and set(goal) <= {"goal_id", "reason"})
+    if reassigned:
+        intake = {}
     if not isinstance(intake, dict):
         return False                    # not from a ready intake: never typed
     if revise:
@@ -615,12 +631,30 @@ def from_event(profile: Any, env: Any, outcome: Any = None) -> bool:
     if box.path.exists() and box.get(goal_id, revision) is not None:
         # THE FEED REPLAYED IT: already stored here (a `suppressed_duplicate`).
         return "replayed"
+    if reassigned and bound is not None and held is not None \
+            and held["state"] in ("typing", "delivered", "uncertain") and box.holding(goal_id) \
+            and (held["handle"], held["generation"]) == (target.get("thread"), target.get("generation")):
+        # GIVEN TO THE THREAD THAT ALREADY HAS IT: the same goal, word for word,
+        # and typed again it would be a second copy. It takes over what is
+        # known of the first – there, or perhaps there and its holder's to say.
+        there = held["state"] == "delivered"
+        old = json.loads(held["brief"])
+        box.note(goal_id=goal_id, revision=revision, handle=held["handle"],
+                 generation=held["generation"], seq=int(getattr(env, "seq", 0) or 0),
+                 issuer=str(body.get("issuer") or ""), intake=json.loads(held["intake"]),
+                 objective=str(old.get("objective") or ""), checks=old.get("acceptance") or [],
+                 state="delivered" if there else "uncertain",
+                 reason="this thread already has it" if there else
+                 "this thread may already have it; held, not typed again",
+                 op_id=str(op.get("op_id") or ""))
+        return False
     noted = box.note(goal_id=goal_id, revision=revision,
                      handle=str(target.get("thread") or ""), generation=int(target.get("generation") or 0),
                      seq=int(getattr(env, "seq", 0) or 0), issuer=str(body.get("issuer") or ""),
                      intake=intake, objective=str(goal.get("objective") or ""),
                      checks=[str(c) for c in goal.get("acceptance") or []],
                      fetch=bool(goal.get("fetch")), confirm=confirm, unbound=bound is None,
+                     reassigned=reassigned,
                      op_id=str(op.get("op_id") or ""))
     if not noted:
         return False
@@ -708,15 +742,24 @@ def resolve_brief(profile: Any, row: dict[str, Any]) -> dict[str, Any] | None:
         # target-less revise is not taken for ours either.
         box.let_go(row["goal_id"], "not held here by the hub's record; not typed")
         return None
+    intake = row["intake"]
+    if brief.get("reassigned"):
+        # SETTLED FROM A REQUEST, or not typed: the rule for every other goal,
+        # asked of the record since the operation could not say.
+        settled = record.get("intake")
+        if not isinstance(settled, dict) or not settled.get("id"):
+            raise Unreadable("no_request", "the hub's record names no request it was settled from")
+        intake = json.dumps(settled)
     objective = str(record.get("objective") or "")
     checks = [str(c) for c in record.get("acceptance") or []]
-    box.set_brief(row["goal_id"], row["revision"], objective, checks)
+    box.set_brief(row["goal_id"], row["revision"], objective, checks, intake)
     if brief.get("confirm"):
         ack_stored(profile, row["goal_id"], int(row["revision"]))
         from . import goal_trace
         goal_trace.stored(row.get("op_id") or "", seq=int(row.get("seq") or 0),
                           issuer=str(row.get("issuer") or ""))
-    return {**row, "brief": json.dumps({"objective": objective, "acceptance": checks})}
+    return {**row, "brief": json.dumps({"objective": objective, "acceptance": checks}),
+            "intake": intake}
 
 
 def holds(record: dict[str, Any], participant_id: str) -> bool:

@@ -195,7 +195,8 @@ here yet is said at the end.
   A goal for an agent that only follows by `collab listen` cannot be typed
   anywhere: it is reported «unsupported» and the agent is pointed at `collab
   goal show`. One session goal at a time; a
-  goal given to a participant changes hands only when they release it. An
+  goal given to a participant changes hands only when they release it, and is
+  then typed into the new holder's thread like any other. An
   edit that loses a race is kept for its two authors, not lost.
 - **Resume without remembering an id.** `collab resume yesterday billing`
   matches words against a saved session's project, title and goal, and a day
