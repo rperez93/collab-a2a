@@ -100,14 +100,13 @@ async def test_the_daemon_says_how_long_its_wake_is_backing_off(daemon, monkeypa
     await _noted(daemon, _goal(daemon))
     assert await _turn(daemon)
     with goal_delivery.Deliveries(daemon.profile.dir)._db() as db:
-        due = db.execute("SELECT next_by FROM tries").fetchone()[0] - time.time()
+        due = db.execute("SELECT next_by FROM try_runs").fetchone()[0] - time.time()
     allowed = wake.RETRY_PAUSE + goal_delivery.TRY_SLACK_SECONDS
     assert allowed - 10 < due <= allowed
 
 
 def test_a_store_from_before_keeps_its_goals_and_begins_the_count_again(box):
     with sqlite3.connect(box.path) as db:
-        db.execute("DROP TABLE tries")
         db.execute("CREATE TABLE tries (goal_id TEXT NOT NULL, revision INTEGER NOT NULL,"
                    " count INTEGER NOT NULL, first_at REAL NOT NULL, PRIMARY KEY (goal_id, revision))")
         db.execute("INSERT INTO tries VALUES ('g_1', 1, 39, ?)", (T0 - 900,))

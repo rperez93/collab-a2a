@@ -136,6 +136,23 @@ def _thread_now(profile: Any) -> tuple[str, dict[str, Any] | None]:
         return "waiting", None
 
 
+#: The `goals` table, COLUMN FOR COLUMN AS THE BUILD BEFORE THIS ONE MADE IT.
+#: That build writes `INSERT INTO goals VALUES (?,…)` with eleven values and no
+#: column names, so a twelfth column – at the end, with a default – makes it
+#: refuse every new goal: after a rollback no goal reached that machine (R6-17).
+#: What a goal needs beyond these goes in a table of its own.
+_GOALS = ("(goal_id TEXT NOT NULL, revision INTEGER NOT NULL,"
+          " handle TEXT NOT NULL, generation INTEGER NOT NULL, seq INTEGER NOT NULL,"
+          " issuer TEXT NOT NULL, intake TEXT NOT NULL, brief TEXT NOT NULL,"
+          " state TEXT NOT NULL, reason TEXT NOT NULL DEFAULT '', updated_at REAL NOT NULL,"
+          " PRIMARY KEY (goal_id, revision))")
+_GOALS_COLUMNS = ("goal_id, revision, handle, generation, seq, issuer, intake, brief, state,"
+                  " reason, updated_at")
+#: A delivery row with the `op_id` that brought it, for its trace records.
+_WITH_OP = ("SELECT g.*, COALESCE(o.op_id, '') AS op_id FROM goals g LEFT JOIN goal_ops o"
+            " ON o.goal_id=g.goal_id AND o.revision=g.revision")
+
+
 class Deliveries:
     """This participant's goal deliveries: one row per (goal, revision, generation)."""
 
@@ -150,29 +167,36 @@ class Deliveries:
             with contextlib.suppress(OSError):
                 self.path.chmod(0o600)
             db.execute("BEGIN IMMEDIATE")
-            db.execute("CREATE TABLE IF NOT EXISTS goals (goal_id TEXT NOT NULL, revision INTEGER NOT NULL,"
-                       " handle TEXT NOT NULL, generation INTEGER NOT NULL, seq INTEGER NOT NULL,"
-                       " issuer TEXT NOT NULL, intake TEXT NOT NULL, brief TEXT NOT NULL,"
-                       " state TEXT NOT NULL, reason TEXT NOT NULL DEFAULT '', updated_at REAL NOT NULL,"
-                       " op_id TEXT NOT NULL DEFAULT '', PRIMARY KEY (goal_id, revision))")
+            db.execute(f"CREATE TABLE IF NOT EXISTS goals {_GOALS}")
             # THE OP THAT BROUGHT EACH REVISION (G7.7), so its trace records
-            # link by `op`. Added in place to a store from before: a row
-            # already there has none, and writes no record.
-            if "op_id" not in {r[1] for r in db.execute("PRAGMA table_info(goals)")}:
-                db.execute("ALTER TABLE goals ADD COLUMN op_id TEXT NOT NULL DEFAULT ''")
+            # link by `op`. A row from before has none, and writes no record.
+            db.execute("CREATE TABLE IF NOT EXISTS goal_ops (goal_id TEXT NOT NULL, revision INTEGER"
+                       " NOT NULL, op_id TEXT NOT NULL, PRIMARY KEY (goal_id, revision))")
+            if "op_id" in {r[1] for r in db.execute("PRAGMA table_info(goals)")}:
+                # It was a column of `goals` in a few development builds, which
+                # still leave it behind: taken out, or the build before them
+                # cannot write here. Rebuilt rather than `DROP COLUMN`, which
+                # sqlite has only since 3.35.
+                db.execute("INSERT OR IGNORE INTO goal_ops SELECT goal_id, revision, op_id FROM"
+                           " goals WHERE op_id != ''")
+                db.execute("ALTER TABLE goals RENAME TO goals_wide")
+                db.execute(f"CREATE TABLE goals {_GOALS}")
+                db.execute(f"INSERT INTO goals ({_GOALS_COLUMNS}) SELECT {_GOALS_COLUMNS}"
+                           " FROM goals_wide")
+                db.execute("DROP TABLE goals_wide")
             db.execute("CREATE TABLE IF NOT EXISTS cancelled (goal_id TEXT PRIMARY KEY, at REAL NOT NULL)")
             # Goals this agent has LET GO of – released, or revised to somebody
             # else (F3). A revise that names no target is ours only while the
             # goal is not in here; one addressed to us by name takes it back.
             db.execute("CREATE TABLE IF NOT EXISTS let_go (goal_id TEXT PRIMARY KEY, at REAL NOT NULL)")
-            # Tries that typed nothing, per row (F13).
-            db.execute("CREATE TABLE IF NOT EXISTS tries (goal_id TEXT NOT NULL, revision INTEGER"
+            # Tries that typed nothing, one after another, per row (F13), and
+            # when the next is due at the latest to follow on (R6-3). Not the
+            # `tries` table of the builds between: that one is written without
+            # column names too, so it is left to them as it was, and a count
+            # they had begun begins again here.
+            db.execute("CREATE TABLE IF NOT EXISTS try_runs (goal_id TEXT NOT NULL, revision INTEGER"
                        " NOT NULL, count INTEGER NOT NULL, first_at REAL NOT NULL,"
-                       " PRIMARY KEY (goal_id, revision))")
-            # When the next try is due at the latest to follow on (R6-3). A row
-            # from before has 0: its count begins again.
-            if "next_by" not in {r[1] for r in db.execute("PRAGMA table_info(tries)")}:
-                db.execute("ALTER TABLE tries ADD COLUMN next_by REAL NOT NULL DEFAULT 0")
+                       " next_by REAL NOT NULL, PRIMARY KEY (goal_id, revision))")
             yield db
             db.execute("COMMIT")
         except BaseException:
@@ -221,11 +245,12 @@ class Deliveries:
                 state = "cancelled"
             reason = {"cancelled": "cancelled before it was typed",
                       "unsupported": UNSUPPORTED, "refused": OTHER_THREAD}.get(state, reason)
-            db.execute("INSERT INTO goals (goal_id, revision, handle, generation, seq, issuer,"
-                       " intake, brief, state, reason, updated_at, op_id)"
-                       " VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+            db.execute(f"INSERT INTO goals ({_GOALS_COLUMNS}) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
                        (goal_id, revision, handle, generation, seq, issuer,
-                        json.dumps(intake), brief, state, reason, now, str(op_id or "")))
+                        json.dumps(intake), brief, state, reason, now))
+            if op_id:
+                db.execute("INSERT OR REPLACE INTO goal_ops (goal_id, revision, op_id) VALUES (?,?,?)",
+                           (goal_id, revision, str(op_id)))
             return state in ("pending", "unsupported", "refused")
 
     def let_go(self, goal_id: str, reason: str) -> None:
@@ -314,7 +339,7 @@ class Deliveries:
     def pending(self) -> list[dict[str, Any]]:
         with self._db() as db:
             return [dict(r) for r in db.execute(
-                "SELECT * FROM goals WHERE state='pending' ORDER BY seq")]
+                f"{_WITH_OP} WHERE g.state='pending' ORDER BY g.seq")]
 
     def move(self, goal_id: str, revision: int, *, frm: str, to: str, reason: str = "") -> bool:
         """`frm` → `to`, only from `frm`: two passes cannot both claim one row.
@@ -328,7 +353,8 @@ class Deliveries:
                               " AND revision=? AND state=?",
                               (to, reason[:200], time.time(), goal_id, revision, frm))
             if to == "pending" and done.rowcount == 1:
-                db.execute("DELETE FROM tries WHERE goal_id=? AND revision=?", (goal_id, revision))
+                db.execute("DELETE FROM try_runs WHERE goal_id=? AND revision=?",
+                           (goal_id, revision))
             return done.rowcount == 1
 
     @staticmethod
@@ -379,14 +405,14 @@ class Deliveries:
                            " goal_id=? AND revision=? AND state='typing'",
                            (why, now, goal_id, revision))
                 return False
-            db.execute("DELETE FROM tries WHERE goal_id=? AND revision=? AND next_by<?",
+            db.execute("DELETE FROM try_runs WHERE goal_id=? AND revision=? AND next_by<?",
                        (goal_id, revision, now))
             next_by = now + max(0.0, pause) + TRY_SLACK_SECONDS
-            db.execute("INSERT INTO tries (goal_id, revision, count, first_at, next_by)"
+            db.execute("INSERT INTO try_runs (goal_id, revision, count, first_at, next_by)"
                        " VALUES (?,?,1,?,?) ON CONFLICT(goal_id, revision)"
                        " DO UPDATE SET count=count+1, next_by=excluded.next_by",
                        (goal_id, revision, now, next_by))
-            count, first = db.execute("SELECT count, first_at FROM tries WHERE goal_id=? AND"
+            count, first = db.execute("SELECT count, first_at FROM try_runs WHERE goal_id=? AND"
                                       " revision=?", (goal_id, revision)).fetchone()
             hold = count >= HOLD_AFTER_TRIES or now - first >= HOLD_AFTER_SECONDS
             reason = (f"not typed {count} time(s) over {int(now - first) // 60} min ({outcome}): the "
@@ -425,7 +451,7 @@ class Deliveries:
 
     def get(self, goal_id: str, revision: int) -> dict[str, Any] | None:
         with self._db() as db:
-            row = db.execute("SELECT * FROM goals WHERE goal_id=? AND revision=?",
+            row = db.execute(f"{_WITH_OP} WHERE g.goal_id=? AND g.revision=?",
                              (goal_id, revision)).fetchone()
             return dict(row) if row else None
 
