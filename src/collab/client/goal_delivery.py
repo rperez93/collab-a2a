@@ -393,7 +393,11 @@ class Deliveries:
 
     def recover(self) -> list[str]:
         """At start: whatever a dead process left `typing` is `uncertain` —
-        held, never typed again."""
+        held, never typed again. Then what WAITS ON ITS HOLDER for a goal that
+        has ended is ended too: rows a daemon from before R6-2 left `held` for
+        good, and a goal cancelled while the dead process was typing it. Once a
+        start and `CLEARED_PER_START` rows at most; the next start takes more.
+        """
         if not self.path.exists():
             return []
         with self._db() as db:
@@ -401,6 +405,16 @@ class Deliveries:
             db.execute("UPDATE goals SET state='uncertain', reason='the process typing it stopped"
                        " before it was recorded; held, not typed again', updated_at=?"
                        " WHERE state='typing'", (time.time(),))
+            for row in db.execute("SELECT goal_id, revision FROM goals AS g WHERE"
+                                  " state IN ('held','uncertain') AND ("
+                                  "EXISTS (SELECT 1 FROM cancelled WHERE goal_id=g.goal_id)"
+                                  " OR EXISTS (SELECT 1 FROM let_go WHERE goal_id=g.goal_id)"
+                                  " OR EXISTS (SELECT 1 FROM goals WHERE goal_id=g.goal_id"
+                                  " AND revision>g.revision)) LIMIT ?",
+                                  (CLEARED_PER_START,)).fetchall():
+                db.execute("UPDATE goals SET state='cancelled', reason=?, updated_at=? WHERE"
+                           " goal_id=? AND revision=?",
+                           (self._ended(db, *row), time.time(), *row))
             return rows
 
     def get(self, goal_id: str, revision: int) -> dict[str, Any] | None:
@@ -409,6 +423,11 @@ class Deliveries:
                              (goal_id, revision)).fetchone()
             return dict(row) if row else None
 
+
+#: Ended goals still waiting on their holder that one start clears. A person's
+#: own store holds a handful; the bound is for a damaged or hostile one, whose
+#: daemon must still come up.
+CLEARED_PER_START = 1000
 
 #: Why an older revision is not typed, nor retyped.
 SUPERSEDED = "superseded by a later revision"

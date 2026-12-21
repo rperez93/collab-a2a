@@ -72,3 +72,45 @@ def test_a_held_goal_in_a_damaged_store_is_reported_with_the_others(box):
     _hold(box)
     _, held, readable = goal_delivery.set_aside(box.path.parent)
     assert readable and [(r["goal_id"], r["state"]) for r in held] == [("g_1", "held")]
+
+
+def _left_by_an_older_daemon(box, how, state="held"):
+    """The row as the daemon before R6-2 left it: the goal ended, the row not."""
+    _note(box)
+    END[how](box)
+    with box._db() as db:
+        db.execute("UPDATE goals SET state=?, reason='' WHERE revision=1", (state,))
+
+
+@pytest.mark.parametrize("state", ["held", "typing"])
+@pytest.mark.parametrize("how", ["a cancel", "a newer revision", "a release"])
+def test_a_row_already_stuck_is_cleared_when_the_daemon_starts(box, how, state):
+    """A fix that only looks at new endings leaves the old rows asked about for
+    good. `typing`: the process died typing a goal that ended meanwhile."""
+    _left_by_an_older_daemon(box, how, state)
+    box.recover()
+    row = box.get("g_1", 1)
+    assert row["state"] == "cancelled" and row["reason"]
+    figures = goal_delivery.figures(SimpleNamespace(dir=box.path.parent))
+    assert figures["held"] == figures["uncertain"] == []
+
+
+def test_a_start_leaves_a_goal_that_still_waits_alone(box):
+    _hold(box)
+    box.recover()
+    assert _asked(box) == [{"goal_id": "g_1", "revision": 1}]
+
+
+def test_one_start_clears_a_bounded_number_and_the_next_one_goes_on(box, monkeypatch):
+    monkeypatch.setattr(goal_delivery, "CLEARED_PER_START", 2)
+    for n in range(3):
+        box.note(goal_id=f"g_{n}", revision=1, handle="th", generation=1, seq=n, issuer="p",
+                 intake={}, objective="", checks=[])
+        box.cancel(f"g_{n}")
+    with box._db() as db:
+        db.execute("UPDATE goals SET state='held'")
+    left = []
+    for _ in range(2):
+        box.recover()
+        left.append(len(_asked(box)))
+    assert left == [1, 0]
