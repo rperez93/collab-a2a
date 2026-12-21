@@ -29,8 +29,9 @@ session today (their contract `Spec`), so the audience part is «session».
 * `recovery.attempt` — one per key, like a finding, so a machine that vanished
   raises ONE recovery, however many reviewers noticed.
 * `review.resolve` — THE END of an issue: by its handler, by the subject's
-  confirmed reviewer, or by anybody once the handler was removed; never by the
-  subject itself, whose stall it is. A goal that is cancelled or verified ends
+  confirmed reviewer, or by anybody once the handler was removed. Whoever the
+  issue is about ends it only as a confirmed `self-review`, a machine's one
+  reviewer: otherwise reporting one's own stall first would be a way to end it. A goal that is cancelled or verified ends
   its own (`end_subject`). Until 2026-12-21 nothing ended one, so ten thousand
   distinct conditions closed the table for the life of the session (R6-11).
 
@@ -41,10 +42,24 @@ any number at all, and one finding at 2**31-1 made every real one after it
 stale for good (R6-12). At the log's end a sender can still get ahead of a real
 reviewer, but only until the subject's next event.
 
-WHAT IS NOT HERE: who is a reviewer (HR2, reviewer assignment generations —
-until then any participant allowed `plan.propose` may find and ask), the
-ladder's other steps, and the wording of a question (an owner decision: a
-template or a model). This module only keeps the key.
+WHO REVIEWS WHOM is `collab.review_rule`, the one rule the hub and every
+daemon compute. `review.assign` is confirmed only for the reviewer that rule
+selects from the roster as it is inside the commit; it used to be whatever was
+sent, so a member could appoint itself reviewer of anybody, or of itself (6h,
+R6-13). A reviewer in that roster publishes `review: periodic` AND is present.
+
+A SUBJECT OF AN ASSIGNMENT IS A PARTICIPANT (or a dispute, whose tie-breaker
+is `decisions`' own rule). An issue may be about a goal or a task, and its
+follow-ups are then for the reviewer of whoever holds that work now
+(`about`): the reviewer changes with the holder, and no second assignment has
+to be kept in step. Anything else – a machine, a chat thread – has no
+reviewer the hub can name, and anybody may follow up on it.
+
+WHAT THE HUB TAKES ON TRUST: the machine a participant says it is on, and
+that a daemon that says it reviews does.
+
+WHAT IS NOT HERE: the ladder's other steps, and the wording of a question (an
+owner decision: a template or a model).
 
 BOUNDED: ONE ROW per (subject, condition) — new evidence replaces it, so the
 rows do not grow with revisions. `MAX_OPEN_ISSUES` caps the open ones and
@@ -54,8 +69,11 @@ one costs is that its generation begins at 1 again.
 
 from __future__ import annotations
 
+import json
 import sqlite3
-from typing import Any, Callable
+from typing import Any, Callable, NamedTuple
+
+from .. import review_rule
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS issues (
@@ -79,7 +97,8 @@ CREATE TABLE IF NOT EXISTS review_assignments (
     reviewer_id       TEXT NOT NULL,
     generation        INTEGER NOT NULL,
     roster_generation INTEGER NOT NULL,
-    at                REAL NOT NULL
+    at                REAL NOT NULL,
+    coverage          TEXT NOT NULL DEFAULT ''
 );
 """
 
@@ -95,6 +114,11 @@ MAX_OPEN_ISSUES = 10_000
 #: (test_the_issue_table_costs_what_its_caps_were_set_against).
 MAX_RESOLVED_ISSUES = 10_000
 
+#: Assignments kept: one per participant, and one per dispute somebody confirmed
+#: a tie-breaker for. As many as issues may be open; past it the oldest is
+#: forgotten, and its subject is merely unassigned until it is confirmed again.
+MAX_ASSIGNMENTS = 10_000
+
 KINDS = frozenset({"review.finding", "followup.sent", "recovery.attempt", "review.assign",
                    "review.resolve"})
 
@@ -106,12 +130,67 @@ def roster_generation(db: sqlite3.Connection) -> int:
     return int(db.execute("SELECT COALESCE(MAX(rev), 0) FROM capabilities").fetchone()[0])
 
 
+def about(db: sqlite3.Connection, subject: str) -> str:
+    """The participant an issue's subject comes down to: a goal's holder, a
+    task's owner, or the subject itself."""
+    goal = db.execute("SELECT record FROM goals WHERE goal_id=?", (subject,)).fetchone()
+    if goal is not None:
+        from .goals import owner
+        return owner(db, subject, json.loads(goal["record"])) or subject
+    task = db.execute("SELECT owner_id FROM tasks WHERE id=?", (subject,)).fetchone()
+    return (task["owner_id"] if task is not None else None) or subject
+
+
 def current_reviewer(db: sqlite3.Connection, subject: str) -> str | None:
-    """The subject's assigned reviewer, if one is assigned and still a member."""
+    """The confirmed reviewer of whoever `subject` is about, if there is one
+    and it is still a member."""
     row = db.execute("SELECT r.reviewer_id FROM review_assignments r JOIN participants p"
                      " ON p.id = r.reviewer_id WHERE r.subject=? AND p.revoked=0",
-                     (subject,)).fetchone()
+                     (about(db, subject),)).fetchone()
     return row["reviewer_id"] if row is not None else None
+
+
+class Seat(NamedTuple):
+    """One current member, as the rules that choose among members see it."""
+
+    present: bool       # an open feed, or capabilities fresh within FRESH_SECONDS
+    machine: str
+    reads: bool         # reads operations at all
+    periodic: bool      # its daemon says it runs the review loop
+
+
+def seats(db: sqlite3.Connection, now: float,
+          connected: Callable[[str], bool] | None = None) -> dict[str, Seat]:
+    """Every current member. PRESENT is `remote_launch.executor`'s rule;
+    `last_seen` would not do: only a join writes it."""
+    from ..protocol import supports_orchestration
+    from .capabilities import FRESH_SECONDS
+
+    def parsed(text: str | None) -> dict[str, Any]:
+        try:
+            value = json.loads(text or "{}")
+        except ValueError:
+            return {}
+        return value if isinstance(value, dict) else {}
+    out = {}
+    for row in db.execute("SELECT p.id, p.meta, c.doc, c.updated_at FROM participants p LEFT JOIN"
+                          " capabilities c ON c.participant_id = p.id WHERE p.revoked = 0"):
+        meta = parsed(row["meta"])
+        here = (connected is not None and connected(row["id"])) or \
+            now - float(row["updated_at"] or 0) <= FRESH_SECONDS
+        out[row["id"]] = Seat(bool(here), str(meta.get("machine_id") or ""),
+                              supports_orchestration(meta),
+                              parsed(row["doc"]).get("review") == "periodic")
+    return out
+
+
+def rule_for(db: sqlite3.Connection, subject: str, policy: Any, now: float,
+             connected: Callable[[str], bool] | None = None) -> review_rule.Assignment:
+    """What the shared rule says of `subject` on the roster as it is now."""
+    members = [review_rule.Member(pid, seat.machine, seat.reads and seat.periodic and seat.present)
+               for pid, seat in seats(db, now, connected).items()]
+    return review_rule.reviewer_of(subject, members, mode=policy.mode,
+                                   orchestrator=policy.orchestrator_id)
 
 
 def assign(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float, *,
@@ -126,9 +205,10 @@ def assign(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: floa
     refused: a partitioned client may keep checking locally, but cannot claim
     new shared follow-ups.
 
-    ON A DISPUTE it confirms the TIE-BREAKER (R3.5), who then decides it. So
-    there the hub accepts only the participant its own rule selects: taken
-    from anybody, it would let a party appoint itself judge."""
+    ONLY WHOM THE RULE SELECTS (`rule_for`), whoever sends it; on a dispute, only
+    the tie-breaker (R3.5). The answer carries `coverage` — how the rule came to
+    it: local, self-review or cross-machine — so a reader can show that a
+    participant watches itself, which is never an independent review."""
     from . import decisions
     from .operations import Refused
     body = op["body"]
@@ -137,27 +217,40 @@ def assign(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: floa
         raise Refused(409, "stale_roster",
                       f"computed from roster generation {body['roster_generation']}; it is "
                       f"{current} now — recompute and send again")
-    reviewer = db.execute("SELECT revoked, meta FROM participants WHERE id=?",
-                          (body["reviewer"],)).fetchone()
-    if reviewer is None or reviewer["revoked"]:
-        raise Refused(404, "unknown_reviewer", f"no participant {body['reviewer']} in this session")
-    dispute = decisions.find(db, body["subject"])
-    if dispute is not None and body["reviewer"] != decisions.tie_breaker(
-            db, body["subject"], dispute, policy, now, connected):
-        raise Refused(403, "not_selected",
-                      f"{body['reviewer']} is not the one selected to decide {body['subject']}")
-    held = db.execute("SELECT reviewer_id, generation, roster_generation FROM review_assignments"
-                      " WHERE subject=?", (body["subject"],)).fetchone()
-    if held is not None and held["reviewer_id"] == body["reviewer"]:
-        return {"result": "already_assigned", "generation": int(held["generation"]),
-                "handler": held["reviewer_id"]}
-    generation = (int(held["generation"]) if held is not None else 0) + 1
-    db.execute("INSERT INTO review_assignments (subject, reviewer_id, generation, roster_generation, at)"
-               " VALUES (?,?,?,?,?) ON CONFLICT(subject) DO UPDATE SET"
+    subject, reviewer = body["subject"], body["reviewer"]
+    person = db.execute("SELECT revoked FROM participants WHERE id=?", (reviewer,)).fetchone()
+    if person is None or person["revoked"]:
+        raise Refused(404, "unknown_reviewer", f"no participant {reviewer} in this session")
+    dispute = decisions.find(db, subject)
+    if dispute is not None:
+        choice = decisions.tie_breaker(db, subject, dispute, policy, now, connected)
+        coverage = "tie-breaker"
+    else:
+        found = rule_for(db, subject, policy, now, connected)
+        choice, coverage = found.reviewer, found.kind
+        if coverage == review_rule.UNCOVERED:
+            raise Refused(409, "uncovered",
+                          f"nobody reviews {subject}: it is not a participant here, or no daemon "
+                          "that could review it is running its review loop")
+    if reviewer != choice:
+        raise Refused(403, "not_selected", f"{reviewer} is not the one selected for {subject}")
+    held = db.execute("SELECT reviewer_id, generation, coverage FROM review_assignments"
+                      " WHERE subject=?", (subject,)).fetchone()
+    same = held is not None and held["reviewer_id"] == reviewer
+    generation = (int(held["generation"]) if held is not None else 0) + (0 if same else 1)
+    said = {"generation": generation, "handler": reviewer, "coverage": coverage}
+    if same and held["coverage"] == coverage:
+        return {"result": "already_assigned", **said}
+    db.execute("INSERT INTO review_assignments (subject, reviewer_id, generation, roster_generation,"
+               " at, coverage) VALUES (?,?,?,?,?,?) ON CONFLICT(subject) DO UPDATE SET"
                " reviewer_id=excluded.reviewer_id, generation=excluded.generation,"
-               " roster_generation=excluded.roster_generation, at=excluded.at",
-               (body["subject"], body["reviewer"], generation, current, now))
-    return {"result": "assigned", "generation": generation, "handler": body["reviewer"]}
+               " roster_generation=excluded.roster_generation, at=excluded.at,"
+               " coverage=excluded.coverage", (subject, reviewer, generation, current, now, coverage))
+    extra = db.execute("SELECT COUNT(*) FROM review_assignments").fetchone()[0] - MAX_ASSIGNMENTS
+    if extra > 0:
+        db.execute("DELETE FROM review_assignments WHERE subject IN (SELECT subject FROM"
+                   " review_assignments ORDER BY at LIMIT ?)", (extra,))
+    return {"result": "assigned", **said}
 
 
 def _known_evidence(db: sqlite3.Connection, evidence: int) -> None:
@@ -207,11 +300,12 @@ def resolve(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: flo
     holder = db.execute("SELECT revoked FROM participants WHERE id=?",
                         (row["handler_id"],)).fetchone()
     gone = holder is None or holder["revoked"]
-    if issuer_id == subject or not (
-            gone or issuer_id in (row["handler_id"], current_reviewer(db, subject))):
+    reviewer = current_reviewer(db, subject)
+    if issuer_id != reviewer and (issuer_id == about(db, subject)
+                                  or not (gone or issuer_id == row["handler_id"])):
         raise Refused(403, "not_reviewer",
-                      f"{subject}/{condition} is resolved by its handler or its reviewer, and "
-                      "never by the one it is about")
+                      f"{subject}/{condition} is resolved by its handler or its reviewer; by the "
+                      "one it is about only if that is its confirmed reviewer")
     db.execute("UPDATE issues SET state='resolved', at=? WHERE rowid=(SELECT rowid FROM issues WHERE"
                " audience='session' AND family=? AND subject=? AND condition=?)",
                (now, row["family"], subject, condition))
@@ -298,5 +392,6 @@ def apply(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float
     return {"result": "asked", "generation": generation, "handler": handler}
 
 
-__all__ = ["KINDS", "MAX_OPEN_ISSUES", "SCHEMA", "MAX_RESOLVED_ISSUES", "apply", "assign", "current_reviewer",
-           "end_subject", "resolve", "roster_generation"]
+__all__ = ["KINDS", "MAX_ASSIGNMENTS", "MAX_OPEN_ISSUES", "MAX_RESOLVED_ISSUES", "SCHEMA", "Seat",
+           "about", "apply", "assign", "current_reviewer", "end_subject", "resolve",
+           "roster_generation", "rule_for", "seats"]

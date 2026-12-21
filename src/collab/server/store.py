@@ -540,6 +540,11 @@ class Store:
             if "executor_id" not in self._columns("operations"):
                 self._db.execute("ALTER TABLE operations ADD COLUMN executor_id TEXT NOT NULL"
                                  " DEFAULT ''")
+            # How a reviewer came to be one (R3.2), on assignments from before
+            # it was kept: empty, so the next confirmation writes it.
+            if "coverage" not in self._columns("review_assignments"):
+                self._db.execute("ALTER TABLE review_assignments ADD COLUMN coverage TEXT NOT NULL"
+                                 " DEFAULT ''")
             # WAL before the migration, not after: the back-fills below are DML,
             # sqlite3 opens an implicit transaction for them, and journal_mode
             # cannot change inside one.  Run after, the pragma quietly does
@@ -1119,7 +1124,7 @@ class Store:
                     k: outcome[k] for k in ("result", "goal_id", "revision", "proposal_id",
                                             "by", "stage", "policy_revision", "notice",
                                             "intake_id", "self_refined", "executor", "state",
-                                            "taken_over_from", "generation", "handler")
+                                            "taken_over_from", "generation", "handler", "coverage")
                     if k in outcome}}
                 db.execute("UPDATE events SET payload=? WHERE seq=?",
                            (json.dumps(env.to_dict()), seq))

@@ -1,12 +1,11 @@
-"""Every participant has one reviewer — the hub half: assignment generations (R3.2, plan 4.4).
+"""Every participant has one reviewer — the hub half: which assignment it confirms (R3.2, plan 4.4).
 
-HUB HALF ONLY: the hub CONFIRMS a reviewer assignment against the roster
-generation it was computed from, keeps one current reviewer per subject by
-generation, and from then on takes a subject's follow-ups only from that
-reviewer. The rendezvous hashing that computes who reviews whom, rebalancing
-on join and leave, cross-machine adoption, and «coverage restored within two
-intervals after a reviewer stops» are the daemon lane's review loop and are
-not covered here.
+HUB HALF ONLY. The rule itself (`collab.review_rule`) has its own cases in
+test_who_reviews_whom_is_one_rule.py; here the hub builds the roster it is
+asked about — who is a member, publishes `review: periodic` and is present —
+and confirms only the reviewer the rule selects from it. Sending the
+assignment when the roster changes, and «coverage restored within two
+intervals after a reviewer stops», are the daemon's review loop.
 """
 
 from __future__ import annotations
@@ -16,96 +15,238 @@ import json
 import pytest
 
 from collab import orchestration_schema as schema
+from collab.rendezvous import lowest
+from collab.server import review
 
 OPS = "/ext/collab/v1/ops"
+HERE, THERE = "m_00000000000000aa", "m_00000000000000bb"
 
 
 def _h(token):
     return {"Collab-Protocol-Major": "2", "Collab-Version": "2.0.0", "Authorization": f"Bearer {token}"}
 
 
-def _join(client, session, name):
+def _join(client, session, name, machine=HERE):
     r = client.post("/ext/collab/v1/join", json={
         "protocol_major": 2, "version": "2.0.0", "invite": session["invite"], "name": name,
-        "hello": {"machine_id": "m_00000000000000aa", "orchestration": 1}})
+        "hello": {"machine_id": machine, "orchestration": 1}})
     assert r.status_code == 200, r.text
     return r.json()
-
-
-@pytest.fixture()
-def team(client, session, monkeypatch):
-    session["store"].set_policy("shared", set_by="test")
-    for limiter in session["app"].state.operation_budgets.values():
-        monkeypatch.setattr(limiter, "allow", lambda key: True)
-    return {n: _join(client, session, n) for n in ("rev1", "rev2", "bob")} | {"store": session["store"]}
 
 
 def _op(kind, body, **extra):
     return {"op_id": schema.new_op_id(), "kind": kind, "session": "s_test", "body": body, **extra}
 
 
-def _send(client, who, op):
-    return client.post(OPS, headers=_h(who["token"]), json=op)
+class Team:
+    """bob, who does not review; on its machine two who do, `first` the one the
+    rule picks for bob and `second` the next; and `far`, a reviewer elsewhere."""
+
+    def __init__(self, client, session):
+        self.client, self.store = client, session["store"]
+        self.people = {n: _join(client, session, n) for n in ("bob", "ann", "cal")}
+        self.people["far"] = _join(client, session, "far", THERE)
+        for name in ("ann", "cal", "far"):
+            self.reviews(name)
+        self.first = self.pick("bob", "ann", "cal")
+        self.second = "cal" if self.first == "ann" else "ann"
+
+    def pick(self, subject, *names):
+        chosen = lowest([self.id(n) for n in names], self.id(subject))
+        return next(n for n in names if self.id(n) == chosen)
+
+    def reviews(self, name, review="periodic"):
+        self.rev = getattr(self, "rev", 0) + 1
+        r = self.client.put("/ext/collab/v1/capabilities", headers=_h(self.people[name]["token"]),
+                            json={"rev": self.rev, "cli": "codex", "review": review})
+        assert r.status_code == 200, r.text
+
+    def id(self, name):
+        return self.people[name]["id"]
+
+    def send(self, who, op):
+        return self.client.post(OPS, headers=_h(self.people[who]["token"]), json=op)
+
+    def assign(self, who, named=None, subject=None, behind=0):
+        roster = self.client.get("/ext/collab/v1/capabilities",
+                                 headers=_h(self.people[who]["token"])).json()["roster_rev"]
+        return self.send(who, _op("review.assign", {
+            "subject": subject or self.id("bob"), "reviewer": self.id(named or who),
+            "roster_generation": roster - behind}))
+
+    def ask(self, who, subject=None, evidence=1):
+        return self.send(who, _op("followup.sent", {
+            "subject": subject or self.id("bob"), "condition": "no_progress", "evidence_revision": evidence,
+            "question": "what is blocking you?"}, target={"participant": self.id("bob")}))
+
+    def present(self, name, here):
+        with self.store._lock:
+            self.store._db.execute("UPDATE capabilities SET updated_at=" +
+                                   ("strftime('%s','now')" if here else "0") +
+                                   " WHERE participant_id=?", (self.id(name),))
+            self.store._db.commit()
 
 
-def _roster(client, who):
-    return client.get("/ext/collab/v1/capabilities", headers=_h(who["token"])).json()["roster_rev"]
+@pytest.fixture()
+def team(client, session, monkeypatch):
+    from collab.server import policy
+    monkeypatch.setattr(policy, "INTAKE_REQUIRED_FOR_COMMITTED_GOALS", False)
+    session["store"].set_policy("shared", set_by="test")
+    for limiter in session["app"].state.operation_budgets.values():
+        monkeypatch.setattr(limiter, "allow", lambda key: True)
+    return Team(client, session)
 
 
-def _assign(client, team, who, reviewer, generation):
-    return _send(client, team[who], _op("review.assign", {"subject": team["bob"]["id"],
-                                                          "reviewer": team[reviewer]["id"],
-                                                          "roster_generation": generation}))
+def _made(response):
+    assert response.status_code == 200, response.text
+    outcome = response.json()["operation"]
+    return outcome["result"], outcome["generation"], outcome["coverage"]
 
 
-def _ask(team, who_is_asked="bob", evidence=1):
-    return _op("followup.sent", {"subject": team[who_is_asked]["id"], "condition": "no_progress",
-                                 "evidence_revision": evidence, "question": "what is blocking you?"},
-               target={"participant": team[who_is_asked]["id"]})
+def _refused(response, status, code):
+    assert (response.status_code, response.json()["detail"]["code"]) == (status, code), response.text
 
 
-def test_an_assignment_is_confirmed_against_the_roster_it_was_computed_from(client, team):
-    now = _roster(client, team["rev1"])
-    stale = _assign(client, team, "rev1", "rev1", now - 1)
-    assert stale.status_code == 409 and stale.json()["detail"]["code"] == "stale_roster"
-    made = _assign(client, team, "rev1", "rev1", now).json()["operation"]
-    assert (made["result"], made["generation"]) == ("assigned", 1)
-    again = _assign(client, team, "rev2", "rev1", now).json()["operation"]
-    assert again["result"] == "already_assigned"
-    moved = _assign(client, team, "rev2", "rev2", now).json()["operation"]
-    assert (moved["result"], moved["generation"]) == ("assigned", 2)
+def test_only_the_reviewer_the_rule_selects_is_confirmed_whoever_sends_it(team):
+    """Anybody could name anybody, itself included, and the subject's
+    follow-ups were then that one's alone (6h)."""
+    for named in (team.second, "far", "bob"):
+        _refused(team.assign(named), 403, "not_selected")
+        _refused(team.assign("bob", named=named), 403, "not_selected")
+    assert _made(team.assign("far", named=team.first)) == ("assigned", 1, "local")
+    assert _made(team.assign(team.first)) == ("already_assigned", 1, "local")
 
 
-def test_only_the_current_reviewer_sends_a_follow_up(client, team):
-    now = _roster(client, team["rev1"])
-    _assign(client, team, "rev1", "rev1", now)
-    _assign(client, team, "rev2", "rev2", now)            # rev1 is the former reviewer now
-    late = _send(client, team["rev1"], _ask(team))
-    assert late.status_code == 409 and late.json()["detail"]["code"] == "not_reviewer"
-    assert _send(client, team["rev2"], _ask(team)).status_code == 200
+def test_an_assignment_is_confirmed_against_the_roster_it_was_computed_from(team):
+    _refused(team.assign(team.first, behind=1), 409, "stale_roster")
 
 
-def test_the_confirmed_reviewer_takes_a_finding_another_made(client, team):
-    _send(client, team["rev1"], _op("review.finding", {"subject": team["bob"]["id"],
-                                                       "condition": "no_progress", "evidence_revision": 1}))
-    _assign(client, team, "rev2", "rev2", _roster(client, team["rev2"]))
-    taken = _send(client, team["rev2"], _ask(team)).json()["operation"]
-    assert (taken["result"], taken["handler"], taken["generation"]) == ("asked", team["rev2"]["id"], 2)
+@pytest.mark.parametrize("gone", ["away", "off"])
+def test_a_reviewer_that_stops_is_replaced_and_its_late_follow_up_refused(team, gone):
+    team.assign(team.first)
+    if gone == "away":
+        team.present(team.first, False)
+    else:
+        team.reviews(team.first, "off")
+    assert _made(team.assign(team.second)) == ("assigned", 2, "local")
+    _refused(team.ask(team.first), 409, "not_reviewer")
+    assert team.ask(team.second).status_code == 200
 
 
-def test_a_removed_reviewer_reviews_nobody(client, team):
-    now = _roster(client, team["rev1"])
-    _assign(client, team, "rev1", "rev1", now)
-    team["store"].revoke(team["rev1"]["id"])
-    assert _send(client, team["rev2"], _ask(team)).status_code == 200, "nobody holds the subject now"
-    replaced = _assign(client, team, "rev2", "rev2", _roster(client, team["rev2"]))
-    assert replaced.json()["operation"]["generation"] == 2
+def test_another_machine_covers_only_when_nobody_local_reviews(team):
+    for name in ("ann", "cal"):
+        team.reviews(name, "off")
+    assert _made(team.assign("far")) == ("assigned", 1, "cross-machine")
+    team.reviews("ann")
+    _refused(team.assign("far"), 403, "not_selected")
 
 
-def test_a_repeated_assignment_writes_no_event(client, team):
-    now = _roster(client, team["rev1"])
+def test_a_participant_reviews_itself_only_as_its_machines_one_reviewer(team):
+    """`reviewer == subject` was confirmed for anybody who sent it (R6-13)."""
+    _refused(team.assign("ann", subject=team.id("ann")), 403, "not_selected")
+    assert _made(team.assign("far", subject=team.id("far"))) == ("assigned", 1, "self-review")
+    # The same reviewer reached another way is said again: a dashboard draws it.
+    team.reviews("cal", "off")
+    assert _made(team.assign("ann", subject=team.id("cal"))) == ("assigned", 1, "local")
+    assert _made(team.assign("ann", subject=team.id("ann"))) == ("assigned", 1, "self-review")
+
+
+def test_a_session_of_one_is_covered_by_itself_or_by_nobody(team):
+    for name in ("bob", "ann", "cal"):
+        team.store.revoke(team.id(name))
+    assert _made(team.assign("far", subject=team.id("far"))) == ("assigned", 1, "self-review")
+    team.reviews("far", "off")
+    _refused(team.assign("far", subject=team.id("far")), 409, "uncovered")
+
+
+def test_nobody_is_confirmed_when_nobody_reviews(team):
+    for name in ("ann", "cal", "far"):
+        team.reviews(name, "off")
+    _refused(team.assign("ann"), 409, "uncovered")
+    assert team.ask("far").status_code == 200, "an uncovered subject is anybody's to ask about"
+
+
+def test_in_single_mode_the_orchestrator_reviews_everybody(team):
+    team.store.set_policy("single", orchestrator_id=team.id("far"), set_by="test")
+    _refused(team.assign(team.first), 403, "not_selected")
+    assert _made(team.assign("far")) == ("assigned", 1, "local")
+    assert _made(team.assign("far", subject=team.id("far"))) == ("assigned", 1, "self-review")
+
+
+def test_a_goals_follow_ups_are_for_its_holders_reviewer(team):
+    """An issue is about a goal; the assignment is about a participant. Looked
+    up by the goal's own id, nobody was ever its reviewer."""
+    team.send("bob", _op("goal.set", {"goal_id": "g_1", "objective": "x"},
+                         target={"participant": team.id("bob")}))
+    team.assign(team.first)
+    _refused(team.assign(team.first, subject="g_1"), 409, "uncovered")
+    _refused(team.ask("far", subject="g_1"), 409, "not_reviewer")
+    assert team.ask(team.first, subject="g_1").status_code == 200
+    # The goal passes to its reviewer, which is not its own holder's reviewer.
+    team.send("bob", _op("goal.release", {"goal_id": "g_1", "revision": 1}))
+    moved = team.send("bob", _op("goal.revise", {"goal_id": "g_1", "objective": "y"},
+                                 expected_revision=1, target={"participant": team.id(team.first)}))
+    assert moved.json()["operation"]["result"] == "committed"
+    assert _made(team.assign(team.second, subject=team.id(team.first)))[0] == "assigned"
+    _refused(team.ask(team.first, subject="g_1", evidence=2), 409, "not_reviewer")
+    assert team.ask(team.second, subject="g_1", evidence=2).status_code == 200
+
+
+def test_the_one_an_issue_is_about_ends_it_only_as_a_confirmed_self_review(team):
+    def found_and_ended(who, subject):
+        body = {"subject": subject, "condition": "no_progress", "evidence_revision": 1}
+        team.send(who, _op("review.finding", body))
+        return team.send(who, _op("review.resolve", body))
+    team.send("bob", _op("goal.set", {"goal_id": "g_1", "objective": "x"},
+                         target={"participant": team.id("bob")}))
+    _refused(found_and_ended("bob", "g_1"), 403, "not_reviewer")
+    _refused(found_and_ended("far", team.id("far")), 403, "not_reviewer")
+    team.assign("far", subject=team.id("far"))
+    assert found_and_ended("far", team.id("far")).json()["operation"]["result"] == "resolved"
+
+
+def test_the_confirmed_reviewer_takes_a_finding_another_made(team):
+    team.send("far", _op("review.finding", {"subject": team.id("bob"), "condition": "no_progress",
+                                            "evidence_revision": 1}))
+    team.assign(team.first)
+    taken = team.ask(team.first).json()["operation"]
+    assert (taken["result"], taken["handler"], taken["generation"]) == ("asked", team.id(team.first), 2)
+
+
+def test_a_removed_reviewer_reviews_nobody(team):
+    team.assign(team.first)
+    team.store.revoke(team.id(team.first))
+    assert team.ask("far").status_code == 200, "nobody holds the subject now"
+    assert _made(team.assign(team.second)) == ("assigned", 2, "local")
+
+
+def test_a_repeated_assignment_writes_no_event_and_the_first_says_its_coverage(team):
     for _ in range(3):
-        _assign(client, team, "rev1", "rev1", now)
-    with team["store"]._lock:
-        rows = team["store"]._db.execute("SELECT payload FROM events WHERE kind='op'").fetchall()
-    assert sum(1 for (p,) in rows if json.loads(p)["body"]["op"]["kind"] == "review.assign") == 1
+        team.assign(team.first)
+    with team.store._lock:
+        rows = team.store._db.execute("SELECT payload FROM events WHERE kind='op'").fetchall()
+    said = [json.loads(p)["body"]["outcome"] for (p,) in rows
+            if json.loads(p)["body"]["op"]["kind"] == "review.assign"]
+    assert [o["coverage"] for o in said] == ["local"]
+
+
+def test_the_oldest_assignment_is_forgotten_past_the_cap(team, monkeypatch):
+    monkeypatch.setattr(review, "MAX_ASSIGNMENTS", 1)
+    team.assign("far", subject=team.id("far"))
+    team.assign(team.first)
+    with team.store._lock:
+        kept = [r[0] for r in team.store._db.execute("SELECT subject FROM review_assignments")]
+    assert kept == [team.id("bob")]
+
+
+def test_an_assignment_table_from_before_coverage_was_kept_still_opens(tmp_path):
+    from collab.server.store import Store
+    path = tmp_path / "hub.db"
+    store = Store(path)
+    store._db.execute("ALTER TABLE review_assignments DROP COLUMN coverage")
+    store._db.execute("INSERT INTO review_assignments VALUES ('p_1','p_2',1,1,0)")
+    store._db.commit()
+    store.close()
+    again = Store(path)
+    assert again._db.execute("SELECT coverage FROM review_assignments").fetchone()[0] == ""
+    again.close()

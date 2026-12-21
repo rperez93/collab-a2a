@@ -26,10 +26,9 @@ the replacement is confirmed with `review.assign` on the dispute — the
 «new reviewer generation» of the plan. A confirmed tie-breaker stays the one
 while it is present, and a late decision from the former is `not_selected`.
 `review.assign` on a dispute therefore accepts only the participant this rule
-selects; otherwise it would be a way to appoint oneself.
+selects, as it does by its own rule for every other subject.
 
-PRESENT is `remote_launch.executor`'s rule: an open feed, or capabilities
-re-sent within `FRESH_SECONDS`. `last_seen` would not do: only a join writes it.
+PRESENT is `review.seats`' word: an open feed, or fresh capabilities.
 
 ONE DECISION PER (dispute, revision). A second is refused `decided`.
 `decision.reopen` opens the next revision, and only on evidence this dispute
@@ -117,25 +116,15 @@ def find(db: sqlite3.Connection, dispute: str) -> dict[str, Any] | None:
 def tie_breaker(db: sqlite3.Connection, dispute: str, found: dict[str, Any], policy: Any,
                 now: float, connected: Callable[[str], bool] | None = None) -> str | None:
     """Who decides this dispute's current revision, or None: see the module's rule."""
-    from ..protocol import supports_orchestration
-    from .capabilities import FRESH_SECONDS
+    from .review import seats
     if policy.mode == "single":
         return policy.orchestrator_id or None
-    members: dict[str, bool] = {}
-    for row in db.execute("SELECT p.id, p.meta, c.updated_at FROM participants p LEFT JOIN"
-                          " capabilities c ON c.participant_id = p.id WHERE p.revoked = 0"):
-        try:
-            meta = json.loads(row["meta"] or "{}")
-        except ValueError:
-            continue
-        if supports_orchestration(meta):
-            members[row["id"]] = (connected is not None and connected(row["id"])) or \
-                now - float(row["updated_at"] or 0) <= FRESH_SECONDS
+    members = {pid: seat for pid, seat in seats(db, now, connected).items() if seat.reads}
     neutral = [pid for pid in members if pid not in found["parties"]]
     if not neutral:
         return lowest((pid for pid in members if pid in found["parties"]),
                       dispute, found["revision"])
-    present = [pid for pid in neutral if members[pid]]
+    present = [pid for pid in neutral if members[pid].present]
     confirmed = db.execute("SELECT reviewer_id FROM review_assignments WHERE subject=?",
                            (dispute,)).fetchone()
     if confirmed is not None and confirmed["reviewer_id"] in present:
