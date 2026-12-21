@@ -17,8 +17,8 @@ build that is `launch.request`, `launch.status`, `wake.request`,
 `goal.verify`; the intake kinds – `intake.create`, `intake.claim`,
 `intake.clarify`, `intake.respond`, `intake.ready` and `intake.cancel`;
 `assignments.pause` and `assignments.resume`; `checkpoint.promise`;
-`review.finding`, `followup.sent`, `recovery.attempt` and `review.assign`;
-and `decision.record` and `decision.reopen`. A
+`review.finding`, `review.resolve`, `followup.sent`, `recovery.attempt` and
+`review.assign`; and `decision.record` and `decision.reopen`. A
 launch aimed at another machine goes to the one station there its owner opened
 to remote launches (below); a wake aimed at another machine is refused.
 
@@ -325,11 +325,16 @@ A reviewer reads «overdue» from this record, never from silence. Classifying w
 
 Several reviewers may watch one session. The hub keeps one issue per key: audience, `subject`, `condition` and `evidence_revision`. The wording of a note or a question is never part of the key.
 
-- **`review.finding`.** The first finding for a key opens the issue, and the finder becomes its handler. Another finding for the same key is answered `coalesced`, with the same generation and handler, and writes no event. A finding on the same subject and condition at a higher evidence revision supersedes the open issue and opens the next generation; that is how a condition recurs. An older evidence revision is refused `stale_evidence`.
+`evidence_revision` is the `seq` of the newest event the finding rests on. A number past the end of the log is refused `unknown_evidence`.
+
+- **`review.finding`.** The first finding for a key opens the issue, and the finder becomes its handler. Another finding for the same key is answered `coalesced`, with the same generation and handler, and writes no event. A finding on the same subject and condition at a higher evidence revision replaces the issue and opens the next generation; that is how a condition recurs. An older evidence revision is refused `stale_evidence`.
 - **`followup.sent`.** The question is asked once per key. A second is refused `already_asked` until the evidence revision moves. Only the issue's current handler asks; anyone else is refused `issue_held`. A handler removed from the session holds nothing: the asker takes the claim at the next generation.
 - **`recovery.attempt`.** One per key, like a finding, so a vanished machine raises one recovery however many reviewers noticed.
+- **`review.resolve`**, with the same `{subject, condition, evidence_revision}`, ends an issue. Add `issue: recovery` for one opened by `recovery.attempt`. It may be sent by the issue's handler or by the subject's confirmed reviewer, and by anyone once the handler has been removed. The participant an issue is about cannot resolve it (`not_reviewer`). Repeating it is answered `already_resolved` and writes no event. The same evidence does not open the issue again (`issue_resolved`); newer evidence does.
 
-A session keeps at most 10,000 open issues; beyond that, a new one is refused `issues_full`.
+Cancelling or verifying a goal ends every open issue about it.
+
+A session keeps at most 10,000 open issues; beyond that, a new condition is refused `issues_full`. New evidence on an open issue is still accepted. The 10,000 most recently ended issues are remembered.
 
 **`review.assign`**, with `{subject, reviewer, roster_generation}`, is how the hub confirms who reviews a subject:
 - An assignment computed from an older roster is refused `stale_roster`. The roster generation is `roster_rev` on `GET /capabilities`; recompute and send again.
@@ -489,7 +494,7 @@ A line is at most 64 KiB, a whole reply at most 256 KiB, and a turn at most
 | | `goal.ack`, `goal.progress`, `goal.complete` | The target machine's daemon |
 | | `goal.release` | The goal's current assignee – it lets the goal go, so it can be given to somebody else |
 | Tasks | `task.propose`, `task.claim`, `task.update`, `task.report`, `task.verify`, `task.release`, `task.handoff`, `task.cancel` | Per the permissions of the session's mode |
-| Review | `checkpoint.promise`, `review.assign`, `review.finding`, `followup.sent`, `recovery.attempt` | Daemons, one current handler per condition |
+| Review | `checkpoint.promise`, `review.assign`, `review.finding`, `review.resolve`, `followup.sent`, `recovery.attempt` | Daemons, one current handler per condition |
 | Decisions | `decision.record` | The selected tie-breaker |
 | | `decision.reopen` | Any participant with new evidence |
 | Policy | `policy.set`, `mode.set` | A human, through a verified control surface |

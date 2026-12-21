@@ -18,10 +18,9 @@ session today (their contract `Spec`), so the audience part is «session».
 * `review.finding` — the first for a key opens the issue (generation 1, the
   finder its handler) and is `recorded`; another for the same key is
   `coalesced`: answered, kept in the ledger, NO event (`UNCHANGED`). A finding
-  on the same subject and condition at a HIGHER evidence revision supersedes
-  the open one: the old is `superseded`, the new opens at the next generation.
-  That is how a condition RECURS: with new evidence, a fresh generation. The
-  same key again after it was superseded is `stale_evidence`.
+  on the same subject and condition at a HIGHER evidence revision replaces
+  the issue and opens the next generation. That is how a condition RECURS:
+  with new evidence, a fresh generation. An older revision is `stale_evidence`.
 * `followup.sent` — the question about an issue, asked once per key: the
   second is refused `already_asked` until the evidence revision moves. Only
   the issue's current HANDLER asks; a handler removed from the session holds
@@ -29,15 +28,28 @@ session today (their contract `Spec`), so the audience part is «session».
   A question with no finding before it opens the issue itself.
 * `recovery.attempt` — one per key, like a finding, so a machine that vanished
   raises ONE recovery, however many reviewers noticed.
+* `review.resolve` — THE END of an issue: by its handler, by the subject's
+  confirmed reviewer, or by anybody once the handler was removed; never by the
+  subject itself, whose stall it is. A goal that is cancelled or verified ends
+  its own (`end_subject`). Until 2026-12-21 nothing ended one, so ten thousand
+  distinct conditions closed the table for the life of the session (R6-11).
+
+AN EVIDENCE REVISION IS THE SEQ OF THE NEWEST EVENT IT RESTS ON — the one
+number about evidence that every reader of the log agrees on and that no
+sender can invent. One past the log's end is `unknown_evidence`. It used to be
+any number at all, and one finding at 2**31-1 made every real one after it
+stale for good (R6-12). At the log's end a sender can still get ahead of a real
+reviewer, but only until the subject's next event.
 
 WHAT IS NOT HERE: who is a reviewer (HR2, reviewer assignment generations —
 until then any participant allowed `plan.propose` may find and ask), the
 ladder's other steps, and the wording of a question (an owner decision: a
 template or a model). This module only keeps the key.
 
-BOUNDED: every read is one indexed lookup on the key or on (subject,
-condition); `MAX_OPEN_ISSUES` caps open issues per session, and the request
-rate (24 a minute per participant) caps how fast they come.
+BOUNDED: ONE ROW per (subject, condition) — new evidence replaces it, so the
+rows do not grow with revisions. `MAX_OPEN_ISSUES` caps the open ones and
+`MAX_RESOLVED_ISSUES` the ended ones, oldest forgotten first: all a forgotten
+one costs is that its generation begins at 1 again.
 """
 
 from __future__ import annotations
@@ -59,8 +71,7 @@ CREATE TABLE IF NOT EXISTS issues (
     at                REAL NOT NULL,
     PRIMARY KEY (audience, family, subject, condition, evidence_revision)
 );
-CREATE INDEX IF NOT EXISTS issues_condition ON issues(audience, family, subject, condition, state);
-CREATE INDEX IF NOT EXISTS issues_open ON issues(audience, state);
+CREATE INDEX IF NOT EXISTS issues_state ON issues(audience, state, at);
 -- WHO REVIEWS WHOM (R3.2, the hub half): one current reviewer per subject, by
 -- generation, confirmed against the roster generation it was computed from.
 CREATE TABLE IF NOT EXISTS review_assignments (
@@ -77,7 +88,15 @@ CREATE TABLE IF NOT EXISTS review_assignments (
 #: in a loop, refused rather than stored.
 MAX_OPEN_ISSUES = 10_000
 
-KINDS = frozenset({"review.finding", "followup.sent", "recovery.attempt", "review.assign"})
+#: Ended issues kept, so the same evidence does not open one again. As many as
+#: may be open: a session that has settled ten thousand conditions loses only
+#: the memory of the oldest. MEASURED full, both caps reached: 20,000 rows of
+#: ordinary ids take 3.5 MB with their indexes
+#: (test_the_issue_table_costs_what_its_caps_were_set_against).
+MAX_RESOLVED_ISSUES = 10_000
+
+KINDS = frozenset({"review.finding", "followup.sent", "recovery.attempt", "review.assign",
+                   "review.resolve"})
 
 
 def roster_generation(db: sqlite3.Connection) -> int:
@@ -141,6 +160,65 @@ def assign(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: floa
     return {"result": "assigned", "generation": generation, "handler": body["reviewer"]}
 
 
+def _known_evidence(db: sqlite3.Connection, evidence: int) -> None:
+    """Refuse evidence from past the end of the log (R6-12): see the module."""
+    from .operations import Refused
+    newest = int(db.execute("SELECT COALESCE(MAX(seq), 0) FROM events").fetchone()[0])
+    if evidence > newest:
+        raise Refused(409, "unknown_evidence",
+                      f"evidence_revision is the seq of an event; the newest is {newest}, "
+                      f"not {evidence}")
+
+
+def _trim_resolved(db: sqlite3.Connection, audience: str) -> None:
+    extra = db.execute("SELECT COUNT(*) FROM issues WHERE audience=? AND state='resolved'",
+                       (audience,)).fetchone()[0] - MAX_RESOLVED_ISSUES
+    if extra > 0:
+        db.execute("DELETE FROM issues WHERE rowid IN (SELECT rowid FROM issues WHERE audience=?"
+                   " AND state='resolved' ORDER BY at LIMIT ?)", (audience, extra))
+
+
+def end_subject(db: sqlite3.Connection, subject: str, now: float) -> None:
+    """End every open issue about a subject that is itself over: a cancelled or
+    verified goal has nothing left to follow up, and nobody would come back to
+    resolve it."""
+    if db.execute("UPDATE issues SET state='resolved', at=? WHERE audience='session' AND"
+                  " family IN ('finding','recovery') AND subject=? AND state='open'",
+                  (now, subject)).rowcount:
+        _trim_resolved(db, "session")
+
+
+def resolve(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float) -> dict[str, Any]:
+    """`review.resolve`: the condition is over. See the module for who may."""
+    from .operations import Refused
+    body = op["body"]
+    subject, condition, evidence = body["subject"], body["condition"], int(body["evidence_revision"])
+    row = db.execute("SELECT * FROM issues WHERE audience='session' AND family=? AND subject=? AND"
+                     " condition=?", (body.get("issue", "finding"), subject, condition)).fetchone()
+    if row is None:
+        raise Refused(404, "unknown_issue", f"no issue {subject}/{condition}")
+    if evidence != int(row["evidence_revision"]):
+        raise Refused(409, "stale_evidence",
+                      f"{subject}/{condition} is at evidence revision {row['evidence_revision']}, "
+                      f"not {evidence}")
+    said = {"generation": int(row["generation"]), "handler": row["handler_id"]}
+    if row["state"] != "open":
+        return {"result": "already_resolved", **said}
+    holder = db.execute("SELECT revoked FROM participants WHERE id=?",
+                        (row["handler_id"],)).fetchone()
+    gone = holder is None or holder["revoked"]
+    if issuer_id == subject or not (
+            gone or issuer_id in (row["handler_id"], current_reviewer(db, subject))):
+        raise Refused(403, "not_reviewer",
+                      f"{subject}/{condition} is resolved by its handler or its reviewer, and "
+                      "never by the one it is about")
+    db.execute("UPDATE issues SET state='resolved', at=? WHERE rowid=(SELECT rowid FROM issues WHERE"
+               " audience='session' AND family=? AND subject=? AND condition=?)",
+               (now, row["family"], subject, condition))
+    _trim_resolved(db, "session")
+    return {"result": "resolved", **said}
+
+
 def _family(kind: str) -> str:
     # A question is about a finding: they share an issue.
     return "recovery" if kind == "recovery.attempt" else "finding"
@@ -151,6 +229,8 @@ def apply(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float
     from .operations import Refused
     if op["kind"] == "review.assign":
         return assign(db, op, issuer_id, now, policy=policy, connected=connected)
+    if op["kind"] == "review.resolve":
+        return resolve(db, op, issuer_id, now)
     body = op["body"]
     assigned = current_reviewer(db, body["subject"]) if op["kind"] == "followup.sent" else None
     if assigned is not None and assigned != issuer_id:
@@ -161,28 +241,25 @@ def apply(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float
                       "is theirs to send")
     audience, family = "session", _family(op["kind"])
     subject, condition, evidence = body["subject"], body["condition"], int(body["evidence_revision"])
+    _known_evidence(db, evidence)
     row = db.execute("SELECT * FROM issues WHERE audience=? AND family=? AND subject=? AND"
-                     " condition=? AND evidence_revision=?",
-                     (audience, family, subject, condition, evidence)).fetchone()
-    if row is None:
-        # A NEW KEY. Older evidence revisions of the same condition, still
-        # open, are superseded by it; the generation follows the newest.
-        latest = db.execute(
-            "SELECT MAX(generation), MAX(evidence_revision) FROM issues WHERE audience=? AND"
-            " family=? AND subject=? AND condition=?",
-            (audience, family, subject, condition)).fetchone()
-        if latest[1] is not None and evidence < int(latest[1]):
-            raise Refused(409, "stale_evidence",
-                          f"{subject}/{condition} is at evidence revision {latest[1]}, "
-                          f"not {evidence}")
+                     " condition=? ORDER BY evidence_revision DESC LIMIT 1",
+                     (audience, family, subject, condition)).fetchone()
+    if row is not None and evidence < int(row["evidence_revision"]):
+        raise Refused(409, "stale_evidence",
+                      f"{subject}/{condition} is at evidence revision {row['evidence_revision']}, "
+                      f"not {evidence}")
+    if row is None or evidence > int(row["evidence_revision"]):
+        # A NEW KEY. It takes the place of the condition's older one, BEFORE
+        # the cap is asked: replacing an open issue adds none, and asked first
+        # the cap refused new evidence on an issue already open (R6-11).
+        db.execute("DELETE FROM issues WHERE audience=? AND family=? AND subject=? AND condition=?",
+                   (audience, family, subject, condition))
         if db.execute("SELECT COUNT(*) FROM issues WHERE audience=? AND state='open'",
                       (audience,)).fetchone()[0] >= MAX_OPEN_ISSUES:
             raise Refused(429, "issues_full", "the session holds as many open issues as it keeps; "
                                               "resolve some", retry_after=60)
-        db.execute("UPDATE issues SET state='superseded' WHERE audience=? AND family=? AND"
-                   " subject=? AND condition=? AND state='open'",
-                   (audience, family, subject, condition))
-        generation = int(latest[0] or 0) + 1
+        generation = (int(row["generation"]) if row is not None else 0) + 1
         asked = 1 if op["kind"] == "followup.sent" else 0
         db.execute("INSERT INTO issues (audience, family, subject, condition, evidence_revision,"
                    " generation, state, handler_id, asked, at) VALUES (?,?,?,?,?,?,?,?,?,?)",
@@ -191,8 +268,9 @@ def apply(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float
         return {"result": "asked" if asked else "recorded", "generation": generation,
                 "handler": issuer_id}
     if row["state"] != "open":
-        raise Refused(409, "stale_evidence",
-                      f"{subject}/{condition} has newer evidence than revision {evidence}")
+        raise Refused(409, "issue_resolved",
+                      f"{subject}/{condition} was resolved at evidence revision {evidence}; "
+                      "it opens again on newer evidence")
     if op["kind"] != "followup.sent":
         # THE SAME OBSERVATION from another reviewer, or again: one finding.
         return {"result": "coalesced", "generation": int(row["generation"]),
@@ -220,5 +298,5 @@ def apply(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float
     return {"result": "asked", "generation": generation, "handler": handler}
 
 
-__all__ = ["KINDS", "MAX_OPEN_ISSUES", "SCHEMA", "apply", "assign", "current_reviewer",
-           "roster_generation"]
+__all__ = ["KINDS", "MAX_OPEN_ISSUES", "SCHEMA", "MAX_RESOLVED_ISSUES", "apply", "assign", "current_reviewer",
+           "end_subject", "resolve", "roster_generation"]

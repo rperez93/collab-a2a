@@ -720,7 +720,8 @@ def install(app, hub, store, session_id: str, require) -> None:
 
             def apply(db):
                 return intakes.apply(db, op, user.id, now, may_handle=may_handle)
-        elif op["kind"] in ("review.finding", "followup.sent", "recovery.attempt", "review.assign"):
+        elif op["kind"] in ("review.finding", "review.resolve", "followup.sent", "recovery.attempt",
+                            "review.assign"):
             # THE ISSUE KEY (R3.4 / 4.2, the hub half): one finding per key,
             # one question per condition until the evidence moves.
             if getattr(decided, "mode", "legacy") == "legacy":

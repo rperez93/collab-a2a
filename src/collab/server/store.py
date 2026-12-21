@@ -71,7 +71,7 @@ MAX_TOMBSTONES = 200_000
 UNCHANGED = frozenset({"noted_quietly", "already_claimed", "already_answered",
                        "already_cancelled", "already_paused", "already_running",
                        "already_ready", "already_reported", "replay", "coalesced",
-                       "already_promised", "already_assigned"})
+                       "already_promised", "already_assigned", "already_resolved"})
 
 
 class OperationExpired(Exception):

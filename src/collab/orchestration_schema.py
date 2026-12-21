@@ -562,6 +562,12 @@ KINDS: dict[str, Spec] = {
                                   "severity": choice("info", "attention", "blocker"),
                                   "note": text(500), "evidence": many(EVIDENCE, 8)},
                                  ("subject", "condition", "evidence_revision")), milestone="M3"),
+    # THE END OF AN ISSUE (review R6-11): the plan's «a resolved condition»
+    # had no operation that resolved it.
+    "review.resolve": Spec(_body({"subject": ident, "condition": ident, "evidence_revision": REVISION,
+                                  "issue": choice("finding", "recovery"), "reason": text(300),
+                                  "evidence": many(EVIDENCE, 8)},
+                                 ("subject", "condition", "evidence_revision")), milestone="M3"),
     "followup.sent": Spec(_body({"subject": ident, "condition": ident, "evidence_revision": REVISION,
                                  "question": text(500)}, ("subject", "condition", "evidence_revision")),
                           target="participant", milestone="M3"),
@@ -627,7 +633,8 @@ ENABLED: frozenset[str] = frozenset({"launch.request", "launch.status",
                                      # R3.3 hub half: a holder's checkpoint promise.
                                      "checkpoint.promise",
                                      # R3.4 hub half: the issue key (server/review.py).
-                                     "review.finding", "followup.sent", "recovery.attempt",
+                                     "review.finding", "review.resolve", "followup.sent",
+                                     "recovery.attempt",
                                      # R3.2 hub half: reviewer assignment generations.
                                      "review.assign",
                                      # R3.5 hub half: decisions (server/decisions.py).

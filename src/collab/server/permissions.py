@@ -105,6 +105,8 @@ OPERATION_ACTIONS: dict[str, str] = {
     "task.cancel": "task.cancel",
     "checkpoint.promise": "settings.change", "review.assign": "plan.propose",
     "review.finding": "plan.propose", "followup.sent": "plan.propose",
+    # Whose issue it is to end is `review.resolve`'s own check, in the commit.
+    "review.resolve": "plan.propose",
     "recovery.attempt": "plan.propose",
     # A decision is recorded by the selected tie-breaker; it is REOPENED by
     # anybody who brings new evidence (4.4: «reopen if the p95 check fails»
