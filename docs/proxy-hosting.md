@@ -94,3 +94,47 @@ the tunnel log is `proxy-ngrok.log` in the registry root. `proxy/proxy.log` is
 capped like `hub.log`, at 10 MB with its rotation, while the proxy runs. Startup
 errors are also stored in the host session for its normal tunnel diagnostic.
 The proxy owns its tunnel supervision; a hub merely observes the shared address.
+
+## What a second copy of a session would cost
+
+Nothing here is built: a session lives on one host, and a host that is lost
+takes the session with it until it returns. Before any design for a standby
+is chosen, the cost of keeping one was measured on the hub's real write – one
+commit to its database – with a copy in a separate process and a delay added
+to the link (`benchmarks/replica_latency.py`; one writer, a constant delay, no
+batching, so these are the figures of a single waiting write).
+
+| What the write waits for | 0 ms link | 20 ms | 80 ms | 200 ms |
+|---|---|---|---|---|
+| nothing – no copy | 2.2 ms | – | – | – |
+| nothing – a copy is sent to, not waited for | 2.9 ms | 2.6 ms | 2.8 ms | 4.7 ms |
+| the one copy has committed | 5.9 ms | 26.8 ms | 97.5 ms | 217 ms |
+| the first of two copies (a majority of three) | 5.1 ms | 26.1 ms | 96.4 ms | 216 ms |
+| the same, the other copy ten times further | 5.0 ms | 26.3 ms | 96.1 ms | 220 ms |
+| both copies | 6.2 ms | 26.2 ms | 100 ms | 220 ms |
+
+Median of 200 writes per cell up to 20 ms, 50 at 80 ms and 20 at 200 ms; the
+95th percentile is within 15 % of the median in every waiting cell but one
+(143 ms for one copy at 80 ms). Measured on one Linux machine while three
+other test runs were using it (load average 30), so the commit itself is
+slower here than on an idle disk; the hub's own CPU stays under 1.2 ms a write
+in every mode.
+
+Three things follow, and the design must be read against them:
+
+- **A write that waits for a copy costs one round trip plus the copy's own
+  commit** – 4 to 17 ms above the link's delay. Over a tunnel of 80 ms that is
+  about ten writes a second from one writer, against 447 with no copy.
+- **A copy that is not waited for costs under a millisecond, and protects only
+  what has arrived.** At the instant the last write returned, 12 to 28 rows had
+  not been acknowledged. That count is a reading taken at one moment; it is not
+  a bound on what a failure would lose.
+- **Waiting for a majority hides a slow copy from the writer and not from the
+  record.** With one copy ten times further away the write took no longer, and
+  that copy was 8 or 9 rows behind when the run ended – up to 1.8 s to catch up
+  at 200 ms.
+
+The other half of the same question – what it costs the host to ask its own
+public address which session answers – is 5 to 19 ms when the address is
+healthy, the five-second deadline when it is silent, and about 0.4 s of CPU an
+hour at the default interval.
