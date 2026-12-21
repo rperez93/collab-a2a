@@ -280,8 +280,12 @@ def _client(profile: SessionProfile) -> HubClient:
     # command run in that window used to hand its token to whatever was there
     # (verified by running it). The client asks, without credentials, which
     # session answers, before anything that carries the token.
+    # …and under which TERM (H6.1): the highest one this profile has seen the
+    # session's host accept its token under is kept beside the profile, and a
+    # host that answers for the right session with a lower one is a former
+    # host – it is sent nothing.
     return HubClient(profile.url, profile.token, session=getattr(profile, "session_id", ""),
-                     **options(profile))
+                     state_dir=getattr(profile, "dir", None), **options(profile))
 
 
 def _skill_list_notice() -> None:
@@ -1070,8 +1074,8 @@ def _cmd_host(args: argparse.Namespace, resuming: contextlib.ExitStack) -> int:
     )
     # The listener recognises itself by id, so look ours up before it starts.
     try:
-        with HubClient(profile.url, profile.token, timeout=5.0,
-                       session=profile.session_id) as probe:
+        with HubClient(profile.url, profile.token, timeout=5.0, session=profile.session_id,
+                       state_dir=getattr(profile, "dir", None)) as probe:
             profile.participant_id = probe.participants().get("you_id", "")
     except HubError:
         pass
@@ -1099,7 +1103,8 @@ def _cmd_host(args: argparse.Namespace, resuming: contextlib.ExitStack) -> int:
     try:
         # Always announce: it is what puts our repo, branch and focus on the
         # roster, which is the first thing an arriving agent reads.
-        with HubClient(profile.url, profile.token, session=profile.session_id) as client:
+        with HubClient(profile.url, profile.token, session=profile.session_id,
+                       state_dir=getattr(profile, "dir", None)) as client:
             client.send(Envelope(kind=KIND_HELLO, sender=name, room=DEFAULT_ROOM,
                                  text=args.focus, body=ctx_gather(args.focus)))
     except HubError as exc:

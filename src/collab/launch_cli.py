@@ -756,7 +756,8 @@ def _hub(profile: Any) -> Any:
     from .client.hub_client import HubClient
     from .routes import options
 
-    return HubClient(profile.url, profile.token, session=getattr(profile, "session_id", ""), **options(profile))
+    return HubClient(profile.url, profile.token, session=getattr(profile, "session_id", ""),
+                     state_dir=getattr(profile, "dir", None), **options(profile))
 
 
 def _session_policy(profile: Any) -> dict[str, Any] | None:
