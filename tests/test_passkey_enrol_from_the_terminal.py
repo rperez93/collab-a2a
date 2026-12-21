@@ -14,6 +14,7 @@ from urllib.parse import urlsplit
 import httpx
 import pytest
 
+from approval_hub_stub import hub_transport
 from collab.client import passkey_enrol
 from collab.config import SessionProfile
 from test_passkey_enrol import SyntheticHub, encoded
@@ -59,7 +60,7 @@ def test_the_terminal_enrols_a_passkey_through_the_local_page(tmp_path, monkeypa
         return True
 
     outcome = passkey_enrol.enrol_with_passkey(_profile(tmp_path), opener=opener,
-                                               transport=httpx.MockTransport(hub))
+                                               transport=hub_transport(hub, "s_enrol"))
     assert outcome["status"] == "enrolled"
     assert outcome["credential"]["credential_id"] == encoded(b"new-credential")
     assert len(opened) == 1 and opened[0].startswith("http://localhost:")
@@ -77,7 +78,7 @@ def test_a_page_that_cannot_open_enrols_nothing(tmp_path, monkeypatch):
     _not_windows(monkeypatch)
     hub = SyntheticHub()
     outcome = passkey_enrol.enrol_with_passkey(_profile(tmp_path), opener=lambda url: False,
-                                               transport=httpx.MockTransport(hub))
+                                               transport=hub_transport(hub, "s_enrol"))
     assert outcome == {"status": "page-unopened", "credential": None}
     assert not [c for c in hub.calls if c[1] == "enrol/finish"]
 
@@ -89,7 +90,7 @@ def test_windows_and_wsl_never_enrol_a_passkey(tmp_path, monkeypatch, marker):
     monkeypatch.setenv(marker, "Ubuntu" if marker == "WSL_DISTRO_NAME" else "/run/WSL/1_interop")
     opened = []
     outcome = passkey_enrol.enrol_with_passkey(_profile(tmp_path), opener=opened.append,
-                                               transport=httpx.MockTransport(SyntheticHub()))
+                                               transport=hub_transport(SyntheticHub(), "s_enrol"))
     assert outcome == {"status": "native-hello-required", "credential": None} and not opened
 
 
@@ -106,7 +107,7 @@ def test_after_a_timeout_the_page_and_its_capability_are_gone(tmp_path, monkeypa
         threading.Thread(target=_browser, args=(url,), kwargs={"finish": False}, daemon=True).start()
         return True
     out = passkey_enrol.enrol_with_passkey(_profile(tmp_path), opener=opener,
-                                           transport=httpx.MockTransport(SyntheticHub()))
+                                           transport=hub_transport(SyntheticHub(), "s_enrol"))
     assert out["status"] == "expired"
     p = urlsplit(seen[0])
     with pytest.raises(httpx.ConnectError):
@@ -124,7 +125,7 @@ def test_a_browser_that_stops_before_the_proof_times_out_without_a_key(tmp_path,
         return True
 
     outcome = passkey_enrol.enrol_with_passkey(_profile(tmp_path), opener=opener,
-                                               transport=httpx.MockTransport(hub))
+                                               transport=hub_transport(hub, "s_enrol"))
     assert outcome == {"status": "expired", "credential": None}
     assert not [c for c in hub.calls if c[1] == "enrol/finish"]
 
@@ -147,5 +148,5 @@ def test_a_lost_finish_answer_is_reported_as_uncertain(tmp_path, monkeypatch):
         threading.Thread(target=browser, args=(url,), daemon=True).start()
         return True
     outcome = passkey_enrol.enrol_with_passkey(_profile(tmp_path), opener=opener,
-                                               transport=httpx.MockTransport(hub))
+                                               transport=hub_transport(hub, "s_enrol"))
     assert outcome == {"status": "uncertain", "credential": None}

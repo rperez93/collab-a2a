@@ -21,7 +21,7 @@ from urllib.parse import urlsplit
 import httpx
 
 from .. import routes
-from ..compatibility import request_headers
+from ..compatibility import check_host, request_headers
 from ..protocol import EXT_PREFIX
 from .passkey import CLOCK_SKEW_SECONDS, Ceremony, NotReady, Outcome, Requester, Review, _binary
 
@@ -29,6 +29,11 @@ PREFIX = EXT_PREFIX + "/approval/"
 MAX_RESPONSE = 256 * 1024  # 64 KiB review plus its base64 copy and bounded metadata.
 MAX_BODY = 128 * 1024
 SECONDS = 5.0
+#: How long one answer to «which session is this hub's?» is trusted. One whole
+#: operation's budget, so an operation of several requests asks once – and no
+#: longer, because an approval waits for a person: a check made when the
+#: window opened said nothing about who held the port minutes later (R6-7).
+VERIFIED_SECONDS = SECONDS
 MAX_BINDINGS = 16
 _LABEL = re.compile(r"[A-Za-z0-9_-]{1,128}\Z")
 _DIGEST = re.compile(r"[0-9a-f]{64}\Z")
@@ -148,6 +153,10 @@ class ApprovalTransport:
     Only the fixed v1 route allowlist is accepted. No URL from a challenge,
     browser or peer controls the bearer destination. A profile/route-pin change
     invalidates this instance; callers must deliberately create a fresh one.
+    The HOST is asked too, without the bearer, which session it answers for:
+    `check` compares the local profile with itself and says nothing about who
+    holds the port, so a hub of another session on a reused one was sent this
+    participant's token (review R6-4).
     No mutation is retried, including cancellation or lost responses.
     """
     def __init__(self, profile, *, transport=None):
@@ -162,10 +171,26 @@ class ApprovalTransport:
             limits=httpx.Limits(max_connections=8, max_keepalive_connections=2),
             timeout=SECONDS, **routes.options(profile))
         self.slots = asyncio.Semaphore(8)
+        self._verified_at: float | None = None
 
     def check(self):
         if self.identity != (self.profile.session_id, self.profile.participant_id, routes.generation(self.profile)):
             raise AdapterError("The authenticated approval route changed")
+
+    async def _check_host(self):
+        """The host answers for this session, or nothing carrying the bearer is sent."""
+        at = self._verified_at
+        if at is not None and time.monotonic() - at < VERIFIED_SECONDS:
+            return
+        self._verified_at = None
+        try:
+            await check_host(self.client, self.base, self.identity[0])
+        except RuntimeError:
+            # Content-free like every failure here: neither what the host said
+            # nor whose session it is belongs in a local page.
+            raise AdapterError("The saved address does not answer as this session's hub; "
+                               "nothing was sent") from None
+        self._verified_at = time.monotonic()
 
     async def close(self):
         await self.client.aclose()
@@ -193,6 +218,8 @@ class ApprovalTransport:
                 raise AdapterError("Approval transport is busy")
             async with self.slots:
                 self.check()
+                await self._check_host()
+                self.check()  # The answer took time; the route may have changed under it.
                 async with self.client.stream(method, self.base + PREFIX + path,
                         headers=request_headers(self._token, {"Accept-Encoding": "identity", "Content-Type": "application/json"}),
                         content=encoded) as response:

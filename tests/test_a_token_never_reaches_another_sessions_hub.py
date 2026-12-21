@@ -245,3 +245,70 @@ def test_the_listener_reconnecting_to_the_old_port_refuses_before_its_bearer_goe
     asyncio.run(run(ours.url))
     asyncio.run(run(old_port(identity=None, health=None).url))     # an older hub: proceeds
     assert hub.leaked() == [] and ours.leaked() == []
+
+
+# --- the passkey approval transport (review R6-4) ---------------------------------------------
+
+def _approval(tmp_path, url):
+    from collab.client.passkey_adapter import ApprovalTransport
+    profile = _profile(tmp_path, url)
+    profile.participant_id = "p_aaaaaaaaaaaa"
+    return ApprovalTransport(profile)
+
+
+def _approval_requests(hub) -> list[bytes]:
+    return [r for r in hub.raw if b"/approval/" in r.split(b"\r\n")[0]]
+
+
+def test_the_approval_transport_sends_no_bearer_to_another_sessions_hub(tmp_path, old_port):
+    """It built its own client and compared the local profile with itself, so the token went to
+    whatever held the port: GET /approval/capabilities, with it, was the first thing sent."""
+    import asyncio
+    from collab.client.passkey_adapter import AdapterError
+    hub = old_port()
+
+    async def run():
+        transport = _approval(tmp_path, hub.url)
+        said = []
+        try:
+            for ask in (lambda: transport.ready(), lambda: transport.request("GET", "keys"),
+                        lambda: transport.request("POST", "enrol/begin", {"method": "passkey"})):
+                with pytest.raises(AdapterError) as caught:
+                    await ask()
+                said.append(str(caught.value))
+        finally:
+            await transport.close()
+        return said
+    said = asyncio.run(run())
+    assert hub.leaked() == [] and _approval_requests(hub) == [], hub.raw
+    assert any(b"/identity" in r for r in hub.raw), "the stand-in was never asked who it is"
+    assert all("nothing was sent" in line and OTHER not in line for line in said), said
+
+
+def test_an_approval_window_asks_again_after_the_wait_for_a_person(tmp_path, old_port, monkeypatch):
+    """The window stays open for minutes. A port that changed hands since it opened is caught
+    before the next operation's bearer; within one operation the question is asked once."""
+    import asyncio
+    from types import SimpleNamespace
+    from collab.client import passkey_adapter
+    hub = old_port(identity=MINE, health=MINE)
+    clock = {"now": 100.0}
+    monkeypatch.setattr(passkey_adapter, "time", SimpleNamespace(
+        monotonic=lambda: clock["now"], time=time.time))
+
+    async def run():
+        transport = _approval(tmp_path, hub.url)
+        try:
+            for _ in range(2):                              # one operation: two requests, one check
+                with pytest.raises(passkey_adapter.HubRefused):
+                    await transport.request("GET", "keys")
+            assert len(hub.leaked()) == 2                   # the right hub is given the bearer
+            assert sum(b"/identity" in r for r in hub.raw) == 1
+            hub.identity = OTHER                            # another session's hub took the port ...
+            clock["now"] += passkey_adapter.VERIFIED_SECONDS    # ... while a person was reading
+            with pytest.raises(passkey_adapter.AdapterError, match="nothing was sent"):
+                await transport.request("POST", "requests/ar_1/approve", {"receipt": "x"})
+        finally:
+            await transport.close()
+    asyncio.run(run())
+    assert len(hub.leaked()) == 2 and not any(b"/approve " in r for r in hub.raw), hub.leaked()
