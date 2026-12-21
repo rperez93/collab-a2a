@@ -465,13 +465,37 @@ def _status_key(status: Any) -> str:
                                          "tunnel_state")])
 
 
+def _moving_key(status: Any, now: float) -> tuple:
+    """What a panel draws that moves while every file and every poll stands still.
+
+    The hub's «next try in 12s» (`needs_you.outbox`) counts by the second, and
+    HEALTH falls back to THIS process's diagnostics when the daemon reports
+    none (`health._record`). Neither was in the key; both were drawn fresh only
+    because the one-second refresh used to repaint everything for nothing.
+    """
+    status = status if isinstance(status, dict) else {}
+    box = status.get("operations")
+    until = box.get("deferred_until") if isinstance(box, dict) and box.get("queued") else None
+    # Bounded above: int() of an infinity raises, and nothing guards the key.
+    left = int(until - now) if type(until) in (int, float) and now < until < 1e12 else None
+    if isinstance(status.get("diagnostics"), dict):
+        return (left,)
+    try:
+        from .. import diagnostics
+        own = diagnostics.status()
+    except Exception:  # noqa: BLE001 – as in context(): no figures, no line
+        own = {}
+    return (left, *(own.get(k) for k in ("recording", "lost", "queue_dropped", "cap_dropped", "last_error")))
+
+
 def _frame_key(tui, width: int, height: int, now: float | None) -> tuple:
     """Everything a frame is built from, cheaply. Equal keys, equal frames.
 
     The snapshot, the participant's own figures and what the polls read are
     replaced only when their content changed (`Model.refresh_side`, `_drawn`),
-    so their identity stands for their content; ages on screen move with a 30-second bucket; the scene, when it
-    is placed, moves with its frame number.
+    so their identity stands for their content; ages on screen move with a
+    30-second bucket, a countdown by the second (`_moving_key`); the scene,
+    when it is placed, moves with its frame number.
     """
     from ..config import load_config
     from .scenes import frame_tick
@@ -486,7 +510,7 @@ def _frame_key(tui, width: int, height: int, now: float | None) -> tuple:
             # identity would rebuild every frame. Four small values; the
             # station's dict is replaced only when it changed, so its id serves.
             _status_key(getattr(model, "status", None)), id(dash.station), id(dash.intakes),
-            id(dash.held_goals),
+            id(dash.held_goals), _moving_key(getattr(model, "status", None), now),
             events[-1].seq if events else None, len(events),
             repr(load_config().get("dashboard_layout")), id(dash.override), dash.prompt, dash.prompt_kind,
             model.state() if hasattr(model, "state") else "", int(now // 30),

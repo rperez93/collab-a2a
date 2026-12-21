@@ -66,7 +66,9 @@ def outbox(ctx: Context) -> str:
     if not queued:
         return ""
     until = box.get("deferred_until")
-    until = until if type(until) in (int, float) and until > ctx.now else None
+    # Bounded above: int() of an infinity raises, and this line is drawn outside
+    # the panels' own guard – it took the whole frame with it.
+    until = until if type(until) in (int, float) and ctx.now < until < 1e12 else None
     if box.get("full") is True:
         return (f"outbox full: {_plural(queued, 'request')} waiting for the hub, nothing more can be"
                 " queued · collab status")

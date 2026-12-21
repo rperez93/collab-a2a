@@ -412,6 +412,33 @@ def test_the_one_second_refresh_of_unchanged_files_builds_no_frame(tmp_path, mon
     assert "renamed-session" in _paint(viewer, 120, 40, now=now)
 
 
+def test_what_moves_by_itself_is_drawn_while_every_file_stands_still(tmp_path, monkeypatch):
+    """Catches a countdown frozen at its first figure, or a lost record never shown, on a quiet
+    session: neither was in the frame key, and only the needless one-second repaint hid it."""
+    from collab import diagnostics
+    own = {"recording": True, "lost": 0}
+    monkeypatch.setattr(diagnostics, "status", lambda: dict(own))
+    calls = _count_renders(monkeypatch)
+    now = 1_800_000_000.0                               # the start of a 30-second bucket
+    model = FakeModel(tmp_path / "me")
+    model.status = {"operations": {"queued": 2, "deferred_until": now + 12.5}}
+    viewer = T.Tui(model, view="dashboard")
+    viewer.dash.local_machine = HERE
+    assert "next try in 12s" in _paint(viewer, 400, 40, now=now)
+    _settle(viewer)
+    first = len(calls)
+    _paint(viewer, 400, 40, now=now + 0.25)
+    assert len(calls) == first, "the same second was laid out twice"
+    assert "next try in 11s" in _paint(viewer, 400, 40, now=now + 1)
+    assert "next try" not in _paint(viewer, 400, 40, now=now + 13)
+    own["lost"] = 3
+    assert "3 records lost" in _paint(viewer, 400, 40, now=now + 13)
+    for absurd in (float("inf"), float("nan"), 10 ** 400):      # json reads all three
+        model.status = {"operations": {"queued": 2, "deferred_until": absurd}}
+        viewer.dash.frame_key = ()
+        assert "next try" not in _paint(viewer, 400, 40, now=now + 13)
+
+
 def test_the_entry_point_is_tui_run_with_view_dashboard():
     """What a bare `collab` calls; `collab watch` keeps its two-pane preset."""
     import inspect
