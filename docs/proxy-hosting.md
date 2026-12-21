@@ -138,3 +138,75 @@ The other half of the same question – what it costs the host to ask its own
 public address which session answers – is 5 to 19 ms when the address is
 healthy, the five-second deadline when it is silent, and about 0.4 s of CPU an
 hour at the default interval.
+
+## Surviving a lost host: what was chosen, and what stays off
+
+Four ways for a session to outlive its host were put to the same test before
+any was built (`benchmarks/recovery_model.py`): a model of each one's rules,
+run over 5,000 seeded schedules of 60 events – splits of any shape, a timeout
+that fires whatever the host is doing, a crash at each point of a write and of
+a handoff, a restart with stale state, a competing candidate, restoration.
+Three properties were checked on every schedule. A cell is the number of
+schedules that broke it.
+
+| Design | One history | Nothing acknowledged is lost | No action runs twice |
+|---|---|---|---|
+| A standby promotes itself on a timeout; the larger term wins | 2,803 | 3,110 | 333 |
+| One asynchronous copy, promoted by an operator | 888 | 1,104 | 87 |
+| Planned handoff only – freeze, catch up, relinquish, one grant | 0 | 0 | 0 |
+| Three voting copies, majority commit, votes kept on disk | 0 | 0 | 0 |
+| *control: the same with one voting rule removed* | 527 | 523 | 27 |
+
+The last row is there to show the test can see a fault. Every row is with the
+claim described below; without it the two designs that hold still ran an
+action twice in 223 and 159 schedules.
+
+**Chosen: planned handoff.** A host hands a session to an enrolled standby
+while both are reachable, and in no other way. If the host is lost, the
+session pauses until it returns or its owner restores it; nothing is promoted
+because a clock ran out. In the model no schedule ended with a session nobody
+could write to once every machine was back.
+
+**Off, and staying off: automatic promotion.** The three-copy design passed
+the model, and a model is not the proof the plan asks for. It needs three
+independent machines – several agents on one machine count once – a replica
+stream that does not exist, and an implementation held to the same three
+properties against the real store; and each write would then cost a round
+trip to another machine (the table in the section above). Until that is
+shown, no setting turns it on. The asynchronous copy is offered, if ever, only
+as what it is: a way to start a *separate* session from the last state that
+arrived, with the missing tail said.
+
+**How a write without authority is stopped.** The hub writes from more than
+forty places in ten modules; a check at each would be forgotten at the next.
+So the rule is held by the database:
+
+- One row in the session's own file says which term this file belongs to and
+  whether it is `active`, `frozen` or `relinquished`, with the one grant a
+  relinquished host has issued. It lives in the same file as the data, so a
+  restored copy carries its own fence.
+- A trigger on every shared table refuses any insert, update or delete unless
+  that row says `active`. It covers the routes, the background jobs – the
+  timeline, retention, the reaper – and whatever is written later; a test
+  must list the tables from the database itself so a new one cannot arrive
+  unfenced. Measured: 0.6 to 1.1 µs a row, against a commit of about 2 ms.
+- A hub reads that row before it serves, before it publishes a tunnel and
+  before a listener revives it. A relinquished host does none of those: it
+  delivers its grant to the one machine named in it, answers which session
+  and term it was, and rejoins as a participant.
+- Every client already asks an address which session answers before a token
+  leaves; the same answer carries the term. A client keeps the highest term
+  it has verified and neither sends to nor believes a lower one.
+
+**How an action is stopped from running twice.** An action outside the hub –
+starting an agent, typing a goal or a wake line, carrying out an approved
+request – is recorded as *about to run, under this term* before it runs, by
+the machine that runs it; the station's launch journal does this today. One
+that is claimed and not recorded done is never run again by anybody: it is
+«uncertain», and its receiver or a person settles it. On a change of host,
+approvals and permits not yet used are void, used ones stay used, and what
+the old host had accepted but not handed over comes back as proposals.
+
+What the model leaves out: it exchanges whole messages between machines that
+can reach each other, so a crash falls between steps and never inside one;
+it has no disk that lies about a write; and it is the rules, not the code.
