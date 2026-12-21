@@ -419,7 +419,9 @@ async def test_a_feed_that_drops_for_a_moment_is_still_presence_and_one_that_sta
 
 def test_listing_disputes_stays_cheap_with_many_open(world):
     """One roster for the whole list, not one per dispute. Measured
-    2026-12-21: 21 ms of CPU for 801 open disputes and five members."""
+    2026-12-21: 16–20 ms of CPU for 800 open disputes and five members. This
+    THREAD's CPU: the process's counts the test hub's other threads too, and
+    once read 276 ms."""
     import time
     with world.store._lock:
         db = world.store._db
@@ -429,9 +431,9 @@ def test_listing_disputes_stays_cheap_with_many_open(world):
                        [(f"pr_{n:012x}", world.goal, world.id("ann"), world.id("bob"), payload)
                         for n in range(800)])
         db.commit()
-    began = time.process_time()
+    began = time.thread_time()
     listed = decisions.readable(world.store, world.id("ann"))
-    spent = time.process_time() - began
+    spent = time.thread_time() - began
     assert len(listed) == decisions.MAX_LISTED
     print(f"{spent * 1000:.1f} ms for 801 open disputes")
-    assert spent < 0.25
+    assert spent < 0.15

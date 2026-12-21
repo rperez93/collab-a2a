@@ -30,8 +30,9 @@ session today (their contract `Spec`), so the audience part is «session».
   raises ONE recovery, however many reviewers noticed.
 * `review.resolve` — THE END of an issue: by its handler, by the subject's
   confirmed reviewer, or by anybody once the handler was removed or is the
-  participant it is about; never by that participant, or reporting one's own
-  stall first would be a way to end it. A goal that is cancelled or verified ends
+  participant it is about. That participant ends it only as a confirmed
+  self-review; otherwise reporting one's own stall first would be a way to
+  end it. A goal that is cancelled or verified ends
   its own (`end_subject`). Until 2026-12-21 nothing ended one, so ten thousand
   distinct conditions closed the table for the life of the session (R6-11).
 
@@ -55,13 +56,19 @@ reviewer is its tie-breaker, by `decisions`' own rule. Anything else – a
 machine, a chat thread, a goal nobody holds – has no reviewer the hub can
 name, and anybody may follow up on it.
 
-THE REVIEWER CONFIRMS ITSELF: sent by anybody else, an assignment could name a
-reviewer whose loop has just stopped and hold everybody else's follow-ups back.
+ANY MEMBER MAY SEND A CORRECT ASSIGNMENT: the rule decides, not the sender.
+
+PRESENCE IS NOT IN THE ROSTER GENERATION, so a daemon that computed from the
+current one can still name a reviewer that has just left, or miss one that has
+just come back. That refusal is `presence_changed` and says who is selected
+now, so the daemon need not guess; `not_selected` is for one no presence would
+select.
 
 A SELF-REVIEW HOLDS NOBODY BACK. A machine's one reviewer watches itself, and
 that must never be what keeps others from asking about it (R6-13): its subject
 stays open to anyone's follow-up, an issue it found or asked itself about can
-be taken over and asked again, and it cannot end an issue about itself.
+be taken over and asked again, and one it ended itself anybody else can open
+again on the same evidence.
 
 WHAT THE HUB TAKES ON TRUST: the machine a participant says it is on, and
 that a daemon that says it reviews does.
@@ -149,14 +156,21 @@ def about(db: sqlite3.Connection, subject: str) -> str:
     return (task["owner_id"] if task is not None else None) or subject
 
 
+def _confirmed(db: sqlite3.Connection, who: str) -> str | None:
+    """The reviewer confirmed for a participant, itself included, if it is
+    still a member."""
+    row = db.execute("SELECT r.reviewer_id FROM review_assignments r JOIN participants p"
+                     " ON p.id = r.reviewer_id WHERE r.subject=? AND p.revoked=0",
+                     (who,)).fetchone()
+    return row["reviewer_id"] if row is not None else None
+
+
 def current_reviewer(db: sqlite3.Connection, subject: str) -> str | None:
     """The confirmed reviewer of whoever `subject` is about, if there is one,
     it is still a member, and it is somebody else (see the module)."""
     who = about(db, subject)
-    row = db.execute("SELECT r.reviewer_id FROM review_assignments r JOIN participants p"
-                     " ON p.id = r.reviewer_id WHERE r.subject=? AND p.revoked=0",
-                     (who,)).fetchone()
-    return row["reviewer_id"] if row is not None and row["reviewer_id"] != who else None
+    reviewer = _confirmed(db, who)
+    return reviewer if reviewer != who else None
 
 
 class Seat(NamedTuple):
@@ -196,11 +210,13 @@ def seats(db: sqlite3.Connection, now: float,
     return out
 
 
-def rule_for(db: sqlite3.Connection, subject: str, policy: Any, now: float,
-             presence: Callable[[str], bool | None] | None = None) -> review_rule.Assignment:
-    """What the shared rule says of `subject` on the roster as it is now."""
-    members = [review_rule.Member(pid, seat.machine, seat.reads and seat.periodic and seat.present)
-               for pid, seat in seats(db, now, presence).items()]
+def rule_for(roster: dict[str, Seat], subject: str, policy: Any,
+             only: str | None = None) -> review_rule.Assignment:
+    """What the shared rule says of `subject` on this roster (`seats`); with
+    `only`, what it would say if that one alone were present."""
+    members = [review_rule.Member(pid, seat.machine, seat.reads and seat.periodic and
+                                  (seat.present if only is None else pid == only))
+               for pid, seat in roster.items()]
     return review_rule.reviewer_of(subject, members, mode=policy.mode,
                                    orchestrator=policy.orchestrator_id)
 
@@ -217,7 +233,7 @@ def assign(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: floa
     refused: a partitioned client may keep checking locally, but cannot claim
     new shared follow-ups.
 
-    ONLY WHOM THE RULE SELECTS (`rule_for`), and only from itself; on a dispute,
+    ONLY WHOM THE RULE SELECTS (`rule_for`), whoever sends it; on a dispute, only
     the tie-breaker (R3.5). The answer carries `coverage` — how the rule came to
     it: local, self-review or cross-machine — so a reader can show that a
     participant watches itself, which is never an independent review."""
@@ -239,16 +255,22 @@ def assign(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: floa
         coverage = "tie-breaker"
     else:
         subject = about(db, subject)
-        found = rule_for(db, subject, policy, now, presence)
+        roster = seats(db, now, presence)
+        found = rule_for(roster, subject, policy)
         choice, coverage = found.reviewer, found.kind
         if coverage == review_rule.UNCOVERED:
             raise Refused(409, "uncovered",
                           f"nobody reviews {subject}: it is not a participant here, or no daemon "
                           "that could review it is running its review loop")
+        if reviewer not in (choice, subject) and \
+                rule_for(roster, subject, policy, only=reviewer).reviewer == reviewer:
+            refusal = Refused(409, "presence_changed",
+                              f"{choice} is selected for {subject} now: who is present has changed, "
+                              "which does not move the roster generation; read it again and resend")
+            refusal.detail["selected"] = choice
+            raise refusal
     if reviewer != choice:
         raise Refused(403, "not_selected", f"{reviewer} is not the one selected for {subject}")
-    if issuer_id != reviewer:
-        raise Refused(403, "reviewer_confirms", "the reviewer selected confirms itself")
     held = db.execute("SELECT reviewer_id, generation, coverage FROM review_assignments"
                       " WHERE subject=?", (subject,)).fetchone()
     same = held is not None and held["reviewer_id"] == reviewer
@@ -316,16 +338,20 @@ def resolve(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: flo
                         (row["handler_id"],)).fetchone()
     gone = holder is None or holder["revoked"]
     who = about(db, subject)
-    if issuer_id == who or not (gone or row["handler_id"] == who or
-                                issuer_id in (row["handler_id"], current_reviewer(db, subject))):
+    may = (_confirmed(db, who) == who if issuer_id == who else
+           gone or row["handler_id"] == who or
+           issuer_id in (row["handler_id"], current_reviewer(db, subject)))
+    if not may:
         raise Refused(403, "not_reviewer",
-                      f"{subject}/{condition} is resolved by its handler or its reviewer, and "
-                      "never by the one it is about")
-    db.execute("UPDATE issues SET state='resolved', at=? WHERE rowid=(SELECT rowid FROM issues WHERE"
-               " audience='session' AND family=? AND subject=? AND condition=?)",
-               (now, row["family"], subject, condition))
+                      f"{subject}/{condition} is resolved by its handler or its reviewer; by the "
+                      "one it is about only as a confirmed self-review")
+    # Its handler from here on is WHO ENDED IT: one ended by the participant it
+    # is about can be opened again by somebody else.
+    db.execute("UPDATE issues SET state='resolved', at=?, handler_id=? WHERE rowid=(SELECT rowid FROM"
+               " issues WHERE audience='session' AND family=? AND subject=? AND condition=?)",
+               (now, issuer_id, row["family"], subject, condition))
     _trim_resolved(db, "session")
-    return {"result": "resolved", **said}
+    return {"result": "resolved", "generation": said["generation"], "handler": issuer_id}
 
 
 def _family(kind: str) -> str:
@@ -358,7 +384,10 @@ def apply(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float
         raise Refused(409, "stale_evidence",
                       f"{subject}/{condition} is at evidence revision {row['evidence_revision']}, "
                       f"not {evidence}")
-    if row is None or evidence > int(row["evidence_revision"]):
+    who = about(db, subject)
+    # What the one it is about did with it holds nobody else back: see the module.
+    own = row is not None and row["handler_id"] == who and issuer_id != who
+    if row is None or evidence > int(row["evidence_revision"]) or (own and row["state"] != "open"):
         # A NEW KEY. It takes the place of the condition's older one, BEFORE
         # the cap is asked: replacing an open issue adds none, and asked first
         # the cap refused new evidence on an issue already open (R6-11).
@@ -384,9 +413,6 @@ def apply(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float
         # THE SAME OBSERVATION from another reviewer, or again: one finding.
         return {"result": "coalesced", "generation": int(row["generation"]),
                 "handler": row["handler_id"]}
-    # Whoever the issue is about holds it against nobody: see the module.
-    who = about(db, subject)
-    own = row["handler_id"] == who and issuer_id != who
     if row["asked"] and not own:
         raise Refused(409, "already_asked",
                       f"{subject} was already asked about {condition} at evidence revision "
