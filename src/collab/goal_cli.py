@@ -93,6 +93,18 @@ def add_parser(sub: Any, add_session_flag: Any, func: Any) -> None:
                                                " given to somebody else")
     release.add_argument("goal_id", metavar="ID")
     release.add_argument("--reason", default="", metavar="TEXT")
+    # A GOAL CHANGES HANDS HERE. `goal.revise` naming a new holder and nothing
+    # else existed only as an operation: the hub accepted it, the new holder's
+    # daemon typed it, and no command sent it – so a goal whose holder had
+    # released it, or had been removed, stayed with nobody unless somebody
+    # wrote the operation by hand (found by the daemon lane, 6e). The goal
+    # itself is not touched: a change to WHAT is done still starts from a
+    # request.
+    give = g_sub.add_parser("give", help="give a goal, unchanged, to somebody else – after its"
+                                         " holder released it or left")
+    give.add_argument("goal_id", metavar="ID")
+    give.add_argument("--to", required=True, metavar="NAME", help="who holds it from now on")
+    give.add_argument("--reason", default="", metavar="TEXT")
     # The holder's answer about a goal THIS machine holds as «uncertain»: a
     # delivery that may or may not have typed something. Nothing types such a
     # goal again by itself – it may already be in the agent's thread, and only
@@ -108,9 +120,9 @@ def add_parser(sub: Any, add_session_flag: Any, func: Any) -> None:
         p.add_argument("goal_id", metavar="ID")
         p.add_argument("--revision", type=int, default=None, metavar="N",
                        help="the revision, when more than one is held (default: the newest)")
-    for p in (put, cancel, verify, progress, complete, release, retype, received):
+    for p in (put, cancel, verify, progress, complete, release, give, retype, received):
         p.add_argument("--json", action="store_true", help="print the answer as JSON")
-    for p in (g, show, put, cancel, verify, progress, complete, release, retype, received):
+    for p in (g, show, put, cancel, verify, progress, complete, release, give, retype, received):
         add_session_flag(p)
     g.set_defaults(func=func)
 
@@ -170,6 +182,16 @@ def run(args: Any, profile: Any) -> int:
                 notes.append(note)
             elif action in REPORTS:
                 op = _report(hub, args, profile, names, notes)
+            elif action == "give":
+                goal = hub.goal(args.goal_id)
+                target, note = _target(hub, args.to, names)
+                notes.append(note)
+                # ONLY the holder and, at most, a reason: that is the shape
+                # the hub takes without a new request (`policy.py`, «a
+                # reassignment is not a change of what is done»).
+                op = _op("goal.revise", {"goal_id": goal["id"],
+                                         **({"reason": args.reason} if args.reason else {})},
+                         target=target, expected_revision=goal["revision"])
             else:
                 goal = hub.goal(args.goal_id)
                 op = _op("goal.cancel", {"goal_id": goal["id"],
@@ -261,6 +283,8 @@ NEXT = {
     "nothing_held": "{goal} is not yours to release – `collab goal show {goal}` says who holds it",
     "nothing_reported": "{goal} has no report to verify yet – its holder reports it with "
                         "`collab goal complete {goal} --pr N`",
+    "not_released": "{goal} is still held – its holder lets it go with "
+                    "`collab goal release {goal}`, and then it can be given",
     "unknown_goal": "no goal {goal} that you can read – `collab goal show` lists the current one",
     "late_evidence_full": "{goal} already keeps all the late results it can",
     # The intake gate's refusals at `goal set`. None names a goal – there is
@@ -363,28 +387,32 @@ def _from_intake(hub, args: Any, names: dict[str, str]) -> dict[str, Any]:
     extra: dict[str, Any] = {"intake": {"id": intake["id"], "revision": intake["revision"]}}
     note = ""
     if args.to:
-        ids = [pid for pid, name in names.items() if name == args.to]
-        if len(ids) != 1:
-            raise _Said(f"no participant called {args.to!r} in this session")
-        extra["target"] = {"participant": ids[0]}
-        # THE THREAD BOUND NOW, not whichever is bound when the goal lands.
-        # Addressed to the participant only, a goal issued to an agent that
-        # was replaced before it arrived went to the replacement — work handed
-        # to a process nobody chose. With the handle and generation published
-        # at issue time, the holder's daemon refuses a goal for a generation
-        # it no longer has (`stale_target`) and reports it.
-        bound = _binding(hub, ids[0])
-        if bound:
-            extra["target"].update({"thread": bound["handle"], "generation": bound["generation"]})
-            note = (f"addressed to {args.to}'s bound thread (generation {bound['generation']}): "
-                    "if that agent is replaced before it arrives, it is refused, not handed on")
-        else:
-            note = (f"{args.to} publishes no bound thread (an agent following by `collab listen`, "
-                    "or a wake not armed): addressed to the participant, it goes to whatever "
-                    f"{args.to} has bound when it arrives")
+        extra["target"], note = _target(hub, args.to, names)
     # THE BRIEF, UNCHANGED: every field the request settled, nothing added.
     op = _op("goal.set", dict(intake["brief"]), **extra)
     return op, note
+
+
+def _target(hub, name: str, names: dict[str, str]) -> tuple[dict[str, Any], str]:
+    """The target for a goal that is to be `name`'s, and what to say about it."""
+    ids = [pid for pid, known in names.items() if known == name]
+    if len(ids) != 1:
+        raise _Said(f"no participant called {name!r} in this session")
+    target: dict[str, Any] = {"participant": ids[0]}
+    # THE THREAD BOUND NOW, not whichever is bound when the goal lands.
+    # Addressed to the participant only, a goal issued to an agent that
+    # was replaced before it arrived went to the replacement — work handed
+    # to a process nobody chose. With the handle and generation published
+    # at issue time, the holder's daemon refuses a goal for a generation
+    # it no longer has (`stale_target`) and reports it.
+    bound = _binding(hub, ids[0])
+    if bound:
+        target.update({"thread": bound["handle"], "generation": bound["generation"]})
+        return target, (f"addressed to {name}'s bound thread (generation {bound['generation']}): "
+                        "if that agent is replaced before it arrives, it is refused, not handed on")
+    return target, (f"{name} publishes no bound thread (an agent following by `collab listen`, "
+                    "or a wake not armed): addressed to the participant, it goes to whatever "
+                    f"{name} has bound when it arrives")
 
 
 def _binding(hub, participant_id: str) -> dict[str, Any] | None:
@@ -496,6 +524,11 @@ def _said(op: dict[str, Any], done: dict[str, Any]) -> str:
                 "already_paused": "the session was already paused",
                 "already_running": "the session was not paused"}.get(
                     result, result) + f" (policy revision {done.get('policy_revision', '?')})"
+    if (op["kind"] == "goal.revise" and result == "committed" and "target" in op
+            and set(op["body"]) <= {"goal_id", "reason"}):
+        return (f"{goal}: given on, unchanged, as revision {done.get('revision', '?')} – its new "
+                "holder's daemon types it into their thread; `collab goal show "
+                f"{goal}` says when it arrived")
     if result == "dispute":
         return (f"{goal}: not applied – it would put back an earlier version without new "
                 f"evidence; kept aside as {done.get('proposal_id')}. Send it again with "

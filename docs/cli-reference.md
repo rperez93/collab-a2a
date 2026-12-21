@@ -606,10 +606,10 @@ options:
 
 ```text
 usage: collab goal [-h] [--session SESSION]
-                   {show,set,cancel,verify,progress,complete,release,retype,received} ...
+                   {show,set,cancel,verify,progress,complete,release,give,retype,received} ...
 
 positional arguments:
-  {show,set,cancel,verify,progress,complete,release,retype,received}
+  {show,set,cancel,verify,progress,complete,release,give,retype,received}
     show                the current goal, or the one named
     set                 commit the goal a READY request settled, unchanged
     cancel              cancel a goal; work under way is reconciled, not
@@ -620,6 +620,8 @@ positional arguments:
                         someone else verifies it
     release             the goal's holder: let it go, so it can be given to
                         somebody else
+    give                give a goal, unchanged, to somebody else – after its
+                        holder released it or left
     retype              a goal held here as uncertain never reached you: type
                         it again
     received            a goal held here as uncertain did reach you: stop
@@ -739,6 +741,24 @@ positional arguments:
 
 options:
   -h, --help         show this help message and exit
+  --reason TEXT
+  --json             print the answer as JSON
+  --session SESSION  act on this session id instead of the current one
+```
+
+## goal give
+
+```text
+usage: collab goal give [-h] --to NAME [--reason TEXT] [--json]
+                        [--session SESSION]
+                        ID
+
+positional arguments:
+  ID
+
+options:
+  -h, --help         show this help message and exit
+  --to NAME          who holds it from now on
   --reason TEXT
   --json             print the answer as JSON
   --session SESSION  act on this session id instead of the current one

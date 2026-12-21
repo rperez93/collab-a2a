@@ -80,7 +80,9 @@ collab goal verify G_ID --result verified --note 'ran it'  # not by whoever repo
     `collab goal complete G_ID --pr <number> --commit <sha>`. Someone else
     verifies it; never verify your own;
   - if you cannot finish it, hand it back:
-    `collab goal release G_ID --reason "<why>"`;
+    `collab goal release G_ID --reason "<why>"`; whoever plans can then give
+    it on, unchanged, with `collab goal give G_ID --to NAME` – which is
+    refused while somebody still holds it;
   - `collab goal show G_ID` has its objective, checks and revision at any
     time. A report against a revision that has moved is refused: show the
     goal again and report on the new revision.

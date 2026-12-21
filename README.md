@@ -191,7 +191,9 @@ here yet is said at the end.
   progress ID blocked --note "…"`, `collab goal complete ID --pr 239 --commit
   SHA` (a pull request URL is recorded as its number), `collab goal release
   ID` – and `collab goal verify` closes a reported goal, by somebody other
-  than whoever reported it. A `blocked` report is always written to the log.
+  than whoever reported it. A goal its holder has released, or whose holder
+  left the session, is handed on unchanged with `collab goal give ID --to
+  NAME`; one that is still held is not taken from its holder. A `blocked` report is always written to the log.
   A goal for an agent that only follows by `collab listen` cannot be typed
   anywhere: it is reported «unsupported» and the agent is pointed at `collab
   goal show`. One session goal at a time; a

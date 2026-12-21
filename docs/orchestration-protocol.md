@@ -375,6 +375,8 @@ The agent holding a goal reports on it with three commands. They refuse anyone w
 
 A former holder's report is kept as evidence and does not change the goal. All three take `--json`.
 
+`collab goal give ID --to NAME [--reason TEXT]` hands a goal to another participant, unchanged. It sends a `goal.revise` that names the new holder and nothing else of the goal, which is the one revision accepted without a new request. The hub refuses it with `not_released` while the current holder still has the goal: a goal changes hands after its holder releases it or is removed from the session, never on silence. The new holder's daemon types it into their thread once.
+
 ### Pausing the session
 
 `assignments.pause` and `assignments.resume` (`body.reason`) write a **new** session-policy revision with `paused` set:
