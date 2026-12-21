@@ -268,7 +268,8 @@ def test_the_event_says_what_happened_live_and_on_replay(client, session, team):
 def test_a_target_audience_kind_reaches_only_its_two_parties(client, session, team):
     """`goal.ack` is declared audience=target: the goal's issuer and the target
     that acknowledged it. Not the room — live, replay or history."""
-    assert {k for k in schema.ENABLED if schema.KINDS[k].audience == "target"} == {"goal.ack"}, \
+    assert {k for k in schema.ENABLED if schema.KINDS[k].audience == "target"} == \
+        {"goal.ack", "budget.reserve", "budget.settle", "budget.release"}, \
         "a new target-audience kind needs its own test here"
     hub = session["app"].state.hub
     outsider = client.portal.call(hub.subscribe, team["dave"]["id"])
@@ -288,6 +289,36 @@ def test_a_target_audience_kind_reaches_only_its_two_parties(client, session, te
             acks = [e for e in events if e["kind"] == KIND_OP
                     and e["body"]["op"]["kind"] == "goal.ack"]
             assert bool(acks) is sees, (who, route)
+
+
+def test_a_reasoning_budget_is_its_holders_business_alone(client, session, team):
+    """The budget kinds are declared audience=target and name no target: what
+    a participant reserves, settles or releases, and against which account,
+    reaches itself and nobody else — live, on replay, in history, on the feed."""
+    hub = session["app"].state.hub
+    outsider = client.portal.call(hub.subscribe, team["dave"]["id"])
+    holder = client.portal.call(hub.subscribe, team["bob"]["id"])
+    for q in (outsider.queue, holder.queue):
+        while not q.empty():
+            q.get_nowait()
+    for request in ("rq_1", "rq_2"):
+        _outcome(_send(client, team["bob"], _op("budget.reserve", {
+            "request_id": request, "account": "bobs-label", "reason": "review.finding",
+            "input_tokens": 10, "output_tokens": 10})))
+    _outcome(_send(client, team["bob"], _op("budget.settle", {"request_id": "rq_1"})))
+    _outcome(_send(client, team["bob"], _op("budget.release", {"request_id": "rq_2"})))
+    assert outsider.queue.empty(), "the room heard what one participant may spend"
+    assert holder.queue.qsize() == 4
+    kinds = ["budget.reserve", "budget.reserve", "budget.settle", "budget.release"]
+    for who, sees in (("dave", []), ("bob", kinds)):
+        for route in ("/ext/collab/v1/history", "/ext/collab/v1/replay?after=0",
+                      "/ext/collab/v1/ops/feed?after=0"):
+            answer = client.get(route, headers=_headers(team[who]["token"]))
+            assert answer.status_code == 200, answer.text
+            assert ("bobs-label" in answer.text) is bool(sees), (who, route)
+            if "events" in answer.json():
+                assert [e["body"]["op"]["kind"] for e in answer.json()["events"] if e["kind"] == KIND_OP
+                        and e["body"]["op"]["kind"].startswith("budget.")] == sees, (who, route)
 
 
 def test_a_goal_for_someone_who_cannot_receive_it_is_refused(client, session, team):
