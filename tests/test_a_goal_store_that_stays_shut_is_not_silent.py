@@ -1,0 +1,186 @@
+"""6c (r4 C3, C4, C5): goals in a store that cannot be read are said, and to whoever gave them.
+
+A store that stayed unreadable – its permissions, a missing column – was said
+once a daemon and then passed over at every beat. A damaged one with a bad page
+was set aside with «none was reported». Either way the issuers went on reading
+«stored». Which goals they are is no longer on this machine: the inbox has
+their ids, and the hub knows which still wait.
+"""
+from __future__ import annotations
+
+import logging
+import os
+import sqlite3
+import threading
+import time
+
+import pytest
+
+from collab.client import daemon as d
+from collab.client import goal_delivery
+from test_a_goal_store_is_set_aside_only_when_provably_damaged import (  # noqa: F401  (fixtures)
+    _store, daemon, profile, stopped)
+from whole_daemon import World, until
+
+
+@pytest.fixture
+def world(live_server, tmp_path):
+    return World(live_server, tmp_path / "cal")
+
+
+def _stage(world, goal):
+    with world.store._lock:
+        return world.store._db.execute("SELECT stage FROM goals WHERE goal_id=?",
+                                       (goal,)).fetchone()[0]
+
+
+def _said(world, goal):
+    """What the holder reported on the goal, as the log keeps it."""
+    import json
+    with world.store._lock:
+        rows = world.store._db.execute("SELECT payload FROM events WHERE kind='op'").fetchall()
+    ops = [((json.loads(r[0]).get("body") or {}).get("op") or {}) for r in rows]
+    return [o["body"]["note"] for o in ops if o.get("kind") == "goal.progress"
+            and o["body"]["goal_id"] == goal and o["body"]["stage"] == "stopped"]
+
+
+def _no_permission(path):
+    path.chmod(0)
+    return lambda: path.chmod(0o600)
+
+
+def _missing_column(path):
+    with sqlite3.connect(path) as db:
+        db.execute("ALTER TABLE goals RENAME COLUMN state TO status")
+
+    def back():
+        with sqlite3.connect(path) as db:
+            db.execute("ALTER TABLE goals RENAME COLUMN status TO state")
+    return back
+
+
+@pytest.mark.parametrize("shut", [_no_permission, _missing_column], ids=["permissions", "a column"])
+def test_the_goals_of_a_store_that_stays_shut_are_reported_and_kept(world, monkeypatch, shut):
+    """Said to the issuers after the bound and once; put right, the goal is
+    still there to be typed."""
+    if shut is _no_permission and os.geteuid() == 0:
+        pytest.skip("root reads a file whatever its permissions")
+    monkeypatch.setattr(d.Daemon, "STORE_SHUT_SECONDS", 4.0)
+    path = goal_delivery.Deliveries(world.profile.dir).path
+
+    def meanwhile(daemon):
+        goal, begun = world.goal("one"), world.goal("already with its agent")
+        until(lambda: _stage(world, goal) == _stage(world, begun) == "stored", "both held")
+        world.op("cal", "goal.progress", {"goal_id": begun, "revision": 1, "stage": "started"})
+        back = shut(path)
+        try:
+            until(lambda: _stage(world, goal) == "stopped", "the issuer told", 40)
+            time.sleep(2 * d.STATUS_HEARTBEAT)
+        finally:
+            back()
+        until(lambda: daemon._goals_shut_since is None, "the spell over", 15)
+        assert len(_said(world, goal)) == 1
+        assert _said(world, goal)[0].startswith("store_unreadable: ")
+        assert _stage(world, begun) == "started" and _said(world, begun) == [], "a goal under way"
+        assert world.noted(goal)["state"] == "pending"
+
+    world.run(meanwhile, 60)
+
+
+def test_the_goals_of_a_damaged_store_are_reported_though_it_will_not_read(world):
+    path = goal_delivery.Deliveries(world.profile.dir).path
+
+    def meanwhile(daemon):
+        goal = world.goal("one")
+        until(lambda: _stage(world, goal) == "stored", "the goal held")
+        path.write_bytes(path.read_bytes()[:4096] + b"\xff" * 20000)
+        until(lambda: _stage(world, goal) == "stopped", "the issuer told", 30)
+        assert _said(world, goal)[0].startswith("store_damaged: ")
+        after = world.goal("two")                 # and the fresh store is not reported on
+        until(lambda: _stage(world, after) == "stored", "the next goal held")
+        time.sleep(d.STATUS_HEARTBEAT * 2)
+        assert _said(world, after) == []
+
+    world.run(meanwhile, 60)
+
+
+def test_a_spell_is_said_again_and_not_at_every_beat(daemon, caplog, monkeypatch):
+    clock = [1000.0]
+    monkeypatch.setattr(d.time, "monotonic", lambda: clock[0])
+    fault = sqlite3.OperationalError("unable to open database file")
+    with caplog.at_level(logging.WARNING, logger="collab"):
+        for _ in range(2 * 3600 // 3):
+            daemon._set_aside_goal_store(fault)
+            clock[0] += 3
+    lines = [r.getMessage() for r in caplog.records]
+    assert sum("goal delivery skipped" in ln for ln in lines) == 1
+    assert sum("goals are not being delivered" in ln for ln in lines) == 2, lines
+    assert daemon._goals_to_account[0] == "store_unreadable"
+    daemon._goal_store_answered()
+    assert daemon._goals_to_account is None and daemon._goals_shut_since is None
+
+
+def test_two_threads_that_find_the_damage_set_one_store_aside(daemon, profile, stopped, monkeypatch):
+    """C5: the note's thread and the beat's both saw the damage; the second moved
+    the fresh store the first had made room for, and its goal with it."""
+    box = _store(profile, ("g_1", "pending"))
+    box.path.write_bytes(b"this is not a database" * 100)
+    fault = sqlite3.DatabaseError("file is not a database")
+    real, both = goal_delivery.provably_corrupt, threading.Barrier(2)
+
+    def slow(exc, path):
+        found = real(exc, path)
+        try:
+            both.wait(0.5)                  # both have looked, where both may
+        except threading.BrokenBarrierError:
+            pass
+        return found
+
+    calls = []
+
+    def fresh_goal(root):
+        calls.append(root)
+        aside = aside_of(root)
+        goal_delivery.Deliveries(root).note(
+            goal_id="g_new", revision=1, handle="th", generation=1, seq=9, issuer="p", intake={},
+            objective="", checks=[])
+        return aside
+
+    aside_of = goal_delivery.set_aside
+    monkeypatch.setattr(goal_delivery, "provably_corrupt", slow)
+    monkeypatch.setattr(goal_delivery, "set_aside", fresh_goal)
+    threads = [threading.Thread(target=daemon._set_aside_goal_store, args=(fault,)) for _ in range(2)]
+    [t.start() for t in threads], [t.join() for t in threads]
+    assert len(calls) == 1, "set aside twice: the second time, the fresh store"
+    assert box.get("g_new", 1) is not None
+
+
+def test_a_sidecar_that_will_not_move_leaves_the_store_where_it_was(profile, monkeypatch):
+    """Moved without its journal, the fresh store at the old path would have the
+    damaged one's pages rolled into it."""
+    from pathlib import Path
+    box = _store(profile, ("g_1", "pending"))
+    for suffix in ("-journal", "-wal"):
+        Path(f"{box.path}{suffix}").write_bytes(b"x")
+    real = Path.replace
+
+    def replace(self, target):
+        if self.name.endswith("-wal"):
+            raise PermissionError("no")
+        return real(self, target)
+
+    monkeypatch.setattr(Path, "replace", replace)
+    monkeypatch.setattr(goal_delivery, "_salvage", lambda path: ([], False))
+    before = sorted(p.name for p in box.path.parent.glob("goal-deliveries.db*"))
+    with pytest.raises(PermissionError):
+        goal_delivery.set_aside(profile.dir)
+    assert sorted(p.name for p in box.path.parent.glob("goal-deliveries.db*")) == before
+
+
+def test_two_stores_set_aside_in_one_second_are_both_kept(profile, monkeypatch):
+    monkeypatch.setattr(goal_delivery.time, "time", lambda: 1000.0)
+    names = set()
+    for goal in ("g_1", "g_2"):
+        _store(profile, (goal, "pending"))
+        names.add(goal_delivery.set_aside(profile.dir)[0])
+    assert len(names) == 2

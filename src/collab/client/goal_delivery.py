@@ -449,6 +449,11 @@ class Deliveries:
                            (self._ended(db, *row), time.time(), *row))
             return rows
 
+    def keys(self) -> set[tuple[str, int]]:
+        """Every (goal_id, revision) with a row here."""
+        with self._db() as db:
+            return {(str(r[0]), int(r[1])) for r in db.execute("SELECT goal_id, revision FROM goals")}
+
     def get(self, goal_id: str, revision: int) -> dict[str, Any] | None:
         with self._db() as db:
             row = db.execute(f"{_WITH_OP} WHERE g.goal_id=? AND g.revision=?",
@@ -472,6 +477,53 @@ HELD = ("pending", "typing", "uncertain", "held")
 
 #: The class a set-aside goal is reported stopped under.
 STORE_DAMAGED = "store_damaged"
+#: And one in a store that stays shut: its permissions, a missing column.
+STORE_UNREADABLE = "store_unreadable"
+
+#: Goals asked of the hub when this machine's own record of them cannot be
+#: read, newest first: each is one bounded GET on a worker thread. One agent
+#: holds a handful of goals; fifty is that with room, not a history.
+ACCOUNT_FOR = 50
+
+
+def unaccounted(profile: Any, events: list[Any], known: set[tuple[str, int]]) -> list[dict[str, Any]]:
+    """The goals given to this participant that never reached its thread, when
+    the store that would say so cannot be read: (goal_id, revision) rows.
+
+    WHICH GOALS, FROM THE INBOX, every goal event being in it; WHETHER THEY
+    STILL WAIT, FROM THE HUB, which has the word this machine has lost: held by
+    us, open, and gone no further than `stored`. A goal the hub has as
+    submitted or started is with its agent and is left alone. `known` rows are
+    in a store that reads. Raises `HubError` when the hub does not answer –
+    nothing is then known, and nothing said. Blocking: a thread.
+    """
+    from ..routes import options
+    from .hub_client import AnswerTooLarge, HubClient, MalformedAnswer, OpRefused
+    me = str(getattr(profile, "participant_id", "") or "")
+    ids: dict[str, None] = {}
+    for env in reversed(events):
+        body = env.body if isinstance(env.body, dict) else {}
+        op = body.get("op") if isinstance(body.get("op"), dict) else {}
+        target = op.get("target") if isinstance(op.get("target"), dict) else {}
+        outcome = body.get("outcome") if isinstance(body.get("outcome"), dict) else {}
+        if op.get("kind") in ("goal.set", "goal.revise") and me and target.get("participant") == me \
+                and outcome.get("result") == "committed" and outcome.get("goal_id"):
+            ids[str(outcome["goal_id"])] = None
+    out = []
+    with HubClient(profile.url, profile.token, session=getattr(profile, "session_id", ""),
+                   **options(profile)) as hub:
+        for goal_id in list(ids)[:ACCOUNT_FOR]:
+            try:
+                record = hub.goal(goal_id)
+            except (OpRefused, AnswerTooLarge, MalformedAnswer):
+                continue                    # not ours to read, or never readable
+            revision = record.get("revision")
+            if type(revision) is int and (goal_id, revision) not in known \
+                    and record.get("state") == "active" and holds(record, me) \
+                    and record.get("stage") in ("", "stored", None) \
+                    and isinstance(record.get("intake"), dict):
+                out.append({"goal_id": goal_id, "revision": revision})
+    return out
 
 
 def provably_corrupt(exc: BaseException, path: Path) -> bool:
@@ -531,14 +583,29 @@ def set_aside(root: Path | str) -> tuple[str, list[dict[str, Any]], bool]:
 
     The -journal, -wal and -shm files go with it under the same new name: left
     behind, a hot journal would be rolled into the FRESH store sqlite creates
-    at the old path, writing the damaged store's pages into it.
+    at the old path, writing the damaged store's pages into it. So they go
+    FIRST, and all or none: one that will not move (a permission) puts the
+    others back and raises, the store left where it was.
     """
     path = Deliveries(root).path
     held, readable = _salvage(path)
-    aside = path.with_name(f"{path.name}.damaged-{int(time.time())}")
-    for suffix in ("", "-journal", "-wal", "-shm"):
-        with contextlib.suppress(FileNotFoundError):
-            Path(str(path) + suffix).replace(Path(str(aside) + suffix))
+    stem, n = f"{path.name}.damaged-{int(time.time())}", 0
+    aside = path.with_name(stem)
+    while aside.exists():                   # two in one second: neither over the other
+        n += 1
+        aside = path.with_name(f"{stem}-{n}")
+    moved: list[tuple[Path, Path]] = []
+    try:
+        for suffix in ("-journal", "-wal", "-shm", ""):
+            old, new = Path(str(path) + suffix), Path(str(aside) + suffix)
+            with contextlib.suppress(FileNotFoundError):
+                old.replace(new)
+                moved.append((old, new))
+    except OSError:
+        for old, new in moved:
+            with contextlib.suppress(OSError):
+                new.replace(old)
+        raise
     return aside.name, held, readable
 
 

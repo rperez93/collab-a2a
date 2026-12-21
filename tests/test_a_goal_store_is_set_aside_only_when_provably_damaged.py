@@ -119,6 +119,7 @@ def test_a_store_that_is_not_a_database_at_all_says_its_goals_could_not_be_read(
     daemon._set_aside_goal_store(sqlite3.DatabaseError("file is not a database"))
     assert len(_asides(box)) == 1 and not box.path.exists()
     assert stopped == [] and "could not be read" in daemon._wake_note
+    assert daemon._goals_to_account[0] == "store_damaged", "and nobody was to be told"
 
 
 async def test_a_goal_is_noted_off_the_loop_and_in_feed_order(daemon, monkeypatch):

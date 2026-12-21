@@ -19,6 +19,7 @@ import signal
 import sqlite3
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -744,7 +745,7 @@ class Daemon:
         try:
             noted = from_event(self.profile, env, outcome)
         except Exception as exc:                              # noqa: BLE001
-            if isinstance(exc, sqlite3.Error):
+            if isinstance(exc, (sqlite3.Error, OSError)):
                 self._set_aside_goal_store(exc)
             if isinstance(exc, OSError) or (isinstance(exc, sqlite3.DatabaseError)
                                             and not isinstance(exc, _THE_EVENTS_OWN)):
@@ -966,7 +967,115 @@ class Daemon:
         logger.warning("%s", text)
         self._wake_note = text
 
+    #: One set-aside at a time: the note's thread and the beat's both come here
+    #: with the same damage, and the second moved the FRESH store the first had
+    #: made room for (r4 C5). Asked again under the lock, it finds that one sound.
+    _set_aside_lock = threading.Lock()
+
+    #: How long the goal store may stay shut before its goals are reported. Well
+    #: past what passes by itself – a lock is waited on for 10 s a try, a full
+    #: disk or a copy being made is minutes – and below the 15 minutes in which
+    #: a goal whose agent is absent is held (`HOLD_AFTER_SECONDS`): an issuer
+    #: should not wait longer to hear of a fault than of an absence.
+    STORE_SHUT_SECONDS = 10 * 60
+    #: Then said again this often, in the log and the wake's note, for as long as
+    #: it lasts: once a daemon was once a week, for a machine left running.
+    STORE_SHUT_SAID_EVERY = 3600.0
+    #: Between two tries at asking the hub, when it did not answer.
+    ACCOUNT_AGAIN = 60.0
+
+    #: When the store was first found shut, in this process's clock, or None.
+    _goals_shut_since: float | None = None
+    _goals_shut_said: float = 0.0
+    #: Goals to be reported whose rows could not be read: (class, why), or None.
+    _goals_to_account: tuple[str, str] | None = None
+    _goals_accounting: Any = None
+    _goals_account_at: float = 0.0
+
+    def _goal_store_answered(self) -> None:
+        """The beat read the store, or there is none: the spell is over – unless
+        a goal still waits to be noted, which needs it written."""
+        noting = self._goal_tail is not None and not self._goal_tail.done()
+        if self._goals_shut_since is None or self._goals_behind or noting:
+            return
+        self._goals_shut_since = None
+        if self._goals_to_account and self._goals_to_account[0] == "store_unreadable":
+            self._goals_to_account = None       # they will be typed after all
+        self._said_once = self._said_once - {"goals"}
+
+    def _goal_store_shut(self, why: str) -> None:
+        """The store could not be used, and is not known to be damaged. Past
+        `STORE_SHUT_SECONDS` of it, its goals are reported, once a spell, and
+        it is said again: it was said once a daemon, and then goals were passed
+        over in silence for as long as it ran, their issuers reading «stored»
+        (r4 C3)."""
+        now = time.monotonic()
+        if self._goals_shut_since is None:
+            self._goals_shut_since, self._goals_shut_said = now, 0.0
+            return
+        if now - self._goals_shut_since < self.STORE_SHUT_SECONDS:
+            return
+        if not self._goals_shut_said:
+            from .goal_delivery import STORE_UNREADABLE
+            self._goals_to_account = (STORE_UNREADABLE, (
+                f"this machine's goal-delivery record could not be opened for "
+                f"{int(now - self._goals_shut_since) // 60} min ({why}); the goal waits, and is typed "
+                "if that is put right"))
+        elif now - self._goals_shut_said < self.STORE_SHUT_SAID_EVERY:
+            return
+        self._goals_shut_said = now
+        text = (f"goals are not being delivered: goal-deliveries.db could not be used for "
+                f"{int(now - self._goals_shut_since) // 60} min ({why})")
+        logger.warning("%s", text)
+        self._wake_note = text
+
+    def _account_for_goals(self) -> None:
+        """On the beat: report the goals whose rows could not be read. One pass
+        at a time, off the loop; a hub that does not answer is asked again."""
+        if self._goals_to_account is None or time.monotonic() < self._goals_account_at \
+                or (self._goals_accounting is not None and not self._goals_accounting.done()):
+            return
+        due = self._goals_to_account
+        kind, why = due
+
+        def account() -> int:
+            from .goal_delivery import STORE_DAMAGED, Deliveries, report_stopped, unaccounted
+            events, after = [], 0
+            while page := self.inbox.after(after, 200, only=KIND_OP):
+                events += [e for e in page if isinstance(e.body, dict) and str(
+                    (e.body.get("op") or {}).get("kind", "")).startswith("goal.")]
+                after = int(page[-1].seq or 0)
+            box, known = Deliveries(self.profile.dir), set()
+            if kind == STORE_DAMAGED and box.path.exists():
+                # What is in the FRESH store was not lost. A store that stays
+                # shut may well list its rows; they are the ones to report.
+                known = box.keys()
+            rows = unaccounted(self.profile, events, known)
+            if self._goals_to_account is not due:
+                return 0                    # the store opened meanwhile
+            for row in rows:
+                report_stopped(self.profile, row["goal_id"], row["revision"], f"{kind}: {why}")
+            return len(rows)
+
+        async def go() -> None:
+            try:
+                told = await asyncio.to_thread(account)
+            except Exception as exc:                          # noqa: BLE001
+                self._goals_account_at = time.monotonic() + self.ACCOUNT_AGAIN
+                logger.warning("goals that could not be read are not reported yet (%s)",
+                               type(exc).__name__)
+                return
+            if self._goals_to_account is due:
+                self._goals_to_account = None
+            logger.warning("%d goal(s) that could not be read reported stopped (%s)", told, kind)
+
+        self._goals_accounting = asyncio.get_running_loop().create_task(go())
+
     def _set_aside_goal_store(self, exc: BaseException) -> None:
+        with self._set_aside_lock:
+            self._classify_goal_store(exc)
+
+    def _classify_goal_store(self, exc: BaseException) -> None:
         """A goal-delivery fault, classified OFF the loop (F2): it opens the
         store read-only and may move files.
 
@@ -975,21 +1084,34 @@ class Daemon:
         stopped` as `store_damaged`, and a fresh store starts next beat. Said
         each time – a NEW damage is news. Anything else – busy, full,
         unopenable, a fault of some other kind – leaves the store exactly as
-        it is: this beat is skipped and the fault said once.
+        it is: this beat is skipped, the fault said, and one that lasts goes to
+        `_goal_store_shut`.
         """
         from .goal_delivery import (STORE_DAMAGED, Deliveries, provably_corrupt, report_stopped,
                                     set_aside)
         path = Deliveries(self.profile.dir).path
-        if path.exists() and provably_corrupt(exc, path):
-            name, held, readable = set_aside(self.profile.dir)
+        aside = None
+        try:
+            if path.exists() and provably_corrupt(exc, path):
+                aside = set_aside(self.profile.dir)
+        except OSError as stuck:
+            exc = stuck                     # damaged, and it would not move: shut
+        if aside is not None:
+            name, held, readable = aside
             for row in held:
                 with contextlib.suppress(Exception):
                     report_stopped(self.profile, row["goal_id"], row["revision"],
                                    f"{STORE_DAMAGED}: this machine's goal-delivery record was "
                                    f"damaged and set aside as {name}; the goal was {row['state']} "
                                    "and will not be typed from it")
+            if not readable:
+                # ONE BAD PAGE ENDS THE READ, and with it every goal the store
+                # held went unreported (r4 C4). The inbox and the hub say which.
+                self._goals_to_account = (STORE_DAMAGED, (
+                    f"this machine's goal-delivery record was damaged and set aside as {name}; the "
+                    "goal will not be typed from it"))
             told = (f"{len(held)} held goal(s) reported stopped" if readable else
-                    "the goals it held could not be read, so none was reported")
+                    "the goals it held could not be read; the hub is asked which still wait")
             text = f"goal deliveries were damaged ({type(exc).__name__}); set aside as {name}, {told}"
             logger.warning("%s", text)
             self._wake_note = text
@@ -998,8 +1120,9 @@ class Daemon:
         if isinstance(exc, sqlite3.Error):
             self._say_once("goals", f"goal delivery skipped; the store was left as it is "
                                     f"({type(exc).__name__}: {str(exc)[:120]})")
-            return
-        self._say_once("goals", f"goal delivery skipped ({type(exc).__name__})")
+        else:
+            self._say_once("goals", f"goal delivery skipped ({type(exc).__name__})")
+        self._goal_store_shut(type(exc).__name__)
 
     def _goal_policy(self, row: dict):
         """The three-layer verdict on starting this goal here, now. Never raises."""
@@ -2653,7 +2776,9 @@ class Daemon:
         except Exception as exc:                              # noqa: BLE001
             self._say_once("intake", f"request lines skipped ({type(exc).__name__})")
         try:
-            if await self._maybe_deliver_goal():
+            begun = await self._maybe_deliver_goal()
+            self._goal_store_answered()
+            if begun:
                 return
         except Exception as exc:                              # noqa: BLE001
             with contextlib.suppress(Exception):
@@ -3599,6 +3724,7 @@ class Daemon:
                         self._op_forward_at = time.monotonic()
                         self._forward_operations()
                     self._retry_goal_notes()
+                    self._account_for_goals()
                     if time.monotonic() - self._outbox_at >= OUTBOX_EVERY:
                         self._outbox_at = time.monotonic()
                         self._send_outbox()
