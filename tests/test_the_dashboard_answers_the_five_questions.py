@@ -10,6 +10,7 @@ messages read; a dashboard that costs more idle than the plan allows.
 """
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 import shlex
@@ -122,9 +123,9 @@ def _screen(model, width, height):
     return _paint(viewer, width, height), viewer
 
 
-def _paint(viewer, width, height):
+def _paint(viewer, width, height, now=None):
     grid = [[" "] * width for _ in range(height)]
-    for y, x, text, _tone in D.frame(viewer, width, height):
+    for y, x, text, _tone in D.frame(viewer, width, height, now=now):
         col = x
         for ch in text:
             if col >= width or y >= height:
@@ -284,18 +285,131 @@ def test_tab_zoom_and_number_keys_move_focus(tmp_path):
 
 
 def test_an_idle_dashboard_builds_no_frame_twice(tmp_path, monkeypatch):
-    """Four frames a second of nothing new must not lay out the panels again."""
+    """Four frames a second of nothing new must not lay out the panels again.
+
+    The goals poll runs here for real, on its thread. It used to replace `{}`
+    with the same nothing spelled in zeros, so the panels were laid out twice
+    whenever it landed among these paints: 19 of 40 runs on a quiet machine, 4
+    of 40 on a loaded one («10 renders against 5», 2026-12-21). It is sent after
+    the first paint and waited for, so that fault fails EVERY run instead of
+    some: a read that ends before the first frame hides it. The clock is held
+    still because ages on screen move with a 30-second bucket, and a run that
+    crossed one was rightly painted again (1 of 200 viewers).
+    """
+    calls = _count_renders(monkeypatch)
+    viewer = T.Tui(FakeModel(tmp_path / "me"), view="dashboard")
+    viewer.dash.local_machine = HERE
+    now = time.time()
+    viewer.dash.goals_at = time.monotonic()             # held back for the first paint only
+    _paint(viewer, 120, 40, now=now)
+    first = len(calls)
+    viewer.dash.goals_at = float("-inf")
+    _paint(viewer, 120, 40, now=now)                    # this one sends it
+    assert viewer.dash.goals_at > float("-inf"), "the goals poll never ran"
+    _settle(viewer)
+    for _ in range(20):
+        _paint(viewer, 120, 40, now=now)
+    assert first > 0 and len(calls) == first
+
+
+def _count_renders(monkeypatch) -> list:
     from collab.client import panels
     calls = []
     real = panels.render
     monkeypatch.setattr(panels, "render", lambda *a, **k: calls.append(a[0]) or real(*a, **k))
+    return calls
+
+
+def _settle(viewer) -> None:
+    """Until no poll is out. A deadline, so a poll that never ends fails here by name."""
+    dash, until = viewer.dash, time.monotonic() + 10
+    while dash.goals_busy or dash.intakes_busy or dash.station_busy:
+        assert time.monotonic() < until, "a dashboard poll did not finish in 10 s"
+        time.sleep(.005)
+
+
+def test_a_poll_that_reads_the_same_answer_again_builds_no_frame(tmp_path, monkeypatch):
+    """Catches a poll storing an equal but new dict: with a station or a hub answering, every
+    panel was laid out again each ten seconds for a frame identical to the last. The second
+    half is the other side: an answer that DID change is drawn at once."""
+    from collab.client import goal_delivery, light_http, station_ipc
+    held = {"pending": 0, "delivered": 0, "uncertain": [], "unsupported": [], "held": [], "refused": 0}
+    station = {"state": "live", "slots": {"a": {"pid": 1}}, "listener_left": [], "uncertain": []}
+    open_requests: list = []
+
+    class Client:
+        def status(self):
+            return dict(station)
+    monkeypatch.setattr(goal_delivery, "figures", lambda profile: {
+        k: (list(v) if isinstance(v, list) else v) for k, v in held.items()})
+    monkeypatch.setattr(station_ipc.StationClient, "connect", classmethod(lambda cls, session: Client()))
+    monkeypatch.setattr(station_ipc, "station_dir", lambda session, create=False: tmp_path)
+    monkeypatch.setattr(light_http, "get_json", lambda *a, **k: {"intakes": [dict(r) for r in open_requests]})
+    calls = _count_renders(monkeypatch)
     viewer = T.Tui(FakeModel(tmp_path / "me"), view="dashboard")
     viewer.dash.local_machine = HERE
-    _paint(viewer, 120, 40)
+    now = time.time()
+
+    def after_every_poll() -> str:
+        dash = viewer.dash
+        dash.goals_at = dash.station_at = dash.intakes_at = float("-inf")
+        _paint(viewer, 400, 40, now=now)                # this paint sends all three
+        assert float("-inf") not in (dash.goals_at, dash.station_at, dash.intakes_at)
+        _settle(viewer)
+        return _paint(viewer, 400, 40, now=now)         # wide: NEEDS YOU is one clipped line
+
+    after_every_poll()
     first = len(calls)
-    for _ in range(20):
-        _paint(viewer, 120, 40)
+    for _ in range(3):
+        after_every_poll()
+    # Nor do figures no panel draws: a delivery counted, a slot's process replaced.
+    held["delivered"], station["slots"] = 1, {"a": {"pid": 2}}
+    after_every_poll()
     assert first > 0 and len(calls) == first
+
+    open_requests.append({"id": "in_77", "requester_id": "p_codex"})
+    assert "team request in_77 from codex-1" in after_every_poll()
+    held["uncertain"] = [{"goal_id": "g_88", "revision": 1}]
+    assert "goal g_88 r1: did it reach you?" in after_every_poll()
+    station["journal_error"] = "OperationalError"
+    assert "station journal unreadable" in after_every_poll()
+    del station["journal_error"]
+    held["uncertain"], open_requests[:] = [], []
+    screen = after_every_poll()
+    assert "g_88" not in screen and "in_77" not in screen and "journal unreadable" not in screen
+
+
+def test_the_one_second_refresh_of_unchanged_files_builds_no_frame(tmp_path, monkeypatch):
+    """Catches the refresh storing a fresh copy of a snapshot nobody rewrote: the panels were
+    laid out once a second on a session where nothing moved. The eight-participant budget below
+    stubs the refresh, so it could not see it. A snapshot that changed is drawn at once."""
+    monkeypatch.setenv("COLLAB_STATE_DIR", str(tmp_path / "state"))
+    from collab.client import tui
+    stats = {"worker": {"pending": 1}}
+    monkeypatch.setattr(tui, "read_stats", lambda profile: {k: dict(v) for k, v in stats.items()})
+    profile = FakeModel(tmp_path / "me").profile
+    Path(profile.dir).mkdir(parents=True, exist_ok=True)
+    model = T.Model(profile)
+    model.paths.snapshot.write_text(json.dumps(SNAPSHOT))
+    model.refresh_side()
+    calls = _count_renders(monkeypatch)
+    viewer = T.Tui(model, view="dashboard")
+    viewer.dash.local_machine = HERE
+    viewer.dash.intakes_gone = True                     # no hub in this test
+    now = time.time()
+    _paint(viewer, 120, 40, now=now)
+    first = len(calls)
+    _settle(viewer)
+    for _ in range(5):
+        model.refresh_side()
+        _paint(viewer, 120, 40, now=now)
+    assert first > 0 and len(calls) == first
+    stats["worker"]["pending"] = 3
+    model.refresh_side()
+    assert "3 worker decisions pending" in _paint(viewer, 120, 40, now=now)
+    model.paths.snapshot.write_text(json.dumps(dict(SNAPSHOT, title="renamed-session")))
+    model.refresh_side()
+    assert "renamed-session" in _paint(viewer, 120, 40, now=now)
 
 
 def test_the_entry_point_is_tui_run_with_view_dashboard():

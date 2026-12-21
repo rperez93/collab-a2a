@@ -154,6 +154,20 @@ def intake_ids(events: list[Any], me_id: str) -> list[str]:
     return out
 
 
+def _drawn(old: dict[str, Any], new: dict[str, Any]) -> dict[str, Any]:
+    """`new` without its empty values – or `old` itself when that says the same.
+
+    The frame key takes the identity of what a poll stored, so a poll that
+    stored an equal but new dict had an unchanged frame laid out again: once
+    in every viewer's first moments, when the goals read turned `{}` into the
+    same nothing spelled with zeros (124 of 200 idle viewers, 2026-12-21), and
+    every ten seconds for as long as a station or a hub answered. «Nothing» has
+    one spelling here, `{}`, and an answer that did not change keeps its object.
+    """
+    kept = {k: v for k, v in new.items() if v}
+    return old if kept == old else kept
+
+
 def poll_intakes(tui) -> None:
     """Read private intake on a thread, at most every INTAKE_EVERY seconds.
 
@@ -184,7 +198,7 @@ def poll_intakes(tui) -> None:
             except LightError as exc:
                 if exc.status == 404:
                     dash.intakes_gone = True
-                    dash.intakes = {}
+                    dash.intakes = _drawn(dash.intakes, {})
                 return
             rows = listed.get("intakes") if isinstance(listed, dict) else None
             found["open"] = [r for r in rows or [] if isinstance(r, dict)][:20]
@@ -196,7 +210,7 @@ def poll_intakes(tui) -> None:
                     continue
                 if isinstance(one, dict) and isinstance(one.get("intake"), dict):
                     found["mine"].append(one["intake"])
-            dash.intakes = found
+            dash.intakes = _drawn(dash.intakes, found)
         except Exception:  # noqa: BLE001 – a hub that cannot be asked draws nothing new
             pass
         finally:
@@ -221,14 +235,23 @@ GOALS_MAX_EVERY = 160.0
 #: What is kept of each kind: the panel draws four.
 GOALS_KEEP = 4
 
+#: The kinds NEEDS YOU draws (`needs_you.held`). The counts beside them in
+#: `figures` (pending, delivered, refused) are on no panel, so they are not
+#: kept: a delivery that only moved a count would repaint the same frame.
+GOALS_DRAWN = ("uncertain", "unsupported", "held")
+
+#: What HEALTH draws of the station's status (`health._station`); the rest –
+#: slots, terminal, refused connections – is left out for the same reason.
+STATION_DRAWN = ("journal_error", "listener_left")
+
 
 def poll_goals(tui) -> None:
     """Read `goal_delivery.figures(profile)` on a thread, at most every GOALS_EVERY.
 
     Local and read-only (it opens the file `mode=ro` and creates nothing), but
     still never on the UI thread: a busy writer can make a reader wait for its
-    two-second timeout. A new dict only when the figures changed, so the frame
-    key moves only then."""
+    two-second timeout. Only the kinds a panel draws are kept, and a new dict
+    only when they changed (`_drawn`), so the frame key moves only then."""
     dash, profile = tui.dash, tui.model.profile
     now = time.monotonic()
     if dash.goals_busy or now - dash.goals_at < dash.goals_every or not getattr(profile, "dir", None):
@@ -244,9 +267,8 @@ def poll_goals(tui) -> None:
             dash.goals_every = (min(dash.goals_every * 2, GOALS_MAX_EVERY) if took > GOALS_SLOW_READ
                                 else GOALS_EVERY)
             if isinstance(found, dict):
-                kept = {k: (v[:GOALS_KEEP] if isinstance(v, list) else v) for k, v in found.items()}
-                if kept != dash.held_goals:
-                    dash.held_goals = kept
+                dash.held_goals = _drawn(dash.held_goals, {
+                    k: found[k][:GOALS_KEEP] for k in GOALS_DRAWN if isinstance(found.get(k), list)})
         except Exception:  # noqa: BLE001 – a store that cannot be read draws nothing new
             pass
         finally:
@@ -282,8 +304,8 @@ def poll_station(tui) -> None:
         try:
             from .station_ipc import StationClient
             answer = StationClient.connect(session).status()
-            # A NEW DICT, so the frame key (its id) moves only when it is read.
-            dash.station = dict(answer) if isinstance(answer, dict) else {}
+            answer = answer if isinstance(answer, dict) else {}
+            dash.station = _drawn(dash.station, {k: answer.get(k) for k in STATION_DRAWN})
         except Exception:  # noqa: BLE001 – no station, or it did not answer
             if dash.station:
                 dash.station = {}
@@ -446,9 +468,9 @@ def _status_key(status: Any) -> str:
 def _frame_key(tui, width: int, height: int, now: float | None) -> tuple:
     """Everything a frame is built from, cheaply. Equal keys, equal frames.
 
-    The snapshot and the participant's own figures are replaced by the
-    daemon's refresh about once a second, so their identity stands for their
-    content; ages on screen move with a 30-second bucket; the scene, when it
+    The snapshot, the participant's own figures and what the polls read are
+    replaced only when their content changed (`Model.refresh_side`, `_drawn`),
+    so their identity stands for their content; ages on screen move with a 30-second bucket; the scene, when it
     is placed, moves with its frame number.
     """
     from ..config import load_config
@@ -462,7 +484,7 @@ def _frame_key(tui, width: int, height: int, now: float | None) -> tuple:
             # The daemon's status.json figures the panels draw, BY CONTENT: the
             # viewer re-reads that file every refresh into a new dict, so its
             # identity would rebuild every frame. Four small values; the
-            # station's dict is replaced only when re-asked, so its id serves.
+            # station's dict is replaced only when it changed, so its id serves.
             _status_key(getattr(model, "status", None)), id(dash.station), id(dash.intakes),
             id(dash.held_goals),
             events[-1].seq if events else None, len(events),

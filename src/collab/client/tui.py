@@ -1089,8 +1089,15 @@ class Model:
         return self._state
 
     def refresh_side(self) -> None:
+        # AN EQUAL READ KEEPS THE OBJECT IT HAD. The dashboard's frame key takes
+        # the identity of the snapshot and of our own figures
+        # (dashboard._frame_key), and both files are read here every second
+        # whether or not anybody rewrote them: storing the fresh copy each time
+        # laid out every panel once a second on a session where nothing moved.
         try:
-            self.snapshot = json.loads(self.paths.snapshot.read_text())
+            snapshot = json.loads(self.paths.snapshot.read_text())
+            if snapshot != self.snapshot:
+                self.snapshot = snapshot
         except (OSError, ValueError):
             pass
         self.status = read_status(self.profile) or self.status
@@ -1100,7 +1107,9 @@ class Model:
         # here means the file was never written or belongs to another agent,
         # and holding the last figures would leave a quota on the row that
         # nothing is refreshing any more.
-        self.own_stats = read_stats(self.profile)
+        own_stats = read_stats(self.profile)
+        if own_stats != self.own_stats:
+            self.own_stats = own_stats
 
     def poll_events(self, follow: bool = True) -> int:
         """Read whatever has been appended since we last looked.
