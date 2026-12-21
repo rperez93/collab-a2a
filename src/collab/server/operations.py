@@ -205,7 +205,7 @@ def owning_machine(db, op: dict[str, Any], issuer_id: str, now: float,
     here = _machine(issuer)
     kind = op["kind"]
     if kind.startswith(("goal.", "intake.", "assignments.", "checkpoint.", "review.",
-                        "followup.", "recovery.", "decision.")):
+                        "followup.", "recovery.", "decision.", "budget.")):
         # A goal belongs to the session, not to a machine: where it runs is
         # the target daemon's to decide (4.6). Its own rules are `goals.apply`;
         # an intake's are `intake.apply`.
@@ -456,6 +456,20 @@ def install(app, hub, store, session_id: str, require) -> None:
             raise Refused(404, "unknown_goal", "no goal you can read by that id")
         return {"goal": found}
 
+    @app.get(f"{EXT_PREFIX}/budget", tags=["collab"])
+    async def read_budget(request: Request) -> dict[str, Any]:
+        """What an account (`?account=`, or the reader's own) and the reader
+        have used of the reasoning budget this hour (R3.7)."""
+        user = require(request)
+        if not goal_reads.allow(user.id):
+            wait = goal_reads.retry_after(user.id) or 60
+            raise Refused(429, "rate_limited", f"ask again in {wait} s", retry_after=wait)
+        from . import budget
+        from .policy import session_layer
+        layer = await asyncio.to_thread(session_layer, store)
+        return {"budget": await asyncio.to_thread(
+            budget.read, store, user.id, (request.query_params.get("account") or "")[:64], layer.doc)}
+
     @app.get(f"{EXT_PREFIX}/disputes", tags=["collab"])
     async def read_disputes(request: Request) -> dict[str, Any]:
         """The open disputes this participant is a party to or is the one to
@@ -548,7 +562,10 @@ def install(app, hub, store, session_id: str, require) -> None:
         # it back as no answer, to be sent again — same op_id — after
         # `retry_after`.
         reports = set(STATUSES) | {"goal.ack", "goal.progress", "goal.complete",
-                                   "checkpoint.promise"}
+                                   "checkpoint.promise",
+                                   # What a turn came to must land even when a
+                                   # burst of requests has spent that budget.
+                                   "budget.settle", "budget.release"}
         family = budgets["status" if op["kind"] in reports else "request"]
         if not family.allow(user.id):
             wait = family.retry_after(user.id) or 60
@@ -766,6 +783,17 @@ def install(app, hub, store, session_id: str, require) -> None:
 
             def apply(db):
                 return decisions.apply(db, op, user.id, now, decided, hub.presence)
+        elif op["kind"].startswith("budget."):
+            # THE RESERVATION LEDGER (R3.7, the hub half): checked and written
+            # in one transaction, so two machines racing for the last turn
+            # get one yes.
+            if getattr(decided, "mode", "legacy") == "legacy":
+                raise Refused(409, "legacy_session",
+                              "a budget needs a session that has an orchestration mode")
+            from . import budget
+
+            def apply(db):
+                return budget.apply(db, op, user.id, now, layer.doc)
         elif op["kind"] == "checkpoint.promise":
             # A HOLDER'S PROMISE (R3.3, the hub half): what evidence will exist,
             # and by when, on the revision it holds — so a reviewer reads

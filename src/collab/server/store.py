@@ -71,7 +71,8 @@ MAX_TOMBSTONES = 200_000
 UNCHANGED = frozenset({"noted_quietly", "already_claimed", "already_answered",
                        "already_cancelled", "already_paused", "already_running",
                        "already_ready", "already_reported", "replay", "coalesced",
-                       "already_promised", "already_assigned", "already_resolved"})
+                       "already_promised", "already_assigned", "already_resolved",
+                       "already_reserved", "already_settled", "already_released"})
 
 
 class OperationExpired(Exception):
@@ -524,6 +525,7 @@ class Store:
             from .memory import SCHEMA as MEMORY_SCHEMA
             from .remote_launch import SCHEMA as REMOTE_LAUNCH_SCHEMA
             from .review import SCHEMA as REVIEW_SCHEMA
+            from .budget import SCHEMA as BUDGET_SCHEMA
             from .decisions import SCHEMA as DECISIONS_SCHEMA
             # A goal_revisions table from a development build before digests
             # were stored gets the column first, or the index below fails.
@@ -534,7 +536,7 @@ class Store:
             self._db.executescript(SCHEMA + skill_approval_policy.SCHEMA + GOALS_SCHEMA
                                    + INTAKE_SCHEMA + REPORT_BUDGET_SCHEMA
                                    + MEMORY_SCHEMA + REMOTE_LAUNCH_SCHEMA + REVIEW_SCHEMA
-                                   + DECISIONS_SCHEMA)
+                                   + DECISIONS_SCHEMA + BUDGET_SCHEMA)
             # WHO CARRIES A REQUEST OUT (S2.6), on its ledger row: a ledger
             # from before it gets the column, empty, which admits nobody new.
             if "executor_id" not in self._columns("operations"):

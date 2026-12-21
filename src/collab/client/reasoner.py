@@ -40,6 +40,7 @@ discarded and counted as one failed turn (4.9):
 
 USAGE the provider did not report is `"unknown"` — never 0 and never omitted:
 the budget (R3.7) charges an unknown turn IN FULL until its window expires.
+A turn that was never sent says so (`Outcome.sent`), and costs nothing.
 
 THE THREE BOUNDS (CLAUDE.md, «Always measure»): a cap on one line (memory: a
 megabyte with no newline is never buffered past the cap), a cap on the whole
@@ -142,6 +143,10 @@ class Outcome:
     bytes_read: int = 0
     progress: int = 0
     detail: str = ""
+    #: False when NOTHING of the turn left this machine: the process did not
+    #: start, or the turn was past the line cap. Such a turn is released from
+    #: the budget (`budget.release`), not settled as unknown and charged.
+    sent: bool = True
 
     @property
     def ok(self) -> bool:
@@ -272,7 +277,8 @@ def read_turn(proc: subprocess.Popen, turn: Turn, *, usage: Any = "unknown") -> 
             # THE CONTRACT'S LINE CAP HOLDS IN BOTH DIRECTIONS. Context is
             # pointers; a turn this long is carrying something it should not.
             result = Outcome(OVERSIZED, detail=f"the turn is a line past {MAX_REASONER_LINE} "
-                                               "bytes; it was not sent")
+                                               "bytes; it was not sent",
+                             sent=False)
         else:
             threading.Thread(target=_writer, args=(proc.stdin, line, deadline, stop),
                              name="reasoner-write", daemon=True).start()
@@ -315,7 +321,7 @@ def read_turn(proc: subprocess.Popen, turn: Turn, *, usage: Any = "unknown") -> 
     cpu = time.process_time() - cpu_self
     return Outcome(result.status, result.actions, result.reason,
                    usage if result.status == OK else "unknown", round(wall, 4), round(cpu, 4),
-                   seen, progress, result.detail)
+                   seen, progress, result.detail, result.sent)
 
 
 # --- the simulator ----------------------------------------------------------------
@@ -409,7 +415,7 @@ class FakeReasoner:
     def run(self, turn: Turn) -> Outcome:
         self.turns.append(turn)
         if not self.script:
-            return Outcome(UNAVAILABLE, detail="the script is spent")
+            return Outcome(UNAVAILABLE, detail="the script is spent", sent=False)
         step = self.script.pop(0)
         usage = step.pop("usage", None) if step.get("kind") == "answer" else None
         try:
@@ -417,7 +423,7 @@ class FakeReasoner:
                                     stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                     stderr=subprocess.DEVNULL, start_new_session=True)
         except OSError as exc:
-            return Outcome(UNAVAILABLE, detail=type(exc).__name__)
+            return Outcome(UNAVAILABLE, detail=type(exc).__name__, sent=False)
         self.pids.append(proc.pid)
         return read_turn(proc, turn, usage=usage if usage is not None else "unknown")
 

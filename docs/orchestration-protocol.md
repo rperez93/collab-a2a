@@ -18,7 +18,8 @@ build that is `launch.request`, `launch.status`, `wake.request`,
 `intake.clarify`, `intake.respond`, `intake.ready` and `intake.cancel`;
 `assignments.pause` and `assignments.resume`; `checkpoint.promise`;
 `review.finding`, `review.resolve`, `followup.sent`, `recovery.attempt` and
-`review.assign`; and `decision.record` and `decision.reopen`. A
+`review.assign`; `decision.record` and `decision.reopen`; and `budget.reserve`,
+`budget.settle` and `budget.release`. A
 launch aimed at another machine goes to the one station there its owner opened
 to remote launches (below); a wake aimed at another machine is refused.
 
@@ -405,6 +406,24 @@ Only members that read operations count. The hash is `collab.rendezvous.lowest`,
 
 Only disputes over a goal can be decided. A debate stalled in a chat thread has no record on the hub. Detecting one and summarising it are not the hub's.
 
+### The reasoning budget
+
+A daemon reserves a reasoning turn before it asks a model anything. The hub holds one ledger for all of them, so daemons on several machines can share one provider account's allowance.
+
+- **`budget.reserve`** with `{request_id, reason, input_tokens, output_tokens, account?}` asks for one turn, at most 8,000 input and 1,000 output tokens. It is answered `reserved` with `start_by`, ten minutes on: a turn not started by then is reserved again. Or it is refused `budget_exhausted`, naming the limit reached, with `retry_after`.
+- **`budget.settle`** with `{request_id, input_tokens?, output_tokens?}` says what the turn used, once. A figure left out is charged as reserved: unknown usage is never free. More than was reserved is charged as used.
+- **`budget.release`** with `{request_id}` is for a turn of which nothing was sent to a provider. Nothing is charged.
+
+**The limits** cover the last hour, counted from each reservation: the session policy's `reasoning_turns_per_hour` (12 by default), 96,000 input tokens and 12,000 output tokens. The first one reached applies. Each holds for the account and also for the participant asking. A reservation nobody settles counts in full until its hour ends.
+
+**`account`** is a label its owner sets, the same on every machine that shares the subscription. It is never derived from a provider's account id. Without it a participant is an account of its own.
+
+`GET /ext/collab/v1/budget?account=` gives the reader the figures of the account it names, or its own, and of itself: usage this hour, how many turns were charged as reserved because their usage was unknown, the limits, and its open reservations. A daemon that restarts settles from that list the turns it can no longer account for.
+
+Only a new reasoning turn asks for a reservation. Messages, delivery, cancellation, recovery and checks that use no model continue with the budget spent. Worker turns are not counted here.
+
+The hub never sees the call to the provider. It cannot stop a daemon that does not ask, or one that uses another owner's label. It keeps at most 10,000 reservations; past that a new one is refused `reservations_full`.
+
 ### Reporting from the command line
 
 The agent holding a goal reports on it with three commands. They refuse anyone who never held the goal before anything is sent.
@@ -532,6 +551,7 @@ A line is at most 64 KiB, a whole reply at most 256 KiB, and a turn at most
 | Review | `checkpoint.promise`, `review.assign`, `review.finding`, `review.resolve`, `followup.sent`, `recovery.attempt` | Daemons, one current handler per condition |
 | Decisions | `decision.record` | The selected tie-breaker |
 | | `decision.reopen` | Any participant with new evidence |
+| Budget | `budget.reserve`, `budget.settle`, `budget.release` | The participant whose reasoning turn it is; private to it |
 | Policy | `policy.set`, `mode.set` | A human, through a verified control surface |
 | Assignments | `assignments.pause`, `assignments.resume` | Any participant in shared mode |
 | Delegation | `delegate.request`, `delegate.cancel` | Any participant; the executing daemon decides |

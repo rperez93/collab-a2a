@@ -173,6 +173,7 @@ def test_a_reasoner_that_never_reads_its_turn_costs_the_deadline_and_no_more():
     turn = R.Turn("rq_1", "review.finding", 1, {"x": "y" * 50_000}, frozenset(), deadline_ms=1000)
     out = _never_reads(turn)
     assert out.status == R.SILENT and 0.9 < out.wall < 2 and out.cpu < 0.2, (out.wall, out.cpu)
+    assert out.sent is True, "part of it may have been read: charged"
     print(f"\nnever reads: {out.wall:.3f} s wall, {out.cpu:.3f} s CPU")
     end = time.monotonic() + 2
     while any(t.name == "reasoner-write" for t in threading.enumerate()) and time.monotonic() < end:
@@ -185,6 +186,8 @@ def test_a_turn_past_the_line_cap_is_not_sent():
     fake = R.FakeReasoner([R.answer([])])
     out = fake.run(turn)
     assert out.status == R.OVERSIZED and "not sent" in out.detail and _gone(fake.pids[0])
+    assert out.sent is False, "its reservation is released, not charged as unknown"
+    assert fake.run(_turn()).sent is False, "no process was started for this one either"
 
 
 def test_a_large_turn_inside_the_cap_arrives_whole():

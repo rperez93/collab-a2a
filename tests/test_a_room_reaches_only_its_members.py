@@ -69,7 +69,8 @@ GET_ROUTES = ["/ext/collab/v1/history", "/ext/collab/v1/replay?after=0", "/ext/c
               "/ext/collab/v1/projects", "/ext/collab/v1/batch", "/ext/collab/v1/files?all=true",
               "/ext/collab/v1/participant-skills", "/ext/collab/v1/capabilities",
               "/ext/collab/v1/policy", "/ext/collab/v1/shared-skills", "/ext/collab/v1/ops/feed?after=0",
-              "/ext/collab/v1/intakes", "/ext/collab/v1/disputes", "/ext/collab/v1/memory/timeline",
+              "/ext/collab/v1/intakes", "/ext/collab/v1/disputes",
+              "/ext/collab/v1/budget", "/ext/collab/v1/memory/timeline",
               "/ext/collab/v1/memory/summary"]
 
 

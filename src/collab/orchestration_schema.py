@@ -460,6 +460,11 @@ _STATUS = _body({"of": op_ref, "state": choice(*LAUNCH_STATES), "participant": i
                  "class": choice(*ERROR_CLASSES), "detail": text(200), "attempt": integer(1, 99)},
                 ("of", "state"))
 
+#: What ONE reasoning turn may ask for (plan 4.4). The rolling hour is twelve of
+#: these (`server/budget.py`).
+TURN_INPUT_TOKENS = 8_000
+TURN_OUTPUT_TOKENS = 1_000
+
 KINDS: dict[str, Spec] = {
     # ---- launch and wake: the only kinds a first build executes ------------
     # The peer names WHO and WHY. Which program, with which arguments, in which
@@ -595,6 +600,22 @@ KINDS: dict[str, Spec] = {
     "assignments.pause": Spec(_body({"reason": text(300)})),
     "assignments.resume": Spec(_body({"reason": text(300)})),
 
+    # ---- the budget of reasoning turns (R3.7): its holder's business alone --
+    # `account`: a label its owner sets, the same on every machine sharing one
+    # subscription. Absent, the participant is an account of its own.
+    "budget.reserve": Spec(_body({"request_id": ident, "account": ident, "reason": ident,
+                                  "input_tokens": integer(1, TURN_INPUT_TOKENS),
+                                  "output_tokens": integer(1, TURN_OUTPUT_TOKENS)},
+                                 ("request_id", "reason", "input_tokens", "output_tokens")),
+                           audience="target", milestone="M3"),
+    # A figure left out is one nobody reported: charged as reserved. More than
+    # was reserved is accepted, and charged: it was spent.
+    "budget.settle": Spec(_body({"request_id": ident, "input_tokens": integer(0, 10_000_000),
+                                 "output_tokens": integer(0, 10_000_000)}, ("request_id",)),
+                          audience="target", milestone="M3"),
+    "budget.release": Spec(_body({"request_id": ident}, ("request_id",)),
+                           audience="target", milestone="M3"),
+
     # ---- delegation, recovery, layout --------------------------------------
     "delegate.request": Spec(_body({"goal_id": ident, "brief": text(4000),
                                     "acceptance": text(300), "evidence": many(EVIDENCE, 16),
@@ -639,6 +660,9 @@ ENABLED: frozenset[str] = frozenset({"launch.request", "launch.status",
                                      "review.assign",
                                      # R3.5 hub half: decisions (server/decisions.py).
                                      "decision.record", "decision.reopen",
+                                     # R3.7 hub half: the reservation ledger
+                                     # (server/budget.py).
+                                     "budget.reserve", "budget.settle", "budget.release",
                                      "assignments.pause", "assignments.resume",
                                      # S2.12: private intake (server/intake.py).
                                      "intake.create", "intake.claim", "intake.clarify",
