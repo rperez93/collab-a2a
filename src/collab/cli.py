@@ -8835,7 +8835,11 @@ def cmd_skills_remote(args: argparse.Namespace) -> int:
                 try:
                     people = client.participant_skills().get("participants", [])
                 except HubError as exc:
-                    if "404" in str(exc):
+                    # THE STATUS the hub answered with, not «404» anywhere in
+                    # the text: an address on port 40404 that could not be
+                    # reached said the hub predates skill lists (the same fault
+                    # as review r4 D1, found here by the daemon lane).
+                    if getattr(exc, "status", None) == 404:
                         raise HubError("this session's hub predates skill lists; it needs the release "
                                        "that adds `collab skills peers`") from exc
                     raise

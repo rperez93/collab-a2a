@@ -201,3 +201,37 @@ def test_r3_f9_an_unreadable_envelope_reads_paused_everywhere_and_a_resume_repai
     assert resumed.status_code == 200 and resumed.json()["operation"]["result"] == "resumed"
     assert policy.session_layer(store).doc["paused"] is False
     assert client.get("/ext/collab/v1/snapshot", headers=_h(team["ann"]["token"])).json()["paused"] is None
+
+
+def test_skills_peers_reads_the_hubs_status_and_not_a_404_in_the_address(monkeypatch, capsys):
+    """`collab skills peers` said «this session's hub predates skill lists»
+    whenever the error's TEXT held «404» – so a hub on port 40404 that could
+    not be reached was described as too old. Only the hub's own 404 says that."""
+    import argparse
+    from collab import cli
+    from collab.client.hub_client import HubError, _with_status
+
+    class Hub:
+        def __init__(self, error):
+            self.error = error
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def participant_skills(self, **_):
+            raise self.error
+
+    profile = argparse.Namespace(name="ann", url="http://127.0.0.1:40404", session_id="s")
+    monkeypatch.setattr(cli, "_require_profile", lambda args: profile)
+    args = argparse.Namespace(action="peers", args="", note="", json=False, session=None)
+    for error, old_hub in (
+            (HubError("cannot reach the hub at http://127.0.0.1:40404: refused"), False),
+            (_with_status(HubError("participant skill lists failed (404): Not Found"),
+                          argparse.Namespace(status_code=404)), True)):
+        monkeypatch.setattr(cli, "_client", lambda profile, error=error: Hub(error))
+        cli.cmd_skills(args)
+        said = capsys.readouterr()
+        assert ("predates skill lists" in said.out + said.err) is old_hub, said
