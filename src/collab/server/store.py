@@ -550,23 +550,46 @@ class Store:
             # argv and cwd, cleared at consume, decline and expiry, should not
             # linger readable in freed pages of hub.db.
             self._db.execute("PRAGMA secure_delete=FAST")
-            self._migrate()
-            # EVERY PARTICIPANT HAS A PLACE IN THE ROSTER REVISION. A session
-            # from before capabilities has participants and no rows, and a
-            # late arrival paging from 0 would see nobody — so the missing
-            # rows are made here, once, in join order. Idempotent: a
-            # participant that has a row keeps it.
-            for row in self._db.execute(
-                    "SELECT id FROM participants WHERE id NOT IN"
-                    " (SELECT participant_id FROM capabilities) ORDER BY joined_at").fetchall():
-                self._db.execute(
-                    "INSERT INTO capabilities (participant_id, doc, rev, updated_at)"
-                    " VALUES (?, NULL, ?, ?)", (row["id"], self._next_roster_rev(), time.time()))
-            # Identity columns may not exist until migration of an old DB.
-            # Bound skill-policy history scans by their actual routing pair.
-            self._db.execute("CREATE INDEX IF NOT EXISTS idx_events_pair_seq ON events(sender_id,recipient_id,seq)")
-            self._db.execute("CREATE INDEX IF NOT EXISTS idx_events_pair_kind_seq ON events(sender_id,recipient_id,kind,seq)")
+            # A FILE THAT DOES NOT HOLD AUTHORITY IS OPENED, NOT UPGRADED
+            # (H6.1). Frozen for a handoff, relinquished, or a copy: its fence
+            # refuses the back-fills below, as it must. A restart on the same
+            # build has nothing to back-fill and never gets here; a newer
+            # build meeting such a file leaves its rows as they are and says
+            # nothing changed, instead of failing to open a session that can
+            # still be read.
+            try:
+                self._migrate_and_backfill()
+            except sqlite3.IntegrityError as exc:
+                from . import authority
+                if not authority.refused(exc):
+                    raise
+                self._db.rollback()
+            # The row that says which term this file is and whether it may be
+            # written, and the triggers that hold every table to it. LAST, so
+            # every table made above is covered; `fence()` covers the ones
+            # other modules make after the store is open.
+            from . import authority
+            authority.install(self._db)
             self._db.commit()
+
+    def _migrate_and_backfill(self) -> None:
+        self._migrate()
+        # EVERY PARTICIPANT HAS A PLACE IN THE ROSTER REVISION. A session
+        # from before capabilities has participants and no rows, and a
+        # late arrival paging from 0 would see nobody — so the missing
+        # rows are made here, once, in join order. Idempotent: a
+        # participant that has a row keeps it.
+        for row in self._db.execute(
+                "SELECT id FROM participants WHERE id NOT IN"
+                " (SELECT participant_id FROM capabilities) ORDER BY joined_at").fetchall():
+            self._db.execute(
+                "INSERT INTO capabilities (participant_id, doc, rev, updated_at)"
+                " VALUES (?, NULL, ?, ?)", (row["id"], self._next_roster_rev(), time.time()))
+        # Identity columns may not exist until migration of an old DB.
+        # Bound skill-policy history scans by their actual routing pair.
+        self._db.execute("CREATE INDEX IF NOT EXISTS idx_events_pair_seq ON events(sender_id,recipient_id,seq)")
+        self._db.execute("CREATE INDEX IF NOT EXISTS idx_events_pair_kind_seq ON events(sender_id,recipient_id,kind,seq)")
+        self._db.commit()
 
     def _columns(self, table: str) -> set[str]:
         return {row["name"] for row in self._db.execute(f"PRAGMA table_info({table})")}
@@ -1520,6 +1543,8 @@ class Store:
                      json.dumps(meta or {})),
                 )
             except sqlite3.IntegrityError:
+                from .authority import refusal_passes
+                refusal_passes()
                 # Whatever we did not foresee, a join must not end as a 500.
                 # A suffixed name is a small surprise; a stack trace is not.
                 final = f"{name}-{pid[2:8]}"
@@ -1652,11 +1677,64 @@ class Store:
 
     def touch(self, participant_id: str) -> None:
         with self._lock:
-            self._db.execute(
-                "UPDATE participants SET last_seen=? WHERE id=?",
-                (time.time(), participant_id),
-            )
+            try:
+                self._db.execute(
+                    "UPDATE participants SET last_seen=? WHERE id=?",
+                    (time.time(), participant_id),
+                )
+            except sqlite3.IntegrityError as exc:
+                # EVERY authenticated read touches. On a file that does not
+                # hold authority the fence refuses it (H6.1) – and a hub that
+                # may not write must still be readable, or a frozen session
+                # could not be watched while it is handed over. The presence
+                # it would have recorded belongs to the host that can write.
+                from . import authority
+                if not authority.refused(exc):
+                    raise
+                self._db.rollback()
+                return
             self._db.commit()
+
+    # --- authority (H6.1) ----------------------------------------------------
+
+    def authority(self) -> dict[str, Any]:
+        """Which term this file is, and whether it may be written."""
+        from . import authority
+        with self._lock:
+            return authority.read(self._db)
+
+    def fence(self) -> list[str]:
+        """Fence the tables other modules created after the store was opened
+        (the approval stores do). Returns what is STILL unfenced – nothing."""
+        from . import authority
+        with self._lock:
+            authority.fence(self._db)
+            self._db.commit()
+            return authority.unfenced(self._db)
+
+    def move_authority(self, step: str, *args: Any) -> dict[str, Any]:
+        """One durable step of a handoff – `freeze`, `thaw`, `relinquish`,
+        `adopt` – committed alone, under the lock every write takes, so no
+        write of ours straddles it."""
+        from . import authority
+        if step not in ("freeze", "thaw", "relinquish", "adopt"):
+            raise ValueError(step)
+        with self._lock:
+            try:
+                result = getattr(authority, step)(self._db, *args)
+                self._db.commit()
+            except Exception:
+                self._db.rollback()
+                raise
+            return result
+
+    def forget_refused_write(self) -> None:
+        """After the fence refused a write: end the transaction it left open.
+        Nothing is lost by it – in a file that is not active every write of
+        that transaction was refused – and without it the connection would
+        hold the write lock until the next commit, which never comes."""
+        with self._lock:
+            self._db.rollback()
 
     @contextmanager
     def edit_meta(self, participant_id: str):
@@ -2716,6 +2794,8 @@ class Store:
                     (batch_id, name, opened_by, time.time()),
                 )
             except sqlite3.IntegrityError:
+                from .authority import refusal_passes
+                refusal_passes()
                 self._db.rollback()
                 return None
             self._db.commit()

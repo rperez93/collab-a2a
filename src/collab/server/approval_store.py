@@ -12,6 +12,7 @@ import hashlib
 import json
 import re
 import secrets
+import sqlite3
 import time
 
 from . import approval_challenge as challenges
@@ -96,13 +97,27 @@ class ApprovalStore:
                     store._db.execute("ALTER TABLE approval_requests ADD COLUMN credential_generation INTEGER")
                 if "kind" not in columns:
                     store._db.execute("ALTER TABLE approval_requests ADD COLUMN kind TEXT NOT NULL DEFAULT 'operation'")
-                store._db.execute("INSERT OR IGNORE INTO approval_session VALUES(1,?)", (session_id,))
-                if store._db.execute("SELECT id FROM approval_session WHERE singleton=1").fetchone()[0] != session_id:
+                # Written only when it is missing: an INSERT OR IGNORE still
+                # runs the table's triggers, and on a file that does not hold
+                # the session's authority (H6.1) the fence then refused a row
+                # that was already there – the hub could not be opened at all.
+                named = store._db.execute("SELECT id FROM approval_session WHERE singleton=1").fetchone()
+                if named is None:
+                    store._db.execute("INSERT INTO approval_session VALUES(1,?)", (session_id,))
+                elif named[0] != session_id:
                     raise Rejected("wrong_session", 403)
                 # AT HUB START, nothing expired survives: a review holds the
                 # receiver's private argv and cwd (R7), and a hub restarted
                 # long after its last approval must not keep them.
-                self._prune(store._db, self._now())
+                try:
+                    self._prune(store._db, self._now())
+                except sqlite3.IntegrityError as exc:
+                    # A file that may not be written is opened as it is. What
+                    # it still holds of an expired review is the handoff's to
+                    # clear BEFORE it freezes (H6.3) – said here, not hidden.
+                    from . import authority
+                    if not authority.refused(exc):
+                        raise
 
     def _now(self):
         value = self.clock()

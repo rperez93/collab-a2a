@@ -1,0 +1,234 @@
+"""Which host may write this session, held by the session's own file (H6.1).
+
+A session lives in one database on one host. Host transfer (plan 4.11) means
+there will be moments when a file that used to be the session no longer is:
+frozen for a handoff, relinquished to a successor, or a copy that was never
+promoted. A hub holding such a file must not add one row to it – not from a
+route, not from a background job, not from code written after this.
+
+WHY THE DATABASE HOLDS THE RULE. The hub writes from more than forty places in
+ten modules. A check at each is a check missing at the forty-first, and the
+evaluation that chose this design (`benchmarks/recovery_model.py`, the
+«timeout» and «backup» rows) shows what one unfenced writer costs: two
+histories, and acknowledged rows lost. So:
+
+* ONE ROW says which term this file belongs to and whether it is `active`,
+  `frozen`, `relinquished` or a `standby` copy. It is in the same file as the
+  data, so a restored or copied file carries its own answer.
+* A TRIGGER ON EVERY OTHER TABLE refuses an insert, update or delete unless
+  that row says `active` (`fence`). Tables are listed from the database, not
+  from a list kept here, so one added later is fenced the next time the file
+  is opened – and again, inside the same transaction, whenever the state
+  leaves `active`. Measured (`recovery_model.py --fence-cost`): 0.6–1.1 µs a
+  row against a commit of about 2 ms.
+* THE ROW GUARDS ITSELF: a term never goes down, `relinquished` is never
+  left, and the row cannot be deleted. An operator with the file and `sqlite3`
+  can still drop a trigger; this is a fence against our own code and against
+  a stale process, not against the machine's owner.
+
+An older collab that opens this file sees triggers it does not know and an
+`authority` table it never reads. While the row says `active` – which is every
+file until a handoff exists – they refuse nothing, so a downgrade behaves as
+before. (This is why the trigger raises with SQLite's own RAISE and calls no
+function of ours: a function an older build has not registered would make
+every write in that build fail to compile.)
+
+The refusal reaches Python as `sqlite3.IntegrityError('not_authority')`, the
+class a duplicate key raises too. Code that reads IntegrityError as «already
+there» must ask `refused(exc)` first; the routes are stopped earlier, by
+`server/app.py`'s gate, so the trigger is what stops everything else.
+
+TWO THINGS LEFT TO THE HANDOFF (H6.2, H6.3), said here so they are not
+found late. A `standby` copy is fenced like any file that is not active, so
+how a replica is FED is H6.2's to settle – it will not be by ordinary writes.
+And whatever must be written on the old host before it goes – voiding
+approvals not yet used, clearing an expired review's private argv – has to
+happen BEFORE `freeze`, or in its transaction: after it, nothing can be.
+
+Nothing here moves authority between machines. `freeze`, `thaw`, `relinquish`
+and `adopt` are the four durable steps a handoff is built from (H6.3); until
+that exists nothing calls them outside the tests, and every session is term 1,
+`active`, for good.
+"""
+
+from __future__ import annotations
+
+import sqlite3
+import time
+from typing import Any
+
+ACTIVE, FROZEN, RELINQUISHED, STANDBY = "active", "frozen", "relinquished", "standby"
+
+#: The message the fence raises with; `refused` reads it back.
+REFUSAL = "not_authority"
+
+SCHEMA = f"""
+CREATE TABLE IF NOT EXISTS authority (
+    one          INTEGER PRIMARY KEY CHECK (one = 1),
+    term         INTEGER NOT NULL CHECK (term >= 1),
+    state        TEXT NOT NULL CHECK (state IN ('{ACTIVE}', '{FROZEN}', '{RELINQUISHED}', '{STANDBY}')),
+    grant_term   INTEGER,
+    grant_target TEXT NOT NULL DEFAULT '',
+    reason       TEXT NOT NULL DEFAULT '',
+    changed_at   REAL NOT NULL DEFAULT 0
+);
+INSERT OR IGNORE INTO authority (one, term, state) VALUES (1, 1, '{ACTIVE}');
+CREATE TRIGGER IF NOT EXISTS authority_term_never_falls BEFORE UPDATE ON authority
+    WHEN NEW.term < OLD.term
+    BEGIN SELECT RAISE(ABORT, 'authority_term_never_falls'); END;
+CREATE TRIGGER IF NOT EXISTS authority_relinquished_is_final BEFORE UPDATE ON authority
+    WHEN OLD.state = '{RELINQUISHED}'
+    BEGIN SELECT RAISE(ABORT, 'authority_relinquished_is_final'); END;
+CREATE TRIGGER IF NOT EXISTS authority_is_never_deleted BEFORE DELETE ON authority
+    BEGIN SELECT RAISE(ABORT, 'authority_is_never_deleted'); END;
+"""
+
+_VERBS = ("INSERT", "UPDATE", "DELETE")
+
+
+class WrongState(Exception):
+    """A step asked of a file that is not in the state the step starts from."""
+
+    def __init__(self, code: str, detail: str) -> None:
+        super().__init__(detail)
+        self.code, self.detail = code, detail
+
+
+def refused(exc: BaseException) -> bool:
+    """Whether ``exc`` is the fence speaking, and not a duplicate key."""
+    return isinstance(exc, sqlite3.IntegrityError) and REFUSAL in str(exc)
+
+
+def refusal_passes() -> None:
+    """First line of every `except sqlite3.IntegrityError` that reads the
+    error as «that row is already there»: if what is being handled is the
+    fence's refusal, it is raised again untouched. Without it a comment sent
+    to a frozen host would be answered «duplicate», a join would be retried
+    under a suffixed name, and a batch would be reported as already open.
+    `tests/test_a_stale_host_cannot_write.py` finds any such handler that
+    does not start with this."""
+    import sys
+    exc = sys.exc_info()[1]
+    if exc is not None and refused(exc):
+        raise exc
+
+
+def tables(db: sqlite3.Connection) -> list[str]:
+    """Every table the fence must cover: all of them but the row itself and
+    SQLite's own. Read from the file, so nobody has to remember a list."""
+    return [row[0] for row in db.execute(
+        "SELECT name FROM sqlite_master WHERE type='table'"
+        " AND name NOT LIKE 'sqlite_%' AND name != 'authority' ORDER BY name")]
+
+
+def fence(db: sqlite3.Connection) -> int:
+    """Put the three triggers on every table that lacks them. Returns how many
+    were made. Cheap when there is nothing to do: one read of sqlite_master."""
+    have = {row[0] for row in db.execute(
+        "SELECT name FROM sqlite_master WHERE type='trigger' AND name LIKE 'fence_%'")}
+    made = 0
+    for table in tables(db):
+        for verb in _VERBS:
+            name = f"fence_{verb.lower()}_{table}"
+            if name in have:
+                continue
+            # The names come from sqlite_master – our own schema – and are
+            # quoted all the same: a table called `order` must not break this.
+            quoted = table.replace('"', '""')
+            db.execute(
+                f'CREATE TRIGGER IF NOT EXISTS "{name.replace(chr(34), chr(34) * 2)}"'
+                f' BEFORE {verb} ON "{quoted}"'
+                f" WHEN (SELECT state FROM authority) IS NOT '{ACTIVE}'"
+                f" BEGIN SELECT RAISE(ABORT, '{REFUSAL}'); END")
+            made += 1
+    return made
+
+
+def unfenced(db: sqlite3.Connection) -> list[str]:
+    """Tables without all three triggers – what a test, or `collab doctor`,
+    asks to know that nothing arrived outside the fence."""
+    have = {row[0] for row in db.execute(
+        "SELECT name FROM sqlite_master WHERE type='trigger' AND name LIKE 'fence_%'")}
+    return [table for table in tables(db)
+            if any(f"fence_{verb.lower()}_{table}" not in have for verb in _VERBS)]
+
+
+def install(db: sqlite3.Connection) -> None:
+    """The row, its own guards and the fence. A file from before this gets
+    term 1, `active` – what it always was."""
+    db.executescript(SCHEMA)
+    fence(db)
+
+
+def read(db: sqlite3.Connection) -> dict[str, Any]:
+    row = db.execute("SELECT term, state, grant_term, grant_target, reason, changed_at"
+                     " FROM authority").fetchone()
+    if row is None:
+        # No row is not «active»: a file whose row is gone is a file nobody
+        # can vouch for. (The delete trigger makes this a damaged file.)
+        return {"term": 0, "state": "", "grant_term": None, "grant_target": "",
+                "reason": "the authority row is missing", "changed_at": 0.0}
+    return {"term": int(row[0]), "state": str(row[1]), "grant_term": row[2],
+            "grant_target": str(row[3]), "reason": str(row[4]), "changed_at": float(row[5])}
+
+
+def _move(db: sqlite3.Connection, came_from: tuple[str, ...], code: str, sql: str,
+          args: tuple) -> dict[str, Any]:
+    now = read(db)
+    if now["state"] not in came_from:
+        raise WrongState(code, f"this file is {now['state'] or 'unreadable'} at term {now['term']}")
+    # Whatever was created since the file was opened is fenced BEFORE the
+    # state moves, in the same transaction: there is no moment at which the
+    # file is not active and a table is open.
+    fence(db)
+    db.execute(sql, args)
+    return read(db)
+
+
+def freeze(db: sqlite3.Connection, reason: str, now: float | None = None) -> dict[str, Any]:
+    """`active` → `frozen`: no new shared write from here. Frozen again is the
+    same answer (a handoff that retries its first step)."""
+    if read(db)["state"] == FROZEN:
+        return read(db)
+    return _move(db, (ACTIVE,), "not_active",
+                 "UPDATE authority SET state=?, reason=?, changed_at=?",
+                 (FROZEN, reason[:200], time.time() if now is None else now))
+
+
+def thaw(db: sqlite3.Connection, now: float | None = None) -> dict[str, Any]:
+    """`frozen` → `active`, for a handoff abandoned BEFORE relinquishment. A
+    frozen file holds no grant – the grant and `relinquished` are one write –
+    so none exists anywhere and the old authority may resume (plan 4.11)."""
+    return _move(db, (FROZEN,), "not_frozen",
+                 "UPDATE authority SET state=?, reason='', changed_at=?",
+                 (ACTIVE, time.time() if now is None else now))
+
+
+def relinquish(db: sqlite3.Connection, target: str, now: float | None = None) -> dict[str, Any]:
+    """`frozen` → `relinquished`, and the ONE grant, in one write: the next
+    term, bound to the one machine that may take it. There is no way back from
+    here on this file; a crash after it finds the same grant on restart."""
+    if not target:
+        raise WrongState("no_target", "a grant names the one machine that may take it")
+    return _move(db, (FROZEN,), "not_frozen",
+                 "UPDATE authority SET state=?, grant_term=term+1, grant_target=?, changed_at=?",
+                 (RELINQUISHED, target[:200], time.time() if now is None else now))
+
+
+def adopt(db: sqlite3.Connection, term: int, now: float | None = None) -> dict[str, Any]:
+    """`standby` → `active` at a LATER term: a copy consuming the grant made
+    out to it. Whether the grant is genuine and for this machine is the
+    handoff's to prove (H6.3); this only refuses what can never be right – a
+    file that is not a standby copy, or a term that is not ahead of its own."""
+    current = read(db)
+    if int(term) <= current["term"]:
+        raise WrongState("term_not_ahead", f"term {term} is not after {current['term']}")
+    return _move(db, (STANDBY,), "not_standby",
+                 "UPDATE authority SET state=?, term=?, reason='', changed_at=?",
+                 (ACTIVE, int(term), time.time() if now is None else now))
+
+
+__all__ = ["ACTIVE", "FROZEN", "RELINQUISHED", "STANDBY", "REFUSAL", "SCHEMA", "WrongState",
+           "adopt", "fence", "freeze", "install", "read", "refusal_passes", "refused", "relinquish",
+           "tables",
+           "thaw", "unfenced"]

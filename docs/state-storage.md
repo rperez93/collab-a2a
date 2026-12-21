@@ -129,6 +129,35 @@ The hub's database (`hub.db`) also holds the session's **timeline**. The timelin
 
 **Deletion.** Both the timeline and its summaries live in the session's database, and `collab kill --purge` removes them with it.
 
+## Which host may write a session
+
+`hub.db` holds one row that says which **term** the file belongs to and whether
+it may be written: `active` – every session today – or `frozen`, `relinquished`
+or `standby`, the states a planned handoff to another host will move a file
+through. Nothing moves it yet; the row is there so that the rule it carries is
+in the file before anything depends on it.
+
+The rule is that a file which is not `active` takes no write. It is held twice:
+
+- The hub answers every request that could change the session – `POST`, `PUT`,
+  `PATCH`, `DELETE` – with **503** and `"error": "not_authority"`, before it
+  reads a token. A frozen host adds `Retry-After: 5`. A queued operation is
+  kept by its sender on any 5xx, so work waits for whoever holds the session
+  next. Reads are served: a session being handed over can still be watched.
+- A trigger on every table refuses the insert, update or delete itself. That
+  covers what no route sees – background jobs, a write already running when
+  the file froze, a script with `sqlite3` – and tables added later, which are
+  found from the database and fenced when the file is opened.
+
+The row guards itself: a term never goes down, `relinquished` is never left,
+and the row cannot be deleted. `GET /ext/collab/v1/identity` reports the term.
+A session from before this opens as term 1, `active`, and an older collab that
+opens a newer file is refused nothing while the row says `active`.
+
+Someone with the file and `sqlite3` can drop a trigger. This is a fence
+against collab's own code and against a host that has not noticed it was
+replaced, not against the machine's owner.
+
 ## Resume a saved session
 
 `collab sessions` lists saved host **and guest** sessions in the selected

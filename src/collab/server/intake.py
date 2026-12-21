@@ -238,6 +238,8 @@ def apply(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float
                        (row["id"], row["revision"], body["question_id"], body["question"],
                         body.get("known") or "", body.get("recommendation") or "", now))
         except sqlite3.IntegrityError:
+            from .authority import refusal_passes
+            refusal_passes()
             raise Refused(409, "question_exists", f"{body['question_id']} was already asked") from None
         db.execute("UPDATE intakes SET state='awaiting_clarification', updated_at=? WHERE id=?",
                    (now, row["id"]))
@@ -407,6 +409,8 @@ def committed_goal(db: sqlite3.Connection, intake: dict[str, Any], goal: dict[st
         db.execute("INSERT INTO intake_goals (intake_id, revision, goal_id) VALUES (?,?,?)",
                    (row["id"], row["revision"], goal_id))
     except sqlite3.IntegrityError:
+        from .authority import refusal_passes
+        refusal_passes()
         raise Refused(409, "intake_used", "a goal was already committed from that revision") from None
     db.execute("UPDATE intakes SET state='committed', goal_id=? WHERE id=?", (goal_id, row["id"]))
 

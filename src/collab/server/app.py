@@ -238,6 +238,64 @@ def tunnel_worth_recording(changed: bool, serving: int,
     return bool(changed) or now_serving != serving
 
 
+#: Methods that may change the session. Everything else is a read and is
+#: served by a host that holds no authority: a frozen session can still be
+#: watched, and a relinquished host can still say what it was.
+_MUTATING = frozenset({"POST", "PUT", "PATCH", "DELETE"})
+
+#: How long a client is told to wait on a FROZEN host: a handoff's freeze is
+#: meant to last seconds (plan 4.11 targets recovery inside 90 s), so a retry
+#: after five finds either the old host thawed or the new one named.
+_FROZEN_RETRY_S = 5
+
+
+def _authority_refusal(held: dict[str, Any]) -> JSONResponse:
+    """503, not 4xx: the request is not wrong, this host cannot take it now.
+    The durable client outbox keeps an operation queued on any 5xx
+    (`client/hub_client.py`), which is what a handoff needs – the work waits
+    for whoever holds the session next. The body says which case it is."""
+    state = held.get("state") or "unreadable"
+    frozen = state == "frozen"
+    detail = ("this host is handing the session over; nothing is accepted until that ends"
+              if frozen else
+              f"this host no longer holds the session (it is {state}); ask for a fresh link")
+    headers = {"Retry-After": str(_FROZEN_RETRY_S)} if frozen else {}
+    return JSONResponse(status_code=503, headers=headers, content={
+        "detail": detail, "error": "not_authority", "authority": state,
+        "term": held.get("term", 0),
+        **({"grant_term": held["grant_term"]} if held.get("grant_term") else {})})
+
+
+class AuthorityGate:
+    """Refuse every mutating request while this file does not hold authority.
+
+    Plain ASGI and not `BaseHTTPMiddleware`: that one wraps the response in a
+    task of its own, which has broken streaming responses before, and the
+    event stream is one. One read of one row per mutating request, off the
+    loop like every other store call: 3.5–3.9 µs for the read itself and
+    111–121 µs through `asyncio.to_thread` (measured 2026-12-21, 2,000 calls,
+    three runs), against requests that each commit in about 2 ms. Reads are
+    not gated and pay nothing. It is not read on the loop to save the hop: the
+    read takes the store's lock, and a long write would then hold the loop.
+
+    The A2A endpoint is JSON-RPC over POST, reads included, so while a host is
+    frozen its A2A reads are refused with everything else. A freeze lasts
+    seconds and the extension's own reads are GETs; said here so nobody is
+    surprised by it.
+    """
+
+    def __init__(self, app, store) -> None:
+        self.app, self.store = app, store
+
+    async def __call__(self, scope, receive, send) -> None:
+        if scope["type"] == "http" and scope.get("method") in _MUTATING:
+            held = await asyncio.to_thread(self.store.authority)
+            if held["state"] != "active":
+                await _authority_refusal(held)(scope, receive, send)
+                return
+        await self.app(scope, receive, send)
+
+
 def create_app(
     *,
     store: Store,
@@ -309,6 +367,18 @@ def create_app(
     @app.exception_handler(PolicyChanged)
     async def _policy_moved(request: Request, exc: PolicyChanged) -> JSONResponse:
         return JSONResponse(status_code=409, content={"detail": _policy_changed(exc).detail})
+
+    # A WRITE THE FENCE REFUSED (H6.1) is «this host does not hold the
+    # session», never a 500. The gate below stops a route before it starts;
+    # this is for the request that was already running when the file was
+    # frozen, and for any path that writes on a GET.
+    @app.exception_handler(sqlite3.IntegrityError)
+    async def _not_authority(request: Request, exc: sqlite3.IntegrityError) -> JSONResponse:
+        from . import authority
+        if not authority.refused(exc):
+            raise exc
+        await asyncio.to_thread(store.forget_refused_write)
+        return _authority_refusal(await asyncio.to_thread(store.authority))
 
     from .capabilities import install as install_capabilities
     install_capabilities(app, hub, store, _require)
@@ -1492,6 +1562,8 @@ def create_app(
                 store.add_comment, comment_id, subject=subject,
                 subject_id=subject_id, author=user.name, text=text)
         except sqlite3.IntegrityError:
+            from .authority import refusal_passes
+            refusal_passes()
             return {"comment": {"id": comment_id, "duplicate": True}}
         except UnknownProject as gone:
             raise HTTPException(
@@ -1823,6 +1895,8 @@ def create_app(
                 kept=keep_document(name) if keep is None else keep, source=source,
             )
         except sqlite3.IntegrityError:
+            from .authority import refusal_passes
+            refusal_passes()
             # A concurrent retry of this delivery won the insert (store.add_file
             # rolled ours back). Our bytes fill its blob only if they are its bytes.
             existing = store.get_file(file_id)
@@ -2029,9 +2103,12 @@ def create_app(
         client = request.client.host if request.client else "unknown"
         if not identity_limiter.allow(client):
             raise HTTPException(status_code=429, detail="too many identity checks, slow down")
-        # THE TERM: 1 until host transfer exists (H6); the field is here now so
-        # a probe written today reads a promoted host's later term unchanged.
-        return {"session_id": session_id, "term": 1}
+        # THE TERM this file belongs to (H6.1): 1 for every session until a
+        # handoff moves it. Read from the file each time – it is one row – so
+        # a host that has relinquished never goes on answering with a term it
+        # read at start.
+        held = await asyncio.to_thread(store.authority)
+        return {"session_id": session_id, "term": held["term"]}
 
     from .route_probe import Watcher
     app.state.route_check = Watcher()
@@ -2140,6 +2217,13 @@ def create_app(
         backend=BearerBackend(store),
         on_error=_on_auth_error,
     )
+    # EVERY TABLE IS FENCED, the ones other modules made after the store was
+    # opened included (the approval stores do), and the gate goes on last so
+    # it is the OUTERMOST layer: a write to a host that does not hold the
+    # session is answered before authentication reads a token or a limiter
+    # counts a try.
+    store.fence()
+    app.add_middleware(AuthorityGate, store=store)
     return app
 
 

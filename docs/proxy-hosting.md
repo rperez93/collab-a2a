@@ -179,7 +179,10 @@ arrived, with the missing tail said.
 
 **How a write without authority is stopped.** The hub writes from more than
 forty places in ten modules; a check at each would be forgotten at the next.
-So the rule is held by the database:
+So the rule is held by the database. The hub's part of this is built – see
+«Which host may write a session» in [state-storage.md](state-storage.md) –
+though nothing yet moves a file out of `active`; the clients' part, and
+everything that hands a session over, is not.
 
 - One row in the session's own file says which term this file belongs to and
   whether it is `active`, `frozen` or `relinquished`, with the one grant a
