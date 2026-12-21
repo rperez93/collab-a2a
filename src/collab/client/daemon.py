@@ -649,6 +649,11 @@ class Daemon:
         box = Deliveries(self.profile.dir)
         if not box.path.exists():
             return False
+        # BEFORE THE WAKE IS ASKED FOR (6d): a goal that came before its agent
+        # bound a thread waits here, and the agent that never binds one is
+        # exactly the agent with no wake enabled – below that check its goal
+        # would wait for ever and nobody be told.
+        await self._settle_unbound_goals()
         cfg = self.waker.config()
         if not cfg.enabled:
             return False
@@ -661,6 +666,8 @@ class Daemon:
         row = None
         fetched = 0
         for candidate in rows:
+            if json.loads(candidate["brief"]).get("unbound"):
+                continue                    # noted since the settling above: next beat
             # A REVISE NOTED WITHOUT ITS WHOLE BRIEF (review C7): read the
             # goal record now. Superseded or not held here meanwhile → it is
             # cancelled there, and the next row is looked at.
@@ -782,6 +789,16 @@ class Daemon:
         self._waking_batch = None
         self._waking = asyncio.create_task(deliver())
         return True
+
+    async def _settle_unbound_goals(self) -> None:
+        """Give waiting goals the thread bound since, and report – once, the
+        row having moved – each that will not be getting one."""
+        from . import goal_delivery, goal_trace
+        for row in await asyncio.to_thread(goal_delivery.settle_unbound, self.profile):
+            goal_trace.refused(row.get("op_id") or "", "unsupported")
+            with contextlib.suppress(Exception):
+                await asyncio.to_thread(goal_delivery.report_unsupported, self.profile,
+                                        row["goal_id"], int(row["revision"]))
 
     #: Goal records read per beat, at most: each read may take the hub
     #: client's whole 15 s deadline, and the beat is not the place to wait

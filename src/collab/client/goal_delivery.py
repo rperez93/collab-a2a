@@ -64,15 +64,58 @@ AGENT_ABSENT = "agent_absent"
 UNSUPPORTED = "unsupported: no thread a goal can be typed into"
 
 
-def _bindable(profile: Any) -> bool:
-    """Is the wake armed now one a goal can be typed through? A `listen`
-    stream is not, whatever an older `binding.json` still says."""
+#: How long a goal waits for its agent to bind a thread before it is called
+#: undeliverable. A goal that came first used to be written off on arrival:
+#: seen at 22:32:03 with the thread bound at 22:32:14, by a stand-in agent that
+#: arms its wake at once. A real one first reads the session's skill and runs
+#: `collab wake set` itself, in its first turn, perhaps behind a permission
+#: prompt; and the station allows a launch 90 s (`station.LAUNCH_DEADLINE`)
+#: before that turn even begins. Five minutes is that deadline three times
+#: over. Too long costs an issuer who sees «stored» some minutes; too short
+#: tells the session a falsehood about a goal that could have been typed.
+BIND_WAIT_SECONDS = 5 * 60
+
+#: The same for an agent that holds a `collab listen` stream and has armed
+#: nothing. That is how Claude Code follows, for good, and it learns of the
+#: goal only from the line `listen_line` puts on that stream once the goal is
+#: `unsupported`: five minutes would be five minutes of not knowing. Not zero
+#: either, for an agent that opens its stream first and arms its wake next –
+#: the gap measured above was 11 s.
+LISTENER_WAIT_SECONDS = 30
+
+
+def _thread_now(profile: Any) -> tuple[str, dict[str, Any] | None]:
+    """The thread a goal can be typed into now: ("bound", binding), else
+
+    * "never" – a wake is armed that no goal can be typed through (a `listen`
+      stream, another adapter, a command of the person's own), whatever an
+      older `binding.json` still says;
+    * "waiting" – nothing is armed, or the armed pane's process has gone and
+      nothing was ever bound: an agent in its first seconds looks like this.
+
+    BOUND HERE, not only read: `binding.json` is written when the capability
+    document is built, up to a beat after `collab wake set`, and a goal in
+    between was refused with the thread standing there.
+
+    ANY FAULT IS «WAITING», which is bounded and ends in a report. Raised from
+    here it would lose the goal: `from_event` runs once per event, and a wake
+    config that is JSON but not an object (`null`) raises AttributeError.
+    """
     from . import thread_binding
     try:
-        thread_binding.decode(thread_binding._wake_command(profile))
+        command = thread_binding._wake_command(profile)
     except Exception:                                         # noqa: BLE001
-        return False
-    return True
+        return "waiting", None
+    if not command:
+        return "waiting", None
+    try:
+        thread_binding.decode(command)
+    except thread_binding.Unsupported:
+        return "never", None
+    try:
+        return "bound", thread_binding.bind(profile, command)
+    except Exception:                                         # noqa: BLE001
+        return "waiting", None
 
 
 class Deliveries:
@@ -120,9 +163,14 @@ class Deliveries:
     def note(self, *, goal_id: str, revision: int, handle: str, generation: int, seq: int,
              issuer: str, intake: dict[str, Any], objective: str, checks: list[str],
              state: str = "pending", fetch: bool = False, confirm: bool = False,
-             op_id: str = "") -> bool:
+             unbound: bool = False, op_id: str = "") -> bool:
         """A goal for us arrived. True if it is new. A later revision of the
         same goal supersedes an earlier one that was never typed.
+
+        `unbound`: no thread is bound here yet; it waits for one
+        (`settle_unbound`). A mark in the brief, like the two below, and not a
+        state of its own: the goal IS pending, and everything that cancels,
+        supersedes, salvages or counts a pending goal must do so to this one.
 
         `confirm`: ours only if the hub's record says we hold it – a revise
         that named no target. Not a claim; checked when the record is read
@@ -130,7 +178,8 @@ class Deliveries:
         to us is a claim, and undoes an earlier letting go."""
         brief = json.dumps({"objective": objective, "acceptance": list(checks),
                             **({"fetch": True} if fetch else {}),
-                            **({"confirm": True} if confirm else {})})
+                            **({"confirm": True} if confirm else {}),
+                            **({"unbound": True} if unbound else {})})
         now = time.time()
         with self._db() as db:
             if not confirm:
@@ -182,6 +231,23 @@ class Deliveries:
             db.execute("UPDATE goals SET state='cancelled', reason=?, updated_at=? WHERE goal_id=?"
                        " AND revision<? AND state IN ('pending','uncertain')",
                        (SUPERSEDED, time.time(), goal_id, revision))
+
+    def adopt(self, goal_id: str, revision: int, binding: dict[str, Any]) -> None:
+        """The thread a waiting goal was waiting for. One that names a thread
+        KEEPS it: it was meant for that one, and `revalidate` refuses it if
+        this is another. Only a goal for the participant takes what is bound."""
+        with self._db() as db:
+            row = db.execute("SELECT handle, brief FROM goals WHERE goal_id=? AND revision=?"
+                             " AND state='pending'", (goal_id, revision)).fetchone()
+            if row is None:
+                return                      # cancelled or superseded meanwhile
+            brief = json.loads(row["brief"])
+            brief.pop("unbound", None)
+            db.execute("UPDATE goals SET brief=? WHERE goal_id=? AND revision=?",
+                       (json.dumps(brief), goal_id, revision))
+            if not row["handle"]:
+                db.execute("UPDATE goals SET handle=?, generation=? WHERE goal_id=? AND revision=?",
+                           (binding["handle"], binding["generation"], goal_id, revision))
 
     def set_brief(self, goal_id: str, revision: int, objective: str, checks: list[str]) -> None:
         with self._db() as db:
@@ -438,21 +504,26 @@ def from_event(profile: Any, env: Any, outcome: Any = None) -> bool:
         # carries no objective. The brief is read from the hub's record at the
         # moment of typing (`resolve_brief`), never built from this body.
         goal = {"objective": "", "acceptance": [], "fetch": True}
-    bound = thread_binding.load(profile)
-    if not bound or not _bindable(profile):
-        # FOR US, AND NOWHERE TO TYPE IT: an agent that follows by `collab
-        # listen` has no thread a goal can be typed into (S2.4). It used to be
-        # dropped without a word; now it is recorded `unsupported`, reported
-        # once (`goal.progress stopped`), and the listen stream says once that
-        # a goal is waiting and how to read it.
+    thread, bound = _thread_now(profile)
+    if thread == "never":
+        # FOR US, AND NOWHERE TO TYPE IT: an agent whose wake is its `collab
+        # listen` stream has no thread a goal can be typed into (S2.4). It used
+        # to be dropped without a word; now it is recorded `unsupported`,
+        # reported once (`goal.progress stopped`), and the listen stream says
+        # once that a goal is waiting and how to read it.
         if box.note(goal_id=goal_id, revision=revision, handle="", generation=0,
                     seq=int(getattr(env, "seq", 0) or 0), issuer=str(body.get("issuer") or ""),
                     intake=intake, objective=str(goal.get("objective") or ""),
                     checks=[str(c) for c in goal.get("acceptance") or []], state="unsupported",
-                    fetch=bool(goal.get("fetch"))):
+                    fetch=bool(goal.get("fetch")), confirm=confirm, op_id=str(op.get("op_id") or "")):
             return "unsupported"
         return False
-    if "thread" not in target:
+    if bound is None:
+        # NOT BOUND YET, which is not «cannot be» (6d): held as pending, under
+        # the thread it names if it names one, until `settle_unbound` finds a
+        # binding or gives up on one.
+        pass
+    elif "thread" not in target:
         # ADDRESSED TO US, NOT TO A THREAD: `collab goal set --to NAME` names
         # the participant only. The thread is the one bound when the goal
         # ARRIVES — still revalidated at the moment of typing, so an agent
@@ -475,16 +546,49 @@ def from_event(profile: Any, env: Any, outcome: Any = None) -> bool:
         # THE FEED REPLAYED IT: already stored here (a `suppressed_duplicate`).
         return "replayed"
     noted = box.note(goal_id=goal_id, revision=revision,
-                     handle=str(target.get("thread")), generation=int(target.get("generation") or 0),
+                     handle=str(target.get("thread") or ""), generation=int(target.get("generation") or 0),
                      seq=int(getattr(env, "seq", 0) or 0), issuer=str(body.get("issuer") or ""),
                      intake=intake, objective=str(goal.get("objective") or ""),
                      checks=[str(c) for c in goal.get("acceptance") or []],
-                     fetch=bool(goal.get("fetch")), confirm=confirm, op_id=str(op.get("op_id") or ""))
+                     fetch=bool(goal.get("fetch")), confirm=confirm, unbound=bound is None,
+                     op_id=str(op.get("op_id") or ""))
     if not noted:
         return False
     # «to_confirm» is acknowledged by `resolve_brief`, once the hub's record
     # has said the goal is held here; «stored», now.
     return "to_confirm" if confirm else "stored"
+
+
+def settle_unbound(profile: Any, *, now: float | None = None) -> list[dict[str, Any]]:
+    """Every goal waiting for a thread to be bound: given the one bound now,
+    or – when there can be none, or none came in time – `unsupported`. Answers
+    the rows that ended so, for the caller to report. Blocking: a thread.
+
+    THE BINDING IS LOOKED FOR BEFORE THE CLOCK, so a machine that slept past
+    the bound types the goal its agent is there to take. The wait is counted
+    from the row's own arrival, on disk, so a restart does not begin it again;
+    and by distance, so a clock set back does not make it wait a day.
+    """
+    box = Deliveries(profile.dir)
+    waiting = [row for row in box.pending() if json.loads(row["brief"]).get("unbound")]
+    if not waiting:
+        return []
+    thread, bound = _thread_now(profile)
+    if bound is not None:
+        for row in waiting:
+            box.adopt(row["goal_id"], row["revision"], bound)
+        return []
+    now = time.time() if now is None else now
+    limit = BIND_WAIT_SECONDS
+    if thread == "never":
+        limit = 0
+    else:
+        from . import daemon_files
+        if daemon_files.watchers(profile):
+            limit = LISTENER_WAIT_SECONDS
+    return [row for row in waiting if abs(now - row["updated_at"]) >= limit
+            and box.move(row["goal_id"], row["revision"], frm="pending", to="unsupported",
+                         reason=UNSUPPORTED)]
 
 
 class Unreadable(RuntimeError):
@@ -734,4 +838,4 @@ def listen_line(row: dict[str, Any]) -> str:
 
 __all__ = ["Deliveries", "NotHeld", "UNSUPPORTED", "ack_stored", "acknowledge", "brief_line", "figures",
            "from_event", "listen_line", "received", "resolve_brief", "report_other_thread", "report_stopped",
-           "report_unsupported", "retype"]
+           "report_unsupported", "retype", "settle_unbound"]

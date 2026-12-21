@@ -100,8 +100,9 @@ nothing waiting · approval requests not shown here yet». It can show:
 - «goal g_… r1: did it reach you? collab goal received g_… · collab goal retype
   g_…» – a goal this machine may have typed into your agent's window but cannot
   be sure of; it is never typed again on a guess, so you say which. «goal g_… r1
-  cannot be typed here: no thread bound» – a goal addressed to you while your
-  agent had no window to type it into; «goal g_… r1: no agent in the pane ·
+  cannot be typed here: no thread bound» – a goal addressed to you whose
+  agent has no window to type it into, or bound none within five minutes (30
+  seconds for an agent that only listens); «goal g_… r1: no agent in the pane ·
   collab goal retype g_… once it is back» – a goal offered to a window whose
   agent had gone back to its shell, never typed. Four of each kind are shown,
   and the read slows down by itself if the store behind it has grown large;
