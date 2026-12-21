@@ -630,6 +630,8 @@ ENABLED: frozenset[str] = frozenset({"launch.request", "launch.status",
                                      "review.finding", "followup.sent", "recovery.attempt",
                                      # R3.2 hub half: reviewer assignment generations.
                                      "review.assign",
+                                     # R3.5 hub half: decisions (server/decisions.py).
+                                     "decision.record", "decision.reopen",
                                      "assignments.pause", "assignments.resume",
                                      # S2.12: private intake (server/intake.py).
                                      "intake.create", "intake.claim", "intake.clarify",

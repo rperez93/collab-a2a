@@ -524,6 +524,7 @@ class Store:
             from .memory import SCHEMA as MEMORY_SCHEMA
             from .remote_launch import SCHEMA as REMOTE_LAUNCH_SCHEMA
             from .review import SCHEMA as REVIEW_SCHEMA
+            from .decisions import SCHEMA as DECISIONS_SCHEMA
             # A goal_revisions table from a development build before digests
             # were stored gets the column first, or the index below fails.
             if "goal_revisions" in {r[0] for r in self._db.execute(
@@ -532,7 +533,8 @@ class Store:
                 self._db.execute("ALTER TABLE goal_revisions ADD COLUMN digest TEXT NOT NULL DEFAULT ''")
             self._db.executescript(SCHEMA + skill_approval_policy.SCHEMA + GOALS_SCHEMA
                                    + INTAKE_SCHEMA + REPORT_BUDGET_SCHEMA
-                                   + MEMORY_SCHEMA + REMOTE_LAUNCH_SCHEMA + REVIEW_SCHEMA)
+                                   + MEMORY_SCHEMA + REMOTE_LAUNCH_SCHEMA + REVIEW_SCHEMA
+                                   + DECISIONS_SCHEMA)
             # WHO CARRIES A REQUEST OUT (S2.6), on its ledger row: a ledger
             # from before it gets the column, empty, which admits nobody new.
             if "executor_id" not in self._columns("operations"):

@@ -109,6 +109,7 @@ def test_the_key_stays_one_indexed_lookup_on_a_large_table(team):
     finding — the key lookup, the open count and the insert — 0.37–0.67 ms;
     the table's two indexes make each a seek, not a scan."""
     store = team["store"]
+    policy = store.policy()
     with store._lock:
         store._db.executemany(
             "INSERT INTO issues (audience, family, subject, condition, evidence_revision, generation,"
@@ -118,7 +119,7 @@ def test_the_key_stays_one_indexed_lookup_on_a_large_table(team):
         began = time.perf_counter()
         store._db.execute("BEGIN IMMEDIATE")
         out = review.apply(store._db, {"kind": "review.finding", "body": {
-            "subject": "g_new", "condition": "no_progress", "evidence_revision": 1}}, "p", 0.0)
+            "subject": "g_new", "condition": "no_progress", "evidence_revision": 1}}, "p", 0.0, policy=policy)
         store._db.rollback()
         took = time.perf_counter() - began
     assert out["result"] == "recorded"

@@ -106,7 +106,10 @@ OPERATION_ACTIONS: dict[str, str] = {
     "checkpoint.promise": "settings.change", "review.assign": "plan.propose",
     "review.finding": "plan.propose", "followup.sent": "plan.propose",
     "recovery.attempt": "plan.propose",
-    "decision.record": "tie.break", "decision.reopen": "tie.break",
+    # A decision is recorded by the selected tie-breaker; it is REOPENED by
+    # anybody who brings new evidence (4.4: «reopen if the p95 check fails»
+    # — the one who ran the check), so reopening is a proposal, not a tie.
+    "decision.record": "tie.break", "decision.reopen": "plan.propose",
     "policy.set": "policy.change", "mode.set": "policy.change",
     "assignments.pause": "assignments.pause", "assignments.resume": "assignments.pause",
     "delegate.request": "launch.request", "delegate.cancel": "launch.request",

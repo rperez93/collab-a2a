@@ -205,7 +205,7 @@ def owning_machine(db, op: dict[str, Any], issuer_id: str, now: float,
     here = _machine(issuer)
     kind = op["kind"]
     if kind.startswith(("goal.", "intake.", "assignments.", "checkpoint.", "review.",
-                        "followup.", "recovery.")):
+                        "followup.", "recovery.", "decision.")):
         # A goal belongs to the session, not to a machine: where it runs is
         # the target daemon's to decide (4.6). Its own rules are `goals.apply`;
         # an intake's are `intake.apply`.
@@ -734,7 +734,25 @@ def install(app, hub, store, session_id: str, require) -> None:
             from . import review
 
             def apply(db):
-                return review.apply(db, op, user.id, now)
+                return review.apply(db, op, user.id, now, policy=decided,
+                                    connected=hub.is_connected)
+        elif op["kind"] in ("decision.record", "decision.reopen"):
+            # DECISIONS (R3.5, the hub half): one per dispute revision, by the
+            # tie-breaker the rule selects from the current roster — checked
+            # inside the commit, where the roster cannot move under it.
+            if getattr(decided, "mode", "legacy") == "legacy":
+                raise Refused(409, "legacy_session",
+                              "decisions need a session that has an orchestration mode")
+            from .permissions import OPERATION_ACTIONS, Actor, allowed
+            if op["kind"] == "decision.reopen":
+                decision = allowed(OPERATION_ACTIONS[op["kind"]],
+                                   Actor(user.id, is_host=getattr(user, "is_host", False)), decided)
+                if not decision:
+                    raise Refused(403, decision.code, decision.reason)
+            from . import decisions
+
+            def apply(db):
+                return decisions.apply(db, op, user.id, now, decided, hub.is_connected)
         elif op["kind"] == "checkpoint.promise":
             # A HOLDER'S PROMISE (R3.3, the hub half): what evidence will exist,
             # and by when, on the revision it holds — so a reviewer reads

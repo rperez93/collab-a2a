@@ -43,7 +43,7 @@ rate (24 a minute per participant) caps how fast they come.
 from __future__ import annotations
 
 import sqlite3
-from typing import Any
+from typing import Any, Callable
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS issues (
@@ -95,7 +95,8 @@ def current_reviewer(db: sqlite3.Connection, subject: str) -> str | None:
     return row["reviewer_id"] if row is not None else None
 
 
-def assign(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float) -> dict[str, Any]:
+def assign(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float, *,
+           policy: Any, connected: Callable[[str], bool] | None = None) -> dict[str, Any]:
     """`review.assign`: the HUB CONFIRMS a reviewer assignment computed by a
     client from the roster at `roster_generation` (4.4 «The hub confirms each
     assignment generation before action»). An assignment computed from an
@@ -104,7 +105,12 @@ def assign(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: floa
     again is `already_assigned` (no event); a different reviewer opens the
     next generation, and from then on the earlier one's follow-ups are
     refused: a partitioned client may keep checking locally, but cannot claim
-    new shared follow-ups."""
+    new shared follow-ups.
+
+    ON A DISPUTE it confirms the TIE-BREAKER (R3.5), who then decides it. So
+    there the hub accepts only the participant its own rule selects: taken
+    from anybody, it would let a party appoint itself judge."""
+    from . import decisions
     from .operations import Refused
     body = op["body"]
     current = roster_generation(db)
@@ -116,6 +122,11 @@ def assign(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: floa
                           (body["reviewer"],)).fetchone()
     if reviewer is None or reviewer["revoked"]:
         raise Refused(404, "unknown_reviewer", f"no participant {body['reviewer']} in this session")
+    dispute = decisions.find(db, body["subject"])
+    if dispute is not None and body["reviewer"] != decisions.tie_breaker(
+            db, body["subject"], dispute, policy, now, connected):
+        raise Refused(403, "not_selected",
+                      f"{body['reviewer']} is not the one selected to decide {body['subject']}")
     held = db.execute("SELECT reviewer_id, generation, roster_generation FROM review_assignments"
                       " WHERE subject=?", (body["subject"],)).fetchone()
     if held is not None and held["reviewer_id"] == body["reviewer"]:
@@ -135,10 +146,11 @@ def _family(kind: str) -> str:
     return "recovery" if kind == "recovery.attempt" else "finding"
 
 
-def apply(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float) -> dict[str, Any]:
+def apply(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float, *,
+          policy: Any, connected: Callable[[str], bool] | None = None) -> dict[str, Any]:
     from .operations import Refused
     if op["kind"] == "review.assign":
-        return assign(db, op, issuer_id, now)
+        return assign(db, op, issuer_id, now, policy=policy, connected=connected)
     body = op["body"]
     assigned = current_reviewer(db, body["subject"]) if op["kind"] == "followup.sent" else None
     if assigned is not None and assigned != issuer_id:

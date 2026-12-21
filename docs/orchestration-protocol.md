@@ -16,8 +16,9 @@ build that is `launch.request`, `launch.status`, `wake.request`,
 `goal.ack`, `goal.progress`, `goal.complete`, `goal.release` and
 `goal.verify`; the intake kinds – `intake.create`, `intake.claim`,
 `intake.clarify`, `intake.respond`, `intake.ready` and `intake.cancel`;
-`assignments.pause` and `assignments.resume`; `checkpoint.promise`; and
-`review.finding`, `followup.sent`, `recovery.attempt` and `review.assign`. A
+`assignments.pause` and `assignments.resume`; `checkpoint.promise`;
+`review.finding`, `followup.sent`, `recovery.attempt` and `review.assign`;
+and `decision.record` and `decision.reopen`. A
 launch aimed at another machine goes to the one station there its owner opened
 to remote launches (below); a wake aimed at another machine is refused.
 
@@ -340,6 +341,30 @@ A session keeps at most 10,000 open issues; beyond that, a new one is refused `i
 
 How assignments are computed (rendezvous hashing), the review loop, and the wording of questions are not the hub's.
 
+### Decisions
+
+A revision that puts back an earlier version without new evidence opens a dispute. Its id is the `proposal_id` in the answer to that revision, which only its two parties receive. One participant, the tie-breaker, decides it.
+
+**Who decides.** The hub works it out when a decision arrives:
+- In single-orchestrator mode: the orchestrator.
+- In shared mode: of the members outside the dispute who are present, the one with the lowest hash of (dispute, participant). «Present» means its feed is open, or it sent its capabilities within the last 15 minutes.
+- If the session has no member outside the dispute: one of the two parties, by the lowest hash of (dispute, revision, participant).
+- If there are members outside it but none is present: nobody. The decision is refused `no_tie_breaker` and the dispute stays open.
+
+Only members that read operations count. The hash is `collab.rendezvous.lowest`, for clients and the hub alike.
+
+**When the tie-breaker disconnects**, the next lowest hash is selected. The replacement should confirm itself with `review.assign`, naming the dispute as `subject`. It then stays the tie-breaker while it is present, even if the former one returns. On a dispute, `review.assign` accepts only the participant selected by the rule above; anyone else is refused `not_selected`. An unconfirmed replacement loses its place if the former one returns before it has decided.
+
+**`decision.record`**, with `{dispute, revision, chosen, rationale, …}`, is accepted from the tie-breaker only. Anyone else is refused `not_selected`, or `not_orchestrator` in single-orchestrator mode. The first revision is 1. Each revision has one decision; a second is refused `decided`. The event goes to the whole session, rationale included.
+
+**`decision.reopen`** opens the next revision, which is decided again by the same rule. Any participant may send it, with at least one evidence id that neither a decision nor a reopen of this dispute has cited. Otherwise it is refused `no_new_evidence`.
+
+**Acting on it.** A decision does not change the goal. Whoever carries it out sends `goal.revise` with the dispute's id among its `evidence`; that counts as new evidence once.
+
+**Limits.** A dispute has at most 16 revisions (`dispute_revisions`) and a session keeps at most 1,000 decisions (`decisions_full`). An undecided dispute ends when its goal is revised or cancelled, or when a party withdraws it; it is then `unknown_dispute`.
+
+Only disputes over a goal can be decided. A debate stalled in a chat thread has no record on the hub. Detecting one and summarising it are not the hub's.
+
 ### Reporting from the command line
 
 The agent holding a goal reports on it with three commands. They refuse anyone who never held the goal before anything is sent.
@@ -449,7 +474,8 @@ A line is at most 64 KiB, a whole reply at most 256 KiB, and a turn at most
 | | `goal.release` | The goal's current assignee – it lets the goal go, so it can be given to somebody else |
 | Tasks | `task.propose`, `task.claim`, `task.update`, `task.report`, `task.verify`, `task.release`, `task.handoff`, `task.cancel` | Per the permissions of the session's mode |
 | Review | `checkpoint.promise`, `review.assign`, `review.finding`, `followup.sent`, `recovery.attempt` | Daemons, one current handler per condition |
-| Decisions | `decision.record`, `decision.reopen` | The selected eligible peer |
+| Decisions | `decision.record` | The selected tie-breaker |
+| | `decision.reopen` | Any participant with new evidence |
 | Policy | `policy.set`, `mode.set` | A human, through a verified control surface |
 | Assignments | `assignments.pause`, `assignments.resume` | Any participant in shared mode |
 | Delegation | `delegate.request`, `delegate.cancel` | Any participant; the executing daemon decides |
