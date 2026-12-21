@@ -335,6 +335,15 @@ def stop_orphans(home: Path | str, keep: str | None = None) -> list[str]:
 #: then, and an idle pass is one SQLite query.
 OP_FORWARD_EVERY = 15.0
 
+#: sqlite's faults that say something about the values written, and would say
+#: it again: not a reason to try the same goal event later.
+_THE_EVENTS_OWN = (sqlite3.IntegrityError, sqlite3.DataError, sqlite3.ProgrammingError,
+                   sqlite3.NotSupportedError)
+
+
+class _NotNow(Exception):
+    """A goal event the store could not take now."""
+
 #: How often the heartbeat looks for an operation in the outbox (S2.10) whose
 #: next attempt is due. One indexed SQLite read when the file exists — 0.3–0.7
 #: ms measured — and nothing at all when it does not; the outbox's own back-off
@@ -558,6 +567,11 @@ class Daemon:
     #: goal was never stored, typed or refused (r4 C1). None until `run` has
     #: read it; a daemon with none (`__new__` in tests) notes as events come.
     _goal_seen: int | None = None
+    #: A goal event could not be noted – its store was locked, full or would
+    #: not open – and waits, with every goal event after it, for the beat to
+    #: note them from the inbox. Said and passed over, it was lost: nothing
+    #: tried it again, in this life or the next (r4 C2).
+    _goals_behind: bool = False
     #: How long a stop waits for the notes and reports in flight. A note is
     #: milliseconds, a report a queued line on disk and one attempt at the hub.
     #: What takes longer is a store somebody has locked, and what is left is
@@ -580,7 +594,7 @@ class Daemon:
         try:
             loop = asyncio.get_running_loop()
         except RuntimeError:
-            send = self._note_goal_in_store(env, outcome)
+            send = self._note_goal_once(env, outcome)
             if send is not None:
                 send()
             return
@@ -611,11 +625,19 @@ class Daemon:
 
     def _note_goal_once(self, env: Envelope, outcome: Any = None):
         """`_note_goal_in_store` under the goal cursor: an event at or below it
-        was noted by the replay. A thread, one at a time."""
+        was noted by the replay, and one that could not be noted holds the
+        cursor, and the events after it, where they are. A thread, one at a time."""
         seq = int(getattr(env, "seq", 0) or 0)
         if self._goal_seen is not None and seq and seq <= self._goal_seen:
             return None
-        send = self._note_goal_in_store(env, outcome)
+        if self._goals_behind:
+            return None                     # IN TURN: a cancel must not pass its goal
+        try:
+            send = self._note_goal_in_store(env, outcome)
+        except _NotNow:
+            # With no cursor there is no inbox to note it from again.
+            self._goals_behind = self._goal_seen is not None
+            return None
         op = env.body.get("op") if isinstance(env.body, dict) else None
         if isinstance(op, dict) and str(op.get("kind", "")).startswith("goal."):
             self._goal_noted_up_to(seq)
@@ -673,12 +695,20 @@ class Daemon:
             if before is not None:
                 await asyncio.wait([before])
             while True:
-                after = self._goal_seen
-                events = await asyncio.to_thread(self.inbox.after, after, 200, only=KIND_OP)
+                try:
+                    events = await asyncio.to_thread(self.inbox.after, self._goal_seen, 200,
+                                                     only=KIND_OP)
+                except (sqlite3.Error, OSError):
+                    # The inbox itself was busy. Left at that, the next live
+                    # goal would move the cursor over what was not read.
+                    self._goals_behind = True
+                    return
                 for env in events:
                     if not isinstance(env.body, dict):
                         continue
                     send = await asyncio.to_thread(self._note_goal_once, env)
+                    if self._goals_behind:
+                        return              # still not: the next beat
                     if send is not None:
                         # In turn, not beside: there is no feed to hold up here.
                         with contextlib.suppress(Exception):
@@ -690,6 +720,13 @@ class Daemon:
 
         self._goal_tail = asyncio.get_running_loop().create_task(replay())
         self._keep_goal_task(self._goal_tail)
+
+    def _retry_goal_notes(self) -> None:
+        """On the beat: note again what could not be noted, once the last note
+        in the chain is over – a locked store takes each try ten seconds."""
+        if self._goals_behind and (self._goal_tail is None or self._goal_tail.done()):
+            self._goals_behind = False
+            self._replay_goals()
 
     async def _finish_goal_notes(self) -> None:
         """At stop: what is in flight is finished, within `GOAL_DRAIN_SECONDS`."""
@@ -707,10 +744,20 @@ class Daemon:
         try:
             noted = from_event(self.profile, env, outcome)
         except Exception as exc:                              # noqa: BLE001
-            logger.warning("noting a goal failed (%s)", type(exc).__name__)
             if isinstance(exc, sqlite3.Error):
                 self._set_aside_goal_store(exc)
+            if isinstance(exc, OSError) or (isinstance(exc, sqlite3.DatabaseError)
+                                            and not isinstance(exc, _THE_EVENTS_OWN)):
+                # THE STORE'S FAULT, NOT THE EVENT'S: it will be noted once the
+                # store is let go, has room, or is a fresh one. Any other fault
+                # is this event's for good, and must not hold the rest. Said
+                # once for each spell of it, not at every try.
+                self._say_once("goal-notes", f"a goal waits to be noted ({type(exc).__name__}); "
+                                             "tried again every few seconds")
+                raise _NotNow from None
+            logger.warning("noting a goal failed (%s)", type(exc).__name__)
             return None
+        self._said_once = self._said_once - {"goal-notes"}
         from . import goal_trace
         op = env.body.get("op") if isinstance(env.body.get("op"), dict) else {}
         if noted == "replayed":
@@ -3551,6 +3598,7 @@ class Daemon:
                     if time.monotonic() - self._op_forward_at >= OP_FORWARD_EVERY:
                         self._op_forward_at = time.monotonic()
                         self._forward_operations()
+                    self._retry_goal_notes()
                     if time.monotonic() - self._outbox_at >= OUTBOX_EVERY:
                         self._outbox_at = time.monotonic()
                         self._send_outbox()
