@@ -119,7 +119,7 @@ def pass_once(profile: Any, hub: Any, names: dict[str, str], *,
     its own bounds, and this bounds them all together."""
     import time as clock
     from . import intake
-    from .hub_client import HubError
+    from .hub_client import HubError, OpRefused
     me = str(getattr(profile, "participant_id", "") or "")
     out: list[tuple[str, str, str]] = []
     for intake_id, local in list(intake.known(profile).items())[-PASS_MAX:]:
@@ -145,8 +145,13 @@ def pass_once(profile: Any, hub: Any, names: dict[str, str], *,
         try:
             row = hub.intake(intake_id)
         except HubError as exc:
-            if "404" in str(exc) or "unknown_intake" in str(exc):
-                # NO LONGER OURS TO READ: the net stops asking (review C6).
+            if isinstance(exc, OpRefused) and exc.status == 404 and exc.code == "unknown_intake":
+                # NO LONGER OURS TO READ: the net stops asking (review C6). On
+                # the hub's status AND its code, never the error's text: that
+                # holds the hub's address, and «404» in a port made one dropped
+                # connection the end of every open request (r4 D1). A 404
+                # without the code is a tunnel's or a proxy's, and passes;
+                # asking again costs one read a minute.
                 intake.remember(profile, intake_id, state="gone")
             continue
         # THE HUB'S STATE, KEPT (review C6): a row left `ready` locally while
