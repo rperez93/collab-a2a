@@ -28,8 +28,9 @@ discarded and counted as one failed turn (4.9):
   request, an action outside the spec, MORE than `MAX_ACTIONS`, or ONE action
   outside `turn.allowed` (the whole turn: partial acceptance is how one is
   smuggled through);
-* `oversized` — one line past `MAX_REASONER_LINE` (64 KiB) or the whole
-  output past `MAX_REASONER_OUTPUT` (256 KiB);
+* `oversized` — one line past `MAX_REASONER_LINE` (64 KiB), the turn's own
+  included (it is then not sent), or the whole output past
+  `MAX_REASONER_OUTPUT` (256 KiB);
 * `silent` — not a byte before the deadline; `late` — output, but no result
   before it;
 * `refused` — the reasoner said `error` (its `code` is the class, the
@@ -44,7 +45,9 @@ THE THREE BOUNDS (CLAUDE.md, «Always measure»): a cap on one line (memory: a
 megabyte with no newline is never buffered past the cap), a cap on the whole
 exchange (CPU), and the deadline enforced while NOTHING arrives — the read
 runs on a thread and the caller watches the clock, because a blocking read
-cannot enforce a deadline by itself. The process runs in its OWN process
+cannot enforce a deadline by itself. WRITING the turn is under the same clock:
+a child that never reads leaves the pipe full, and a plain write then waited
+for as long as the child lived (review R6-9: 8 s on a 1 s deadline). The process runs in its OWN process
 group, and the group is ended on every outcome, an interrupted caller
 included.
 
@@ -60,6 +63,7 @@ import math
 import os
 import queue
 import resource
+import select
 import signal
 import subprocess
 import sys
@@ -187,6 +191,34 @@ def _reader(stream, out: queue.Queue, stop: threading.Event) -> None:
         out.put(("eof", total))
 
 
+def _writer(stream, line: bytes, deadline: float, stop: threading.Event) -> None:
+    """Send the turn without ever blocking past the deadline, then close the
+    stream: a reasoner that waits for the end of its input gets it.
+
+    Non-blocking and polled, not a plain write on a thread: that thread would
+    stay stuck in the write for as long as anything held the pipe's other end,
+    a grandchild that left the process group included."""
+    fd = stream.fileno()
+    try:
+        os.set_blocking(fd, False)
+        ready = select.poll()
+        ready.register(fd, select.POLLOUT)
+        rest = memoryview(line)
+        while rest and not stop.is_set() and time.monotonic() < deadline:
+            if ready.poll(50):
+                try:
+                    rest = rest[os.write(fd, rest):]
+                except BlockingIOError:
+                    continue
+    except OSError:
+        pass                # it closed its input: what it answers, if anything, decides
+    finally:
+        try:
+            stream.close()
+        except OSError:
+            pass
+
+
 def _end_group(proc: subprocess.Popen) -> None:
     """End the whole process group the turn ran in — its children too — and
     reap the leader. Never by name or pattern: only the group this module
@@ -233,14 +265,19 @@ def read_turn(proc: subprocess.Popen, turn: Turn, *, usage: Any = "unknown") -> 
     reader = threading.Thread(target=_reader, args=(proc.stdout, out, stop),
                               name="reasoner-read", daemon=True)
     seen, progress = 0, 0
+    result: Outcome | None = None
     try:
-        try:
-            proc.stdin.write(turn.line())
-            proc.stdin.close()
-        except (BrokenPipeError, OSError):
-            pass
-        reader.start()
-        while True:
+        line = turn.line()
+        if len(line) > MAX_REASONER_LINE:
+            # THE CONTRACT'S LINE CAP HOLDS IN BOTH DIRECTIONS. Context is
+            # pointers; a turn this long is carrying something it should not.
+            result = Outcome(OVERSIZED, detail=f"the turn is a line past {MAX_REASONER_LINE} "
+                                               "bytes; it was not sent")
+        else:
+            threading.Thread(target=_writer, args=(proc.stdin, line, deadline, stop),
+                             name="reasoner-write", daemon=True).start()
+            reader.start()
+        while result is None:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 result = Outcome(LATE if seen else SILENT,
@@ -260,7 +297,9 @@ def read_turn(proc: subprocess.Popen, turn: Turn, *, usage: Any = "unknown") -> 
             seen = event[2]
             try:
                 message = validate_reasoner_message(json.loads(event[1]))
-            except (ValueError, Invalid) as exc:
+            except (ValueError, Invalid, RecursionError) as exc:
+                # RecursionError: brackets nested deep enough, well inside the
+                # line cap, exhaust the parser (review R6-8).
                 result = Outcome(MALFORMED, detail=str(exc)[:200])
                 break
             classified = _classify(message, turn)

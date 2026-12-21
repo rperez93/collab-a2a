@@ -27,6 +27,9 @@ from __future__ import annotations
 
 import os
 import resource
+import subprocess
+import sys
+import threading
 import time
 from pathlib import Path
 
@@ -86,6 +89,7 @@ def test_text_in_a_reply_is_data_never_run(tmp_path):
      "an action outside the spec"),
     ('{"v":1,"type":"result","request_id":"{rid}","actions":[{"action_id":"a","kind":"followup.sent",'
      '"subject":"g","condition":"c","evidence_revision":1,"command":"rm -rf /"}]}\n', "an unknown field"),
+    pytest.param("[" * 60_000 + "\n", "exhausts the parser inside the line cap", id="nested"),
     ('{"v":1,"type":"hello","request_id":"{rid}"}\n', "not an answer"),
 ])
 def test_every_malformed_reply_is_malformed_and_nothing_is_kept(raw, why):
@@ -150,6 +154,42 @@ def test_a_silent_reasoner_costs_the_deadline_and_nothing_else():
     out, grown_kib = _measure(R.FakeReasoner([R.silence()]), _turn(deadline_ms=1500))
     assert out.status == R.SILENT and 1.4 < out.wall < 2.5 and out.cpu < 0.2, (out.wall, out.cpu)
     print(f"\nsilent: {out.wall:.3f} s wall, {out.cpu:.3f} s CPU, +{grown_kib} KiB")
+
+
+def _never_reads(turn, lives=8):
+    proc = subprocess.Popen([sys.executable, "-c", f"import time; time.sleep({lives})"],
+                            stdin=subprocess.PIPE, stdout=subprocess.PIPE, start_new_session=True)
+    # A pipe of one page, so a turn inside the line cap still fills it.
+    import fcntl
+    fcntl.fcntl(proc.stdin.fileno(), getattr(fcntl, "F_SETPIPE_SZ", 1031), 4096)
+    return R.read_turn(proc, turn)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="needs a pipe of a chosen size")
+def test_a_reasoner_that_never_reads_its_turn_costs_the_deadline_and_no_more():
+    """The turn was written before the clock was watched: 1 s of deadline cost
+    as long as the child lived. Measured 2026-12-21: 1.00 s wall and under
+    0.01 s CPU with a 50 KB turn and a child that lives 8 s."""
+    turn = R.Turn("rq_1", "review.finding", 1, {"x": "y" * 50_000}, frozenset(), deadline_ms=1000)
+    out = _never_reads(turn)
+    assert out.status == R.SILENT and 0.9 < out.wall < 2 and out.cpu < 0.2, (out.wall, out.cpu)
+    print(f"\nnever reads: {out.wall:.3f} s wall, {out.cpu:.3f} s CPU")
+    end = time.monotonic() + 2
+    while any(t.name == "reasoner-write" for t in threading.enumerate()) and time.monotonic() < end:
+        time.sleep(0.02)
+    assert not any(t.name == "reasoner-write" for t in threading.enumerate())
+
+
+def test_a_turn_past_the_line_cap_is_not_sent():
+    turn = R.Turn("rq_1", "review.finding", 1, {"x": "y" * R.MAX_REASONER_LINE}, frozenset())
+    fake = R.FakeReasoner([R.answer([])])
+    out = fake.run(turn)
+    assert out.status == R.OVERSIZED and "not sent" in out.detail and _gone(fake.pids[0])
+
+
+def test_a_large_turn_inside_the_cap_arrives_whole():
+    turn = R.Turn("rq_1", "review.finding", 1, {"x": "y" * 60_000}, frozenset())
+    assert R.FakeReasoner([R.answer([])]).run(turn).ok
 
 
 def test_the_whole_process_group_is_gone_after_every_outcome(tmp_path):
