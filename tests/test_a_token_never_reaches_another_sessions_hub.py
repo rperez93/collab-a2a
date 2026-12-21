@@ -41,8 +41,8 @@ MINE, OTHER = "s_mine0001", "s_other002"
 class StandIn:
     """A raw HTTP server on loopback that records every request's bytes."""
 
-    def __init__(self, *, identity=OTHER, health=OTHER):
-        self.identity, self.health = identity, health
+    def __init__(self, *, identity=OTHER, health=OTHER, served=False):
+        self.identity, self.health, self.served = identity, health, served
         self.raw: list[bytes] = []
         self.sock = socket.socket()
         self.sock.bind(("127.0.0.1", 0))
@@ -77,7 +77,7 @@ class StandIn:
                 rest += conn.recv(65536)
             self.raw.append(head + b"\r\n\r\n" + rest)
             path = head.split(b" ")[1].split(b"?")[0].decode()
-            status, body = 401, {"detail": "invalid or revoked token"}
+            status, body = (200, {"api_version": 1}) if self.served else (401, {"detail": "invalid or revoked token"})
             if path.endswith("/compatibility"):
                 status, body = 200, {**advertisement(), "orchestration": {"versions": [1], "kinds": []}}
             elif path.endswith("/identity"):
@@ -195,11 +195,10 @@ def test_a_client_made_without_an_expected_session_behaves_as_before(tmp_path, o
 
 
 def test_the_check_is_asked_once_per_client(tmp_path, old_port):
-    hub = old_port(identity=MINE, health=MINE)
+    hub = old_port(identity=MINE, health=MINE, served=True)
     with H.HubClient(hub.url, TOKEN, session=MINE) as client:
         for _ in range(3):
-            with pytest.raises(H.HubError):
-                client.snapshot()
+            client.snapshot()
     assert sum(b"/identity" in r for r in hub.raw) == 1
     assert sum(b"/compatibility" in r for r in hub.raw) == 1
 
@@ -291,7 +290,7 @@ def test_an_approval_window_asks_again_after_the_wait_for_a_person(tmp_path, old
     import asyncio
     from types import SimpleNamespace
     from collab.client import passkey_adapter
-    hub = old_port(identity=MINE, health=MINE)
+    hub = old_port(identity=MINE, health=MINE, served=True)
     clock = {"now": 100.0}
     monkeypatch.setattr(passkey_adapter, "time", SimpleNamespace(
         monotonic=lambda: clock["now"], time=time.time))
@@ -300,8 +299,7 @@ def test_an_approval_window_asks_again_after_the_wait_for_a_person(tmp_path, old
         transport = _approval(tmp_path, hub.url)
         try:
             for _ in range(2):                              # one operation: two requests, one check
-                with pytest.raises(passkey_adapter.HubRefused):
-                    await transport.request("GET", "keys")
+                await transport.request("GET", "keys")
             assert len(hub.leaked()) == 2                   # the right hub is given the bearer
             assert sum(b"/identity" in r for r in hub.raw) == 1
             hub.identity = OTHER                            # another session's hub took the port ...
@@ -493,3 +491,101 @@ def test_a_guest_who_comes_back_to_a_real_hub_is_the_same_participant(tmp_path, 
     again, _, _ = _join(live_server["base"], live_server["invite"])
     assert again.participant_id == first.participant_id and again.name == "ann"
     assert again.token != first.token
+
+
+# --- a port that changes hands after the check (review R6-7) ----------------------------------
+
+class Taken(StandIn):
+    """This session's hub to the first question, another's from the first `after` request on."""
+
+    def __init__(self, after):
+        self.after = after
+        super().__init__(identity=MINE, health=MINE)
+
+    def _one(self, conn):
+        first = conn.recv(65536, socket.MSG_PEEK).split(b"\r\n")[0]
+        if self.after in first:
+            self.identity = self.health = OTHER
+        super()._one(conn)
+
+
+def _op(digit):
+    return {"op_id": "op_" + digit * 32, "kind": "launch.request", "session": MINE, "v": 1,
+            "body": {"slot": "builder"}}
+
+
+def test_a_401_from_a_hub_that_took_the_port_settles_nothing(tmp_path):
+    """One client sends a whole outbox round. The port changed hands after its check, the new
+    hub answered 401, and every op of the round was settled `refused` and lost. Now the first
+    401 is questioned, that op waits with no attempt counted, and the next sends no bearer."""
+    hub = Taken(b"/ops")
+    try:
+        profile = _profile(tmp_path, hub.url)
+        box = operations.Outbox(profile.dir)
+        for digit in "12":
+            box.enqueue(_op(digit))
+        with H.HubClient(profile.url, profile.token, session=profile.session_id) as client:
+            outcomes = [operations.send(box, _op(d)["op_id"], client, background=True) for d in "12"]
+        assert [o["state"] for o in outcomes] == ["queued", "queued"], outcomes
+        assert all("another session" in o["detail"] for o in outcomes), outcomes
+        for digit in "12":
+            row = box.get(_op(digit)["op_id"])
+            assert row["state"] == "queued" and not int(row.get("attempts") or 0), row
+    finally:
+        hub.close()
+    # The one that was already on its way when the port moved cannot be unsent; no second one goes.
+    assert len(hub.leaked()) == 1 and b"/ops" in hub.leaked()[0], hub.leaked()
+
+
+def test_a_401_from_the_right_hub_is_still_final(tmp_path, old_port):
+    """A revoked token must not queue for ever behind the new question."""
+    hub = old_port(identity=MINE, health=MINE)
+    profile = _profile(tmp_path, hub.url)
+    outcome = operations.submit(profile, _op("3"))
+    assert outcome["state"] == "refused" and outcome["status"] == 401, outcome
+
+
+def test_every_kind_of_request_questions_a_401(tmp_path):
+    """Reads, coded reads, uploads, downloads, the composer and the approval routes."""
+    from collab.client import approval, composer
+    sent = tmp_path / "f.txt"
+    sent.write_text("x")
+    asks = {
+        "/snapshot": lambda c: c.snapshot(),
+        "/replay": lambda c: c.replay_page(),
+        "/goals/": lambda c: c.goal("g_1"),
+        "/files ": lambda c: c.upload_file(sent),
+        "/content": lambda c: c.download_file("f_1", tmp_path / "in"),
+        "/messages": lambda c: composer._post(c, "/ext/collab/v1/messages", {"text": "x"}),
+        "/approval/keys": lambda c: approval.ApprovalClient(c).keys(),
+    }
+    for path, ask in asks.items():
+        hub = Taken(path.encode())
+        try:
+            with H.HubClient(hub.url, TOKEN, session=MINE) as client:
+                with pytest.raises((H.WrongSession, composer._Refused, approval.ApprovalRefused)) as caught:
+                    ask(client)
+                assert ("another session" in str(caught.value)
+                        or getattr(caught.value, "code", "") == "wrong_session"), (path, caught.value)
+                with pytest.raises(H.WrongSession):         # and the proof is gone
+                    client.snapshot()
+        finally:
+            hub.close()
+        assert len(hub.leaked()) == 1, (path, hub.leaked())
+
+
+def test_a_client_held_while_a_person_decides_asks_again(tmp_path, old_port, monkeypatch):
+    """Strong approval keeps one client from its first read to the person's decision: minutes.
+    The proof made at the start is not carried to the end."""
+    import types
+    hub = old_port(identity=MINE, health=MINE)
+    clock = {"now": 100.0}
+    monkeypatch.setitem(__import__("sys").modules, "time", types.SimpleNamespace(
+        **{**vars(time), "monotonic": lambda: clock["now"]}))
+    with H.HubClient(hub.url, TOKEN, session=MINE) as client:
+        client.check_host()
+        hub.identity = OTHER
+        clock["now"] += H.VERIFIED_SECONDS
+        with pytest.raises(H.WrongSession):
+            client.snapshot()
+    assert hub.leaked() == [], hub.leaked()

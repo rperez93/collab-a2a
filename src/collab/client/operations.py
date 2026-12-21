@@ -550,8 +550,9 @@ def send(outbox: Outbox, op_id: str, hub: Any, *, background: bool = False) -> d
                                          "detail": str(exc.detail)[:500]}, background=background)
         return {"state": "refused", "status": exc.status, "code": exc.code, "detail": exc.detail}
     except WrongSession as exc:
-        # NOTHING WAS SENT (L8): the saved address answers for another session,
-        # found before any bearer left. Queued, for the listener to send once
+        # THIS SESSION'S HUB NEVER RECORDED IT (L8): the saved address answers
+        # for another session, found before any bearer left – or just after, by
+        # asking again when a 401 came back (R6-7). Queued, for the listener to send once
         # it has the hub's new address – never settled «refused». The same for
         # a host that would not say whose it is (R6-6). ONE NAME for both: it is
         # what readers look for to print `detail` (intake.py, launch_cli.py).

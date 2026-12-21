@@ -118,6 +118,15 @@ class ApprovalClient:
         if status == 404 and not isinstance(parsed, dict):
             # An older hub has no approval routes at all: unavailable.
             raise ApprovalRefused("not_supported", 404)
+        if status == 401:
+            # Another session's hub refuses a token it never issued (R6-7). Said
+            # as itself: a revoked token and a port that changed hands are
+            # different problems, and only one of them ends by waiting.
+            from .hub_client import WrongSession
+            try:
+                self.hub.recheck_session()
+            except WrongSession:
+                raise ApprovalRefused("wrong_session", 401) from None
         if status >= 300:
             error = parsed.get("error") if isinstance(parsed, dict) else None
             code = error.get("code") if isinstance(error, dict) else None

@@ -224,6 +224,8 @@ class ApprovalTransport:
                         headers=request_headers(self._token, {"Accept-Encoding": "identity", "Content-Type": "application/json"}),
                         content=encoded) as response:
                     if response.status_code != 200:
+                        if response.status_code == 401:
+                            self._verified_at = None    # whose hub said it is asked before the next
                         raise HubRefused(response.status_code)
                     if response.headers.get("content-encoding", "").lower() not in ("", "identity"):
                         raise AdapterError("Encoded approval responses are refused")

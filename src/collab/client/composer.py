@@ -228,6 +228,11 @@ def _post(client, path: str, body: dict) -> dict:
         parsed = json.loads(data) if data else {}
     except (ValueError, UnicodeError, RecursionError):
         parsed = {}
+    if status == 401:
+        try:
+            client.recheck_session()
+        except HubError as exc:
+            raise _Refused(f"{exc}; your session's hub did not receive it") from exc
     if 400 <= status < 500:
         detail = parsed.get("detail") if isinstance(parsed, dict) else ""
         raise _Refused(f"the hub refused it ({status}): {str(detail or 'no reason given')[:300]}")

@@ -89,6 +89,14 @@ MAX_OP_RESPONSE = 64 * 1024
 #: that answers one byte at a time cannot hold a dispatching daemon open.
 OP_DEADLINE = 15.0
 
+#: How long a client trusts what the host said about its session. The approval
+#: of a strong request holds ONE client from its first read until a person has
+#: decided, which is minutes; a proof made at the start says nothing about who
+#: holds the port at the end (review R6-7). One exchange's deadline: a command
+#: that asks and sends pays the question once, and the four a minute a long-held
+#: client can add are far below the hub's 60.
+VERIFIED_SECONDS = 15.0
+
 
 #: Said when the saved address answers for another session (review L8). Never
 #: names that session: its id is not this person's to learn.
@@ -121,9 +129,9 @@ class SessionUnproven(WrongSession):
     bearer was sent, so a queued operation keeps waiting and no attempt is
     counted. Its own sentence, because «another session» is not known."""
 
-    def __init__(self) -> None:
+    def __init__(self, said: str = "") -> None:
         from ..compatibility import SESSION_UNPROVEN
-        super().__init__(SESSION_UNPROVEN)
+        super().__init__(said or SESSION_UNPROVEN)
 
 
 def _with_status(error: HubError, response: Any) -> HubError:
@@ -149,6 +157,7 @@ class HubClient:
         self.token = token
         self.session = str(session or "")
         self._verified_url: str | None = None
+        self._verified_at = 0.0
         import httpx
 
         self._client = httpx.Client(timeout=timeout, follow_redirects=True, verify=verify)
@@ -171,7 +180,9 @@ class HubClient:
         return request_headers(self.token if authenticated else None, extra)
 
     def check_host(self, *, force: bool = False) -> None:
-        if not force and self._verified_url == self.base_url:
+        import time
+        if not force and self._verified_url == self.base_url and (
+                not self.session or time.monotonic() - self._verified_at < VERIFIED_SECONDS):
             return
         from ..compatibility import incompatibility
         try:
@@ -183,7 +194,28 @@ class HubClient:
             raise HubError(reason + '; no invite or bearer was submitted')
         if self.session:
             self._check_session()
-        self._verified_url = self.base_url
+        self._verified_url, self._verified_at = self.base_url, time.monotonic()
+
+    def recheck_session(self) -> None:
+        """After a 401: is the host that refused the token still this session's?
+
+        A 401 IS ONLY AN ANSWER FROM THE RIGHT HUB (review R6-7). The port can
+        change hands after the check, and the hub of another session refuses a
+        token it never issued: settled as the final word, each operation of an
+        outbox round was lost as «refused» though its own hub never saw it.
+        Raises `WrongSession` – queued, not settled – when the host is not, or
+        does not say; returns when it is, and then the refusal is real. The
+        old proof is dropped first and only a new one replaces it."""
+        import time
+        if not self.session:
+            return
+        self._verified_url = None
+        try:
+            self._check_session()
+        except SessionUnproven:
+            raise SessionUnproven("the host refused this token and then did not say which session "
+                                  "it answers for") from None
+        self._verified_url, self._verified_at = self.base_url, time.monotonic()
 
     def _check_session(self) -> None:
         """Does the host answer for `self.session`? Asked WITHOUT credentials,
@@ -234,6 +266,7 @@ class HubClient:
         except httpx.HTTPError as exc:
             raise HubError(f"cannot reach the hub at {self.base_url}: {exc}") from exc
         if r.status_code == 401:
+            self.recheck_session()
             # The hub says *why* — a stale invite and a revoked token are very
             # different problems, and guessing sends people the wrong way.
             detail = ""
@@ -382,6 +415,8 @@ class HubClient:
                 except (ValueError, UnicodeError, RecursionError) as exc:
                     raise _with_status(HubError(f"hub returned an invalid {label} page "
                                                 f"({response.status_code})"), response) from exc
+                if response.status_code == 401 and authenticated:
+                    self.recheck_session()
                 if response.status_code >= 300:
                     detail = str(parsed.get('detail', 'request refused'))[:1000] if isinstance(parsed, dict) else 'request refused'
                     raise _with_status(HubError(f"{label} failed ({response.status_code}): {detail}"),
@@ -429,6 +464,8 @@ class HubClient:
                 status = response.status_code
         except httpx.HTTPError as exc:
             raise HubError(f"cannot reach the hub at {self.base_url}: {exc}") from exc
+        if status == 401:
+            self.recheck_session()
         if status >= 500:
             # NOT A REFUSAL. A 5xx can come after the commit — a fault while
             # answering, or a proxy in front of a hub that did record — so it
@@ -449,8 +486,8 @@ class HubClient:
             raise OpDeferred(wait, str(detail.get("detail") if isinstance(detail, dict) else "")[:300])
         if status >= 300:
             # Every 3xx and 4xx is an answer the hub gave before committing
-            # anything: the token, the body, the checks. A 401 included — the
-            # same bytes will be refused the same way.
+            # anything: the token, the body, the checks. A 401 included, once
+            # `recheck_session` has shown it is this session's hub that said it.
             detail = parsed.get("detail") if isinstance(parsed, dict) else None
             if isinstance(detail, dict) and isinstance(detail.get("code"), str):
                 raise OpRefused(status, detail["code"][:64], str(detail.get("detail") or "")[:500])
@@ -501,6 +538,8 @@ class HubClient:
                 status = response.status_code
         except httpx.HTTPError as exc:
             raise HubError(f"cannot reach the hub at {self.base_url}: {exc}") from exc
+        if status == 401:
+            self.recheck_session()
         if status >= 500:
             raise HubError(f"{path}: the hub failed while answering ({status})")
         try:
@@ -885,6 +924,8 @@ class HubClient:
                            "with a redirect, which is not followed")
         if r.status_code == 413:
             raise HubError(r.json().get("detail", "file too large"))
+        if r.status_code == 401:
+            self.recheck_session()
         if r.status_code >= 400:
             raise HubError(f"upload failed ({r.status_code}): {r.text}")
         return r.json()
@@ -912,6 +953,8 @@ class HubClient:
                                    "not followed")
                 if r.status_code == 404:
                     raise HubError("no such file — it may already have been collected")
+                if r.status_code == 401:
+                    self.recheck_session()
                 if r.status_code >= 400:
                     r.read()
                     raise HubError(f"download failed ({r.status_code}): {r.text}")
