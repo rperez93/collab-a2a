@@ -552,9 +552,11 @@ def send(outbox: Outbox, op_id: str, hub: Any, *, background: bool = False) -> d
     except WrongSession as exc:
         # NOTHING WAS SENT (L8): the saved address answers for another session,
         # found before any bearer left. Queued, for the listener to send once
-        # it has the hub's new address – never settled «refused».
+        # it has the hub's new address – never settled «refused». The same for
+        # a host that would not say whose it is (R6-6). ONE NAME for both: it is
+        # what readers look for to print `detail` (intake.py, launch_cli.py).
         outbox.unanswered(op_id, may_be_recorded=False)
-        return {"state": "queued", "reason": "no_answer", "error": type(exc).__name__,
+        return {"state": "queued", "reason": "no_answer", "error": WrongSession.__name__,
                 "detail": str(exc)}
     except HubError as exc:
         outbox.unanswered(op_id)

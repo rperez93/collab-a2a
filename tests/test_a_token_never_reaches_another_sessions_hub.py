@@ -312,3 +312,111 @@ def test_an_approval_window_asks_again_after_the_wait_for_a_person(tmp_path, old
             await transport.close()
     asyncio.run(run())
     assert len(hub.leaked()) == 2 and not any(b"/approve " in r for r in hub.raw), hub.leaked()
+
+
+# --- a host that does not say whose it is (review R6-6) ---------------------------------------
+
+class Mute(StandIn):
+    """Answers /compatibility as a real hub; to `/identity` and `/health`, only `how`."""
+
+    def __init__(self, how):
+        self.how = how
+        super().__init__()
+
+    def _one(self, conn):
+        import struct
+        first = conn.recv(65536, socket.MSG_PEEK)
+        if not any(p in first.split(b"\r\n")[0] for p in (b"/identity", b"/health")):
+            return super()._one(conn)
+        with conn:
+            self.raw.append(conn.recv(65536))
+            if self.how == "reset":
+                conn.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+            elif self.how == "silent":
+                time.sleep(1.5)
+            else:
+                status, body = self.how
+                conn.sendall(b"HTTP/1.1 %d X\r\nContent-Length: %d\r\nConnection: close\r\n\r\n"
+                             % (status, len(body)) + body)
+
+
+NO_ANSWER = {"reset": "reset", "503": (503, b'{"detail":"starting"}'), "429": (429, b'{"detail":"slow down"}'),
+             "not JSON": (200, b"<html>"), "a list": (200, b"[]"), "a null id": (200, b'{"session_id":null}'),
+             "a redirect": (302, b"{}"), "too large": (200, b'{"x":"' + b"y" * 300_000 + b'"}')}
+
+
+@pytest.mark.parametrize("how", NO_ANSWER.values(), ids=NO_ANSWER.keys())
+def test_a_host_that_does_not_say_whose_it_is_gets_no_bearer_from_any_reader(tmp_path, how):
+    """Every reader took a missing answer for an older hub and sent the token: another
+    session's hub, busy or broken on both routes, was handed it, and its 401 settled the
+    queued op `refused`. All four readers, one kind of silence each run."""
+    import asyncio
+    import httpx
+    from collab.client.passkey_adapter import AdapterError
+    from collab.compatibility import check_host
+    hub = Mute(how)
+    try:
+        profile = _profile(tmp_path, hub.url)
+        op = {"op_id": "op_" + "6" * 32, "kind": "launch.request", "session": MINE, "v": 1,
+              "body": {"slot": "builder"}}
+        outcome = operations.submit(profile, op)
+        assert outcome["state"] == "queued" and "did not say which session" in outcome["detail"], outcome
+        row = operations.Outbox(profile.dir).get(op["op_id"])
+        assert row["state"] == "queued" and not int(row.get("attempts") or 0), row
+        with pytest.raises(light_http.LightError, match="did not say which session"):
+            light_http.get_json(profile, "/ext/collab/v1/intakes", maximum=64 * 1024)
+
+        async def daemon_and_approval():
+            async with httpx.AsyncClient() as client:
+                with pytest.raises(RuntimeError, match="did not say which session"):
+                    await check_host(client, hub.url, MINE)
+            transport = _approval(tmp_path, hub.url)
+            try:
+                with pytest.raises(AdapterError, match="nothing was sent"):
+                    await transport.ready()
+            finally:
+                await transport.close()
+        asyncio.run(daemon_and_approval())
+    finally:
+        hub.close()
+    assert sum(b"/health" in r.split(b"\r\n")[0] for r in hub.raw) == 4, "a reader skipped the second question"
+    assert hub.leaked() == [], hub.leaked()
+
+
+def test_a_host_silent_on_both_questions_is_no_answer_too(tmp_path):
+    hub = Mute("silent")
+    try:
+        with pytest.raises(light_http.LightError, match="did not say which session"):
+            light_http.get_json(_profile(tmp_path, hub.url), "/ext/collab/v1/intakes", maximum=64 * 1024,
+                                timeout=0.3)
+    finally:
+        hub.close()
+    assert hub.leaked() == [], hub.leaked()
+
+
+def test_only_a_404_or_an_object_without_the_field_shows_an_older_hub():
+    from collab.compatibility import named_session
+    assert named_session(200, {"session_id": MINE}) == MINE
+    assert named_session(404, None) == "" == named_session(200, {"status": "ok"})
+    for status, answer in ((0, None), (200, None), (200, []), (200, {"session_id": ""}),
+                           (200, {"session_id": 7}), (302, {}), (401, {}), (429, {}), (500, {})):
+        assert named_session(status, answer) is None, (status, answer)
+
+
+def test_one_route_that_answers_is_enough(tmp_path, old_port, monkeypatch):
+    """`/identity` over its rate bound (429) with `/health` answering: the right session is
+    served and the wrong one refused – a busy hub is not a silent one."""
+    real = H.HubClient._bounded_request
+
+    def limited(self, method, path, **kw):
+        if path.endswith("/identity"):
+            raise H._with_status(H.HubError("slow down"), type("R", (), {"status_code": 429})())
+        return real(self, method, path, **kw)
+    monkeypatch.setattr(H.HubClient, "_bounded_request", limited)
+    for health, right in ((MINE, True), (OTHER, False)):
+        hub = old_port(identity=None, health=health)
+        with H.HubClient(hub.url, TOKEN, session=MINE) as client:
+            with pytest.raises(H.HubError) as caught:
+                client.snapshot()
+        assert isinstance(caught.value, H.WrongSession) is not right
+        assert bool(hub.leaked()) is right

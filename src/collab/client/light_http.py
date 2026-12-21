@@ -59,11 +59,11 @@ def get_json(profile: Any, path: str, *, params: dict[str, Any] | None = None, m
 
 def check(profile: Any, *, timeout: float = 5.0, deadline: float = 15.0) -> None:
     """The host at `profile.url` is a compatible hub, answering for
-    `profile.session_id`; asked without credentials. The same three cases as
-    `HubClient._check_session`: `/identity`, else `/health`, else (an older
-    hub that names no session) proceed. A mismatch raises `LightError` with
-    `WRONG_SESSION` and never names the other session."""
-    from ..compatibility import incompatibility
+    `profile.session_id`; asked without credentials. The same cases as
+    `HubClient.host_session`: `/identity`, else `/health`; a hub SHOWN to name
+    no session proceeds, one that did not answer does not (R6-6). A mismatch
+    raises `LightError` with `WRONG_SESSION` and never names the other session."""
+    from ..compatibility import SESSION_ROUTES, SESSION_UNPROVEN, incompatibility, named_session
     from .hub_client import WRONG_SESSION
     from ..protocol import EXT_PREFIX
     try:
@@ -76,17 +76,21 @@ def check(profile: Any, *, timeout: float = 5.0, deadline: float = 15.0) -> None
     expected = str(getattr(profile, "session_id", "") or "")
     if not expected:
         return
-    for path, maximum in (("/identity", 4 * 1024), ("/health", 256 * 1024)):
+    silent = False
+    for path, maximum in SESSION_ROUTES:
         try:
             answer = _get(profile, f"{EXT_PREFIX}{path}", maximum=maximum, token=None,
                           timeout=timeout, deadline=deadline)
-        except LightError:
-            continue
-        named = answer.get("session_id") if isinstance(answer, dict) else None
-        if isinstance(named, str) and named:
+            named = named_session(200, answer)
+        except LightError as exc:
+            named = named_session(exc.status, None)
+        if named:
             if named != expected:
                 raise LightError(WRONG_SESSION)
             return
+        silent = silent or named is None
+    if silent:
+        raise LightError(SESSION_UNPROVEN)
 
 
 def _get(profile: Any, path: str, *, params: dict[str, Any] | None = None, maximum: int,

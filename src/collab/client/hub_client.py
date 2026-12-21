@@ -110,8 +110,28 @@ class WrongSession(HubError):
     sender already treats as «keep it queued, send the same op again» – and
     it is raised before any request carrying `Authorization` is made."""
 
+    def __init__(self, said: str = WRONG_SESSION) -> None:
+        super().__init__(said)
+
+
+class SessionUnproven(WrongSession):
+    """The host did not say which session it answers for (review R6-6).
+
+    Handled exactly as `WrongSession`, of which it is one: nothing carrying the
+    bearer was sent, so a queued operation keeps waiting and no attempt is
+    counted. Its own sentence, because «another session» is not known."""
+
     def __init__(self) -> None:
-        super().__init__(WRONG_SESSION)
+        from ..compatibility import SESSION_UNPROVEN
+        super().__init__(SESSION_UNPROVEN)
+
+
+def _with_status(error: HubError, response: Any) -> HubError:
+    """The refusal's status beside its sentence, for a caller that must tell a
+    404 from a 503 (`host_session`). A 200 whose page could not be read keeps
+    0: it answered nothing."""
+    error.status = response.status_code if response.status_code >= 300 else 0
+    return error
 
 
 class HubClient:
@@ -168,29 +188,38 @@ class HubClient:
         the same three bounds as every read here (bytes, 15 s for the whole
         answer, 5 s between bytes).
 
-        Three cases, in order:
-        1. `/identity` answers `{session_id}` (hubs since M5.5): compared.
-        2. It does not (an older hub: 404; or 429, its rate bound of 60 a
-           minute per address): `/health`, unauthenticated on every hub and
-           carrying `session_id` since 1.x – what `cmd_resume` reads for the
-           same question. Compared if it names one.
-        3. Neither names a session, from a hub that passed `/compatibility`:
-           proceed as before this check existed – an older hub must keep
-           working. A mismatch is never inferred from a missing answer.
+        The cases are `host_session`'s. A hub shown to name no session goes on
+        as before this check existed – an older hub must keep working. A
+        mismatch is never inferred from a missing answer, and since R6-6
+        neither is a match: no answer raises `SessionUnproven`.
         """
-        named = None
-        for path, maximum in (("/identity", 4 * 1024), ("/health", 256 * 1024)):
+        named = self.host_session()
+        if named and named != self.session:
+            raise WrongSession()
+
+    def host_session(self) -> str:
+        """The session this host says it answers for; `""` from an older hub
+        shown to name none. Raises `SessionUnproven` when it did not answer.
+
+        `/identity` first (hubs since M5.5). Where that is a 404 (an older
+        hub), a 429 (its bound of 60 a minute per address) or no answer,
+        `/health`: unauthenticated on every hub and carrying `session_id`
+        since 1.x – what `cmd_resume` reads for the same question."""
+        from ..compatibility import SESSION_ROUTES, named_session
+        silent = False
+        for path, maximum in SESSION_ROUTES:
             try:
                 answer = self._bounded_request("GET", f"{EXT_PREFIX}{path}", maximum=maximum,
                                                label="session check", authenticated=False)
-            except HubError:
-                continue
-            found = answer.get("session_id") if isinstance(answer, dict) else None
-            if isinstance(found, str) and found:
-                named = found
-                break
-        if named is not None and named != self.session:
-            raise WrongSession()
+                found = named_session(200, answer)
+            except HubError as exc:
+                found = named_session(getattr(exc, "status", 0), None)
+            if found:
+                return found
+            silent = silent or found is None
+        if silent:
+            raise SessionUnproven()
+        return ""
 
     def _request(self, method: str, path: str, **kw: Any) -> Any:
         import httpx
@@ -348,10 +377,12 @@ class HubClient:
                 try:
                     parsed = json.loads(data)
                 except (ValueError, UnicodeError, RecursionError) as exc:
-                    raise HubError(f"hub returned an invalid {label} page ({response.status_code})") from exc
+                    raise _with_status(HubError(f"hub returned an invalid {label} page "
+                                                f"({response.status_code})"), response) from exc
                 if response.status_code >= 300:
                     detail = str(parsed.get('detail', 'request refused'))[:1000] if isinstance(parsed, dict) else 'request refused'
-                    raise HubError(f"{label} failed ({response.status_code}): {detail}")
+                    raise _with_status(HubError(f"{label} failed ({response.status_code}): {detail}"),
+                                       response)
                 return parsed
         except httpx.HTTPError as exc:
             raise HubError(f"cannot read {label} from the hub: {exc}") from exc

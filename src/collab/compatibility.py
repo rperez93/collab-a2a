@@ -33,6 +33,38 @@ def header_advertisement(headers) -> dict[str, Any]:
             'version': headers.get(VERSION_HEADER)}
 
 
+#: Where a host says which session it answers for, asked without credentials,
+#: and the most each answer may weigh. `/identity` is the hub's since M5.5;
+#: `/health` has named the session on every hub since 1.x.
+SESSION_ROUTES = (('/identity', 4 * 1024), ('/health', 256 * 1024))
+
+#: Said when neither route gave an answer. Never «another session»: that is not
+#: known either.
+SESSION_UNPROVEN = ('the saved address did not say which session it answers for; '
+                    'no token was sent')
+
+
+def named_session(status: int, answer: Any) -> str | None:
+    """What one of SESSION_ROUTES said: the session's id, `''` for «a hub that
+    names none», or None for «no answer».
+
+    THE LAST TWO ARE NOT THE SAME (review R6-6). Every reader of these routes
+    took a timeout, a reset or a 5xx for an older hub and sent the bearer –
+    so another session's hub, slow on both, was handed it, and its 401 then
+    settled the queued operation as refused. Only two things show an older
+    hub: a 404, which says the route is not there, and a 200 whose object has
+    no `session_id`. Anything else – a 429 included – has said nothing.
+    """
+    if status == 404:
+        return ''
+    if status != 200 or not isinstance(answer, dict):
+        return None
+    if 'session_id' not in answer:
+        return ''
+    found = answer['session_id']
+    return found if isinstance(found, str) and found else None
+
+
 async def check_host(client, base_url: str, session: str = "") -> None:
     """Bounded public preflight before a daemon exposes its authenticated client.
 
@@ -43,10 +75,12 @@ async def check_host(client, base_url: str, session: str = "") -> None:
     a listener reconnecting to its saved address, after its hub moved port and
     another session's hub took that one, would otherwise hand its bearer to
     that hub on the first snapshot read. The cases are `HubClient`'s:
-    `/identity`, else `/health`, else (an older hub naming no session) proceed.
+    `/identity`, else `/health`; an older hub, SHOWN to name no session, may
+    proceed, and one that did not answer may not (`named_session`).
     """
     import asyncio
     import json
+    import httpx
     from .protocol import EXT_PREFIX
 
     async def fetch(path, maximum):
@@ -75,17 +109,22 @@ async def check_host(client, base_url: str, session: str = "") -> None:
             raise RuntimeError(reason)
         if not session:
             return
-        for path, maximum in (('/identity', 4096), ('/health', 256 * 1024)):
+        silent = False
+        for path, maximum in SESSION_ROUTES:
             try:
-                answer, _ = await fetch(path, maximum)
-            except RuntimeError:
+                answer, status = await fetch(path, maximum)
+            except (RuntimeError, httpx.HTTPError):    # too large, compressed, not JSON, no answer
+                silent = True
                 continue
-            named = answer.get('session_id') if isinstance(answer, dict) else None
-            if isinstance(named, str) and named:
+            named = named_session(status, answer)
+            if named:
                 if named != session:
                     from .client.hub_client import WRONG_SESSION
                     raise RuntimeError(WRONG_SESSION)
                 return
+            silent = silent or named is None
+        if silent:
+            raise RuntimeError(SESSION_UNPROVEN)
     await asyncio.wait_for(read(), timeout=15)
 
 
