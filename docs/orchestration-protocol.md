@@ -18,7 +18,7 @@ build that is `launch.request`, `launch.status`, `wake.request`,
 `intake.clarify`, `intake.respond`, `intake.ready` and `intake.cancel`;
 `assignments.pause` and `assignments.resume`; `checkpoint.promise`;
 `review.finding`, `review.resolve`, `followup.sent`, `recovery.attempt` and
-`review.assign`; `decision.record` and `decision.reopen`; and `budget.reserve`,
+`review.assign`; `dispute.open`, `decision.record` and `decision.reopen`; and `budget.reserve`,
 `budget.settle` and `budget.release`. A
 launch aimed at another machine goes to the one station there its owner opened
 to remote launches (below); a wake aimed at another machine is refused.
@@ -387,7 +387,7 @@ The review loop and the wording of questions are not the hub's.
 
 A revision that puts back an earlier version without new evidence opens a dispute. Its id is the `proposal_id` in the answer to that revision. One participant, the tie-breaker, decides it.
 
-**Who sees it.** `GET /ext/collab/v1/disputes` lists the open disputes the reader is a party to, or is the one to decide at that moment (`yours: true`): the id and revision, the parties, the tie-breaker, the change that was kept aside, and the goal as it stands. Nobody else sees them, and a tie-breaker that has been replaced no longer does. There is no notice: a tie-breaker finds out by reading the list.
+**Who sees it.** `GET /ext/collab/v1/disputes` lists the open disputes the reader is a party to, opened, or is the one to decide at that moment (`yours: true`): the id and revision, the parties, who opened it (`opened_by`), the tie-breaker, and what it is `about`. For a goal that is the change kept aside and the goal as it stands; for a thread, the question and its options. Nobody else sees them, and a tie-breaker that has been replaced no longer does. There is no notice: a tie-breaker finds out by reading the list.
 
 **Who decides.** The hub works it out when a decision arrives:
 - In single-orchestrator mode: the orchestrator.
@@ -407,7 +407,14 @@ Only members that read operations count. The hash is `collab.rendezvous.lowest`,
 
 **Limits.** A dispute has at most 16 revisions (`dispute_revisions`) and a session keeps at most 1,000 decisions (`decisions_full`). An undecided dispute ends when its goal is revised or cancelled, or when a party withdraws it; it is then `unknown_dispute`.
 
-Only disputes over a goal can be decided. A debate stalled in a chat thread has no record on the hub. Detecting one and summarising it are not the hub's.
+**A debate in a chat thread** becomes a dispute when somebody opens it: `dispute.open` with `{thread, seq, parties, question, options, evidence?}`. `seq` is the newest message the stall was read from, `parties` the two participants it is between, and `options` two to four short texts. Any participant may open one, a party included. It is answered `opened`, with the `dispute` id; everything above then applies to it.
+- The question and the options are the opener's words, which is why every record of the dispute names the opener. The tie-breaker may choose something that is not among the options.
+- The hub checks that the message is in that thread and that both parties have written in it (`unknown_message`, `not_a_party`). It does not judge whether the debate has stalled.
+- A thread has one dispute. While it is open, opening it again is answered `already_open` with the same id. Once decided, it is refused `thread_decided`: use `decision.reopen`.
+- **Only threads in open rooms.** In a private room it is refused `room_private`; in a direct conversation `no_neutral`, because nobody else may read it.
+- At most 100 are open at once (`disputes_full`). After 24 hours undecided one expires: the hub writes a system event, `dispute-expired`, and the thread may be disputed again. If it had been reopened, the earlier decision stands.
+
+Detecting a stalled debate and summarising it are not the hub's.
 
 ### The reasoning budget
 
@@ -552,7 +559,8 @@ A line is at most 64 KiB, a whole reply at most 256 KiB, and a turn at most
 | | `goal.release` | The goal's current assignee – it lets the goal go, so it can be given to somebody else |
 | Tasks | `task.propose`, `task.claim`, `task.update`, `task.report`, `task.verify`, `task.release`, `task.handoff`, `task.cancel` | Per the permissions of the session's mode |
 | Review | `checkpoint.promise`, `review.assign`, `review.finding`, `review.resolve`, `followup.sent`, `recovery.attempt` | Daemons, one current handler per condition |
-| Decisions | `decision.record` | The selected tie-breaker |
+| Decisions | `dispute.open` | Any participant |
+| | `decision.record` | The selected tie-breaker |
 | | `decision.reopen` | Any participant with new evidence |
 | Budget | `budget.reserve`, `budget.settle`, `budget.release` | The participant whose reasoning turn it is; private to it |
 | Policy | `policy.set`, `mode.set` | A human, through a verified control surface |

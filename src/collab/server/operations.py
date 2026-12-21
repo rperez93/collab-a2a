@@ -40,6 +40,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import time
 from typing import Any
 
@@ -113,6 +114,12 @@ STATUSES_PER_MINUTE = 96
 #: once on open and `collab ask --since-last` once per question, so 30 is
 #: generous for a person and a ceiling for a loop.
 SUMMARIES_PER_MINUTE = 30
+
+logger = logging.getLogger(__name__)
+
+#: How often overdue thread disputes are looked for: one read of a
+#: table of at most about 1,100 rows, against a lifetime of a day.
+DISPUTE_SWEEP_SECONDS = 60.0
 
 #: Reads of one goal per participant per minute (review L3). Normally an
 #: indexed lookup; for a goal set after the timeline filled, a scan of the
@@ -205,7 +212,8 @@ def owning_machine(db, op: dict[str, Any], issuer_id: str, now: float,
     here = _machine(issuer)
     kind = op["kind"]
     if kind.startswith(("goal.", "intake.", "assignments.", "checkpoint.", "review.",
-                        "followup.", "recovery.", "decision.", "budget.")):
+                        "followup.", "recovery.", "decision.", "dispute.",
+                        "budget.")):
         # A goal belongs to the session, not to a machine: where it runs is
         # the target daemon's to decide (4.6). Its own rules are `goals.apply`;
         # an intake's are `intake.apply`.
@@ -548,6 +556,25 @@ def install(app, hub, store, session_id: str, require) -> None:
             raise Refused(404, "unknown_proposal", "no kept-aside edit of yours by that id")
         return {"withdrawn": proposal_id}
 
+    @app.on_event("startup")
+    async def _expire_disputes() -> None:
+        # A dispute nobody decides has nobody to end it either.
+        async def sweep() -> None:
+            from . import thread_disputes
+            while True:
+                await asyncio.sleep(DISPUTE_SWEEP_SECONDS)
+                try:
+                    await thread_disputes.expire(hub, store, time.time())
+                except Exception:                                      # noqa: BLE001
+                    logger.warning("overdue disputes could not be ended", exc_info=True)
+        app.state.dispute_sweep_task = asyncio.create_task(sweep())
+
+    @app.on_event("shutdown")
+    async def _stop_expiring_disputes() -> None:
+        task = getattr(app.state, "dispute_sweep_task", None)
+        if task is not None:
+            task.cancel()
+
     async def _submit(user, raw: Any) -> dict[str, Any]:
         try:
             op = validate(raw, enabled_only=True)
@@ -766,7 +793,7 @@ def install(app, hub, store, session_id: str, require) -> None:
             def apply(db):
                 return review.apply(db, op, user.id, now, policy=decided,
                                     presence=hub.presence)
-        elif op["kind"] in ("decision.record", "decision.reopen"):
+        elif op["kind"] in ("dispute.open", "decision.record", "decision.reopen"):
             # DECISIONS (R3.5, the hub half): one per dispute revision, by the
             # tie-breaker the rule selects from the current roster — checked
             # inside the commit, where the roster cannot move under it.
@@ -774,7 +801,7 @@ def install(app, hub, store, session_id: str, require) -> None:
                 raise Refused(409, "legacy_session",
                               "decisions need a session that has an orchestration mode")
             from .permissions import OPERATION_ACTIONS, Actor, allowed
-            if op["kind"] == "decision.reopen":
+            if op["kind"] != "decision.record":
                 decision = allowed(OPERATION_ACTIONS[op["kind"]],
                                    Actor(user.id, is_host=getattr(user, "is_host", False)), decided)
                 if not decision:

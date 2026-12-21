@@ -302,7 +302,8 @@ def test_what_a_decision_costs_on_disk_is_what_its_cap_was_set_against(tmp_path,
     before = pages()
     for n in range(made):
         dispute = f"pr_{n:012x}"
-        store._db.execute("INSERT INTO disputes VALUES (?,?,?,1,'open',?)",
+        store._db.execute("INSERT INTO disputes (dispute, subject, parties, revision, state, proposed)"
+                          " VALUES (?,?,?,1,'open',?)",
                           (dispute, "g_1", json.dumps(["p_1", "p_2"]),
                            json.dumps({"objective": "y" * change})))
         for kind in ("decision.record", "decision.reopen"):

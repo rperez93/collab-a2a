@@ -51,7 +51,7 @@ import sqlite3
 import time
 from typing import Any
 
-from ..protocol import KIND_OP, KIND_TASK
+from ..protocol import KIND_OP, KIND_SYSTEM, KIND_TASK
 from .report_budget import ENDINGS, TRUE_ENDINGS
 
 #: Timeline rows kept per session. At ~300 bytes a row (the plan's figure,
@@ -112,6 +112,7 @@ DECISIONS: dict[str, frozenset[str]] = {
     "goal.verify": frozenset({"verified", "rejected"}),
     "goal.release": frozenset({"released"}),
     "goal.progress": frozenset({"noted", "reconciled"}),
+    "dispute.open": frozenset({"opened"}),
     "decision.record": frozenset({"decided"}),
     "decision.reopen": frozenset({"reopened"}),
     "assignments.pause": frozenset({"paused"}),
@@ -154,6 +155,16 @@ def classify(kind: str, payload: dict[str, Any], sender_id: str,
                   "to": body.get("handoff_to_id", ""), "result": body.get("result", "")}
         return {"at": at, "actor_id": sender_id, "kind": f"task.{action}",
                 "subject": str(body.get("id", "")), "revision": 0, "detail": detail}
+    if kind == KIND_SYSTEM:
+        # THE HUB'S OWN WORD, never a client's (the hub refuses the kind): a
+        # thread's dispute that ended undecided, or it would only be open.
+        if body.get("event") != "dispute-expired":
+            return None
+        return {"at": at, "actor_id": "collab", "kind": "dispute.expired",
+                "subject": str(body.get("dispute", "")), "revision": 0,
+                "detail": {"result": "expired", "dispute_revision": int(body.get("revision") or 0),
+                           "opened_by": str(body.get("opened_by", "")),
+                           "decision_stands": bool(body.get("decision_stands"))}}
     if kind != KIND_OP:
         return None
     op = body.get("op") or {}
@@ -194,8 +205,16 @@ def classify(kind: str, payload: dict[str, Any], sender_id: str,
         return {"at": at, "actor_id": sender_id, "kind": op_kind, "subject": "session",
                 "revision": 0, "detail": detail}
     goal_id = str(outcome.get("goal_id") or op_body.get("goal_id") or "")
+    if op_kind == "dispute.open":
+        # The words are the OPENER's, who may be a party: the row says who.
+        return {"at": at, "actor_id": sender_id, "kind": op_kind,
+                "subject": str(outcome.get("dispute", "")), "revision": 0,
+                "detail": {**detail, "opened_by": sender_id, "question": _short(op_body.get("question")),
+                           "options": [_short(o) for o in op_body.get("options") or []][:4],
+                           "parties": list(op_body.get("parties") or [])[:2],
+                           "thread": _short(op_body.get("thread"))}}
     if op_kind.startswith("decision."):
-        # UNDER ITS GOAL, so the goal's own history cites the decision and its
+        # UNDER ITS GOAL (or, over a thread, its dispute), so the goal's history cites the decision and its
         # reopening (acceptance scenario 13). The row's revision is a GOAL's
         # everywhere else, so the dispute's goes in the detail.
         detail.update({"dispute": str(op_body.get("dispute", "")),
@@ -206,7 +225,8 @@ def classify(kind: str, payload: dict[str, Any], sender_id: str,
             detail["dissent"] = list(op_body.get("dissent") or [])[:16]
         reason = op_body.get("rationale") or op_body.get("reason")
         detail["reason"] = _short(reason)
-        return {"at": at, "actor_id": sender_id, "kind": op_kind, "subject": goal_id,
+        return {"at": at, "actor_id": sender_id, "kind": op_kind,
+                "subject": goal_id or detail["dispute"],
                 "revision": 0, "detail": detail}
     if op_kind in ("goal.set", "goal.revise"):
         if "objective" in op_body:
@@ -251,8 +271,8 @@ def catch_up(store, *, pages: int | None = None) -> dict[str, int]:
                 return {"built_to": built_to, "full_at": full_at, "committed": top}
             rows = store._db.execute(
                 "SELECT seq, kind, sender_id, recipient_id, payload FROM events"
-                " WHERE seq > ? AND seq <= ? AND kind IN (?, ?) ORDER BY seq LIMIT ?",
-                (built_to, top, KIND_OP, KIND_TASK, PAGE)).fetchall()
+                " WHERE seq > ? AND seq <= ? AND kind IN (?, ?, ?) ORDER BY seq LIMIT ?",
+                (built_to, top, KIND_OP, KIND_TASK, KIND_SYSTEM, PAGE)).fetchall()
         # OFF THE LOCK: parsing and classifying is the expensive part.
         reach = int(rows[-1]["seq"]) if len(rows) == PAGE else top
         made = []
@@ -487,7 +507,8 @@ COUNTED = {
     "goal.release": "goals released", "task.report": "tasks reported",
     "task.verify": "tasks verified or rejected", "task.handoff": "tasks handed off",
     "assignments.pause": "pauses", "decision.record": "decisions",
-    "decision.reopen": "decisions reopened",
+    "decision.reopen": "decisions reopened", "dispute.open": "disputes opened",
+    "dispute.expired": "disputes expired",
 }
 
 

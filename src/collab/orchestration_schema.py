@@ -576,6 +576,12 @@ KINDS: dict[str, Spec] = {
     "followup.sent": Spec(_body({"subject": ident, "condition": ident, "evidence_revision": REVISION,
                                  "question": text(500)}, ("subject", "condition", "evidence_revision")),
                           target="participant", milestone="M3"),
+    # A DEBATE IN A CHAT THREAD, for the tie-breaker to decide
+    # (`server/thread_disputes.py`). `seq`: the newest message it was read from.
+    "dispute.open": Spec(_body({"thread": text(200), "seq": integer(1, 2**53),
+                                "parties": many(ident, 2), "question": text(300),
+                                "options": many(text(200), 4), "evidence": many(EVIDENCE, 8)},
+                               ("thread", "seq", "parties", "question", "options")), milestone="M3"),
     "decision.record": Spec(_body({"dispute": ident, "revision": REVISION, "chosen": text(300),
                                    "evidence": many(EVIDENCE, 16), "dissent": many(ident, 16),
                                    "rationale": text(1000), "next_owner": ident,
@@ -660,6 +666,8 @@ ENABLED: frozenset[str] = frozenset({"launch.request", "launch.status",
                                      "review.assign",
                                      # R3.5 hub half: decisions (server/decisions.py).
                                      "decision.record", "decision.reopen",
+                                     # …and a chat thread's dispute.
+                                     "dispute.open",
                                      # R3.7 hub half: the reservation ledger
                                      # (server/budget.py).
                                      "budget.reserve", "budget.settle", "budget.release",

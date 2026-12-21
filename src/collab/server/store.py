@@ -72,7 +72,8 @@ UNCHANGED = frozenset({"noted_quietly", "already_claimed", "already_answered",
                        "already_cancelled", "already_paused", "already_running",
                        "already_ready", "already_reported", "replay", "coalesced",
                        "already_promised", "already_assigned", "already_resolved",
-                       "already_reserved", "already_settled", "already_released"})
+                       "already_reserved", "already_settled", "already_released",
+                       "already_open"})
 
 
 class OperationExpired(Exception):
@@ -547,11 +548,14 @@ class Store:
             for table in ("goal_revisions", "goal_evidence_arrivals"):
                 if "seq" not in self._columns(table):
                     self._db.execute(f"ALTER TABLE {table} ADD COLUMN seq INTEGER NOT NULL DEFAULT 0")
-            # The change a dispute is about (R3.5), on disputes decided before
-            # it was kept.
-            if "proposed" not in self._columns("disputes"):
-                self._db.execute("ALTER TABLE disputes ADD COLUMN proposed TEXT NOT NULL"
-                                 " DEFAULT '{}'")
+            # What a dispute is about, and who opened it (R3.5), on disputes
+            # from before each was kept.
+            for column, kind in (("proposed", "TEXT NOT NULL DEFAULT '{}'"),
+                                 ("thread", "TEXT NOT NULL DEFAULT ''"),
+                                 ("opened_by", "TEXT NOT NULL DEFAULT ''"),
+                                 ("opened_at", "REAL NOT NULL DEFAULT 0")):
+                if column not in self._columns("disputes"):
+                    self._db.execute(f"ALTER TABLE disputes ADD COLUMN {column} {kind}")
             # How a reviewer came to be one (R3.2), on assignments from before
             # it was kept: empty, so the next confirmation writes it.
             if "coverage" not in self._columns("review_assignments"):
@@ -1136,7 +1140,8 @@ class Store:
                     k: outcome[k] for k in ("result", "goal_id", "revision", "proposal_id",
                                             "by", "stage", "policy_revision", "notice",
                                             "intake_id", "self_refined", "executor", "state",
-                                            "taken_over_from", "generation", "handler", "coverage")
+                                            "taken_over_from", "generation", "handler", "coverage",
+                                            "dispute")
                     if k in outcome}}
                 db.execute("UPDATE events SET payload=? WHERE seq=?",
                            (json.dumps(env.to_dict()), seq))

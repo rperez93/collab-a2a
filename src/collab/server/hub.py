@@ -12,7 +12,7 @@ import asyncio
 import logging
 import time
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Callable
 
 from .. import __version__
 from ..privacy import machine_label
@@ -218,6 +218,14 @@ class Hub:
             if created and env.seq:      # a quiet report has no event to deliver
                 await self._deliver(env)
         return outcome, created
+
+    async def publish_checked(self, env: Envelope, change: Callable[[Any], Any]) -> Envelope:
+        """An event of the hub's own and the change it reports, in ONE
+        transaction, then delivered. `change(db)` raises to call both off."""
+        async with self._publish_lock:
+            await asyncio.to_thread(self.store._append_keyed, env, check=change)
+            await self._deliver(env)
+        return env
 
     async def _deliver(self, env: Envelope) -> None:
         async with self._lock:

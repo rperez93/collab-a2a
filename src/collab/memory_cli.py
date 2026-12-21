@@ -203,7 +203,7 @@ def line(row: dict[str, Any], names: dict[str, str]) -> str:
     for key in ("target", "to", "owner"):
         if d.get(key):
             bits.append(f"{key} {who(d[key])}")
-    for key in ("dispute", "chosen", "objective", "title", "reason", "note"):
+    for key in ("dispute", "question", "chosen", "objective", "title", "reason", "note"):
         if d.get(key):
             bits.append(f"{key}: {d[key]}")
     if d.get("notice"):

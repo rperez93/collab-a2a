@@ -112,6 +112,8 @@ OPERATION_ACTIONS: dict[str, str] = {
     # anybody who brings new evidence (4.4: «reopen if the p95 check fails»
     # — the one who ran the check), so reopening is a proposal, not a tie.
     "decision.record": "tie.break", "decision.reopen": "plan.propose",
+    # Opening a dispute decides nothing, nor who will.
+    "dispute.open": "plan.propose",
     # Reserving a turn spends the asker's own allowance; what a reservation came
     # to is its holder's to say, and the ledger finds it by its holder.
     "budget.reserve": "plan.propose", "budget.settle": "settings.change",
