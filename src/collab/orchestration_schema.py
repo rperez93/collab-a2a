@@ -749,6 +749,11 @@ CAPABILITIES = record({
     # S2.6: published by the daemon that runs this machine's station, and only
     # once its owner has turned remote launches on. Absent is deny.
     "station": record({"remote_launch": choice("ask", "allow")}),
+    # R3.2: «I run a periodic review». Published by a daemon whose review loop
+    # is on, and what makes its participant a REVIEWER in `review_rule` – on
+    # the hub and in every other daemon alike. Absent is «off»: a timer that
+    # is disabled, or a build without the loop, never counts as coverage.
+    "review": choice("periodic", "off"),
 }, ("rev", "cli"))
 
 #: The fields a version-2 diagnostic record may carry (plan 4.12). Anything

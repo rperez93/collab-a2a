@@ -429,8 +429,22 @@ What a participant says about itself at join, resume and reconnect, at most
  "delegation": {"native": true, "max_children": 2},
  "limits": {"goal_bytes": 8000},
  "skills": {"count": 41, "rev": 12, "page_size": 20},
- "share_threads": "work"}
+ "share_threads": "work", "review": "periodic"}
 ```
+
+`review` is `periodic` for a participant whose daemon runs the review loop and
+`off` otherwise; a document without it means `off`. It is what makes a
+participant a **reviewer**. Who reviews whom is then one rule, computed alike
+by the hub and by every daemon from the same roster (`collab.review_rule`):
+in a single-orchestrator session the orchestrator reviews everybody; in a
+shared one each machine's participants are divided among that machine's
+reviewers by rendezvous hashing on the subject's id, never a participant
+itself where another reviewer is local; a machine's only reviewer watches
+itself, marked `self-review`; a machine with no reviewer is adopted by the next
+machine that has one, in the order of machine ids, marked `cross-machine`; and
+where nobody reviews, the subject is uncovered and shown as such. The roster's
+generation is what an assignment is confirmed against – it is not part of the
+hash, so a join or a leave moves only the subjects it has to.
 
 A peer that does not advertise `orchestration` when it joins is an older
 client. It keeps chatting and using the task board, and it is never sent an
