@@ -31,11 +31,16 @@ says what they can do.
 from __future__ import annotations
 
 import contextlib
+import functools
 import json
 import os
+import re
 import secrets
+import stat
 import threading
 import time
+import zipfile
+import zlib
 from pathlib import Path
 from typing import Any
 
@@ -52,6 +57,57 @@ def _path(profile: Any) -> Path:
     return Path(profile.dir) / "binding.json"
 
 
+#: The most of a launcher that is read to see what it starts. The scripts pip,
+#: uv and Nix write are under 2 KB; the import is in their first lines.
+_LAUNCHER_READ = 64 * 1024
+#: An archive larger than this is not opened: a zipapp of collab with everything
+#: it depends on is some 20 MB, and the reader loads an archive's whole index.
+_ARCHIVE_MAX = 64 * 1024 * 1024
+#: How an installed `collab` starts, whatever its file is called: the entry point
+#: pyproject.toml names (`collab.cli:main`), or `python -m collab` written out.
+_STARTS_COLLAB = re.compile(rb"^\s*(?:from\s+collab\.cli\s+import\s+main\b|import\s+collab\.cli\b"
+                            rb"|from\s+collab\.__main__\s+import\b)", re.M)
+
+
+def _starts_collab(path: Path) -> bool:
+    """Does this file start collab's own command line? Read, never run."""
+    try:
+        seen = path.stat()
+        # A REGULAR FILE, asked before it is opened: opening a fifo waits for
+        # a writer that may never come.
+        if not stat.S_ISREG(seen.st_mode):
+            return False
+        return _read_launcher(str(path), seen.st_mtime_ns, seen.st_size)
+    except OSError:
+        return False
+
+
+@functools.lru_cache(maxsize=32)
+def _read_launcher(path: str, _mtime: int, size: int) -> bool:
+    """Once per version of the file: the binding is decoded on every beat."""
+    with open(path, "rb") as f:
+        head = f.read(_LAUNCHER_READ)
+    if _STARTS_COLLAB.search(head):
+        return True
+    if size > _ARCHIVE_MAX:
+        return False
+    # A ZIPAPP (`collab.pyz`), or a Windows launcher, which is a program with
+    # one appended: its `__main__.py` starts collab, or, where a packer writes
+    # its own there (shiv, pex), collab itself is inside.
+    try:
+        with zipfile.ZipFile(path) as z:
+            names = z.namelist()
+            if any(n == "collab/cli.py" or n.endswith("/collab/cli.py") for n in names):
+                return True
+            if "__main__.py" not in names:
+                return False
+            with z.open("__main__.py") as f:
+                return bool(_STARTS_COLLAB.search(f.read(_LAUNCHER_READ)))
+    except (zipfile.BadZipFile, OSError, ValueError, RuntimeError, NotImplementedError, EOFError,
+            zlib.error):
+        return False
+
+
 def ours(command: Any) -> bool:
     """Is this wake command collab's own adapter – `collab wake deliver …` run
     by a collab executable – and not merely shaped like it (F15)?
@@ -60,6 +116,15 @@ def ours(command: Any) -> bool:
     bound pane, and its exit codes were read as ours. Only collab's adapter
     says 78 for «nothing was sent» and 75 for «not now»; any other program's
     78 is whatever that program means by it.
+
+    BY WHAT IT RUNS WHERE THE NAME DOES NOT SAY (R6-18). What is stored is the
+    executable resolved, and an install may keep it under another name – the
+    `collab-2.3` a `collab` link points at, a Nix wrapper's `.collab-wrapped`,
+    a `collab.pyz` – and by name alone those agents could bind no thread and
+    were given no goals. So any other file is read for the import that starts
+    collab. The usual names are still taken as they are: they may be gone from
+    disk half way through an update, and an agent must not lose its thread to
+    that.
     """
     if not isinstance(command, list) or len(command) < 4 or command[1:4] != ["wake", "deliver", "--to"]:
         return False
@@ -67,8 +132,9 @@ def ours(command: Any) -> bool:
     # the entry point (`collab`, `collab.exe`), or the package's `__main__.py`
     # when it was run as `python -m collab`.
     exe = Path(str(command[0]))
-    return exe.name in ("collab", "collab.exe") or (exe.name == "__main__.py"
-                                                     and exe.parent.name == "collab")
+    return (exe.name in ("collab", "collab.exe")
+            or (exe.name == "__main__.py" and exe.parent.name == "collab")
+            or _starts_collab(exe))
 
 
 def decode(command: Any) -> dict[str, Any]:
