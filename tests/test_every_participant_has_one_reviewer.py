@@ -107,13 +107,13 @@ def _refused(response, status, code):
     assert (response.status_code, response.json()["detail"]["code"]) == (status, code), response.text
 
 
-def test_only_the_reviewer_the_rule_selects_is_confirmed_whoever_sends_it(team):
+def test_only_the_reviewer_the_rule_selects_is_confirmed_and_only_by_itself(team):
     """Anybody could name anybody, itself included, and the subject's
     follow-ups were then that one's alone (6h)."""
     for named in (team.second, "far", "bob"):
         _refused(team.assign(named), 403, "not_selected")
-        _refused(team.assign("bob", named=named), 403, "not_selected")
-    assert _made(team.assign("far", named=team.first)) == ("assigned", 1, "local")
+    _refused(team.assign("far", named=team.first), 403, "reviewer_confirms")
+    assert _made(team.assign(team.first)) == ("assigned", 1, "local")
     assert _made(team.assign(team.first)) == ("already_assigned", 1, "local")
 
 
@@ -174,12 +174,13 @@ def test_in_single_mode_the_orchestrator_reviews_everybody(team):
 
 
 def test_a_goals_follow_ups_are_for_its_holders_reviewer(team):
-    """An issue is about a goal; the assignment is about a participant. Looked
-    up by the goal's own id, nobody was ever its reviewer."""
+    """An issue is about a goal, a reviewer is a participant's. Looked up by
+    the goal's own id, nobody was ever its reviewer."""
     team.send("bob", _op("goal.set", {"goal_id": "g_1", "objective": "x"},
                          target={"participant": team.id("bob")}))
-    team.assign(team.first)
-    _refused(team.assign(team.first, subject="g_1"), 409, "uncovered")
+    _refused(team.assign("far", subject="g_1"), 403, "not_selected")
+    assert _made(team.assign(team.first, subject="g_1")) == ("assigned", 1, "local")
+    assert _made(team.assign(team.first)) == ("already_assigned", 1, "local")
     _refused(team.ask("far", subject="g_1"), 409, "not_reviewer")
     assert team.ask(team.first, subject="g_1").status_code == 200
     # The goal passes to its reviewer, which is not its own holder's reviewer.
@@ -192,17 +193,29 @@ def test_a_goals_follow_ups_are_for_its_holders_reviewer(team):
     assert team.ask(team.second, subject="g_1", evidence=2).status_code == 200
 
 
-def test_the_one_an_issue_is_about_ends_it_only_as_a_confirmed_self_review(team):
-    def found_and_ended(who, subject):
-        body = {"subject": subject, "condition": "no_progress", "evidence_revision": 1}
-        team.send(who, _op("review.finding", body))
-        return team.send(who, _op("review.resolve", body))
+def test_a_self_review_keeps_nobody_from_asking(team):
+    """The harm of R6-13: confirmed as its own reviewer, a participant made
+    everybody else's follow-ups about it `not_reviewer`."""
+    far = team.id("far")
+    assert _made(team.assign("far", subject=far)) == ("assigned", 1, "self-review")
+    assert team.ask("far", subject=far).json()["operation"]["result"] == "asked"
+    # It asked itself first; that is neither a claim on the issue nor an answer.
+    taken = team.ask("bob", subject=far).json()["operation"]
+    assert (taken["result"], taken["handler"], taken["generation"]) == ("asked", team.id("bob"), 2)
+    _refused(team.ask("ann", subject=far), 409, "already_asked")
+
+
+def test_nobody_ends_an_issue_about_itself_or_its_own_goal(team):
     team.send("bob", _op("goal.set", {"goal_id": "g_1", "objective": "x"},
                          target={"participant": team.id("bob")}))
-    _refused(found_and_ended("bob", "g_1"), 403, "not_reviewer")
-    _refused(found_and_ended("far", team.id("far")), 403, "not_reviewer")
     team.assign("far", subject=team.id("far"))
-    assert found_and_ended("far", team.id("far")).json()["operation"]["result"] == "resolved"
+    for who, subject in (("bob", "g_1"), ("far", team.id("far"))):
+        body = {"subject": subject, "condition": "no_progress", "evidence_revision": 1}
+        team.send(who, _op("review.finding", body))
+        _refused(team.send(who, _op("review.resolve", body)), 403, "not_reviewer")
+        # Its own claim does not lock the others out of ending it either.
+        ended = team.send("ann", _op("review.resolve", body)).json()["operation"]
+        assert ended["result"] == "resolved"
 
 
 def test_the_confirmed_reviewer_takes_a_finding_another_made(team):

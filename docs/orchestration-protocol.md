@@ -349,7 +349,7 @@ Several reviewers may watch one session. The hub keeps one issue per key: audien
 - **`review.finding`.** The first finding for a key opens the issue, and the finder becomes its handler. Another finding for the same key is answered `coalesced`, with the same generation and handler, and writes no event. A finding on the same subject and condition at a higher evidence revision replaces the issue and opens the next generation; that is how a condition recurs. An older evidence revision is refused `stale_evidence`.
 - **`followup.sent`.** The question is asked once per key. A second is refused `already_asked` until the evidence revision moves. Only the issue's current handler asks; anyone else is refused `issue_held`. A handler removed from the session holds nothing: the asker takes the claim at the next generation.
 - **`recovery.attempt`.** One per key, like a finding, so a vanished machine raises one recovery however many reviewers noticed.
-- **`review.resolve`**, with the same `{subject, condition, evidence_revision}`, ends an issue. Add `issue: recovery` for one opened by `recovery.attempt`. It may be sent by the issue's handler or by the subject's confirmed reviewer, and by anyone once the handler has been removed. The participant an issue is about, or whose goal or task it is about, cannot resolve it (`not_reviewer`) unless it is the confirmed reviewer by `self-review`. Repeating it is answered `already_resolved` and writes no event. The same evidence does not open the issue again (`issue_resolved`); newer evidence does.
+- **`review.resolve`**, with the same `{subject, condition, evidence_revision}`, ends an issue. Add `issue: recovery` for one opened by `recovery.attempt`. It may be sent by the issue's handler or by the subject's confirmed reviewer. Anyone else may send it once the handler has been removed, or if the handler is the participant the issue is about. That participant – also when the issue is about a goal it holds or a task it owns – can never resolve it (`not_reviewer`). Repeating it is answered `already_resolved` and writes no event. The same evidence does not open the issue again (`issue_resolved`); newer evidence does.
 
 Cancelling or verifying a goal ends every open issue about it.
 
@@ -360,7 +360,9 @@ A session keeps at most 10,000 open issues; beyond that, a new condition is refu
 The answers:
 - An assignment computed from an older roster is refused `stale_roster`. The roster generation is `roster_rev` on `GET /capabilities`; recompute and send again. Presence does not move it, so a reviewer that has just gone away can also be the reason for the next refusal.
 - Naming anyone but the reviewer selected is refused `not_selected`.
-- A subject nobody can review is refused `uncovered`. That is also the answer for a goal, a task or a thread, which are not assigned themselves.
+- The reviewer sends its own confirmation; from anyone else it is refused `reviewer_confirms`.
+- A goal or a task as the subject means whoever holds or owns it: it has that participant's reviewer, and one assignment covers both.
+- A subject nobody can review is refused `uncovered`. That includes a chat thread, and a task nobody owns.
 - A confirmation says how the rule reached it, in `coverage`: `local`, `self-review`, `cross-machine`, or `tie-breaker` for a dispute.
 - The same assignment again is answered `already_assigned` and writes no event. A different reviewer opens the next generation.
 
@@ -368,6 +370,7 @@ A session with one participant whose daemon reviews has one assignment: itself, 
 
 What an assignment does:
 - A follow-up about that participant, or about a goal it holds or a task it owns, is then its reviewer's to send. Anyone else is refused `not_reviewer`; a former reviewer may keep checking locally, but cannot claim a new shared follow-up.
+- **A `self-review` closes nothing.** Any participant may still follow up on that one, and may take over and ask again about an issue it raised or asked about itself.
 - The confirmed reviewer may take over an issue another participant found.
 - A reviewer removed from the session reviews nobody.
 - With no confirmed reviewer, any participant may follow up.
