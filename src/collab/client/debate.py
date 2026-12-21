@@ -85,6 +85,11 @@ class Stall:
     seq: int
     #: For `debate_unanswered`: who is waited for. "" otherwise.
     waiting_for: str = ""
+    #: The seq of the newest message that ADDED a pointer, or of the thread's
+    #: first message if none did: what a finding is keyed by as its evidence
+    #: revision. Not `seq` – every new message moves that, and a question
+    #: keyed by it would be asked again after each «as I said».
+    evidence_seq: int = 0
 
 
 def pointers(message: dict[str, Any]) -> frozenset[str]:
@@ -152,6 +157,9 @@ def scan(thread: str, messages: Iterable[dict[str, Any]], *, now: float,
         seen |= new
         added.append(frozenset(new))
 
+    moved = next((m["seq"] for m, new in zip(reversed(usable), reversed(added)) if new),
+                 usable[0]["seq"])
+
     # 1. The same words again from the same participant, with nothing new.
     said: dict[tuple[str, str], int] = {}
     for message, new in zip(usable, added):
@@ -159,7 +167,7 @@ def scan(thread: str, messages: Iterable[dict[str, Any]], *, now: float,
         if key[1] and key in said and not new and len(key[1]) > ACK_MAX:
             others = sorted({m["fromId"] for m in usable} - {message["fromId"]})
             found.append(Stall(thread, REPEATED,
-                               tuple(sorted({message["fromId"], *others[:1]})), message["seq"]))
+                               tuple(sorted({message["fromId"], *others[:1]})), message["seq"], evidence_seq=moved))
             break
         said.setdefault(key, message["seq"])
 
@@ -171,7 +179,7 @@ def scan(thread: str, messages: Iterable[dict[str, Any]], *, now: float,
     at = _when(last)
     if owed and owed != last["fromId"] and at is not None and now - at >= unanswered_after:
         found.append(Stall(thread, UNANSWERED, tuple(sorted({last["fromId"], owed})),
-                           last["seq"], waiting_for=owed))
+                           last["seq"], waiting_for=owed, evidence_seq=moved))
 
     # 3 and 4 read the tail back to the last message that added a pointer.
     tail: list[dict[str, Any]] = []
@@ -189,9 +197,9 @@ def scan(thread: str, messages: Iterable[dict[str, Any]], *, now: float,
         if (len(recent) == ACK_LOOP
                 and all(a["fromId"] != b["fromId"] for a, b in zip(recent, recent[1:]))
                 and all(0 < len(_said(m)) <= ACK_MAX and "?" not in _said(m) for m in recent)):
-            found.append(Stall(thread, ACK_LOOPING, parties, last["seq"]))
+            found.append(Stall(thread, ACK_LOOPING, parties, last["seq"], evidence_seq=moved))
         elif turns >= max(2, int(exchange_limit)):
-            found.append(Stall(thread, EXCHANGES, parties, last["seq"]))
+            found.append(Stall(thread, EXCHANGES, parties, last["seq"], evidence_seq=moved))
     return found
 
 

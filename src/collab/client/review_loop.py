@@ -1,0 +1,238 @@
+"""One review pass: what this participant's daemon notices, with no model (R3.1).
+
+Plan 4.4, «One pass, no model». A daemon whose review loop is on looks, every
+interval, at the participants the shared rule gives it (`collab.review_rule`),
+at each goal they hold (`checkpoints.classify`) and at the threads it may read
+(`debate.scan`), and emits a finding for whatever needs a look. Most passes
+find nothing, and a pass that finds nothing must cost nothing: no model call,
+no network, a few milliseconds of CPU.
+
+THIS MODULE IS THE PASS AND THE CLOCK, AND NOTHING ELSE. It is handed a `View`
+– what the daemon already holds on disk – and returns `Findings`. It reads no
+file, opens no connection and imports no reasoner: there is no code path from
+here to a model, which is a stronger promise than a counter that stays at
+zero (`tests/test_ten_idle_reviews_call_no_model.py` holds both). Sending the
+findings as `review.finding` operations, and what is done about them, are the
+daemon's and the follow-up ladder's.
+
+WHAT A FINDING IS KEYED BY. The hub keeps one issue per (subject, condition)
+and lets a question be asked again only when its evidence revision moves
+(`server/review.py`). So the revision named here is the SUBJECT'S OWN: a
+goal's `evidence_seq` as the hub serves it, a thread's last message that
+brought a new pointer. Never the reader's place in the feed – that grows with
+every event in the session, and would turn «once per condition» into «once
+per pass». A subject whose own revision cannot be read raises nothing and is
+counted (`unkeyed`), so the gap is visible and no finding is sent that the hub
+would misread.
+
+AN INCOMPLETE VIEW RAISES NOTHING NEW. «Rebuild on cursor gaps before treating
+a view as complete»: a daemon that knows it missed events does not report on
+the half it has – a goal's report may be in the half it lacks – and says so.
+
+THE CLOCK (`Schedule`) is monotonic, runs ONE catch-up pass however long the
+machine slept («never one per missed interval»), reports how late a pass
+began, and takes a new interval at once.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import re
+from dataclasses import dataclass, field
+from typing import Any, Mapping, Sequence
+
+from .. import review_rule
+from ..rendezvous import lowest
+from . import checkpoints, debate
+
+#: Plan 4.4: `orchestration_review_interval_seconds`, default 60, enabled
+#: range 15–900; 0 turns periodic review off.
+DEFAULT_INTERVAL = 60.0
+MIN_INTERVAL, MAX_INTERVAL = 15.0, 900.0
+
+#: The most findings one pass returns. A session where everything is on fire
+#: is told so in sixty-four findings as well as in six thousand, and the hub's
+#: own rate (24 a minute per participant) would refuse the rest anyway; the
+#: remainder is counted in `dropped` and seen again at the next pass.
+MAX_FINDINGS = 64
+
+_IDENT = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}\Z")
+
+
+def interval(value: Any) -> float:
+    """A setting's value as an interval: 0 (off), or clamped into 15–900.
+    Anything unreadable is the default – a review loop that a typo in a
+    setting silently turned off is the failure this guards."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or value != value:
+        return DEFAULT_INTERVAL
+    if value <= 0:
+        return 0.0
+    return float(min(MAX_INTERVAL, max(MIN_INTERVAL, value)))
+
+
+def thread_subject(label: str) -> str:
+    """A thread's label as a finding's subject. A label is free text and a
+    subject is an id, so one that does not fit is named by its digest –
+    stable, so two reviewers name the same thread the same way."""
+    if isinstance(label, str) and _IDENT.match(label):
+        return label
+    return "t_" + hashlib.sha256(str(label).encode("utf-8", "replace")).hexdigest()[:24]
+
+
+@dataclass(frozen=True)
+class View:
+    """What a pass reads. Built by the daemon from what it already holds."""
+
+    me: str
+    members: Sequence[review_rule.Member] = ()
+    mode: str = "shared"
+    orchestrator: str = ""
+    #: Goals as `GET /goals` serves them (each with `holder`, `evidence_seq`).
+    goals: Sequence[dict[str, Any]] = ()
+    #: participant id → can its daemon be reached; missing means «cannot tell».
+    reachable: Mapping[str, bool | None] = field(default_factory=dict)
+    #: thread label → its authorised chat events (the caller bounds how many).
+    threads: Mapping[str, Sequence[dict[str, Any]]] = field(default_factory=dict)
+    #: False when the daemon knows its local view has a gap.
+    complete: bool = True
+
+
+@dataclass(frozen=True)
+class Finding:
+    #: `review.finding`, or `recovery.attempt` for a holder that cannot be
+    #: reached – a different family on the hub, so «gone» is never coalesced
+    #: with «there and not moving».
+    kind: str
+    subject: str
+    condition: str
+    evidence_revision: int
+    #: How the reviewer comes to be looking: local, self-review, cross-machine,
+    #: or «thread». A self-review finding is progress monitoring of oneself
+    #: and is marked so all the way to whoever reads it.
+    coverage: str
+
+
+@dataclass(frozen=True)
+class Findings:
+    findings: tuple[Finding, ...] = ()
+    #: How many participants this reviewer watches (itself included when the
+    #: rule says self-review).
+    watched: int = 0
+    #: Participants nobody reviews – the coverage gap the dashboard shows.
+    uncovered: tuple[str, ...] = ()
+    #: Needed a look, but the subject's own evidence revision was unreadable.
+    unkeyed: int = 0
+    #: Beyond `MAX_FINDINGS` this pass.
+    dropped: int = 0
+    #: The view had a known gap: nothing was raised, and that is said.
+    incomplete: bool = False
+    #: The earliest time anything here deserves another look; a promised long
+    #: test puts this at its due time and not at the next interval.
+    next_look: float = 0.0
+
+
+def one_pass(view: View, *, now: float, every: float = DEFAULT_INTERVAL,
+             stall_after: float = checkpoints.STALL_AFTER) -> Findings:
+    """What `view.me` notices at `now`. Pure: the same view and time give the
+    same findings, in the same order."""
+    assigned = review_rule.assignments(view.members, mode=view.mode,
+                                       orchestrator=view.orchestrator)
+    mine = {a.subject: a.kind for a in assigned.values() if a.reviewer == view.me}
+    uncovered = tuple(sorted(s for s, a in assigned.items() if a.kind == review_rule.UNCOVERED))
+    soonest = now + max(1.0, every)
+    if not view.complete:
+        return Findings(watched=len(mine), uncovered=uncovered, incomplete=True, next_look=soonest)
+
+    found: list[Finding] = []
+    unkeyed = 0
+    for goal in view.goals:
+        holder = goal.get("holder") if isinstance(goal, dict) else None
+        if not isinstance(holder, str) or holder not in mine:
+            continue
+        progress = checkpoints.classify(goal, now=now, reachable=view.reachable.get(holder),
+                                        stall_after=stall_after)
+        soonest = min(soonest, checkpoints.next_look(progress, now=now, interval=every))
+        if progress.kind not in checkpoints.NEEDS_A_LOOK:
+            continue
+        subject, revision = goal.get("id"), goal.get("evidence_seq")
+        if (not isinstance(subject, str) or not _IDENT.match(subject)
+                or isinstance(revision, bool) or not isinstance(revision, int) or revision <= 0):
+            unkeyed += 1
+            continue
+        found.append(Finding(
+            "recovery.attempt" if progress.kind == checkpoints.UNREACHABLE else "review.finding",
+            subject, progress.condition, revision, mine[holder]))
+
+    # A THREAD HAS ONE REVIEWER TOO, or every daemon that can read a room
+    # would raise the same stall. Among the participants that review, one
+    # outside the two parties where there is one (nobody judges its own
+    # argument), by the same lowest hash. The hub coalesces duplicates anyway;
+    # this is so they are not sent.
+    reviewers = sorted(m.id for m in view.members if m.reviews)
+    for label in sorted(view.threads):
+        for stall in debate.scan(label, view.threads[label], now=now):
+            outside = [r for r in reviewers if r not in stall.parties]
+            if lowest(outside or reviewers, thread_subject(label)) != view.me:
+                continue
+            if stall.evidence_seq <= 0:
+                unkeyed += 1
+                continue
+            found.append(Finding("review.finding", thread_subject(label), stall.condition,
+                                 stall.evidence_seq, "thread"))
+
+    found.sort(key=lambda f: (f.subject, f.condition))
+    return Findings(tuple(found[:MAX_FINDINGS]), watched=len(mine), uncovered=uncovered,
+                    unkeyed=unkeyed, dropped=max(0, len(found) - MAX_FINDINGS),
+                    next_look=soonest)
+
+
+class Schedule:
+    """When the next pass is due, on a clock that only goes forward.
+
+    The daemon's heartbeat asks `due(now)` on every beat and calls `ran(now)`
+    when a pass has begun. After a sleep of an hour the answer is ONE pass,
+    and the next is a whole interval later: the pass reads accumulated change
+    at once, so a pass per missed interval would only be the same reading
+    sixty times.
+    """
+
+    def __init__(self, every: Any, now: float) -> None:
+        self.every = interval(every)
+        self._next = now + self.every if self.every else float("inf")
+
+    def due(self, now: float) -> bool:
+        return bool(self.every) and now >= self._next
+
+    def ran(self, now: float) -> float:
+        """A pass began at `now`: schedule the next and return how LATE this
+        one was, in seconds (0.0 when on time) – a pass delayed by a slow
+        heartbeat or by the pass before it says so instead of looking punctual."""
+        late = max(0.0, now - self._next) if self.every else 0.0
+        self._next = now + self.every if self.every else float("inf")
+        return late
+
+    def not_before(self, when: float) -> None:
+        """Bring the next pass FORWARD to `when` (a promise falling due), never
+        push it back past the interval."""
+        if self.every and when < self._next:
+            self._next = when
+
+    def set_interval(self, every: Any, now: float) -> None:
+        """A live change of the setting. A shorter interval takes effect now,
+        counted from this moment; turning it off cancels the pending pass;
+        turning it on starts a whole interval from now."""
+        new = interval(every)
+        if new == self.every:
+            return
+        self.every = new
+        self._next = now + new if new else float("inf")
+
+    @property
+    def publishes(self) -> str:
+        """The capability a daemon with this schedule publishes: a disabled
+        timer «never counts as active coverage»."""
+        return "periodic" if self.every else "off"
+
+
+__all__ = ["DEFAULT_INTERVAL", "Finding", "Findings", "MAX_FINDINGS", "MAX_INTERVAL",
+           "MIN_INTERVAL", "Schedule", "View", "interval", "one_pass", "thread_subject"]
