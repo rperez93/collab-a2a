@@ -9088,6 +9088,11 @@ def cmd_consent(args: argparse.Namespace) -> int:
                                   "Run `collab consent enrol` again to create a fresh one",
             "credential_already_registered": "that key is already enrolled on this hub",
             "not_supported": "this session's hub has no strong approval",
+            # Not a refusal by OUR hub: whatever answered at the saved address
+            # did not prove it is this session's, so nothing was enrolled and
+            # the token was not left with it (review round 6, R6-7).
+            "wrong_session": "the saved address did not prove it is this session's hub; "
+                             "nothing was enrolled – try again once the listener is live",
         }
         fail(reasons.get(exc.code, f"the hub refused: {said(exc.code)}"))
         return 1
