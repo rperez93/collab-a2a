@@ -706,10 +706,14 @@ def test_a_goal_is_held_after_the_time_bound_even_with_few_tries(tmp_path):
     box.note(goal_id="g_1", revision=1, handle="th", generation=1, seq=1, issuer="p_hal",
              intake={"id": "in_1"}, objective="x", checks=[])
     assert box.begin_typing("g_1", 1) == ""
-    assert not box.not_typed("g_1", 1, "not_now", now=1000.0)
+    # The wake backing off between the two: tries one after another, far apart.
+    # Without that pause this is a gap in which nobody looked, and it is not
+    # held (R6-3, `test_a_goal_is_held_only_by_consecutive_tries`).
+    bound = goal_delivery.HOLD_AFTER_SECONDS
+    assert not box.not_typed("g_1", 1, "not_sent", now=1000.0, pause=bound)
     assert box.get("g_1", 1)["state"] == "pending"
     assert box.begin_typing("g_1", 1) == ""
-    assert box.not_typed("g_1", 1, "not_now", now=1000.0 + goal_delivery.HOLD_AFTER_SECONDS)
+    assert box.not_typed("g_1", 1, "not_sent", now=1000.0 + bound, pause=bound)
     assert box.get("g_1", 1)["state"] == "held"
 
 

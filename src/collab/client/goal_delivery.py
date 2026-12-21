@@ -59,8 +59,19 @@ _WAITING = "('pending','uncertain','held')"
 #: its shell does not, and the goal went pending → typing → pending every 15 s
 #: for ever, reported to nobody. 40 tries is ten minutes at the 15 s floor
 #: between wakes; 15 minutes bounds it when wakes are further apart.
+#: CONSECUTIVE tries (R6-3): the bound says «every time we looked, nobody was
+#: there», and time in which nobody looked says nothing.
 HOLD_AFTER_TRIES = 40
 HOLD_AFTER_SECONDS = 15 * 60
+
+#: How late the next try may be and still follow on from the last. It is due
+#: when the wake's own backoff ends (none after a «not now», up to 30 minutes
+#: after a run of failures), plus the 15 s floor and a 3 s beat; two minutes
+#: leaves room for another wake in between. Later than that, tries had stopped
+#: – a paused session, a daemon down, a machine asleep – and the count begins
+#: again: one «not now», a 20-minute pause and a second one used to hold a goal
+#: after two tries, reporting an agent absent that had never been shown to be.
+TRY_SLACK_SECONDS = 2 * 60
 
 #: The class a held goal is reported stopped under.
 AGENT_ABSENT = "agent_absent"
@@ -158,6 +169,10 @@ class Deliveries:
             db.execute("CREATE TABLE IF NOT EXISTS tries (goal_id TEXT NOT NULL, revision INTEGER"
                        " NOT NULL, count INTEGER NOT NULL, first_at REAL NOT NULL,"
                        " PRIMARY KEY (goal_id, revision))")
+            # When the next try is due at the latest to follow on (R6-3). A row
+            # from before has 0: its count begins again.
+            if "next_by" not in {r[1] for r in db.execute("PRAGMA table_info(tries)")}:
+                db.execute("ALTER TABLE tries ADD COLUMN next_by REAL NOT NULL DEFAULT 0")
             yield db
             db.execute("COMMIT")
         except BaseException:
@@ -296,11 +311,18 @@ class Deliveries:
                 "SELECT * FROM goals WHERE state='pending' ORDER BY seq")]
 
     def move(self, goal_id: str, revision: int, *, frm: str, to: str, reason: str = "") -> bool:
-        """`frm` → `to`, only from `frm`: two passes cannot both claim one row."""
+        """`frm` → `to`, only from `frm`: two passes cannot both claim one row.
+
+        Back to `pending` is its holder's word that the agent is there
+        (`retype`), so what was counted before is forgotten: the old count
+        stood, and the first «not now» after a retype – somebody reading in
+        copy mode – held the goal again, «not typed 41 time(s)» (R6-3)."""
         with self._db() as db:
             done = db.execute("UPDATE goals SET state=?, reason=?, updated_at=? WHERE goal_id=?"
                               " AND revision=? AND state=?",
                               (to, reason[:200], time.time(), goal_id, revision, frm))
+            if to == "pending" and done.rowcount == 1:
+                db.execute("DELETE FROM tries WHERE goal_id=? AND revision=?", (goal_id, revision))
             return done.rowcount == 1
 
     @staticmethod
@@ -334,10 +356,11 @@ class Deliveries:
             return "" if done.rowcount == 1 else "no longer pending"
 
     def not_typed(self, goal_id: str, revision: int, outcome: str, *,
-                  now: float | None = None) -> bool:
+                  now: float | None = None, pause: float = 0.0) -> bool:
         """A try that provably typed nothing: back to `pending` – or, past
-        `HOLD_AFTER_TRIES` or `HOLD_AFTER_SECONDS` since the first such try,
-        `held`. True when it was held now.
+        `HOLD_AFTER_TRIES` or `HOLD_AFTER_SECONDS` of such tries one after
+        another, `held`. True when it was held now. `pause`: how long the wake
+        is backing off from here, so a try that late still follows on.
 
         ENDED WHILE IT WAS BEING TRIED, it is cancelled instead. A cancel does
         not touch a row that is `typing`, and nothing looks at a `held` one
@@ -350,8 +373,13 @@ class Deliveries:
                            " goal_id=? AND revision=? AND state='typing'",
                            (why, now, goal_id, revision))
                 return False
-            db.execute("INSERT INTO tries VALUES (?,?,1,?) ON CONFLICT(goal_id, revision)"
-                       " DO UPDATE SET count=count+1", (goal_id, revision, now))
+            db.execute("DELETE FROM tries WHERE goal_id=? AND revision=? AND next_by<?",
+                       (goal_id, revision, now))
+            next_by = now + max(0.0, pause) + TRY_SLACK_SECONDS
+            db.execute("INSERT INTO tries (goal_id, revision, count, first_at, next_by)"
+                       " VALUES (?,?,1,?,?) ON CONFLICT(goal_id, revision)"
+                       " DO UPDATE SET count=count+1, next_by=excluded.next_by",
+                       (goal_id, revision, now, next_by))
             count, first = db.execute("SELECT count, first_at FROM tries WHERE goal_id=? AND"
                                       " revision=?", (goal_id, revision)).fetchone()
             hold = count >= HOLD_AFTER_TRIES or now - first >= HOLD_AFTER_SECONDS

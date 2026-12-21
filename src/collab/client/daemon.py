@@ -768,8 +768,12 @@ class Daemon:
                     # neither: the pane and process are the bound ones, so the
                     # goal was offered every 15 s for ever (F13). Past the
                     # bound it is held, and reported stopped once.
+                    # A failed wake backs off before the next try, and that
+                    # wait is ours, not a gap in the trying (R6-3).
+                    pause = (self.waker.failed_at + self.waker.retry_pause - time.time()
+                             if self.waker.failed_at else 0.0)
                     if await asyncio.to_thread(box.not_typed, row["goal_id"], row["revision"],
-                                               outcome):
+                                               outcome, pause=pause):
                         goal_trace.held(row.get("op_id") or "", absent=True)
                         from .goal_delivery import AGENT_ABSENT
                         with contextlib.suppress(Exception):
