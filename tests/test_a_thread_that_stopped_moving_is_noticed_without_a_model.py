@@ -1,0 +1,143 @@
+"""R3.5, the client half: a thread that has stopped getting anywhere is noticed by counting, not by reading.
+
+`client/debate.scan` looks at one thread's messages and reports up to four
+conditions. It calls no model and gives no verdict; these cases hold what it
+notices, what it must NOT notice (a debate that is still bringing evidence),
+and what a hostile thread costs it.
+"""
+from __future__ import annotations
+
+import time
+
+import pytest
+
+from collab.client import debate
+
+
+def _thread(*lines, start=1000.0, gap=60.0, to=None):
+    """(sender, text) pairs as the hub serves chat events, a minute apart."""
+    out = []
+    for n, (sender, text) in enumerate(lines):
+        event = {"kind": "chat", "fromId": sender, "text": text, "seq": 10 + n,
+                 "ts": start + n * gap, "thread": "t1"}
+        if to:
+            event["toId"] = to
+        out.append(event)
+    return out
+
+
+def _conditions(messages, **kw):
+    kw.setdefault("now", 1000.0 + 60.0 * len(messages))
+    return {stall.condition: stall for stall in debate.scan("t1", messages, **kw)}
+
+
+def test_the_plans_own_example_is_noticed_as_a_repeated_position():
+    """Plan 4.4: «10:41 friday objection (3rd): refunds must stay in the old
+    table … 10:42 claude-1 position unchanged; no new evidence». The same
+    words again, with no pointer the thread had not seen."""
+    found = _conditions(_thread(
+        ("friday", "Refunds must stay in the old table; see the q3 report diff tr_88"),
+        ("claude", "Moving them is faster and the report still passes"),
+        ("friday", "Refunds must stay in the old table; see the q3 report diff tr_88"),
+    ))
+    assert debate.REPEATED in found
+    assert found[debate.REPEATED].parties == ("claude", "friday")
+    assert found[debate.REPEATED].seq == 12
+
+
+def test_a_debate_that_keeps_bringing_evidence_is_left_alone():
+    """«A threshold prompts a review rather than ending a productive debate.»
+    Ten turns, each with a pointer the thread had not seen: nothing is found.
+    The SAME pointer at every turn is not evidence arriving, and is."""
+    productive = _thread(*[("a" if n % 2 == 0 else "b", f"run {n} changed totals, see tr_{n:02d}")
+                           for n in range(10)])
+    assert _conditions(productive) == {}
+    circular = _thread(*[("a" if n % 2 == 0 else "b", f"as I said in turn {n}, see tr_01")
+                         for n in range(10)])
+    assert debate.EXCHANGES in _conditions(circular)
+
+
+def test_the_exchange_count_starts_again_at_new_evidence():
+    lines = [("a" if n % 2 == 0 else "b", f"my point number {n} stands as stated") for n in range(8)]
+    assert debate.EXCHANGES in _conditions(_thread(*lines))
+    # One new pointer in the middle: the count restarts there. Three messages
+    # follow it – two changes of speaker – which is under the limit of six
+    # and at a limit of two.
+    lines[4] = ("a", "measured it: 14 totals change, commit 3fa9c1d")
+    assert debate.EXCHANGES not in _conditions(_thread(*lines))
+    assert debate.EXCHANGES in _conditions(_thread(*lines), exchange_limit=2)
+
+
+def test_a_question_left_waiting_is_noticed_only_after_the_time_and_only_for_one_addressee():
+    waiting = _thread(("a", "does the migration need the old index?"), ("b", "which index do you mean"),
+                      ("a", "the one on refunds.created_at – is it still read?"))
+    fresh = _conditions(waiting, now=1000.0 + 120 + 300)
+    assert debate.UNANSWERED not in fresh
+    late = _conditions(waiting, now=1000.0 + 120 + 600)
+    assert late[debate.UNANSWERED].waiting_for == "b"
+    # Three people in the thread and nobody named: nobody in particular is
+    # owed an answer, so nobody is chased.
+    crowd = waiting[:2] + _thread(("c", "I can check"), ("a", "anyone?"), start=1120.0)
+    for n, event in enumerate(crowd):
+        event["seq"] = 10 + n
+    assert debate.UNANSWERED not in _conditions(crowd, now=99999.0)
+    # …unless the message itself says whom it is for.
+    crowd[-1]["toId"] = "c"
+    assert _conditions(crowd, now=99999.0)[debate.UNANSWERED].waiting_for == "c"
+
+
+def test_an_acknowledgement_loop_is_four_short_replies_and_not_two():
+    polite = _thread(("a", "The fix is on the branch, commit 3fa9c1d"), ("b", "thanks"), ("a", "welcome"))
+    assert debate.ACK_LOOPING not in _conditions(polite)
+    loop = polite + _thread(("b", "ok"), ("a", "great"), ("b", "ack"), start=2000.0)
+    for n, event in enumerate(loop):
+        event["seq"] = 10 + n
+    assert debate.ACK_LOOPING in _conditions(loop)
+    # A short QUESTION is not an acknowledgement: it is waiting for an answer.
+    loop[-1]["text"] = "sure?"
+    assert debate.ACK_LOOPING not in _conditions(loop)
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("fixed in 3fa9c1d", {"3fa9c1d"}),
+    ("see https://example.test/pr/12 and #482", {"https://example.test/pr/12", "#482"}),
+    ("test run tr_88 and decision d_12", {"tr_88", "d_12"}),
+    ("deadbeef is a word and 1234567 a number", set()),      # letters only; digits only
+    ("no pointer here at all", set()),
+    ("", set()),
+])
+def test_a_pointer_is_recognised_by_shape(text, expected):
+    assert debate.pointers({"text": text}) == expected
+
+
+def test_evidence_in_the_body_counts_and_junk_does_not_raise():
+    assert debate.pointers({"text": 5, "body": {"evidence": [{"id": "E1"}, "junk", {"id": 7}]}}) == {"e1"}
+    assert debate.pointers({}) == frozenset()
+    junk = [None, "text", {"fromId": ""}, {"fromId": "a", "seq": True, "text": "x"},
+            {"fromId": "a", "seq": "9"}, {"fromId": 7, "seq": 1}]
+    assert debate.scan("t1", junk, now=0.0) == []
+    one = [{"fromId": "a", "seq": 1, "text": "hello?", "ts": "not a time"}]
+    assert debate.scan("t1", one, now=10**9) == []           # one speaker, unreadable time
+
+
+def test_messages_are_read_in_seq_order_whatever_order_they_arrive_in():
+    lines = _thread(*[("a" if n % 2 == 0 else "b", f"my point number {n} stands as stated")
+                      for n in range(8)])
+    want = debate.scan("t1", lines, now=5000.0)
+    assert want and debate.scan("t1", list(reversed(lines)), now=5000.0) == want
+
+
+def test_a_flooded_thread_costs_a_bounded_scan():
+    """A peer can post megabytes into a thread it is in. Only the newest
+    `WINDOW` messages and the first `TEXT_MAX` characters of each are looked
+    at. Measured 2026-12-21 with a full test run on the machine: 5,000
+    messages of 1 MiB each, 14.9–16.4 ms CPU for the scan (a megabyte is never
+    walked: the slice comes first). The bound is about twenty times that."""
+    big = "x" * (1 << 20)
+    flood = [{"fromId": "a" if n % 2 else "b", "seq": n, "ts": 1000.0 + n,
+              "text": f"{n} {big}"} for n in range(5000)]
+    began = time.process_time()
+    found = debate.scan("t1", flood, now=1000.0 + 5000 + 10)   # the last message is ten seconds old
+    spent = time.process_time() - began
+    assert {stall.condition for stall in found} == {debate.EXCHANGES}
+    assert spent < 0.3, f"{spent * 1000:.0f} ms"
