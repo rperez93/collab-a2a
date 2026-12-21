@@ -56,6 +56,7 @@ CREATE TABLE IF NOT EXISTS goal_revisions (
     op_id      TEXT NOT NULL,
     author_id  TEXT NOT NULL,
     created_at REAL NOT NULL,
+    seq        INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (goal_id, revision)
 );
 CREATE INDEX IF NOT EXISTS goal_revisions_digest ON goal_revisions(goal_id, digest);
@@ -130,6 +131,7 @@ CREATE TABLE IF NOT EXISTS goal_evidence_arrivals (
     evidence_kind TEXT NOT NULL,
     items         TEXT NOT NULL,
     at            REAL NOT NULL,
+    seq           INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (goal_id, revision, evidence_kind)
 ) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS proposals (
@@ -220,9 +222,9 @@ def _commit(db, goal_id: str, revision: int, state: str, record: dict[str, Any],
                f"{', ' + sets if sets else ''} WHERE goal_id=?",
                (revision, state, json.dumps(record), author_id, now, *extra.values(), goal_id))
     db.execute("INSERT INTO goal_revisions (goal_id, revision, content, digest, op_id,"
-               " author_id, created_at) VALUES (?,?,?,?,?,?,?)",
+               " author_id, created_at, seq) VALUES (?,?,?,?,?,?,?,?)",
                (goal_id, revision, json.dumps(_content(record)), _digest(_content(record)),
-                op_id, author_id, now))
+                op_id, author_id, now, last_seq(db)))
 
 
 def _check_target(db: sqlite3.Connection, op: dict[str, Any]) -> None:
@@ -265,6 +267,17 @@ def owner(db, goal_id: str, record: dict[str, Any]) -> str:
     return (record.get("target") or {}).get("participant") or record.get("issuer", "")
 
 
+def last_seq(db: sqlite3.Connection) -> int:
+    """The highest seq the event log has given out – inside an operation's
+    commit, that operation's own event, which is written before it is applied.
+
+    From SQLite's own counter, not MAX(seq): a report past its budget has its
+    event removed again (`report_budget`), and the seq it had is still the one
+    its evidence is known by."""
+    row = db.execute("SELECT seq FROM sqlite_sequence WHERE name='events'").fetchone()
+    return int(row[0]) if row is not None else 0
+
+
 def _arrived(db, goal_id: str, revision: int, evidence: list[dict[str, Any]], now: float) -> None:
     """Note that a holder's report carried evidence, by kind.
 
@@ -276,10 +289,10 @@ def _arrived(db, goal_id: str, revision: int, evidence: list[dict[str, Any]], no
         kinds.setdefault(item["kind"], set()).add(item["id"])
     for kind, ids in kinds.items():
         items = hashlib.sha256("\0".join(sorted(ids)).encode()).hexdigest()
-        db.execute("INSERT INTO goal_evidence_arrivals (goal_id, revision, evidence_kind, items, at)"
-                   " VALUES (?,?,?,?,?) ON CONFLICT(goal_id, revision, evidence_kind) DO UPDATE SET"
-                   " items=excluded.items, at=excluded.at WHERE items != excluded.items",
-                   (goal_id, revision, kind, items, now))
+        db.execute("INSERT INTO goal_evidence_arrivals (goal_id, revision, evidence_kind, items, at,"
+                   " seq) VALUES (?,?,?,?,?,?) ON CONFLICT(goal_id, revision, evidence_kind) DO UPDATE SET"
+                   " items=excluded.items, at=excluded.at, seq=excluded.seq WHERE items != excluded.items",
+                   (goal_id, revision, kind, items, now, last_seq(db)))
 
 
 def _assign(db, goal_id: str, assignee: str, revision: int, now: float) -> int:
@@ -347,9 +360,9 @@ def apply(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float
                    " VALUES (?,?,?,?,?,?)", (goal_id, 1, "active", json.dumps(record),
                                               issuer_id, now))
         db.execute("INSERT INTO goal_revisions (goal_id, revision, content, digest, op_id,"
-                   " author_id, created_at) VALUES (?,?,?,?,?,?,?)",
+                   " author_id, created_at, seq) VALUES (?,?,?,?,?,?,?,?)",
                    (goal_id, 1, json.dumps(_content(record)), _digest(_content(record)),
-                    op["op_id"], issuer_id, now))
+                    op["op_id"], issuer_id, now, last_seq(db)))
         if assignee:
             _assign(db, goal_id, assignee, 1, now)
         return {"goal_id": goal_id, "revision": 1, "result": "committed"}
@@ -642,12 +655,12 @@ def read(store, goal_id: str, viewer_id: str) -> dict[str, Any] | None:
                    "at": latest["at"]} if latest is not None else None)
         import time as _time
         promises = promises_of(store._db, goal_id, int(row["revision"]), _time.time())
-        evidence_at = store._db.execute(
-            "SELECT MAX(at) FROM goal_evidence_arrivals WHERE goal_id=? AND revision=?",
-            (goal_id, int(row["revision"]))).fetchone()[0]
-        revision_at = store._db.execute(
-            "SELECT created_at FROM goal_revisions WHERE goal_id=? AND revision=?",
-            (goal_id, int(row["revision"]))).fetchone()[0]
+        evidence_at, arrived_seq = store._db.execute(
+            "SELECT MAX(at), MAX(seq) FROM goal_evidence_arrivals WHERE goal_id=? AND revision=?",
+            (goal_id, int(row["revision"]))).fetchone()
+        revision_at, revision_seq = store._db.execute(
+            "SELECT created_at, seq FROM goal_revisions WHERE goal_id=? AND revision=?",
+            (goal_id, int(row["revision"]))).fetchone()
         mine = [int(r[0]) for r in store._db.execute(
             "SELECT generation FROM goal_assignments WHERE goal_id=? AND assignee_id=?"
             " ORDER BY generation", (goal_id, viewer_id))]
@@ -667,6 +680,12 @@ def read(store, goal_id: str, viewer_id: str) -> dict[str, Any] | None:
             # bare «working» moves: when evidence last arrived on this
             # revision (null: none yet), and when the revision was committed.
             "evidence_at": evidence_at, "revision_at": revision_at,
+            # WHAT A FINDING ABOUT THIS GOAL IS KEYED BY (`evidence_revision`):
+            # the event that last brought it evidence or a revision. A
+            # reviewer's own feed position moves with every event, and each
+            # pass would ask the same question again as though on new evidence.
+            # Null for a revision from before the seq was kept.
+            "evidence_seq": max(revision_seq, arrived_seq or 0) or None,
             "assignment": ({"generation": int(held["generation"]), "assignee": held["assignee_id"],
                             "state": held["state"]} if held is not None else None),
             "late_results": int(late),

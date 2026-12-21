@@ -542,6 +542,11 @@ class Store:
             if "executor_id" not in self._columns("operations"):
                 self._db.execute("ALTER TABLE operations ADD COLUMN executor_id TEXT NOT NULL"
                                  " DEFAULT ''")
+            # The event each revision and each arrival of evidence came with
+            # (R3.3), on tables from before it was kept.
+            for table in ("goal_revisions", "goal_evidence_arrivals"):
+                if "seq" not in self._columns(table):
+                    self._db.execute(f"ALTER TABLE {table} ADD COLUMN seq INTEGER NOT NULL DEFAULT 0")
             # The change a dispute is about (R3.5), on disputes decided before
             # it was kept.
             if "proposed" not in self._columns("disputes"):

@@ -293,7 +293,8 @@ def assign(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: floa
 def _known_evidence(db: sqlite3.Connection, evidence: int) -> None:
     """Refuse evidence from past the end of the log (R6-12): see the module."""
     from .operations import Refused
-    newest = int(db.execute("SELECT COALESCE(MAX(seq), 0) FROM events").fetchone()[0])
+    from .goals import last_seq
+    newest = last_seq(db)
     if evidence > newest:
         raise Refused(409, "unknown_evidence",
                       f"evidence_revision is the seq of an event; the newest is {newest}, "

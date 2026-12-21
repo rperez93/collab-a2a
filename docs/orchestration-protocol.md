@@ -337,6 +337,8 @@ The same answer gives the two times a stall is counted from:
 - `evidence_at`: when new evidence last arrived on the current revision, or null if none has. The hub keeps one time per evidence kind and revision;
 - `revision_at`: when the current revision was committed.
 
+With them comes `evidence_seq`, the `seq` of whichever event came later: the one that committed the revision or the last one that brought new evidence. A finding about the goal uses it as its `evidence_revision`. It is null for a revision committed before the hub kept it.
+
 `updated_at` is not one of them: a report with nothing attached moves it.
 
 A reviewer reads «overdue» from this record, never from silence. Classifying whether a live but quiet agent is making progress is the daemon's review loop's job.
@@ -345,7 +347,7 @@ A reviewer reads «overdue» from this record, never from silence. Classifying w
 
 Several reviewers may watch one session. The hub keeps one issue per key: audience, `subject`, `condition` and `evidence_revision`. The wording of a note or a question is never part of the key.
 
-`evidence_revision` is the `seq` of the newest event the finding rests on. A number past the end of the log is refused `unknown_evidence`.
+`evidence_revision` is the `seq` of the newest event the finding rests on. A number past the end of the log is refused `unknown_evidence`. It is the subject's own evidence that counts, not how far the reviewer has read: with its feed position, every pass would look like new evidence and ask the same question again. For a goal it is the `evidence_seq` of `GET /goals/{id}`.
 
 - **`review.finding`.** The first finding for a key opens the issue, and the finder becomes its handler. Another finding for the same key is answered `coalesced`, with the same generation and handler, and writes no event. A finding on the same subject and condition at a higher evidence revision replaces the issue and opens the next generation; that is how a condition recurs. An older evidence revision is refused `stale_evidence`.
 - **`followup.sent`.** The question is asked once per key. A second is refused `already_asked` until the evidence revision moves. Only the issue's current handler asks; anyone else is refused `issue_held`. A handler removed from the session holds nothing: the asker takes the claim at the next generation.

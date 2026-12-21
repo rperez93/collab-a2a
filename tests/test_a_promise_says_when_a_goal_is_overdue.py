@@ -215,3 +215,60 @@ def test_the_page_names_the_states_the_hub_serves(client, team):
         schema.GOAL_RECORD({"goal_id": "g_1", "revision": 1, "issuer": "p_1", "objective": "x",
                             "state": state}, "goal")
     assert _seen(client, team, _goal(client, team))["state"] == "active"
+
+
+def test_a_finding_is_keyed_by_the_goals_own_evidence_not_by_the_feed(client, team):
+    """Keyed by the reviewer's feed position, every pass was new evidence, and
+    the same question was asked once a pass."""
+    def last():
+        with team["store"]._lock:
+            return team["store"]._db.execute("SELECT MAX(seq) FROM events").fetchone()[0]
+    goal = _goal(client, team)
+    assert _seen(client, team, goal)["evidence_seq"] == last(), "the revision's own event"
+    _report(client, team, goal, ("tr_1", "test"))
+    arrived = _seen(client, team, goal)["evidence_seq"]
+    assert arrived == last()
+    _report(client, team, goal)
+    _report(client, team, goal, ("tr_1", "test"))
+    assert _seen(client, team, goal)["evidence_seq"] == arrived < last()
+
+    def finding():
+        return _send(client, team["cal"], _op("review.finding", {
+            "subject": goal, "condition": "no_evidence",
+            "evidence_revision": _seen(client, team, goal)["evidence_seq"]}))
+    assert [finding().json()["operation"]["result"] for _ in range(3)] == \
+        ["recorded", "coalesced", "coalesced"]
+    _send(client, team["ann"], _op("goal.revise", {"goal_id": goal, "objective": "y"}, expected_revision=1))
+    assert _seen(client, team, goal)["evidence_seq"] == last()
+
+
+def test_evidence_in_a_report_past_its_budget_can_still_key_a_finding(client, team, monkeypatch):
+    """That report's event is removed, so its seq is above every seq left in
+    the log; judged by those, the finding was from the future."""
+    from collab.server import report_budget
+    monkeypatch.setattr(report_budget, "EVENTS_PER_SUBJECT", 1)
+    goal = _goal(client, team)
+    _report(client, team, goal, ("tr_1", "test"))
+    _report(client, team, goal, ("tr_2", "test"))
+    seen = _seen(client, team, goal)["evidence_seq"]
+    with team["store"]._lock:
+        assert seen > team["store"]._db.execute("SELECT MAX(seq) FROM events").fetchone()[0]
+
+    def finding(evidence):
+        return _send(client, team["cal"], _op("review.finding", {
+            "subject": goal, "condition": "no_evidence", "evidence_revision": evidence}))
+    assert finding(seen).status_code == 200
+    assert finding(seen + 50).json()["detail"]["code"] == "unknown_evidence"
+
+
+def test_goal_tables_from_before_the_seq_was_kept_still_open(tmp_path):
+    from collab.server.store import Store
+    path = tmp_path / "hub.db"
+    store = Store(path)
+    for table in ("goal_revisions", "goal_evidence_arrivals"):
+        store._db.execute(f"ALTER TABLE {table} DROP COLUMN seq")
+    store._db.commit()
+    store.close()
+    again = Store(path)
+    assert "seq" in again._columns("goal_revisions") and "seq" in again._columns("goal_evidence_arrivals")
+    again.close()
