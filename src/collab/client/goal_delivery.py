@@ -744,7 +744,8 @@ def resolve_brief(profile: Any, row: dict[str, Any]) -> dict[str, Any] | None:
     from ..routes import options
     from .hub_client import AnswerTooLarge, HubClient, MalformedAnswer, OpRefused
     try:
-        with HubClient(profile.url, profile.token, session=getattr(profile, "session_id", ""), **options(profile)) as hub:
+        with HubClient(profile.url, profile.token, session=getattr(profile, "session_id", ""),
+                       state_dir=getattr(profile, "dir", None), **options(profile)) as hub:
             record = hub.goal(row["goal_id"])
     except OpRefused as exc:
         raise Unreadable("unknown_goal" if exc.code == "unknown_goal" else "refused",

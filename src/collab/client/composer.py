@@ -233,6 +233,12 @@ def _post(client, path: str, body: dict) -> dict:
             client.recheck_session()
         except HubError as exc:
             raise _Refused(f"{exc}; your session's hub did not receive it") from exc
+    if status == 503:
+        from .hub_client import NotAuthority, _refuse_without_authority
+        try:
+            _refuse_without_authority(status, parsed)
+        except NotAuthority as exc:
+            raise _Refused(f"{exc}; it was not stored") from exc
     if 400 <= status < 500:
         detail = parsed.get("detail") if isinstance(parsed, dict) else ""
         raise _Refused(f"the hub refused it ({status}): {str(detail or 'no reason given')[:300]}")
@@ -318,7 +324,8 @@ def send_chat(profile, text: str, *, to: str = "", to_id: str = "", room: str = 
         if client is None:
             from ..routes import options
             from .hub_client import HubClient
-            with HubClient(profile.url, profile.token, session=getattr(profile, "session_id", ""), **options(profile)) as hub:
+            with HubClient(profile.url, profile.token, session=getattr(profile, "session_id", ""),
+                           state_dir=getattr(profile, "dir", None), **options(profile)) as hub:
                 answer = _post(hub, path, body)
         else:
             answer = _post(client, path, body)

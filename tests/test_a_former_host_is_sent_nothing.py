@@ -1,0 +1,216 @@
+"""A host the session has moved away from is sent no bearer, and nothing queued is lost (H6.1).
+
+When a session moves to another host its term goes up. The old machine can come
+back on the old address and answer for the right session id: the session check
+alone would hand it the token and settle its answers as final. The client
+remembers the highest term it was served under, beside the profile, and treats a
+lower one as «no answer». The assertions read the RAW bytes the former host
+received (the stand-in of test_a_token_never_reaches_another_sessions_hub).
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import subprocess
+import sys
+
+import httpx
+import pytest
+
+from collab.client import host_term, light_http, operations
+from collab.client import hub_client as H
+from collab.compatibility import STALE_HOST, HostProof, check_host
+from test_a_token_never_reaches_another_sessions_hub import MINE, OTHER, TOKEN, StandIn, _op, _profile
+
+
+class Host(StandIn):
+    """This session's id, a chosen `/identity` body, and one answer for everything else."""
+
+    def __init__(self, term=1, answer=(200, {"api_version": 1})):
+        self.identity_body = {"session_id": MINE, **({} if term is None else {"term": term})}
+        self.answer = answer
+        super().__init__(identity=MINE, health=MINE)
+
+    def _one(self, conn):
+        import socket
+        first = conn.recv(65536, socket.MSG_PEEK).split(b"\r\n")[0]
+        if b"/identity" in first:
+            status, body = 200, self.identity_body
+        elif b"/compatibility" in first or b"/health" in first:
+            return super()._one(conn)
+        else:
+            status, body = self.answer
+        with conn:
+            conn.settimeout(5)
+            self.raw.append(conn.recv(65536))
+            out = json.dumps(body).encode()
+            conn.sendall(b"HTTP/1.1 %d X\r\nContent-Type: application/json\r\nContent-Length: %d\r\n"
+                         b"Connection: close\r\n\r\n" % (status, len(out)) + out)
+
+
+@pytest.fixture()
+def host():
+    made = []
+
+    def make(*a, **kw):
+        made.append(Host(*a, **kw))
+        return made[-1]
+    yield make
+    for h in made:
+        h.close()
+
+
+def _client(profile):
+    return H.HubClient(profile.url, profile.token, session=profile.session_id, state_dir=profile.dir)
+
+
+def test_no_reader_sends_a_bearer_to_a_host_of_a_lower_term(tmp_path, host):
+    """All four readers: the client behind the commands and the outbox, the dashboard's reads,
+    the daemon's preflight and the approval transport. The op waits, with no attempt counted."""
+    from collab.client.passkey_adapter import AdapterError, ApprovalTransport
+    old = host(term=2)
+    profile = _profile(tmp_path, old.url)
+    profile.participant_id = "p_aaaaaaaaaaaa"
+    host_term.remember(profile.dir, 3)
+    with _client(profile) as client, pytest.raises(H.StaleHost, match="former host"):
+        client.snapshot()
+    outcome = operations.submit(profile, _op("5"))
+    assert outcome["state"] == "queued" and outcome["detail"] == STALE_HOST, outcome
+    row = operations.Outbox(profile.dir).get(_op("5")["op_id"])
+    assert row["state"] == "queued" and not int(row.get("attempts") or 0), row
+    with pytest.raises(light_http.LightError, match="former host"):
+        light_http.get_json(profile, "/ext/collab/v1/intakes", maximum=64 * 1024)
+
+    async def the_async_two():
+        async with httpx.AsyncClient() as client:
+            with pytest.raises(RuntimeError, match="former host"):
+                await check_host(client, old.url, MINE, host_term.known(profile.dir))
+        transport = ApprovalTransport(profile)
+        try:
+            with pytest.raises(AdapterError, match="nothing was sent"):
+                await transport.request("GET", "keys")
+        finally:
+            await transport.close()
+    asyncio.run(the_async_two())
+    assert old.raw and old.leaked() == [], old.leaked()
+    assert host_term.known(profile.dir) == 3
+
+
+def test_the_term_is_remembered_once_the_host_has_accepted_the_token(tmp_path, host):
+    """Not from the public answer: anybody can say a term, and a remembered one is never
+    lowered – one stranger claiming 2,000,000,000 would lock this participant out for good."""
+    refusing = host(term=2_000_000_000, answer=(403, {"detail": "no"}))
+    profile = _profile(tmp_path, refusing.url)
+    with _client(profile) as client, pytest.raises(H.HubError):
+        client.snapshot()
+    assert host_term.known(profile.dir) == 0
+    for read in (lambda: _client(profile).snapshot(),
+                 lambda: light_http.get_json(profile, "/ext/collab/v1/intakes", maximum=4096)):
+        serving = host(term=host_term.known(profile.dir) + 2)
+        profile.url = serving.url
+        read()
+        assert host_term.known(profile.dir) == serving.identity_body["term"]
+    assert host_term.known(profile.dir) == 4
+
+
+def test_the_approval_transport_remembers_too(tmp_path, host):
+    from collab.client.passkey_adapter import ApprovalTransport
+    profile = _profile(tmp_path, host(term=6).url)
+    profile.participant_id = "p_aaaaaaaaaaaa"
+
+    async def run():
+        transport = ApprovalTransport(profile)
+        await transport.request("GET", "keys")
+        await transport.close()
+    asyncio.run(run())
+    assert host_term.known(profile.dir) == 6
+
+
+def test_a_hub_that_names_no_term_goes_on_as_before_unless_it_did_not_answer():
+    def fault(known, *answers):
+        proof = HostProof(MINE, known)
+        for status, answer in answers:
+            if proof.take(status, answer):
+                break
+        return proof.fault
+    named, other = {"session_id": MINE}, {"session_id": OTHER, "term": 9}
+    assert fault(3, (200, named)) == "" == fault(3, (404, None), (200, named))      # an older build
+    assert fault(0, (200, {**named, "term": 1})) == "" == fault(3, (200, {**named, "term": 3}))
+    assert fault(3, (200, {**named, "term": 2})) == "stale" and fault(1, (200, other)) == "wrong"
+    # /identity over its rate bound: /health proves the session and says nothing of the term.
+    assert fault(3, (429, None), (200, named)) == "unproven"
+    assert fault(1, (429, None), (200, named)) == ""                                 # nothing is below 1
+    for unreadable in ("4", True, 0, -1, 2**31, None, 1.5):
+        assert fault(3, (200, {**named, "term": unreadable})) == "unproven", unreadable
+
+
+def test_the_remembered_term_survives_bad_files_and_never_goes_down(tmp_path):
+    assert host_term.known(None) == host_term.known(tmp_path / "absent") == 0
+    host_term.remember(tmp_path / "absent", 4)
+    assert not (tmp_path / "absent").exists()
+    path = tmp_path / host_term.FILE
+    for bad in ("", "{", "[]", '{"term": "9"}', '{"term": -1}', "[" * 5000, '{"term": 9' + " " * 5000 + "}"):
+        path.write_text(bad)
+        assert host_term.known(tmp_path) == 0, bad[:20]
+    host_term.remember(tmp_path, 5)
+    host_term.remember(tmp_path, 2)
+    host_term.remember(tmp_path, None)
+    assert host_term.known(tmp_path) == 5
+    assert not list(tmp_path.glob("*.tmp")), "a half-written file was left behind"
+
+
+def test_two_processes_that_remember_at_once_keep_the_higher(tmp_path):
+    """Read and replace without a lock, the slower writer puts a lower term back."""
+    code = ("import sys\nfrom collab.client import host_term\n"
+            "for t in range(int(sys.argv[2]), 400, 4): host_term.remember(sys.argv[1], t)\n")
+    running = [subprocess.Popen([sys.executable, "-c", code, str(tmp_path), str(first)]) for first in (1, 2, 3, 4)]
+    assert [p.wait(timeout=60) for p in running] == [0, 0, 0, 0]
+    assert host_term.known(tmp_path) == 399
+
+
+@pytest.mark.parametrize("authority, words", [("frozen", "being handed to another host"),
+                                              ("relinquished", "no longer holds the session")])
+def test_a_host_without_authority_is_said_in_plain_words_and_the_op_waits(tmp_path, host, authority, words):
+    """It read «the hub failed while answering an operation (503)», and the attempt was counted as
+    one that may have been recorded, though the host says it was not."""
+    hub = host(answer=(503, {"error": "not_authority", "authority": authority, "term": 1, "detail": "x"}))
+    profile = _profile(tmp_path, hub.url)
+    outcome = operations.submit(profile, _op("7"))
+    assert outcome["state"] == "queued" and words in outcome["detail"], outcome
+    row = operations.Outbox(profile.dir).get(_op("7")["op_id"])
+    assert row["state"] == "queued" and not int(row.get("attempts") or 0), row
+    waits = operations.Outbox(profile.dir).figures()["deferred_until"]
+    assert bool(waits) is (authority == "frozen"), waits
+    from collab.client import composer
+    with _client(profile) as client:
+        for ask in (client.snapshot, client.replay_page, lambda: client.goal("g_1")):
+            with pytest.raises(H.NotAuthority, match=words):
+                ask()
+        with pytest.raises(composer._Refused, match=words):
+            composer._post(client, "/ext/collab/v1/messages", {"text": "x"})
+
+
+def test_another_503_is_still_an_unknown_outcome(tmp_path, host):
+    profile = _profile(tmp_path, host(answer=(503, {"detail": "busy"})).url)
+    outcome = operations.submit(profile, _op("9"))
+    assert outcome["state"] == "queued" and "detail" not in outcome, outcome
+    assert int(operations.Outbox(profile.dir).get(_op("9")["op_id"])["attempts"]) == 1
+
+
+def test_a_real_hub_that_is_frozen_keeps_the_op_and_takes_it_once_thawed(tmp_path, live_server):
+    """The hub's half and this one, over HTTP: refused while frozen, recorded after, term kept."""
+    r = httpx.post(f"{live_server['base']}/ext/collab/v1/join", timeout=10, json={
+        "protocol_major": 2, "version": "2.0.0", "invite": live_server["invite"], "name": "ann",
+        "hello": {"orchestration": 1, "machine_id": "m_00000000000000aa"}}).json()
+    profile = _profile(tmp_path, live_server["base"], session=r["session_id"])
+    profile.token = r["token"]
+    with _client(profile) as client:
+        client.snapshot()
+        assert host_term.known(profile.dir) == 1
+        store = live_server["store"]
+        store.move_authority("freeze", "handoff")
+        with pytest.raises(H.NotAuthority, match="being handed"):
+            client._coded("POST", "/ext/collab/v1/messages", {"text": "hi", "room": "general"})
+        client.snapshot()                                   # a frozen session can still be read
+        store.move_authority("thaw")
+        client._coded("POST", "/ext/collab/v1/messages", {"text": "hi", "room": "general"})

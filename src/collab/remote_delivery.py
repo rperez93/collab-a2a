@@ -203,7 +203,8 @@ def flush_owed(profile):
         return 0
     from .client.hub_client import HubClient
     from .routes import options
-    with HubClient(profile.url, profile.token, session=getattr(profile, "session_id", ""), **options(profile)) as client:
+    with HubClient(profile.url, profile.token, session=getattr(profile, "session_id", ""),
+                   state_dir=getattr(profile, "dir", None), **options(profile)) as client:
         return flush(profile, client)
 
 

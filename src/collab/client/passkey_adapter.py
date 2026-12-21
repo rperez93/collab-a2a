@@ -23,6 +23,7 @@ import httpx
 from .. import routes
 from ..compatibility import check_host, request_headers
 from ..protocol import EXT_PREFIX
+from . import host_term
 from .passkey import CLOCK_SKEW_SECONDS, Ceremony, NotReady, Outcome, Requester, Review, _binary
 
 PREFIX = EXT_PREFIX + "/approval/"
@@ -172,6 +173,7 @@ class ApprovalTransport:
             timeout=SECONDS, **routes.options(profile))
         self.slots = asyncio.Semaphore(8)
         self._verified_at: float | None = None
+        self._term: int | None = None
 
     def check(self):
         if self.identity != (self.profile.session_id, self.profile.participant_id, routes.generation(self.profile)):
@@ -184,7 +186,8 @@ class ApprovalTransport:
             return
         self._verified_at = None
         try:
-            await check_host(self.client, self.base, self.identity[0])
+            self._term = await check_host(self.client, self.base, self.identity[0],
+                                          host_term.known(getattr(self.profile, "dir", None)))
         except RuntimeError:
             # Content-free like every failure here: neither what the host said
             # nor whose session it is belongs in a local page.
@@ -241,6 +244,9 @@ class ApprovalTransport:
                             raise AdapterError("Approval response exceeds limit")
                         raw.extend(chunk)
                 self.check()  # No stale response may mutate approval/receipt state.
+                if self._term is not None:      # the host accepted the bearer: its term counts now
+                    host_term.remember(getattr(self.profile, "dir", None), self._term)
+                    self._term = None
                 result = strict_json(bytes(raw), depth=18, nodes=4096)
                 if type(result) is not dict or type(result.get("api_version")) is not int or result["api_version"] != 1:
                     raise AdapterError("Unsupported approval response")

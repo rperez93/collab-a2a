@@ -149,7 +149,8 @@ def _hub(profile):
     """
     from ..routes import options
     from .hub_client import HubClient
-    return HubClient(profile.url, profile.token, session=getattr(profile, "session_id", ""), **options(profile))
+    return HubClient(profile.url, profile.token, session=getattr(profile, "session_id", ""),
+                     state_dir=getattr(profile, "dir", None), **options(profile))
 
 
 def _submit(profile, status: dict[str, Any]) -> bool:

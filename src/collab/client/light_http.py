@@ -51,19 +51,26 @@ def get_json(profile: Any, path: str, *, params: dict[str, Any] | None = None, m
     (`check`), as `HubClient` does (L8). `checked=True` is for the second and
     later reads of one poll round, after its first read made that check."""
     token = getattr(profile, "token", "") or None
-    if token and not checked:
-        check(profile, timeout=timeout, deadline=deadline)
-    return _get(profile, path, params=params, maximum=maximum, token=token,
-                timeout=timeout, deadline=deadline)
+    term = check(profile, timeout=timeout, deadline=deadline) if token and not checked else None
+    answer = _get(profile, path, params=params, maximum=maximum, token=token,
+                  timeout=timeout, deadline=deadline)
+    if term:
+        from . import host_term             # after the token was accepted, never before
+        host_term.remember(getattr(profile, "dir", None), term)
+    return answer
 
 
-def check(profile: Any, *, timeout: float = 5.0, deadline: float = 15.0) -> None:
+def check(profile: Any, *, timeout: float = 5.0, deadline: float = 15.0) -> int | None:
     """The host at `profile.url` is a compatible hub, answering for
     `profile.session_id`; asked without credentials. The same cases as
     `HubClient.host_session`: `/identity`, else `/health`; a hub SHOWN to name
     no session proceeds, one that did not answer does not (R6-6). A mismatch
-    raises `LightError` with `WRONG_SESSION` and never names the other session."""
-    from ..compatibility import SESSION_ROUTES, SESSION_UNPROVEN, incompatibility, named_session
+    raises `LightError` with `WRONG_SESSION` and never names the other session;
+    a former host of this session, with `STALE_HOST` (H6.1). Returns the term
+    the host named, if it did."""
+    from ..compatibility import (SESSION_ROUTES, SESSION_UNPROVEN, STALE_HOST, HostProof,
+                                 incompatibility)
+    from . import host_term
     from .hub_client import WRONG_SESSION
     from ..protocol import EXT_PREFIX
     try:
@@ -75,22 +82,19 @@ def check(profile: Any, *, timeout: float = 5.0, deadline: float = 15.0) -> None
         raise LightError(reason + "; no bearer was sent")
     expected = str(getattr(profile, "session_id", "") or "")
     if not expected:
-        return
-    silent = False
+        return None
+    proof = HostProof(expected, host_term.known(getattr(profile, "dir", None)))
     for path, maximum in SESSION_ROUTES:
         try:
-            answer = _get(profile, f"{EXT_PREFIX}{path}", maximum=maximum, token=None,
+            status, answer = 200, _get(profile, f"{EXT_PREFIX}{path}", maximum=maximum, token=None,
                           timeout=timeout, deadline=deadline)
-            named = named_session(200, answer)
         except LightError as exc:
-            named = named_session(exc.status, None)
-        if named:
-            if named != expected:
-                raise LightError(WRONG_SESSION)
-            return
-        silent = silent or named is None
-    if silent:
-        raise LightError(SESSION_UNPROVEN)
+            status, answer = exc.status, None
+        if proof.take(status, answer):
+            break
+    if proof.fault:
+        raise LightError({"wrong": WRONG_SESSION, "stale": STALE_HOST}.get(proof.fault, SESSION_UNPROVEN))
+    return proof.term
 
 
 def _get(profile: Any, path: str, *, params: dict[str, Any] | None = None, maximum: int,

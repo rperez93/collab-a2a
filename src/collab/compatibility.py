@@ -65,7 +65,56 @@ def named_session(status: int, answer: Any) -> str | None:
     return found if isinstance(found, str) and found else None
 
 
-async def check_host(client, base_url: str, session: str = "") -> None:
+#: Said when the host answers for this session under an older term (H6.1).
+STALE_HOST = ('the saved address is a former host of this session, which has moved – waiting '
+              'for the listener to find the current one')
+
+
+def named_term(answer: Any) -> int | None:
+    """The host's term in an answer, or None. Bounded like any number a
+    stranger sends; terms go up by one a handoff."""
+    term = answer.get('term') if isinstance(answer, dict) else None
+    return term if type(term) is int and 0 < term < 2**31 else None
+
+
+class HostProof:
+    """What SESSION_ROUTES said, judged once for every reader of them.
+
+    `take` each answer in order until it returns True, then read `fault`:
+    `''` (send), `'wrong'` (another session), `'stale'` (this session under a
+    lower term than `known`, the one remembered) or `'unproven'` (no answer).
+    A hub that names no term is older than terms and goes on as before – unless
+    a term above 1 is remembered and `/identity`, which would have named it,
+    did not answer: then which host this is was not said.
+    """
+
+    def __init__(self, session: str, known: int = 0) -> None:
+        self.session, self.known = session, known
+        self.named, self.term, self.silent = '', None, False
+
+    def take(self, status: int, answer: Any) -> bool:
+        found = named_session(status, answer)
+        if found is None:
+            self.silent = True
+            return False
+        if found:
+            self.named, self.term = found, named_term(answer)
+            if self.term is None and 'term' in answer:
+                self.silent = True              # a term nobody can read is not «no term»
+        return bool(found)
+
+    @property
+    def fault(self) -> str:
+        if self.named and self.named != self.session:
+            return 'wrong'
+        if not self.named:
+            return 'unproven' if self.silent else ''
+        if self.term is None:
+            return 'unproven' if self.silent and self.known > 1 else ''
+        return 'stale' if self.term < self.known else ''
+
+
+async def check_host(client, base_url: str, session: str = "", known_term: int = 0) -> int | None:
     """Bounded public preflight before a daemon exposes its authenticated client.
 
     No bearer is submitted, and redirects cannot silently move the proof to
@@ -77,6 +126,11 @@ async def check_host(client, base_url: str, session: str = "") -> None:
     that hub on the first snapshot read. The cases are `HubClient`'s:
     `/identity`, else `/health`; an older hub, SHOWN to name no session, may
     proceed, and one that did not answer may not (`named_session`).
+
+    `known_term` is the term remembered for the session (`host_term.known`): a
+    host answering under a lower one has been replaced and is refused (H6.1).
+    Returns the term the host named, for the caller to `host_term.remember`
+    ONCE THE HOST HAS ACCEPTED ITS TOKEN, or None.
     """
     import asyncio
     import json
@@ -108,24 +162,20 @@ async def check_host(client, base_url: str, session: str = "") -> None:
         if reason := incompatibility(peer, role='host'):
             raise RuntimeError(reason)
         if not session:
-            return
-        silent = False
+            return None
+        proof = HostProof(session, known_term)
         for path, maximum in SESSION_ROUTES:
             try:
                 answer, status = await fetch(path, maximum)
             except (RuntimeError, httpx.HTTPError):    # too large, compressed, not JSON, no answer
-                silent = True
-                continue
-            named = named_session(status, answer)
-            if named:
-                if named != session:
-                    from .client.hub_client import WRONG_SESSION
-                    raise RuntimeError(WRONG_SESSION)
-                return
-            silent = silent or named is None
-        if silent:
-            raise RuntimeError(SESSION_UNPROVEN)
-    await asyncio.wait_for(read(), timeout=15)
+                answer, status = None, 0
+            if proof.take(status, answer):
+                break
+        if proof.fault:
+            from .client.hub_client import WRONG_SESSION
+            raise RuntimeError({'wrong': WRONG_SESSION, 'stale': STALE_HOST}.get(proof.fault, SESSION_UNPROVEN))
+        return proof.term
+    return await asyncio.wait_for(read(), timeout=15)
 
 
 def advertisement() -> dict[str, Any]:

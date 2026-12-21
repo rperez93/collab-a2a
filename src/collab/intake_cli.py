@@ -92,7 +92,8 @@ def _participant(profile: Any, name: str) -> str:
     from .client.hub_client import HubClient, HubError
     from .routes import options
     try:
-        with HubClient(profile.url, profile.token, session=getattr(profile, "session_id", ""), **options(profile)) as hub:
+        with HubClient(profile.url, profile.token, session=getattr(profile, "session_id", ""),
+                       state_dir=getattr(profile, "dir", None), **options(profile)) as hub:
             return hub.resolve_recipient(name)
     except HubError as exc:
         raise intake.IntakeError(f"nobody here is called {name} ({exc})") from None

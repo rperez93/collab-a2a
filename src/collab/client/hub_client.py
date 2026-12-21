@@ -134,6 +134,45 @@ class SessionUnproven(WrongSession):
         super().__init__(said or SESSION_UNPROVEN)
 
 
+class StaleHost(WrongSession):
+    """This session's id, under a lower term than the one remembered (H6.1): a
+    host the session has moved away from. Handled as `WrongSession` is – no
+    bearer goes to it, and a queued operation waits for the current host."""
+
+    def __init__(self) -> None:
+        from ..compatibility import STALE_HOST
+        super().__init__(STALE_HOST)
+
+
+class NotAuthority(HubError):
+    """503 `not_authority`: the right hub, which does not hold the session now
+    (H6.1). An answer, and it says the write was not recorded: the operation
+    waits for whichever host holds the session next. `retry_after` is set only
+    while a handoff is under way."""
+
+    def __init__(self, authority: Any) -> None:
+        frozen = authority == "frozen"
+        super().__init__("the session is being handed to another host, and nothing is accepted until "
+                         "that ends" if frozen else
+                         "the host at this address no longer holds the session – waiting for the "
+                         "listener to find the one that does")
+        self.retry_after = 5.0 if frozen else None
+
+
+def _refuse_without_authority(status: int, answer: Any) -> None:
+    """Raise `NotAuthority` for that one 503; the hub's own words are not quoted."""
+    if status == 503 and isinstance(answer, dict) and answer.get("error") == "not_authority":
+        raise NotAuthority(answer.get("authority"))
+
+
+def _loaded(data: Any) -> Any:
+    import json
+    try:
+        return json.loads(data)
+    except (ValueError, UnicodeError, RecursionError):
+        return None
+
+
 def _with_status(error: HubError, response: Any) -> HubError:
     """The refusal's status beside its sentence, for a caller that must tell a
     404 from a 503 (`host_session`). A 200 whose page could not be read keeps
@@ -144,7 +183,8 @@ def _with_status(error: HubError, response: Any) -> HubError:
 
 class HubClient:
     def __init__(self, base_url: str, token: str | None = None,
-                 *, timeout: float = DEFAULT_TIMEOUT, verify=True, session: str = "") -> None:
+                 *, timeout: float = DEFAULT_TIMEOUT, verify=True, session: str = "",
+                 state_dir: Path | str | None = None) -> None:
         """`session` is the session this client expects to be talking to – the
         profile's `session_id`. Given, no bearer is sent until the host has
         said, without credentials, that it answers for that session (L8).
@@ -152,12 +192,19 @@ class HubClient:
         join, which has none for this session yet – the client asks nothing.
         JOIN MAY SEND ONE IN ITS BODY: `resume_token`, the proof that a
         returning guest is who it was. The caller chooses it by what
-        `host_session` answers (onboard._resume_proof), never by address."""
+        `host_session` answers (onboard._resume_proof), never by address.
+
+        `state_dir` is the profile's directory, where the highest term the
+        session was served under is remembered (`host_term`). Without it the
+        host's session is still asked, and a former host is not recognised."""
         self.base_url = base_url.rstrip("/")
         self.token = token
         self.session = str(session or "")
         self._verified_url: str | None = None
         self._verified_at = 0.0
+        self.state_dir = state_dir
+        #: The term the host named, until it has accepted our token.
+        self._term_offered: int | None = None
         import httpx
 
         self._client = httpx.Client(timeout=timeout, follow_redirects=True, verify=verify)
@@ -228,9 +275,18 @@ class HubClient:
         mismatch is never inferred from a missing answer, and since R6-6
         neither is a match: no answer raises `SessionUnproven`.
         """
-        named = self.host_session()
-        if named and named != self.session:
-            raise WrongSession()
+        from . import host_term
+        proof = self._ask_host(host_term.known(self.state_dir))
+        if proof.fault:
+            raise {"wrong": WrongSession, "stale": StaleHost}.get(proof.fault, SessionUnproven)()
+        self._term_offered = proof.term
+
+    def _accepted(self) -> None:
+        """An authenticated answer came back good: its term may be remembered now."""
+        if self._term_offered is not None:
+            from . import host_term
+            host_term.remember(self.state_dir, self._term_offered)
+            self._term_offered = None
 
     def host_session(self) -> str:
         """The session this host says it answers for; `""` from an older hub
@@ -240,21 +296,24 @@ class HubClient:
         hub), a 429 (its bound of 60 a minute per address) or no answer,
         `/health`: unauthenticated on every hub and carrying `session_id`
         since 1.x – what `cmd_resume` reads for the same question."""
-        from ..compatibility import SESSION_ROUTES, named_session
-        silent = False
+        proof = self._ask_host()
+        if not proof.named and proof.silent:
+            raise SessionUnproven()
+        return proof.named
+
+    def _ask_host(self, known: int = 0) -> Any:
+        from ..compatibility import SESSION_ROUTES, HostProof
+        proof = HostProof(self.session, known)
         for path, maximum in SESSION_ROUTES:
             try:
-                answer = self._bounded_request("GET", f"{EXT_PREFIX}{path}", maximum=maximum,
-                                               label="session check", authenticated=False)
-                found = named_session(200, answer)
+                status, answer = 200, self._bounded_request(
+                    "GET", f"{EXT_PREFIX}{path}", maximum=maximum,
+                    label="session check", authenticated=False)
             except HubError as exc:
-                found = named_session(getattr(exc, "status", 0), None)
-            if found:
-                return found
-            silent = silent or found is None
-        if silent:
-            raise SessionUnproven()
-        return ""
+                status, answer = getattr(exc, "status", 0), None
+            if proof.take(status, answer):
+                break
+        return proof
 
     def _request(self, method: str, path: str, **kw: Any) -> Any:
         import httpx
@@ -277,12 +336,14 @@ class HubClient:
             raise HubError(detail or "the hub rejected this token — you may have "
                                      "been removed from the session")
         if r.status_code >= 300:
+            _refuse_without_authority(r.status_code, _loaded(r.content))
             detail = ""
             try:
                 detail = r.json().get("detail") or r.text
             except ValueError:
                 detail = r.text
             raise HubError(f"{method} {path} failed ({r.status_code}): {detail}")
+        self._accepted()
         return r.json()
 
     # --- session --------------------------------------------------------------
@@ -418,9 +479,12 @@ class HubClient:
                 if response.status_code == 401 and authenticated:
                     self.recheck_session()
                 if response.status_code >= 300:
+                    _refuse_without_authority(response.status_code, parsed)
                     detail = str(parsed.get('detail', 'request refused'))[:1000] if isinstance(parsed, dict) else 'request refused'
                     raise _with_status(HubError(f"{label} failed ({response.status_code}): {detail}"),
                                        response)
+                if authenticated:
+                    self._accepted()
                 return parsed
         except httpx.HTTPError as exc:
             raise HubError(f"cannot read {label} from the hub: {exc}") from exc
@@ -466,6 +530,7 @@ class HubClient:
             raise HubError(f"cannot reach the hub at {self.base_url}: {exc}") from exc
         if status == 401:
             self.recheck_session()
+        _refuse_without_authority(status, _loaded(data) if status == 503 else None)
         if status >= 500:
             # NOT A REFUSAL. A 5xx can come after the commit — a fault while
             # answering, or a proxy in front of a hub that did record — so it
@@ -495,6 +560,7 @@ class HubClient:
             raise OpRefused(status, code, str(detail or "")[:500])
         if not isinstance(parsed, dict) or not isinstance(parsed.get("operation"), dict):
             raise HubError("the hub's operation answer has no outcome")
+        self._accepted()
         return parsed
 
     def publish_skill(self, publication: dict[str, Any]) -> dict[str, Any]:
@@ -540,6 +606,7 @@ class HubClient:
             raise HubError(f"cannot reach the hub at {self.base_url}: {exc}") from exc
         if status == 401:
             self.recheck_session()
+        _refuse_without_authority(status, _loaded(data) if status == 503 else None)
         if status >= 500:
             raise HubError(f"{path}: the hub failed while answering ({status})")
         try:
@@ -553,6 +620,7 @@ class HubClient:
             raise OpRefused(status, "refused", str(detail or "")[:500])
         if not isinstance(parsed, dict):
             raise MalformedAnswer(f"{path}: not an object")
+        self._accepted()
         return parsed
 
     #: One goal or one request, whole. A fully answered request is 32
@@ -927,6 +995,7 @@ class HubClient:
         if r.status_code == 401:
             self.recheck_session()
         if r.status_code >= 400:
+            _refuse_without_authority(r.status_code, _loaded(r.content))
             raise HubError(f"upload failed ({r.status_code}): {r.text}")
         return r.json()
 

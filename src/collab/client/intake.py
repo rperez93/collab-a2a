@@ -141,7 +141,8 @@ def _current(profile: Any, intake_id: str) -> dict[str, Any]:
     from ..routes import options
     from .hub_client import HubClient, HubError
     try:
-        with HubClient(profile.url, profile.token, session=getattr(profile, "session_id", ""), **options(profile)) as hub:
+        with HubClient(profile.url, profile.token, session=getattr(profile, "session_id", ""),
+                       state_dir=getattr(profile, "dir", None), **options(profile)) as hub:
             return hub.intake(intake_id)
     except HubError as exc:
         raise IntakeError(f"cannot read {intake_id} ({exc})") from None
@@ -218,7 +219,8 @@ def claim(profile: Any, intake_id: str, revision: int | None = None) -> dict[str
         from ..routes import options
         from .hub_client import HubClient, HubError
         try:
-            with HubClient(profile.url, profile.token, session=getattr(profile, "session_id", ""), **options(profile)) as hub:
+            with HubClient(profile.url, profile.token, session=getattr(profile, "session_id", ""),
+                           state_dir=getattr(profile, "dir", None), **options(profile)) as hub:
                 listed = {r.get("id"): r for r in hub.intakes()}
         except HubError as exc:
             raise IntakeError(f"cannot list open requests ({exc})") from None
@@ -296,7 +298,8 @@ def listing(profile: Any) -> dict[str, Any]:
     from ..routes import options
     from .hub_client import HubClient, HubError
     try:
-        with HubClient(profile.url, profile.token, session=getattr(profile, "session_id", ""), **options(profile)) as hub:
+        with HubClient(profile.url, profile.token, session=getattr(profile, "session_id", ""),
+                       state_dir=getattr(profile, "dir", None), **options(profile)) as hub:
             open_rows = hub.intakes()
     except HubError as exc:
         raise IntakeError(f"cannot list open requests ({exc})") from None

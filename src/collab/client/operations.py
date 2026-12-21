@@ -421,7 +421,8 @@ def _first_attempt(profile: Any, box: "Outbox", op: dict[str, Any], row: dict[st
     if row["state"] in FINISHED:
         return {"state": row["state"], **row["answer"]}
     try:
-        with HubClient(profile.url, profile.token, session=getattr(profile, "session_id", ""), **options(profile)) as hub:
+        with HubClient(profile.url, profile.token, session=getattr(profile, "session_id", ""),
+                       state_dir=getattr(profile, "dir", None), **options(profile)) as hub:
             outcome = send(box, op["op_id"], hub)
     except HubError as error:
         # the client itself could not be made: nothing was sent
@@ -507,7 +508,7 @@ def send(outbox: Outbox, op_id: str, hub: Any, *, background: bool = False) -> d
     `retry_after`). An op already finished returns its row's answer; one held
     by another sender returns `{"state": "held"}`.
     """
-    from .hub_client import HubError, OpDeferred, OpRefused, WrongSession
+    from .hub_client import HubError, NotAuthority, OpDeferred, OpRefused, WrongSession
     row = outbox.claim(op_id)
     if row is not None and time.time() - float(row["queued_at"]) > _lifetime(row["op"]):
         # PAST ITS LIFETIME, COUNTED FROM WHEN THE PERSON ASKED: not sent
@@ -549,6 +550,13 @@ def send(outbox: Outbox, op_id: str, hub: Any, *, background: bool = False) -> d
         outbox.settle(op_id, "refused", {"status": exc.status, "code": exc.code,
                                          "detail": str(exc.detail)[:500]}, background=background)
         return {"state": "refused", "status": exc.status, "code": exc.code, "detail": exc.detail}
+    except NotAuthority as exc:
+        # THE RIGHT HUB, NOT HOLDING THE SESSION (H6.1): it says it recorded
+        # nothing, so no attempt is counted, and while a handoff runs it says
+        # when to ask. Under the name whose `detail` readers print, as below.
+        outbox.unanswered(op_id, retry_after=exc.retry_after, may_be_recorded=False)
+        return {"state": "queued", "reason": "no_answer", "error": WrongSession.__name__,
+                "detail": str(exc)}
     except WrongSession as exc:
         # THIS SESSION'S HUB NEVER RECORDED IT (L8): the saved address answers
         # for another session, found before any bearer left – or just after, by
