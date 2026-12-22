@@ -607,7 +607,7 @@ Measured by hand on 2026-12-22 with `benchmarks/thread_addressing.py`, on Linux:
 | | id known from outside | goes on after its process ended | an unknown id is refused | reaches the process that has it open | the CLI's own goal operation |
 |---|---|---|---|---|---|
 | claude | works (`--session-id`) | works (`--print --resume ID`) | works | unsupported | not measured: it lists a `goal` command, and the five turns went to the other columns |
-| codex | works (`thread.started` under `--json`) | works (`exec resume ID`) | works | not measured: neither the open CLI nor `codex queue` can leave the owner's settings out | not measured, for the same reason |
+| codex | works (the event `"type":"thread.started"` under `--json`) | works (`exec resume ID`) | works | not measured: neither the open CLI nor `codex queue` can leave the owner's settings out | not measured, for the same reason |
 | agy | not measured | not measured | not measured | not measured | not measured: withheld on 2026-12-22 until its owner decides about the agy worker |
 
 **Resuming a claude session that is still open is not reaching it.** The resumed process answered as it should, and the open one was never told: asked for the marker, it answered `NONE`. The two then went on beside each other in one record.
