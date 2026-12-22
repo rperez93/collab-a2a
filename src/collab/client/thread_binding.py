@@ -30,14 +30,17 @@ says what they can do.
 """
 from __future__ import annotations
 
+import ast
+import contextlib
 import functools
 import json
 import os
-import re
 import secrets
 import stat
+import struct
 import threading
 import time
+import warnings
 import zipfile
 import zlib
 from pathlib import Path
@@ -56,16 +59,20 @@ def _path(profile: Any) -> Path:
     return Path(profile.dir) / "binding.json"
 
 
-#: The most of a launcher that is read to see what it starts. The scripts pip,
-#: uv and Nix write are under 2 KB; the import is in their first lines.
-_LAUNCHER_READ = 64 * 1024
+#: The largest launcher script that is read. The ones pip, uv, Nix and `python -m
+#: zipapp` write are under 2 KB; a longer file is somebody's program.
+_LAUNCHER_MAX = 16 * 1024
 #: An archive larger than this is not opened: a zipapp of collab with everything
-#: it depends on is some 20 MB, and the reader loads an archive's whole index.
+#: it depends on is some 20 MB.
 _ARCHIVE_MAX = 64 * 1024 * 1024
-#: How an installed `collab` starts, whatever its file is called: the entry point
-#: pyproject.toml names (`collab.cli:main`), or `python -m collab` written out.
-_STARTS_COLLAB = re.compile(rb"^\s*(?:from\s+collab\.cli\s+import\s+main\b|import\s+collab\.cli\b"
-                            rb"|from\s+collab\.__main__\s+import\b)", re.M)
+#: Nor one whose directory is larger than this, or lists more members. The
+#: reader makes an object of every member: 400,000 empty ones, in a file of
+#: 34 MiB, took 1.3 s and 438 MiB (R7C-14). Collab and its dependencies are
+#: under 5,000 files, half a megabyte of directory.
+_DIRECTORY_MAX = 2 * 1024 * 1024
+_MEMBERS_MAX = 20_000
+#: The entry point pyproject.toml names, which every installer starts.
+_ENTRY = "collab.cli:main"
 
 
 def _starts_collab(path: Path) -> bool:
@@ -84,27 +91,88 @@ def _starts_collab(path: Path) -> bool:
 @functools.lru_cache(maxsize=32)
 def _read_launcher(path: str, _mtime: int, size: int) -> bool:
     """Once per version of the file: the binding is decoded on every beat."""
-    with open(path, "rb") as f:
-        head = f.read(_LAUNCHER_READ)
-    if _STARTS_COLLAB.search(head):
+    if size <= _LAUNCHER_MAX and _runs_collab(Path(path).read_bytes()):
         return True
     if size > _ARCHIVE_MAX:
         return False
     # A ZIPAPP (`collab.pyz`), or a Windows launcher, which is a program with
-    # one appended: its `__main__.py` starts collab, or, where a packer writes
-    # its own there (shiv, pex), collab itself is inside.
+    # one appended: its `__main__.py` starts collab, or – where a packer writes
+    # its own there – the packer's own note of the entry point names it. NOT
+    # «collab is somewhere inside»: that is any program that ships it (R7C-14).
     try:
-        with zipfile.ZipFile(path) as z:
-            names = z.namelist()
-            if any(n == "collab/cli.py" or n.endswith("/collab/cli.py") for n in names):
-                return True
-            if "__main__.py" not in names:
+        with open(path, "rb") as f:
+            if not _small_directory(f, size):
                 return False
-            with z.open("__main__.py") as f:
-                return bool(_STARTS_COLLAB.search(f.read(_LAUNCHER_READ)))
+            with zipfile.ZipFile(f) as z:
+                def member(name: str) -> bytes:
+                    try:
+                        with z.open(name) as inside:
+                            return inside.read(_LAUNCHER_MAX + 1)
+                    except KeyError:
+                        return b""
+                if _runs_collab(member("__main__.py")):
+                    return True
+                for note in ("environment.json", "PEX-INFO"):       # shiv, pex
+                    with contextlib.suppress(ValueError, RecursionError):
+                        said = json.loads(member(note) or b"null")
+                        if isinstance(said, dict) and said.get("entry_point") == _ENTRY:
+                            return True
     except (zipfile.BadZipFile, OSError, ValueError, RuntimeError, NotImplementedError, EOFError,
             zlib.error):
+        pass
+    return False
+
+
+def _small_directory(f: Any, size: int) -> bool:
+    """Is this an archive whose directory may be read? From the record at its
+    end, found the way `zipfile` finds it, before `zipfile` reads the rest."""
+    f.seek(max(0, size - (1 << 16) - 22))
+    tail = f.read((1 << 16) + 22)
+    f.seek(0)
+    at = len(tail) - 22
+    if at < 0 or tail[at:at + 4] != b"PK\x05\x06" or tail[-2:] != b"\0\0":
+        at = tail.rfind(b"PK\x05\x06")
+    if at < 0 or len(tail) < at + 22 or tail[max(0, at - 20):at].startswith(b"PK\x06\x07"):
+        return False                        # no archive, or one of the 64-bit kind
+    _, _, _, _, members, directory, _, _ = struct.unpack("<4s4H2LH", tail[at:at + 22])
+    return members <= _MEMBERS_MAX and directory <= _DIRECTORY_MAX
+
+
+def _runs_collab(source: bytes) -> bool:
+    """Is this Python that CALLS collab's `main` as it is run – at the top level,
+    or under an `if` or a `try` there – and not one that only imports it, or has
+    the line in a docstring (R7C-14)? Those exit with codes of their own, which
+    were read as our adapter's."""
+    if len(source) > _LAUNCHER_MAX or b"collab" not in source or b"\0" in source:
         return False
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")         # somebody's «\d» is not ours to say
+            tree = ast.parse(source)
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
+        return False
+    run: list[ast.AST] = []                          # what is executed, not what is defined
+    left: list[ast.AST] = [tree]
+    while left:
+        node = left.pop()
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+            continue
+        run.append(node)
+        left.extend(ast.iter_child_nodes(node))
+    mains = set()                                    # the names `main` goes by here
+    for node in run:
+        if isinstance(node, ast.ImportFrom) and not node.level:
+            for name in node.names:
+                if (node.module, name.name) == ("collab.cli", "main"):
+                    mains.add(name.asname or "main")
+                elif (node.module, name.name) == ("collab", "cli"):
+                    mains.add(f"{name.asname or 'cli'}.main")
+        elif isinstance(node, ast.Import):
+            for name in node.names:
+                if name.name == "collab.cli":
+                    mains.add(f"{name.asname or 'collab.cli'}.main")
+    return any(isinstance(node, ast.Call) and ast.unparse(node.func) in mains for node in run
+               if isinstance(getattr(node, "func", None), (ast.Name, ast.Attribute)))
 
 
 def ours(command: Any) -> bool:
@@ -120,7 +188,7 @@ def ours(command: Any) -> bool:
     executable resolved, and an install may keep it under another name – the
     `collab-2.3` a `collab` link points at, a Nix wrapper's `.collab-wrapped`,
     a `collab.pyz` – and by name alone those agents could bind no thread and
-    were given no goals. So any other file is read for the import that starts
+    were given no goals. So any other file is read for the call that starts
     collab. The usual names are still taken as they are: they may be gone from
     disk half way through an update, and an agent must not lose its thread to
     that.

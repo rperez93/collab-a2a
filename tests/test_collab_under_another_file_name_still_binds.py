@@ -54,7 +54,13 @@ INSTALLS = {
                               b"#!/usr/bin/env python3\n"),
     "a zipapp from shiv": lambda d: _zip(d / "collab.pyz", {
         "__main__.py": "from _bootstrap import bootstrap\nbootstrap()\n",
+        "environment.json": '{"entry_point": "collab.cli:main", "script": null}',
         "site-packages/collab/cli.py": ""}),
+    "one from pex": lambda d: _zip(d / "collab.pex", {
+        "__main__.py": "import __pex__\n", "PEX-INFO": '{"entry_point": "collab.cli:main"}'}),
+    "a script that names it otherwise": lambda d: _file(
+        d / "collab-dev", "try:\n    from collab import cli as c\nexcept ImportError:\n    raise\n"
+                          "raise SystemExit(c.main())\n"),
     "a versioned Windows launcher": lambda d: _zip(d / "collab-2.3.exe", {"__main__.py": PIP},
                                                    b"MZ" + b"\0" * 100_000),
 }
@@ -80,6 +86,23 @@ STRANGERS = {
     "one that says collab": lambda d: _file(d / "mytool", "#!/bin/sh\n# from collab.cli import main\n"
                                             "echo 'collab wake deliver'; exit 78\n"),
     "one whose name begins like ours": lambda d: _file(d / "collab-notes", "#!/bin/sh\nexit 78\n"),
+    "one that imports collab and exits as it likes": lambda d: _file(
+        d / "mytool", "#!/usr/bin/env python3\nimport collab.cli\nimport sys\nsys.exit(78)\n"),
+    "one that imports main and never calls it": lambda d: _file(
+        d / "mytool", "from collab.cli import main\nraise SystemExit(78)\n"),
+    "one that calls it only in a function": lambda d: _file(
+        d / "mytool", "from collab.cli import main\ndef f():\n    main()\nraise SystemExit(78)\n"),
+    "one with the lines in its docstring": lambda d: _file(
+        d / "mytool", '#!/usr/bin/env python3\n"""\nfrom collab.cli import main\nmain()\n"""\nprint(1)\n'),
+    "one with a main of its own": lambda d: _file(
+        d / "mytool", "import collab.cli\ndef main(): return 78\nraise SystemExit(main())\n"),
+    "a long program that calls it": lambda d: _file(d / "mytool", PIP + "# x\n" * 10_000),
+    "source nested past the parser": lambda d: _file(d / "mytool", "collab" + "(" * 15_000),
+    "an archive that ships collab": lambda d: _zip(d / "bundle.pyz", {
+        "__main__.py": "import other\n", "vendor/collab/cli.py": "", "collab/cli.py": "",
+        "environment.json": '{"entry_point": "other:main"}'}),
+    "an archive with a hostile note": lambda d: _zip(d / "bundle.pyz", {
+        "__main__.py": "import other\n", "PEX-INFO": "[" * 15_000}),
     "another archive": lambda d: _zip(d / "tool.pyz", {"__main__.py": "print('hi')\n"}),
     "a broken archive": lambda d: _file(d / "collab.pyz", "PK\x03\x04 not really"),
     "a directory": lambda d: d,
@@ -116,3 +139,43 @@ def test_reading_a_file_that_is_not_ours_is_bounded(tmp_path):
           f"resident +{after.ru_maxrss - before.ru_maxrss} KiB")
     assert time.monotonic() - began < 2 and cpu < 0.5
     assert after.ru_maxrss - before.ru_maxrss < 32 * 1024
+
+
+def test_an_archive_of_very_many_members_is_not_opened(tmp_path):
+    """R7C-14: 400,000 empty members, a file of 34 MiB under the size bound, took
+    1.3 s and 438 MiB, once for every change of the file. Measured in a process
+    of its own: 0.1 ms and 0.1 MiB now. The most that is still opened, 20,000 members:
+    48 ms and 10 MiB."""
+    if not os.path.exists("/proc/self/status"):
+        pytest.skip("the peak is read from /proc")
+    # VmHWM, not ru_maxrss: that one begins at the peak of whoever forked us.
+    asks = ("import sys, time\nfrom collab.client import thread_binding as tb\n"
+            "peak = lambda: int(open('/proc/self/status').read().split('VmHWM:')[1].split()[0]) / 1024\n"
+            "base, began = peak(), time.process_time()\n"
+            "assert not tb.ours([sys.argv[1], 'wake', 'deliver', '--to', 'tmux'])\n"
+            "print(time.process_time() - began, peak() - base)\n")
+    for members, cpu_most, mib_most in ((400_000, 0.1, 16), (20_000, 1.0, 64)):
+        big = tmp_path / f"{members}.zip"
+        with zipfile.ZipFile(big, "w") as z:
+            for n in range(members):
+                z.writestr(zipfile.ZipInfo(f"d/{n}"), "")
+        out = subprocess.run([sys.executable, "-c", asks, str(big)], capture_output=True, text=True,
+                             check=True, timeout=60).stdout.split()
+        cpu, mib = float(out[0]), float(out[1])
+        print(f"{members} members, {big.stat().st_size >> 20} MiB: {cpu * 1000:.1f} ms, +{mib:.1f} MiB")
+        assert cpu < cpu_most and mib < mib_most
+
+
+def test_an_archive_that_lies_about_its_members_is_still_bounded(tmp_path):
+    """The reader goes by the directory's size, not the count beside it."""
+    import struct
+    lying = tmp_path / "lying.zip"
+    with zipfile.ZipFile(lying, "w") as z:
+        for n in range(60_000):
+            z.writestr(zipfile.ZipInfo(f"d/{n}"), "")
+    raw = bytearray(lying.read_bytes())
+    at = raw.rfind(b"PK\x05\x06")
+    raw[at + 8:at + 12] = struct.pack("<2H", 1, 1)
+    lying.write_bytes(raw)
+    with open(lying, "rb") as f:
+        assert not thread_binding._small_directory(f, len(raw))
