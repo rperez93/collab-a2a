@@ -240,3 +240,47 @@ def test_a_hub_that_came_back_on_another_port_says_so_to_its_host(tmp_path, monk
         for one in hosted_sessions(home):
             if one.hub_stamp().alive():
                 os.kill(one.pid, signal.SIGTERM)
+
+
+def _home(tmp_path, n):
+    """The environment and the folder of one more person, with a home of their own."""
+    home = tmp_path / f"home{n}"
+    (home / "repo" / ".git").mkdir(parents=True)
+    env = {k: v for k, v in os.environ.items() if not k.startswith("COLLAB_")}
+    return {**env, "PYTHONPATH": SRC, "HOME": str(home), "COLLAB_HOME": str(home / ".collab"), "COLLAB_CONFIG": str(home / "c.json"),
+            "COLLAB_PEERS_DIR": str(home / "peers"), "COLLAB_NO_TUNNEL": "1"}, home
+
+
+def _end_all(tmp_path):
+    for path in tmp_path.rglob("sessions/*/hub.json"):
+        pid = json.loads(path.read_text()).get("pid") or 0
+        try:
+            if pid and str(tmp_path) in Path(f"/proc/{pid}/environ").read_text(errors="replace"):
+                os.kill(pid, signal.SIGTERM)
+        except OSError:
+            pass
+
+
+@pytest.mark.parametrize("port, why", [("99999", "0-65535"), ("80", "ermission denied")])
+def test_a_port_that_cannot_be_had_is_said_at_once_and_why(tmp_path, port, why):
+    """It cost 45 seconds, and the reason was in hub.log alone (review R27-4)."""
+    if port == "80":
+        with socket.socket() as probe:
+            try:
+                probe.bind(("127.0.0.1", 80))
+                pytest.skip("anybody may have port 80 here")
+            except PermissionError:
+                pass
+            except OSError:
+                pytest.skip("port 80 is in use here")
+    env, home = _home(tmp_path, 0)
+    started = time.monotonic()
+    try:
+        done = subprocess.run([sys.executable, "-c", "import sys; from collab.cli import main; sys.exit(main(sys.argv[1:]))", "host", "--port", port,
+                               "--no-daemon", "--no-update-check", "--no-tunnel", "--keep", "--name", "alice"],
+                              env=env, cwd=home / "repo", capture_output=True, text=True, timeout=90)
+        said = done.stdout + done.stderr
+        assert done.returncode == 1 and time.monotonic() - started < 25, said
+        assert "the hub ended before it came up" in said and why in said and "Traceback" not in said, said
+    finally:
+        _end_all(tmp_path)
