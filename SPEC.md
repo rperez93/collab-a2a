@@ -228,6 +228,7 @@ public.
 | `DELETE` | `/ext/collab/v1/proposals/{id}` | withdraw a goal edit kept aside as a conflict or dispute; only its two parties may (anyone else: `404 unknown_proposal`) |
 | `POST` | `/ext/collab/v1/ops` | record an orchestration operation (`docs/orchestration-protocol.md`): the same `op_id` with the same content returns the recorded outcome, other content `409 op_id_reused`; the kinds this build accepts are listed at the top of that page, and any other is refused. `429` with `retry_after` (`rate_limited`, `ledger_full`) means «send the same op again later»; `409 proposal_cap` means a hundred of your goal edits are kept aside – withdraw some with `DELETE /ext/collab/v1/proposals/{id}` (either party of a kept-aside edit may); `410 expired` means its record is past the retry window; `403 orchestration_not_advertised` comes from a client whose hello did not say it reads operations, and `409 revision_cap` from a goal that already has 1,000 revisions |
 | `POST` | `/ext/collab/v1/files` | upload (multipart, ≤10 MB) |
+| `GET` | `/ext/collab/v1/files` | the shared files the caller sent or may receive, and `ended`, how many there were that are gone; `?all=true` lists those too, each with its `state` |
 | `GET` | `/ext/collab/v1/files/{id}/content` | download |
 | `POST` | `/ext/collab/v1/files/{id}/ack` | confirm receipt → deletes temporary files when collection completes; retained documents stay |
 | `DELETE` | `/ext/collab/v1/files/{id}` | withdraw (sender or host) |
@@ -709,6 +710,7 @@ accurate; silence alone does not mean idle.
 ## Task PR commit evidence
 
 Authenticated `GET /ext/collab/v1/task-pr-capabilities` returns `commit_evidence: 1`.
+`GET /ext/collab/v1/task-prs?id=` lists the pull requests of a task the caller may read, and none for any other.
 `POST /ext/collab/v1/task-prs` accepts optional `reviewed_sha`, `tested_sha`, and
 `head_sha` on add. Each is a full 40/64-digit hexadecimal hash; invalid values
 return 400 before writing. Omitted fields preserve existing values. The host

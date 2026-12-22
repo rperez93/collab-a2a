@@ -246,6 +246,16 @@ reported separately by capability discovery.
   authorizer ID and expiry; it releases no receipt.
 * `GET /audit` returns `{api_version,events:[...]}` filtered to the caller.
 
+For a remote request (`remote-strong-adoption.md`), all of them for its receiver only:
+
+* `POST /remote/prepare` accepts `{source_seq,binding}` and opens the request
+  whose review shows the offer and exactly what would be started for it.
+* `POST /remote/{request_id}/consume` accepts `{receipt}`, once.
+* `POST /remote/offers/{offer_id}/report` accepts `{state,key,source_seq?}`: how
+  its one dispatch ended, or that it was declined. The first report stands.
+* `POST /remote/offers/{offer_id}/reply` accepts `{answer,key}`: the one answer
+  of the agent that was asked, for whoever asked.
+
 ## Concrete peer-skill acceptance adapter
 
 `POST /skills/prepare` accepts only `{source_seq}`. The authenticated receiver

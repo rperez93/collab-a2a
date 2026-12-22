@@ -18,24 +18,44 @@ from test_a_stranger_can_say_nothing import V1, _routes
 SPEC = (Path(__file__).resolve().parents[1] / "SPEC.md").read_text(encoding="utf-8")
 
 
-def _named():
-    """The paths it names; in the table of 3.2, after a full one, `/blocks` stands for its sibling."""
-    named = {re.sub(r"\{[^}]*\}", "{}", p) for p in re.findall(rf"`(?:[A-Z]+ )?({V1}/[^`? ]*)", SPEC)}
-    for line in SPEC[SPEC.index("### 3.2 "):SPEC.index("## 4")].splitlines():
-        if line.startswith("|"):
-            before = ""
-            for path in re.findall(r"`(/[^` ]*)`", line.split("|")[2]):
-                before = path if path.startswith(V1) else before.rsplit("/", 1)[0] + path
-                named.add(re.sub(r"\{[^}]*\}", "{}", before))
+DOCS = Path(__file__).resolve().parents[1] / "docs"
+
+#: The bindings of A2A (3.1) and the framework's own description of the routes: nothing else is outside the extension.
+OUTSIDE = re.compile(r"/a2a|/\.well-known/agent-card\.json|(/\{\})?/rest/.+|/docs(/oauth2-redirect)?|/redoc|/openapi\.json")
+
+
+def _plain(path):
+    return re.sub(r"\{[^}]*\}", "{}", path)
+
+
+def _named(text):
+    """(method, path) of each it names: «`GET /path`» anywhere, and a row of a table whose first cell has the methods.
+    There, after a full path, `/blocks` stands for its sibling."""
+    named = set()
+    for line in text.splitlines():
+        named |= {(method, _plain(path)) for method, path in re.findall(r"`([A-Z]+) (/[^`? ]*)", line)}
+        cells, before = line.split("|"), ""
+        if line.startswith("|") and len(cells) > 3:
+            for path in re.findall(r"`(/[^` ?]*)", cells[2]):
+                before = path if path.startswith(V1) or not before else before.rsplit("/", 1)[0] + path
+                named |= {(method, _plain(before)) for method in re.findall(r"\b(GET|POST|PUT|PATCH|DELETE)\b", cells[1])}
     return named
 
 
 def test_every_route_of_the_extension_is_named(session):
-    named = _named()
-    paths = {re.sub(r"\{[^}]*\}", "{}", path) for _, path in _routes(session["app"].routes) if path.startswith(V1 + "/")}
-    assert {p for p in paths if p not in named and not p.startswith(f"{V1}/approval/")} == set()
-    assert f"{V1}/approval/…" in named and any(p.startswith(f"{V1}/approval/") for p in paths)
-    assert {n for n in named if n not in paths and "approval" not in n} == set(), "and none that there is not"
+    """By its method too: a new one on a path it names, a new route under /approval/ and one outside the extension
+    were not missed (R15-4)."""
+    approval = f"{V1}/approval/"
+    there = {(method, _plain(path)) for method, path in _routes(session["app"].routes)}
+    named = {one for one in _named(SPEC) if one[1].startswith(V1) and not one[1].startswith(approval)}
+    ours = {one for one in there if one[1].startswith(V1 + "/")}
+    assert {one for one in ours if not one[1].startswith(approval)} == named, "all there is, and none that there is not"
+    assert {path for _, path in there - ours if not OUTSIDE.fullmatch(path)} == set()
+
+    pages = _named((DOCS / "strong-approval-api-v1.md").read_text(encoding="utf-8"))
+    pages = {(method, approval + path[1:]) for method, path in pages}
+    assert {one for one in ours if one[1].startswith(approval)} - pages == set(), "nor on the approval's own page"
+    assert f"{V1}/approval/…" in SPEC
 
 
 def test_the_card_offers_what_there_is_and_names_what_is_needed(live_server):
