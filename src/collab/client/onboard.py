@@ -229,27 +229,63 @@ def _not_over_a_host(session: str, undone: str = "joined") -> None:
                        "nobody joins over that. What is saved here stays as it was")
 
 
-def _keep_beside(base: str, session: str) -> str:
-    """Keep a member's saved profile when a join from ANOTHER ADDRESS is about to take its place; what to tell the
-    person, "" where there is nothing to keep.
+def _is_kept(path: Path) -> bool:
+    return path.name.startswith("before-") and path.is_dir() and not path.is_symlink()
 
-    A tunnel that came back under another address and a stranger's hub that names our session look the same from
-    here. So the join goes on and nothing is lost: the profile and the addresses recorded with it are kept in a
-    folder of their own. BOTH: with the newcomer's addresses left beside it, a profile put back would count the
-    stranger's as one its token may go to.
 
-    ITS LISTENER IS STOPPED FIRST. It holds the old membership in memory: nothing would have listened for the new
-    one, and at its next save it would have written the old one back over it."""
+def _move_all(source: Path, to: Path) -> None:
+    """Everything in a session's folder but the memberships kept there; all of it, or none. The profile goes LAST: up
+    to then whoever looks finds the old membership, and a join cut short leaves one that says who it is."""
+    moved = []
+    try:
+        for one in sorted((p for p in source.iterdir() if not _is_kept(p)), key=lambda p: p.name == "profile.json"):
+            os.replace(one, to / one.name)
+            moved.append(one)
+    except OSError:
+        for one in reversed(moved):
+            with contextlib.suppress(OSError):
+                os.replace(to / one.name, one)
+        raise
+
+
+def _elsewhere(base: str, session: str) -> SessionProfile | None:
+    """The membership saved for this session that a join at `base` is about to replace, if it was saved from ANOTHER
+    PLACE: `base` is not on its record, and is not this machine's own hub of that session."""
     from .. import routes
     from ..config import session_dir
-    from .daemon import stop
-    where = session_dir(session)
-    profile = SessionProfile.load_from(where)
+    profile = SessionProfile.load_from(session_dir(session))
     here = _place(base)
     if profile is None or not profile.token or here is not None and here in {
             _place(one) for one in (*_recorded(profile), routes.trusted_local(session)) if one}:
+        return None
+    return profile
+
+
+def _keep_beside(base: str, session: str) -> str:
+    """Keep a member's saved membership when a join from ANOTHER ADDRESS is about to take its place; what to tell the
+    person, "" where there is nothing to keep.
+
+    A tunnel that came back under another address and a stranger's hub that names our session look the same from
+    here. So the join goes on and nothing is lost: THE WHOLE FOLDER is kept beside, and the new membership begins in
+    an empty one. With two files kept and the rest left (review round 20), what the member had queued for its own
+    hub was sent to the stranger's, by the new listener out of the old `worker.db`; and the stranger's events moved
+    the cursor in the old `inbox.db`, so that the membership put back was «live» and heard nothing. A session that
+    really moved gives its history again.
+
+    ITS LISTENER IS STOPPED FIRST. It holds the old membership in memory: nothing would have listened for the new
+    one, and at its next save it would have written the old one back over it."""
+    from ..config import session_dir
+    from ..worker import Store
+    from .daemon import stop
+    profile, where = _elsewhere(base, session), session_dir(session)
+    if profile is None:
         return ""
-    stopped = stop(profile)
+    address, stopped = _recorded(profile)[0], stop(profile)
+    unsent, silent = 0, False
+    if (where / "worker.db").exists():
+        with contextlib.suppress(Exception):            # a store that cannot be read is kept as it is
+            old = Store(where)
+            unsent, silent = len(old.outbox()), old.said_off()
     made, n = time.strftime("before-%Y%m%d-%H%M%S"), 1
     while True:
         kept = where / (made if n == 1 else f"{made}-{n}")
@@ -258,18 +294,23 @@ def _keep_beside(base: str, session: str) -> str:
             break
         except FileExistsError:
             n += 1
-    # The profile is COPIED and then replaced whole by the join's own save, so there is one at every moment. The
-    # record of addresses goes, or the join would add to it.
-    shutil.copy2(where / "profile.json", kept / "profile.json")
-    with contextlib.suppress(FileNotFoundError):
-        os.replace(where / "routes.json", kept / "routes.json")
-    for old in sorted((p for p in where.glob("before-*") if p.is_dir()), key=lambda p: p.stat().st_mtime_ns)[:-KEPT]:
+    try:
+        _move_all(where, kept)
+    except OSError as exc:
+        with contextlib.suppress(OSError):
+            kept.rmdir()
+        raise HubError(f"nothing was saved: the membership in {where} could not be kept beside the new one ({exc})") from exc
+    if silent:
+        Store(where).stay_off()                         # the one setting that is carried: nobody is given a worker back
+    for old in sorted(filter(_is_kept, where.iterdir()), key=lambda p: p.stat().st_mtime_ns)[:-KEPT]:
         shutil.rmtree(old, ignore_errors=True)
-    return (f"A saved profile for this session, recorded at {_recorded(profile)[0]}, was kept in {kept}"
-            + (" and its listener was stopped" if stopped else "") + ". If the session moved here, nothing more is needed; "
+    waiting = f"{unsent} message{'' if unsent == 1 else 's'} not yet sent, " if unsent else ""
+    return (f"The membership you had in this session, saved from {address}, was kept in {kept}, with {waiting}its history "
+            "and its worker's settings" + ("; its listener was stopped" if stopped else "")
+            + ". Nothing of it was sent here. If the session moved here, nothing more is needed; "
             f"to get your old name back, ask the host to run `collab kick {shlex.quote(profile.name)}` and join again as "
-            f"that name. If this is NOT your session: `collab daemon stop`, move the files in that folder back to {where}, "
-            "and `collab daemon start`")
+            f"that name. If this is NOT your session: `collab daemon stop`, move everything in {where} but the `before-` folders "
+            f"away, move what is in {kept.name} there, and `collab daemon start`")
 
 
 def _hosted_there(client: HubClient) -> str:

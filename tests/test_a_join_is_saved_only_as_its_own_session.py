@@ -118,24 +118,69 @@ def _member(url="https://old.example", token="tok-mine"):
     return kept
 
 
-def test_a_members_profile_from_another_address_is_kept_beside_the_new_one(home, stranger):
-    """A tunnel that came back elsewhere, or a stranger: it replaced the old one without a word."""
+def test_a_membership_from_another_address_is_kept_whole_beside_the_new_one(home, stranger):
+    """A tunnel that came back elsewhere, or a stranger: it was replaced without a word. And with two files of it kept,
+    the rest stayed for the stranger's: its queue was sent there, its history went on with other events (round 20)."""
     old = _member()
-    files = {name: (old.dir / name).read_bytes() for name in ("profile.json", "routes.json")}
+    (old.dir / "inbox.db").write_bytes(b"history")
+    (old.dir / "watchers").mkdir()
+    (old.dir / "watchers" / "one").write_text("w")
+    files = _tree(old.dir)
     stranger.health = stranger.join = MINE
     profile, _, status = _join(stranger)
     (kept,) = old.dir.glob("before-*")
     assert SessionProfile.load(MINE).token == profile.token == "theirs"
-    assert {p.name: p.read_bytes() for p in kept.iterdir()} == files
+    assert _tree(kept) == files
+    assert not (old.dir / "inbox.db").exists() and not (old.dir / "watchers").exists()
     assert (kept.stat().st_mode & 0o777, (kept / "profile.json").stat().st_mode & 0o777) == (0o700, 0o600)
     said = status["join_notice"]
-    assert f"recorded at https://old.example, was kept in {kept}" in said and "collab kick ann" in said
-    assert "listener was stopped" not in said and f"back to {old.dir}" in said and "tok-mine" not in said
+    assert f"saved from https://old.example, was kept in {kept}" in said and "collab kick ann" in said
+    assert "listener was stopped" not in said and "not yet sent" not in said and "tok-mine" not in said
     # What it says is so: put back, it is the old one, and the stranger's address is none of its own.
-    for one in kept.iterdir():
-        one.replace(old.dir / one.name)
-    assert SessionProfile.load(MINE).token == "tok-mine"
+    _put_back(old.dir, kept)
+    assert _tree(old.dir) == files
     assert onboard._resume_token(stranger.url, "", "ann") == "" and onboard._resume_token("https://old.example", "", "ann") == "tok-mine"
+
+
+def _put_back(where, kept):
+    """By hand, as the notice says."""
+    away = where.parent.parent / "away"
+    away.mkdir()
+    for one in [p for p in where.iterdir() if not p.name.startswith("before-")]:
+        one.replace(away / one.name)
+    for one in list(kept.iterdir()):
+        one.replace(where / one.name)
+    kept.rmdir()
+
+
+def test_a_folder_that_cannot_be_moved_whole_is_left_as_it_was(home, stranger, monkeypatch):
+    old = _member()
+    (old.dir / "inbox.db").write_bytes(b"history")
+    files, real = _tree(old.dir), onboard.os.replace
+
+    def fails(source, to):
+        if str(source).endswith("routes.json") and "before-" in str(to):
+            raise PermissionError(13, "no")
+        return real(source, to)
+    monkeypatch.setattr(onboard.os, "replace", fails)
+    stranger.health = stranger.join = MINE
+    with pytest.raises(HubError, match="nothing was saved.*could not be kept beside"):
+        _join(stranger)
+    assert _tree(old.dir) == files
+
+
+@pytest.mark.parametrize("choice", ["off", "never set up", "on"])
+def test_a_worker_somebody_turned_off_stays_off(home, stranger, monkeypatch, choice):
+    """Of its settings that one alone is carried: a new membership would have set one up, and it spends."""
+    from collab import worker
+    monkeypatch.delenv("COLLAB_NO_WORKER", raising=False)
+    monkeypatch.setattr(worker, "default_agent", lambda: "codex")
+    old = _member()
+    if choice != "never set up":
+        worker.Store(old.dir).configure({"agent": "codex", "model": "m", "scope": "talk", "enabled": choice == "on"})
+    stranger.health = stranger.join = MINE
+    _join(stranger)
+    assert worker.Store(old.dir).enabled() is (choice != "off")
 
 
 def test_the_newest_few_are_kept_and_none_is_written_over(home, stranger):
@@ -220,3 +265,92 @@ def test_what_a_join_has_to_say_is_printed(home, stranger, monkeypatch, capsys):
     assert cli.main(["join", f"{stranger.url}/#CODE", "--name", "ann", "--no-daemon"]) == 0
     said = capsys.readouterr()
     assert "was kept in" in said.out + said.err and "before-" in said.out + said.err
+
+
+class _Hub:
+    """A real hub of a store of its own; every one of them says it is `s_test`."""
+
+    def __init__(self, folder, events=0, port=0):
+        import uvicorn
+
+        from collab.server.app import create_app
+        from collab.server.store import Store
+        from collab.server.tunnel import free_port
+        self.port = port or free_port()
+        self.url = f"http://127.0.0.1:{self.port}"
+        self.store = Store(folder / "hub.db")
+        if not port:
+            self.store.add_invite("i" * 32)
+            self.host = self.store.add_participant("alice", "host-token", is_host=True)
+        self.app = create_app(store=self.store, session_id="s_test", host_name="alice", public_url=self.url)
+        self.server = uvicorn.Server(uvicorn.Config(self.app, host="127.0.0.1", port=self.port, log_level="error", access_log=False))
+        self.thread = threading.Thread(target=self.server.run, daemon=True)
+        self.thread.start()
+        while not self.server.started:
+            self.thread.join(0.02)
+        for n in range(events):
+            self.say(f"other {n}")
+
+    def say(self, text):
+        import httpx
+        r = httpx.post(f"{self.url}/ext/collab/v1/messages", json={"text": text}, timeout=20, headers={
+            "Authorization": "Bearer host-token", "Collab-Protocol-Major": "2", "Collab-Version": "2.0.0"})
+        assert r.status_code == 200, r.text
+
+    def texts(self):
+        return [r[0] for r in self.store._db.execute("SELECT payload FROM events")]
+
+    def close(self):
+        self.server.should_exit = True
+        self.thread.join(20)
+
+
+def _until(what, seconds=40):
+    import time
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        if what():
+            return
+        time.sleep(0.1)
+    raise AssertionError("it never came")
+
+
+def test_what_was_queued_for_our_hub_goes_to_no_other_and_put_back_it_hears_everything(home, tmp_path, monkeypatch):
+    """Two real hubs of one id, ours at a few events and the other at sixty, with real listeners. The queued private
+    message stood in the stranger's store; and put back, the listener was «live» at the stranger's place in the log and
+    got nothing (round 20)."""
+    from collab.client import daemon
+    from collab.client.inbox import Inbox
+    from collab.worker import Store as Worker
+    monkeypatch.setenv("COLLAB_NO_WORKER", "1")
+    ours, other = _Hub(tmp_path / "ours"), _Hub(tmp_path / "other", events=60)
+    hubs, profile = [ours, other], None
+    try:
+        profile, _, _ = onboard.join_session(f"{ours.url}/#{'i' * 32}", name="ann", start_daemon=False)
+        worker = Worker(profile.dir)
+        # On, and with COLLAB_NO_WORKER in the environment: what is queued is delivered, and no model is run.
+        worker.configure({"agent": "codex", "model": "m", "scope": "talk"})
+        worker.send("PRIVATE to my host", to="", room="general")
+        _, _, status = onboard.join_session(f"{other.url}/#{'i' * 32}", name="ann")
+        assert status["state"] == "live"
+        _until(lambda: Inbox(profile.dir).last_seq() >= 60)
+        daemon.stop(profile)
+        assert not [t for t in other.texts() if "PRIVATE" in t]
+        assert "1 message not yet sent" in status["join_notice"]
+
+        (kept,) = profile.dir.glob("before-*")
+        _put_back(profile.dir, kept)
+        ours.say("said while you were away")
+        back = SessionProfile.load("s_test")
+        assert onboard.ensure_daemon(back)["state"] == "live"
+        ours.say("said after you came back")
+        _until(lambda: [t for t in ours.texts() if "PRIVATE" in t])
+        inbox = Inbox(profile.dir)
+        _until(lambda: "said after you came back" in [e.text for e in inbox.after(0, 200)])
+        heard = [e.text for e in inbox.after(0, 200)]
+        assert "said while you were away" in heard and not [t for t in heard if t.startswith("other")]
+    finally:
+        if profile is not None:
+            daemon.stop(profile)
+        for hub in hubs:
+            hub.close()
