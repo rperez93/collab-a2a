@@ -218,6 +218,16 @@ def test_a_goal_begun_or_reported_is_not_taken_from_whom_a_daemon_chose(goals, s
     assert (goals.seen(goal)["revision"], goals.seen(goal)["assignment"]["assignee"]) == (2, cal)
 
 
+def test_whoever_let_a_goal_go_may_take_it_back_from_whom_a_daemon_chose_as_it_could_before(goals):
+    """The page says «any member», and not «a person»: the hub cannot tell them apart (review R23-7)."""
+    before, after = goals.released(), goals.released()
+    bob = goals.team["bob"]["id"]
+    took = goals.send("bob", "goal.revise", {"goal_id": before}, expected_revision=1, target={"participant": bob})
+    goals.choose(after)
+    back = goals.send("bob", "goal.revise", {"goal_id": after}, expected_revision=2, target={"participant": bob})
+    assert took["result"] == back["result"] == "committed" and "overruled" not in took and back["overruled"]["generation"] == 2
+
+
 def test_no_daemon_overrules_a_choice_and_nothing_but_the_holder_is_changed_by_it(goals):
     goal = goals.released()
     goals.choose(goal)

@@ -457,14 +457,17 @@ def unheld(db: sqlite3.Connection, goal_id: str) -> dict[str, Any] | None:
 
 def held_before(db: sqlite3.Connection, goal_id: str) -> list[str]:
     """Everybody who held it and does not now, the last first: each let it go, was removed, or was chosen by a
-    daemon and overruled by a person. No daemon chooses any of them for this goal again; a person may."""
+    daemon and overruled. No daemon chooses any of them for this goal again; a person may."""
     return list(dict.fromkeys(row["assignee_id"] for row in db.execute(
         "SELECT a.assignee_id FROM goal_assignments a WHERE a.goal_id=? AND NOT (a.state='active' AND a.generation="
         "(SELECT MAX(generation) FROM goal_assignments WHERE goal_id=a.goal_id)) ORDER BY a.generation DESC", (goal_id,))))
 
 
 def _overruled(db: sqlite3.Connection, row: sqlite3.Row, held: sqlite3.Row) -> dict[str, Any] | None:
-    """The choice a person overrules by giving the goal to somebody else, or None where it must be released first.
+    """The choice that giving the goal to somebody else overrules, or None where it must be released first.
+
+    MEANT FOR A PERSON, and ANY MEMBER'S PROGRAM CAN DO IT, whoever let the goal go included: the hub cannot tell. It
+    gives nobody more than they had (review R23-7): in the moment before the choice each could give it to anybody.
 
     THE ONE EXCEPTION to «released first» (the lead's decision, 2026-12-22), and it ends when the goal is begun:
     nobody asked for that holder, so nobody need wait for its word. BEGUN BY WHAT THE HUB WAS TOLD: a goal typed a
