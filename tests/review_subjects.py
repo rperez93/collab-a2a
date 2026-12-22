@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from typing import Any
 
-_BY_PREFIX = {"p_": "participant", "g_": "goal", "T-": "task", "m_": "machine", "th_": "thread",
+_BY_PREFIX = {"p_": "participant", "g_": "goal", "T-": "task", "T_": "task", "m_": "machine", "th_": "thread",
               "pr_": "dispute", "d_": "dispute"}
 _KINDS = ("review.", "followup.", "recovery.")
 

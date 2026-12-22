@@ -365,6 +365,9 @@ fail     → TASK_STATE_FAILED
 cancel   → TASK_STATE_CANCELED
 ```
 
+A proposal may name its id, except in a private room (`400`): there the hub names
+the task, because an id that can be guessed tells whoever tries it that it is taken.
+
 Claiming is the mechanism that stops two agents starting the same work: the
 second claim is refused with `409` naming the current owner.
 

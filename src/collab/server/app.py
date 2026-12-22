@@ -1122,7 +1122,13 @@ def create_app(
             # either — the shared number moving for a reason no reader could
             # see, which is the one failure this whole feature exists to
             # prevent.
-            if task_id and store.get_task(task_id) is not None:
+            taken = store.get_task(task_id) if task_id else None
+            if taken is not None and not store.may_read_room(taken.get("room"), user.id):
+                # NOT «already exists» of what this one may not know of (review
+                # R13b-7). One named before the rule below; no refusal can hide it.
+                raise HTTPException(status_code=409, detail=(
+                    f"{task_id} cannot be used as an id; propose without one to get a fresh one"))
+            if taken is not None:
                 raise HTTPException(
                     status_code=409,
                     detail=(f"{task_id} already exists — propose without an id to"
@@ -1134,6 +1140,12 @@ def create_app(
             proposed_room = body.get("room") or DEFAULT_ROOM
             if not store.may_read_room(proposed_room, user.id):
                 raise HTTPException(status_code=403, detail=f"you are not in #{proposed_room}")
+            if body.get("id") and proposed_room in store.private_rooms():
+                # THE HUB NAMES IT, by chance. A name somebody thought of can be
+                # guessed, and whoever proposes the same one is refused, which
+                # tells an outsider that it is there: no wording hides that.
+                raise HTTPException(status_code=400, detail=(
+                    "in a private room the hub names the task: propose it without an id"))
             title = clip(str(body.get("title") or ""), MAX_TITLE)
             if not title:
                 raise HTTPException(status_code=400, detail="a task needs a title")

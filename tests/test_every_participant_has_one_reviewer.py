@@ -280,20 +280,20 @@ def test_an_outsider_learns_nothing_of_a_private_rooms_task(team):
     made = team.client.post("/ext/collab/v1/rooms", headers=_h(team.people["bob"]["token"]),
                             json={"name": "secret", "private": True, "members": [team.first]})
     assert made.status_code == 200, made.text
-    assert _task(team, "bob", action="propose", id="T-1", title="x", room="secret").status_code == 200
-    assert _task(team, "bob", action="claim", id="T-1").status_code == 200
+    task = _task(team, "bob", action="propose", title="x", room="secret").json()["task"]["id"]
+    assert _task(team, "bob", action="claim", id=task).status_code == 200
     for named in ("far", team.first, "bob"):
-        hidden, none = (team.assign("far", named=named, subject=s) for s in ("T-1", "T-2"))
+        hidden, none = (team.assign("far", named=named, subject=s) for s in (task, "T_none"))
         assert hidden.status_code == none.status_code == 404
-        assert hidden.text.replace("T-1", "T-2") == none.text and team.id("bob") not in hidden.text
+        assert hidden.text.replace(task, "T_none") == none.text and team.id("bob") not in hidden.text
     # Nor by anything else that can be said about it.
     for op in ("review.finding", "review.resolve", "recovery.attempt", "followup.sent"):
         hidden, none = (team.send("far", _op(op, {"subject": s, "condition": "x", "evidence_revision": 1},
                                              **({"target": {"participant": team.id("bob")}}
-                                                if op == "followup.sent" else {}))) for s in ("T-1", "T-2"))
-        assert hidden.status_code == 404 and hidden.text.replace("T-1", "T-2") == none.text
-    # Nor by a member who reviews it: the operation would be told to the whole session (R10H-7).
-    _refused(team.assign(team.first, subject="T-1"), 409, "room_private")
+                                                if op == "followup.sent" else {}))) for s in (task, "T_none"))
+        assert hidden.status_code == 404 and hidden.text.replace(task, "T_none") == none.text
+    # An assignment is about whoever holds it, for a member too.
+    _refused(team.assign(team.first, subject=task), 409, "room_private")
     # Bob himself is reviewed as anybody is.
     assert _made(team.assign(team.first)) == ("assigned", 1, "local")
 

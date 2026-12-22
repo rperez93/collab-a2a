@@ -39,8 +39,8 @@ class World:
         self.post("ann", "/rooms", {"name": "secret", "private": True, "members": ["bob"]})
         self.first = self.say("ann", "friday", room="secret")
         self.seq = self.say("bob", "monday", room="secret")
-        for action in ("propose", "claim"):
-            self.post("bob", "/tasks", {"action": action, "id": "T-merger", "title": "merge them", "room": "secret"})
+        self.task = self.post("bob", "/tasks", {"action": "propose", "title": "merge them", "room": "secret"})["task"]["id"]
+        self.post("bob", "/tasks", {"action": "claim", "id": self.task})
 
     def post(self, who, path, body):
         r = self.client.post(f"{V1}{path}", headers=_h(self.tokens[who]), json=body)
@@ -83,7 +83,7 @@ class World:
         self.post("ann", "/rooms/members", {"room": "secret", "remove": [who]})
 
     def finding(self, **changed):
-        return {"subject": "T-merger", "condition": "no_evidence", "evidence_revision": self.seq,
+        return {"subject": self.task, "condition": "no_evidence", "evidence_revision": self.seq,
                 "note": "the merger is on friday", **changed}
 
     def dispute(self, **changed):
@@ -135,7 +135,8 @@ def _everything(world, who, *asked):
     return seen
 
 
-def _a_whole_review_and_a_whole_dispute(world, task="T-merger", seq=None):
+def _a_whole_review_and_a_whole_dispute(world, task=None, seq=None):
+    task = task or world.task
     world.send("ann", "review.finding", world.finding(subject=task))
     world.send("ann", "followup.sent", {k: v for k, v in world.finding(subject=task, question="friday?").items() if k != "note"},
                **world.ask("bob"))
@@ -160,7 +161,7 @@ def test_nobody_outside_can_tell_that_any_of_it_happened(world):
         assert list(_differences(before[who], after[who])) == [], who
         assert watched[who].empty(), f"{who}'s open feed heard of it"
         text = json.dumps(after[who])
-        assert "merger" not in text and dispute not in text
+        assert "merger" not in text and dispute not in text and world.task not in text
     assert watched["bob"].qsize() == 7, "and a member hears each of the seven"
     # The same in the open room is seen, so the comparison sees what there is to see.
     for action in ("propose", "claim"):
@@ -193,7 +194,7 @@ def test_an_outsider_is_told_what_somebody_is_told_of_what_does_not_exist(world,
     if kind == "review.assign":
         body = {"reviewer": world.ids["cal"], "roster_generation": world.get("cal", "/capabilities")["roster_rev"]}
     extra = world.ask("bob") if extra else {}
-    for real, none in (("T-merger", "T-nothing"), (dispute, "d_000000000000")):
+    for real, none in ((world.task, "T_000000000000"), (dispute, "d_000000000000")):
         said_of = [world.refused(404, "unknown_subject", "cal", kind, {**body, "subject": s}, **extra) for s in (real, none)]
         assert said_of[0].replace(real, none) == said_of[1]
     for op, more in (("decision.record", {"chosen": "x", "rationale": "y"}),
@@ -249,10 +250,23 @@ def test_no_kind_is_accepted_whose_place_nobody_has_thought_of():
                 allowed.body({field: "T-1"}, "body")
 
 
+def test_a_private_tasks_id_cannot_be_guessed_or_tried(world):
+    """Review R13b-7: whoever proposed a task under a private one's id was told that it exists."""
+    def propose(who, **more):
+        r = world.client.post(f"{V1}/tasks", headers=_h(world.tokens[who]), json={"action": "propose", "title": "x", **more})
+        return r.status_code, r.json().get("detail", "")
+    assert propose("ann", id="T-merger", room="secret") == (
+        400, "in a private room the hub names the task: propose it without an id")
+    assert propose("cal", id="T-merger")[0] == 200, "nothing was taken by it"
+    assert "already exists" in propose("ann", id=world.task)[1], "a member is told as ever"
+    status, said_of = propose("cal", id=world.task)
+    assert status == 409 and "exist" not in said_of
+
+
 def test_an_assignment_names_whoever_holds_the_task(world):
     world.reviewing("ann")
     text = world.refused(409, "room_private", "ann", "review.assign", {
-        "subject": "T-merger", "reviewer": world.ids["ann"], "roster_generation": world.get("ann", "/capabilities")["roster_rev"]})
+        "subject": world.task, "reviewer": world.ids["ann"], "roster_generation": world.get("ann", "/capabilities")["roster_rev"]})
     assert "name who holds the task" in text
 
 
