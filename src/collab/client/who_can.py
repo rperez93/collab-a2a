@@ -90,7 +90,7 @@ def candidates(roster: Any, capabilities: Any, skills: Any, goals: Iterable[Mapp
             open_goals=held.get(pid, 0),
             context_pct=stats.get("context_pct"), context_at=_stamp(stats.get("context_observed_at")),
             quotas=windows, account=_text(doc.get("account")),
-            quota_scope=_text(stats.get("quota_scope")) or "unknown"))
+            quota_scope=_text(stats.get("quota_scope")) or "unknown", automatic=doc.get("assign") != "off"))
     return out
 
 
@@ -166,6 +166,8 @@ def _facts(row: Row, now: float) -> str:
         bits.append(f"context {row.context_pct:.0f}%")
     if row.open_goals and not any(r.code == "busy" for r in row.reasons):
         bits.append(f"{row.open_goals} open goal{'' if row.open_goals == 1 else 's'} already")
+    if not row.automatic:
+        bits.append("no automatic choices")
     if row.until is not None:
         bits.append(f"returns {time.strftime('%H:%M', time.localtime(row.until))}")
     return " · ".join(bits)
@@ -191,7 +193,8 @@ def lines(choice: Choice, names: Mapping[str, str], notes: Iterable[str], *, ski
     if choice.unsure:
         out.append("perhaps: nothing known rules them out, and a figure is missing or old")
     for row in choice.unsure:
-        out.append(f"  {display_line(names.get(row.id, row.id))[:64]}  " + "; ".join(map(told, row.reasons)))
+        out.append(f"  {display_line(names.get(row.id, row.id))[:64]}  " + "; ".join(map(told, row.reasons))
+                   + ("" if row.automatic else " · no automatic choices"))
         out += [f"       and {told(warning)}" for warning in row.warnings]
     unsure = {row.id for row in choice.unsure}
     if len(choice.others) > len(unsure):
@@ -213,7 +216,7 @@ def document(choice: Choice, names: Mapping[str, str], notes: Iterable[str], **a
         return {"id": row.id, "name": names.get(row.id, row.id),
                 "reasons": [{"code": r.code, "group": scheduler.REASONS[r.code], "detail": r.detail} for r in row.reasons],
                 "warnings": [{"code": w.code, "detail": w.detail} for w in row.warnings],
-                "until": row.until, "quota_left": row.quota_left, "context_pct": row.context_pct, "open_goals": row.open_goals,
+                "until": row.until, "quota_left": row.quota_left, "context_pct": row.context_pct, "open_goals": row.open_goals, "automatic": row.automatic,
                 "shares_account_with": sorted(other.id for other in rows if other.account == row.account and other.id != row.id)}
     return {**asked, "ranked": [one(row) for row in choice.ranked], "others": [one(row) for row in choice.others],
             "unsure": [row.id for row in choice.unsure], "notes": list(notes)}

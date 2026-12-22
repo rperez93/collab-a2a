@@ -96,7 +96,9 @@ collab who-can review --repo billing --json
 Everybody in the session is listed: first those who could take work that needs
 the skill `review`, best first, then everybody else with every reason that
 applies and the figure or the age behind it. It only shows. Nothing is assigned
-or reserved, nobody is told and no model is called.
+or reserved, nobody is told and no model is called. «No automatic choices» beside a
+name says that its machine gives no daemon leave to choose it (`orchestration_assign
+off`); you may still give it a goal yourself.
 
 Somebody is ruled out by being away, holding as many open goals as the session
 lets one agent have (three, unless its policy says otherwise), without the skill,

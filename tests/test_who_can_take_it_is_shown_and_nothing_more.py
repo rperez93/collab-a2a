@@ -207,7 +207,7 @@ def test_the_command_prints_the_answer_and_changes_nothing(ready, monkeypatch, c
     code, out = _run(ready, monkeypatch, capsys, hub, json=True)
     shown = json.loads(out.out)
     assert code == 0 and len(shown["ranked"]) == 4 and len(shown["others"]) == 1 and shown["cost_pct"] == W.COST_PCT
-    assert set(shown["ranked"][0]) == {"id", "name", "reasons", "warnings", "until", "quota_left", "open_goals", "context_pct",
+    assert set(shown["ranked"][0]) == {"id", "name", "reasons", "warnings", "until", "quota_left", "open_goals", "automatic", "context_pct",
                                        "shares_account_with"}
     code, out = _run(ready, monkeypatch, capsys, hub)
     assert code == 0 and "who can take work needing «review»" in out.out
@@ -266,3 +266,13 @@ def test_the_command_is_reached_through_the_real_parser(ready, monkeypatch, caps
     assert {"ranked", "others"} <= set(answer)
     with pytest.raises(SystemExit):
         cli.build_parser().parse_args(["who-can"])               # a skill is required
+
+
+def test_a_machine_that_wants_no_automatic_choices_is_listed_with_that_word_and_not_ruled_out(ready):
+    """Whoever gives it a goal by hand may, and should know what its owner said."""
+    _publishes(ready, "bob", account="acc_bob", assign="off")
+    choice, rows, _ = _asked(ready)
+    assert rows["bob"].reasons == () and rows["bob"].automatic is False and rows["cal"].automatic is True
+    names = {row.id: name for name, row in rows.items()}
+    said = {line.split()[1]: line for line in W.lines(choice, names, [], skill="review", now=time.time()) if line[2:3].isdigit()}
+    assert said["bob"].endswith("no automatic choices") and "automatic" not in said["cal"]

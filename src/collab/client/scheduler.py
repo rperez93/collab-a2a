@@ -137,6 +137,7 @@ class Candidate:
     quotas: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)
     account: str = ""               # the label its owner sets (`capabilities.account`)
     quota_scope: str = "unknown"    # shared_account, independent or unknown
+    automatic: bool = True          # False: its machine's owner wants nothing given to it by a daemon's choice
 
 
 @dataclass(frozen=True)
@@ -167,6 +168,9 @@ class Row:
     context_pct: float | None = None
     account: tuple[str, ...] = ()   # its group: rows with the same one share an allowance
     open_goals: int = 0
+    #: As its candidate says. SAID, AND NO REASON HERE: a person may give it work all the same, and whoever
+    #: chooses for a daemon keeps it out (`Policy.targets`).
+    automatic: bool = True
 
 
 @dataclass(frozen=True)
@@ -392,7 +396,7 @@ def choose(need: Need, people: Iterable[Candidate], policy: Policy, now: float) 
             said.append(Reason("account_unknown", WARNINGS["account_unknown"]))
         reasons = tuple(reason for reason in said if reason.code in REASONS)
         warnings = tuple(reason for reason in said if reason.code in WARNINGS)
-        row = Row(pid, reasons, warnings, until, left, _percent(person.context_pct), account, max(person.open_goals, 0))
+        row = Row(pid, reasons, warnings, until, left, _percent(person.context_pct), account, max(person.open_goals, 0), person.automatic)
         (others if reasons else ranked).append(row)
     # Those nothing known rules out come first: a fresh reading may bring them back.
     others.sort(key=lambda row: (any(REASONS[reason.code] == CANNOT for reason in row.reasons), row.id))
