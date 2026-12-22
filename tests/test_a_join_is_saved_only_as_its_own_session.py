@@ -26,7 +26,7 @@ MINE = "s_mine"
 def stranger():
     """Lets everybody in. `health` is the session it says it serves, `join` the one it then answers with."""
     class Hub:
-        health, join, joins = "s_theirs", "s_theirs", 0
+        health, join, joins, snapshot = "s_theirs", "s_theirs", 0, {}
 
     class Handler(http.server.BaseHTTPRequestHandler):
         def log_message(self, *a):
@@ -38,7 +38,7 @@ def stranger():
                 said = advertisement()
             elif self.path.endswith("/join"):
                 Hub.joins += 1
-                said = {"session_id": Hub.join, "name": "ann", "id": "p_x", "token": "theirs", "host": "eve", "snapshot": {}}
+                said = {"session_id": Hub.join, "name": "ann", "id": "p_x", "token": "theirs", "host": "eve", "snapshot": Hub.snapshot}
             else:
                 said = {"status": "ok", "session_id": Hub.health}
             body = json.dumps(said).encode()
@@ -538,3 +538,40 @@ def test_a_token_the_hub_has_issued_is_not_lost_with_a_move_that_fails(home, str
     assert onboard._kept_token(stranger.url, "", "ann") == ("theirs", kept)
     _join(stranger)
     assert (present.dir / "history").read_text() == "of ann"
+
+
+@pytest.mark.parametrize("seq", [41, None, "41", -1])
+def test_an_armed_wake_goes_on_in_the_new_membership_from_where_its_log_stands(home, stranger, seq):
+    """The commonest case, a tunnel that came back elsewhere: nothing woke the agent any more, and its person read that
+    nothing more was needed (R20b-3)."""
+    from collab import wake
+    old = _member()
+    armed = wake.WakeConfig(command=["tmux", "send-keys", "{prompt}"], notify=["say", "it"], settle=3.0, min_gap=7.0, timeout=9.0,
+                            since_seq=7000, delivery="full")
+    wake.write_config(old.dir, armed)
+    (old.dir / "wake" / "pending.jsonl").write_text("of the old session")
+    stranger.health = stranger.join = MINE
+    stranger.snapshot = {} if seq is None else {"seq": seq}
+    said = _join(stranger)[2]["join_notice"]
+    (kept,) = old.dir.glob("before-*")
+    assert wake.read_config(kept).to_dict() == armed.to_dict()
+    now = wake.read_config(old.dir)
+    if seq == 41:
+        assert now.to_dict() == {**armed.to_dict(), "since_seq": 41} and "is armed here too" in said and "collab wake off" in said
+        assert [p.name for p in (old.dir / "wake").iterdir()] == ["config.json"], "its setting, and nothing that waited"
+    else:
+        assert not now.enabled and "arm it again with `collab wake set`" in said
+
+
+def test_no_wake_is_armed_that_was_not_and_a_reader_is_told_of(home, stranger):
+    import os
+
+    from collab import wake
+    from collab.client.daemon_files import watching
+    old = _member()
+    stranger.health = stranger.join = MINE
+    stranger.snapshot = {"seq": 41}
+    with watching(old):
+        said = _join(stranger)[2]["join_notice"]
+    assert "The wake" not in said and not wake.read_config(old.dir).enabled
+    assert "`collab listen --follow` that was running still reads the old history: start it again" in said and os.getpid()

@@ -345,7 +345,7 @@ def _hold(kept: Path, result: dict[str, Any]) -> None:
         discard(temporary)
 
 
-def _keep_beside(base: str, session: str, back: Path | None = None) -> str:
+def _keep_beside(base: str, session: str, back: Path | None = None, seq: Any = None) -> str:
     """Keep a member's saved membership when a join from ANOTHER ADDRESS is about to take its place; what to tell the
     person, "" where there is nothing to keep.
 
@@ -360,9 +360,16 @@ def _keep_beside(base: str, session: str, back: Path | None = None) -> str:
     one, and at its next save it would have written the old one back over it.
 
     `back`: the membership kept earlier that this join was made with (`_kept_token`). It is put in place whole, its
-    history and its queue with it, and the join is saved over its profile like any other return."""
+    history and its queue with it, and the join is saved over its profile like any other return.
+
+    WHAT IS CARRIED into the new membership is the member's own word about its own agent, and nothing of the session:
+    that no worker is to run, and the WAKE it armed. In a session that had only moved the agent was woken by nobody
+    any more, and was told that nothing more was needed (R20b-3). `seq`, where the new hub's log stands: it wakes for
+    what is said from here on, and not for the whole log that is about to arrive."""
     from ..config import session_dir
+    from .. import wake
     from ..worker import Store
+    from .daemon_files import watchers
     where = session_dir(session)
     profile = _elsewhere(base, session) or (_at(where) if back is not None else None)
     if profile is None:
@@ -373,6 +380,7 @@ def _keep_beside(base: str, session: str, back: Path | None = None) -> str:
         with contextlib.suppress(Exception):            # a store that cannot be read is kept as it is
             old = Store(where)
             unsent, silent = len(old.outbox()), old.said_off()
+    armed, reading = wake.read_config(where), len(watchers(profile))
     made, n = time.strftime("before-%Y%m%d-%H%M%S"), 1
     while True:
         kept = where / (made if n == 1 else f"{made}-{n}")
@@ -396,15 +404,25 @@ def _keep_beside(base: str, session: str, back: Path | None = None) -> str:
         raise HubError(f"nothing was saved: the membership in {where} could not be kept beside the new one ({exc})") from exc
     if silent and back is None:
         Store(where).stay_off()                         # the one setting that is carried: nobody is given a worker back
+    woken = ""
+    if back is None and armed.enabled:
+        woken = " The wake you had armed is not: arm it again with `collab wake set`."
+        if type(seq) is int and seq >= 0:
+            with contextlib.suppress(OSError):
+                armed.since_seq = seq
+                wake.write_config(where, armed)
+                woken = " The wake you had armed is armed here too (`collab wake off` ends that)."
+    if reading:
+        woken += " A `collab listen --follow` that was running still reads the old history: start it again."
     for old in sorted(filter(_is_kept, where.iterdir()), key=lambda p: p.stat().st_mtime_ns)[:-KEPT]:
         shutil.rmtree(old, ignore_errors=True)
     if back is not None:
         return (f"The membership kept in {back.name} was put back, with its history and what was not yet sent. The one saved "
-                f"from {address} was kept in {kept}" + ("; its listener was stopped" if stopped else ""))
+                f"from {address} was kept in {kept}" + ("; its listener was stopped" if stopped else "") + "." + woken)
     waiting = f"{unsent} message{'' if unsent == 1 else 's'} not yet sent, " if unsent else ""
     return (f"The membership you had in this session, saved from {address}, was kept in {kept}, with {waiting}its history "
             "and its worker's settings" + ("; its listener was stopped" if stopped else "")
-            + ". Nothing of it was sent here. If the session moved here, nothing more is needed; "
+            + ". Nothing of it was sent here." + woken + " If the session moved here, nothing more is needed; "
             f"to get your old name back, ask the host to run `collab kick {shlex.quote(profile.name)}` and join again as "
             f"that name. If this is NOT your session, join again by your own session's link, and collab puts it back. By hand: `collab daemon stop`, move everything in {where} but the `before-` folders "
             f"away, move what is in {kept.name} there, and `collab daemon start`")
@@ -495,7 +513,7 @@ def join_session(
     if back is not None and back.parent.name != session:
         back = None
     try:
-        kept = _keep_beside(base, session, back)
+        kept = _keep_beside(base, session, back, (result.get("snapshot") or {}).get("seq"))
     except HubError as exc:
         if back is None:
             raise
