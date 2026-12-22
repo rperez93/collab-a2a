@@ -295,7 +295,7 @@ def test_the_client_offers_its_own_saved_token_when_it_rejoins(tmp_path, monkeyp
     monkeypatch.setenv("COLLAB_HOME", str(tmp_path / "home"))
     mine = SessionProfile("s_one", "https://hub.example", "bob", "alice", "tok-bob", home=str(tmp_path / "home"))
     mine.save()
-    assert onboard._resume_tokens("bob") == {"s_one": "tok-bob"}
+    assert onboard._resume_tokens("bob") == {"s_one": ("tok-bob", "https://hub.example")}
     assert onboard._resume_tokens("carol") == {}
 
 

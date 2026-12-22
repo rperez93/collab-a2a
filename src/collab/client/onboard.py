@@ -130,13 +130,24 @@ def ensure_daemon(profile: SessionProfile, *, wait: bool = True,
     return wait_until_live(profile) if wait else read_status(profile)
 
 
-def _resume_tokens(name: str) -> dict[str, str]:
-    """This state's own guest tokens under `name`, by the session each belongs to.
+def _origin(url: str) -> tuple[str, str, int | None]:
+    """An address as what a connection is made to: scheme, host, port."""
+    from urllib.parse import urlsplit
+    parts = urlsplit(url if "://" in url else "//" + url)
+    try:
+        port = parts.port
+    except ValueError:
+        port = None
+    if port is None:
+        port = {"http": 80, "https": 443}.get(parts.scheme.lower())
+    return parts.scheme.lower(), (parts.hostname or "").lower(), port
 
-    BY SESSION, NEVER BY ADDRESS (review R6-5). A profile used to match when its
-    URL equalled the link's, and an address outlives its session: a reserved
-    domain or a reused port, joined again under the same name, handed the NEW
-    session's hub the OLD session's token in the /join body.
+
+def _resume_tokens(name: str) -> dict[str, tuple[str, str]]:
+    """This state's own guest tokens under `name`: session → (token, address).
+
+    The address is where that session was last joined, and is kept with the
+    token because the token may only go back THERE (see `_resume_proof`).
     """
     from ..config import session_dir
     try:
@@ -148,22 +159,42 @@ def _resume_tokens(name: str) -> dict[str, str]:
         profile = SessionProfile.load_from(path.parent)
         if (profile is not None and profile.token and profile.session_id
                 and profile.name == name and not profile.is_host):
-            found[profile.session_id] = profile.token
+            found[profile.session_id] = (profile.token, profile.url or "")
     return found
 
 
-def _resume_proof(client: HubClient, name: str) -> str:
+def _resume_proof(client: HubClient, name: str, *addresses: str) -> str:
     """The token that proves to THIS host's session that we are its `name`, or "".
 
     The hub hands an offline participant's row back only to whoever proves to be
-    them, and the token a previous join saved here is that proof. The host says
-    which session it answers for before any of them is chosen. Asked only when
-    there is one to send, so a first join costs nothing more. A hub that names
-    no session is given none; one that did not answer stops the join, because
-    going on without the proof ends in «the name belongs to a participant who is
-    offline» – said to that participant.
+    them, and the token a previous join saved here is that proof. It is a
+    credential, and what a host says of itself – which session it answers for –
+    is said without one. So BOTH must hold before it leaves:
+
+    * the host names the session the token belongs to. Matching by address
+      alone (as it was) handed the OLD session's token to a NEW session's hub
+      on a reused address (review R6-5);
+    * the address being joined is the one that token was saved for. Matching
+      by the named session alone (as R6-5's fix left it) handed it to ANY hub
+      that claimed the id: a stranger's hub, joined through its own link,
+      answered with the id of another session this person had joined under
+      the same name – an id the public agent card shows – and received that
+      session's bearer in the /join body (review R7C-1, run).
+
+    What this costs, on purpose: a session that has MOVED – a hub back on
+    another port, a new tunnel address – is joined without the proof, and the
+    hub then says the name belongs to a participant who is offline. That is
+    the honest answer until a host can prove itself to a client; the host's
+    human can free the name, or the guest joins under another.
+
+    Asked only when there is a token to send, so a first join costs nothing
+    more. A host that did not answer stops the join.
     """
     saved = _resume_tokens(name)
+    here = {_origin(address) for address in (*addresses, getattr(client, "base_url", "") or "")
+            if address}
+    saved = {session: token for session, (token, address) in saved.items()
+             if _origin(address) in here}
     if not saved:
         return ""
     client.check_host()
@@ -215,7 +246,8 @@ def join_session(
     wanted = resolve_name(name)
 
     with HubClient(base) as client:
-        result = client.join(invite, wanted, hello, resume_token=_resume_proof(client, wanted))
+        result = client.join(invite, wanted, hello,
+                             resume_token=_resume_proof(client, wanted, original))
     if hinted and result.get("session_id") != hinted["session_id"]:
         raise HubError("the join response belongs to a different session")
 

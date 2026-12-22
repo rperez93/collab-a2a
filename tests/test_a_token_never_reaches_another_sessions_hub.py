@@ -467,11 +467,11 @@ def test_a_join_whose_host_does_not_say_whose_it_is_sends_nothing(tmp_path, monk
     assert _joins(hub) == [] and hub.leaked() == [], hub.raw
 
 
-def test_the_session_the_token_belongs_to_is_given_it_on_any_address(tmp_path, old_port, monkeypatch):
-    """The other side: the proof still reaches its own session – at a new address too, which
-    matching by URL missed – and a name never used here asks no extra question."""
+def test_the_session_the_token_belongs_to_is_given_it_at_its_own_address(tmp_path, old_port, monkeypatch):
+    """The other side: the proof still reaches its own session at the address it was saved
+    for, and a name never used here asks no extra question."""
     hub = old_port(identity=MINE, health=MINE)
-    _guest(tmp_path, monkeypatch, "https://an-older-address.example")
+    _guest(tmp_path, monkeypatch, hub.url)
     with pytest.raises(H.HubError):
         _join(hub.url)
     assert len(_joins(hub)) == 1 and hub.leaked() == _joins(hub)
@@ -481,6 +481,32 @@ def test_the_session_the_token_belongs_to_is_given_it_on_any_address(tmp_path, o
         onboard.join_session(f"{hub.url}/#inv_{'k' * 24}", name="new", start_daemon=False)
     asked = [r.split(b"\r\n")[0] for r in hub.raw[before:]]
     assert not any(b"/identity" in r for r in asked) and len(hub.leaked()) == 1, asked
+
+
+def test_a_strangers_hub_that_claims_our_sessions_id_is_not_given_its_token(tmp_path, old_port, monkeypatch):
+    """Review R7C-1, a regression of the R6-5 fix. Chosen by the session a host NAMES, the
+    token went to any hub that named it: a stranger's, joined through its own link, answering
+    /identity with the id of a session this person had joined under the same name – an id the
+    public agent card shows. What a host says of itself is said without credentials; the
+    token goes back only to the address it was saved for. The join itself still goes, with no
+    proof, and no question is even asked of a hub we hold nothing for."""
+    hub = old_port(identity=MINE, health=MINE)              # a stranger, claiming to be MINE
+    _guest(tmp_path, monkeypatch, "https://where-mine-really-is.example")
+    with pytest.raises(H.HubError):
+        _join(hub.url)
+    assert len(_joins(hub)) == 1, "the join itself must still go"
+    assert hub.leaked() == [], hub.leaked()
+    assert not any(b"/identity" in r.split(b"\r\n")[0] for r in hub.raw)
+
+
+def test_the_address_is_compared_as_what_is_connected_to():
+    from collab.client.onboard import _origin
+    assert _origin("HTTP://Example.TEST/") == _origin("http://example.test:80/s/x?y#z")
+    assert _origin("https://example.test") == _origin("https://example.test:443/")
+    assert _origin("http://example.test") != _origin("https://example.test")
+    assert _origin("http://127.0.0.1:8001") != _origin("http://127.0.0.1:8002")
+    assert _origin("http://a.test:notaport/") == ("http", "a.test", 80)
+    assert _origin("") != _origin("http://127.0.0.1:1")
 
 
 def test_a_guest_who_comes_back_to_a_real_hub_is_the_same_participant(tmp_path, live_server, monkeypatch):
