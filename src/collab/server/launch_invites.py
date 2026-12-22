@@ -309,6 +309,28 @@ def host_marks(db: sqlite3.Connection) -> dict[str, dict[str, Any]]:
             for r in db.execute("SELECT * FROM launched_by_host")}
 
 
+def change_hands(db: sqlite3.Connection, host: str) -> int:
+    """The session has a new host: what the one before started is a guest's from here. How many rows that was.
+
+    Marked as the host's own, they could still verify the work of whoever is an ordinary member now, with a label
+    that names the host, and each brought in sixteen an hour of its own beside that member's (review R14-3). So they
+    become the marks every member's agents have. Those of the NEW host's party stay as they are, which is also the
+    stricter way: agents it brought in as a guest go on being refused its work."""
+    from ..parties import party
+    have = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    if not {"launched", "launched_by_host"} <= have:
+        return 0                                             # a copy of a session from an earlier build
+    on = {one: {"on": executor} for table in ("launched_by_host", "launched")
+          for one, executor in db.execute(f"SELECT participant_id, executor_id FROM {table}")}
+    moved = [one for (one,) in db.execute("SELECT participant_id FROM launched_by_host") if party(on, one) != host]
+    for one in moved:
+        db.execute("INSERT OR IGNORE INTO launched SELECT m.participant_id, m.op_id, m.asked_by, m.executor_id,"
+                   " COALESCE(o.machine_id, ''), m.at FROM launched_by_host m LEFT JOIN operations o ON o.op_id=m.op_id"
+                   " WHERE m.participant_id=?", (one,))
+        db.execute("DELETE FROM launched_by_host WHERE participant_id=?", (one,))
+    return len(moved)
+
+
 def shown(store) -> dict[str, dict[str, Any]]:
     """Every mark there is, for the roster."""
     with store._lock:

@@ -385,7 +385,9 @@ keep that from becoming «a teammate can run a command on my computer»:
   review the work of the host and of each other. What they settle is labelled
   «same machine's agent» where the result is shown. The host's machine holds
   the session's database, so a refusal would protect nobody from a dishonest
-  host; the label tells everybody else what such a check was worth.
+  host; the label tells everybody else what such a check was worth. When the
+  session is handed to another host, the agents of the one before become an
+  ordinary member's: refused that member's work, and counted against its limit.
 - **A name is somebody's words.** The hub takes any 64 visible characters for a
   participant's name. In a line that Collab itself makes for an agent a name
   stands in quotation marks, which nothing in the name can close, so what is

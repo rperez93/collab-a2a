@@ -1357,6 +1357,46 @@ def test_a_yes_to_one_launch_ends_with_the_host_and_the_machines_permission_does
     assert (left["mode"], left["machine"], left["approved"]) == ("ask", NAMES["cal"], {})
 
 
+def test_the_former_hosts_agents_are_an_ordinary_members_from_there(world):
+    """Marked as the host's own they went on verifying the work of whoever is a guest now, under the host's label, and
+    each brought in sixteen an hour beside that member's own (R14-3)."""
+    from collab.parties import independent
+    from collab.server import launch_invites
+    alice, cal, now = world.ids["alice"], world.ids["cal"], time.time()
+    ids = {n: world.store.add_participant(n, f"{n}-token", meta={"orchestration": 1}).id for n in ("h1", "h2", "g1")}
+    with world.store._lock:
+        db = world.store._db
+        for one, on in (("h1", alice), ("h2", ids["h1"])):      # the second was started by the first
+            db.execute("INSERT INTO launched_by_host VALUES (?,?,?,?,?)", (ids[one], f"op_{one}", on, on, now))
+        db.execute("INSERT INTO launched VALUES (?,'op_g1',?,?,?,?)", (ids["g1"], cal, cal, NAMES["cal"], now))
+        db.commit()
+        assert launch_invites.within_the_host(db, ids["h1"], {alice})
+    world.standby()
+    assert world.run("alice", "handoff", "bob") == 0
+    db = sqlite3.connect(world.bob.dir / "hub.db")
+    db.row_factory = sqlite3.Row
+    marks, own = launch_invites.marks(db), launch_invites.host_marks(db)
+    entered = {n: launch_invites._entered(db, who, now - 60) for n, who in (("alice", alice), ("h2", ids["h2"]), ("cal", cal))}
+    db.close()
+    assert own == {} and {one: marks[one]["party"] for one in marks} == {ids["h1"]: alice, ids["h2"]: alice, ids["g1"]: cal}
+    assert marks[ids["h2"]]["by"] == ids["h1"] and marks[ids["h2"]]["op"] == "op_h2"
+    assert not independent(marks, ids["h1"], alice) and not independent(marks, ids["h1"], ids["h2"])
+    assert independent(marks, ids["h1"], world.ids["bob"]), "and of the host there is now they are apart"
+    assert entered == {"alice": 2, "h2": 2, "cal": 1}, "one limit for all of them, and no longer none"
+    _until(lambda: _try(lambda: world.ask("cal", "GET", "/health", base=world.new).status_code) == 200)
+    shown = {p["name"]: p.get("launched") for p in world.ask("cal", "GET", "/participants", base=world.new).json()["participants"]}
+    assert shown["h1"] == {"op": "op_h1", "by": alice, "on": alice, "party": alice, "asked": [alice]}
+
+
+@pytest.mark.parametrize("tables", [(), ("launched",)])
+def test_a_copy_from_a_build_that_marked_nobody_changes_hands_all_the_same(tables):
+    from collab.server import launch_invites
+    db = sqlite3.connect(":memory:")
+    for table in tables:
+        db.execute(f"CREATE TABLE {table} (participant_id TEXT)")
+    assert launch_invites.change_hands(db, "p_new") == 0
+
+
 def test_strangers_learn_nothing_of_who_was_handed_the_session(world, monkeypatch):
     """R9-11. Whoever asks a host for its proof is shown the grants that led to it."""
     world.standby()

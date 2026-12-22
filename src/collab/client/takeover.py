@@ -271,6 +271,7 @@ def _adopt(copy: Path, doc: dict[str, Any], profile: Any) -> None:
         # NO LINK SHARED BEFORE OPENS THIS HOST: they lead to the old address.
         db.execute("DELETE FROM invites")
         launch_invites.close(db)
+        launch_invites.change_hands(db, profile.participant_id)
         db.execute("INSERT INTO invites (code_hash, created_at, expires_at, max_uses, uses) VALUES (?,?,?,?,0)",
                    (token_hash(doc["invite"]), now, now + INVITE_TTL, INVITE_MAX_USES))
         env = Envelope(kind=KIND_SYSTEM, sender="collab", room=DEFAULT_ROOM,
