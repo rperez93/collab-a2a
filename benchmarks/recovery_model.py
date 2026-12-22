@@ -14,8 +14,10 @@ each point of a write and of a handoff, a competing candidate, restoration.
                      with the next term; the larger term wins on reunion.
                      Here because it is what a first attempt looks like.
     handoff          planned handoff only (plan 4.11, flow 1): freeze, catch
-                     up, durably relinquish, one target-bound grant. Nothing
-                     is promoted on a timeout; a lost host means a pause.
+                     up, durably relinquish, one target-bound grant – each a
+                     step of its own, so a write, a crash or a split can fall
+                     between any two. Nothing is promoted on a timeout; a lost
+                     host means a pause.
     backup           one asynchronous copy; an operator promotes it when the
                      host is gone. The returning host is fenced only if it
                      can be reached.
@@ -23,7 +25,11 @@ each point of a write and of a handoff, a competing candidate, restoration.
                      acknowledged only when a majority holds it, a leader
                      chosen only by a majority that has seen its log.
 
-and, for the two designs that survive, with and without the dispatch claim:
+Two controls show the checks can see a fault: «blind» is the majority design
+with one voting rule removed, «nofreeze» the handoff without its freeze. Both
+must fail.
+
+And, for the two designs that survive, with and without the dispatch claim:
 an external action is executed only after a record «this term is about to
 run it» is itself durable under the design's own rule, and an action claimed
 but not recorded done is never run again – it is «uncertain» and a person or
@@ -80,6 +86,8 @@ class Node:
         self.voted: dict[int, int] = {}         # term -> candidate (majority)
         self.frozen = False                     # handoff: no new writes
         self.grant: tuple[int, int] | None = None   # handoff: (term, target)
+        # --- volatile: lost in a crash ---------------------------------------
+        self.checked = False                    # handoff: the checkpoint was verified
 
     def has(self, row: str) -> bool:
         return any(stored == row for _, stored in self.log)
@@ -91,7 +99,11 @@ class World:
         # (a voter no longer asks whether the candidate has seen its record).
         # It must fail, or the checks below see nothing.
         self.blind = design == "blind"
-        design = "majority" if self.blind else design
+        # «nofreeze» is the handoff's control: the same flow without its
+        # first step. It must lose acknowledged rows, or the freeze does
+        # nothing the model can see.
+        self.nofreeze = design == "nofreeze"
+        design = "majority" if self.blind else "handoff" if self.nofreeze else design
         self.design, self.claim = design, claim
         self.elections = self.handoffs = 0
         self.rng = random.Random(seed)
@@ -252,7 +264,14 @@ class World:
         self.say(f"operator promotes {node.id} to term {node.term}")
 
     def handoff(self) -> None:
-        """Flow 1, one step at a time; a crash or a split may fall between any two."""
+        """Flow 1, ONE STEP PER EVENT: freeze, checkpoint, relinquish, grant.
+
+        A step per event, so that a write, a crash or a split really can fall
+        between any two. They used to run inside one event, and then no write
+        ever met a frozen host: removing the freeze changed nothing in 5,000
+        schedules, so the row's zeros said nothing about it (review R7H-8).
+        The `nofreeze` control below is the same flow without the first step.
+        """
         if self.design != "handoff":
             return
         old = next((n for n in self.nodes[:2] if n.role in ("host", "relinquished")), None)
@@ -260,21 +279,24 @@ class World:
             return
         new = self.nodes[1 - old.id]
         if old.role == "host":
-            if not self.reach(old, new):
-                return                           # preflight fails: nothing changes
-            old.frozen = True
-            self.say(f"handoff: {old.id} freezes")
-            if self.crashes_here(old, "frozen, before the final checkpoint"):
-                return
-            new.log = list(old.log)
-            if self.crashes_here(old, "checkpoint sent, before relinquishing"):
-                return
-            if new.log != old.log or not self.reach(old, new):
-                return
-            old.role, old.grant = "relinquished", (old.term + 1, new.id)   # one durable write
-            self.say(f"handoff: {old.id} relinquishes; grant for term {old.term + 1}")
-            if self.crashes_here(old, "relinquished, before the grant is delivered"):
-                return
+            if not old.frozen and not self.nofreeze:
+                if not self.reach(old, new):
+                    return                       # preflight fails: nothing changes
+                old.frozen, old.checked = True, False
+                self.say(f"handoff: {old.id} freezes")
+            elif not old.checked:
+                if not self.reach(old, new):
+                    return
+                new.log, old.checked = list(old.log), True     # the final checkpoint, verified
+                self.say(f"handoff: checkpoint of {len(old.log)} rows verified on {new.id}")
+            else:
+                # ONE durable write: the state and the grant together. It
+                # trusts the check made at the step before – which is only
+                # sound if nothing could be written since, and that is what
+                # the freeze is for.
+                old.role, old.grant, old.checked = "relinquished", (old.term + 1, new.id), False
+                self.say(f"handoff: {old.id} relinquishes; grant for term {old.term + 1}")
+            return
         if old.role == "relinquished" and self.reach(old, new) and new.role != "host":
             new.term, new.role, new.frozen = old.grant[0], "host", False
             old.role = "standby"                 # it has seen the grant consumed
@@ -286,6 +308,7 @@ class World:
             return
         node.alive = True
         self.say(f"restart of {node.id} as {node.role} (term {node.term})")
+        node.checked = False                    # what was verified before the crash is not
         if self.design == "handoff" and node.role == "host" and node.frozen:
             # Frozen without a relinquish record: no grant was ever written,
             # so none exists anywhere. The old authority resumes.
@@ -353,6 +376,10 @@ class World:
             for node in self.nodes[:2]:
                 if node.role == "relinquished":
                     self.handoff()
+                elif node.role == "host" and node.frozen:
+                    # A handoff left frozen and never relinquished is aborted:
+                    # no grant exists, the old authority resumes.
+                    node.frozen = node.checked = False
         else:
             # A leader left over from before the trouble finds out by trying
             # to write; then the machine with the latest record stands. A few
@@ -393,7 +420,7 @@ def run(design: str, claim: bool, seed: int, steps: int, trace: bool = False) ->
 
 DESIGNS = (("timeout", False), ("timeout", True), ("backup", False), ("backup", True),
            ("handoff", False), ("handoff", True), ("majority", False), ("majority", True),
-           ("blind", True))
+           ("blind", True), ("nofreeze", True))
 PROPERTIES = ("one history", "nothing lost", "nothing twice")
 
 

@@ -122,11 +122,12 @@ in every mode.
 
 Three things follow, and the design must be read against them:
 
-- **A write that waits for a copy costs one round trip plus the copy's own
-  commit** – 4 to 17 ms above the link's delay. Over a tunnel of 80 ms that is
-  about ten writes a second from one writer, against 447 with no copy.
-- **A copy that is not waited for costs under a millisecond, and protects only
-  what has arrived.** At the instant the last write returned, 12 to 28 rows had
+- **A write that waits for a copy costs one round trip plus two commits** – its
+  own and the copy's: 5 to 20 ms above the link's delay in the table. Over a
+  tunnel of 80 ms that is about ten writes a second from one writer, against
+  447 with no copy.
+- **A copy that is not waited for costs 0.4 to 0.7 ms at up to 80 ms of delay
+  (2.5 ms at 200), and protects only what has arrived.** At the instant the last write returned, 12 to 28 rows had
   not been acknowledged. That count is a reading taken at one moment; it is not
   a bound on what a failure would lose.
 - **Waiting for a majority hides a slow copy from the writer and not from the
@@ -144,8 +145,9 @@ hour at the default interval.
 Four ways for a session to outlive its host were put to the same test before
 any was built (`benchmarks/recovery_model.py`): a model of each one's rules,
 run over 5,000 seeded schedules of 60 events – splits of any shape, a timeout
-that fires whatever the host is doing, a crash at each point of a write and of
-a handoff, a restart with stale state, a competing candidate, restoration.
+that fires whatever the host is doing, a crash at each point of a write, a
+handoff whose four steps are four separate events with anything able to fall
+between them, a restart with stale state, a competing candidate, restoration.
 Three properties were checked on every schedule. A cell is the number of
 schedules that broke it.
 
@@ -156,10 +158,12 @@ schedules that broke it.
 | Planned handoff only – freeze, catch up, relinquish, one grant | 0 | 0 | 0 |
 | Three voting copies, majority commit, votes kept on disk | 0 | 0 | 0 |
 | *control: the same with one voting rule removed* | 527 | 523 | 27 |
+| *control: planned handoff without its freeze* | 75 | 185 | 20 |
 
-The last row is there to show the test can see a fault. Every row is with the
-claim described below; without it the two designs that hold still ran an
-action twice in 223 and 159 schedules.
+The two controls are there to show the test can see a fault: each is a design
+that holds with one of its rules taken out, and each fails. Every row is with
+the claim described below; without it the two designs that hold still ran an
+action twice in 143 and 159 schedules.
 
 **Chosen: planned handoff.** A host hands a session to an enrolled standby
 while both are reachable, and in no other way. If the host is lost, the
