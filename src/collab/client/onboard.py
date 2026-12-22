@@ -591,7 +591,7 @@ def _keep_beside(client: HubClient, session: str, back: Path | None = None, seq:
             "and its worker's settings" + ("; its listener was stopped" if stopped else "")
             + ". Nothing of it was sent here." + woken + " If the session moved here, nothing more is needed; "
             f"to get your old name back, ask the host to run `collab kick {shlex.quote(profile.name)}` and join again as "
-            f"that name. If this is NOT your session, join again by your own session's link, and collab puts it back. By hand: `collab daemon stop`, move everything in {where} but the `before-` folders "
+            f"that name. If this is NOT your session, join again by your own session's link under the same name, and collab puts it back. By hand: `collab daemon stop`, move everything in {where} but the `before-` folders "
             f"away, move what is in {kept.name} there, and `collab daemon start`")
 
 

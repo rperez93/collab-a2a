@@ -1023,11 +1023,14 @@ def test_a_session_kept_local_is_a_404_through_the_running_proxy_even_revived(
 
     try:
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            # WHAT THE COMMAND SAID, when it fails. This start failed once in a full
+            # run on a loaded machine (2026-12-22) and six times of six not alone, and
+            # its words were in `out`, shown to nobody: the failure could not be read.
             assert main(["host", "--no-daemon", "--no-update-check", "--name", "alice",
-                         "--no-tunnel"]) == 0
+                         "--no-tunnel"]) == 0, out.getvalue()[-3000:]
             local = hosted_sessions(hosting / ".collab")[0]
             assert main(["host", "--no-daemon", "--no-update-check", "--name", "bob",
-                         "--tunnel", "proxy", "--fresh"]) == 0
+                         "--tunnel", "proxy", "--fresh"]) == 0, out.getvalue()[-3000:]
         public = next(c for c in hosted_sessions(hosting / ".collab")
                       if c.session_id != local.session_id)
         assert status(public.session_id) == 200

@@ -107,6 +107,24 @@ automatically from the same state). Anyone else, even with a valid invite, is
 refused, so an invite cannot be used to take over an absent participant's
 history, direct messages or files. If you lost that state, join under a new name.
 
+The token is sent only to an address your state has on record for that session,
+or one that the session's host signs. So if the session came back at **an
+address you never had** and nothing signs it – a plain `http://` address, a hub
+from before 2.5 behind a new tunnel – your own name is refused there too: collab
+cannot prove that it is the same session. Join under another name, or ask the
+host to run `collab kick NAME` and join again; after a kick you are a new
+participant, and direct messages, files and held work addressed to the old one
+stay with it. `collab join` keeps your old membership whole in a folder beside
+the new one and says where; if the link was not your session's, join again by
+your session's own link, under the same name, and it is put back.
+
+If `collab join` stops because **a listener is running that it cannot prove is
+this session's**, it names the process and the pid file. LOOK FIRST at what
+that process is (`ps -p NUMBER -o args=`): `collab daemon stop --session ID`
+ends whatever process has that number. If it is a collab listener, stop it
+that way; if it is something else, remove the pid file and leave the process
+alone. Then join again.
+
 ## The hub rejected my token
 
 collab reports this when your token is no longer valid.
