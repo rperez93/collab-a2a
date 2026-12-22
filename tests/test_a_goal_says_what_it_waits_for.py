@@ -292,6 +292,47 @@ def test_a_part_is_whose_the_whole_is_and_not_whose_who_cut_it(goals):
     assert all([w["goal"] for w in p["waits_for"]] == [first] for p in parts), parts
 
 
+@pytest.mark.parametrize("limit", [3, 1])
+def test_a_strangers_goal_waits_for_a_bounded_number_of_the_partys(goals, limit):
+    """One stranger's goal takes long, and the party keeps its own coming: a second stranger's still waited after 25 of
+    them, though it was older than all but two (review R25-9). With ONE place it waits for the first stranger's."""
+    goals.policy(concurrent_goals_per_agent=limit)
+    brought_in(goals, "cal", "ann")
+
+    def give(who):
+        return goals.send(who, "goal.set", {"objective": "x"}, target={"participant": goals.team["cal"]["id"]})["goal_id"]
+
+    def begin(*those):
+        for goal in those:
+            if not goals.waits(goal):
+                goals.begun(goal, "cal")
+                begun.append(goal)
+    begun, long = [], give("bob")
+    begin(long)
+    ours = [give("ann") for _ in range(limit)]
+    begin(*ours)
+    stranger, passed = give("bob"), 0
+    while goals.waits(stranger) and passed < 8:
+        ours.append(give("ann"))
+        done = next(g for g in ours if g in begun)
+        ours.remove(done)
+        goals.report(done, "cal")
+        # THE STRANGER'S IS ASKED ABOUT LAST: whichever its daemon asks first, one of them is let go.
+        before = len(begun)
+        begin(*[g for g in ours if g not in begun], stranger)
+        passed += len([g for g in begun[before:] if g != stranger])
+        assert len([g for g in (long, stranger, *ours) if g in begun]) <= limit + 1, "more at once than was allowed before"
+    if limit == 1:
+        assert goals.waits(stranger) == [("holder_busy", long)], "behind the party's too"
+        goals.report(long, "cal")
+        assert goals.waits(stranger) == []
+        return
+    assert stranger in begun and passed <= 4, passed
+    # AND THE PARTY WAITS FOR NO STRANGER because of it: only behind its own.
+    late = give("ann")
+    assert all(one not in (long, stranger) for _, one in goals.waits(late))
+
+
 def test_a_number_that_went_down_keeps_the_partys_goal_from_nobody(goals):
     goals.policy(concurrent_goals_per_agent=3)
     brought_in(goals, "cal", "ann")

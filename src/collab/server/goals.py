@@ -671,6 +671,22 @@ def _own_party(db: sqlite3.Connection, who: str) -> Callable[[str], bool]:
     return lambda other: behind(launched, other) == mine
 
 
+#: How many of the holder's own party's goals may be begun before one that a stranger gave earlier has its turn. As many
+#: as an agent has places by default: one round of them.
+PASSED = 3
+
+
+#: Who set a goal `g`. A PART IS WHOSE THE WHOLE IS: whoever cut it wrote the parts, and that is as a rule the holder itself.
+SET_BY = "COALESCE((SELECT w.author_id FROM goal_parts p JOIN goals w ON w.goal_id=p.parent WHERE p.goal_id=g.goal_id), g.author_id)"
+
+
+def _begun_by(db: sqlite3.Connection, who: str, own: Callable[[str], bool]) -> list[float]:
+    """When each goal of its own party that `who` ever began was begun."""
+    return [row["at"] for row in db.execute(
+        f"SELECT {SET_BY} AS author_id, MIN(b.at) AS at FROM goal_assignments a JOIN goal_begun b ON b.goal_id=a.goal_id AND b.generation=a.generation"
+        " JOIN goals g ON g.goal_id=a.goal_id WHERE a.assignee_id=? GROUP BY a.goal_id", (who,)) if own(row["author_id"])]
+
+
 def _turns(db: sqlite3.Connection, who: str, kept: dict[str, Any] | None = None
            ) -> tuple[list[tuple[str, str]], dict[str, list[dict[str, str]]]]:
     """(the holder's open goals in order, each with its standing; what each that waits for a place waits for).
@@ -683,6 +699,11 @@ def _turns(db: sqlite3.Connection, who: str, kept: dict[str, Any] | None = None
     past the number, and one at a time: a second waits behind it. Keeping a place free instead would have made two of
     the owner's three wherever agents were joined by hand, which to the hub are all strangers.
 
+    AND A STRANGER'S GOAL WAITS FOR A BOUNDED NUMBER OF THE PARTY'S (review R25-9): with one stranger's goal in progress
+    for long the party's took every place that came free, and an older one of another stranger still waited after 25 of
+    them. Once `PASSED` of the party's were begun since it was given, it has the next turn at the ONE place past the
+    number, unless strangers have as many goals open as the number itself. The party then waits behind its own alone, as ever.
+
     A GOAL IN PARTS TAKES NO PLACE IF ITS HOLDER CUT IT, who says by that that others do it. Cut by whoever handled its
     request it goes on taking its place, as if it were whole: twelve goals were put before one agent that way, none
     finished and none held (review R25-3). Whether it was begun when it was cut is not asked, since it is typed
@@ -693,9 +714,7 @@ def _turns(db: sqlite3.Connection, who: str, kept: dict[str, Any] | None = None
     limit, in_parts, own = max(_limit(db, "concurrent_goals_per_agent"), 1), goal_parts.split(db), None
     begun, given, held_back, setter, cut = [], [], [], {}, []
     for row in db.execute(
-        # A PART IS WHOSE THE WHOLE IS: whoever cut it wrote the parts, and that is as a rule the holder itself.
-        "SELECT g.goal_id, g.stage, g.record, COALESCE((SELECT w.author_id FROM goal_parts p JOIN goals w ON"
-        " w.goal_id=p.parent WHERE p.goal_id=g.goal_id), g.author_id) AS author_id, a.updated_at, (SELECT MIN(b.at) FROM goal_begun b"
+        f"SELECT g.goal_id, g.stage, g.record, {SET_BY} AS author_id, a.updated_at, (SELECT MIN(b.at) FROM goal_begun b"
         " WHERE b.goal_id=g.goal_id AND b.generation=a.generation) AS begun_at"
         " FROM goal_assignments a JOIN goals g ON g.goal_id=a.goal_id"
             " WHERE a.assignee_id=? AND a.state='active' AND g.state='active' ORDER BY a.updated_at, g.goal_id", (who,)):
@@ -712,7 +731,7 @@ def _turns(db: sqlite3.Connection, who: str, kept: dict[str, Any] | None = None
     begun.sort()
     everything, placed, waits = [g for _, g, stage in begun if stage not in LET_LIE], [], {}
     cut += [row["goal_id"] for row in given if row["goal_id"] in in_parts]
-    needed = goal_parts.needed(db, cut) if cut else set()
+    needed, since = goal_parts.needed(db, cut) if cut else set(), None
     for row in given:
         goal_id = row["goal_id"]
         taken, beside = everything, [g for g in everything if g not in cut]
@@ -723,8 +742,15 @@ def _turns(db: sqlite3.Connection, who: str, kept: dict[str, Any] | None = None
             ours = [g for g in taken if own(setter[g])]
             # PAST THE NUMBER BY ONE OF THESE already, or as many of them as the number allows: behind those. What
             # strangers have past it, begun before the number went down, is not held against the party.
-            if not own(setter[goal_id]) or len(ours) >= limit or min(len(taken) - limit, len(ours)) >= 1:
-                behind = (ours if own(setter[goal_id]) else taken)[:limit]
+            mine = own(setter[goal_id])
+            if not mine and len(taken) == limit and len(ours) > 0:
+                since = _begun_by(db, who, own) if since is None else since
+                if sum(at > row["updated_at"] for at in since) >= PASSED:
+                    everything.append(goal_id)
+                    placed.append(goal_id)
+                    continue
+            if not mine or len(ours) >= limit or min(len(taken) - limit, len(ours)) >= 1:
+                behind = (ours if mine else taken)[:limit]
                 waits[goal_id] = [{"goal": one, "why": "holder_busy", "holder": who} for one in behind]
                 held_back.append(row)
                 continue
