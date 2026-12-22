@@ -47,6 +47,15 @@ STEPS = (NOTHING, ASK, OFFER, HANDOFF, HUMAN)
 #: for a hub that does not say when it was asked.
 SEEN = "seen"
 
+#: Of a choice that the hub refuses because nobody switched that on, AS THE HUB KNOWS IT (`assigning_off`): when it
+#: was refused first, and when it was refused for the last time and is not made again. Neither is a step.
+REFUSED, NOT_TAKEN = "refused", "not_taken"
+
+#: How long such a choice is made again, counted by the hub's time from the first refusal. A machine's setting is
+#: published up to 15 s after it is made; this is four times that. ASKED OF A REFUSAL, not of a pass: passes are 60 s
+#: apart by default and up to 900, and a time that simply ran out would have run out before the second choice.
+REFUSED_FOR = 60.0
+
 #: How long a step is given before the next. The time a goal may be silent
 #: before it is called stalled, for the same reason: an answer is work too.
 WAIT = checkpoints.STALL_AFTER
@@ -80,6 +89,8 @@ WHY = {
     "paused": "the session is paused, and a goal given on is new work",
     "assigning_off": "a goal nobody holds is left to a person here",
     "hub_cannot": "this hub takes no choice made by a daemon",
+    "choice_refused": "the hub takes no choice from this machine, because neither the session's policy nor this machine's "
+                      "published setting has that switched on, or one of them has it off",
     "capacity_unknown": "the first choice's account is not known, and the policy says to ask",
     "reassigned_enough": "it changed hands as often as the policy allows",
 }
@@ -238,12 +249,13 @@ def next_step(finding: Finding, issue: Mapping[str, Any] | None, *, me: str, peo
     if HUMAN in done:
         return Step(NOTHING, "done")        # a person has it: nothing goes on behind their back
     last = max((at for at in done.values() if at is not None), default=None)
-    if last is not None and now - last < WAIT:
+    if last is not None and now - last < WAIT and NOT_TAKEN not in taken:
         return Step(NOTHING, "waiting", until=last + WAIT)
 
     absent = removed or people.get(about.holder, Person()).present is False
     escalate = policy.get("escalate") if isinstance(policy.get("escalate"), Mapping) else {}
-    instead = ""                            # why the steps before a person were passed over
+    # why the steps before a person were passed over
+    instead = "choice_refused" if NOT_TAKEN in taken else ""
     for step in steps:
         if step in done:
             continue
@@ -323,5 +335,5 @@ def _whom(finding: Finding, people: Mapping[str, Person]) -> str:
     return "" if one.removed or one.present is False else to
 
 
-__all__ = ["ASK", "HANDOFF", "HUMAN", "LADDER", "NOTHING", "OFFER", "Person", "SEEN", "SENTENCES", "STEPS", "Step",
-           "WAIT", "WHY", "issue_of", "ladder", "next_step"]
+__all__ = ["ASK", "HANDOFF", "HUMAN", "LADDER", "NOTHING", "NOT_TAKEN", "OFFER", "Person", "REFUSED",
+           "REFUSED_FOR", "SEEN", "SENTENCES", "STEPS", "Step", "WAIT", "WHY", "issue_of", "ladder", "next_step"]

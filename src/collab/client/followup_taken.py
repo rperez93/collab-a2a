@@ -26,7 +26,7 @@ import os
 from pathlib import Path
 from typing import Any, Iterable, Mapping
 
-from .followup import SEEN, STEPS, WAIT
+from .followup import HANDOFF, NOT_TAKEN, REFUSED, REFUSED_FOR, SEEN, STEPS, WAIT
 from .review_loop import MAX_FINDINGS, Finding
 
 FILE = "followups.json"
@@ -36,6 +36,9 @@ FILE = "followups.json"
 #: rewritten at each step stays under 100 KiB (the test has the figure).
 MAX_ROWS = 4 * MAX_FINDINGS
 MAX_BYTES = 1024 * 1024
+
+#: What a row may hold a time for.
+MARKS = (*STEPS, SEEN, REFUSED, NOT_TAKEN)
 
 
 def _key(kind: str, subject_kind: str, subject: str, condition: str) -> str:
@@ -58,7 +61,7 @@ class Taken:
                 if (len(self._rows) < MAX_ROWS and isinstance(row, dict) and type(row.get("evidence")) is int
                         and isinstance(row.get("steps"), dict)):
                     steps = {s: float(at) for s, at in row["steps"].items()
-                             if s in (*STEPS, SEEN) and type(at) in (int, float) and abs(at) < 1e12}
+                             if s in MARKS and type(at) in (int, float) and abs(at) < 1e12}
                     self._rows[key] = {"evidence": row["evidence"], "steps": steps}
 
     def of(self, finding: Finding) -> Mapping[str, float]:
@@ -68,10 +71,30 @@ class Taken:
 
     def take(self, finding: Finding, step: str, now: float) -> bool:
         """Remember a step, BEFORE it is sent. False: do not send it."""
-        if step not in (*STEPS, SEEN):
+        if step not in MARKS:
             raise ValueError(f"not a step: {step!r}")
+        return self._keep(finding, {**self.of(finding), step: now})
+
+    def refused(self, finding: Finding) -> bool:
+        """The hub took no choice from this machine. True: the choice is taken back, and the next pass makes it again.
+
+        FROM THE FIRST REFUSAL, which is kept with the steps: a daemon started again does not begin the time again.
+        Once that has passed the choice stays, marked as not taken, and a person is due at once. A first refusal later
+        than this choice is from a hub whose clock went back, and counts as long ago: it would hold the goal until then."""
+        steps = dict(self.of(finding))
+        now = steps.get(HANDOFF)
+        if now is None:
+            return False                    # no choice is remembered: there is none to take back
+        first = steps.setdefault(REFUSED, now)
+        again = 0 <= now - first < REFUSED_FOR
+        if again:
+            steps.pop(HANDOFF, None)
+        else:
+            steps[NOT_TAKEN] = now
+        return self._keep(finding, steps) and again
+
+    def _keep(self, finding: Finding, steps: dict[str, float]) -> bool:
         key = _key(finding.kind, finding.subject_kind, finding.subject, finding.condition)
-        steps = {**self.of(finding), step: now}
         if key not in self._rows and len(self._rows) >= MAX_ROWS:
             return False
         rows = {**self._rows, key: {"evidence": finding.evidence_revision, "steps": steps}}

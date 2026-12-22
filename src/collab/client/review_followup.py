@@ -33,7 +33,7 @@ from typing import Any, Callable, Mapping
 
 from .. import diagnostics
 from . import followup
-from .followup import ASK, HANDOFF, HUMAN, NOTHING, OFFER, SEEN, Person, Step, issue_of, next_step
+from .followup import ASK, HANDOFF, HUMAN, NOT_TAKEN, NOTHING, OFFER, SEEN, Person, Step, issue_of, next_step
 from .followup_taken import Taken
 from .review_loop import Finding
 from .review_sender import GOAL_MOVED, ReviewSender, adopted
@@ -171,6 +171,11 @@ class FollowUps:
                 continue                    # before it is remembered: the next pass asks
             if self.taken.take(finding, step.do, float(served)):
                 moved += self._do(finding, step, float(served), self._able(finding, asked, float(served), step, policy))
+            if step.do == HANDOFF and NOT_TAKEN in self.taken.of(finding):
+                # REFUSED FOR THE LAST TIME. The person hears it now: the next pass can be fifteen minutes away.
+                step = self._step(finding, row, policy, asked, float(served))
+                if step.do == HUMAN and self.taken.take(finding, HUMAN, float(served)):
+                    self._do(finding, step, float(served), self._able(finding, asked, float(served), step, policy))
         return moved
 
     def _adopt(self, issues: list[dict[str, Any]]) -> None:
@@ -242,6 +247,11 @@ class FollowUps:
             logger.warning("the choice of who has %s next was not sent (%s)", finding.subject, type(exc).__name__)
             return []
         logger.info("%s: chosen for %s (%s)", step.to, finding.subject, outcome.get("code") or outcome.get("state"))
+        if outcome.get("code") == "assigning_off":
+            # NOT SWITCHED ON AS THE HUB KNOWS IT, and it goes by what this machine PUBLISHED. Left as the one choice this
+            # goal gets, whoever had just switched it on waited fifteen minutes and was then told no reason.
+            self.taken.refused(finding)
+            return []
         return [finding.subject]
 
     # -- who could take it -----------------------------------------------------------------
