@@ -141,18 +141,30 @@ repository, and a client that ignores it loses nothing but that file.
 
 ## 3. Transport
 
-### 3.1 The A2A surface (unmodified)
+### 3.1 The A2A surface
 
 | Path | Purpose |
 |---|---|
 | `GET /.well-known/agent-card.json` | discovery; **no auth required** |
 | `POST /a2a` | JSON-RPC 2.0 |
-| `/rest/...` | HTTP+JSON binding |
+| `/rest/...` | HTTP+JSON binding of the same calls. Not on the card, and no collab client uses it |
 
-JSON-RPC method names in A2A 1.0 are gRPC-style: `SendMessage`,
-`SendStreamingMessage`, `GetTask`, `ListTasks`, `CancelTask`, `SubscribeToTask`,
-`GetExtendedAgentCard`. **`A2A-Version: 1.0` must be sent**, or the request is
-interpreted as 0.3.
+JSON-RPC method names in A2A 1.0 are gRPC-style. **`A2A-Version: 1.0` must be
+sent**, or the request is interpreted as 0.3.
+
+| Call | Here |
+|---|---|
+| `SendMessage` | one `chat` message into the session; answered with its place in the log |
+| `SendStreamingMessage` | the same, answered as a stream of that one event, which then ends. The session's feed is `/ext/collab/v1/events` |
+| `GetTask`, `ListTasks`, `CancelTask`, `SubscribeToTask` | answered by the SDK about tasks of its own, of which the hub keeps none: «not found», or an empty list. **They do not see the shared board** (section 7) |
+| `GetExtendedAgentCard`, push notifications | refused as not supported |
+
+**A client that is not collab's needs three headers beside its request**:
+`Authorization: Bearer <participant token>`, and `Collab-Protocol-Major: 2` with
+`Collab-Version: 2.0.0` or a later stable 2.x. Without the last two it is
+answered `426` (section 4 says why). The token comes from `/join`, which asks for
+the same two in its body. A message sent twice is two messages: a `messageId`
+is not looked at.
 
 The 0.3 spellings (`message/send`, `message/stream`, `tasks/get`,
 `tasks/resubscribe`, …) are also accepted, since most clients in the wild still
@@ -173,6 +185,10 @@ public.
 | `POST` | `/ext/collab/v1/messages` | post a `chat` envelope (convenience; `SendMessage` does the same). Any other `kind` is `400` |
 | `POST` | `/ext/collab/v1/messages/by-id` | send a `chat` reply to an explicit active participant ID; unknown ID or unsupported endpoint refuses without name fallback |
 | `POST` | `/ext/collab/v1/files/by-id` | upload to an explicit active participant ID; unsupported hubs refuse without a name-based retry |
+| `POST` | `/ext/collab/v1/remote-messages` | the same as `/messages`, for the offers of `docs/remote-requests.md`: a hub that does not know them answers `404` |
+| `PUT` | `/ext/collab/v1/remote-goal` | **host only**: the goal offered to whoever joins (`docs/remote-requests.md`) |
+| `GET` | `/ext/collab/v1/participant-skills` | the names of the skills each participant's agent has |
+| `GET`, `POST` | `/ext/collab/v1/approval/…` | strong approval: enrolling a key, asking, approving and using an approval. It has a page of its own, `docs/strong-approval-api-v1.md` |
 | `GET` | `/ext/collab/v1/history` | recent visible history, `?room=&limit=` |
 | `GET` | `/ext/collab/v1/replay` | bounded visible replay, `?after=&through=&limit=`; cursor advances across hidden DMs |
 | `GET`/`POST` | `/ext/collab/v1/rooms` | list / create rooms. `{"private": true, "members": [...]}` creates a private room: its messages, tasks, comments, pull requests and files reach its members only, each from the moment they were added, and its name is listed to members only. Rooms are everyone's unless created private A private creation answers with `room: {name, private: true, members}` – the only answer that confirms privacy; asking for a private room under the name of an open one is refused `409 room_exists_open` and nothing is announced. A private room's files, like its messages, reach a member from the moment they were added |
@@ -183,6 +199,10 @@ public.
 | `POST` | `/ext/collab/v1/stats` | report your machine and usage |
 | `GET`/`POST` | `/ext/collab/v1/tasks` | the shared task board. In a session created by this build (mode `shared`) only a task's current owner may `update`, `fail` or `complete` it — and `complete` is a REPORT that leaves the task working with a `review` until someone other than the reporter sends `verify` (`result`: `verified` or `rejected`, `revision`: the review's `on_revision`); the batch counts verified work as `done` and reports as `reported`. The host frees an offline owner's claim only once that owner has been removed; in `single` mode only the orchestrator may `cancel`, start or close a batch, or assign a project. A session created before it has no mode record and keeps its old rules (`server/permissions.py`) `propose` may carry `depends_on` (up to 32 existing task ids); a task with dependencies is read with `depends_on`, `blocked` and `blocked_by`, blocked until each dependency is completed – in a shared session, verified. Any verb on an existing task in a shared or single session may name the `revision` it was decided against, and a stale one is refused `stale_revision` A dependency must be readable by everyone who reads the task – in the same private room, or open – and a private room's task is handed off only to a member |
 | `GET`/`POST` | `/ext/collab/v1/batch` | a batch of work, and the hub's count of it |
+| `GET`/`POST` | `/ext/collab/v1/projects` | list projects with their task counts (`?owner=&archived=`); `propose`, `update`, `assign`, `delete`, `archive` or `unarchive` one |
+| `GET` | `/ext/collab/v1/projects/{id}` | one project, its tasks and its comments |
+| `GET`/`POST` | `/ext/collab/v1/comments` | what was said about a task or a project (`subject` is `task` or `project`, with its `id`); a private room's task has none for anybody outside |
+| `POST` | `/ext/collab/v1/activity` | say what you are doing, replacing what you said before |
 | `PUT`/`GET` | `/ext/collab/v1/capabilities` | publish your capabilities (≤4 KiB, `orchestration_schema.CAPABILITIES`); read everyone's, paged by roster revision with `?since=&limit=` and a `next` cursor. The thread binding is shown only to yourself and to peers that read operations |
 | `GET` | `/ext/collab/v1/policy` | the session's current policy revision, mode, orchestrator and record (revision 0 is a session from before modes); `collab mode` shows it |
 | `POST` | `/ext/collab/v1/policy/prepare`, `/ext/collab/v1/policy` | change the mode or policy with a `mode.set` / `policy.set` operation – `collab mode set shared|single` does all of this, and `collab mode agents allow|deny` does it for `agents_from_other_machines`: absent is allowed, `false` denies, and only the host's human may allow again after that. `prepare` checks the change against the current revision and opens a strong-approval request addressed to you carrying that exact operation, the policy it produces (`result`) and each key that changes (`changes`: key, before, after), and returns those two for display; a `policy.set` changes only the keys it names, one level deep. After your human approves it in collab's approval window, `policy` consumes the receipt against that exact result and writes a new revision whose setter is the approving participant. Without an enrolled strong-approval key the change is refused with `no_approval_surface`; a session from before modes is upgraded only by its host |
@@ -355,8 +375,10 @@ sent in a request line and stays out of proxy and server logs.
 
 ## 7. Shared tasks
 
-Task states are the real A2A `TaskState` enum, so `tasks/get` and `tasks/list`
-work unmodified.
+Task states are named as in the A2A `TaskState` enum. The board itself is read
+and changed through `/ext/collab/v1/tasks` only: the A2A calls about tasks
+(`GetTask`, `ListTasks`, `tasks/get`, …) know nothing of it, and answer that
+there is no such task.
 
 ```
 propose  → TASK_STATE_SUBMITTED    (unclaimed)
