@@ -1173,20 +1173,30 @@ def test_a_file_only_the_host_has_is_not_offset_by_one_only_the_standby_has(worl
     assert all((world.bob.dir / "files" / i).exists() for i in (first, second))
 
 
-def test_a_standby_of_the_host_before_can_be_the_new_hosts(world, monkeypatch):
-    """R9-8. Its file still named the old host's keys, and every round with the new one was refused."""
+def test_a_standby_of_the_host_before_can_be_the_new_hosts(world):
+    """R9-8: its file still named the old host's keys, and every round with the new one was refused. And R9d-3: the
+    new one's sealing key is taken with that host's signature and not without."""
     world.standby(serve=False)
-    old, new = succession.host_key(world.host_dir), succession.new_signing_key()
+    old, new, other = succession.host_key(world.host_dir), succession.new_signing_key(), succession.new_signing_key()
     keys = standby.Keys(world.here)
     sealing, theirs = json.loads(keys.path.read_text())["host"], replica.new_key()[1]
-    assert keys.hosts(sealing, old[1], proved=old[1]) == sealing
-    for said, signing, proved in ((theirs, new[1], ""), (theirs, new[1], old[1]), (theirs, old[1], old[1]),
-                                  (theirs, new[1], succession.new_signing_key()[1])):
+
+    def signed(by, key=theirs, session="s_test"):
+        return succession.sign(by[0], "sealing", {"session": session, "key": key})
+    assert keys.hosts(sealing, old[1], "", "s_test", proved=old[1]) == sealing, "the known one, as ever"
+    for signing, signature, proved in ((new, signed(new), ""), (new, signed(new), old[1]), (new, signed(new), other[1]),
+                                       (new, "", new[1]), (new, signed(other), new[1]), (new, signed(old), new[1]),
+                                       (new, signed(new, sealing), new[1]), (new, signed(new, session="s_x"), new[1]),
+                                       (old, "", old[1]), (old, signed(new), old[1])):
         with pytest.raises(ReplicaError) as refusal:
-            keys.hosts(said, signing, proved=proved)
-        assert refusal.value.code == "host_key_changed", "claimed, and not proved to this member"
-    assert keys.hosts(theirs, new[1], proved=new[1]) == theirs
+            keys.hosts(theirs, signing[1], signature, "s_test", proved=proved)
+        assert refusal.value.code == "host_key_changed"
+    assert keys.hosts(theirs, new[1], signed(new), "s_test", proved=new[1]) == theirs
     assert keys.hosts(theirs, new[1]) == theirs, "and is the one known from then on"
+    keys.forget_host()
+    with pytest.raises(ReplicaError):
+        keys.hosts(theirs, new[1], "", "s_test")
+    assert keys.hosts(theirs, new[1], signed(new), "s_test") == theirs
 
 
 def test_nothing_of_an_ended_approval_reaches_the_new_host(world):

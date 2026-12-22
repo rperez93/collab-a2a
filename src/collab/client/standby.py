@@ -565,21 +565,23 @@ class Keys:
         (`host_term`), which moves only along a chain of grants. A machine that
         was the standby of the host before still had that one's keys here, and
         refused the new host for good, with no command to clear it (review
-        R9-8). Another key under the same host is refused as before."""
+        R9-8). Another key under the same host is refused as before.
+
+        A SEALING KEY THAT IS NEW HERE IS SIGNED, by the host it is said to be of,
+        the first time and after a change of host as much as after a loss: what
+        comes sealed with it is a whole session (review R9d-3)."""
         doc = self._read()
         known = (doc["host"], doc.get("host_signing")) if doc.get("host") else None
         if succession.key_bytes(said) is None or succession.key_bytes(signing) is None:
             raise ReplicaError("not_the_standby", "the hub does not count this machine as its standby")
-        if known and known[1] == signing and known[0] != said and succession.signed_by(
+        if known == (said, signing):
+            return said
+        # Known before: the same host, or one that proved it has the session now.
+        if (known and signing not in (known[1], proved)) or not succession.signed_by(
                 signing, "sealing", {"session": session, "key": said}, signature):
-            known = None
-        if known and known[1] != signing and signing == proved:
-            known = None                        # the session has another host, and it proved that
-        if known and known != (said, signing):
             raise ReplicaError("host_key_changed", "the host answers with another key than the one this "
                                                    "machine knows; compare the fingerprints with its owner")
-        if not known:
-            succession.write_private(self.path, {**doc, "host": said, "host_signing": signing})
+        succession.write_private(self.path, {**doc, "host": said, "host_signing": signing})
         return said
 
 
