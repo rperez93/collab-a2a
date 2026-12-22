@@ -521,6 +521,9 @@ AGENT_KEYS = frozenset({
     "attention_settle", "attention_gap",
     "task_auto_pickup", "task_pickup_idle_delay", "task_pickup_repeat",
     "delegation_max_children", "delegation_reserve_pct", "delegation_cost_per_child_pct",
+    # What this agent's user calls it as their orchestrator: one agent's, and
+    # read from its own file by `client/orchestrator_name`.
+    "orchestrator_name",
 })
 
 

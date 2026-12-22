@@ -104,3 +104,47 @@ def test_nothing_that_goes_to_the_hub_is_made_with_it():
     readers = {str(p.relative_to(root)) for p in root.rglob("*.py") if "orchestrator_name" in p.read_text(encoding="utf-8")}
     assert not [r for r in readers if r.startswith("server/") or r in (
         "client/capabilities.py", "client/hub_client.py", "client/operations.py", "telemetry.py", "activity.py")], readers
+
+
+# -- the commands a person types (wired in cli.py and launch_cli.py) -----------------------------
+
+def test_to_that_name_in_a_command_typed_here_reaches_the_orchestrator(me, ann):  # noqa: F811
+    """`collab send --to jarvis`: the name is turned into the participant's BEFORE it goes into a message, the
+    worker's queue or the hub's lookup, which know participants' names only. Without that, «no such participant»."""
+    from types import SimpleNamespace
+    from collab import cli
+    roster(me)
+    calls(ann, "jarvis")
+    for said, meant in (("jarvis", "ann"), ("Jarvis", "ann"), ("bob", "bob"), ("nobody", "nobody")):
+        args = SimpleNamespace(to=said)
+        cli._to_here(me, args)
+        assert args.to == meant, said
+    args = SimpleNamespace(to=None)
+    cli._to_here(me, args)
+    assert args.to is None, "a message to the room names nobody"
+    roster(me, p_new="jarvis")
+    args = SimpleNamespace(to="jarvis")
+    cli._to_here(me, args)
+    assert args.to == "jarvis", "a member who has the name is who is meant"
+
+
+def test_who_shows_the_users_word_with_the_real_name_beside_it(me, ann, capsys):  # noqa: F811
+    """«jarvis (ann)», never the word alone: the real name is what every command and every peer uses."""
+    from collab import cli
+    people = roster(me)
+    calls(ann, "jarvis")
+    cli._print_snapshot({"participants": [{**p, "online": True} for p in people]}, "helper", cli._own_names(me))
+    shown = capsys.readouterr().out
+    assert "jarvis (ann)" in shown and "bob" in shown and "jarvis (bob)" not in shown
+    cli._print_snapshot({"participants": [{**p, "online": True} for p in people]}, "helper")
+    assert "jarvis" not in capsys.readouterr().out, "without this machine's names the list is as it was"
+
+
+def test_the_setting_is_one_agents_own_and_is_in_the_registry(me):  # noqa: F811
+    """`collab config orchestrator_name` exists, belongs to an agent and not to the machine, and takes a name only."""
+    from collab import config, runtime_settings
+    assert O.SETTING in config.AGENT_KEYS and config.agent_scoped(O.SETTING)
+    [spec] = [s for s in runtime_settings.SPECS if s[0] == O.SETTING]
+    assert spec[1] == "" and spec[2]("jarvis") == "jarvis"
+    with pytest.raises(ValueError):
+        spec[2]("a\x07b")

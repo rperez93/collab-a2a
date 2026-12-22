@@ -122,6 +122,12 @@ def _refine(value):
         raise ValueError('expected off or first-pass')
     return value
 
+def _orchestrator_name(value):
+    # Imported when asked: the module loads `names` only, and this registry is
+    # read by commands that must start in milliseconds.
+    from .client import orchestrator_name
+    return orchestrator_name.parse(value)
+
 def _assign(value):
     if value not in ('session', 'off', 'running', 'start'):
         raise ValueError('expected session, off, running or start')
@@ -271,7 +277,12 @@ SPECS = (
  # lead's: a machine left at `session` follows a policy only as far as
  # CHOOSING among agents already here. Starting one opens a CLI on somebody's
  # subscription, and the host who writes the policy is not that somebody.
- ('orchestration_assign', 'session', _assign, "what this daemon does about a goal nobody holds: session (as the session's policy says, and then at most choosing among agents already here), off, running (choose among them), or start (not built yet: acts as running). Off until somebody switches it on: a session whose policy says nothing does nothing, and an off said by either the session or this machine beats any on. No policy ever starts an agent on a machine that did not say start here itself"),
+ ('orchestration_assign', 'session', _assign, "what this daemon does about a goal nobody holds: session (as the session's policy says, and then at most choosing among agents already here), off, running (choose among them), or start (not built yet: acts as running). Off until somebody switches it on: a session whose policy says nothing does nothing, and an off said by either the session or this machine beats any on. No policy ever starts an agent on a machine that did not say start here itself"), # WHAT THE USER CALLS THEIR ORCHESTRATOR (the owner's addition of 2026-12-22).
+ # A word of the user's own for one agent, kept in that agent's settings on this
+ # machine and NEVER SENT TO THE SESSION: no peer sees it, so none can claim it.
+ # Who the orchestrator IS stays decided by `who_speaks`; this only changes what
+ # it is called, here. A member who has the name is who is meant by it.
+ ('orchestrator_name', '', _orchestrator_name, 'what you call this agent when it is your orchestrator: your other agents on this machine and your own dashboard say it, and --to NAME reaches it here; never sent to the session; empty uses its participant name'),
 )
 
 def get(name):

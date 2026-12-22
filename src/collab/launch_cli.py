@@ -1100,6 +1100,15 @@ def cmd_start(args: Any, *, out: Callable[[str], None] = print) -> int:
     listening = hosttool.route(kind) or "collab listen"
     out(f"session {profile.session_id} · {'already running · ' if already else ''}you are {profile.name}"
         f"{' in slot ' + mine['slot'] if mine else ''} · listening via {listening}{brought}")
+    # WHAT ITS USER CALLS IT, so that it answers to the name. Said only where
+    # this machine's own files make it the user's orchestrator (`who_speaks`).
+    try:
+        from .client import orchestrator_name
+        from .protocol import scrub
+        if own := scrub(orchestrator_name.called(profile).get(profile.participant_id, "")):
+            notes = [*notes, f"your user calls you {own}"]
+    except Exception:                                         # noqa: BLE001 – a name never stops a start
+        pass
     for note in notes + ([f"{line}"] if plan.starting or brought else []):
         if note:
             out(f"  {note}")

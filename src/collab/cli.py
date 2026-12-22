@@ -481,7 +481,17 @@ def cmd_rules(args: argparse.Namespace) -> int:
     return 0
 
 
-def _print_snapshot(snapshot: dict[str, Any], me: str) -> None:
+def _own_names(profile) -> dict[str, str]:
+    """{participant id: what this machine's user calls it}; {} for none, or nothing readable."""
+    try:
+        from .client import orchestrator_name
+        return orchestrator_name.called(profile)
+    except Exception:                                         # noqa: BLE001 – a list of who is here never fails for this
+        return {}
+
+
+def _print_snapshot(snapshot: dict[str, Any], me: str, own: dict[str, str] | None = None) -> None:
+    from .client.orchestrator_name import beside
     from .parties import said as brought
 
     people = snapshot.get("participants", [])
@@ -495,7 +505,9 @@ def _print_snapshot(snapshot: dict[str, Any], me: str) -> None:
         # chosen by that participant and is about to be printed to this user's
         # terminal, so an escape sequence in any of them is scrubbed out before
         # it can rewrite the screen. See collab.protocol.scrub.
-        name = scrub(str(p.get("name") or ""))
+        # «jarvis (ann)»: the user's own word for their orchestrator, with the
+        # real name always beside it. Only on this machine; a peer never sees it.
+        name = beside(scrub(str(p.get("name") or "")), scrub((own or {}).get(p.get("id"), "")))
         mark = "*" if p["name"] == me else " "
         state = c("online", "32") if p.get("connected") else dim("offline")
         role = " (host)" if p.get("is_host") else ""
@@ -1682,7 +1694,7 @@ def cmd_join(args: argparse.Namespace) -> int:
         except HubError:
             pass
 
-    _print_snapshot(snapshot, profile.name)
+    _print_snapshot(snapshot, profile.name, _own_names(profile))
     from .task_pickup import join_offer
     if offer := join_offer(snapshot):
         print(offer)
@@ -1704,8 +1716,24 @@ def _current_stats(profile: SessionProfile) -> dict[str, Any]:
     return read_stats(profile)
 
 
+def _to_here(profile, args: argparse.Namespace) -> None:
+    """`--to jarvis`, where jarvis is what this user calls their orchestrator.
+
+    Resolved BEFORE the name goes anywhere: into the message, the worker's
+    queue or the hub's lookup, all of which know participants' names only. A
+    member who has that name is who is meant, and then nothing changes.
+    """
+    if getattr(args, "to", None):
+        try:
+            from .client import orchestrator_name
+            args.to = orchestrator_name.meant_here(profile, args.to)
+        except Exception:                                     # noqa: BLE001 – then it is a name like any other
+            pass
+
+
 def cmd_send(args: argparse.Namespace) -> int:
     profile = _require_own_profile(args)
+    _to_here(profile, args)
     text = " ".join(args.text).strip()
     if not text:
         fail("nothing to send")
@@ -2598,7 +2626,7 @@ def cmd_who(args: argparse.Namespace) -> int:
     if args.json:
         print(json.dumps(snapshot, indent=2))
         return 0
-    _print_snapshot(snapshot, profile.name)
+    _print_snapshot(snapshot, profile.name, _own_names(profile))
     print()
     return 0
 
@@ -4748,6 +4776,7 @@ def cmd_file(args: argparse.Namespace) -> int:
     # Sending is under our name, and fetching deletes the host's copy in it.
     profile = (_require_profile(args) if args.action == "list"
                else _require_own_profile(args))
+    _to_here(profile, args)
     try:
         with _client(profile) as client:
             if args.action == "send":
@@ -7547,6 +7576,18 @@ def _cmd_config(args: argparse.Namespace) -> int:
             print(dim("  collab config editor nano   choose vim, nvim, nano or a command with arguments"))
         return 0
 
+    if item.name == "orchestrator_name" and args.value:
+        # A MEMBER'S NAME IS NOT THE USER'S TO GIVE AWAY. It would not be used
+        # anyway – the member is who `--to NAME` means – so saying no here is
+        # the difference between a refusal and a setting that silently does
+        # nothing.
+        from .client import orchestrator_name
+        try:
+            if why := orchestrator_name.taken(orchestrator_name.parse(args.value), collab_home()):
+                fail(why)
+                return 1
+        except ValueError:
+            pass                    # not a name at all: the parse below says why
     try:
         item.write(item.parse(args.value))
         # An explicit set pins this agent's own value even when it equals
@@ -7772,6 +7813,7 @@ def cmd_worker(args: argparse.Namespace) -> int:
             ok("context queued for the collaboration worker")
         elif args.worker_action == "send":
             target_id = ""
+            _to_here(profile, args)
             if args.to:
                 with _client(profile) as client:
                     target_id = client.resolve_recipient(args.to)
