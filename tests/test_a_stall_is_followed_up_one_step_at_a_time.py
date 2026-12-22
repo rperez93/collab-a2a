@@ -29,9 +29,10 @@ FREE = Choice(ranked=(Row("liv"),), others=(Row("hal", (Reason("busy", "words of
 NOBODY = Choice(others=FREE.others)
 
 
-def goal(condition="no_evidence", *, evidence=7, holder="hal", generation=1):
+def goal(condition="no_evidence", *, evidence=7, holder="hal", generation=1, **about):
     kind = "recovery.attempt" if condition == "holder_unreachable" else "review.finding"
-    return Finding(kind, "g_1", "goal", condition, evidence, "local", About(holder=holder, generation=generation))
+    return Finding(kind, "g_1", "goal", condition, evidence, "local",
+                   About(**{"holder": holder, "generation": generation, "revision": 3, "choosable": True, **about}))
 
 
 def thread(condition=debate.UNANSWERED, **about):
@@ -156,6 +157,52 @@ def test_a_goal_nobody_holds_is_proposed_to_the_first_who_can_until_the_policy_s
         assert short(step(goal(condition), people=gone)) == ("handoff", "holder_removed", "liv"), condition
 
 
+def test_a_goal_let_go_is_left_to_a_person_for_two_minutes_and_not_spent_meanwhile():
+    """The hub refuses a choice made sooner; the one step would be gone, and nobody have the goal."""
+    let_go = goal("goal_unheld", holder="", released_at=NOW - 60)
+    waits = step(let_go)
+    assert short(waits) == ("nothing", "left_to_a_person", "") and waits.until == NOW + 60
+    assert short(step(let_go, now=NOW + 60)) == ("handoff", "unheld", "liv")
+    # A REMOVAL has no time on the goal: from when the hub first heard that nobody holds it.
+    gone, held = {**PEOPLE, "hal": Person(False, removed=True)}, goal()
+    assert short(step(held, issue(held, at=NOW - 60), people=gone))[1] == "left_to_a_person"
+    assert short(step(held, issue(held, at=NOW - 120), people=gone)) == ("handoff", "holder_removed", "liv")
+
+
+def test_a_released_goal_is_for_whoever_was_elected_and_not_for_its_former_holders_reviewer():
+    """The hub's issue names hal, who released it, and hal's reviewer. That one looks at hal and not at the
+    goal, the one elected said «not ours», and it lay there: no holder, no question and no line for a person."""
+    free = goal("goal_unheld", holder="")
+    theirs = issue(free, about="hal", reviewer="liv")
+    assert short(step(free, theirs)) == ("handoff", "unheld", "liv")
+    assert short(step(free, theirs, choice=NOBODY)) == ("human", "nobody_can", "")
+    assert short(step(free, {**theirs, "handler": "liv"}))[1] == "not_ours", "somebody raised it already"
+    assert short(step(goal(), issue(goal(), reviewer="liv")))[1] == "not_ours", "a held goal is its holder's reviewer's"
+
+
+def test_nobody_is_chosen_where_that_is_off_or_paused_or_the_hub_does_not_know_it():
+    free = goal("goal_unheld", holder="")
+    assert short(step(free, policy={**POLICY, "assign": "off"})) == ("human", "assigning_off", "")
+    assert short(step(free, policy={**POLICY, "paused": True})) == ("nothing", "paused", ""), "put to a person, and spent"
+    assert short(step(goal("goal_unheld", holder="", choosable=False))) == ("human", "hub_cannot", "")
+
+
+def test_whoever_let_it_go_is_passed_over_and_one_with_a_figure_missing_comes_after_everybody_known():
+    new, old = Row("new", (Reason("quota_unknown"),)), Row("old", (Reason("quota_stale"),))
+    both = Choice(ranked=(Row("liv"),), others=(new, old), unsure=(new, old))
+    small = {"escalate": {"on_unknown_capacity": "small_budget"}}
+    assert short(step(goal("goal_unheld", holder="", former=("x",)), choice=both)) == ("handoff", "unheld", "liv")
+    later = goal("goal_unheld", holder="", former=("liv",))
+    chosen = step(later, choice=both, policy=small)
+    assert (*short(chosen), chosen.chosen, chosen.among) == ("handoff", "unheld", "new", new, 2)
+    assert short(step(goal("goal_unheld", holder="", former=("liv", "new", "old")), choice=both, policy=small)) == (
+        "human", "nobody_can", "")
+    # THE OWNER'S QUESTION, and this one word: a person is asked where the policy says so.
+    assert short(step(later, choice=both)) == ("human", "capacity_unknown", "")
+    # Help is offered as before: by nobody of whom nothing is known.
+    assert short(step(goal(), choice=Choice(others=(new,), unsure=(new,)), policy=small, taken={"ask": NOW - WAIT}))[1] == "nobody_can"
+
+
 def test_one_that_cannot_be_reached_goes_to_a_person_with_the_schedulers_reasons():
     lost = goal("holder_unreachable")
     told = step(lost, people={**PEOPLE, "hal": Person(False)})
@@ -270,11 +317,11 @@ def test_a_goal_whose_holder_is_gone_is_raised_by_one_reviewer(gone):
     from collab import review_rule
     team = [review_rule.Member(n, "m1", True) for n in ("ann", "bob", "cal")]
     held = {"id": "g_1", "state": "active", "holder": "hal", "evidence_seq": 5, "updated_at": NOW - 9000,
-            "assignment": {"state": "active", "generation": 2, "assignee": "hal"}}
+            "unheld": None, "assignment": {"state": "active", "generation": 2, "assignee": "hal"}}
     known = {"removed": frozenset({"hal"})} if gone == review_loop.REMOVED else {}
     raised = [f for found in _by_each(team, held, **known).values() for f in found]
     assert len(raised) == 1 and raised[0].coverage == "unheld"
-    assert raised[0].about == About(holder="hal", gone=gone, generation=2)
+    assert raised[0].about == About(holder="hal", gone=gone, generation=2, choosable=True)
     # HANDED ON ONLY WHERE THE REMOVAL IS KNOWN, however long it is silent.
     due = [step(raised[0], people={"liv": PEOPLE["liv"]}, taken=taken)
            for taken in ({}, {"ask": NOW - 9 * WAIT}, {"ask": NOW - 9 * WAIT, "offer": NOW - 8 * WAIT})]

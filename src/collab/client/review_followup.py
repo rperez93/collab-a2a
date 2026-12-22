@@ -47,6 +47,20 @@ MAX_THREADS = 200
 LINES = 4
 
 
+#: Seconds a choice may wait for a hub that does not answer.
+CHOICE_TTL = 120
+
+
+def assign_here() -> str:
+    """This machine's own setting for goals nobody holds. A build whose settings do not know it leaves them
+    to a person: nobody could turn it off there."""
+    from ..runtime_settings import get
+    try:
+        return str(get("orchestration_assign"))
+    except (KeyError, ValueError):
+        return "off"
+
+
 class FollowUps:
     """`take` runs on the loop, `round` on the sender's thread, one at a time;
     what they share is replaced whole and never changed in place."""
@@ -59,6 +73,8 @@ class FollowUps:
         #: its findings, until a pass that reads the thread again.
         self._threads: "OrderedDict[str, tuple[Finding, ...]]" = OrderedDict()
         self._people: Mapping[str, Person] = {}
+        #: Who may be given a goal, as last read; None: nobody is known who may not.
+        self._targets: frozenset[str] | None = None
         self._pass = self._done = 0
         self._said: dict[tuple, str] = {}
         #: Why each went to a person, and who could take it: for `with_a_person`.
@@ -139,7 +155,7 @@ class FollowUps:
             if step.do == ASK and not self.sender.can_send(now()):
                 continue                    # before it is remembered: the next pass asks
             if self.taken.take(finding, step.do, float(served)):
-                moved += self._do(finding, step, float(served), self._able(finding, asked, float(served), step))
+                moved += self._do(finding, step, float(served), self._able(finding, asked, float(served), step, policy))
         return moved
 
     def _adopt(self, issues: list[dict[str, Any]]) -> None:
@@ -157,7 +173,7 @@ class FollowUps:
         known = dict(me=self.sender.me, people=self._people, policy=policy, taken=taken, now=now)
         step = next_step(finding, row, choice=None, **known)
         if step.why == "choice_needed" and (candidates := asked()) is not None:
-            step = next_step(finding, row, choice=self._choice(finding, candidates, now), **known)
+            step = next_step(finding, row, choice=self._choice(finding, candidates, now, policy), **known)
         return step
 
     def _do(self, finding: Finding, step: Step, now: float, able: tuple[str, ...] = ()) -> list[str]:
@@ -170,7 +186,9 @@ class FollowUps:
                 logger.info("the question about %s was refused (%s)", finding.subject, outcome.get("code"))
                 if outcome.get("code") in GOAL_MOVED and finding.subject_kind == "goal":
                     return [finding.subject]
-        elif step.do in (OFFER, HANDOFF):
+        elif step.do == HANDOFF:
+            return self._give(finding, step)
+        elif step.do == OFFER:
             logger.info("%s about %s to %s is due and is not sent: no operation carries one yet",
                         step.do, finding.subject, step.to)
         elif step.do == HUMAN:
@@ -184,20 +202,48 @@ class FollowUps:
                               dur_ms=int(max(waited, 0.0) * 1000))
         return []
 
+    def _give(self, finding: Finding, step: Step) -> list[str]:
+        """Say to the hub who was chosen for a goal nobody holds. IT DECIDES (`server/goals._may_be_chosen`):
+        another daemon may have chosen first, or a person given it on, and then this changes nothing.
+
+        IDS AND FIGURES, none of anybody's words. And not for long: a hub that cannot be reached is asked
+        again by the outbox, and what was free two minutes ago is not known to be free in an hour."""
+        from .. import orchestration_schema as schema
+        from . import operations
+        row, about = step.chosen, finding.about
+        said = {"generation": about.generation, "why": "holder_removed" if step.why == "holder_removed" else "released",
+                "among": step.among, "open_goals": row.open_goals,
+                "not_known": sorted({r.code.partition("_")[0] for r in row.reasons}
+                                    | {"account" for w in row.warnings if w.code == "account_unknown"})}
+        for name, value in (("quota_left_pct", row.quota_left), ("context_pct", row.context_pct)):
+            if value is not None and name.partition("_")[0] not in said["not_known"]:
+                said[name] = int(min(max(value, 0), 100))
+        op = {"op_id": schema.new_op_id(), "kind": "goal.revise", "session": self.profile.session_id,
+              "body": {"goal_id": finding.subject, "chosen": said}, "target": {"participant": step.to},
+              "expected_revision": about.revision, "ttl_seconds": CHOICE_TTL}
+        try:
+            outcome = operations.submit(self.profile, schema.validate(op, enabled_only=True))
+        except (schema.Invalid, operations.Backpressure) as exc:
+            logger.warning("the choice of who has %s next was not sent (%s)", finding.subject, type(exc).__name__)
+            return []
+        logger.info("%s: chosen for %s (%s)", step.to, finding.subject, outcome.get("code") or outcome.get("state"))
+        return [finding.subject]
+
     # -- who could take it -----------------------------------------------------------------
 
-    def _able(self, finding: Finding, asked: "_Once", now: float, step: Step) -> tuple[str, ...]:
+    def _able(self, finding: Finding, asked: "_Once", now: float, step: Step, policy: Mapping[str, Any]) -> tuple[str, ...]:
         """Of a goal put to a person: who could take it, if the scheduler was asked for it at all."""
         if step.do != HUMAN or not asked.answered:
             return ()
-        choice = self._choice(finding, asked(), now)
+        choice = self._choice(finding, asked(), now, policy)
         return tuple(row.id for row in choice.ranked if row.id != finding.about.holder)
 
     def _policy(self) -> Mapping[str, Any]:
         """The session's, or nothing: the ladder then keeps to its cautious defaults."""
         from .station_forward import session_policy
         doc = session_policy(self.profile).get("doc")
-        return doc if isinstance(doc, dict) else {}
+        doc = doc if isinstance(doc, dict) else {}
+        return {**doc, "assign": "off" if "off" in (doc.get("assign"), assign_here()) else "running"}
 
     def _candidates(self) -> list[Any] | None:
         from ..routes import options
@@ -210,10 +256,13 @@ class FollowUps:
         except (HubError, OSError, ValueError) as exc:
             logger.info("who could take it is not known yet (%s)", type(exc).__name__)
             return None                     # nothing is decided on it: the next pass asks again
+        # WHO READS NO GOALS cannot be given one, and whoever's own machine is set to `off` is not to be.
+        docs = {pid: who_can._dict(row.get("capabilities")) for pid, row in who_can._by_id(capabilities).items()}
+        self._targets = frozenset(pid for pid, doc in docs.items()
+                                  if doc.get("orchestration") and doc.get("assign") != "off")
         return who_can.candidates(roster, capabilities, skills, goals)
 
-    @staticmethod
-    def _choice(finding: Finding, candidates: list[Any], now: float) -> Any:
+    def _choice(self, finding: Finding, candidates: list[Any], now: float, policy: Mapping[str, Any]) -> Any:
         from ..peers import machine_id
         from ..runtime_settings import get
         from . import scheduler, who_can
@@ -223,7 +272,8 @@ class FollowUps:
             here = ""
         return scheduler.choose(
             scheduler.Need(key=finding.subject, cost_pct=who_can.COST_PCT, machine=here), candidates,
-            scheduler.Policy(reserve_pct=float(get("delegation_reserve_pct"))), now)
+            scheduler.Policy(reserve_pct=float(get("delegation_reserve_pct")), targets=self._targets,
+                             goals=who_can.goals_each(policy)), now)
 
 
 class _Once:

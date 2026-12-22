@@ -37,7 +37,7 @@ from typing import Any, Iterable, Mapping
 from ..rendezvous import lowest
 from . import checkpoints, debate
 from .review_loop import REMOVED, Finding
-from .scheduler import Choice
+from .scheduler import Choice, Row
 
 NOTHING, ASK, OFFER, HANDOFF, HUMAN = "nothing", "ask", "offer", "handoff", "human"
 STEPS = (NOTHING, ASK, OFFER, HANDOFF, HUMAN)
@@ -49,6 +49,10 @@ SEEN = "seen"
 #: How long a step is given before the next. The time a goal may be silent
 #: before it is called stalled, for the same reason: an answer is work too.
 WAIT = checkpoints.STALL_AFTER
+
+#: How long a goal that was let go is left to a person before anybody is chosen for it. The hub holds a
+#: choice to the same time (`server/goals.CHOICE_WAIT`): asked sooner it would refuse, and the step be spent.
+CHOICE_WAIT = 120.0
 
 #: Every reason there is. CLOSED: a reader maps each to words of its own.
 WHY = {
@@ -70,6 +74,10 @@ WHY = {
     "unreachable": "whom it is about cannot be reached",
     "nobody_to_ask": "there is nobody to ask",
     "nobody_can": "nobody could take it",
+    "left_to_a_person": "it was let go a moment ago, and a person may be giving it on",
+    "paused": "the session is paused, and a goal given on is new work",
+    "assigning_off": "a goal nobody holds is left to a person here",
+    "hub_cannot": "this hub takes no choice made by a daemon",
     "capacity_unknown": "the first choice's account is not known, and the policy says to ask",
     "reassigned_enough": "it changed hands as often as the policy allows",
 }
@@ -99,8 +107,7 @@ SENTENCES: dict[tuple[str, str], str] = {
     (ASK, debate.UNANSWERED): "Message {seq} asks a question and waits for your answer.",
     (OFFER, ""): "{holder} holds {subject}, and it is not moving ({condition}). Can you help? It stays {holder}'s: "
                  "ask what is needed before changing anything.",
-    (HANDOFF, ""): "Nobody holds {subject}. Could you take it? Nothing is assigned: whoever sets goals gives it "
-                   "with `collab goal give {subject} --to NAME`.",
+    (HANDOFF, ""): "Nobody held {subject}, and it is given to somebody who can take it.",
     (HUMAN, ""): "{subject} needs a person: {condition}. {reason}.",
 }
 
@@ -126,6 +133,8 @@ class Step:
     to: str = ""                        # whom it is put to; "" for a person or for nothing
     text: str = ""
     until: float | None = None          # with `waiting`: when to look again
+    chosen: Row | None = None           # with HANDOFF: the scheduler's row for `to`
+    among: int = 0                      # and out of how many
 
 
 def ladder(condition: str) -> tuple[str, ...]:
@@ -188,6 +197,11 @@ def next_step(finding: Finding, issue: Mapping[str, Any] | None, *, me: str, peo
     row = issue or {}
     subject = about.holder or row.get("about")
     reviewer, handler, revision = row.get("reviewer"), row.get("handler"), row.get("evidence_revision")
+    if finding.condition == "goal_unheld" and not about.holder:
+        # A RELEASED GOAL IS WHOSE WE ELECTED (`review_loop.one_pass`), and that is us. The hub names the
+        # reviewer of whoever LET IT GO, who looks at that participant and not at this goal any more:
+        # where the two were not one, each left it to the other, and no person was ever told.
+        reviewer = None
     if reviewer and reviewer not in (me, subject):
         return Step(NOTHING, "not_ours")
     same = type(revision) is int and revision == finding.evidence_revision
@@ -242,17 +256,31 @@ def next_step(finding: Finding, issue: Mapping[str, Any] | None, *, me: str, peo
                     # is there because the one before did not finish.
                     instead = "reassigned_enough"
                     continue
+                if not about.choosable or policy.get("assign") == "off":
+                    instead = "assigning_off" if about.choosable else "hub_cannot"
+                    continue
+                if policy.get("paused") is True:
+                    return Step(NOTHING, "paused")
+                # A REMOVAL has no time on the goal's record: from when the hub first heard of it.
+                since = _time(about.released_at if not removed else row.get("at"), now)
+                if since is not None and now - since < CHOICE_WAIT:
+                    return Step(NOTHING, "left_to_a_person", until=since + CHOICE_WAIT)
             if choice is None:
                 return Step(NOTHING, "choice_needed")
-            best = next((r for r in choice.ranked if r.id != about.holder), None)
+            asks = escalate.get("on_unknown_capacity") != "small_budget"
+            rows = [r for r in choice.ranked if r.id != about.holder]
+            if step == HANDOFF:
+                # NOT TO WHOEVER LET IT GO, which the hub refuses too. And after everybody whose figures
+                # are known, those kept out by a missing one alone: agents that have just started.
+                rows = [r for r in (*rows, *(r for r in choice.unsure if r.id != about.holder)) if r.id not in about.former]
+            best = next(iter(rows), None)
             if best is None:
                 instead = "nobody_can"
-            elif (any(w.code == "account_unknown" for w in best.warnings)
-                    and escalate.get("on_unknown_capacity") != "small_budget"):
+            elif asks and (best.reasons or any(w.code == "account_unknown" for w in best.warnings)):
                 instead = "capacity_unknown"
             else:
                 why = "no_answer" if step == OFFER else "holder_removed" if removed else "unheld"
-                return Step(step, why, best.id, _say(step, finding))
+                return Step(step, why, best.id, _say(step, finding), chosen=best if step == HANDOFF else None, among=len(rows))
         else:
             if choice is None and finding.condition == "holder_unreachable":
                 return Step(NOTHING, "choice_needed")   # who else there is belongs in what the person reads

@@ -123,6 +123,12 @@ class About:
     gone: str = ""
     #: Of a goal: its assignment's generation, 1 for the first holder.
     generation: int = 0
+    #: Of a goal: its revision; whether the hub knows of a daemon's choice (its record says `unheld`, if only
+    #: null); when it was released, by the hub's clock; and who held it and let it go.
+    revision: int = 0
+    choosable: bool = False
+    released_at: float | None = None
+    former: tuple[str, ...] = ()
     #: Of a thread: who the stall is between, who is waited for, and the
     #: newest message it was read from.
     parties: tuple[str, ...] = ()
@@ -191,6 +197,15 @@ def _generation(goal: dict[str, Any]) -> int:
     return found if type(found) is int and found > 0 else 0
 
 
+def _let_go(goal: dict[str, Any]) -> dict[str, Any]:
+    """Of a goal's record, what a choice of its next holder is made on (`About`)."""
+    revision, free, former = goal.get("revision"), goal.get("unheld"), goal.get("held_before")
+    at = free.get("since") if isinstance(free, dict) else None
+    return {"revision": revision if type(revision) is int else 0, "choosable": "unheld" in goal,
+            "released_at": float(at) if type(at) in (int, float) else None,
+            "former": tuple(p for p in former if isinstance(p, str)) if isinstance(former, list) else ()}
+
+
 def one_pass(view: View, *, now: float, every: float = DEFAULT_INTERVAL,
              stall_after: float = checkpoints.STALL_AFTER) -> Findings:
     """What `view.me` notices at `now`. Pure: the same view and time give the
@@ -257,7 +272,7 @@ def one_pass(view: View, *, now: float, every: float = DEFAULT_INTERVAL,
         found.append(Finding(
             "recovery.attempt" if progress.kind == checkpoints.UNREACHABLE else "review.finding",
             subject, "goal", progress.condition, revision, coverage,
-            About(holder=holder if isinstance(holder, str) else "", gone=gone, generation=_generation(goal))))
+            About(holder=holder if isinstance(holder, str) else "", gone=gone, generation=_generation(goal), **_let_go(goal))))
 
     # A THREAD HAS ONE REVIEWER TOO, or every daemon that can read a room
     # would raise the same stall. Among the participants that review, one
