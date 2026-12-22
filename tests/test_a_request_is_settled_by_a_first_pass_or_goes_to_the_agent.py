@@ -521,6 +521,24 @@ def test_the_goal_is_not_set_when_its_requester_may_no_longer_set_one_or_the_bri
     assert key == "yours:1" and "has no goal yet" in line
 
 
+def test_a_policy_changed_after_the_last_look_and_before_the_goal_leaves_no_goal(world, monkeypatch):
+    """The gap that was left (R13b-2). The goal names the policy it was decided under, and the hub
+    checks that inside its commit."""
+    made, submit = world.request(), F.Refining._submit
+
+    def then(self, kind, *a, **kw):
+        if kind == "goal.set":
+            world.policy("single", orchestrator_id=world.people["hal"].id)
+        return submit(self, kind, *a, **kw)
+    monkeypatch.setattr(F.Refining, "_submit", then)
+    refining = world.refining(Scripted())
+    assert refining.tick() == PT.Result("handed", "not_committed")
+    assert world.goals() == [] and world.row(made)["state"] == "ready"
+    [(_, key, line)] = world.show(refining)
+    assert key == "yours:1" and "has no goal yet" in line
+    assert refining.tick().did == "idle" and world.goals() == []
+
+
 def test_a_request_changed_between_its_brief_and_its_goal_is_begun_anew(world, monkeypatch):
     """It has no brief then, and that came out of the tick as a TypeError."""
     made, commit, once = world.request(), F.Refining._commit, []

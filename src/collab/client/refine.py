@@ -26,6 +26,7 @@ goes to the agent whole: it is never cut. What costs something is `paid_turn.Pai
 WHERE THE WORDS GO. The request, its question and answer, and the session's goal go to
 this participant's own provider, where its agent sends them by reading them. None is kept
 here: `turns-refine.json` has ids, counts and a digest of the brief, `worker.log` codes and figures.
+The question or the brief it sends is in the outbox (`operations.db`), as every operation's words are.
 
 NOT CAUGHT BY ANYTHING HERE: a model that misreads a clear request, and settles what was
 not asked. The requester is told what it was settled as, and nothing waits for them.
@@ -445,7 +446,7 @@ class Refining(Paid):
         EVERYTHING IS READ AGAIN, for this is what runs: whether its requester could still set it –
         the hub has nothing to object to an operation that is the handler's own – and whether the
         brief is the one settled here, and not one its agent settled, perhaps for somebody else.
-        What changes between this and the hub's commit is not seen."""
+        LEFT: a requester removed between this and the hub's commit, which the hub does not see."""
         from ..goal_cli import _binding
         from .hub_client import HubError
         try:
@@ -462,8 +463,12 @@ class Refining(Paid):
         if not may_commit(snapshot, str(row.get("requester_id"))):
             return self._hand(intake_id, "not_theirs_to_commit", row)
         target = {"participant": self._me, **({"thread": bound["handle"], "generation": bound["generation"]} if bound else {})}
+        # UNDER THE POLICY JUST READ, by its number: the hub refuses the goal in its own commit if
+        # another applies by then. So does it a request changed or cancelled meanwhile.
+        policy = snapshot.get("policy_revision")
         try:
-            self._submit("goal.set", dict(row["brief"]), target=target, intake={"id": intake_id, "revision": row["revision"]})
+            self._submit("goal.set", dict(row["brief"]), target=target, intake={"id": intake_id, "revision": row["revision"]},
+                         **({"policy_revision": policy} if type(policy) is int else {}))
         except intake.IntakeError:
             return self._hand(intake_id, "not_committed", row)
         self._over(intake_id, row, state="committed")
