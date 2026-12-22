@@ -2564,11 +2564,14 @@ class Daemon:
     def _note_task_boundary(self, env: Envelope) -> None:
         """The same edge, seen on the board rather than in the activity file.
 
-        A task moving to `working` with this agent as its owner is this agent
-        about to start something, whoever moved it — which is why the board is
-        watched as well as the file. Somebody else claiming a task FOR us is
-        the case the activity file cannot see.
+        A task that this agent moved to `working` under its own name is this
+        agent about to start something. BY ITS OWN ACT, and on the board: any
+        message with those two words in its body used to count, whoever sent it,
+        so a peer could choose the moment at which `/compact` was typed into
+        somebody else's agent, in the middle of its work.
         """
+        if env.kind != KIND_TASK or not env.sender_id or env.sender_id != self.profile.participant_id:
+            return
         body = env.body if isinstance(env.body, dict) else {}
         state = str(body.get("state") or "").replace("TASK_STATE_", "").lower()
         if state != "working":

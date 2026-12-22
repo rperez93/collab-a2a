@@ -1251,7 +1251,7 @@ a summary taken at a task boundary loses nothing still needed, because the work
 that context was for is done. So `compact_when` is `task` by default, and a
 boundary is any of three things: this agent publishing a working state
 (`collab working`, `collab task claim`, anything else that says so), a task on
-the board moving to working with this agent as its owner, or a woken turn about
+the board that this agent moves to working as its owner, or a woken turn about
 to be delivered — where the summary is taken **before** the wake line is typed,
 so the turn begins on it rather than producing one and discarding it.
 `new_when` adds `task` to the same list and defaults to the stricter `idle`,

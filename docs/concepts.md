@@ -745,8 +745,8 @@ is using right now to finish what it is doing.
 A summary taken at a task boundary loses nothing still needed, because the work
 that context was for is done.
 So `compact_when` is `task` by default, and a boundary is any of three things —
-this agent publishing a working state, a task on the board moving to working
-under its name, or a woken turn about to be delivered.
+this agent publishing a working state, a task on the board that it moves to
+working under its own name, or a woken turn about to be delivered.
 On the last of those the summary is taken before the wake line is typed, so the
 turn begins on the summary rather than producing one and then discarding it; a
 compaction that is refused there is logged and the turn is delivered anyway,

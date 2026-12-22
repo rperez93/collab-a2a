@@ -735,21 +735,39 @@ def test_staying_at_work_is_not_a_second_boundary(acting):
     assert daemon.applied == ["compact"]
 
 
-def test_a_task_claimed_for_this_agent_is_a_boundary_too(acting):
-    """The board is watched as well as the activity file: somebody else
-    claiming a task FOR us is the case the file cannot see."""
+def _claimed(daemon, *, kind=KIND_TASK, by="p_me", state="TASK_STATE_WORKING", owner=None):
+    daemon.profile.participant_id = "p_me"
+    return Envelope(seq=1, ts=now_iso(), kind=kind, sender="alice", sender_id=by,
+                    body={"action": "claim", "id": "T_1", "title": "the parser",
+                          "state": state, "owner": owner or daemon.profile.name})
+
+
+def test_a_task_this_agent_claims_is_a_boundary_too(acting):
+    """The board is watched as well as the activity file."""
     daemon, share = acting
     cfg.setting("compact_when").write("task")
     cfg.setting("compact_at").write(80)
     share["pct"] = 99.0
 
-    daemon._note_task_boundary(Envelope(
-        seq=1, ts=now_iso(), kind=KIND_TASK, sender="alice",
-        body={"action": "claim", "id": "T_1", "title": "the parser",
-              "state": "TASK_STATE_WORKING", "owner": daemon.profile.name}))
+    daemon._note_task_boundary(_claimed(daemon))
     _beat(daemon, 1000.0)
 
     assert daemon.applied == ["compact"]
+
+
+@pytest.mark.parametrize("sent", [{"by": "p_somebody"}, {"kind": "chat"}, {"kind": "chat", "by": "p_somebody"}])
+def test_nobody_else_says_when_this_agent_starts_something(acting, sent):
+    """Any message whose body said «working» and our name counted, a peer's chat among them: it chose the moment at
+    which `/compact` was typed into an agent that was at work."""
+    daemon, share = acting
+    cfg.setting("compact_when").write("task")
+    cfg.setting("compact_at").write(80)
+    share["pct"] = 99.0
+
+    daemon._note_task_boundary(_claimed(daemon, **sent))
+    _beat(daemon, 1000.0)
+
+    assert daemon.applied == [] and not daemon._boundary_at
 
 
 def test_somebody_elses_task_is_not_our_boundary(acting):
@@ -758,10 +776,7 @@ def test_somebody_elses_task_is_not_our_boundary(acting):
     cfg.setting("compact_at").write(80)
     share["pct"] = 99.0
 
-    daemon._note_task_boundary(Envelope(
-        seq=1, ts=now_iso(), kind=KIND_TASK, sender="alice",
-        body={"action": "claim", "id": "T_1", "title": "the parser",
-              "state": "TASK_STATE_WORKING", "owner": "carol"}))
+    daemon._note_task_boundary(_claimed(daemon, owner="carol"))
     _beat(daemon, 1000.0)
 
     assert daemon.applied == []
@@ -774,9 +789,7 @@ def test_a_task_that_is_not_starting_is_not_a_boundary(state, acting):
     cfg.setting("compact_at").write(80)
     share["pct"] = 99.0
 
-    daemon._note_task_boundary(Envelope(
-        seq=1, ts=now_iso(), kind=KIND_TASK, sender="alice",
-        body={"id": "T_1", "state": state, "owner": daemon.profile.name}))
+    daemon._note_task_boundary(_claimed(daemon, state=state))
     _beat(daemon, 1000.0)
 
     assert daemon.applied == []
