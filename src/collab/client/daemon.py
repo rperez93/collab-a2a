@@ -4430,15 +4430,25 @@ class Daemon:
         self._follow_role()
         self.profile.save(make_current=make_current)
 
+    #: The profile was given the address of another host: the feed in hand is the
+    #: former one's.
+    _host_moved: bool = False
+
     def _follow_role(self) -> None:
         """Host or guest, as `profile.json` says it now.
 
         Read once, at start, it outlived a handoff: the daemon of the machine
         that had given the session up went on announcing itself as its host, and
         at the next drop started that machine's hub again – a second one.
-        Anything but a plain yes or no in the file changes nothing."""
+        Anything but a plain yes or no in the file changes nothing.
+
+        WITH THE ROLE COME THE ADDRESS AND THE HOST'S NAME, written there in the
+        same moment, and the feed is opened again. Kept back, the next save put
+        the former host's address over the new one, and every command on this
+        machine went there. At any other time the address is ours to say."""
         try:
-            hosts = json.loads((Path(self.profile.dir) / "profile.json").read_text(encoding="utf-8")).get("is_host")
+            written = json.loads((Path(self.profile.dir) / "profile.json").read_text(encoding="utf-8"))
+            hosts = written.get("is_host")
         except (OSError, ValueError, AttributeError, TypeError):
             return
         if type(hosts) is not bool or hosts == bool(self.profile.is_host):
@@ -4447,6 +4457,15 @@ class Daemon:
         self.profile.is_host = hosts
         if (waker := getattr(self, "waker", None)) is not None:
             waker.is_host = hosts               # which standing reminder the agent gets
+        from .. import routes
+        if isinstance(written.get("host_name"), str) and written["host_name"]:
+            self.profile.host_name = written["host_name"]
+        where = written.get("url")
+        if isinstance(where, str) and routes.url(where) and where != self.profile.url:
+            self.profile.url = where
+            self._host_moved = True
+            if (changed := getattr(self, "_route_changed", None)) is not None:
+                changed.set()
 
     def _follow_url_change(self) -> None:
         """Pick up a new address for the hub we were talking to.
@@ -4679,7 +4698,10 @@ class Daemon:
         while not self._stop.is_set():
             try:
                 from .. import routes
+                self._host_moved, asked = False, self.profile.url
                 selected = await routes.select(self.profile)
+                if self.profile.url != asked:
+                    continue                # another host meanwhile: what was chosen is the former one's
                 if not selected:
                     raise RuntimeError("no authenticated session route is reachable")
                 if selected != self.profile.url:
@@ -4704,13 +4726,16 @@ class Daemon:
                         token=self.profile.token)
                     self._http = client
                     self._route_changed = asyncio.Event()
+                    if self.profile.url != selected:
+                        self._route_changed.set()       # it moved while this one was being opened
                     await self._refresh_snapshot(client)
                     stream = asyncio.create_task(self._stream_once(client))
                     changed = asyncio.create_task(self._route_changed.wait())
                     try:
                         await asyncio.wait({stream, changed}, return_when=asyncio.FIRST_COMPLETED)
                         if self._route_changed.is_set():
-                            raise RuntimeError("the local route certificate changed")
+                            raise RuntimeError("the session has another host now" if self._host_moved
+                                               else "the local route certificate changed")
                         await stream
                     finally:
                         stream.cancel()
