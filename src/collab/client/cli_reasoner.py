@@ -31,7 +31,8 @@ NO OUTPUT LIMIT IS PASSED: neither call has one here. The contract's
 1,000 tokens are asked for in words, and what was really used is reported after.
 
 ON A THREAD, one turn at a time: `run` blocks for up to the turn's deadline, and
-`cancel` ends it from another thread.
+`cancel` ends it from another thread, FOR GOOD: whoever cancels is stopping, and one
+that came a moment before the program started must not be lost to it.
 """
 from __future__ import annotations
 
@@ -183,6 +184,7 @@ class CliReasoner:
         self.root, self.model = Path(root), model
         self._lock = threading.Lock()
         self._running: tuple[asyncio.AbstractEventLoop, asyncio.Task] | None = None
+        self._cancelled = threading.Event()
 
     def cli(self, *, look: bool = False) -> tuple[str, str]:
         """(provider, "") for this participant's own CLI, or ("", why there is none to use).
@@ -245,7 +247,7 @@ class CliReasoner:
         model = self.model_for(agent)
         if not isinstance(model, str) or not worker_runtime._MODEL.fullmatch(model):
             return not_sent(UNAVAILABLE, "no valid model is set for this CLI")
-        seen: dict[str, Any] = {"usage": "unknown", "size": 0}
+        seen: dict[str, Any] = {"usage": "unknown", "size": 0, "started": False}
 
         def observe(output: bytes) -> None:
             # BEFORE the exit status and the answer are judged: a turn that failed was paid for.
@@ -260,20 +262,25 @@ class CliReasoner:
                 return not_sent(UNAVAILABLE, f"{args[0]} is not installed")
             try:
                 output = self._exchange([program, *args[1:]], worker_runtime._stdin(agent, text), scratch, env,
-                                        turn.deadline_ms / 1000, result, observe)
+                                        turn.deadline_ms / 1000, result, observe, seen)
                 if max(map(len, output.splitlines()), default=0) > MAX_REASONER_LINE:
                     return Outcome(OVERSIZED, detail=f"a line past {MAX_REASONER_LINE} bytes"), seen["usage"], seen["size"]
                 found = answer(turn, worker_runtime._answer(agent, output, result))
             except asyncio.CancelledError:
-                found = Outcome(UNAVAILABLE, detail="cancelled")
+                found = Outcome(UNAVAILABLE, detail="cancelled", sent=seen["started"])
             except WorkerRuntimeError as exc:
                 found = _failed(exc)
         return found, seen["usage"], seen["size"]
 
-    def _exchange(self, args, data, scratch, env, timeout, result, observe) -> bytes:
+    def _exchange(self, args, data, scratch, env, timeout, result, observe, seen) -> bytes:
         async def one() -> bytes:
             self._running = (asyncio.get_running_loop(), asyncio.current_task())
             try:
+                # AFTER `_running` is set: a cancel from here on finds it, and one from
+                # before is found here.
+                if self._cancelled.is_set():
+                    raise asyncio.CancelledError
+                seen["started"] = True
                 return await _exchange(args, data, scratch, env, timeout, result, observe,
                                        max_output=MAX_REASONER_OUTPUT, max_result=MAX_REASONER_LINE)
             finally:
@@ -281,7 +288,8 @@ class CliReasoner:
         return asyncio.run(one())
 
     def cancel(self) -> None:
-        """End the turn that is running, its process group with it. From any thread."""
+        """End the turn that is running, its process group with it, and start no other. From any thread."""
+        self._cancelled.set()
         if (running := self._running) is not None:
             loop, task = running
             try:

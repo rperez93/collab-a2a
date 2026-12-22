@@ -324,7 +324,6 @@ def test_a_child_that_left_the_group_neither_holds_a_turn_nor_loses_its_answer(s
 
 def test_a_turn_is_ended_from_another_thread_with_its_processes(stubs):
     reasoner = stubs.on("claude")
-    reasoner.cancel()                                       # nothing runs: nothing happens
     stubs.plays(sleep=600, grandchild=True)
     found = []
     thread = threading.Thread(target=lambda: found.append(reasoner.run(_turn(deadline_ms=60_000))))
@@ -338,6 +337,24 @@ def test_a_turn_is_ended_from_another_thread_with_its_processes(stubs):
     thread.join(timeout=10)
     assert not thread.is_alive() and (found[0].status, found[0].detail, found[0].sent) == (R.UNAVAILABLE, "cancelled", True)
     assert _gone(stubs.seen["pid"]) and _gone(int(child.read_text()))
+
+
+@pytest.mark.parametrize("when", ["before the turn", "while it is prepared", "as it is about to start"])
+def test_a_cancel_that_comes_before_the_program_is_not_lost(stubs, monkeypatch, when):
+    """It was looked for only once the program ran: the turn then went on to its deadline (R10C-9).
+    For good: whoever cancels is stopping, and makes another for another turn."""
+    reasoner = stubs.on("claude")
+    stubs.plays(said=SAID)
+    if when == "before the turn":
+        reasoner.cancel()
+    else:
+        place = (worker_runtime, "_prepare") if when == "while it is prepared" else (C.asyncio, "run")
+        real = getattr(*place)
+        monkeypatch.setattr(*place, lambda *a, **kw: (reasoner.cancel(), real(*a, **kw))[1])
+    for _ in range(2):
+        found = reasoner.run(_turn())
+        assert (found.status, found.detail, found.sent) == (R.UNAVAILABLE, "cancelled", False), found
+    assert stubs.seen is None
 
 
 def test_no_program_but_a_stub_can_be_reached(stubs):

@@ -369,6 +369,28 @@ def test_a_stop_that_comes_while_a_turn_is_reserved_starts_none(world, monkeypat
     assert runner.tick().did == "released" and world.states() == ["released"] and reasoner.turns == []
 
 
+def test_a_stop_between_the_last_look_and_the_turn_is_not_lost(world):
+    """The runner had looked, and the reasoner was not yet known to `stop`."""
+    class Reasoner:
+        asked, cancelled = 0, False
+
+        def cancel(self):
+            self.cancelled = True
+
+        def run(self, turn):
+            if self.cancelled:
+                return R.Outcome(R.UNAVAILABLE, detail="cancelled", sent=False)
+            self.asked += 1
+            return R.Outcome(R.OK)
+    reasoner = Reasoner()
+    runner = world.runner(reasoner)
+    mark = runner._mark
+    runner._mark = lambda *a, **kw: (mark(*a, **kw), runner.stop())[0]
+    runner.offer([case()])
+    assert runner.tick().status == R.UNAVAILABLE and reasoner.asked == 0
+    assert world.states() == ["released"] and len(runner.queue) == 1 and runner._record["asked"] == []
+
+
 def test_a_clock_that_differs_from_the_hubs_costs_no_turn(world):
     from collab.server import budget
     assert TR.START_WITHIN == budget.START_WITHIN_SECONDS

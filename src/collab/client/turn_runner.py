@@ -439,6 +439,8 @@ class TurnRunner:
             self._release(current)
             return Result("unwritten")
         self._running = self._reasoner(chosen)
+        if self._stop.is_set():                             # `stop` came before there was one to end
+            self.stop()
         try:
             outcome = self._running.run(made.turn)
         finally:
