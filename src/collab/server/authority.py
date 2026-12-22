@@ -269,18 +269,43 @@ def receive(db: sqlite3.Connection, live: Path | str | None,
     Takes a plain connection, not a `Store`: opening a received copy as a
     store would run the store's start-up writes against a file that still
     says `active`.
+
+    THE MARK IS IN THE FILE WHEN THIS RETURNS, not in a journal beside it.
+    The step commits and folds the write-ahead log back into the file itself.
+    Left to the caller, a copy in WAL mode kept the mark in `….receiving-wal`,
+    which a rename leaves behind: the renamed file said `active` again
+    (review R8H-8, run). The caller still CLOSES the connection before it
+    renames.
+
+    `live` is the path of the session file this machine serves, or the one it
+    WOULD serve; it must be given. «None» used to skip the live-file check
+    without a word, and a hard link to the served file was then marked.
+    A machine that serves no session passes the path where its session file
+    would be, which does not exist, and that is said by the path, not by
+    leaving the argument out.
     """
+    if not live:
+        raise WrongState("no_live_path", "say which session file this machine serves, or would")
     listed = db.execute("PRAGMA database_list").fetchone()
     here = Path(listed[2]) if listed is not None and listed[2] else None
     if here is None or not here.name.endswith(RECEIVING):
         raise WrongState("not_a_received_copy",
                          "only a file still being received becomes a standby")
-    if live is not None and Path(live).exists() and here.exists() and here.samefile(live):
+    if Path(live).exists() and here.exists() and here.samefile(live):
         raise WrongState("live_file", "this is the hub's own session file")
     install(db)                                 # a copy from before the fence gets it first
-    return _move(db, (ACTIVE, FROZEN), "not_receivable",
-                 "UPDATE authority SET state=?, grant_term=NULL, grant_target='', reason='',"
-                 " changed_at=?", (STANDBY, time.time() if now is None else now))
+    try:
+        held = _move(db, (ACTIVE, FROZEN), "not_receivable",
+                     "UPDATE authority SET state=?, grant_term=NULL, grant_target='', reason='',"
+                     " changed_at=?", (STANDBY, time.time() if now is None else now))
+        db.commit()
+    except BaseException:
+        db.rollback()
+        raise
+    # Into the file itself. TRUNCATE also empties the log, so nothing of the
+    # mark is left outside the one file that will be renamed.
+    db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    return held
 
 
 __all__ = ["ACTIVE", "FROZEN", "RECEIVING", "RELINQUISHED", "STANDBY", "REFUSAL", "SCHEMA",

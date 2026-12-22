@@ -499,3 +499,59 @@ def test_a_received_copy_becomes_a_standby_before_it_has_its_final_name(tmp_path
         authority.receive(late, tmp_path / "hub.db")
     assert refused.value.code == "not_receivable"
     late.close()
+
+
+def test_the_standby_mark_is_in_the_file_before_it_can_be_renamed(tmp_path):
+    """Review R8H-8. A copy in WAL mode kept the mark in `….receiving-wal`,
+    which a rename leaves behind: renamed while the connection was open, or
+    before a commit, the file said `active` again. The step now commits and
+    folds the log into the file; and it must be told which file this machine
+    serves – left out, a hard link to the served file was marked."""
+    host = Store(tmp_path / "hub.db")
+    host.append(Envelope(kind="chat", text="x", sender="alice"))
+    copy = tmp_path / ("replica.db" + authority.RECEIVING)
+    target = sqlite3.connect(copy)
+    with host._lock:
+        host._db.backup(target)
+    target.execute("PRAGMA journal_mode=WAL")
+    with pytest.raises(authority.WrongState) as refused:
+        authority.receive(target, None)
+    assert refused.value.code == "no_live_path"
+    assert authority.receive(target, tmp_path / "hub.db")["state"] == "standby"
+    # Renamed while the connection is still open, with no commit by the
+    # caller: the worst a caller can do short of not calling it.
+    final = tmp_path / "replica.db"
+    copy.rename(final)
+    seen = sqlite3.connect(final)
+    assert authority.read(seen)["state"] == "standby"
+    seen.close()
+    target.close()
+    again = sqlite3.connect(final)
+    assert authority.read(again)["state"] == "standby"
+    again.close()
+    # A machine that serves nothing names where its file would be.
+    other = tmp_path / ("second.db" + authority.RECEIVING)
+    second = sqlite3.connect(other)
+    with host._lock:
+        host._db.backup(second)
+    assert authority.receive(second, tmp_path / "no-session-here.db")["state"] == "standby"
+    second.close()
+
+
+def test_bytes_whose_record_says_they_are_gone_are_taken_away_at_the_next_sweep(
+        session, client, monkeypatch):
+    """Review R8H-5: the record is written before the bytes go, so a stop
+    between the two leaves bytes whose record says `expired` – and the sweep
+    asked only about records still `available`, so they stayed for ever."""
+    from collab.server import policy
+    monkeypatch.setattr(policy, "INTAKE_REQUIRED_FOR_COMMITTED_GOALS", False)
+    host = _seed(session, client)
+    _, file_id = _goal_and_an_expired_file(session, client, host)
+    store = session["store"]
+    blob = Path(store.path).parent / "files" / file_id
+    store.mark_file(file_id, "expired")                 # the record moved; the stop came here
+    assert blob.exists()
+    stray = blob.with_name("not-a-file-of-ours")
+    stray.write_bytes(b"left alone")
+    assert client.get(f"{EXT_PREFIX}/files", headers=host).status_code == 200
+    assert not blob.exists() and stray.exists()

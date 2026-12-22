@@ -1810,6 +1810,41 @@ def create_app(
             _remove(record["id"], "expired")
         for record in store.files_nobody_awaits():
             _remove(record["id"], "collected", acked_by=record["sender"])
+        _unlink_what_no_record_keeps()
+
+    #: How many names of the files directory one sweep looks at. A session's
+    #: files are few; the bound is so that a directory somebody filled by hand
+    #: costs a sweep a fixed amount and not a walk of it.
+    ORPHAN_LOOK = 512
+
+    def _unlink_what_no_record_keeps() -> None:
+        """Bytes whose record already says they are gone.
+
+        The record is written before the bytes are removed (so that a refused
+        write can never leave a record lying about bytes that are gone). A
+        stop BETWEEN the two leaves the opposite, harmless but permanent:
+        bytes on disk whose record says expired, collected or withdrawn – and
+        the sweep above only asks about records still `available`, so nothing
+        ever came back for them (review R8H-5, run). Each sweep takes away a
+        bounded number of such leftovers. A name with no record at all is an
+        upload in flight or somebody's own file, and is left alone.
+        """
+        if not authority_writable():
+            return
+        try:
+            names = sorted(entry.name for entry in os.scandir(files_dir)
+                           if entry.is_file() and "." not in entry.name)[:ORPHAN_LOOK]
+        except OSError:
+            return
+        for name in names:
+            record = store.get_file(name)
+            if record is not None and record.get("state") != "available":
+                with contextlib.suppress(OSError):
+                    _blob(name).unlink()
+
+    def authority_writable() -> bool:
+        from . import authority
+        return authority.writable(store)
 
     def _file_view(record: dict[str, Any]) -> dict[str, Any]:
         """A file record as the client sees it: with its URL and, for a room
@@ -2233,11 +2268,25 @@ def create_app(
                         continue
                     # Tell whoever is still connected. Anyone who was cut off
                     # by the outage needs a fresh link from the host instead.
-                    await hub.publish(Envelope(
-                        kind=KIND_SYSTEM, sender="collab", room=DEFAULT_ROOM,
-                        text=f"the hub's public address changed to {url}",
-                        body={"event": "url-changed", "url": url},
-                    ))
+                    try:
+                        await hub.publish(Envelope(
+                            kind=KIND_SYSTEM, sender="collab", room=DEFAULT_ROOM,
+                            text=f"the hub's public address changed to {url}",
+                            body={"event": "url-changed", "url": url},
+                        ))
+                    except sqlite3.IntegrityError as exc:
+                        # ON A FILE THAT MAY NOT BE WRITTEN (H6.1) the line
+                        # cannot be recorded – and raised out of this loop it
+                        # ENDED the task: after a thaw the host was active,
+                        # nobody had been told the address, and nothing
+                        # watched the tunnel any more (review R8H-4, run: 0
+                        # checks against 38). The address is on record with
+                        # the session (`on_url_change`, above); the watching
+                        # goes on.
+                        from . import authority
+                        if not authority.refused(exc):
+                            raise
+                        await asyncio.to_thread(store.forget_refused_write)
 
             app.state.tunnel_task = asyncio.create_task(loop())
 
