@@ -523,6 +523,12 @@ _CHOICE = re.compile("^ *\u276f|^\u2594{10}")
 _SGR = re.compile("\x1b\\[([0-9;]*)m")
 _LINK = re.compile("\x1b\\][^\x1b\x07]*(?:\x1b\\\\|\x07)")
 
+#: How the CLI shows a text that it took for a paste, `_bare`.
+_PASTED = re.compile(r"\[Pastedtext#\d+(?:\+\d+lines)?\]")
+
+#: Below this many characters a line and its Enter in one call are keys to Claude Code, and from here on a paste.
+SHORT = 64
+
 #: A whole line of a wake's own, as it stands in a prompt without its blanks: it may be sent, whoever typed it.
 _WAKES = re.compile("collab:.+\u2014read/.+atthenextsafetaskboundary")
 
@@ -683,12 +689,21 @@ def send_keys(target: str, line: str, *, program: str = "", runner=None) -> tupl
         now = _until(seen, SEEN_WITHIN) or _look(target, runner)
         if now is None or now.shows != DRAFT:
             return 1, f"typed and not seen in the prompt in {SEEN_WITHIN:g} s: not submitted"
-        # NOT SHOWN AS TYPED: a long line stands there as «[Pasted text]». Of a command, every letter counts: with
-        # vim's keys the first ones can be taken for commands of the editor.
-        if now.text != whole and (len(line) < 64 or line.startswith("/")):
-            return 1, "typed, and the prompt shows something else: not submitted"
+        if not _is_ours_alone(now.text, whole, command=line.startswith("/")):
+            return 1, "typed, and the prompt shows something else with it: not submitted"
         whole = now.text
     return _enter(target, whole, runner)
+
+
+def _is_ours_alone(text: str, whole: str, *, command: bool) -> bool:
+    """Does the prompt hold what was typed, and NOTHING BUT THAT? Somebody can begin to write in the moment it goes in,
+    or while the agent does not read: their half sentence stood behind the line and was sent with it.
+
+    A long line stands there as one «[Pasted text]». And with vim's keys, not inserting, its first letters are taken
+    for commands of the editor: what is left of a wake's line still names its file, and of a command every letter
+    counts."""
+    return (text == whole or _PASTED.fullmatch(text) is not None
+            or not command and len(text) >= SHORT and whole.endswith(text))
 
 
 def _enter(target: str, text: str, runner=None) -> tuple[int, str]:

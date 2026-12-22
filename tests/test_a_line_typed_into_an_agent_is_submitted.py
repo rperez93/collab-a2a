@@ -25,7 +25,7 @@ WAKE_LINE = ("collab: messages arrived — read /home/user/.local/state/collab/r
 
 #: argv: the log, and how it behaves. `deaf`: once there is something to read, it does not read for half a
 #: second. `asks`: a question is open; `asks-later`: one opens as the line arrives. `shell`: the box runs what it is given.
-#: `other`: another agent's prompt. `blind`: it draws nothing of what it is given, and nothing else. `hides`: it shows how much it was given, as
+#: `other`: another agent's prompt. `blind`: it draws nothing of what it is given, and nothing else. `vim`: the first two letters are lost to the editor. `hides`: it shows how much it was given, as
 #: «[Pasted text]», and not what. `loses`: the first Enter after a text is not heard.
 PROMPT = r'''
 import json, os, select, sys, time, tty, unicodedata
@@ -39,7 +39,7 @@ def draw():
     if "asks" in how or "asks-later" in how and held:
         sys.stdout.write("\x1b[H\x1b[2J Do you want to proceed?\r\n   1. Yes\r\n \u276f 2. Yes, and always\r\n   3. No\r\n ready \u00b7 esc to cancel\x1b[2;2H"); sys.stdout.flush(); return
     rows, row, taken = [], "", 0
-    for c in "" if "blind" in how else f"[Pasted text, {len(held)}]" if "hides" in how and held else held:
+    for c in "" if "blind" in how else f"[Pasted text #1 +{len(held)} lines]" if "hides" in how and held else held[2:] if "vim" in how else held:
         w = 2 if unicodedata.east_asian_width(c) in "WF" else 1
         if taken + w > wide - 3:
             rows, row, taken = [*rows, (row, taken)], "", 0
@@ -173,10 +173,38 @@ def test_what_a_person_has_begun_to_write_stays_theirs(pane, draft, line):
 
 
 @needs_tmux
+@pytest.mark.parametrize("line", [WAKE_LINE, "/compact"])
+def test_what_somebody_begins_to_write_as_the_line_goes_in_is_not_sent_with_it(pane, monkeypatch, line):
+    """«… safe task boundaryplease delete the old backups but not the» was sent, in the middle of the typing."""
+    monkeypatch.setattr(wake, "SEEN_WITHIN", 0.6)
+    pane()
+    real = wake._tmux
+
+    def and_a_person(args, runner=None):
+        done = real(args)
+        if args[0] == "send-keys" and "-l" in args:
+            real(["send-keys", "-t", "a", "-l", "--", "please delete the old backups but not the"])
+        return done
+    monkeypatch.setattr(wake, "_tmux", and_a_person)
+    code, said = wake.send_keys("a", line, program="claude")
+    assert code == 1 and "something else with it" in said and pane.submitted(0.3) == []
+    monkeypatch.setattr(wake, "_tmux", real)
+    assert wake.send_keys("a", WAKE_LINE, program="claude")[0] == wake.TRY_AGAIN, "it is a draft now, and stays theirs"
+    assert pane.submitted(0.3) == []
+
+
+@needs_tmux
+def test_a_wake_line_that_lost_its_first_letters_to_vim_is_still_sent(pane, monkeypatch):
+    monkeypatch.setattr(wake, "SEEN_WITHIN", 0.5)
+    pane("vim")
+    assert wake.send_keys("a", WAKE_LINE, program="claude")[0] == 0 and pane.submitted() == [WAKE_LINE]
+
+
+@needs_tmux
 def test_a_command_that_the_prompt_shows_otherwise_is_not_sent(pane, monkeypatch):
     """With vim's keys, not inserting, `/compact` stood there as «ct», and was sent as a message."""
     monkeypatch.setattr(wake, "SEEN_WITHIN", 0.5)
-    pane("hides")
+    pane("vim")
     code, said = wake.send_keys("a", "/compact", program="claude")
     assert code == 1 and "something else" in said and pane.submitted(0.3) == []
 
