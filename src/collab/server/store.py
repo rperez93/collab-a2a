@@ -1930,8 +1930,10 @@ class Store:
             try:
                 cleared = self._db.execute("DELETE FROM invites").rowcount
                 # THE DOOR IS LOCKED FOR EVERYBODY: a launch's own invite, given
-                # before the host rotated the link, admits nobody after it.
-                self._db.execute("DELETE FROM launch_invites WHERE used=0")
+                # before the host rotated the link, admits nobody after it. Closed
+                # and not deleted: its row counts how often its launch has asked.
+                from .launch_invites import close
+                close(self._db)
                 self._db.execute(
                     "INSERT INTO invites"
                     " (code_hash, created_at, expires_at, max_uses, uses)"

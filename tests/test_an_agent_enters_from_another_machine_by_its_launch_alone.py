@@ -362,6 +362,15 @@ def test_one_that_enters_while_its_bringer_is_removed_is_in_the_answer(session_,
     assert session_.entered() == ([] if with_them else ["child", "late"])
 
 
+def test_a_rotation_gives_a_launch_none_of_its_askings_back(session_):
+    op = session_.launch(agent_kind="codex")
+    for n in range(3):
+        first = session_.invited(op, name="z")
+        _rotated(session_)
+        assert session_.join(first, name="z").status_code == 401
+    assert _code(session_.ask(op, name="z")) == "asked_enough"
+
+
 # -- who counts as somebody else ---------------------------------------------------------------
 
 #: ann asked cal's machine for b1 and b2, and b1's own machine carried b3 in for dee.
