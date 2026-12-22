@@ -360,6 +360,6 @@ On the host, the enrolment and the last snapshot are in `replica/` in the sessio
 | Handed over, and the grant did not arrive | Nobody can write until the old host is back; it hands over the same grant. If its disk is lost, the session cannot continue |
 | The standby has the grant | It finishes by itself when it is next started, without the old host |
 
-**Never copy a standby's state directory to another machine**, and do not run a clone of that machine beside it. The grant goes to one machine: the first that asks. A clone made before that is refused. A clone made afterwards holds everything the new host holds; if both run, there are two hosts under one term, and nobody can tell them apart.
+**Never copy a standby's state directory to another machine**, and do not run a clone of that machine beside it. The grant goes to one machine: the first that asks. If that is the clone, the clone gets the session and the real standby is refused. A clone made before that and asking second is refused. A clone made afterwards holds everything the new host holds; if both run, there are two hosts under one term, and nobody can tell them apart.
 
 **Afterwards.** The new host has its own link (`collab url` there); links shared before no longer work. The new host's human enrols an approval key of their own before approving anything as the host.

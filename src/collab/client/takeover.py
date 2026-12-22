@@ -96,16 +96,16 @@ def _take_the_grant(profile: Any, directory: Path, said: dict[str, Any], chosen:
     # of a handoff that was given up since. Once relinquished the host has
     # nothing newer, and the grant names the snapshot it was given for.
     state = (standby.one_round(profile, seconds=seconds, locked=True).state if said["state"] == authority.FROZEN
-             else standby.Replica(directory, profile.session_id).state())
-    if state.authority != authority.FROZEN and said["state"] == authority.RELINQUISHED:
-        # A host lets go only for a copy of the frozen session, and says it
-        # to one machine. This one holds no such copy: it was another.
-        raise ReplicaError("granted_to_another", "the host gave the session to a machine that holds its last "
-                                                 "round; this one does not")
-    if state.authority != authority.FROZEN:
+             else standby.Replica(directory, profile.session_id).state(strict=True))
+    if state.authority != authority.FROZEN and said["state"] != authority.RELINQUISHED:
         raise ReplicaError("not_the_last_round", "the copy is not of the frozen session")
+    # WHO WAS GIVEN IT ONLY THE HOST KNOWS, and it is asked whatever is held here.
+    # This machine used to conclude it: it could not read its own copy for five
+    # seconds, took that for «it was another», and stopped for good – the one
+    # machine that had the session (review R9c-1).
     keys = standby.Keys(directory)
-    holds = {"snapshot": state.snapshot, "missing": len(state.owed), "claim": _claim(directory, state.snapshot)}
+    holds = {"snapshot": state.snapshot, "missing": len(state.owed),
+             "claim": _claim(directory, "" if said["state"] == authority.RELINQUISHED else state.snapshot)}
     said = _ask(profile, "/handoff/finish", {**holds, "signature": succession.sign(
         keys.signing()[0], "holds", {**holds, "session": profile.session_id})})
     _check(said, profile, state, keys, holds["claim"])
@@ -118,11 +118,13 @@ def _take_the_grant(profile: Any, directory: Path, said: dict[str, Any], chosen:
 def _claim(directory: Path, snapshot: str) -> str:
     """What this machine, and no copy of it made before now, asks with: made up
     once for one snapshot and on the disk before the host hears it. A second
-    claim after a crash would be refused as another machine's."""
+    claim after a crash would be refused as another machine's. With no `snapshot`
+    – the host has let go, and any claim of this machine's was made before – the
+    one that is here, whatever it was made for."""
     path = directory / "claim.json"
     try:
         doc = json.loads(path.read_text())
-        if doc["snapshot"] == snapshot and type(doc["claim"]) is str:
+        if (not snapshot or doc["snapshot"] == snapshot) and type(doc["claim"]) is str:
             return doc["claim"]
     except FileNotFoundError:
         pass

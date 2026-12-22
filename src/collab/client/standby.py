@@ -105,10 +105,15 @@ class Replica:
         self.receiving = self.directory / (NAME + authority.RECEIVING)
         self.files = self.directory / "files"
 
-    def state(self) -> State:
-        """What is held; nothing, if there is no copy or it cannot be read."""
+    def state(self, *, strict: bool = False) -> State:
+        """What is held; nothing, if there is no copy or it cannot be read. With
+        `strict` the second raises `damaged`: for a round it is the same, a copy
+        to be made again, and for a takeover it is not – the copy may be the one
+        the session was given away for (review R9c-1)."""
         said = self._says_of_itself()
         if said is None:
+            if strict and self.path.exists():
+                raise ReplicaError("damaged", f"{self.path} is there and cannot be read; nothing was changed")
             return State()
         try:
             raw = json.loads((self.directory / "replica.json").read_text())
@@ -651,8 +656,7 @@ def keep_up(profile: Any, *, seconds: float = 600.0,
         # until a session it was handed is. It is the only thing that asks for
         # a grant. After a reboot nothing started it: the host had let go, the
         # listener was up, and the session waited for a person (review R9-3).
-        if not standby_main.running(directory):
-            standby_main.spawn(profile)
+        standby_main.keep_running(profile, now())
     if handed or hosts_here(directory.parent):
         return None
     copy = Replica(directory, profile.session_id)

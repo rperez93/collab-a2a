@@ -67,6 +67,7 @@ WAKE_GAP = 2.0
 #: head. Anybody may knock.
 MAX_CONNECTIONS = 128
 EXCHANGE = 5.0
+ACCEPTED = 16
 MAX_HEAD = 8 * 1024
 
 #: The hub's words for «this machine is not the standby»: nothing to serve for.
@@ -84,8 +85,9 @@ class Door:
     none on how long one may say nothing: 32 silent strangers kept the host's
     own question out for as long as they stayed, and with it every handoff
     (review R9-5). Here a connection has `EXCHANGE` seconds for everything, and
-    when `MAX_CONNECTIONS` are open the oldest makes room for the newest – so a
-    crowd can slow the host's question down and never shut it out."""
+    when `MAX_CONNECTIONS` are open the oldest makes room for the newest: being
+    silent keeps nobody out. Thousands of new ones a second still can, for
+    moments – the host's question is then one of them."""
 
     def __init__(self, session: str, key: tuple[str, str], woken: Any = None) -> None:
         self.session, self.key, self.woken = session, key, woken
@@ -108,7 +110,10 @@ class Door:
     async def _run(self, listener: socket.socket) -> None:
         self._stop, self._loop = asyncio.Event(), asyncio.get_running_loop()
         # A head of 8 KiB, so that a stranger's costs no more than that.
-        server = await asyncio.start_server(self._one, sock=listener, limit=MAX_HEAD)
+        # `backlog` is also how many are accepted in one turn of the loop. One that
+        # makes room is closed in the turn after: the count is held to within two
+        # turns of accepting (170 sockets seen, of 900 at once).
+        server = await asyncio.start_server(self._one, sock=listener, limit=MAX_HEAD, backlog=ACCEPTED)
         try:
             if not self.closed:
                 await self._stop.wait()
@@ -121,8 +126,13 @@ class Door:
     async def _one(self, reader: Any, writer: Any) -> None:
         me = asyncio.current_task()
         self.here[me] = None
-        if len(self.here) > MAX_CONNECTIONS:
-            next(iter(self.here)).cancel()
+        while len(self.here) > MAX_CONNECTIONS:
+            # TAKEN OFF THE LIST HERE and not when it next runs: everybody who
+            # came in the same turn ended the same oldest one, and 1,366 were
+            # open where 128 is the number (review R9c-2).
+            oldest = next(iter(self.here))
+            del self.here[oldest]
+            oldest.cancel()
         try:
             await asyncio.wait_for(self._exchange(reader, writer), EXCHANGE)
         except (asyncio.TimeoutError, asyncio.IncompleteReadError, asyncio.LimitOverrunError, OSError,
@@ -131,7 +141,10 @@ class Door:
         finally:
             self.here.pop(me, None)
             # What was written goes out; a peer that does not read it is not waited for.
-            writer.close()
+            if writer.transport.get_write_buffer_size():
+                writer.transport.abort()
+            else:
+                writer.close()
 
     async def _exchange(self, reader: Any, writer: Any) -> None:
         head = await reader.readuntil(b"\r\n\r\n")
@@ -239,6 +252,33 @@ def spawn(profile: Any) -> int:
                                  stdout=log, stderr=log, stdin=subprocess.DEVNULL, start_new_session=True,
                                  env={**os.environ, "COLLAB_HOME": str(profile.home)})
     return child.pid
+
+
+#: The longest wait before a process that could not start is tried again.
+AT_MOST = 3600.0
+
+
+def keep_running(profile: Any, now: float) -> bool:
+    """Start the waiting process if none runs and it is time; whether it did.
+
+    LESS AND LESS OFTEN WHEN IT CANNOT START. Its port taken, it was started again
+    every minute for as long as the listener ran (review R9c-4): now after one,
+    two, four … minutes, up to an hour. A session that was handed over and is not
+    served is not put off: that one is tried each time."""
+    from .client import takeover
+    directory = Path(profile.dir) / "standby"
+    if running(directory):
+        return False
+    tried = _read(directory / "tries.json")
+    at, failed = float(tried.get("at") or 0), int(tried.get("failed") or 0)
+    if not takeover.pending(directory) and at <= now < at + min(AT_MOST, 60.0 * 2 ** min(failed, 10) if failed else 0):
+        return False
+    # It says «failed» itself, and leaves that behind; one that served took its
+    # word away with it.
+    served = last_said(directory).get("state") != "failed"
+    succession.write_private(directory / "tries.json", {"at": now, "failed": 0 if served else failed + 1})
+    spawn(profile)
+    return True
 
 
 class Publisher(threading.Thread):

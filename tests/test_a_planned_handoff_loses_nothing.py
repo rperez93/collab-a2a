@@ -980,6 +980,71 @@ def test_a_grant_for_another_machine_or_another_copy_is_not_kept(world, monkeypa
         assert takeover.pending(world.here) == {} and not (world.bob.dir / "hub.db").exists()
 
 
+@pytest.mark.parametrize("trouble", ["another process uses it", "it cannot be read", "it is not there"])
+def test_a_standby_that_cannot_read_its_copy_never_concludes_that_another_has_the_session(
+        world, monkeypatch, trouble):
+    """R9c-1. The host had let go and its answer was lost. The real standby could not read its own copy for a
+    moment, took that for «another machine got it», deleted what would have started it again, and its owner was
+    told to delete the key the grant is for."""
+    monkeypatch.setattr(sqlite3, "connect", _impatient(sqlite3.connect))
+    world.standby(serve=False)
+    succession.write_private(world.here / standby_main.CHOSEN, {**CHOSEN, "port": _port(), "domain": ""})
+    _freeze(world, monkeypatch)
+    with monkeypatch.context() as m:
+        m.setattr(takeover, "_check", lambda *a: (_ for _ in ()).throw(Crash()))
+        with pytest.raises(Crash):
+            takeover.attempt(world.bob, CHOSEN)
+    assert world.store.authority()["state"] == "relinquished"
+    copy, other = world.here / "replica.db", None
+    whole = copy.read_bytes()
+    if trouble == "another process uses it":
+        other = sqlite3.connect(copy, isolation_level=None)
+        other.execute("BEGIN EXCLUSIVE")
+    elif trouble == "it cannot be read":
+        copy.write_bytes(b"not a database at all" * 500)
+    else:
+        copy.unlink()
+    monkeypatch.setenv("COLLAB_HOME", world.bob.home)
+    ended = []
+    publisher = standby_main.Publisher("s_test", world.here, "", None, ended.append)
+    for _ in range(3):
+        publisher.take_over()
+    assert ended == [] and not publisher.took and (world.here / standby_main.CHOSEN).exists()
+    assert not (world.bob.dir / "hub.db").exists() and (world.here / "key.json").exists()
+    if other is not None:
+        other.execute("ROLLBACK")
+        other.close()
+    copy.write_bytes(whole)
+    publisher.take_over()
+    assert publisher.took, "and once it can be read, the session is served"
+
+
+def test_no_help_text_tells_anybody_to_delete_a_key():
+    for text in (*standby_cli.NEXT.values(), *handoff_cli.NEXT.values()):
+        assert "key.json" not in text and "delete `standby" not in text, text
+
+
+def test_a_waiting_process_that_cannot_start_is_tried_less_and_less_often(world, monkeypatch):
+    """R9c-4: its port taken, a listener started one every minute for ever."""
+    world.standby(serve=False)
+    succession.write_private(world.here / standby_main.CHOSEN, {**CHOSEN, "port": 1, "domain": ""})
+    started = []
+
+    def fails(profile):
+        started.append(1)
+        succession.write_private(world.here / standby_main.RUNNING, {"state": "failed", "why": "port taken"})
+    monkeypatch.setattr(standby_main, "spawn", fails)
+    for minute in range(24 * 60):
+        standby_main.keep_running(world.bob, 1e9 + minute * 60)
+    assert 24 <= len(started) <= 32, len(started)
+    # One that had served is started again at once; and a session handed over is never put off.
+    (world.here / standby_main.RUNNING).unlink()
+    assert standby_main.keep_running(world.bob, 1e9 + 90_000 + 3600)
+    succession.write_private(world.here / standby_main.RUNNING, {"state": "failed"})
+    succession.write_private(world.here / takeover.PENDING, {"link": {}})
+    assert all(standby_main.keep_running(world.bob, 1e9 + 95_000 + n) for n in range(3))
+
+
 @pytest.mark.parametrize("cloned", ["before the last round", "after it"])
 def test_of_two_machines_with_the_same_keys_one_is_given_the_session(world, monkeypatch, tmp_path, cloned):
     """R9-4. A restored home or a cloned machine has the token, the key and the copy. Both became the host at

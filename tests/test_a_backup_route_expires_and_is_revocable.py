@@ -296,6 +296,31 @@ def test_silent_strangers_do_not_shut_the_host_out(world):
         [c.close() for c in crowd]
 
 
+def test_a_burst_of_strangers_is_held_to_the_number_that_is_written(world):
+    """R9c-2: everybody accepted in one turn ended the same oldest connection, and 439 were open after 1,500."""
+    world.enrol()
+    url = _serve(world)
+    port, pid = int(url.rsplit(":", 1)[1]), decode(standby_main.running(world.here)["stamp"]).pid
+    crowd = []
+    try:
+        most = 0
+        for n in range(900):
+            c = socket.socket()
+            c.setblocking(False)
+            c.connect_ex(("127.0.0.1", port))
+            crowd.append(c)
+            if n % 100 == 99:
+                most = max(most, sum(1 for f in Path(f"/proc/{pid}/fd").iterdir()
+                                     if os.path.lexists(f) and "socket" in os.readlink(f)))
+        time.sleep(0.5)
+        left = sum(1 for f in Path(f"/proc/{pid}/fd").iterdir() if "socket" in os.readlink(f))
+        print(f"\n900 at once: at most {most} sockets seen, {left} after half a second")
+        assert max(most, left) <= standby_main.MAX_CONNECTIONS + 3 * standby_main.ACCEPTED + 10
+        assert standby_main.ask(url, "s_test", world.keys.signing()[1]) == ""
+    finally:
+        [c.close() for c in crowd]
+
+
 def test_a_strangers_connections_cost_the_waiting_process_little(world):
     """It is a public address with nobody behind it yet."""
     world.enrol()
