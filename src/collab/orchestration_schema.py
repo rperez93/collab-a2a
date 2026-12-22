@@ -417,6 +417,12 @@ GOAL_FIELDS: dict[str, Check] = {
     # A label the receiver resolves to a worktree of its own. Not a path: the
     # sender does not know, and may not choose, where work happens.
     "ownership": record({"worktree": ident, "files": many(text(300), 64)}),
+    # «You may use your own sub-agents for this» (the owner's addition of
+    # 2026-12-22): a FLAG of the settled brief, never words. Whoever commits the
+    # goal can neither add it nor leave it out, and the one sentence it becomes
+    # is Collab's own – a peer who writes that sentence into an objective has
+    # it quoted as their words.
+    "subagents": flag,
 }
 
 DISPATCH_STATES = ("queued", "reserved", "submitted", "acknowledged", "failed", "uncertain")
@@ -509,7 +515,8 @@ KINDS: dict[str, Spec] = {
     "intake.ready": Spec(_body({"intake": INTAKE, "objective": text(2000),
                                 "acceptance": many(text(300), 16), "scope": SCOPE,
                                 "depends_on": many(ident, 32), "budget": BUDGET,
-                                "ownership": GOAL_FIELDS["ownership"]},
+                                "ownership": GOAL_FIELDS["ownership"],
+                                "subagents": GOAL_FIELDS["subagents"]},
                                ("intake", "objective", "acceptance")), audience="intake"),
     "intake.cancel": Spec(_body({"intake": INTAKE, "reason": text(300)}, ("intake",)),
                           audience="intake"),

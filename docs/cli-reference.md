@@ -1266,7 +1266,7 @@ options:
 
 ```text
 usage: collab intake ready [-h] --objective OBJECTIVE [--after GOAL]
-                           [--check CHECK]
+                           [--subagents] [--check CHECK]
                            id
 
 positional arguments:
@@ -1278,6 +1278,8 @@ options:
                         what is to be done
   --after GOAL          a goal it waits for: held until that is verified;
                         repeat for several
+  --subagents           tell whoever does it that it may use sub-agents of its
+                        own
   --check CHECK         what says it is done; repeat for several
 ```
 

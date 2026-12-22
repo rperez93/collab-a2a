@@ -10408,6 +10408,8 @@ def build_parser() -> argparse.ArgumentParser:
     ik_ready.add_argument("--objective", required=True, help="what is to be done")
     ik_ready.add_argument("--after", action="append", default=[], metavar="GOAL",
                           help="a goal it waits for: held until that is verified; repeat for several")
+    ik_ready.add_argument("--subagents", action="store_true",
+                          help="tell whoever does it that it may use sub-agents of its own")
     ik_ready.add_argument("--check", action="append", default=[],
                           help="what says it is done; repeat for several")
     # A REQUEST SAID ANEW BY ITS REQUESTER. The hub took a changed request, and
