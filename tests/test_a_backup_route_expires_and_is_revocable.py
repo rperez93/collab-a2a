@@ -296,6 +296,26 @@ def test_silent_strangers_do_not_shut_the_host_out(world):
         [c.close() for c in crowd]
 
 
+def test_the_door_answers_without_a_delayed_acknowledgement(monkeypatch):
+    """As the hub's own socket must (test_the_hub_answers_without_a_delayed_acknowledgement.py)."""
+    key, seen, real = succession.new_signing_key(), [], standby_main.Door._exchange
+
+    async def exchange(self, reader, writer):
+        seen.append(writer.get_extra_info("socket").getsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY))
+        await real(self, reader, writer)
+    monkeypatch.setattr(standby_main.Door, "_exchange", exchange)
+    listener = standby_main._listen("127.0.0.1", 0)
+    door = standby_main.Door("s_test", key)
+    serving = threading.Thread(target=door.run, args=(listener,))
+    serving.start()
+    try:
+        assert standby_main.ask(f"http://127.0.0.1:{listener.getsockname()[1]}", "s_test", key[1]) == ""
+    finally:
+        door.close()
+        serving.join(10)
+    assert seen == [1] and not serving.is_alive()
+
+
 def test_a_burst_of_strangers_is_held_to_the_number_that_is_written(world):
     """R9c-2: everybody accepted in one turn ended the same oldest connection, and 439 were open after 1,500."""
     world.enrol()

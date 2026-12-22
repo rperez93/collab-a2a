@@ -389,7 +389,8 @@ class Publisher(threading.Thread):
 
 
 def _listen(bind: str, port: int) -> socket.socket:
-    sock = socket.socket(socket.AF_INET6 if ":" in bind else socket.AF_INET, socket.SOCK_STREAM)
+    # TCP by name, or asyncio leaves Nagle's delay on (`hub_main.claim_port`).
+    sock = socket.socket(socket.AF_INET6 if ":" in bind else socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP)
     try:
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         sock.bind((bind, port))
