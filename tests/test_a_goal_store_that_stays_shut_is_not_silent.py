@@ -368,3 +368,37 @@ def test_the_goals_of_a_store_that_still_reads_are_owed_until_they_are_queued(
     assert not box.path.exists()
     assert bool(outbox.meta(d.Daemon.ACCOUNT_KEY)) is not taken
     assert outbox.figures()["queued"] == (2 if taken else 0)
+
+
+def test_one_read_the_hub_did_not_answer_does_not_cost_a_minute(world, monkeypatch):
+    """What made the case of the damaged store above fail once in fifty runs under
+    load: the route's certificate changed as the hub was asked, that one read
+    was lost, and the next was a minute later. Here it is lost every time."""
+    from collab.client.hub_client import HubClient, HubError
+    path, real, lost = goal_delivery.Deliveries(world.profile.dir).path, HubClient.goal, []
+
+    def goal(self, goal_id):
+        if not lost:
+            lost.append(goal_id)
+            raise HubError("cannot reach the hub")
+        return real(self, goal_id)
+
+    def meanwhile(daemon):
+        first = world.goal("one")
+        until(lambda: _stage(world, first) == "stored", "the goal held")
+        monkeypatch.setattr(HubClient, "goal", goal)
+        path.write_bytes(path.read_bytes()[:4096] + b"\xff" * 20000)
+        until(lambda: _said(world, first), "the issuer told", 20)
+        assert lost
+
+    world.run(meanwhile, 60)
+
+
+def test_a_hub_that_is_away_is_asked_less_and_less(daemon, monkeypatch):
+    clock = [1000.0]
+    monkeypatch.setattr(d.time, "monotonic", lambda: clock[0])
+    waits = []
+    for _ in range(8):
+        daemon._account_later()
+        waits.append(daemon._goals_account_at - clock[0])
+    assert waits == [3, 6, 12, 24, 48, 60, 60, 60]

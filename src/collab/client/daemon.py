@@ -1017,8 +1017,12 @@ class Daemon:
     #: Then said again this often, in the log and the wake's note, for as long as
     #: it lasts: once a daemon was once a week, for a machine left running.
     STORE_SHUT_SAID_EVERY = 3600.0
-    #: Between two tries at asking the hub, when it did not answer.
+    #: Between two tries at asking the hub, when it did not answer, at the most.
+    #: From a beat's length up, doubling: one read lost to a changing route was a
+    #: whole minute in which nobody was told, and a hub that is away is not
+    #: asked twenty times in it.
     ACCOUNT_AGAIN = 60.0
+    _goals_account_tries: int = 0
     #: How long one pass begins new reads for; the goals left are for the next
     #: beat. Under the five seconds `collab kill` gives a daemon before SIGKILL.
     ACCOUNT_SECONDS = 3.0
@@ -1087,6 +1091,11 @@ class Daemon:
             Outbox(self.profile.dir).set_meta(self.ACCOUNT_KEY, json.dumps(due) if due else "")
         self._goals_to_account = due
 
+    def _account_later(self) -> None:
+        wait = min(self.ACCOUNT_AGAIN, STATUS_HEARTBEAT * 2 ** min(self._goals_account_tries, 10))
+        self._goals_account_tries += 1
+        self._goals_account_at = time.monotonic() + wait
+
     def _report_taken(self, report_stopped: Callable[..., Any], row: dict, note: str) -> bool:
         """Report a goal stopped; did the outbox TAKE it? Never raises."""
         try:
@@ -1145,7 +1154,8 @@ class Daemon:
                     # was waiting for (R8C-4). To be asked about again.
                     asked.discard(row["goal_id"])
                     whole = False
-                    self._goals_account_at = time.monotonic() + self.ACCOUNT_AGAIN
+            if told < len(rows):
+                self._account_later()
             # Each is on disk in the outbox by now, and only then is this let go.
             if kind == STORE_DAMAGED and whole:
                 self._keep_to_account(None)
@@ -1155,12 +1165,14 @@ class Daemon:
             try:
                 told, whole = await _on_its_own_thread(account)
             except Exception as exc:                          # noqa: BLE001
-                self._goals_account_at = time.monotonic() + self.ACCOUNT_AGAIN
+                self._account_later()
                 logger.warning("goals that could not be read are not reported yet (%s)",
                                type(exc).__name__)
                 return
-            if whole and self._goals_to_account is due:
-                self._goals_to_account = None
+            if whole:
+                self._goals_account_tries = 0
+                if self._goals_to_account is due:
+                    self._goals_to_account = None
             if told or whole:
                 logger.warning("%d goal(s) that could not be read reported stopped (%s)", told, kind)
 
