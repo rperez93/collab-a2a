@@ -17,8 +17,8 @@ another one, or a field it was not asked for, and the turn is thrown away.
 
 WHOSE REQUEST MAY BE SETTLED WITH NOBODY LOOKING: only that of somebody who could have
 committed the goal themselves under the session's policy, so that a turn gives nobody
-anything they did not have. Any other gets a question or the agent. THE OWNER HAS YET TO
-CONFIRM THIS; it is the rule here with the most risk.
+anything they did not have. Any other gets a question or the agent. It is the rule here with
+the most risk, and the owner confirmed it on 2026-12-22, with the first pass off by default.
 
 BOUNDS. Two turns for a revision, and one question. A request that does not fit in a turn
 goes to the agent whole: it is never cut. What costs something is `paid_turn.Paid`.
