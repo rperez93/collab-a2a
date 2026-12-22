@@ -107,7 +107,7 @@ def test_the_refusal_names_the_file_and_the_address_the_term_came_from(
     # And of a former host, met by a profile that has only its address.
     former = host(term=2)
     profile = _profile(tmp_path / "ann", former.url)
-    host_term.remember(profile.dir, 5, live_server["base"])
+    host_term.remember(profile.dir, proven(5), live_server["base"])
     with caplog.at_level(logging.WARNING, logger="collab"):
         _lives(profile, 4)
     said = " ".join(r.getMessage() for r in caplog.records if "feed dropped" in r.getMessage())

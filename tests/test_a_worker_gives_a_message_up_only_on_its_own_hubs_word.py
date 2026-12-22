@@ -15,6 +15,7 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
+from collab import succession
 from collab import worker
 from collab.client.worker_service import Conversation
 from test_a_former_host_is_sent_nothing import Host, host  # noqa: F401  (fixture)
@@ -100,6 +101,6 @@ def test_its_own_hubs_refusal_is_final(tmp_path, host, kind, session):
 
 def test_a_former_hosts_refusal_drops_nothing(tmp_path, host):
     from collab.client import host_term
-    host_term.remember(tmp_path, 3)
+    host_term.remember(tmp_path, succession.Term(3, succession.new_signing_key()[1]))
     store = _flushed(tmp_path, host(term=2, answer=REFUSAL).url, kind="message")
     assert len(store.outbox()) == 1 and not store.pending()
