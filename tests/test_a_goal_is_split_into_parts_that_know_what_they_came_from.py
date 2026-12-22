@@ -117,6 +117,16 @@ def test_no_split_closes_a_circle_through_a_goal_outside(goals):
     assert goals.split(whole, part("a"), part("b", outside), revision=2)["b"]["did"] == "changed"
 
 
+def test_no_part_waits_for_one_that_the_same_split_drops(goals):
+    """Looked at before the split it is still there, and held for good after it."""
+    whole = goals.set("bob")["goal_id"]
+    b = goals.split(whole, part("a", to="ann"), part("b", to="cal"))["b"]["goal_id"]
+    goals.revise(whole, 1, objective="ship more")
+    refused = goals.split(whole, part("a"), part("c", b), revision=2, want=409)
+    assert refused["code"] == "dependency_cancelled" and b in refused["detail"]
+    assert goals.seen(b)["state"] == "active" and len(goals.seen(whole)["parts"]) == 2, "refused, and b was dropped all the same"
+
+
 def test_it_is_split_by_its_holder_or_the_handler_of_its_request_and_by_nobody_else(goals):
     made = goals.send("ann", "intake.create", {"text": "x"})["intake_id"]
     ref, brief = {"intake": {"id": made, "revision": 1}}, {"objective": "o", "acceptance": ["c"]}
