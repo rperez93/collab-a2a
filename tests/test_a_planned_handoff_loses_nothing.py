@@ -1343,6 +1343,21 @@ def test_nothing_of_an_ended_approval_reaches_the_new_host(world):
     assert "rq_1" not in json.dumps(budget), "no open reservation of anybody's is left"
 
 
+def test_a_yes_to_one_launch_ends_with_the_host_and_the_machines_permission_does_not(world):
+    """The yes is an approval not used yet, and those are void with a change of host."""
+    from collab.server import remote_launch_grants
+    with world.store._lock:
+        db = world.store._db
+        db.execute("INSERT INTO remote_launch_grants VALUES (?,?,'ask','r',1)", (world.ids["cal"], NAMES["cal"]))
+        db.execute("INSERT INTO remote_launch_yes VALUES ('op_1',?,?,?)", (world.ids["cal"], "d" * 64, time.time()))
+        db.commit()
+        assert remote_launch_grants.current(db, world.ids["cal"], time.time())["approved"]
+        handoff.void(db, time.time())
+        db.commit()
+        left = remote_launch_grants.current(db, world.ids["cal"], time.time())
+    assert (left["mode"], left["machine"], left["approved"]) == ("ask", NAMES["cal"], {})
+
+
 def test_strangers_learn_nothing_of_who_was_handed_the_session(world, monkeypatch):
     """R9-11. Whoever asks a host for its proof is shown the grants that led to it."""
     world.standby()
