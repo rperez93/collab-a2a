@@ -41,10 +41,13 @@ OBJECTIVE, CHECKS = "fix the q3 report", ["q3 totals unchanged", "no new warning
 #: Where a party's own copy may be: what it received, what it sends, its last wake's prompt.
 PARTYS_OWN = r"(inbox|operations)\.db(-wal|-shm)?|inbox\.jsonl|intake-notice-[0-9a-f]+\.txt"
 
-#: Every module whose clock decides whether something is due.
+#: Every module whose clock decides whether something is due. THE HUB'S OWN AMONG THEM: a
+#: reviewer counts from the time the hub says it is, and with that standing still a day went
+#: by in which nothing could be called quiet. Silence proved nothing (see the control below).
 CLOCKED = ("wake", "task_pickup", "worker_notices", "client.daemon", "client.review_wiring", "client.review_sender",
-           "client.goal_delivery", "client.goal_trace", "client.followup_notices", "server.operations", "server.store",
-           "server.review", "server.budget", "server.authority")
+           "client.goal_delivery", "client.goal_trace", "client.followup_notices", "client.capabilities", "server.operations",
+           "server.store", "server.review", "server.budget", "server.authority", "server.hub", "server.app",
+           "server.auth", "server.capabilities")
 
 
 class Clock:
@@ -294,11 +297,26 @@ def test_a_clear_request_becomes_a_goal_typed_once_with_nobody_asked_again(team)
 # --- an unanswered request wakes nobody ---------------------------------------------------------
 
 @here_only
+def test_the_clock_of_these_tests_is_the_review_loops_too(team):
+    """The control for the day below: a GOAL that is quiet for half an hour is asked about, so
+    the reviewers do look, and by this clock."""
+    def life(daemons):
+        made = team.ask_for()
+        team.settle(made)
+        assert team.commit(made) == 0
+        team.until(lambda: team.lines("hal", "Collab goal"), "the goal before its holder")
+        team.pass_time(daemons, 2_400, 30)
+        assert len(team.lines("hal", "asked by this session's review loop")) == 1, team.typed("hal")
+
+    team.live_with(life, 200)
+
+
+@here_only
 def test_a_question_nobody_answers_wakes_nobody_for_a_day_and_holds_up_nothing(team):
     """A day: an hour by the minute, the rest by ten. After the question was shown once: not a line to anybody, not an
     operation – so no launch, wake or follow-up – and no turn reserved. At the end of the day
     another request runs to its goal, and the answer, a day late, is still the answer.
-    By the minute all through, 1,422 looks at the request instead of some 200, it took 272 s
+    By the minute all through, 1,428 looks at the request instead of some 200, it took 303 s
     and said the same (2026-12-22)."""
     kept = {}
 
