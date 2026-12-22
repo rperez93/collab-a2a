@@ -131,13 +131,14 @@ CREATE TABLE IF NOT EXISTS goal_evidence_arrivals (
     seq           INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (goal_id, revision, evidence_kind)
 ) WITHOUT ROWID;
--- WHICH items a revision has been shown, so that none arrives twice.
-CREATE TABLE IF NOT EXISTS goal_evidence_shown (
+-- WHICH items the current revision has been shown, so that none arrives
+-- twice: a digest of each one's kind and id. A new revision starts afresh and
+-- an ended goal needs none, so the older ones go (`_forget_items`).
+CREATE TABLE IF NOT EXISTS goal_items_shown (
     goal_id       TEXT NOT NULL,
     revision      INTEGER NOT NULL,
-    evidence_kind TEXT NOT NULL,
-    evidence_id   TEXT NOT NULL,
-    PRIMARY KEY (goal_id, revision, evidence_kind, evidence_id)
+    item          BLOB NOT NULL,
+    PRIMARY KEY (goal_id, revision, item)
 ) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS proposals (
     id           TEXT PRIMARY KEY,
@@ -222,6 +223,7 @@ def _commit(db, goal_id: str, revision: int, state: str, record: dict[str, Any],
     # an edit against a revision that is now history, and nothing could ever
     # apply it. Kept, it would count against its author's cap for ever.
     db.execute("DELETE FROM proposals WHERE subject=? AND current < ?", (goal_id, revision))
+    _forget_items(db, goal_id, revision)
     sets = ", ".join(f"{k}=?" for k in extra)
     db.execute(f"UPDATE goals SET revision=?, state=?, record=?, author_id=?, updated_at=?"
                f"{', ' + sets if sets else ''} WHERE goal_id=?",
@@ -294,6 +296,12 @@ def evidence_seq(db: sqlite3.Connection, goal_id: str) -> int | None:
     return int(row[0]) if row is not None else None
 
 
+def _forget_items(db: sqlite3.Connection, goal_id: str, before: int | None = None) -> None:
+    """Drop what revisions before `before` were shown; all of it without one."""
+    db.execute("DELETE FROM goal_items_shown WHERE goal_id=? AND revision < ?",
+               (goal_id, 2**62 if before is None else before))
+
+
 def _arrived(db, goal_id: str, revision: int, evidence: list[dict[str, Any]], now: float) -> None:
     """Note that a holder's report carried evidence, by kind.
 
@@ -301,14 +309,15 @@ def _arrived(db, goal_id: str, revision: int, evidence: list[dict[str, Any]], no
     every «working» would otherwise look as though it moved, which is the
     fresh heartbeat in another field; and remembering only the last ones sent
     let two old runs, sent in turn, do the same (review R7H-10)."""
-    shown = db.execute("SELECT COUNT(*) FROM goal_evidence_shown WHERE goal_id=? AND revision=?",
+    shown = db.execute("SELECT COUNT(*) FROM goal_items_shown WHERE goal_id=? AND revision=?",
                        (goal_id, revision)).fetchone()[0]
     fresh = set()
     for kind, item in dict.fromkeys((item["kind"], item["id"]) for item in evidence):
         if shown >= MAX_ITEMS_SHOWN:
             break
-        if db.execute("INSERT OR IGNORE INTO goal_evidence_shown (goal_id, revision, evidence_kind,"
-                      " evidence_id) VALUES (?,?,?,?)", (goal_id, revision, kind, item)).rowcount:
+        digest = hashlib.sha256(f"{kind}\0{item}".encode()).digest()[:16]
+        if db.execute("INSERT OR IGNORE INTO goal_items_shown (goal_id, revision, item) VALUES (?,?,?)",
+                      (goal_id, revision, digest)).rowcount:
             shown += 1
             fresh.add(kind)
     for kind in fresh:
@@ -334,12 +343,14 @@ def _assign(db, goal_id: str, assignee: str, revision: int, now: float) -> int:
 #: that say what was done before the hand-over.
 MAX_LATE_RESULTS_PER_GOAL = 64
 
-#: Evidence items one revision is remembered to have been shown. As many as the
-#: ordinary reports it may write events for (`report_budget`): past that, more
-#: items are a loop and no longer arrivals, so such a goal is seen to stall
-#: instead of seeming to move for ever. At their longest, 64 characters, they
-#: take 24 KB (test_a_revision_remembers_a_bounded_number_of_items).
-MAX_ITEMS_SHOWN = 256
+#: Evidence items one revision is remembered to have been shown: the ordinary
+#: reports it may write events for (256, `report_budget`) times the items one
+#: may carry (16). At 256 items sixteen full reports filled it, and a promised
+#: commit delivered after them was never an arrival (review R8H-3). Past it
+#: more items are a loop, and such a goal is seen to stall instead of seeming to
+#: move for ever. Full, it takes 262 KB, whatever the ids' length
+#: (test_a_revision_remembers_every_item_its_reports_can_carry).
+MAX_ITEMS_SHOWN = 256 * 16
 
 #: Stages a holder reports to say how work in flight ended after a cancel.
 RECONCILING = ("stopped", "finished_anyway", "uncertain")
@@ -634,6 +645,7 @@ def apply(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float
                     row["reported_by"] if verified else "", now, goal_id))
         if verified:
             end_subject(db, "goal", goal_id, now)
+            _forget_items(db, goal_id)
         return {"goal_id": goal_id, "revision": current,
                 "result": "verified" if verified else "rejected"}
 

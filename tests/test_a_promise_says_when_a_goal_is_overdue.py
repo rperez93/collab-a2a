@@ -210,7 +210,22 @@ def test_two_old_items_sent_in_turn_are_not_progress(client, team):
     assert _seen(client, team, goal)["evidence_seq"] > seen[-1]
 
 
-def test_a_revision_remembers_a_bounded_number_of_items(tmp_path):
+def test_evidence_after_many_full_reports_still_arrives(client, team):
+    """The memory was sized by reports and filled by items: after sixteen full
+    ones a promised commit, delivered, read as not kept (R8H-3)."""
+    goal = _goal(client, team)
+    for n in range(17):
+        _report(client, team, goal, *((f"tr_{n}_{m}", "test") for m in range(16)))
+    before = _seen(client, team, goal)["evidence_seq"]
+    _send(client, team["bob"], _promise(goal, kind="commit", due=600))
+    _report(client, team, goal, ("abc123", "commit"))
+    seen = _seen(client, team, goal)
+    assert seen["promises"][0]["kept"] is True and seen["evidence_seq"] > before
+    _report(client, team, goal, ("done", "test"), kind="goal.complete")
+    assert _seen(client, team, goal)["evidence_seq"] > seen["evidence_seq"]
+
+
+def test_a_revision_remembers_every_item_its_reports_can_carry(tmp_path):
     from collab.server import goals
     from collab.server.store import Store
     store = Store(tmp_path / "hub.db")
@@ -219,18 +234,38 @@ def test_a_revision_remembers_a_bounded_number_of_items(tmp_path):
     def pages():
         db.commit()
         return db.execute("PRAGMA page_count").fetchone()[0]
+
+    def show(n, revision=1, at=None):
+        goals._arrived(db, "g_" + "0" * 32, revision, [{"kind": "test", "id": f"{n:064d}"}],
+                       float(n) if at is None else at)
+
+    def latest(revision=1):
+        return db.execute("SELECT at FROM goal_evidence_arrivals WHERE revision=?", (revision,)).fetchone()[0]
     before = pages()
     for n in range(goals.MAX_ITEMS_SHOWN + 50):
-        goals._arrived(db, "g_1", 1, [{"kind": "test", "id": f"{n:064d}"}], float(n))
-    assert db.execute("SELECT COUNT(*) FROM goal_evidence_shown").fetchone()[0] == goals.MAX_ITEMS_SHOWN
-    assert db.execute("SELECT at FROM goal_evidence_arrivals").fetchone()[0] == goals.MAX_ITEMS_SHOWN - 1, \
-        "past the bound an item is no arrival"
+        show(n)
     size = (pages() - before) * db.execute("PRAGMA page_size").fetchone()[0]
-    goals._arrived(db, "g_1", 2, [{"kind": "test", "id": "x"}], 1000.0)
-    assert db.execute("SELECT at FROM goal_evidence_arrivals WHERE revision=2").fetchone()[0] == 1000.0
+    assert latest() == goals.MAX_ITEMS_SHOWN - 1, "past the bound an item is no arrival"
+    show(1, revision=2, at=1e6)
+    assert latest(2) == 1e6, "a new revision starts afresh"
+    print(f"\n{size} bytes for everything one revision can be shown")
     store.close()
-    print(f"\n{size} bytes for a revision's items at their longest")
-    assert size < 60_000
+    assert size < 300_000
+
+
+def test_what_an_older_revision_was_shown_is_forgotten(client, team):
+    def rows():
+        with team["store"]._lock:
+            return [r[0] for r in team["store"]._db.execute("SELECT revision FROM goal_items_shown")]
+    goal = _goal(client, team)
+    _report(client, team, goal, ("tr_1", "test"), ("tr_2", "test"))
+    assert rows() == [1, 1]
+    _send(client, team["ann"], _op("goal.revise", {"goal_id": goal, "objective": "y"}, expected_revision=1))
+    assert rows() == []
+    _report(client, team, goal, ("tr_1", "test"), kind="goal.complete", revision=2)
+    assert rows() == [2]
+    _send(client, team["cal"], _op("goal.verify", {"goal_id": goal, "revision": 2, "result": "verified"}))
+    assert rows() == []
 
 
 def test_evidence_costs_one_row_a_kind_however_often_it_is_reported(client, team):
