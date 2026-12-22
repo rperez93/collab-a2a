@@ -96,8 +96,15 @@ class View:
     #: thread label → the seq of its first message, where the caller holds only
     #: the tail: what a finding is keyed by must not move as the tail does.
     first_seqs: Mapping[str, int] = field(default_factory=dict)
+    #: Participants KNOWN to have been removed: the hub said so (`withdrawn` in
+    #: its capabilities). One that is merely not in `members` is not in here.
+    removed: frozenset[str] = frozenset()
     #: False when the daemon knows its local view has a gap.
     complete: bool = True
+
+
+#: `About.gone`. Two words, because only the first lets anybody else have the goal.
+REMOVED, UNLISTED = "removed", "not on the roster"
 
 
 @dataclass(frozen=True)
@@ -107,6 +114,9 @@ class About:
 
     #: Of a goal: who holds it now; "" when nobody does.
     holder: str = ""
+    #: Whether that holder is gone: `REMOVED` when it is known, `UNLISTED` when
+    #: it is only not on the roster this pass was given, "" when it is there.
+    gone: str = ""
     #: Of a goal: its assignment's generation, 1 for the first holder.
     generation: int = 0
     #: Of a thread: who the stall is between, who is waited for, and the
@@ -140,7 +150,7 @@ class Finding:
     condition: str
     evidence_revision: int
     #: How the reviewer comes to be looking: local, self-review, cross-machine,
-    #: «thread», or «unheld» for a goal nobody holds. A self-review finding is progress monitoring of oneself
+    #: «thread», or «unheld» for a goal nobody holds or whose holder is gone. A self-review finding is progress monitoring of oneself
     #: and is marked so all the way to whoever reads it.
     coverage: str
     #: NOT PART OF WHAT MAKES TWO FINDINGS THE SAME: a thread's newest message
@@ -188,11 +198,15 @@ def one_pass(view: View, *, now: float, every: float = DEFAULT_INTERVAL,
     found: list[Finding] = []
     unkeyed = 0
     reviewers = sorted(m.id for m in view.members if m.reviews)
+    roster = {m.id for m in view.members}
     for goal in (view.goals if isinstance(view.goals, (list, tuple)) else ()):
         if not isinstance(goal, dict):
             continue
-        holder = goal.get("holder")
-        if isinstance(holder, str) and holder and checkpoints.held(goal):
+        holder, gone = goal.get("holder"), ""
+        holding = isinstance(holder, str) and holder and checkpoints.held(goal)
+        if holding:
+            gone = REMOVED if holder in view.removed else UNLISTED if holder not in roster else ""
+        if holding and not gone:
             if holder not in mine:
                 continue
             coverage = mine[holder]
@@ -202,6 +216,9 @@ def one_pass(view: View, *, now: float, every: float = DEFAULT_INTERVAL,
             # names no holder for, falls to one reviewer by the same lowest
             # hash – not to the former holder's reviewer, who is watching a
             # participant and not this goal any more (review R7C-7).
+            # SO DOES ONE WHOSE HOLDER IS GONE. Removing a participant leaves
+            # its assignment active, and nobody reviews somebody who is not
+            # there: each reviewer left the goal to another, for good.
             subject = goal.get("id")
             # An id that is not an id cannot be keyed or hashed (a lone
             # surrogate is valid JSON and raises when encoded): counted, not
@@ -211,7 +228,14 @@ def one_pass(view: View, *, now: float, every: float = DEFAULT_INTERVAL,
                 continue
             if lowest(reviewers, subject) != view.me:
                 continue
-            holder, coverage = "", "unheld"
+            coverage = "unheld"
+            if not gone:
+                holder = ""
+            elif gone == REMOVED:
+                # Released in all but the record: unheld at once, whatever it
+                # promised. One that is only not listed is read as it stands –
+                # a roster can be behind, and that is no reason for an alarm.
+                goal = {**goal, "assignment": {"generation": _generation(goal), "state": "ended"}}
         progress = checkpoints.classify(goal, now=now, reachable=view.reachable.get(holder),
                                         stall_after=stall_after)
         soonest = min(soonest, checkpoints.next_look(progress, now=now, interval=every))
@@ -225,7 +249,7 @@ def one_pass(view: View, *, now: float, every: float = DEFAULT_INTERVAL,
         found.append(Finding(
             "recovery.attempt" if progress.kind == checkpoints.UNREACHABLE else "review.finding",
             subject, "goal", progress.condition, revision, coverage,
-            About(holder=holder if isinstance(holder, str) else "", generation=_generation(goal))))
+            About(holder=holder if isinstance(holder, str) else "", gone=gone, generation=_generation(goal))))
 
     # A THREAD HAS ONE REVIEWER TOO, or every daemon that can read a room
     # would raise the same stall. Among the participants that review, one
@@ -301,5 +325,5 @@ class Schedule:
         return "periodic" if self.every else "off"
 
 
-__all__ = ["About", "DEFAULT_INTERVAL", "Finding", "Findings", "MAX_FINDINGS", "MAX_INTERVAL",
+__all__ = ["About", "REMOVED", "UNLISTED", "DEFAULT_INTERVAL", "Finding", "Findings", "MAX_FINDINGS", "MAX_INTERVAL",
            "MIN_INTERVAL", "Schedule", "View", "interval", "one_pass", "thread_subject"]

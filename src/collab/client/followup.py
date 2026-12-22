@@ -36,7 +36,7 @@ from typing import Any, Iterable, Mapping
 
 from ..rendezvous import lowest
 from . import checkpoints, debate
-from .review_loop import Finding
+from .review_loop import REMOVED, Finding
 from .scheduler import Choice
 
 NOTHING, ASK, OFFER, HANDOFF, HUMAN = "nothing", "ask", "offer", "handoff", "human"
@@ -200,7 +200,8 @@ def next_step(finding: Finding, issue: Mapping[str, Any] | None, *, me: str, peo
             and not people.get(handler, Person()).removed):
         return Step(NOTHING, "not_ours")
 
-    removed = finding.subject_kind == "goal" and people.get(about.holder, Person()).removed
+    removed = finding.subject_kind == "goal" and (
+        about.gone == REMOVED or people.get(about.holder, Person()).removed)
     if removed and finding.condition != "report_unverified":
         steps = LADDER["goal_unheld"]
     free = removed or (finding.condition == "goal_unheld" and not about.holder)

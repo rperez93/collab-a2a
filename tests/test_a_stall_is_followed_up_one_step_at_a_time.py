@@ -258,6 +258,44 @@ def test_a_pass_says_whom_a_finding_is_about():
     assert about[private].private
 
 
+def _by_each(team, held, **view):
+    return {m.id: review_loop.one_pass(review_loop.View(me=m.id, members=team, goals=[held], **view), now=NOW).findings
+            for m in team}
+
+
+@pytest.mark.parametrize("gone", [review_loop.REMOVED, review_loop.UNLISTED])
+def test_a_goal_whose_holder_is_gone_is_raised_by_one_reviewer(gone):
+    """It was raised by none of three: its assignment stays active when its holder is removed,
+    and each reviewer looks only at the goals of those it reviews."""
+    from collab import review_rule
+    team = [review_rule.Member(n, "m1", True) for n in ("ann", "bob", "cal")]
+    held = {"id": "g_1", "state": "active", "holder": "hal", "evidence_seq": 5, "updated_at": NOW - 9000,
+            "assignment": {"state": "active", "generation": 2, "assignee": "hal"}}
+    known = {"removed": frozenset({"hal"})} if gone == review_loop.REMOVED else {}
+    raised = [f for found in _by_each(team, held, **known).values() for f in found]
+    assert len(raised) == 1 and raised[0].coverage == "unheld"
+    assert raised[0].about == About(holder="hal", gone=gone, generation=2)
+    # HANDED ON ONLY WHERE THE REMOVAL IS KNOWN, however long it is silent.
+    due = [step(raised[0], people={"liv": PEOPLE["liv"]}, taken=taken)
+           for taken in ({}, {"ask": NOW - 9 * WAIT}, {"ask": NOW - 9 * WAIT, "offer": NOW - 8 * WAIT})]
+    if gone == review_loop.REMOVED:
+        assert raised[0].condition == "goal_unheld" and short(due[0]) == ("handoff", "holder_removed", "liv")
+    else:
+        assert raised[0].condition == "no_evidence" and [d.do for d in due] == ["ask", "offer", "human"]
+
+    for strange in ([1], "x", None):
+        found = _by_each(team, {**held, "assignment": strange}, **known).values()
+        assert sum(map(len, found)) == 1, strange
+
+    # A promise shields a holder that may come back, and nobody who was removed.
+    promised = {**held, "promises": [{"evidence_kind": "test", "due_at": NOW + 600, "kept": False, "overdue": False}]}
+    raised = [f for found in _by_each(team, promised, **known).values() for f in found]
+    assert len(raised) == (gone == review_loop.REMOVED)
+    # What it reported still stands, and waits for somebody to verify it.
+    reported = {**held, "state": "reported", "report": {"at": NOW - 9000}}
+    assert [f.condition for found in _by_each(team, reported, **known).values() for f in found] == ["report_unverified"]
+
+
 def test_a_thread_outside_the_open_room_is_named_as_the_pass_expects():
     from collab.client.review_wiring import thread_label
     assert review_loop._OUTSIDE.match(thread_label("secret", "plan"))
