@@ -85,6 +85,36 @@ def test_no_part_waits_for_the_whole_nor_for_what_waits_for_it(goals):
         assert goals.split(whole, part("a", wrong), part("b"), want=409)["code"] == "dependency_circle"
 
 
+def test_no_revision_makes_a_whole_and_its_parts_wait_for_each_other(goals):
+    """Refused in a split and made by a revision: held for good, and nobody was told (review R25-1)."""
+    whole = goals.set("bob")["goal_id"]
+    parts = goals.split(whole, part("a", to="ann"), part("b", "a", to="cal"))
+    a, b = parts["a"]["goal_id"], parts["b"]["goal_id"]
+    after_it = goals.set("cal", whole)["goal_id"]
+    for goal, needs in ((a, whole), (whole, a), (a, after_it), (whole, b), (a, b)):
+        refused = goals.revise(goal, 1, 409, depends_on=[needs])
+        assert refused["code"] == "dependency_circle" and goal in refused["detail"] and needs in refused["detail"], refused
+    assert goals.send("ann", "goal.set", {"objective": "x", "depends_on": [a]}, target={"participant": goals.team["cal"]["id"]})
+    # WHAT CAN BE MET IS NOT REFUSED: something outside, and a part that is verified, which nothing waits for any more.
+    outside = goals.set("cal")["goal_id"]
+    goals.revise(whole, 1, depends_on=[outside])
+    goals.done(a, "ann", "cal")
+    goals.revise(whole, 2, depends_on=[outside, a])
+    assert goals.seen(whole)["revision"] == 3
+
+
+def test_no_split_closes_a_circle_through_a_goal_outside(goals):
+    """a is there already, and something else waits for it; split again, a (or what a waits for) would wait for that."""
+    whole = goals.set("bob")["goal_id"]
+    a = goals.split(whole, part("a", to="ann"), part("b", to="cal"))["a"]["goal_id"]
+    outside = goals.set("cal", a)["goal_id"]
+    goals.revise(whole, 1, objective="ship more")
+    for wrong in ((part("a", outside), part("b")), (part("a", "b"), part("b", outside))):
+        assert goals.split(whole, *wrong, revision=2, want=409)["code"] == "dependency_circle"
+    assert (goals.seen(a)["revision"], goals.seen(a)["part_of"]["revision"]) == (1, 1), "refused, and half of it was made"
+    assert goals.split(whole, part("a"), part("b", outside), revision=2)["b"]["did"] == "changed"
+
+
 def test_it_is_split_by_its_holder_or_the_handler_of_its_request_and_by_nobody_else(goals):
     made = goals.send("ann", "intake.create", {"text": "x"})["intake_id"]
     ref, brief = {"intake": {"id": made, "revision": 1}}, {"objective": "o", "acceptance": ["c"]}

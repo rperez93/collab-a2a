@@ -66,16 +66,6 @@ def split(db: sqlite3.Connection) -> set[str]:
                                                 " g.goal_id=p.goal_id WHERE g.state IN ('active','reported')")}
 
 
-def ties(db: sqlite3.Connection) -> tuple[dict[str, str], dict[str, list[str]]]:
-    """(each open part's whole, each whole's open parts), read once for a walk over many goals."""
-    parent_of, parts = {}, {}
-    for row in db.execute("SELECT p.goal_id, p.parent FROM goal_parts p JOIN goals g ON g.goal_id=p.goal_id WHERE"
-                          " g.state IN ('active','reported')"):
-        parent_of[row["goal_id"]] = row["parent"]
-        parts.setdefault(row["parent"], []).append(row["goal_id"])
-    return parent_of, parts
-
-
 def cancel_all(db: sqlite3.Connection, goal_id: str, issuer_id: str, op_id: str, now: float) -> list[dict[str, Any]]:
     """The whole was cancelled, and its open parts with it: each as a split says it."""
     from . import goals
@@ -236,11 +226,11 @@ def apply(db: sqlite3.Connection, op: dict[str, Any], row: sqlite3.Row, issuer_i
             goals.cancel(db, old, issuer_id, op["op_id"], now)
             dropped.append(old["goal_id"])
             said.append(_said(db, name, old["goal_id"], int(old["revision"]) + 1, "cancelled"))
-    # NONE OF THEM MAY WAIT FOR WHAT WAITS FOR IT OR FOR THE WHOLE, for one just dropped, or for nothing there is: asked
-    # when all of them have their words, and refused then, nothing of the split is kept.
-    for one in said:
-        if one["did"] != "cancelled":
-            goals.check_dependencies(db, one["goal_id"], json.loads(goals._row(db, one["goal_id"])["record"]).get("depends_on"))
+    # AS IT NOW STANDS, when all of them have their words; refused then, nothing of the split is kept. None may wait for one
+    # just dropped, or for nothing there is, nor in a circle for itself, for another part or for what waits for the whole.
+    goals.exist(db, [d for one in said if one["did"] != "cancelled" for d in
+                     json.loads(goals._row(db, one["goal_id"])["record"]).get("depends_on") or []])
+    goals.no_circle(db, goal_id)
     left = goals.left_waiting(db, *dropped)
     db.execute("INSERT OR IGNORE INTO goal_cut (goal_id, by_id) VALUES (?,?)", (goal_id, issuer_id))
     for one in said:

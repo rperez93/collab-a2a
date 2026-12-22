@@ -379,7 +379,7 @@ def test_a_rejection_says_how_many_and_how_many_are_allowed_and_refuses_nothing(
 
 
 def test_a_dependency_is_looked_into_once_however_many_wait_for_it(goals):
-    """INSIDE THE COMMIT, and an ended goal counts, so it grows as a session gets older. Of 1,000 goals with 32
+    """INSIDE THE COMMIT. Of 1,000 goals with 32
     dependencies each and 8 KB of words, each was read for every one that waits for it and all were held together:
     0.27 s and +248 MiB resident for one goal.set; read once and let go, 0.014 s and nothing measurable."""
     import json
@@ -390,7 +390,7 @@ def test_a_dependency_is_looked_into_once_however_many_wait_for_it(goals):
     with goals.team["store"]._lock:
         for n in range(1000):
             record = {"objective": "x" * 8000, "depends_on": [f"g_{k}" for k in range(max(0, n - 32), n)]}
-            db.execute(f"INSERT INTO goals ({', '.join(columns)}) VALUES (?,1,'verified',?,'p_x',1)", (f"g_{n}", json.dumps(record)))
+            db.execute(f"INSERT INTO goals ({', '.join(columns)}) VALUES (?,1,'active',?,'p_x',1)", (f"g_{n}", json.dumps(record)))
         reads = []
         db.set_trace_callback(lambda sql: reads.append(sql) if "FROM goals" in sql else None)
         tracemalloc.start()

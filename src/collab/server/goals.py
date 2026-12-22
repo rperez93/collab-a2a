@@ -537,42 +537,67 @@ def _may_be_chosen(db: sqlite3.Connection, op: dict[str, Any], row: sqlite3.Row,
         raise Refused(409, "reassigned_enough", f"{goal_id} changed hands as often as the policy lets it by itself")
 
 
-def check_dependencies(db: sqlite3.Connection, goal_id: str, wanted: Any) -> None:
-    """Refuse a dependency that NOTHING COULD EVER MEET (R3.12): a goal that does not exist, one
-    that was cancelled, the goal itself, or a circle. Held for any of them it would wait for good,
-    and nobody would be told what for. Whatever can still be met is not refused: it is waited for.
-
-    A GOAL IN PARTS WAITS FOR THEM, and each of them for whatever the whole waits for (`goal_parts`): a circle that
-    went by way of a part was seen by nobody, and the whole of it was held for good."""
-    parent_of, open_parts = goal_parts.ties(db)
-    # EACH GOAL IS READ ONCE, when its turn comes, and its record is not kept. Read once for every goal that waits
-    # for it, and all of them held together, 1,000 goals of 32 dependencies cost one commit 0.27 s and 248 MiB.
-    ours = {goal_id, *open_parts.get(goal_id, ())}
-    left: dict[str, str] = {}                           # a goal to look at → the one asked for that led there
+def exist(db: sqlite3.Connection, wanted: Any) -> None:
+    """Refuse to wait for a goal that is not there, or that was cancelled: neither will ever be verified."""
     for one in dict.fromkeys(wanted or []):
-        if one == goal_id:
-            raise Refused(409, "dependency_circle", f"{one} cannot wait for itself")
-        if one in ours:
-            raise Refused(409, "dependency_circle", f"{goal_id} cannot wait for {one}, which is a part of it")
         row = db.execute("SELECT state FROM goals WHERE goal_id=?", (one,)).fetchone()
         if row is None:
             raise Refused(409, "dependency_missing", f"no goal {one} to wait for")
         if row["state"] == "cancelled":
             raise Refused(409, "dependency_cancelled", f"{one} was cancelled: what waits for it would wait for good")
-        left[one] = one
-    seen = set(left)
-    while left:
-        one, through = left.popitem()
-        after = list(open_parts.get(one, ()))
-        for each in filter(None, (one, parent_of.get(one))):
-            if (row := db.execute("SELECT record FROM goals WHERE goal_id=?", (each,)).fetchone()) is not None:
-                after += json.loads(row["record"]).get("depends_on") or []
-        for further in after:
-            if further in ours:
-                raise Refused(409, "dependency_circle", f"{through} already waits for {further}")
-            if further not in seen:
-                seen.add(further)
-                left[further] = through
+
+
+def check_dependencies(db: sqlite3.Connection, goal_id: str, wanted: Any) -> None:
+    """Refuse a dependency that NOTHING COULD EVER MEET (R3.12): a goal that does not exist, one
+    that was cancelled, the goal itself, or a circle. Held for any of them it would wait for good,
+    and nobody would be told what for. Whatever can still be met is not refused: it is waited for."""
+    for one in wanted or []:
+        if one == goal_id:
+            raise Refused(409, "dependency_circle", f"{one} cannot wait for itself")
+        part = goal_parts.of(db, one)
+        if part is not None and part["parent"] == goal_id and one in goal_parts.still_open(db, goal_id):
+            raise Refused(409, "dependency_circle", f"{one} is a part of {goal_id}, and a part waits for whatever its whole waits for")
+    exist(db, wanted)
+    no_circle(db, goal_id, wanted)
+
+
+def no_circle(db: sqlite3.Connection, goal_id: str, wanted: Any = None) -> None:
+    """Refuse if a goal that this one waits for, however far away, waits for itself. `wanted`: what `goal_id` is to
+    depend on, where its record does not say it yet.
+
+    THREE WAYS IN WHICH ONE WAITS FOR ANOTHER, and only the first was followed (review R25-1): its dependencies; a
+    whole for its open parts, since it is reported after them; a part for whatever its whole depends on. A revision
+    made a whole and its part wait for each other, and both were held for good.
+
+    EACH GOAL IS READ ONCE, when its turn comes, and its record is not kept. Read once for every goal that waits for
+    it, and all of them held together, 1,000 goals of 32 dependencies cost one commit 0.27 s and 248 MiB."""
+    def depends(one: str) -> list[str] | None:
+        """None: it is over, and waits for nothing any more."""
+        if one == goal_id and wanted is not None:
+            return list(wanted)
+        row = db.execute("SELECT state, record FROM goals WHERE goal_id=?", (one,)).fetchone()
+        return None if row is None or row["state"] in ("verified", "cancelled") else json.loads(row["record"]).get("depends_on") or []
+
+    def after(one: str):
+        own = depends(one)
+        if own is None:
+            return iter(())
+        part = goal_parts.of(db, one)
+        return iter(dict.fromkeys([*own, *goal_parts.still_open(db, one), *((depends(part["parent"]) or []) if part is not None else [])]))
+    path, open_, seen = [goal_id], [after(goal_id)], {goal_id}
+    while path:
+        one = next(open_[-1], None)
+        if one is None:
+            path.pop()
+            open_.pop()
+        elif one in path:
+            circle = [*path[path.index(one):], one]
+            raise Refused(409, "dependency_circle", f"{circle[1]} already waits for {goal_id}" if one == goal_id else
+                          f"{goal_id} would wait for goals that wait for each other: {' → '.join(circle[:8])}{' …' if len(circle) > 8 else ''}")
+        elif one not in seen:
+            seen.add(one)
+            path.append(one)
+            open_.append(after(one))
 
 
 def _unmet(db: sqlite3.Connection, record: dict[str, Any]) -> list[dict[str, str]]:
