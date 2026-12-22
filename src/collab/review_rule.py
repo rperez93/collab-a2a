@@ -36,7 +36,11 @@ THE RULE, for one roster:
     (`collab.parties`, S2.6). An agent that a member's machine carried in is no
     somebody else to that member, so for that subject it is no reviewer at all:
     a subject left with none here but itself reviews itself, and one that does
-    not review is adopted, by the next machine with somebody who may.
+    not review is adopted, by the next machine with somebody who may. In SINGLE
+    mode this does not hold: the orchestrator reviews everybody, the agents it
+    brought in and whoever brought it in included, marked `local` like the rest.
+    That is what the mode says, and who may VERIFY is asked elsewhere and still
+    leaves its own party out.
 
 WHAT MOVES WHEN THE ROSTER MOVES. The hash takes the subject and the
 candidate and nothing else – not the roster's generation – so a reviewer that
