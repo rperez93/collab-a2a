@@ -153,6 +153,9 @@ def _goal(**changed):
     (_ask(), State(), "subject_gone"), (_ask(), _goal(state="cancelled"), "subject_gone"),
     (_hand(), _goal(state="verified"), "subject_gone"),
     (_ask(), _goal(revision=4), "revision_moved"), (_ask(), _goal(state="reported"), "revision_moved"),
+    # What moves neither of those: the holder says something else, or promises (R10C-10).
+    (_ask(), _goal(stage="working"), "stage_changed"), (_hand(), _goal(stage=""), "stage_changed"),
+    (_ask(), _goal(promises=[{"evidence_kind": "test", "due_at": NOW + 600, "kept": False, "overdue": False}]), "promised"),
     (_ask(), _goal(evidence_seq=8), "evidence_moved"), (_hand(), _goal(evidence_seq=8), "evidence_moved"),
     (_ask(), _goal(holder="p_liv"), "holder_changed"),
     (_ask(), _goal(assignment={**GOAL["assignment"], "state": "released"}), "holder_changed"),

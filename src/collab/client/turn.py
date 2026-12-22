@@ -54,8 +54,8 @@ FOLLOWUP, HANDOFF = "followup.sent", "task.handoff"
 BLOCKERS = ("holder_blocked", "holder_stopped", "holder_unreachable", "goal_unheld")
 
 #: Why an action is worth nothing now. CLOSED: it is what the log says.
-CODES = ("ok", "not_allowed", "subject_gone", "revision_moved", "evidence_moved", "holder_changed", "target_gone",
-         "not_a_candidate")
+CODES = ("ok", "not_allowed", "subject_gone", "revision_moved", "evidence_moved", "stage_changed", "promised",
+         "holder_changed", "target_gone", "not_a_candidate")
 
 Key = tuple[str, str, int]
 
@@ -157,6 +157,13 @@ def batch(cases: Iterable[Case], request_id: str, state_version: int, *, prompt:
     return Batch(asked(chosen) if chosen else None, tuple(chosen), tuple(never))
 
 
+def _promises(goal: Mapping[str, Any]) -> set[tuple[Any, ...]]:
+    """What its holder has promised, and kept. Not whether one is overdue: that changes with the
+    time alone, and is the finding itself."""
+    found = goal.get("promises") if isinstance(goal.get("promises"), (list, tuple)) else ()
+    return {(str(p.get("evidence_kind")), str(p.get("due_at")), p.get("kept") is True) for p in found if isinstance(p, Mapping)}
+
+
 def over_cap(outcome: Outcome, input_tokens: int) -> bool:
     """The provider counted more input than the turn may have: `CLI_TOKENS` is too low."""
     used = outcome.usage.get("input") if isinstance(outcome.usage, Mapping) else None
@@ -189,6 +196,11 @@ def revalidate(action: Mapping[str, Any], cases: Iterable[Case], after: State) -
         return "revision_moved"
     if goal.get("evidence_seq") != case.finding.evidence_revision:
         return "evidence_moved"                             # news: the finding itself may be over
+    # WHAT ITS HOLDER SAYS WITHOUT EVIDENCE moves neither of those (R10C-10), and is news too.
+    if (goal.get("stage") or "") != (case.goal.get("stage") or ""):
+        return "stage_changed"
+    if _promises(goal) != _promises(case.goal):
+        return "promised"
     if (goal.get("holder"), goal.get("assignment")) != (case.goal.get("holder"), case.goal.get("assignment")):
         return "holder_changed"
     if task is not None:
