@@ -4032,6 +4032,8 @@ class Daemon:
     #: The review loop (R3.1, `review_wiring`), or None before `run` has made it.
     #: Class-level for `__new__` tests.
     _review: Any = None
+    #: And what tells the hub of it (`review_sender`), made with it.
+    _review_sender: Any = None
     #: Rounds of goal reads for it, at least this far apart. Each round is a client
     #: of its own, which asks the hub who it is first, and the hub answers that 60
     #: times a minute for one address: eight daemons on one machine reading at
@@ -4048,6 +4050,8 @@ class Daemon:
             logger.warning("the review loop starts without what the inbox knows (%s)",
                            type(exc).__name__)
         review.tune(get("orchestration_review_interval_seconds"), time.monotonic())
+        from .review_sender import ReviewSender
+        self._review_sender = await asyncio.to_thread(ReviewSender, review.me, self.profile)
         self._review = review
 
     def _beat_review(self) -> None:
@@ -4068,6 +4072,28 @@ class Daemon:
                                    interval=self.REVIEW_READS_EVERY)
         if review.schedule.due(now):
             self._schedule_refresh("review", self._review_pass)
+        if self._http is not None and self._review_sender.due():
+            self._schedule_refresh("review-send", self._send_review,
+                                   interval=self.REVIEW_SENDS_EVERY)
+
+    #: Rounds of what the review has to say, at least this far apart: a round may
+    #: find that the hub has not answered yet, and is then to be asked later.
+    REVIEW_SENDS_EVERY = 6.0
+
+    async def _send_review(self) -> None:
+        try:
+            roster, goals = await asyncio.to_thread(self._review_sender.round, time.monotonic)
+        except (sqlite3.Error, OSError, ValueError) as exc:
+            logger.info("the review's findings wait (%s)", type(exc).__name__)
+            return
+        for goal_id in goals:
+            self._review.read_again(goal_id)
+        if roster and self._http is not None:
+            # WHO IS HERE CHANGED since the roster was read, which moves no
+            # revision: read it now, and look again as soon as it is here.
+            self._request_snapshot(self._http)
+        if roster or goals:
+            self._review.look_again(time.monotonic())
 
     #: The most of the goal list that is read: the hub cuts it at 1 MiB of goals.
     REVIEW_LIST_MAX = 2 * 1024 * 1024
@@ -4108,6 +4134,9 @@ class Daemon:
         """One pass, and its trace: how long, how late, whether it saw it all."""
         review, began = self._review, time.monotonic()
         found = await asyncio.to_thread(review.run, self.snapshot, live=self.state == "live")
+        if not found.incomplete:
+            self._review_sender.take(found, mine=review.mine, holders=review.holders,
+                                     generation=review.generation, picture=review.picture)
         from ..orchestration_schema import new_op_id
         diagnostics.trace("review.pass", op=new_op_id(), stage="review",
                           dur_ms=int((time.monotonic() - began) * 1000),
@@ -4653,6 +4682,7 @@ class Daemon:
                     self._note_goal(env)
                     if self._review is not None:
                         self._review.note(env)
+                        self._review_sender.note(env)
                     if env.kind == KIND_CHAT and env.sender_id:
                         # G7.2 `first_reply.seen`: one dict lookup per chat on
                         # the loop; the file write, on a hit, in a thread.

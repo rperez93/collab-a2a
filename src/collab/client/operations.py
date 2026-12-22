@@ -277,7 +277,9 @@ class Outbox:
 
     def untold(self) -> list[dict[str, Any]]:
         """Ops the daemon settled as NOT RUN — refused or expired — that the
-        person who asked has not been told about yet (review C5)."""
+        person who asked has not been told about yet (review C5). Not the review
+        loop's (R3.1): nobody asked for those, and what a refusal of one means
+        is the loop's own to act on."""
         if not self.path.exists():
             return []
         with self._db() as db:
@@ -289,6 +291,8 @@ class Outbox:
             kind, said = "", {}
             with contextlib.suppress(ValueError, AttributeError):
                 kind = str(json.loads(text).get("kind", ""))
+            if kind in ("review.assign", "review.finding", "recovery.attempt"):
+                continue
             with contextlib.suppress(ValueError):
                 said = json.loads(answer or "{}")
             out.append({"op_id": op_id, "kind": kind, "state": state, "answer": said, "at": at})

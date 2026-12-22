@@ -96,6 +96,11 @@ class ReviewWiring:
         self._members: tuple = ()
         #: The hub's wall clock less ours, from the last answer that named it.
         self.offset = 0.0
+        #: For whoever sends the findings (`review_sender`): the participants we
+        #: review, goal → holder, and the roster generation both rest on.
+        self.mine: frozenset = frozenset()
+        self.holders: dict[str, str] = {}
+        self.generation = 0
         #: What the last pass answered, how late it began, its CPU, and how many.
         self.last: review_loop.Findings | None = None
         self.late = 0.0
@@ -110,6 +115,11 @@ class ReviewWiring:
         before = self.schedule.publishes
         self.schedule.set_interval(every, now)
         return self.schedule.publishes != before
+
+    def look_again(self, now: float) -> None:
+        """Something this pass rested on is being read again: soon, not in an
+        interval."""
+        self.schedule.not_before(now + RETRY_SECONDS)
 
     def note_clock(self, headers: Any, body: Any, wall: float) -> None:
         """The hub's time, from a roster read. A goal's times are the hub's, and a
@@ -202,6 +212,17 @@ class ReviewWiring:
         return ({a.subject for a in assigned.values() if a.reviewer == self.me},
                 sorted(m.id for m in members if m.reviews))
 
+    @property
+    def picture(self) -> tuple:
+        """What the rule was last computed from: a claim the hub refused on this
+        is not made again on it."""
+        return (*self._members, self.generation)
+
+    def read_again(self, goal_id: str) -> None:
+        """The hub says our record of this goal is behind."""
+        with self._lock:
+            self._moved[goal_id] = None
+
     def list_due(self, now: float) -> bool:
         """Once an interval, and at the start."""
         return bool(self.schedule.every) and (self._listed_at is None
@@ -283,10 +304,13 @@ class ReviewWiring:
         moved = (members, mode, orchestrator) != self._members
         self._members = (members, mode, orchestrator)
         mine, reviewers = self._ours()
+        self.mine, self.generation = frozenset(mine), cache["roster_rev"]
         if self._listed_at is None or now - self._listed_at > STALE_AFTER * self.schedule.every:
             complete = False
         with self._lock:
             goals = list(self._goals.values())
+            self.holders = {str(g.get("id")): g["holder"] for g in goals
+                            if isinstance(g.get("holder"), str) and g["holder"] and checkpoints.held(g)}
             # A GOAL OF OURS THAT MOVED AND HAS NOT BEEN READ SINCE: its report may
             # be what we have not seen. One we know nothing of may be ours.
             if any(goal_id not in self._goals or self._concerns_us(self._goals[goal_id], mine, reviewers)

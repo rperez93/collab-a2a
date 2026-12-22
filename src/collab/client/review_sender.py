@@ -1,0 +1,285 @@
+"""What becomes of a review pass: the reviewer confirmed, the findings sent, each once (R3.1, R3.2).
+
+`review_wiring` finds; this tells the hub. Two kinds of operation, both through
+the OUTBOX, on disk before they leave and the same operation again where no
+answer came:
+
+* `review.assign` – «I review this participant». The rule that says so is
+  computed here and by the hub alike, but a daemon computes it from a roster a
+  few seconds old, and the hub confirms it from its own. Sent for everybody
+  this participant reviews, not only when something is wrong with one: that is
+  how a reviewer that stopped is replaced. A refusal means the roster is not
+  what was thought: it is read again and the rule asked again, never the same
+  claim repeated.
+* `review.finding`, `recovery.attempt` – about a goal somebody holds, only by
+  the confirmed reviewer of its holder. A goal nobody holds and a thread have
+  no reviewer the hub can confirm: the hash that chose this daemon stands.
+
+ONCE. What the hub answered for a (kind, subject, condition, evidence revision)
+is kept on disk, and not sent again: the hub coalesces a repeat, but it costs
+an operation of the 24 a minute that the person's own requests share.
+
+A SESSION WITH NOTHING TO SAY SENDS NOTHING: everybody confirmed, nothing found,
+no request is made and no connection opened.
+
+Blocking: a thread. There is no model below here either.
+"""
+from __future__ import annotations
+
+import contextlib
+import json
+import threading
+from collections import OrderedDict, deque
+from pathlib import Path
+from typing import Any, Callable
+
+#: Operations sent a minute, assignments and findings together. The hub takes 24
+#: a minute from one participant, a full team start needs 16 of them
+#: (`server/operations.REQUESTS_PER_MINUTE`), and a session where everything is
+#: on fire is told so as well by eight.
+SENDS_PER_MINUTE = 8
+
+#: Answers kept: a pass returns at most 64 findings, so this is many passes of a
+#: bad day. The oldest forgotten costs one coalesced operation.
+KEPT = 500
+
+#: How long an assignment may wait for a hub that is away. It is computed from
+#: the roster as it is: minutes later it is a new question.
+ASSIGN_TTL = 60
+
+#: Passes after which a refused claim is made again though nothing seems to have
+#: changed. What the hub refused it on may have, where we cannot see it; a
+#: participant nobody reviews for good is worse than one refusal in ten passes.
+FORGIVE_AFTER = 10
+
+FILE = "review-sent.json"
+
+#: Refusals that say our picture is behind: of the roster, or of the goal.
+ROSTER_MOVED = ("stale_roster", "presence_changed", "not_selected", "uncovered", "unknown_reviewer")
+GOAL_MOVED = ("stale_evidence", "unknown_evidence", "unknown_subject")
+
+
+class ReviewSender:
+    def __init__(self, me: str, profile: Any) -> None:
+        self.me, self.profile = me, profile
+        self._path = Path(profile.dir) / FILE
+        self._lock = threading.Lock()
+        #: Findings to be sent, by key; a thread's stay until they are, since the
+        #: thread is not read again for them.
+        self._waiting: "OrderedDict[str, Any]" = OrderedDict()
+        #: Key → the hub's word (`recorded`, a refusal's code) or {"op": id} while
+        #: there is none yet.
+        self._answers: "OrderedDict[str, Any]" = OrderedDict(self._load())
+        #: Participants the hub has confirmed us for, and those whose claim it
+        #: refused: subject → the picture it was refused on.
+        self._confirmed: set[str] = set()
+        self._claims: dict[str, str] = {}
+        self._refused: dict[str, Any] = {}
+        self._takes = 0
+        self._sent: deque = deque(maxlen=SENDS_PER_MINUTE)
+        self.mine: frozenset = frozenset()
+        self.holders: dict[str, str] = {}
+        self.picture: Any = None
+        self.generation = 0
+
+    # -- what is kept ------------------------------------------------------------------
+
+    def _load(self) -> list[tuple[str, Any]]:
+        try:
+            data = json.loads(self._path.read_text(encoding="utf-8"))
+            return [(k, v) for k, v in data.items() if isinstance(v, (str, dict))][-KEPT:]
+        except (OSError, ValueError, AttributeError):
+            return []
+
+    def _save(self) -> None:
+        from ..atomic import discard, scratch
+        while len(self._answers) > KEPT:
+            self._answers.popitem(last=False)
+        tmp = scratch(self._path)
+        try:
+            with contextlib.suppress(OSError):
+                tmp.write_text(json.dumps(self._answers), encoding="utf-8")
+                tmp.chmod(0o600)
+                tmp.replace(self._path)
+        finally:
+            discard(tmp)
+
+    # -- what the pass and the feed say --------------------------------------------------
+
+    def take(self, found: Any, *, mine: frozenset, holders: dict[str, str], generation: int,
+             picture: Any) -> None:
+        """A pass that saw everything. `mine`: the participants we review;
+        `holders`: goal → who holds it; `picture`: what the rule was computed
+        from, to tell a new roster from the one a claim was refused on."""
+        with self._lock:
+            self.mine, self.holders = mine, holders
+            self.generation, self.picture = generation, picture
+            self._confirmed &= mine
+            self._takes += 1
+            if self._takes % FORGIVE_AFTER == 0:
+                self._refused.clear()
+            now = {_key(f): f for f in found.findings}
+            for key in [k for k, f in self._waiting.items() if f.subject_kind != "thread" and k not in now]:
+                del self._waiting[key]              # it moved, or it is somebody else's now
+            for key, finding in now.items():
+                if key not in self._answers:
+                    self._waiting.setdefault(key, finding)
+            while len(self._waiting) > KEPT:
+                self._waiting.popitem(last=False)
+
+    def note(self, env: Any) -> None:
+        """Somebody else confirmed for a participant of ours, off the feed."""
+        body = env.body if isinstance(env.body, dict) else {}
+        op, outcome = body.get("op"), body.get("outcome")
+        if (isinstance(op, dict) and op.get("kind") == "review.assign" and isinstance(outcome, dict)
+                and outcome.get("result") == "assigned" and outcome.get("handler") != self.me):
+            named = op.get("body") if isinstance(op.get("body"), dict) else {}
+            with self._lock:
+                self._confirmed.discard(str(named.get("subject") or ""))
+
+    def due(self) -> bool:
+        """Is there anything to send, or to hear about? Asked on the beat."""
+        with self._lock:
+            return bool(self._claims or any(isinstance(a, dict) for a in self._answers.values())
+                        or self._to_claim() or self._to_send())
+
+    def _to_claim(self) -> list[str]:
+        return [who for who in sorted(self.mine) if who not in self._confirmed and who not in self._claims
+                and self._refused.get(who) != self.picture]
+
+    def _to_send(self) -> list[tuple[str, Any]]:
+        return [(key, f) for key, f in self._waiting.items()
+                if not (holder := self.holders.get(f.subject) if f.subject_kind == "goal" else None)
+                or holder in self._confirmed]
+
+    # -- the round --------------------------------------------------------------------------
+
+    def round(self, now: Callable[[], float]) -> tuple[bool, list[str]]:
+        """Hear what became of what was sent, claim, send. (is the roster to be
+        read again, the goals to be read again)."""
+        self._now = now
+        roster, goals = self._hear()
+        with self._lock:
+            claims, generation = self._to_claim(), self.generation
+        for who in claims:
+            if not self._room(now()):
+                return roster, goals
+            roster |= self._claim(who, generation)
+        with self._lock:
+            ready = self._to_send()
+        for key, finding in ready:
+            if not self._room(now()):
+                break
+            goals += self._send(key, finding)
+        return roster, goals
+
+    def _room(self, now: float) -> bool:
+        while self._sent and now - self._sent[0] >= 60.0:
+            self._sent.popleft()
+        return len(self._sent) < SENDS_PER_MINUTE
+
+    def _submit(self, kind: str, body: dict[str, Any], **extra: Any) -> tuple[str, dict]:
+        """(op id, what is known of it), through the outbox; ("", {}) if it took
+        nothing – full, or not an operation – and it is to be tried later."""
+        from . import operations
+        from .intake import IntakeError, build
+        try:
+            op = {**build(self.profile, kind, body), **extra}
+            outcome = operations.submit(self.profile, op)
+        except (operations.Backpressure, IntakeError):
+            return "", {}
+        self._sent.append(self._now())
+        return op["op_id"], outcome
+
+    def _hear(self) -> tuple[bool, list[str]]:
+        """What the outbox has learned of the operations that had no answer."""
+        from .operations import Outbox
+        box = Outbox(self.profile.dir)
+        with self._lock:
+            claims = dict(self._claims)
+            open_ones = {key: a["op"] for key, a in self._answers.items() if isinstance(a, dict)}
+        roster, goals = False, []
+        for who, op_id in claims.items():
+            roster |= self._claimed(who, op_id, _known(box, op_id))
+        for key, op_id in open_ones.items():
+            goals += self._answered(key, op_id, _known(box, op_id))
+        return roster, goals
+
+    def _claim(self, who: str, generation: int) -> bool:
+        op_id, outcome = self._submit("review.assign", {
+            "subject": who, "subject_kind": "participant", "reviewer": self.me,
+            "roster_generation": generation}, ttl_seconds=ASSIGN_TTL)
+        return bool(op_id) and self._claimed(who, op_id, outcome)
+
+    def _claimed(self, who: str, op_id: str, outcome: dict[str, Any]) -> bool:
+        """True when the refusal says that the roster is to be read again."""
+        state, code = outcome.get("state"), str(outcome.get("code") or "")
+        with self._lock:
+            if state not in ("recorded", "refused", "expired", "withdrawn", "unknown"):
+                self._claims[who] = op_id
+                return False
+            self._claims.pop(who, None)
+            if state == "recorded" and (outcome.get("operation") or {}).get("handler") == self.me:
+                self._confirmed.add(who)
+                self._refused.pop(who, None)
+            elif state == "refused":
+                # NOT THE SAME CLAIM AGAIN on the same picture: what it was
+                # computed from is what the hub says is wrong.
+                self._refused[who] = self.picture
+                return code in ROSTER_MOVED
+        return False
+
+    def _send(self, key: str, finding: Any) -> list[str]:
+        op_id, outcome = self._submit(finding.kind, {
+            "subject": finding.subject, "subject_kind": finding.subject_kind,
+            "condition": finding.condition, "evidence_revision": finding.evidence_revision,
+            "note": f"coverage: {finding.coverage}"})
+        if not op_id:
+            return []
+        with self._lock:
+            self._waiting.pop(key, None)
+        return self._answered(key, op_id, outcome)
+
+    def _answered(self, key: str, op_id: str, outcome: dict[str, Any]) -> list[str]:
+        """Keep the hub's word; the goal to read again, if that is what it says."""
+        state, code = outcome.get("state"), str(outcome.get("code") or "refused")
+        with self._lock:
+            before = self._answers.get(key)
+            if state == "recorded":
+                self._answers[key] = "recorded"
+            elif state == "refused":
+                self._answers[key] = code
+            elif state in ("expired", "withdrawn", "unknown"):
+                # NOT HEARD OF BY THE HUB, or not known to be. The next pass
+                # finds a goal's again, if it is still so; a thread is read once,
+                # so that one goes back to be sent.
+                self._answers.pop(key, None)
+                if '"thread"' in key and (again := _finding(key)).subject_kind == "thread":
+                    self._waiting[key] = again
+            else:
+                self._answers[key] = {"op": op_id}
+            if self._answers.get(key) != before:
+                self._save()
+        subject_kind, subject = json.loads(key)[1:3]
+        return [subject] if state == "refused" and code in GOAL_MOVED and subject_kind == "goal" else []
+
+
+def _key(finding: Any) -> str:
+    return json.dumps([finding.kind, finding.subject_kind, finding.subject, finding.condition,
+                       finding.evidence_revision])
+
+
+def _finding(key: str) -> Any:
+    from .review_loop import Finding
+    kind, subject_kind, subject, condition, evidence = json.loads(key)
+    return Finding(kind, subject, subject_kind, condition, evidence, "thread")
+
+
+def _known(box: Any, op_id: str) -> dict[str, Any]:
+    row = box.get(op_id)
+    if row is None:
+        return {"state": "unknown"}
+    return {"state": row["state"], **(row.get("answer") or {})}
+
+
+__all__ = ["ReviewSender"]
