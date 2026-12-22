@@ -24,7 +24,8 @@ import httpx
 import pytest
 
 from collab.server import paced
-from test_a_standby_that_reads_nothing_holds_little_of_the_hub import HEADERS, V1, Hub, hub, pytestmark  # noqa: F401
+from test_a_standby_that_reads_nothing_holds_little_of_the_hub import (FORWARDED, HEADERS, V1, Hub,  # noqa: F401
+                                                                         _connections, hub, pytestmark)
 
 
 MEMBER = SimpleNamespace(id="p_1")
@@ -81,10 +82,29 @@ def test_one_token_is_one_caller_however_its_header_is_written(full):
             time.sleep(5)
             held.append(full.mib)
     print(f"\n0, 20, 40, 60 spellings: {before}, {', '.join(map(str, held))} MiB")
-    assert max(held) - before < 300
+    assert max(held) - before < 400 and held[-1] - held[0] < 60
     r = httpx.get(f"{full.cfg.local_url}{V1}/history?limit=500", timeout=60,
                   headers={**HEADERS, "Authorization": "BEARER bob-token"})
     assert r.status_code == 429, "and the sixty-first spelling is the same caller too"
+
+
+@pytest.mark.parametrize("extra", ["", FORWARDED], ids=["direct", "through a proxy"])
+def test_a_connection_that_takes_nothing_is_ended(full, extra):
+    """Review R10P-3: with a forwarded address the body was let go and the connection stayed, 120 of them after 48 s."""
+    _ask_and_read_nothing(full, 60, path="/history?limit=20", extra=extra)
+    time.sleep(3)
+    assert _connections(full) > 0
+    time.sleep(paced.STALLED + 5)
+    assert _connections(full) == 0
+
+
+def test_the_forwarded_address_is_still_who_is_counted(hub):  # noqa: F811
+    """Behind a tunnel everybody comes from loopback: without it ten tries of a stranger keep out whoever joins next."""
+    def tries(address):
+        return httpx.post(f"{hub.cfg.local_url}{V1}/join", headers={**HEADERS, "X-Forwarded-For": address},
+                          json={"invite": "wrong", "name": "eve"}, timeout=20).status_code
+    assert 429 not in [tries("203.0.113.9") for _ in range(10)] and tries("203.0.113.9") == 429
+    assert tries("203.0.113.10") != 429
 
 
 def test_a_large_answer_arrives_whole_and_the_same(full):

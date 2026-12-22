@@ -77,7 +77,7 @@ class Hub:
         return httpx.request(method, self.cfg.local_url + V1 + path, params=params or None, timeout=20,
                              headers={**HEADERS, "Authorization": f"Bearer {token}"})
 
-    def unread(self, count):
+    def unread(self, count, extra=""):
         """`count` requests for 64 blocks, on connections nobody reads from."""
         blocks = ",".join(str(n) for n in range(64))
         head = "".join(f"{k}: {v}\r\n" for k, v in {**HEADERS, "Authorization": "Bearer bob-token", "Host": "x"}.items())
@@ -85,7 +85,7 @@ class Hub:
             s = socket.socket()
             s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
             s.connect(("127.0.0.1", self.cfg.port))
-            s.sendall(f"GET {V1}/replica/blocks?snapshot={self.snapshot}&n={blocks} HTTP/1.1\r\n{head}\r\n".encode())
+            s.sendall(f"GET {V1}/replica/blocks?snapshot={self.snapshot}&n={blocks} HTTP/1.1\r\n{head}{extra}\r\n".encode())
             self.sockets.append(s)
 
     def close(self):
@@ -125,9 +125,15 @@ def _connections(hub):
     return sum(1 for r in rows if r[1].endswith(port) and r[2] in ours and r[3] == "01")
 
 
-def test_the_third_request_is_refused_and_a_stalled_answer_is_cut_off(hub):
+#: What `collab proxy` and a tunnel add: uvicorn then reports this address and port 0 as
+#: the client, and nothing that was to be ended was found (review R10P-3).
+FORWARDED = "X-Forwarded-For: 203.0.113.9\r\n"
+
+
+@pytest.mark.parametrize("extra", ["", FORWARDED], ids=["direct", "through a proxy"])
+def test_the_third_request_is_refused_and_a_stalled_answer_is_cut_off(hub, extra):
     """Refused, not queued. And an answer nobody takes ends by itself, its connection with it."""
-    hub.unread(2)
+    hub.unread(2, extra)
     time.sleep(1)
     r = hub.ask("GET", "/replica/blocks", snapshot=hub.snapshot, n="0")
     assert (r.status_code, r.json()["detail"]["code"]) == (429, "busy") and r.headers["Retry-After"] == "2"
@@ -141,8 +147,9 @@ def test_the_third_request_is_refused_and_a_stalled_answer_is_cut_off(hub):
     assert standby.one_round(hub.bob).state.ready
 
 
-def test_removing_the_standby_ends_what_is_on_its_way(hub):
-    hub.unread(2)
+@pytest.mark.parametrize("extra", ["", FORWARDED], ids=["direct", "through a proxy"])
+def test_removing_the_standby_ends_what_is_on_its_way(hub, extra):
+    hub.unread(2, extra)
     time.sleep(1)
     assert _connections(hub) == 2
     assert hub.ask("POST", "/replica/remove").status_code == 200

@@ -53,6 +53,7 @@ from fastapi.responses import Response
 from ..protocol import DEFAULT_ROOM, EXT_PREFIX, KIND_SYSTEM, Envelope
 from ..succession import host_key as signing_key
 from ..succession import key_bytes, sign, signed_by, write_private
+from .connections import CONNECTION
 from .operations import Refused, read_body
 from .permissions import Actor, allowed
 from .policy_routes import _token
@@ -259,7 +260,7 @@ class Paced(Response):
         self.sending, self.key = sending, key
 
     async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
-        client, until = scope.get("client"), time.monotonic() + SENDING
+        client, until = scope.get(CONNECTION), time.monotonic() + SENDING
         self.sending.now[self.key] = client
         try:
             await send({"type": "http.response.start", "status": self.status_code, "headers": self.raw_headers})

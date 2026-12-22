@@ -46,6 +46,8 @@ import json
 import time
 from typing import Any
 
+from .connections import CONNECTION
+
 #: A body up to this is passed on as it is. It is also what one write leaves
 #: waiting in a connection at most.
 PIECE = 64 * 1024
@@ -168,10 +170,10 @@ async def _pieces(scope: Any, send: Any, message: dict[str, Any], body: bytes) -
                                    max(0.0, min(STALLED, until - time.monotonic())))
     except asyncio.TimeoutError:
         # ABORTED, not closed: a closed connection keeps its unsent bytes for as
-        # long as the peer keeps it open. Only the server can (`hub_main`).
+        # long as the peer keeps it open. Only the server can (`connections`).
         drop = getattr(getattr(scope.get("app"), "state", None), "drop_connection", None)
         if drop is not None:
-            drop(scope.get("client"))
+            drop(scope.get(CONNECTION))
 
 
 async def _refuse(send: Any) -> None:
