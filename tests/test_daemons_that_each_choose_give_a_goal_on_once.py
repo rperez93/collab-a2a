@@ -14,7 +14,6 @@ import pytest
 from collab.client import operations, review_followup, review_loop
 from collab.server.policy import DEFAULT_SESSION_POLICY
 from test_a_goal_is_held_until_what_it_waits_for_is_done import goal
-from test_a_goal_nobody_holds_is_given_on_once import with_chosen
 from test_a_request_asks_one_question_and_wakes_nobody_while_it_waits import here_only, team  # noqa: F401
 
 pytestmark = here_only
@@ -32,7 +31,6 @@ class Everybody:
 
 @pytest.fixture
 def choosing(team, monkeypatch):  # noqa: F811
-    with_chosen(monkeypatch)
     monkeypatch.setattr(review_followup, "assign_here", lambda: team.here)
     team.here, team.sent = "running", []
     real = operations.submit

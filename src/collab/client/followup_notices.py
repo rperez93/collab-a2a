@@ -27,7 +27,8 @@ the verifier's: a name and a note, cleaned and quoted, as data. They are read fr
 as the line is made and not kept here. What the session's policy still allows is said and not
 enforced. AND A GOAL THIS PARTICIPANT SET that waits for one just cancelled: it stays held, and
 nobody else would hear of it. AND A GOAL THIS AGENT WAS CHOSEN FOR by a daemon, which a person gave to
-somebody else before the hub knew that it was begun: if it was typed here, two agents have read it. This one does not go stale: the work is open until something is done about it.
+somebody else before the hub knew that it was begun: if it was typed here, two agents have read it. AND A GOAL THIS AGENT HOLDS that somebody else cut into parts: it cannot be reported before
+they are done. This one does not go stale: the work is open until something is done about it.
 """
 from __future__ import annotations
 
@@ -59,6 +60,8 @@ SENT_BACK = "sent_back"
 LEFT = "left_waiting"
 #: And of one about a goal a daemon had chosen this agent for, which a person then gave to somebody else.
 MOVED = "moved_on"
+#: And of one about a goal this participant holds, which somebody else split into parts.
+SPLIT = "split"
 
 #: Of a goal's operations, what is no answer: a machine's receipt.
 _NO_ANSWER = ("goal.ack",)
@@ -121,7 +124,8 @@ def begin(profile: Any, inbox: Any) -> None:
 def for_us(profile: Any, env: Any) -> bool:
     """Is this event a question to this participant? Cheap: every event is asked."""
     op = env.body.get("op") if env.kind == KIND_OP and isinstance(env.body, dict) else None
-    if _leaves_waiting(env, str(profile.participant_id or "")) or _moved(env, str(profile.participant_id or "")):
+    if _leaves_waiting(env, str(profile.participant_id or "")) or _moved(env, str(profile.participant_id or "")) \
+            or _was_split(env, str(profile.participant_id or "")):
         return True
     if _rejects(env):
         return env.sender_id != profile.participant_id      # whose report it was: `note` looks
@@ -146,6 +150,16 @@ def _moved(env: Any, me: str) -> str:
     over, goal = outcome.get("overruled"), outcome.get("goal_id")
     return goal if (isinstance(over, dict) and me and over.get("holder") == me and isinstance(goal, str)
                     and followup._ID.match(goal)) else ""
+
+
+def _was_split(env: Any, me: str) -> str:
+    """The goal of OURS that this event split, by somebody else; "" for none. Whose it is the hub says (`holder`)."""
+    body = env.body if env.kind == KIND_OP and isinstance(env.body, dict) else {}
+    op, outcome = body.get("op"), body.get("outcome")
+    if not (isinstance(op, dict) and op.get("kind") == "goal.split" and isinstance(outcome, dict) and outcome.get("result") == "split"):
+        return ""
+    goal = outcome.get("goal_id")
+    return goal if (me and outcome.get("holder") == me and env.sender_id != me and isinstance(goal, str) and followup._ID.match(goal)) else ""
 
 
 def _leaves_waiting(env: Any, me: str) -> list[str]:
@@ -222,16 +236,19 @@ def note(profile: Any, inbox: Any) -> bool:
                     data["rows"].setdefault(f"{LEFT}:{goal}:{at}", {
                         "kind": LEFT, "subject": goal, "condition": "cancelled", "evidence": at, "waited_for": _goal_op(env)[1],
                         "seq": at, "at": time.time()})
-                if goal := _moved(env, str(profile.participant_id or "")):
-                    data["rows"].setdefault(f"{MOVED}:{goal}:{at}", {"kind": MOVED, "subject": goal, "condition": "moved", "evidence": at,
-                                                                     "seq": at, "at": time.time()})
+                me = str(profile.participant_id or "")
+                for kind, goal in ((MOVED, _moved(env, me)), (SPLIT, _was_split(env, me))):
+                    if goal:
+                        data["rows"].setdefault(f"{kind}:{goal}:{at}", {"kind": kind, "subject": goal, "condition": kind, "evidence": at,
+                                                                        "seq": at, "at": time.time()})
+                if _moved(env, me) or _was_split(env, me):
                     continue
                 if for_us(profile, env) and (row := _sent_back(inbox, env, str(profile.participant_id or ""))
                                              if _rejects(env) else _kept(env)):
                     data["rows"].setdefault(f"{row['kind']}:{row['subject']}:{row['evidence']}", row)
         data["seq"] = at
         now = time.time()
-        for key in [k for k, r in data["rows"].items() if not r.get("shown") and r.get("kind") not in (SENT_BACK, LEFT, MOVED) and now - _at(r) > WAITS]:
+        for key in [k for k, r in data["rows"].items() if not r.get("shown") and r.get("kind") not in (SENT_BACK, LEFT, MOVED, SPLIT) and now - _at(r) > WAITS]:
             del data["rows"][key]
         # The shown ones go first: a waiting one lost is a question lost.
         over = sorted(data["rows"], key=lambda k: (not data["rows"][k].get("shown"), _at(data["rows"][k])))
@@ -308,7 +325,8 @@ def next_line(profile: Any, inbox: Any = None) -> tuple[str, str] | None:
             if standing:
                 return key, (_sent_back_line(profile, inbox, row) if row["kind"] == SENT_BACK else
                              _left_line(inbox, row) if row["kind"] == LEFT else
-                             _moved_line(inbox, row) if row["kind"] == MOVED else _line(row, seq))
+                             _moved_line(inbox, row) if row["kind"] == MOVED else
+                             _split_line(inbox, row) if row["kind"] == SPLIT else _line(row, seq))
     return None
 
 
@@ -332,6 +350,14 @@ def _moved_line(inbox: Any, row: dict[str, Any]) -> str:
     goal = row["subject"]
     return (f"Collab check: goal {goal} is no longer yours: {by} gave it to somebody else. STOP WORK ON IT now and change nothing more "
             f"for it. If you had begun, tell whoever has it what you did – `collab goal show {goal}` says who that is.")
+
+
+def _split_line(inbox: Any, row: dict[str, Any]) -> str:
+    from ..names import quoted
+    by = next((quoted(env.sender) for env in inbox.after(int(row["seq"]) - 1, 1, only=KIND_OP)), "somebody")
+    goal = row["subject"]
+    return (f"Collab check: {by} split goal {goal}, which you hold, into parts, each with a holder of its own. Do not do their work: "
+            f"`collab goal show {goal}` lists them. The goal is still yours: you report it when every part is verified.")
 
 
 def _left_line(inbox: Any, row: dict[str, Any]) -> str:
@@ -382,6 +408,10 @@ def _stands(profile: Any, inbox: Any, row: dict[str, Any]) -> tuple[bool | None,
         from .goal_delivery import Deliveries
         box = Deliveries(profile.dir)
         return box.path.exists() and box.was_typed(str(row["subject"])) and not box.holding(str(row["subject"])), 0
+    if row["kind"] == SPLIT:
+        from .goal_delivery import Deliveries
+        box = Deliveries(profile.dir)
+        return box.path.exists() and box.holding(str(row["subject"])), 0
     for env in _ops_after(inbox, int(row["seq"])):
         kind, goal = _goal_op(env)
         if goal == row["subject"] and kind not in _NO_ANSWER:

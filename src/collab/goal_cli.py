@@ -109,6 +109,12 @@ def add_parser(sub: Any, add_session_flag: Any, func: Any) -> None:
     give.add_argument("goal_id", metavar="ID")
     give.add_argument("--to", required=True, metavar="NAME", help="who holds it from now on")
     give.add_argument("--reason", default="", metavar="TEXT")
+    split = g_sub.add_parser("split", help="cut a goal you hold into parts, each a goal with a holder and checks of"
+                                           " its own")
+    split.add_argument("goal_id", metavar="ID")
+    split.add_argument("--from", dest="parts", required=True, metavar="FILE",
+                       help='a JSON list of 2 to 16 parts, `-` for standard input: [{"part": "api", "objective": "…",'
+                            ' "checks": ["…"], "to": "NAME", "after": ["other part or goal"], "subagents": true}, …]')
     # The holder's answer about a goal THIS machine holds as «uncertain»: a
     # delivery that may or may not have typed something. Nothing types such a
     # goal again by itself – it may already be in the agent's thread, and only
@@ -124,9 +130,9 @@ def add_parser(sub: Any, add_session_flag: Any, func: Any) -> None:
         p.add_argument("goal_id", metavar="ID")
         p.add_argument("--revision", type=int, default=None, metavar="N",
                        help="the revision, when more than one is held (default: the newest)")
-    for p in (put, cancel, verify, progress, complete, release, give, retype, received):
+    for p in (put, cancel, verify, progress, complete, release, give, split, retype, received):
         p.add_argument("--json", action="store_true", help="print the answer as JSON")
-    for p in (g, show, put, cancel, verify, progress, complete, release, give, retype, received):
+    for p in (g, show, put, cancel, verify, progress, complete, release, give, split, retype, received):
         add_session_flag(p)
     g.set_defaults(func=func)
 
@@ -189,6 +195,10 @@ def run(args: Any, profile: Any) -> int:
                 notes.append(note)
             elif action in REPORTS:
                 op = _report(hub, args, profile, names, notes)
+            elif action == "split":
+                goal = hub.goal(args.goal_id)
+                op = _op("goal.split", {"goal_id": goal["id"], "parts": _parts(args.parts, profile, names)},
+                         expected_revision=goal["revision"])
             elif action == "give":
                 goal = hub.goal(args.goal_id)
                 target, note = _target(hub, args.to, names)
@@ -234,7 +244,8 @@ def run(args: Any, profile: Any) -> int:
         if note and not as_json:
             print(dim(f"  {note}"))
     status = _submit(profile, op, ok, fail, as_json=as_json, paused=paused,
-                     said=lambda op, done: _said(op, done) + "".join(f" – {x}" for x in (*_waiting(done, names), *_past(done))))
+                     said=lambda op, done: _said(op, done) + "".join(f" – {x}" for x in (*_waiting(done, names), *_past(done)))
+                     + "".join(f"\n  {x}" for x in _split(done, names)))
     if paused and status == 0 and not as_json and action in REPORTS:
         print(dim(f"  {paused} – reports, cancellations and verification still count"))
     return status
@@ -305,6 +316,12 @@ NEXT = {
     "nothing_held": "{goal} is not yours to release – `collab goal show {goal}` says who holds it",
     "nothing_reported": "{goal} has no report to verify yet – its holder reports it with "
                         "`collab goal complete {goal} --pr N`",
+    "parts_open": "{goal} is in parts, and some are open – `collab goal show {goal}` says which; report it when each is "
+                  "verified or cancelled",
+    "already_split": "{goal} is split already – it is split again once it has changed; a single part is changed or "
+                     "cancelled like any goal",
+    "not_yours_to_split": "{goal} is split by its holder, or by whoever handled its request",
+    "part_of_another": "{goal} is a part itself, and a part is not split",
     "not_released": "{goal} is still held – its holder lets it go with "
                     "`collab goal release {goal}`, and then it can be given",
     "unknown_goal": "no goal {goal} that you can read – `collab goal show` lists the current one",
@@ -427,6 +444,71 @@ def _from_intake(hub, args: Any, names: dict[str, str]) -> dict[str, Any]:
     # THE BRIEF, UNCHANGED: every field the request settled, nothing added.
     op = _op("goal.set", dict(intake["brief"]), **extra)
     return op, note
+
+
+#: The largest file of parts that is read: sixteen of the longest are well within it.
+MAX_PARTS_FILE = 512 * 1024
+
+
+def _parts(source: str, profile: Any, names: dict[str, str]) -> list[dict[str, Any]]:
+    """The parts as somebody wrote them, in the operation's words; `_Said` with the part and what is wrong with it."""
+    import json
+    import sys
+    from .client import orchestrator_name
+    try:
+        if source == "-":
+            raw = sys.stdin.read(MAX_PARTS_FILE + 1)
+        else:
+            with open(source, encoding="utf-8") as file:
+                raw = file.read(MAX_PARTS_FILE + 1)
+    except (OSError, UnicodeDecodeError) as exc:
+        raise _Said(f"cannot read the parts from {source}: {getattr(exc, 'strerror', '') or 'not text'}") from None
+    if len(raw) > MAX_PARTS_FILE:
+        raise _Said(f"the parts are over {MAX_PARTS_FILE // 1024} KiB")
+    try:
+        found = json.loads(raw)
+    except (ValueError, RecursionError) as exc:
+        raise _Said(f"the parts are no JSON list: {str(exc)[:120]}") from None
+    if not isinstance(found, list) or not 2 <= len(found) <= 16:
+        raise _Said("the parts are a JSON list of 2 to 16")
+    out = []
+    for number, part in enumerate(found, 1):
+        if not isinstance(part, dict):
+            raise _Said(f"part {number} is no object")
+        which = f"part {part.get('part') if isinstance(part.get('part'), str) else number}"
+        if extra := sorted(set(part) - {"part", "objective", "checks", "to", "after", "subagents"}):
+            raise _Said(f"{which} has a word that is not known: {extra[0]}")
+        for need in ("part", "objective", "checks"):
+            if not part.get(need):
+                raise _Said(f"{which} has no {need}")
+        for one in ("checks", "after"):
+            if not isinstance(part.get(one, []), list):
+                raise _Said(f"{which}: {one} is a list")
+        made = {"part": part["part"], "objective": part["objective"], "acceptance": part["checks"]}
+        if part.get("after"):
+            made["after"] = part["after"]
+        if part.get("subagents"):
+            made["subagents"] = part["subagents"]
+        if part.get("to"):
+            name = orchestrator_name.meant(profile, str(part["to"]), names)
+            ids = [pid for pid, known in names.items() if known == name]
+            if len(ids) != 1:
+                raise _Said(f"{which}: no participant called {name!r} in this session")
+            made["to"] = ids[0]
+        out.append(made)
+    return out
+
+
+def _split(done: dict[str, Any], names: dict[str, str]) -> list[str]:
+    """What became of each part, for whoever split the goal."""
+    from .names import label
+    names = {pid: label(name) for pid, name in names.items()}      # their owners' words, as in `_show`
+    does = {"made": "made", "kept": "kept as it was", "changed": "changed", "cancelled": "cancelled: no longer named"}
+    return [f"{p.get('part')}: {p.get('goal_id')} {does.get(str(p.get('did')), p.get('did'))}"
+            + (f", for {names.get(p['to']) or label(p['to'])}" if p.get("to") else "" if p.get("did") == "cancelled"
+               else f", with nobody: `collab goal give {p.get('goal_id')} --to NAME`")
+            + (" · held" if p.get("waits_for") else "")
+            for p in done.get("parts") or [] if isinstance(p, dict)]
 
 
 def _target(hub, name: str, names: dict[str, str]) -> tuple[dict[str, Any], str]:
@@ -587,6 +669,9 @@ def _said(op: dict[str, Any], done: dict[str, Any]) -> str:
     if result == "reported":
         return (f"{goal}: reported – it counts as done once someone else verifies it: "
                 f"`collab goal verify {goal} --result verified|rejected`")
+    if result == "split":
+        return (f"{goal}: in {sum(p.get('did') != 'cancelled' for p in done.get('parts') or [] if isinstance(p, dict))} parts – each is "
+                "handed to its holder when its turn comes; you report the whole when every part is verified")
     if result == "released":
         return (f"{goal}: released – it is no longer yours; whoever sets goals can give it to "
                 "somebody else")
@@ -625,6 +710,19 @@ def _place(goal: dict[str, Any]) -> list[str]:
     active = at.get("active")
     return [f"number {at['n']} of its holder's {at['of']} open goals" + (
         ": the active one" if at.get("standing") == "active" else f"; the active one is {active}" if active else "; none is active")]
+
+
+def _of_parts(goal: dict[str, Any], who) -> list[str]:
+    """What it is a part of; or its own parts, and how far they are."""
+    whole, parts = goal.get("part_of"), goal.get("parts")
+    if isinstance(whole, dict):
+        return [f"part «{whole.get('part')}» of goal {whole.get('goal')}, cut from its revision {whole.get('revision')}"]
+    if not isinstance(parts, list) or not parts:
+        return []
+    rows = [p for p in parts if isinstance(p, dict)]
+    return [f"{sum(p.get('state') == 'verified' for p in rows)} of {len(rows)} parts verified"] + [
+        f"  {p.get('part')}: {p.get('goal')} · {p.get('state')}" + (f" · {p['stage']}" if p.get("stage") else "")
+        + (f" · {who(p['holder'])}" if p.get("holder") else " · nobody") for p in rows[:32]]
 
 
 def _by_choice(goal: dict[str, Any], who) -> list[str]:
@@ -683,6 +781,8 @@ def _show(hub, goal_id: str | None, names: dict[str, str], snapshot: dict[str, A
     if goal.get("intake"):
         print(dim(f"  from request {goal['intake']['id']} r{goal['intake']['revision']}"))
     for line in (*_waiting(goal, names), *_place(goal)):
+        print(dim(scrub(f"  {line}")))
+    for line in _of_parts(goal, who):
         print(dim(scrub(f"  {line}")))
     for line in _by_choice(goal, who):
         print(dim(scrub(f"  {line}")))

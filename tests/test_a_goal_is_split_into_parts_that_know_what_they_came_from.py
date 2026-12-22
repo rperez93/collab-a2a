@@ -18,8 +18,8 @@ def with_split(monkeypatch):
     """THE KIND FOR orchestration_schema.py. Once it is there it is USED, so that words which do not fit fail here."""
     if "goal.split" in schema.KINDS:
         return
-    part = schema.record({"key": schema.ident, "objective": schema.text(2000), "acceptance": schema.many(schema.text(300), 16),
-                          "after": schema.many(schema.ident, 32), "to": schema.ident, "subagents": schema.flag}, ("key", "objective", "acceptance"))
+    part = schema.record({"part": schema.ident, "objective": schema.text(2000), "acceptance": schema.many(schema.text(300), 16),
+                          "after": schema.many(schema.ident, 32), "to": schema.ident, "subagents": schema.flag}, ("part", "objective", "acceptance"))
     monkeypatch.setitem(schema.KINDS, "goal.split", schema.Spec(
         schema.record({"goal_id": schema.ident, "parts": schema.many(part, 16)}, ("goal_id", "parts")), revisioned=True))
     monkeypatch.setattr(schema, "ENABLED", schema.ENABLED | {"goal.split"})
@@ -31,8 +31,8 @@ def goals(client, team, monkeypatch):  # noqa: F811
     return Parts(client, team)
 
 
-def part(key, *after, to="", **more):
-    return {"key": key, "objective": f"do {key}", "acceptance": [f"{key} passes"], **({"after": list(after)} if after else {}),
+def part(name, *after, to="", **more):
+    return {"part": name, "objective": f"do {name}", "acceptance": [f"{name} passes"], **({"after": list(after)} if after else {}),
             **({"to": to} if to else {}), **more}
 
 
@@ -40,7 +40,7 @@ class Parts(Goals):
     def split(self, goal, *parts, want=200, who="bob", revision=1):
         parts = [{**p, **({"to": self.team[p["to"]]["id"]} if p.get("to") in self.team else {})} for p in parts]
         done = self.send(who, "goal.split", {"goal_id": goal, "parts": parts}, want, expected_revision=revision)
-        return {p["key"]: p for p in done["parts"]} if want == 200 else done
+        return {p["part"]: p for p in done["parts"]} if want == 200 else done
 
     def seen(self, goal):
         return _seen(self.client, self.team, goal)
@@ -217,4 +217,29 @@ def test_the_largest_split_beside_a_thousand_goals_is_cheap(goals):
     took = time.perf_counter() - began
     print(f"\n16 parts of 32 dependencies beside 1,000 goals: {took * 1000:.0f} ms, "
           f"{(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss - before) / 1024:.1f} MiB more at the most")
-    assert took < 2
+    # MEASURED 19 ms and 0.6 MiB (2026-12-22); with room for a machine that is doing something else.
+    grew = (resource.getrusage(resource.RUSAGE_SELF).ru_maxrss - before) / 1024
+    assert took < 0.5 and grew < 32, (took, grew)
+
+
+def test_a_part_is_read_by_whoever_may_read_the_event_that_made_it_and_by_nobody_else(goals):
+    """A goal is in no room, so none is a private room's today. Who may read one is who may read the event that set it:
+    for a part that is the split, and were that ever placed in a room, its parts are hidden with it."""
+    from collab.server import goals as G
+    from collab.server.private_subjects import IN_NO_ROOM
+    assert {"goal.set", "goal.split"} <= IN_NO_ROOM, "a goal has a room now: its parts must be placed with it"
+    store = goals.team["store"]
+    old = store.add_participant("old", "old-token", meta={})          # a client that reads no operations
+    whole = goals.set("bob")["goal_id"]
+    a = goals.split(whole, part("a", to="ann"), part("b"))["a"]["goal_id"]
+    assert G.read(store, whole, old.id) is None and G.read(store, a, old.id) is None
+    assert a not in {g["id"] for g in G.listed(store, old.id)["goals"]}
+    cal = goals.team["cal"]["id"]
+    assert G.read(store, a, cal)["id"] == a
+    made = goals.client.post("/ext/collab/v1/rooms", headers=_h(goals.team["ann"]["token"]), json={"name": "den", "private": True})
+    assert made.status_code == 200, made.text
+    with store._lock:
+        store._db.execute("UPDATE events SET room='den' WHERE seq=(SELECT seq FROM goal_revisions WHERE goal_id=? AND revision=1)", (a,))
+        store._db.commit()
+    assert G.read(store, a, goals.team["ann"]["id"]) is None, "a member, but not since before it"
+    assert G.read(store, a, cal) is None and G.read(store, whole, cal) is not None, "found by another way than the event that made it"

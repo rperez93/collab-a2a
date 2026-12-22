@@ -260,7 +260,7 @@ class Deliveries:
              state: str = "pending", fetch: bool = False, confirm: bool = False,
              unbound: bool = False, reassigned: bool = False, reason: str = "",
              op_id: str = "", waits: list[dict[str, str]] | None = None,
-             subagents: bool = False) -> bool:
+             subagents: bool = False, part: dict[str, str] | None = None) -> bool:
         """A goal for us arrived. True if it is new. A later revision of the
         same goal supersedes an earlier one that was never typed.
 
@@ -270,6 +270,8 @@ class Deliveries:
         supersedes, salvages or counts a pending goal must do so to this one.
 
         `waits`: what the hub said it waits for (`Waits`). `subagents`: its brief lets the holder use its own.
+        `part`: `{"of", "did"}`, the goal it was cut from and whether this split made or changed it. A PART IS ASKED
+        ABOUT BEFORE IT IS TYPED, whatever it waited for when it came: its parent may have other words by then.
 
         `reassigned`: it came without the request it was settled from, which
         `resolve_brief` reads from the hub's record with the brief.
@@ -284,7 +286,8 @@ class Deliveries:
                             **({"unbound": True} if unbound else {}),
                             **({"reassigned": True} if reassigned else {}),
                             **({"waits": waits} if waits else {}),
-                            **({"subagents": True} if subagents else {})})
+                            **({"subagents": True} if subagents else {}),
+                            **({"part": part} if part else {})})
         now = time.time()
         with self._db() as db:
             if not confirm and db.execute("DELETE FROM let_go WHERE goal_id=?",
@@ -423,14 +426,16 @@ class Deliveries:
                        (json.dumps({**brief, **({"waits": found} if found else {})}), goal_id, revision))
 
     def set_brief(self, goal_id: str, revision: int, objective: str, checks: list[str],
-                  intake: str, *, reassigned: bool = False, subagents: bool = False) -> None:
+                  intake: str, *, reassigned: bool = False, subagents: bool = False,
+                  part: dict[str, str] | None = None) -> None:
         """The brief as the hub has it. `reassigned` stays with it: the last
         check before typing asks whether this thread has the goal already."""
         with self._db() as db:
             db.execute("UPDATE goals SET brief=?, intake=? WHERE goal_id=? AND revision=?",
                        (json.dumps({"objective": objective, "acceptance": list(checks),
                                     **({"reassigned": True} if reassigned else {}),
-                                    **({"subagents": True} if subagents else {})}), intake,
+                                    **({"subagents": True} if subagents else {}),
+                                    **({"part": part} if part else {})}), intake,
                         goal_id, revision))
 
     def cancel(self, goal_id: str) -> None:
@@ -762,6 +767,9 @@ def unaccounted(profile: Any, events: list[Any], known: set[tuple[str, int]], as
         if op.get("kind") in ("goal.set", "goal.revise") and me and target.get("participant") == me \
                 and outcome.get("result") == "committed" and outcome.get("goal_id"):
             ids[str(outcome["goal_id"])] = None
+        for one in of_a_split(env):
+            if me and (one.body["op"].get("target") or {}).get("participant") == me:
+                ids[one.body["outcome"]["goal_id"]] = None
     out: list[dict[str, Any]] = []
     with HubClient(profile.url, profile.token, session=getattr(profile, "session_id", ""),
                    state_dir=getattr(profile, "dir", None), **options(profile)) as hub:
@@ -870,6 +878,55 @@ def set_aside(root: Path | str) -> tuple[str, list[dict[str, Any]], bool]:
     return aside.name, held, readable
 
 
+def of_a_split(env: Any, outcome: Any = None) -> list[Any]:
+    """A `goal.split` as the events a holder's daemon knows (R3.12 D): for each part that was made or changed for
+    somebody, that it was given to them; for each that is no longer wanted, its cancel. [] for any other event.
+
+    SO EVERY GUARD THERE IS HOLDS for a part too: typed once, not after a cancel, not into another's thread. One that
+    was `kept` is no news. The hub's words are held to their shape: an id, a revision, a closed word."""
+    from ..protocol import KIND_OP, Envelope
+    from .followup import _ID
+    body = env.body if isinstance(getattr(env, "body", None), dict) else {}
+    op = body.get("op") if isinstance(body.get("op"), dict) else {}
+    said = outcome if isinstance(outcome, dict) else body.get("outcome")
+    if op.get("kind") != "goal.split" or not isinstance(said, dict) or said.get("result") != "split":
+        return []
+    out = []
+    for part in (said.get("parts") if isinstance(said.get("parts"), list) else [])[:2 * PARTS_AT_ONCE]:
+        if not (isinstance(part, dict) and isinstance(part.get("goal_id"), str) and _ID.match(part["goal_id"])
+                and type(part.get("revision")) is int):
+            continue
+        one = {"goal_id": part["goal_id"], "revision": part["revision"]}
+        if part.get("did") == "cancelled":
+            kind, more, done = "goal.cancel", {}, {**one, "result": "cancelled"}
+        elif part.get("did") in ("made", "changed") and isinstance(part.get("to"), str) and part["to"]:
+            kind, more = "goal.revise", {"target": {"participant": part["to"]}}
+            done = {**one, "result": "committed", "waits_for": part.get("waits_for"),
+                    "part": {"of": str(said.get("goal_id") or ""), "did": part["did"]}}
+        else:
+            continue
+        out.append(Envelope(kind=KIND_OP, sender=env.sender, sender_id=getattr(env, "sender_id", None), seq=env.seq, ts=env.ts, body={
+            "op": {"op_id": str(op.get("op_id") or ""), "kind": kind, "body": {"goal_id": part["goal_id"]}, **more},
+            "issuer": body.get("issuer"), "outcome": done}))
+    return out
+
+
+#: Parts one split may name, as the hub holds it to (the operation's schema); it may cancel as many of an earlier one.
+PARTS_AT_ONCE = 16
+
+
+def _stored_later(profile: Any, goal_id: str, revision: int) -> None:
+    """`goal.ack stored`, left in the outbox for the daemon to send: sixteen of them, each waited for, would hold up
+    every goal noted after them."""
+    from .intake import build
+    from .operations import Backpressure, Outbox
+    body = {"goal_id": goal_id, "revision": revision, "stage": "stored"}
+    try:
+        Outbox(profile.dir).enqueue(build(profile, "goal.ack", body))
+    except Backpressure:
+        _owe(profile, "goal.ack", body)
+
+
 def from_event(profile: Any, env: Any, outcome: Any = None) -> bool | str:
     """Record a goal from the feed if it is addressed to THIS agent's bound
     handle, or a cancel of one. True when something new needs delivering.
@@ -879,6 +936,14 @@ def from_event(profile: Any, env: Any, outcome: Any = None) -> bool | str:
     daemon that dies between the two applies the goal's latest event twice,
     which is harmless, where the other order would lose it.
     """
+    if parts := of_a_split(env, outcome):
+        for one in parts:
+            done, noted = one.body["outcome"], from_event(profile, one)
+            if noted == "stored":
+                _stored_later(profile, done["goal_id"], done["revision"])
+            elif noted == "unsupported":
+                report_unsupported(profile, done["goal_id"], done["revision"])
+        return False                        # told here, each by its own id: the event's is the parent's
     body = env.body if isinstance(getattr(env, "body", None), dict) else {}
     op = body.get("op") if isinstance(body.get("op"), dict) else {}
     result = outcome if isinstance(outcome, dict) else body.get("outcome")
@@ -1052,6 +1117,7 @@ def _apply_event(profile: Any, env: Any, outcome: Any = None) -> bool | str:
                      checks=[str(c) for c in goal.get("acceptance") or []],
                      fetch=bool(goal.get("fetch")), confirm=confirm, unbound=bound is None,
                      reassigned=reassigned, waits=waiting_for(result), subagents=goal.get("subagents") is True,
+                     part=result.get("part") if isinstance(result.get("part"), dict) else None,
                      op_id=str(op.get("op_id") or ""))
     if not noted:
         return False
@@ -1065,13 +1131,15 @@ def waiting_for(said: Any) -> list[dict[str, str]]:
     from .followup import _ID
     found = said.get("waits_for") if isinstance(said, dict) else None
     return [{"goal": w["goal"], "why": w["why"]} for w in (found if isinstance(found, list) else [])
-            if isinstance(w, dict) and w.get("why") in ("dependency", "holder_busy")
+            if isinstance(w, dict) and w.get("why") in ("dependency", "holder_busy", "parent_moved")
             and isinstance(w.get("goal"), str) and _ID.match(w["goal"])][:8]
 
 
 def said_of_waiting(goal_id: str, waits: list[dict[str, str]]) -> str:
     """For this holder: its own open goal, or the goal that one depends on."""
     named = ", ".join(w["goal"] for w in waits)
+    if waits[0]["why"] == "parent_moved":
+        return f"goal {goal_id} waits until {named}, which it is a part of and which was changed, is split again"
     return (f"goal {goal_id} waits until {named} is reported, released or cancelled" if waits[0]["why"] == "holder_busy"
             else f"goal {goal_id} waits until {named} is verified")
 
@@ -1104,7 +1172,8 @@ class Waits:
     def why(self, row: dict[str, Any]) -> str:
         """Why it is not to be typed yet; "" when it may be. Blocking: a thread."""
         from .hub_client import HubError, OpRefused
-        if not json.loads(row["brief"]).get("waits"):
+        brief = json.loads(row["brief"])
+        if not brief.get("waits") and not brief.get("part"):
             return ""
         goal_id, revision = row["goal_id"], int(row["revision"])
         until, said = self._asked.get((goal_id, revision), (0.0, ""))
@@ -1228,7 +1297,8 @@ def resolve_brief(profile: Any, row: dict[str, Any]) -> dict[str, Any] | None:
     objective = str(record.get("objective") or "")
     checks = [str(c) for c in record.get("acceptance") or []]
     marks = {**({"reassigned": True} if brief.get("reassigned") else {}),
-             **({"subagents": True} if record.get("subagents") is True else {})}
+             **({"subagents": True} if record.get("subagents") is True else {}),
+             **({"part": brief["part"]} if isinstance(brief.get("part"), dict) else {})}
     box.set_brief(row["goal_id"], row["revision"], objective, checks, intake, **marks)
     if brief.get("confirm"):
         ack_stored(profile, row["goal_id"], int(row["revision"]))
@@ -1299,10 +1369,13 @@ def brief_line(row: dict[str, Any], issuer_name: str, voice: str = "", asked: st
     from ..names import quoted as named
     who = named(issuer_name)
     intake = safe_id(json.loads(row["intake"]).get("id", ""))
+    part = brief["part"] if isinstance(brief.get("part"), dict) else {}
     # ITS HOLDER MAY BE AT WORK ON THE LAST ONE, and nothing else says that this is the same
     # goal, changed. Given on as it was, it is no change.
     changed = ("It replaces any earlier revision of this goal you were given. "
-               if int(row["revision"]) > 1 and not brief.get("reassigned") else "")
+               if int(row["revision"]) > 1 and (not brief.get("reassigned") or part.get("did") == "changed") else "")
+    if part.get("of"):
+        changed += f"It is a part of goal {safe_id(part['of'])}, and is reported by itself. "
     changed += MAY_DELEGATE if brief.get("subagents") is True else ""
     if voice:
         return (f"Collab goal {safe_id(row['goal_id'])} (revision {int(row['revision'])}) for you, from {voice}, "

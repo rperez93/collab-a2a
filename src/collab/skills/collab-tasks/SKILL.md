@@ -79,6 +79,13 @@ collab goal verify G_ID --result verified --note 'ran it'  # not by whoever repo
   work on the one `collab goal show` calls active, and report each as soon as it is done.
 - «Collab check: goal G_1 is no longer yours: NAME gave it to somebody else. STOP WORK ON IT»: stop at
   once, change nothing more for it, and tell its new holder what you had already done.
+- A goal you hold that is more than one agent's work: `collab goal split G_ID --from FILE` (`-` for standard
+  input), a JSON list of 2 to 16 parts: `{"part": "api", "objective": "…", "checks": ["…"], "to": "NAME",
+  "after": ["other part"], "subagents": true}`. Each is a goal with a holder and a verification of its own, handed over
+  when what it waits for is verified. You report the whole when every part is verified. If the whole is changed,
+  its open parts wait until you split it again, by the same names.
+- «It is a part of goal G_W, and is reported by itself»: do that part, and report it like any goal.
+- «Collab check: NAME split goal G_W, which you hold, into parts»: do not do their work; report G_W when all are verified.
 - «You may use your own sub-agents for this» in a goal: start them if they help. They may do no more than you
   may, they are nobody in the session, and what they did is yours to check and to report.
 - Letting a goal go so that a PERSON decides who has it next: `collab goal release G_ID --leave`.

@@ -180,7 +180,9 @@ here yet is said at the end.
   until then the goal stands, and whoever holds it goes on. A goal can wait for
   another (`--after GOAL`), and an agent holds three open goals at
   most, unless the session's policy says otherwise: the next waits until it
-  has reported, released or lost one. Nobody else reads the
+  has reported, released or lost one. An agent whose goal is more than one
+  agent's work cuts it into parts, each with a holder and checks of its own
+  (`collab goal split`). Nobody else reads the
   request, its questions or its answers, in any feed or history – the words
   are served only to the requester and, once it has claimed, to the handler;
   everybody else sees that an unclaimed request exists and who made it, and

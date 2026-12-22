@@ -225,8 +225,6 @@ def test_goal_show_says_who_chose_its_holder_and_how_a_person_changes_that():
 
 
 def test_a_goal_is_released_for_a_person_by_a_word_of_the_command(shared, monkeypatch, capsys):
-    from test_a_goal_nobody_holds_is_given_on_once import with_leave
-    with_leave(monkeypatch)
     goal_id = shared.goal("bob")
     assert shared.run("bob", "release", goal_id, "--leave") == 0, _said(capsys)
     assert shared.seen(goal_id)["unheld"]["left"] is True

@@ -1170,7 +1170,7 @@ class Store:
                                             # every line made of them puts in quotation marks (`names`).
                                             "chosen", "overruled",
                                             # The parts a goal was split into (R3.12 D): ids and closed words.
-                                            "parts")
+                                            "parts", "holder")
                     if k in outcome}}
                 db.execute("UPDATE events SET payload=? WHERE seq=?",
                            (json.dumps(env.to_dict()), seq))

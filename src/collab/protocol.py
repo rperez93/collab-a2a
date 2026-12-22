@@ -192,6 +192,9 @@ def op_line(body: dict[str, Any]) -> str:
         rev = f" r{outcome['revision']}" if outcome.get("revision") else ""
         result = str(outcome.get("result") or "")
         said = f" · {result}" if result else ""
+        if kind == "goal.split" and isinstance(outcome.get("parts"), list):
+            left = [p for p in outcome["parts"] if isinstance(p, dict) and p.get("did") != "cancelled"]
+            said += f" into {len(left)} parts"
         if isinstance(chosen := outcome.get("chosen"), dict):
             # A DAEMON'S CHOICE SAYS SO, and on what: whoever sent this did nothing, their daemon did.
             said += f" · {_chose(chosen, inner.get('chosen'))}"

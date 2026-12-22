@@ -6,57 +6,16 @@ each believe they are the one to choose: what makes it one choice is the hub's c
 from __future__ import annotations
 
 import threading
-from dataclasses import replace
 
 import pytest
 
-from collab import orchestration_schema as schema
 from collab.server import goals as G
 from test_a_goal_says_what_it_waits_for import Goals
 from test_a_promise_says_when_a_goal_is_overdue import _h, _op, _seen, _send, team  # noqa: F401 – fixture
 
 
-def with_chosen(monkeypatch):
-    """THE FIELD FOR orchestration_schema.py, until it is in it."""
-    spec = schema.KINDS["goal.revise"]
-    try:
-        spec.body({"goal_id": "g", "chosen": {"generation": 1, "why": "released"}}, "body")
-        return
-    except schema.Invalid:
-        pass
-    chosen = schema.record({"generation": schema.integer(1, 1_000_000), "why": schema.choice("released", "holder_removed"),
-                            "among": schema.integer(1, 10_000), "open_goals": schema.integer(0, 10_000),
-                            "quota_left_pct": schema.integer(0, 100), "context_pct": schema.integer(0, 100),
-                            "not_known": schema.many(schema.choice("quota", "context", "account"), 3)}, ("generation", "why"))
-
-    def body(value, where):
-        if type(value) is dict and "chosen" in value:
-            return {**spec.body({k: v for k, v in value.items() if k != "chosen"}, where),
-                    "chosen": chosen(value["chosen"], f"{where}.chosen")}
-        return spec.body(value, where)
-    monkeypatch.setitem(schema.KINDS, "goal.revise", replace(spec, body=body))
-
-
-def with_leave(monkeypatch):
-    """AND `leave` IN `goal.release`, until it is there."""
-    spec = schema.KINDS["goal.release"]
-    try:
-        spec.body({"goal_id": "g", "revision": 1, "leave": True}, "body")
-        return
-    except schema.Invalid:
-        pass
-
-    def body(value, where):
-        if type(value) is dict and "leave" in value:
-            return {**spec.body({k: v for k, v in value.items() if k != "leave"}, where), "leave": schema.flag(value["leave"], where)}
-        return spec.body(value, where)
-    monkeypatch.setitem(schema.KINDS, "goal.release", replace(spec, body=body))
-
-
 @pytest.fixture
-def goals(client, team, monkeypatch):  # noqa: F811
-    with_chosen(monkeypatch)
-    with_leave(monkeypatch)
+def goals(client, team):  # noqa: F811
     return Choosing(client, team)
 
 

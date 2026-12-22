@@ -245,7 +245,7 @@ def classify(kind: str, payload: dict[str, Any], sender_id: str,
         if op_body.get("note"):
             detail["note"] = _short(op_body["note"])
     elif op_kind == "goal.split":
-        detail["parts"] = [{k: str(p.get(k) or "")[:64] for k in ("key", "goal_id", "did")}
+        detail["parts"] = [{k: str(p.get(k) or "")[:64] for k in ("part", "goal_id", "did")}
                            for p in outcome.get("parts") or [] if isinstance(p, dict)][:32]
     elif op_kind in ("goal.cancel", "goal.release"):
         if op_body.get("reason"):

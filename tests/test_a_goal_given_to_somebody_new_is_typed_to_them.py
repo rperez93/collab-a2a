@@ -176,8 +176,6 @@ def test_a_released_goal_reaches_its_new_holder_through_a_real_hub(live_server, 
 @pytest.mark.asyncio
 async def test_a_goal_given_on_by_a_daemons_choice_is_typed_like_any_other(daemon, record, monkeypatch):
     """It says why it was chosen, and for that one word more it was dropped: held by somebody never told."""
-    from test_a_goal_nobody_holds_is_given_on_once import with_chosen
-    with_chosen(monkeypatch)
     await _noted(daemon, _given(daemon, thread=False, body={"chosen": {"generation": 1, "why": "released", "among": 2}}))
     assert daemon.stored == [("g_1", 2)] and await _turn(daemon)
     assert len(daemon.typed) == 1 and daemon.typed[0].startswith("Collab goal g_1 (revision 2) for you")

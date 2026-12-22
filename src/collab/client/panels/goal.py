@@ -33,6 +33,9 @@ def line(ctx: Context) -> Line:
 def render(ctx: Context, width: int, height: int) -> list[Line]:
     out = [line(ctx)]
     goal = goal_record(ctx)
+    parts = (goal or {}).get("parts")
+    if isinstance(parts, dict) and all(type(parts.get(k)) is int for k in ("verified", "of")):
+        out.append((f"{parts['verified']} of {parts['of']} parts verified · collab goal show {goal.get('id', '')}", "text"))
     for check in (goal or {}).get("checks") or []:
         if isinstance(check, dict):
             out.append((f"[{'x' if check.get('passed') else ' '}] {check.get('text', '')}", "text"))

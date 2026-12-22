@@ -7,34 +7,19 @@ from __future__ import annotations
 
 import ast
 import json
-from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-from collab import intake_cli, orchestration_schema as schema
+from collab import intake_cli
 from collab.client import goal_delivery as G, intake
 from test_a_goal_says_what_it_waits_for import Goals
 from test_a_promise_says_when_a_goal_is_overdue import _seen, team  # noqa: F401 – fixture
 
 
-def with_the_word(monkeypatch):
-    """THE FIELD FOR orchestration_schema.py, until it is in it: `subagents` in a goal and in `intake.ready`."""
-    for kind in ("intake.ready", "goal.set", "goal.revise"):
-        spec = schema.KINDS[kind]
-
-        def body(value, where, spec=spec):
-            if type(value) is dict and "subagents" in value:
-                return {**spec.body({k: v for k, v in value.items() if k != "subagents"}, where),
-                        "subagents": schema.flag(value["subagents"], where)}
-            return spec.body(value, where)
-        monkeypatch.setitem(schema.KINDS, kind, replace(spec, body=body))
-
-
 @pytest.fixture
-def goals(client, team, monkeypatch):  # noqa: F811
-    with_the_word(monkeypatch)
+def goals(client, team):  # noqa: F811
     return Goals(client, team)
 
 

@@ -1037,11 +1037,16 @@ def current_goal(store) -> dict[str, Any] | None:
     with store._lock:
         row = store._db.execute("SELECT * FROM goals WHERE state != 'cancelled'"
                                 " ORDER BY updated_at DESC LIMIT 1").fetchone()
+        if row is not None and (part := goal_parts.of(store._db, row["goal_id"])) is not None:
+            # THE WHOLE, not whichever of its parts moved last: the panel would show another goal at every step.
+            row = store._db.execute("SELECT * FROM goals WHERE goal_id=?", (part["parent"],)).fetchone() or row
+        parts = goal_parts.shown(store._db, row["goal_id"])[1] if row is not None else None
     if row is None:
         return None
     record = json.loads(row["record"])
     verified = row["state"] == "verified"
-    return {"id": row["goal_id"], "revision": int(row["revision"]),
+    return {**({"parts": {"verified": sum(p["state"] == "verified" for p in parts), "of": len(parts)}} if parts else {}),
+            "id": row["goal_id"], "revision": int(row["revision"]),
             "objective": record.get("objective", ""), "state": row["state"],
             "stage": row["stage"],
             "checks": [{"text": text, "passed": verified}
