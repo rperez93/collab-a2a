@@ -330,6 +330,21 @@ def _stopped(profile: SessionProfile) -> bool:
                    "would write that membership back over a new one. End it, then join again")
 
 
+def _hold(kept: Path, result: dict[str, Any]) -> None:
+    """Write what the hub has just issued into the membership kept beside, where it could not be put in place. THE HUB
+    HAS RETIRED THE TOKEN IT WAS MADE WITH: with the new one thrown away, that name was lost for good (R20b-2)."""
+    from ..atomic import discard, scratch
+    path = kept / "profile.json"
+    data = {**json.loads(path.read_text()), "token": result["token"], "name": result["name"], "participant_id": result.get("id", "")}
+    temporary = scratch(path)
+    try:
+        temporary.write_text(json.dumps(data, indent=2) + "\n")
+        os.chmod(temporary, 0o600)
+        temporary.replace(path)
+    finally:
+        discard(temporary)
+
+
 def _keep_beside(base: str, session: str, back: Path | None = None) -> str:
     """Keep a member's saved membership when a join from ANOTHER ADDRESS is about to take its place; what to tell the
     person, "" where there is nothing to keep.
@@ -455,6 +470,8 @@ def join_session(
     claimed, back = (hinted or {}).get("session_id", ""), None
     if not (resume := _resume_token(base, claimed, wanted)):
         resume, back = _kept_token(base, claimed, wanted)
+        if back is not None and (present := _at(back.parent)) is not None:
+            _listener(present)                  # what would stop it being put back is asked BEFORE its token is spent
     try:
         with HubClient(base) as client:
             if not resume:
@@ -475,7 +492,16 @@ def join_session(
     except ValueError as exc:
         raise HubError(f"{exc}; nothing was saved") from exc
     _not_over_a_host(session, "saved")
-    kept = _keep_beside(base, session, back if back is not None and back.parent.name == session else None)
+    if back is not None and back.parent.name != session:
+        back = None
+    try:
+        kept = _keep_beside(base, session, back)
+    except HubError as exc:
+        if back is None:
+            raise
+        _hold(back, result)
+        raise HubError(f"{exc}. The hub has let you in as {result['name']!r}, and that is kept in {back}: join again by the same "
+                       "link once this is put right") from exc
 
     profile = SessionProfile(
         session_id=result["session_id"],
