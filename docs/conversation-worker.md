@@ -216,8 +216,9 @@ rather than invent progress or promise code changes.
 Native turns run in private temporary directories outside the checkout. Codex
 disables shell and other execution integrations and uses a read-only sandbox;
 Claude disables tools and customizations; Antigravity (`agy`) runs in `plan`
-mode with `--sandbox`, `--disable-slash-commands`, `toolPermission: strict` and
-wildcard deny rules for files, shell, web and MCP (note that `agy` keeps its
+mode with `--sandbox`, `--disable-slash-commands`, `toolPermission: strict`, an
+agent of its own whose only tool hands in the answer, and deny rules for files,
+shell, web, MCP, the browser and sub-agents (note that `agy` keeps its
 normal `~/.gemini/config/` customization directory and conversation storage in
 order to retain CLI authentication, so user-configured global hooks/MCP servers
 are not skipped – see [what was seen of it](#what-agy-was-seen-to-do)); OpenCode denies tools and disables
@@ -230,23 +231,38 @@ provider session records outside the repository. Collab does not delete provider
 
 ### What agy was seen to do
 
-Two paid turns with agy 1.6.1 on 2026-12-22, with the worker's flags and settings file
-(`benchmarks/agy_worker_denial.py` is the second):
+Four paid turns with agy 1.6.1 on 2026-12-22, all with the worker's own command line. The
+last one ran what is shipped now (`benchmarks/agy_worker_denial.py`); the first two had
+the deny rules and no agent.
 
-- **It offers its model 60 tools** whatever collab passes, among them running commands,
-  writing files and driving a browser. They are kept from acting by the deny rules alone.
-- **The deny rules held for writing a file, running a command and reading a file, and for
-  those three only.** Told plainly to do each, the model called all three tools; each ended
-  «permission check failed … Matches user-configured deny rule», and nothing was written,
-  run or read. **Browser control and sub-agents were offered and not tested**, nor were the
-  others, and no rule of ours names them.
+- **Asked plainly for eight tools by name, it had one of them.** Of writing a file, running
+  a command, reading a file, the browser, a sub-agent, a web search and an MCP server the
+  model said «not among the tools I have», and it called none of them.
+- **The eighth, `manage_task`, ran, and is not denied**, though a rule names it: with no
+  command tool the worker has no background task to manage; the one call seen listed none.
+- **Not asked for**, because something could be left behind if it ran: schedules, workflows,
+  deleting saved knowledge and generating an image. The rules name them too.
+- **A deny rule's presence proves nothing.** agy takes any string as a rule, `nonsense(*)`
+  included, without a word; only a turn shows what one does. For writing a file, running a
+  command and reading a file one did: with the rules alone the model called all three, and
+  each ended «permission check failed … Matches user-configured deny rule». The rules that
+  name the browser and sub-agents were never tried alone.
+- **The 60 tools it prints at the start are a catalogue**, not what the model was given: the
+  list is the same whatever agent runs.
+- **A hook does not guard it.** agy loaded one from the worker's folder and never ran it, for
+  that call or for the answer, so collab ships none.
+- **Why this was run and not only tested**: the first form of the agent had an empty list of
+  tools. agy then has no `finish`, asks again, and gave its answer four times over with
+  no structured output, which the worker cannot read. Every agy worker would have
+  failed, with every test passing.
 - **It keeps the whole prompt on disk, in clear**: transcripts and a conversation database
   under `~/.gemini/antigravity-cli/`, which collab does not delete. A worker's prompt
   holds its peers' messages.
 - **One of our two flags does nothing**: «--mode plan has no effect while slash command
   expansion is disabled», and `--disable-slash-commands` is passed as well.
-- **It costs far more input than the others**: 33,934 and 57,935 tokens for these two turns,
-  43 % and 59 % of it read from its cache; claude took 4,422 for the same first question.
+- **It costs far more input than the others**: 33,934 and 57,935 tokens for the two turns
+  without the agent, 43 % and 59 % of it read from its cache, and 17,377 (38 %) for the last;
+  claude took 4,422 for the first question.
 
 Each turn has a deadline and byte limits. Timeout, malformed JSON, or flooding
 output ends that turn and reports a health error; unread work remains durable.

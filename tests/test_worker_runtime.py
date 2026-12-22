@@ -245,6 +245,9 @@ def test_native_adapters_select_models_and_disable_execution(tmp_path, agent):
         assert settings["toolPermission"] == "strict"
         for rule in ("read_file(*)", "write_file(*)", "command(*)", "mcp(*)"):
             assert rule in settings["permissions"]["deny"]
+        assert {"browser_subagent(*)", "invoke_subagent(*)"} <= set(settings["permissions"]["deny"])
+        assert command[command.index("--agent") + 1] == "collab-worker"
+        assert "\ntools: [finish]\n" in (tmp_path / ".agents" / "agents" / "collab-worker.md").read_text()
     elif agent == "opencode":
         assert "--pure" in command
         assert json.loads(env["OPENCODE_CONFIG_CONTENT"])["permission"] == "deny"
@@ -523,3 +526,13 @@ def test_the_default_models_are_one_table_wherever_they_are_read():
     defaults = {s[0]: s[1] for s in runtime_settings.SPECS if s[0].startswith("worker_") and s[0].endswith("_model")}
     for agent, model in worker.DEFAULT_MODELS.items():
         assert defaults[f"worker_{agent}_model"] == model
+
+
+def test_an_agy_answer_given_four_times_over_with_no_structured_output_is_no_answer():
+    """What agy 1.6.1 returned when the worker's agent had no `finish` (a paid turn, 2026-12-22)."""
+    said = json.dumps(GOOD) + "\n"
+    result = {"status": "SUCCESS", "response": said * 4, "num_turns": 4}
+    with pytest.raises(runtime.WorkerRuntimeError, match="valid JSON"):
+        runtime._decode("agy", json.dumps({"event": "result", "result": result}).encode(), None)
+    result.update(response=said, structured_output=GOOD)
+    assert runtime._decode("agy", json.dumps({"event": "result", "result": result}).encode(), None) == GOOD_RESULT

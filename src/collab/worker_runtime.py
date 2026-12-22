@@ -32,6 +32,12 @@ CODEX_MODEL = "gpt-5.6-luna"
 CLAUDE_MODEL = "claude-haiku-5-5"
 AGY_MODEL = "gemini-4-hydrogen-low"
 DEFAULT_MODELS = {"codex": CODEX_MODEL, "claude": CLAUDE_MODEL, "agy": AGY_MODEL}
+# agy's other tool families, by name (from the 60 its 1.6.1 lists). A rule is a hope and no more: agy
+# takes ANY string as one, «nonsense(*)» included, and says nothing. `_agy_agent` is what was seen to hold.
+AGY_NAMED = tuple(f"{tool}(*)" for tool in (
+    "browser_subagent", "open_browser_url", "execute_browser_javascript", "invoke_subagent", "define_subagent",
+    "manage_subagents", "run_workflow", "schedule", "manage_task", "send_message", "search_web", "generate_image",
+    "notebook_execution", "notebook_edit", "delete_knowledge"))
 SUPPORTED_AGENTS = ("codex", "claude", "agy", "opencode", "cursor")
 
 # Four short replies and four decisions fit comfortably here. The pipe ceiling
@@ -281,6 +287,27 @@ def _encode_payload(payload: dict) -> bytes:
     return encoded
 
 
+def _agy_agent(scratch: Path) -> None:
+    """The agent agy runs as, read from the folder it runs in: its one tool hands in the answer.
+
+    The deny rules name kinds of ACT (a file, a command, a URL, an MCP call), and starting a sub-agent is
+    none of them. With this the model said it had no such tool, nor any of the others, and called none
+    (agy 1.6.1, one paid turn, 2026-12-22; docs/conversation-worker.md has what is left).
+
+    `finish` MUST BE IN THE LIST. With an EMPTY one agy asked three times more and gave the answer four
+    times over, with no `structured_output`: `_decode` cannot read that, so no agy worker would have
+    answered again, and every test here passed. Try a change to this in a real turn.
+
+    A `PreToolUse` hook beside it is NOT here: agy loaded one from this folder and never ran it.
+    """
+    agents = scratch / ".agents" / "agents"
+    agents.mkdir(parents=True, exist_ok=True)
+    (agents / "collab-worker.md").write_text(
+        "---\nname: collab-worker\ndescription: Answers a conversation in JSON. It has no tools.\n"
+        "mainAgent: true\nsubagent: false\ninheritCustomizations: false\ntools: [finish]\n---\n"
+        "You answer with JSON that matches the schema you are given. You have no tools.\n")
+
+
 def _prepare(agent: str, model: str, scratch: Path, env: dict[str, str],
              schema: dict = OUTPUT_SCHEMA) -> tuple[list[str], Path | None]:
     """Build native adapters without loading the repository's customizations.
@@ -355,11 +382,12 @@ def _prepare(agent: str, model: str, scratch: Path, env: dict[str, str],
                 "ask": [],
                 "deny": ["read_file(*)", "write_file(*)", "command(*)",
                          "read_url(*)", "execute_url(*)", "download_url(*)",
-                         "mcp(*)"],
+                         "mcp(*)", "unsandboxed(*)", *AGY_NAMED],
             },
         }))
+        _agy_agent(scratch)
         return ["agy", "--model", model, "--mode", "plan",
-                "--settings", str(settings),
+                "--settings", str(settings), "--agent", "collab-worker",
                 "--disable-slash-commands", "--sandbox",
                 "--input-format", "stream-json", "--output-format", "stream-json",
                 "--json-schema", str(schema_file)], None
