@@ -672,6 +672,10 @@ class Daemon:
 
         def read() -> int:
             box = Outbox(self.profile.dir)
+            with contextlib.suppress(ValueError, TypeError):
+                # What the last daemon had still to account for (R7C-6).
+                kind, why, upto = json.loads(box.meta(self.ACCOUNT_KEY) or "null")
+                self._goals_to_account = (str(kind), str(why), int(upto))
             kept = box.meta(self.GOAL_CURSOR)
             if kept is not None and kept.isdigit():
                 return int(kept)
@@ -997,8 +1001,17 @@ class Daemon:
     #: When the store was first found shut, in this process's clock, or None.
     _goals_shut_since: float | None = None
     _goals_shut_said: float = 0.0
-    #: Goals to be reported whose rows could not be read: (class, why), or None.
-    _goals_to_account: tuple[str, str] | None = None
+    #: Goals to be reported whose rows could not be read: (class, why, the hub
+    #: seq they had come by, or 0 for all), or None.
+    #:
+    #: FOR A DAMAGED STORE IT IS ON DISK FIRST (R7C-6), under `ACCOUNT_KEY` in the
+    #: outbox's store, and until the hub has answered. The store is moved aside
+    #: and the goal cursor is past its goals, so this is all that is left of
+    #: them: kept in memory, an ordinary stop while the hub was away forgot
+    #: them, and their issuers read «stored» for good. A store that is merely
+    #: shut needs none of it: it is still there, and the next daemon finds it so.
+    _goals_to_account: tuple[str, str, int] | None = None
+    ACCOUNT_KEY = "goals_to_account"
     _goals_accounting: Any = None
     _goals_account_at: float = 0.0
 
@@ -1027,10 +1040,11 @@ class Daemon:
             return
         if not self._goals_shut_said:
             from .goal_delivery import STORE_UNREADABLE
-            self._goals_to_account = (STORE_UNREADABLE, (
-                f"this machine's goal-delivery record could not be opened for "
-                f"{int(now - self._goals_shut_since) // 60} min ({why}); the goal waits, and is typed "
-                "if that is put right"))
+            if self._goals_to_account is None:      # a damaged one's goals come first
+                self._goals_to_account = (STORE_UNREADABLE, (
+                    f"this machine's goal-delivery record could not be opened for "
+                    f"{int(now - self._goals_shut_since) // 60} min ({why}); the goal waits, and is "
+                    "typed if that is put right"), 0)
         elif now - self._goals_shut_said < self.STORE_SHUT_SAID_EVERY:
             return
         self._goals_shut_said = now
@@ -1039,6 +1053,13 @@ class Daemon:
         logger.warning("%s", text)
         self._wake_note = text
 
+    def _keep_to_account(self, due: tuple[str, str, int] | None) -> None:
+        """Set, or clear, what is to be accounted for, on disk and here. A thread."""
+        from .operations import Outbox
+        with contextlib.suppress(sqlite3.Error, OSError):
+            Outbox(self.profile.dir).set_meta(self.ACCOUNT_KEY, json.dumps(due) if due else "")
+        self._goals_to_account = due
+
     def _account_for_goals(self) -> None:
         """On the beat: report the goals whose rows could not be read. One pass
         at a time, off the loop; a hub that does not answer is asked again."""
@@ -1046,14 +1067,17 @@ class Daemon:
                 or (self._goals_accounting is not None and not self._goals_accounting.done()):
             return
         due = self._goals_to_account
-        kind, why = due
+        kind, why, upto = due
 
         def account() -> int:
             from .goal_delivery import STORE_DAMAGED, Deliveries, report_stopped, unaccounted
             events, after = [], 0
             while page := self.inbox.after(after, 200, only=KIND_OP):
+                # Up to the damage: a goal come since may not be noted yet, and
+                # is not one that was lost.
                 events += [e for e in page if isinstance(e.body, dict) and str(
-                    (e.body.get("op") or {}).get("kind", "")).startswith("goal.")]
+                    (e.body.get("op") or {}).get("kind", "")).startswith("goal.")
+                    and (not upto or int(e.seq or 0) <= upto)]
                 after = int(page[-1].seq or 0)
             box, known = Deliveries(self.profile.dir), set()
             if kind == STORE_DAMAGED and box.path.exists():
@@ -1065,6 +1089,9 @@ class Daemon:
                 return 0                    # the store opened meanwhile
             for row in rows:
                 report_stopped(self.profile, row["goal_id"], row["revision"], f"{kind}: {why}")
+            # Each is on disk in the outbox by now, and only then is this let go.
+            if kind == STORE_DAMAGED:
+                self._keep_to_account(None)
             return len(rows)
 
         async def go() -> None:
@@ -1119,10 +1146,15 @@ class Daemon:
                                     set_aside)
         path = Deliveries(self.profile.dir).path
         aside = None
+        damaged = "this machine's goal-delivery record was damaged and set aside{}; the goal will not " \
+                  "be typed from it"
+        upto = int(self._goal_seen or 0)
         try:
             if path.exists() and provably_corrupt(exc, path):
+                self._keep_to_account((STORE_DAMAGED, damaged.format(""), upto))
                 aside = set_aside(self.profile.dir)
         except OSError as stuck:
+            self._keep_to_account(None)     # the store is where it was
             exc = stuck                     # damaged, and it would not move: shut
         if aside is not None:
             name, held, readable = aside
@@ -1132,12 +1164,10 @@ class Daemon:
                                    f"{STORE_DAMAGED}: this machine's goal-delivery record was "
                                    f"damaged and set aside as {name}; the goal was {row['state']} "
                                    "and will not be typed from it")
-            if not readable:
-                # ONE BAD PAGE ENDS THE READ, and with it every goal the store
-                # held went unreported (r4 C4). The inbox and the hub say which.
-                self._goals_to_account = (STORE_DAMAGED, (
-                    f"this machine's goal-delivery record was damaged and set aside as {name}; the "
-                    "goal will not be typed from it"))
+            # ONE BAD PAGE ENDS THE READ, and with it every goal the store held
+            # went unreported (r4 C4). The inbox and the hub say which.
+            self._keep_to_account(None if readable else
+                                  (STORE_DAMAGED, damaged.format(f" as {name}"), upto))
             told = (f"{len(held)} held goal(s) reported stopped" if readable else
                     "the goals it held could not be read; the hub is asked which still wait")
             text = f"goal deliveries were damaged ({type(exc).__name__}); set aside as {name}, {told}"

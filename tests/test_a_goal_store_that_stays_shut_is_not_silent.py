@@ -184,3 +184,70 @@ def test_two_stores_set_aside_in_one_second_are_both_kept(profile, monkeypatch):
         _store(profile, (goal, "pending"))
         names.add(goal_delivery.set_aside(profile.dir)[0])
     assert len(names) == 2
+
+
+@pytest.mark.parametrize("cut", ["before the hub answered", "as the store was moved"])
+def test_a_damaged_stores_goals_are_reported_by_the_next_daemon(world, monkeypatch, cut):
+    """R7C-6: which goals to report was known only to the daemon that found the
+    damage. It stopped, as daemons do, while the hub was away; the next one had
+    a fresh store and a cursor past them, and nobody was ever told."""
+    from collab.client.hub_client import HubClient, HubError
+    path = goal_delivery.Deliveries(world.profile.dir).path
+    goals = []
+
+    def no_answer(self, goal_id):
+        raise HubError("no answer")
+
+    def first(daemon):
+        goals.append(world.goal("one"))
+        until(lambda: _stage(world, goals[0]) == "stored", "the goal held")
+        monkeypatch.setattr(HubClient, "goal", no_answer)
+        if cut == "as the store was moved":
+            real = goal_delivery.set_aside
+
+            def killed(root):
+                real(root)
+                daemon._goal_store_shut = lambda why: None
+                raise RuntimeError("the process ended here")
+            monkeypatch.setattr(goal_delivery, "set_aside", killed)
+        path.write_bytes(path.read_bytes()[:4096] + b"\xff" * 20000)
+        until(lambda: list(path.parent.glob("*.damaged-*")), "the store set aside", 20)
+        if cut == "before the hub answered":
+            until(lambda: daemon._goals_account_at, "the hub asked in vain", 20)
+
+    world.run(first)
+    assert _said(world, goals[0]) == []
+    monkeypatch.undo()
+
+    def second(daemon):
+        # One that comes after the damage is not among those that were lost.
+        goals.append(world.goal("two"))
+        # (Told, and not «its stage is stopped»: a stop within seconds of the
+        # goal leaves the hub's operation feed to be read again, which can bring
+        # the goal itself back, held and acknowledged once more.)
+        until(lambda: _said(world, goals[0]), "the issuer told", 20)
+        until(lambda: _stage(world, goals[1]) == "stored", "the next goal held")
+
+    world.run(second)
+    world.run(lambda daemon: time.sleep(2 * d.STATUS_HEARTBEAT))       # told once, not at every start
+    assert len(_said(world, goals[0])) == 1 and _said(world, goals[0])[0].startswith("store_damaged: ")
+    assert _said(world, goals[1]) == []
+
+
+def test_a_goal_not_yet_noted_is_not_counted_among_the_lost(daemon, monkeypatch):
+    """It is in the inbox, past what had been noted when the damage was found."""
+    from types import SimpleNamespace
+    seqs = []
+    pages = [[SimpleNamespace(seq=n, body={"op": {"kind": "goal.set"}}) for n in (3, 5, 8)], []]
+    daemon._inbox = SimpleNamespace(after=lambda *a, **k: pages.pop(0))
+    monkeypatch.setattr(goal_delivery, "unaccounted",
+                        lambda profile, events, known: seqs.extend(e.seq for e in events) or [])
+    daemon._goals_to_account = ("store_damaged", "x", 5)
+
+    async def beat():
+        daemon._account_for_goals()
+        await daemon._goals_accounting
+
+    import asyncio
+    asyncio.run(beat())
+    assert seqs == [3, 5] and daemon._goals_to_account is None
