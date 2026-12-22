@@ -450,7 +450,10 @@ keep that from becoming «a teammate can run a command on my computer»:
   write is never refused for them (`server/paced.py`).
 - **Connections that say nothing.** Each is a file descriptor, and a hub without
   one left answers nobody. A connection has 20 seconds for the head of each
-  request, and one that no participant's token came by has 10 for the rest of it.
+  request. A stranger's `/join` has 10 for the rest of it; any other request with
+  no participant's token is answered `401` at once, before the rest is read, and
+  if its sender goes on sending all the same, its connection ends 40 seconds on
+  and is among the first to make room.
   The hub keeps 1,000 open, fewer where the system allows it few descriptors.
   When more come, one makes room: the one that has waited longest without a
   request, else the oldest whose request is nobody's. An open event feed is a
@@ -490,7 +493,9 @@ keep that from becoming «a teammate can run a command on my computer»:
   is published at. That is how a member who was away comes back by a fresh link
   after a handoff: collab keeps the key of the host it knew, follows the signed
   grants from it to the new host, and compares the address in that host's
-  signature with the one it is about to send to. A program that only passes the
+  signature with the one it is about to send to: the whole of it, since behind one name
+  every path may be another's. An address that could be read two ways, with `..`
+  or a percent sign in its path, is taken for none. A program that only passes the
   question on to the real host brings back the real host's address and gets
   nothing. It works for `https://` addresses, and with hosts that sign one; with
   any other you join under another name, or the host's human frees yours.
