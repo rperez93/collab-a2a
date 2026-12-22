@@ -147,6 +147,11 @@ A goal set before intakes were required stays: it can still be reported,
 verified and cancelled, but revising it needs a ready intake, because a
 revision is new agreed work.
 
+**A rejected report.** `goal.verify` with `rejected` opens the goal again at the same
+revision. The daemon of whoever made that report puts one line before its agent: who
+rejected it, their note quoted as data, and whether the session's `retries_per_task` leaves
+a retry. That limit is said and not enforced.
+
 **Versions.** A client's hello offers, as `orchestration`, the highest
 operation-contract version it reads; the hub serves it in the highest version
 both have and says which in the join answer (`orchestration.negotiated`,

@@ -799,17 +799,17 @@ def _cadence(every: Any, *, short: bool = False) -> str:
 #: Lines that are NOT the standing reminder though they reach the agent on the
 #: same no-batch route: a conversation worker's decision, a private request's
 #: question or answer (S2.12), a goal typed into its thread (S2.5), a reviewer's
-#: question about a stall (R3.4). Each
+#: question about a stall (R3.4), a report of this agent's that was rejected. Each
 #: carries its own framing — who, what arrived, what to run — and is handed
 #: over as it is. Wrapped as the reminder, an intake line told the agent
 #: «nothing arrived and nobody typed this», the opposite of what happened.
 NOTICE_PREFIXES = ("Collab worker: ", "Collab intake ", "Collab goal ", "Collab request: ",
-                   "Collab question ")
+                   "Collab question ", "Collab check: ")
 
 
 def notice_kind(text: str) -> str:
-    """'worker', 'intake', 'goal', 'request', 'question' for a notice line; '' for the reminder."""
-    for prefix, kind in zip(NOTICE_PREFIXES, ("worker", "intake", "goal", "request", "question")):
+    """'worker', 'intake', 'goal', 'request', 'question', 'check' for a notice line; '' for the reminder."""
+    for prefix, kind in zip(NOTICE_PREFIXES, ("worker", "intake", "goal", "request", "question", "check")):
         if text.startswith(prefix):
             return kind
     return ""
