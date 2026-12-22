@@ -294,6 +294,12 @@ class Schedule:
     def due(self, now: float) -> bool:
         return bool(self.every) and now >= self._next
 
+    @property
+    def next(self) -> float:
+        """When the next pass is due, on the clock `now` is given in; infinite
+        while the timer is off."""
+        return self._next
+
     def ran(self, now: float) -> float:
         """A pass began at `now`: schedule the next and return how LATE this
         one was, in seconds (0.0 when on time) – a pass delayed by a slow

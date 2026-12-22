@@ -1621,6 +1621,9 @@ class Daemon:
         except Exception:                                     # noqa: BLE001
             out["pending_for_you"] = []
         with contextlib.suppress(Exception):
+            if self._review is not None:
+                out["review"] = self._review.figures(time.monotonic(), time.time(), self._review_sender.waiting)
+        with contextlib.suppress(Exception):
             out["tunnel"] = figures.tunnel(self.profile)
         with contextlib.suppress(Exception):
             out["providers"] = figures.providers(self.profile)
@@ -2077,6 +2080,13 @@ class Daemon:
             # Observability must not suppress token/quota reports. Cancellation
             # is a BaseException and continues to stop the enclosing task.
             figures['resources'] = None
+        # WHEN THIS DAEMON LAST REVIEWED. Ours to say and nobody else's: whatever
+        # the stats file calls it is dropped. Nothing before the first pass, so a
+        # restart leaves the last true time standing; None once reviewing is off,
+        # which takes it off the roster.
+        figures.pop("reviewed_at", None)
+        if (review := getattr(self, "_review", None)) is not None and not (review.schedule.every and review.reviewed_at is None):
+            figures["reviewed_at"] = review.reviewed_at if review.schedule.every else None
         if not share_stats_enabled():
             return
         payload = {**peers.identity(), "stats": figures}

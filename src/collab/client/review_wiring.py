@@ -108,6 +108,11 @@ class ReviewWiring:
         #: What the last pass answered, how late it began, its CPU, and how many.
         self.last: review_loop.Findings | None = None
         self.late = 0.0
+        #: When the last pass began, by this machine's clock, and the last one that
+        #: saw everything, by the hub's: only that one is a review of anybody.
+        self.began: float | None = None
+        self.reviewed_at: float | None = None
+        self.coverage: dict[str, str] = {}
         self.cpu = 0.0
         self.passes = 0
 
@@ -220,7 +225,8 @@ class ReviewWiring:
     def _ours(self) -> tuple[set[str], list[str]]:
         members, mode, orchestrator = self._members or ((), "shared", "")
         assigned = review_rule.assignments(members, mode=mode, orchestrator=orchestrator)
-        return ({a.subject for a in assigned.values() if a.reviewer == self.me},
+        self.coverage = {a.subject: a.kind for a in assigned.values() if a.reviewer == self.me}
+        return (set(self.coverage),
                 sorted(m.id for m in members if m.reviews))
 
     @property
@@ -356,7 +362,8 @@ class ReviewWiring:
         """One pass. Blocking for a few milliseconds: a thread."""
         spent = time.thread_time()
         now = time.monotonic() if now is None else now
-        at = (time.time() if wall is None else wall) + self.offset
+        here = time.time() if wall is None else wall
+        at = here + self.offset
         self.late = self.schedule.ran(now)
         view, looked = self.view(snapshot, live=live, now=now, wall=at)
         found = review_loop.one_pass(view, now=at, every=self.schedule.every)
@@ -376,10 +383,27 @@ class ReviewWiring:
                     thread.read_to = last["seq"]
                     thread.looked = (thread.messages[-1]["seq"] == last["seq"] and
                                      at - (debate._when(last) or 0.0) >= debate.UNANSWERED_AFTER)
-        self.last, self.passes = found, self.passes + 1
+        self.last, self.passes, self.began = found, self.passes + 1, here
+        if not found.incomplete:
+            self.reviewed_at = at
         self.cpu = time.thread_time() - spent
         return found
 
+
+    def figures(self, now: float, wall: float, waiting: int) -> dict[str, Any]:
+        """For `status.json` (`review_status` says them): ids, kinds and times.
+        `now` monotonic, `wall` this machine's time at that moment."""
+        due, last = self.schedule.next, self.last
+        return {"every": self.schedule.every, "began_at": self.began, "reviewed_at": self.reviewed_at,
+                "complete": None if last is None else not last.incomplete,
+                "due_at": wall + due - now if self.schedule.every else None,
+                "reviewing": dict(sorted(self.coverage.items())[:FIGURES_NAME]),
+                "found": 0 if last is None else len(last.findings), "waiting": waiting}
+
+
+#: Participants named in the figures; more than a session has had so far, and a
+#: bound on a file written every three seconds.
+FIGURES_NAME = 50
 
 #: What a pass reads of a goal (`checkpoints.classify`, `one_pass`). Not its
 #: words: a record is up to 256 KiB, and two hundred of them would be most of

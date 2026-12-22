@@ -159,6 +159,12 @@ class ReviewSender:
             return bool(self._claims or any(isinstance(a, dict) for a in self._answers.values())
                         or self._to_claim() or self._to_send())
 
+    @property
+    def waiting(self) -> int:
+        """Findings the hub has not taken yet, sent or not."""
+        with self._lock:
+            return len(self._waiting) + sum(isinstance(a, dict) for a in self._answers.values())
+
     def _to_claim(self) -> list[str]:
         return [who for who in sorted(self.mine) if who not in self._confirmed and who not in self._claims
                 and self._refused.get(who) != self.picture]
