@@ -498,6 +498,13 @@ def _family(kind: str) -> str:
     return "recovery" if kind == "recovery.attempt" else "finding"
 
 
+def _asked_already(subject: str, condition: str, evidence: int) -> Exception:
+    from .operations import Refused
+    return Refused(409, "already_asked",
+                   f"{subject} was already asked about {condition} at evidence revision {evidence}; "
+                   "ask again when the evidence changes")
+
+
 def apply(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float, *,
           policy: Any, presence: Callable[[str], bool | None] | None = None) -> dict[str, Any]:
     from .operations import Refused
@@ -539,6 +546,13 @@ def apply(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float
     # …and what was only set aside does not bind its confirmed reviewer.
     again = row is not None and row["state"] == "set_aside" and (
         own or issuer_id == reviewer)
+    # A QUESTION ASKED IS ASKED, whoever set the issue aside since and why it is
+    # open again: on the same evidence it is not asked twice. Its loop off for a
+    # moment, a reviewer found its issue set aside and could ask once more
+    # (review R8H-6). What the one it is about asked itself never counted.
+    was_asked = again and not own and bool(row["asked"]) and evidence == int(row["evidence_revision"])
+    if was_asked and op["kind"] == "followup.sent":
+        raise _asked_already(subject, condition, evidence)
     if row is None or evidence > int(row["evidence_revision"]) or again or ahead:
         # A NEW KEY. It takes the place of the condition's older one, BEFORE
         # the cap is asked: replacing an open issue adds none, and asked first
@@ -549,11 +563,11 @@ def apply(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float
             raise Refused(429, "issues_full", "the session holds as many open issues as it keeps; "
                                               "resolve some", retry_after=60)
         generation = (int(row["generation"]) if row is not None else 0) + 1
-        asked = 1 if op["kind"] == "followup.sent" else 0
+        asked = 1 if op["kind"] == "followup.sent" or was_asked else 0
         db.execute("INSERT INTO review_issues (audience, family, subject_kind, subject, condition,"
                    " evidence_revision, generation, state, handler_id, asked, at)"
                    " VALUES (?,?,?,?,?,?,?,'open',?,?,?)", (*key, evidence, generation, issuer_id, asked, now))
-        return {"result": "asked" if asked else "recorded", "generation": generation,
+        return {"result": "asked" if op["kind"] == "followup.sent" else "recorded", "generation": generation,
                 "handler": issuer_id}
     if row["state"] != "open":
         raise Refused(409, "issue_resolved",
@@ -564,9 +578,7 @@ def apply(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float
         return {"result": "coalesced", "generation": int(row["generation"]),
                 "handler": row["handler_id"]}
     if row["asked"] and not own:
-        raise Refused(409, "already_asked",
-                      f"{subject} was already asked about {condition} at evidence revision "
-                      f"{evidence}; ask again when the evidence changes")
+        raise _asked_already(subject, condition, evidence)
     generation, handler = int(row["generation"]), row["handler_id"]
     if issuer_id != handler and assigned == issuer_id:
         # The confirmed reviewer takes the claim from whoever found it first.

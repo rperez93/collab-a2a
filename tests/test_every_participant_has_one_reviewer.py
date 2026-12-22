@@ -409,6 +409,25 @@ def test_an_end_from_before_there_was_a_reviewer_does_not_bind_one(team):
     _refused(team.send(team.first, _op("review.finding", body)), 409, "issue_resolved")
 
 
+def test_setting_an_issue_aside_does_not_buy_its_question_a_second_time(team):
+    """The reviewer asked, its loop was off for a moment, somebody set the
+    issue aside, and back again it could ask the same once more (R8H-6)."""
+    for name in (team.second, "far"):
+        team.reviews(name, "off")
+    team.assign(team.first)
+    body = {"subject": team.id("bob"), "condition": "no_progress", "evidence_revision": 1}
+    assert team.ask(team.first).status_code == 200
+    team.reviews(team.first, "off")
+    assert team.send("far", _op("review.resolve", body)).status_code == 200
+    team.reviews(team.first)
+    _refused(team.ask(team.first), 409, "already_asked")
+    # It may still find it open again, which does not unask the question…
+    assert team.send(team.first, _op("review.finding", body)).json()["operation"]["result"] == "recorded"
+    _refused(team.ask(team.first), 409, "already_asked")
+    # …and new evidence is a new question.
+    assert team.ask(team.first, evidence=2).status_code == 200
+
+
 def test_the_confirmed_reviewer_takes_a_finding_another_made(team):
     team.send("far", _op("review.finding", {"subject": team.id("bob"), "condition": "no_progress",
                                             "evidence_revision": 1}))
