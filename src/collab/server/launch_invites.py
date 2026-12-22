@@ -60,6 +60,13 @@ CREATE TABLE IF NOT EXISTS launched (
     machine_id     TEXT NOT NULL,
     at             REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS launched_by_host (
+    participant_id TEXT PRIMARY KEY,
+    op_id          TEXT NOT NULL,
+    asked_by       TEXT NOT NULL,
+    executor_id    TEXT NOT NULL,
+    at             REAL NOT NULL
+);
 """
 
 
@@ -275,6 +282,61 @@ def marks(db: sqlite3.Connection) -> dict[str, dict[str, Any]]:
     return out
 
 
+def note_own(db: sqlite3.Connection, op: dict[str, Any], reporter: str, now: float) -> None:
+    """An agent the HOST'S own machine started has joined: marked too, and NOTHING IS REFUSED for it.
+
+    THE DIFFERENCE IS MEANT; do not even it out. A guest's agents may not verify or review their own party's work
+    (`marks`, `parties`). The host's may, and what they settle is LABELLED (`within_the_host`), because
+    * the host's machine holds the session's database: refusing its agents keeps nobody from a dishonest host, and
+      the label tells an honest one what the check was worth;
+    * in the commonest session there is – one person, a team on one machine – everybody is the host's party, and a
+      refusal would leave nobody who could verify anything.
+
+    BY THE STATUS, and not by an invite: these agents enter by the session's own link, and what says who started one
+    is the report of its launch, from the host or from an agent marked so already – NEVER WHAT THE AGENT SAYS OF
+    ITSELF. The report names the member, and the hub knows when that one joined: after the launch was asked for, or
+    it is not the one. Its machine must be the launch's as well; that id is what every member reports of itself, so
+    it catches a mistaken report and proves nothing. A member that was here before keeps its row as it was, and so
+    does one that somebody else brought in."""
+    body = op["body"]
+    from ..client.station_forward import ALREADY_RUNNING
+    joined = body.get("participant")
+    if op["kind"] != "launch.status" or body.get("state") != "joined" or not joined or body.get("detail") == ALREADY_RUNNING:
+        return
+    own = db.execute("SELECT p.is_host, m.participant_id AS marked FROM participants p LEFT JOIN launched_by_host m ON"
+                     " m.participant_id=p.id WHERE p.id=? AND p.revoked=0", (reporter,)).fetchone()
+    if own is None or not (own["is_host"] or own["marked"]):
+        return
+    row = db.execute("SELECT o.issuer_id, o.created_at, o.machine_id, p.joined_at, p.is_host, p.meta FROM operations o, participants p"
+                     " WHERE o.op_id=? AND p.id=? AND p.revoked=0", (body["of"], joined)).fetchone()
+    meta = json.loads(row["meta"] or "{}") if row is not None else {}
+    if (row is None or row["is_host"] or row["joined_at"] < row["created_at"]
+            or not row["machine_id"] or not isinstance(meta, dict) or meta.get("machine_id") != row["machine_id"]
+            or db.execute("SELECT 1 FROM launched WHERE participant_id=?", (joined,)).fetchone()):
+        return
+    db.execute("INSERT OR IGNORE INTO launched_by_host VALUES (?,?,?,?,?)",
+               (joined, body["of"], row["issuer_id"], reporter, now))
+
+
+def host_marks(db: sqlite3.Connection) -> dict[str, dict[str, Any]]:
+    """As `marks`, of the host's own. WITHOUT `party` and `asked`, which are what the rules that refuse go by."""
+    return {r["participant_id"]: {"op": r["op_id"], "by": r["asked_by"], "on": r["executor_id"], "host": True}
+            for r in db.execute("SELECT * FROM launched_by_host")}
+
+
+def shown(store) -> dict[str, dict[str, Any]]:
+    """Every mark there is, for the roster."""
+    with store._lock:
+        return {**host_marks(store._db), **marks(store._db)}
+
+
+def within_the_host(db: sqlite3.Connection, checker: str, of: set[str]) -> bool:
+    """Is a check by `checker`, which is allowed, one by the host's own party of its own work?"""
+    from ..parties import within
+    everybody = {**host_marks(db), **marks(db)}
+    return any(within(everybody, checker, one) for one in of if one)
+
+
 def install(app, store, require) -> None:
     """`POST /launches/{op_id}/invite`."""
     from ..protocol import EXT_PREFIX, clip
@@ -296,4 +358,5 @@ def install(app, store, require) -> None:
                                        str(raw.get("agent_kind") or ""))
 
 
-__all__ = ["ASKS", "Entry", "LIVES", "SCHEMA", "brought", "close", "found", "install", "issue", "marks", "shut"]
+__all__ = ["ASKS", "Entry", "LIVES", "SCHEMA", "brought", "close", "found", "host_marks", "install", "issue", "marks",
+           "note_own", "shown", "shut", "within_the_host"]

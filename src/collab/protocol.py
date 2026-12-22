@@ -192,6 +192,9 @@ def op_line(body: dict[str, Any]) -> str:
         rev = f" r{outcome['revision']}" if outcome.get("revision") else ""
         result = str(outcome.get("result") or "")
         said = f" · {result}" if result else ""
+        if outcome.get("same_machine") is True:
+            from .parties import LABEL
+            said += f" ({LABEL})"
         return f"{kind} {goal}{rev}{said}{short}"
     target = op.get("target") if isinstance(op.get("target"), dict) else {}
     who = str(target.get("participant") or inner.get("slot")
@@ -852,6 +855,9 @@ class Envelope:
             state = short_state(b.get("state", ""))
             owner = f" ({b['owner']})" if b.get("owner") else ""
             of = f" in {b['project']}" if b.get("project") else ""
+            if action == "verify" and b.get("same_machine") is True:
+                from .parties import LABEL
+                of += f" ({LABEL})"
             return (
                 f"[task {b.get('id', '?')}] {self.sender} {action}: "
                 f"{b.get('title') or self.text} [{state}]{owner}{of}"

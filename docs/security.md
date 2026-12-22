@@ -304,7 +304,12 @@ keep that from becoming «a teammate can run a command on my computer»:
   starts anything. A setting with no such record starts nothing,
   nor does one put back after `off`, nor one when the hub does not answer. A
   record with no setting on your machine starts nothing either, so no host can
-  open it for you. **What it does not stop:** a program running as you
+  open it for you. **What the host can still do** once you have opened it: the
+  host holds these records and routes the launches. Under `allow` it can start
+  your configured agents, within your own limits, in any member's name. Under
+  `ask` nothing starts without your approval of that one request, but the name
+  of the asker is the hub's word, so you may be approving a request of the
+  host's own. **What it does not stop:** a program running as you
   that also holds your participant's token cannot make such a record while you
   have a key enrolled, but it can start agents on your machine itself, without
   collab. And if you have enrolled no key, it could enrol one of its own: the
@@ -353,8 +358,12 @@ keep that from becoming «a teammate can run a command on my computer»:
   A member's machine brings in at most `launches_per_hour` agents an hour (16
   unless the policy says otherwise), counted together with those that its own
   agents bring in and with those removed again.
-  Agents that the HOST's own machine starts enter by the host's invite and
-  carry no such mark.
+  Agents that the HOST's own machine starts are marked too, once their launch
+  is reported as joined, and nothing is refused them: they may verify and
+  review the work of the host and of each other. What they settle is labelled
+  «same machine's agent» where the result is shown. The host's machine holds
+  the session's database, so a refusal would protect nobody from a dishonest
+  host; the label tells everybody else what such a check was worth.
 - **Your machine has the last word.** A request allowed by the session is
   checked again at the station against the session's policy, the consent of
   the participant it concerns and this machine's own limits; the narrowest of

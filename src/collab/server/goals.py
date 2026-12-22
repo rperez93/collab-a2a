@@ -800,6 +800,9 @@ def read(store, goal_id: str, viewer_id: str, *, caught_up: bool = False,
             "SELECT times, at FROM goal_sent_back WHERE goal_id=? AND revision=? AND generation=?",
             (goal_id, int(row["revision"]), int(held["generation"]) if held is not None else 0)).fetchone()
         keyed_by = evidence_seq(store._db, goal_id)
+        from .launch_invites import within_the_host
+        same_machine = bool(row["closed_by"]) and row["state"] == "verified" and within_the_host(
+            store._db, row["closed_by"], {row["reported_by"] or ""})
         mine = [int(r[0]) for r in store._db.execute(
             "SELECT generation FROM goal_assignments WHERE goal_id=? AND assignee_id=?"
             " ORDER BY generation", (goal_id, viewer_id))]
@@ -815,6 +818,8 @@ def read(store, goal_id: str, viewer_id: str, *, caught_up: bool = False,
             "target": record.get("target") or None, "intake": record.get("intake") or None,
             "author": row["author_id"], "reported_by": row["reported_by"],
             "closed_by": row["closed_by"], "updated_at": row["updated_at"],
+            # Verified by the host's own party of its own work (`launch_invites.note_own`).
+            **({"same_machine": True} if same_machine else {}),
             # WHAT A STALL IS COUNTED FROM (R3.3), never `updated_at`, which a
             # bare «working» moves: when evidence last arrived on this
             # revision (null: none yet), and when the revision was committed.

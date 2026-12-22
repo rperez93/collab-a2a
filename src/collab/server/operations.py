@@ -781,6 +781,8 @@ def install(app, hub, store, session_id: str, require) -> None:
                 moved = advance(db, op["body"]["of"], op["body"]["state"], user.id, now)
                 if moved["result"] == "replay":
                     return moved
+                from .launch_invites import note_own
+                note_own(db, op, user.id, now)
                 return {**moved, **spend(db, op["kind"], f"op:{op['body']['of']}",
                                          op["body"]["state"])}
         elif op["kind"] in ("assignments.pause", "assignments.resume"):
@@ -903,10 +905,17 @@ def install(app, hub, store, session_id: str, require) -> None:
                                     "launched": launched})
                 if not decision:
                     raise Refused(403, decision.code, decision.reason)
+                checked.update({holder or "", row["reported_by"] or ""})
+            checked: set[str] = set()
 
             def apply(db):
-                return goals.apply(db, op, user.id, now, may_change=may_change,
+                done = goals.apply(db, op, user.id, now, may_change=may_change,
                                    may_verify=may_verify)
+                from .launch_invites import within_the_host
+                if checked and within_the_host(db, user.id, checked):
+                    # LABELLED, NOT REFUSED: why is in `launch_invites.note_own`.
+                    done = {**done, "same_machine": True}
+                return done
         try:
             outcome, created = await hub.publish_operation(
                 env, op=op, issuer_id=user.id, digest=op_digest(op),

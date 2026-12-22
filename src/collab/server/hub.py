@@ -664,8 +664,8 @@ class Hub:
         if self._last_spoke is None:
             self._last_spoke = self.store.last_spoke_all()
         spoke = self._last_spoke
-        from .launch_invites import brought
-        launched = brought(self.store)
+        from .launch_invites import shown
+        launched = shown(self.store)
         people = []
         for p in self.store.participants():
             people.append({

@@ -622,6 +622,9 @@ def _show(hub, goal_id: str | None, names: dict[str, str], snapshot: dict[str, A
     if goal.get("reported_by"):
         print(dim(f"  reported by {who(goal['reported_by'])}; verify with "
                   f"`collab goal verify {goal['id']} --result verified|rejected`"))
+    if goal.get("same_machine") is True:
+        from .parties import LABEL
+        print(dim(scrub(f"  verified by {who(goal.get('closed_by'))} ({LABEL})")))
     if goal.get("late_results"):
         print(dim(f"  {goal['late_results']} late result(s) from a former holder kept as evidence"))
     for p in goal.get("proposals") or []:

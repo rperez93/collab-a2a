@@ -1156,7 +1156,7 @@ class Store:
                 # here, in the same transaction, so the stored event, the
                 # delivered one and the ledger's outcome all say the same.
                 env.body = {**(env.body or {}), "outcome": {
-                    k: outcome[k] for k in ("result", "goal_id", "revision", "proposal_id",
+                    k: outcome[k] for k in ("result", "same_machine", "goal_id", "revision", "proposal_id",
                                             "by", "stage", "policy_revision", "notice",
                                             "intake_id", "self_refined", "executor", "state",
                                             "taken_over_from", "generation", "handler", "coverage",

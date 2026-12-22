@@ -509,6 +509,8 @@ The choice is routing only. The executing station reads its owner's setting agai
 
 A member brought in so has `launched: {op, by, on, party, asked}` on its roster row, written by the hub: the launch, who asked, whose machine carried it out, the member its party is named by, and everybody it was asked for by. Members of one party, and an agent and whoever asked for it, are not independent where a check needs somebody else (`not_independent`); whoever asked for an agent may still check that agent's work. In single-orchestrator mode the orchestrator still reviews everybody, its own party included; it may not verify their work.
 
+An agent that the host's own machine started has `launched: {op, by, on, host: true}`, without `party` and `asked`: no rule refuses it anything. The hub writes it when the launch is reported `joined` by the host, or by an agent marked so. A `goal.verify` or a task's verification inside the host's own party is accepted, and its answer, its event and the goal carry `same_machine: true`.
+
 **The brief** is not carried out with the launch. The executor drops it, and the issuer's own daemon sends it to the new participant once the executor has reported `joined`. A `joined` with the detail `already running` started nobody, and gets no brief.
 
 **Who may report.** A request's status is reported by its issuer, by the participant a wake names, or by the recorded executor. Nobody else may report, including another participant on the same machine. An executor revoked after being picked is refused, and the issuer can still end the request, for example with `unavailable`.

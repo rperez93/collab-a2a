@@ -53,6 +53,16 @@ def independent(launched: Mapping[str, Mapping[str, Any]], checker: str, of: str
     return apart(checker, standing(launched, checker), of, standing(launched, of))
 
 
+#: What a check inside the host's own party is called, wherever its result is shown.
+LABEL = "same machine's agent"
+
+
+def within(launched: Mapping[str, Mapping[str, Any]], checker: str, of: str) -> bool:
+    """Is `checker` no somebody else to `of`, though it is another member? `launched`: every mark there is, the
+    host's own agents' included. Said of a check that was allowed, never asked to refuse one."""
+    return checker != of and not independent(launched, checker, of)
+
+
 def brought_by(launched: Mapping[str, Mapping[str, Any]], who: str) -> list[str]:
     """All whom `who` carried in, and those they did: what stays behind when `who` is removed."""
     return sorted(one for one in launched if who in _up(launched, one)[1:])
@@ -75,4 +85,4 @@ def tag(mark: Any, names: Mapping[str, str]) -> str:
     return f"{whose}, for {names[by]}" if isinstance(by, str) and by != on and by in names else whose
 
 
-__all__ = ["apart", "brought_by", "independent", "party", "said", "standing", "tag"]
+__all__ = ["LABEL", "apart", "brought_by", "independent", "party", "said", "standing", "tag", "within"]

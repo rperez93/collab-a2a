@@ -111,7 +111,7 @@ def facts(events: Iterable[Any], goal_id: str, revision: int | None = None) -> d
         elif kind == "goal.complete" and result == "reported":
             found["reported"] = seen
         elif kind == "goal.verify" and result in ("verified", "rejected"):
-            found["result"] = {**seen, "result": result}
+            found["result"] = {**seen, "result": result, **({"same_machine": True} if outcome.get("same_machine") is True else {})}
     if found["submitted"] is not None and target.get("thread"):
         found["submitted"] = {**found["submitted"], "thread": str(target["thread"]),
                               "generation": target.get("generation")}
@@ -155,7 +155,9 @@ def lines(found: dict[str, Any]) -> list[str]:
     fact = found.get("reported")
     out.append(f"reported by {_clean(fact['by']) or 'the holder'}{_clock(fact)}" if fact else "reported: not yet")
     fact = found.get("result")
-    out.append(f"{fact['result']} by {_clean(fact['by']) or 'someone'}{_clock(fact)}" if fact else "result: not yet")
+    from .parties import LABEL
+    out.append(f"{fact['result']} by {_clean(fact['by']) or 'someone'}" + (f" ({LABEL})" if fact.get("same_machine") else "")
+               + _clock(fact) if fact else "result: not yet")
     if found.get("incomplete"):
         out.append("evidence incomplete: the hub's feed did not finish in time")
     return out

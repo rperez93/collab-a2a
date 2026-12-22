@@ -1076,6 +1076,14 @@ def create_app(
         if not decision:
             raise HTTPException(status_code=403, detail=f"{decision.reason} ({decision.code})")
         note = clip(str(body.get("note") or ""), MAX_TITLE)
+        from .launch_invites import within_the_host
+
+        def labelled() -> dict[str, bool]:
+            # LABELLED, NOT REFUSED: why is in `launch_invites.note_own`.
+            of = {existing.get("owner_id") or "", review.get("reported_by") or ""}
+            with store._lock:
+                return {"same_machine": True} if within_the_host(store._db, user.id, of) else {}
+        label = await asyncio.to_thread(labelled)
         try:
             record = await asyncio.to_thread(
                 store.verify_task, task_id, by_id=user.id, verified=result == "verified",
@@ -1090,10 +1098,10 @@ def create_app(
             body={"action": "verify", "result": result, "id": task_id,
                   "title": existing["title"], "state": record["state"],
                   "owner": record["owner"], "project": record.get("project"),
-                  **({"note": note} if note else {})}))
+                  **label, **({"note": note} if note else {})}))
         if result == "verified":
             await asyncio.to_thread(hub.follow_task, record, "complete", "")
-        return {"task": record}
+        return {"task": record, **label}
 
     @app.post(f"{EXT_PREFIX}/tasks", tags=["collab"])
     async def task_action(request: Request) -> dict[str, Any]:
