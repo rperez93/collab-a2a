@@ -1024,6 +1024,53 @@ def test_no_help_text_tells_anybody_to_delete_a_key():
         assert "key.json" not in text and "delete `standby" not in text, text
 
 
+def test_old_failures_never_put_off_a_session_the_host_has_let_go(world, monkeypatch):
+    """R9d-1: seven failed starts, the last two minutes ago; the host let go, its grant did not arrive, and the
+    listener waited 58 minutes."""
+    world.standby(serve=False)
+    succession.write_private(world.here / standby_main.CHOSEN, {**CHOSEN, "port": 1, "domain": ""})
+    started = []
+    monkeypatch.setattr(standby_main, "spawn", lambda profile: started.append(1))
+
+    def left_over():
+        succession.write_private(world.here / "tries.json", {"at": 1e9 - 120, "failed": 7})
+    left_over()
+    assert not standby_main.keep_running(world.bob, 1e9), "nothing is under way: it waits"
+    _freeze(world, monkeypatch)
+    assert standby_main.keep_running(world.bob, 1e9) and len(started) == 1, "frozen: the host is waiting"
+    with monkeypatch.context() as m:
+        m.setattr(takeover, "_check", lambda *a: (_ for _ in ()).throw(Crash()))
+        with pytest.raises(Crash):
+            takeover.attempt(world.bob, CHOSEN)
+    left_over()
+    assert standby_main.keep_running(world.bob, 1e9), "let go, and the grant not here"
+    left_over()
+    monkeypatch.setattr(takeover, "_ask", lambda *a, **k: (_ for _ in ()).throw(ReplicaError("unreachable", "x")))
+    assert not standby_main.keep_running(world.bob, 1e9)
+
+
+def test_a_process_that_serves_clears_what_failed_before(world):
+    world.standby(serve=False)
+    succession.write_private(world.here / "tries.json", {"at": time.time(), "failed": 9})
+    port = _port()
+    world.new = f"http://127.0.0.1:{port}"
+    assert world.run("bob", "standby", "serve", "--url", world.new, "--port", str(port)) == 0
+    assert not (world.here / "tries.json").exists()
+
+
+def test_a_standby_whose_port_was_taken_still_takes_the_session(world, monkeypatch):
+    """The host had let go; the process ended at the taken port before it had asked for the grant."""
+    world.standby(serve=False)
+    _freeze(world, monkeypatch)
+    with socket.create_server(("127.0.0.1", 0)) as taken:
+        succession.write_private(world.here / standby_main.CHOSEN, {
+            "domain": "", "url": "", "bind": "127.0.0.1", "port": taken.getsockname()[1]})
+        standby_main.spawn(world.bob)
+        _until(lambda: world.store.authority()["state"] == "relinquished")
+        cfg = _until(lambda: (c := HubConfig.load("s_test", world.bob.home)) and c.ready_pid and c)
+        assert _try(lambda: world.ask("bob", "GET", "/health", base=cfg.local_url).json()["authority"]) == "active"
+
+
 def test_a_waiting_process_that_cannot_start_is_tried_less_and_less_often(world, monkeypatch):
     """R9c-4: its port taken, a listener started one every minute for ever."""
     world.standby(serve=False)

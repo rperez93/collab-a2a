@@ -67,6 +67,17 @@ def _ask(profile: Any, path: str, params: dict[str, Any] | None = None) -> dict[
     return said if isinstance(said, dict) else {}
 
 
+def is_ours_to_take(profile: Any) -> bool:
+    """Whether the host is handing the session to this machine, or already let go
+    for it. No answer is no."""
+    try:
+        said = _ask(profile, "/handoff")
+    except ReplicaError:
+        return False
+    return (said.get("state") in (authority.FROZEN, authority.RELINQUISHED)
+            and said.get("participant") == profile.participant_id)
+
+
 def attempt(profile: Any, chosen: dict[str, Any], *, seconds: float = 600.0) -> bool:
     """Take the session over if its host is handing it to this machine. True
     when a hub should be started here (`start`); False when nothing is under way."""

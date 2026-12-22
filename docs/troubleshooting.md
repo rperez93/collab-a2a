@@ -437,7 +437,7 @@ Nothing was recorded and the request waits. See
   the reason, then run `collab handoff NAME` again.
 - **Nobody can write and the old host says it no longer holds the session**, but
   the new one does not serve: make sure that a listener runs on the standby's
-  machine; it starts what is missing within a minute. `collab standby serve`
+  machine; it starts what is missing within a minute or two. `collab standby serve`
   there does it at once and says how it went. If it says that the old host does
   not answer, the grant never arrived: turn the old host's machine on and run
   `collab host --resume` there. It comes back only to hand over the grant, and

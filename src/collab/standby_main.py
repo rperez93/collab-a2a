@@ -263,15 +263,20 @@ def keep_running(profile: Any, now: float) -> bool:
 
     LESS AND LESS OFTEN WHEN IT CANNOT START. Its port taken, it was started again
     every minute for as long as the listener ran (review R9c-4): now after one,
-    two, four … minutes, up to an hour. A session that was handed over and is not
-    served is not put off: that one is tried each time."""
+    two, four … minutes, up to an hour.
+
+    NEVER WHILE THE HOST WAITS FOR THIS MACHINE, or has let go for it: then it is
+    tried each time. The grant being here says so, and before it is the host is
+    asked. It was not, and failures left over from long ago held a takeover back
+    for up to an hour with nobody able to write (review R9d-1)."""
     from .client import takeover
     directory = Path(profile.dir) / "standby"
     if running(directory):
         return False
     tried = _read(directory / "tries.json")
     at, failed = float(tried.get("at") or 0), int(tried.get("failed") or 0)
-    if not takeover.pending(directory) and at <= now < at + min(AT_MOST, 60.0 * 2 ** min(failed, 10) if failed else 0):
+    if (at <= now < at + min(AT_MOST, 60.0 * 2 ** min(failed, 10) if failed else 0)
+            and not takeover.pending(directory) and not takeover.is_ours_to_take(profile)):
         return False
     # It says «failed» itself, and leaves that behind; one that served took its
     # word away with it.
@@ -356,6 +361,8 @@ class Publisher(threading.Thread):
         except HubError as exc:
             return str(exc)[:200]
         self.note(state="published", until=until)
+        # It serves: what failed before says nothing about the next start.
+        (self.directory / "tries.json").unlink(missing_ok=True)
         return ""
 
     def run(self) -> None:
@@ -436,6 +443,13 @@ def main() -> int:
     try:
         listener = _listen(str(chosen["bind"]), int(chosen["port"]))
     except (KeyError, TypeError, ValueError, OSError) as exc:
+        # WITHOUT ITS ADDRESS IT CAN STILL TAKE THE SESSION, and must if the host
+        # has let go: a hub at another port is better than no host. Asked once.
+        publisher = Publisher(profile.session_id, directory, "", None, lambda why: None)
+        publisher.take_over()
+        if publisher.took:
+            takeover.start(SessionProfile.load(profile.session_id) or profile)
+            return 0
         succession.write_private(directory / RUNNING, {"state": "failed", "why": f"could not listen: {exc}"})
         return 1
     supervisor, url = None, str(chosen.get("url") or "")

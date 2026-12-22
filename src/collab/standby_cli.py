@@ -261,7 +261,8 @@ def _serve(hub: Any, args: Any, profile: Any) -> dict[str, Any]:
     write_private(directory / standby_main.CHOSEN, {
         "domain": args.domain or "", "url": routes.url(args.url) if args.url else "",
         "bind": args.bind, "port": args.port or free_port()})
-    (directory / standby_main.RUNNING).unlink(missing_ok=True)
+    for name in (standby_main.RUNNING, "tries.json"):        # a person starts it: no waiting
+        (directory / name).unlink(missing_ok=True)
     standby_main.spawn(profile)
     until, said = time.monotonic() + SERVE_WAIT, {}
     while time.monotonic() < until and said.get("state") not in ("published", "not published", "no tunnel", "failed"):
