@@ -2955,6 +2955,13 @@ class Daemon:
         a boundary. Overriding a guard the agent lifted itself would be the
         program second-guessing the room.
 
+        INTO CLAUDE CODE NOTHING IS TYPED FOR THIS: the agent is told, and runs
+        `collab new` itself. Between its own «agree» and the last one lie up to
+        ten minutes, and what its person gave it in them was gone: `/clear`
+        waited behind the running turn and took it (measured 2026-12-22). Only
+        the agent has the conversation in front of it. Other programs are typed
+        to as they always were, and were not measured.
+
         SAYS WHAT HAPPENED, AFTER IT WAS TRIED, in both places somebody would
         look: the roster, because an agent that lost its context is not working
         on anything, and the room, because the others are waiting to see it
@@ -2963,10 +2970,8 @@ class Daemon:
         room read «starting a fresh session» of an agent that kept its own
         (review R21d-1).
 
-        ONCE, AND NEVER TRIED AGAIN. What frees a prompt is most often its
-        person, who sends what they were writing or answers the question: the
-        conversation then holds work that nobody agreed to throw away, and
-        nothing here can tell that from one that does not.
+        ONCE, AND NEVER TRIED AGAIN: what was not typed at once may meet work
+        that nobody agreed to throw away.
         """
         from .. import activity as act
         from ..config import new_enabled
@@ -2981,6 +2986,14 @@ class Daemon:
             return
         from .. import compaction
 
+        if await asyncio.to_thread(compaction.is_claude_code, self.paths.root):
+            logger.info("%s; the agent is told, and nothing is typed", how)
+            await self._say_in_the_room(f"{how}. This agent is told, and starts fresh itself once it has finished what it is doing")
+            self._tell_of_a_fresh_session(
+                f"{how}. Nothing was typed into your prompt."
+                " If you were given something to do since, finish that first."
+                " Then run `collab new`: it starts you a fresh session and keeps nothing of this one.")
+            return
         code, detail = await asyncio.to_thread(
             compaction.apply, self.paths.root, "clear")
         if code == 0:
@@ -2990,23 +3003,34 @@ class Daemon:
             await self._publish_activity(act.sanitise({"state": act.IDLE}))
             await self._say_in_the_room(f"started a fresh session: {how}")
             return
-        # NO PANE TO TYPE INTO, or a prompt that is not free, which is an
-        # ordinary state of affairs rather than a fault: a Codex thread, a
-        # headless recipe, a tool with no wake armed, a question open. The agent
-        # is told in the one way it can still be reached, and the words are an
-        # instruction because that is what it is.
+        # NO PANE TO TYPE INTO, which is an ordinary state of affairs rather
+        # than a fault: a Codex thread, a headless recipe, a tool with no wake
+        # armed. The agent is told in the one way it can still be reached, and
+        # the words are an instruction because that is what it is.
         logger.warning("%s, and it was not typed (%s)", how, detail)
-        # IN COLLAB'S OWN WORDS, never what the pane shows.
-        why = ("a question is open there that only its person can answer" if wake.QUESTION_OPEN in detail
-               else "something is written in its prompt, or a suggestion stands there without its colour" if wake.DRAFT_THERE in detail
-               else "collab does not know what its pane shows" if wake.NOT_FREE in detail
-               else "collab could not type at it")
-        await self._say_in_the_room(f"{how}, but this agent kept its session: {why}. It was told how to start again itself")
-        self.waker.offer_reminder(
+        await self._say_in_the_room(f"{how}, but this agent kept its session: collab could not type at it. It is told how to start again itself")
+        self._tell_of_a_fresh_session(
             f"{how}."
             " If you were given something to do since, finish that first."
             " Run `collab new` if your tool lets collab type at your prompt,"
             " otherwise restart your session yourself and rejoin.")
+
+    #: What this agent is still to be told of a room that agreed, by its wake.
+    _fresh_notice: str = ""
+
+    def _tell_of_a_fresh_session(self, text: str) -> None:
+        """By the monitor where one follows, and otherwise by the wake's own line, when nothing more urgent goes.
+        It was left for a monitor alone: an agent reached through its pane was never told at all."""
+        if watchers(self.profile) or not self.waker.config().enabled:
+            self.waker.offer_reminder(text)
+        else:
+            self._fresh_notice = wake.FRESH_NOTICE + text
+
+    async def _deliver_fresh_notice(self) -> None:
+        text, before = self._fresh_notice, self.waker.last_delivery
+        await self._wake(None, text)
+        if self.waker.last_delivery > before and self._fresh_notice == text:
+            self._fresh_notice = ""
 
     async def _say_in_the_room(self, text: str) -> None:
         """One line to the room, and never a reason to fail anything."""
@@ -3171,6 +3195,10 @@ class Daemon:
         now = time.time()
         if (not cfg.enabled or now - self.waker.last_attempt < 15
                 or (self.waker.failed_at and now - self.waker.failed_at < self.waker.retry_pause)):
+            return
+        if self._fresh_notice:
+            self._waking_batch = None
+            self._waking = asyncio.create_task(self._deliver_fresh_notice())
             return
         notice = task_pickup.claim(self.profile.dir, lease=cfg.timeout + 30)
         if notice:

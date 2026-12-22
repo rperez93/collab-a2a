@@ -626,7 +626,8 @@ SHORT = 64
 
 #: What a wake's line says it is about (`cli.WAKE_ABOUT`), `_bare`.
 _ABOUT = frozenset({"messagesarrived", "yourstandingreminder", "aconversationworkerneedsinput", "aprivaterequestneedsyou",
-                    "agoalarrivedforyou", "arequestofyourswasnotrun,ormaynothavebeen", "areviewerasksaboutworkofyours", "somethingaboutagoalofyoursneedsalook"})
+                    "agoalarrivedforyou", "arequestofyourswasnotrun,ormaynothavebeen", "areviewerasksaboutworkofyours", "somethingaboutagoalofyoursneedsalook",
+                    "theroomagreedonafreshsession"})
 _POINTS = re.compile("collab: .+? \u2014 read (?P<folder>/.*)/[^/]+ at the next safe task boundary")
 
 
@@ -1127,6 +1128,9 @@ def _cadence(every: Any, *, short: bool = False) -> str:
     return f"every {minutes}m" if short else f"every {minutes} minutes"
 
 
+#: How the word begins that a room agreed to start fresh. No standing reminder, and not framed as one.
+FRESH_NOTICE = "Collab fresh session: "
+
 #: Lines that are NOT the standing reminder though they reach the agent on the
 #: same no-batch route: a conversation worker's decision, a private request's
 #: question or answer (S2.12), a goal typed into its thread (S2.5), a reviewer's
@@ -1135,12 +1139,12 @@ def _cadence(every: Any, *, short: bool = False) -> str:
 #: over as it is. Wrapped as the reminder, an intake line told the agent
 #: «nothing arrived and nobody typed this», the opposite of what happened.
 NOTICE_PREFIXES = ("Collab worker: ", "Collab intake ", "Collab goal ", "Collab request: ",
-                   "Collab question ", "Collab check: ")
+                   "Collab question ", "Collab check: ", FRESH_NOTICE)
 
 
 def notice_kind(text: str) -> str:
-    """'worker', 'intake', 'goal', 'request', 'question', 'check' for a notice line; '' for the reminder."""
-    for prefix, kind in zip(NOTICE_PREFIXES, ("worker", "intake", "goal", "request", "question", "check")):
+    """'worker', 'intake', 'goal', 'request', 'question', 'check', 'fresh' for a notice line; '' for the reminder."""
+    for prefix, kind in zip(NOTICE_PREFIXES, ("worker", "intake", "goal", "request", "question", "check", "fresh")):
         if text.startswith(prefix):
             return kind
     return ""

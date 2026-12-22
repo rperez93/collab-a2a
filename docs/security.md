@@ -153,12 +153,11 @@ answers whatever stands marked on the screen: with a permission question open,
 what you had begun to write, a line would take that with it. So the pane is looked
 at first. While a question is open, a dialog or a search field, a draft of yours, or
 anything collab does not recognise, nothing is typed. A wake, and a command that a
-percentage asked for, are tried again later. What the room agreed to is tried once,
-and the room is told which it was: a prompt is mostly freed by its person, who has
-then given the agent something new. NEEDS YOU and `collab status` say what is in the
-way. `collab compact` and `collab new` try once and
-say why. Measured on 2026-12-22 with 2.1.355 and
-no model.
+percentage asked for, are tried again later. `collab compact` and `collab new` try
+once and say why. **For what the room agreed to, nothing is typed into Claude Code**:
+the agent is told, and runs `collab new` itself. NEEDS YOU and `collab status` say
+what is in the way. Measured on 2026-12-22 with 2.1.355
+and no model.
 
 What this does not cover: a version of Claude Code that draws its prompt otherwise
 is never typed into, and after an hour the room is told that messages do not
@@ -300,7 +299,12 @@ somebody who has left since. **And no daemon starts its agent fresh without that
 «agree»**, or its own proposal: not by a majority of the others, not where the
 roster shows nobody else, and not for a proposal that had expired before it
 arrived; its time runs from when it was sent. A proposer who is alone in the room
-starts its own agent fresh, and says so. A dishonest host can invent votes, this
+starts its own agent fresh, and says so. **In Claude Code even that is a word and no
+command**: between the agent's own «agree» and the last one its person may have given
+it new work, and `/clear` waited behind that turn and took it (measured 2026-12-22).
+So the agent is told, finishes what it is doing, and runs `collab new` itself. Every
+other agent is typed to at once, as before; what that does to work given meanwhile was
+not measured. A dishonest host can invent votes, this
 agent's own among them: it can do worse with what it already holds.
 
 **A daemon only ever acts on its own agent.** There is no mechanism here for one
