@@ -284,7 +284,18 @@ def catch_up(store, *, pages: int | None = None) -> dict[str, int]:
             row = classify(r["kind"], payload, r["sender_id"] or "", r["recipient_id"])
             if row is not None:
                 made.append((int(r["seq"]), row))
-        _write_page(store, built_to, reach, made)
+        try:
+            _write_page(store, built_to, reach, made)
+        except sqlite3.IntegrityError as exc:
+            # A FILE THAT DOES NOT HOLD THE SESSION is read as far as its
+            # timeline goes (H6.1). The page cannot be written there, and a
+            # refused catch-up made every read of a goal, the timeline or a
+            # summary a 503 on a frozen host (review R7H-6, run) – the reads
+            # a handover most needs. The answer below says how far it reaches.
+            from . import authority
+            if not authority.refused(exc):
+                raise
+            break
         done += 1
     with store._lock:
         built_to, full_at = _state(store._db)
@@ -471,6 +482,15 @@ def summary(store, viewer: str, scope: str = "session") -> dict[str, Any]:
                        (viewer, scope, up_to, json.dumps(sources), body, time.time()))
             _trim_summaries(db)
             db.commit()
+        except sqlite3.IntegrityError as exc:
+            db.rollback()
+            # THE CACHE is not kept on a file that may not be written (H6.1);
+            # the summary itself was just built and is returned all the same.
+            # A summary is a cache by definition – «deleted at any time,
+            # rebuilt identically» – so nothing is owed here but the answer.
+            from . import authority
+            if not authority.refused(exc):
+                raise
         except BaseException:
             db.rollback()
             raise

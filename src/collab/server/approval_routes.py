@@ -143,6 +143,9 @@ def install(app, store, session_id):
         async def sweep():
             while True:
                 await asyncio.sleep(core.FORGET_SECONDS)
+                from . import authority
+                if not await asyncio.to_thread(authority.writable, store):
+                    continue            # not this host's to clear (H6.1)
                 try:
                     await asyncio.to_thread(core.forget_expired)
                 except Exception:

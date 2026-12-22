@@ -1764,9 +1764,22 @@ def create_app(
         return files_dir / file_id
 
     def _remove(file_id: str, state: str, *, acked_by: str | None = None) -> None:
+        # THE ROW FIRST, THEN THE BYTES. The other order unlinked a file and
+        # was then refused the row on a host that does not hold the session
+        # (H6.1): the bytes were gone, the record still said `available`, and
+        # every later listing met the same refusal as a 503 (review R7H-6,
+        # run). A file that may not be written keeps its files as they are;
+        # the housekeeping belongs to the host that can write.
+        try:
+            store.mark_file(file_id, state, acked_by=acked_by)
+        except sqlite3.IntegrityError as exc:
+            from . import authority
+            if not authority.refused(exc):
+                raise
+            store.forget_refused_write()
+            return
         with contextlib.suppress(OSError):
             _blob(file_id).unlink()
-        store.mark_file(file_id, state, acked_by=acked_by)
 
     def _sweep_expired() -> None:
         """Files should not accumulate on the host's disk forever.
@@ -2070,9 +2083,11 @@ def create_app(
             raise HTTPException(status_code=404, detail="no such file")
         if record.get("sender_id") != user.id and not user.is_host:
             raise HTTPException(status_code=403, detail="only the sender or the host can withdraw a file")
+        # The row first: a write refused between the two lines used to leave
+        # a file recorded `available` with its bytes gone (review R7H-6).
+        await asyncio.to_thread(store.mark_file, file_id, "withdrawn")
         with contextlib.suppress(OSError):
             _blob(file_id).unlink()
-        await asyncio.to_thread(store.mark_file, file_id, "withdrawn")
         return {"id": file_id, "state": "withdrawn"}
 
     # --- extension: host controls --------------------------------------------------

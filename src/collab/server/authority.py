@@ -113,6 +113,20 @@ def refusal_passes() -> None:
         raise exc
 
 
+def writable(store: Any) -> bool:
+    """Whether this file may be written NOW – what a BACKGROUND job asks
+    before it starts. A sweep that runs every second or every minute and is
+    refused every time is not a passing fault on a file that will never be
+    active again: the approval-alarm loop closed every participant's feed
+    once a second on a frozen file with one alarm queued (review R7H-7).
+    A job that finds the file not writable does nothing and says nothing;
+    what it would have done belongs to whoever holds the session."""
+    try:
+        return store.authority()["state"] == ACTIVE
+    except sqlite3.Error:
+        return False
+
+
 def tables(db: sqlite3.Connection) -> list[str]:
     """Every table the fence must cover: all of them but the row itself and
     SQLite's own. Read from the file, so nobody has to remember a list."""
@@ -231,4 +245,4 @@ def adopt(db: sqlite3.Connection, term: int, now: float | None = None) -> dict[s
 __all__ = ["ACTIVE", "FROZEN", "RELINQUISHED", "STANDBY", "REFUSAL", "SCHEMA", "WrongState",
            "adopt", "fence", "freeze", "install", "read", "refusal_passes", "refused", "relinquish",
            "tables",
-           "thaw", "unfenced"]
+           "thaw", "unfenced", "writable"]

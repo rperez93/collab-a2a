@@ -309,3 +309,127 @@ def test_what_the_fence_and_the_gate_cost(tmp_path):
     plain = (time.perf_counter() - began) / rows
     assert fenced - plain < 50e-6, (f"the fence added {(fenced - plain) * 1e6:.2f} µs a row "
                                     f"({fenced * 1e6:.2f} against {plain * 1e6:.2f})")
+
+
+def _goal_and_an_expired_file(session, client, host) -> tuple[str, str]:
+    """What the first version of the read test did not have: a goal the
+    timeline has not caught up with, and a room file past its half hour."""
+    import io
+    from collab import orchestration_schema as schema
+    session["store"].set_policy("shared", set_by="test")
+    session["store"].add_participant("orc", "orc-token", meta={"orchestration": 1})
+    planner = {**HEADERS, "Authorization": "Bearer orc-token"}
+    made = client.post(f"{EXT_PREFIX}/ops", headers=planner, json={
+        "op_id": schema.new_op_id(), "kind": "goal.set", "session": "s_test",
+        "body": {"objective": "ship"}})
+    assert made.status_code == 200, made.text
+    goal = made.json()["operation"]["goal_id"]
+    sent = client.post(f"{EXT_PREFIX}/files", headers=host,
+                       files={"file": ("notes.txt", io.BytesIO(b"bytes"), "text/plain")})
+    assert sent.status_code == 200, sent.text
+    file_id = sent.json()["file"]["id"] if "file" in sent.json() else sent.json()["id"]
+    with session["store"]._lock:
+        session["store"]._db.execute("UPDATE files SET created_at = created_at - 86400 * 3")
+        session["store"]._db.commit()
+    return goal, file_id
+
+
+def test_a_frozen_host_serves_reads_it_never_served_while_active(session, client, monkeypatch):
+    """Review R7H-6. The case above reads every path while the host is active
+    first – which brings the timeline up to date and sweeps expired files, so
+    it never met the two reads that WRITE: a goal, the timeline and a summary
+    answered 503 when the timeline was behind; and listing files unlinked an
+    expired file's bytes, was refused the row, answered 503, and left a record
+    saying `available` for bytes that were gone. Here nothing is read before
+    the freeze."""
+    from collab.server import policy
+    monkeypatch.setattr(policy, "INTAKE_REQUIRED_FOR_COMMITTED_GOALS", False)
+    host = _seed(session, client)
+    goal, file_id = _goal_and_an_expired_file(session, client, host)
+    assert goal, "no goal was made: the timeline case tests nothing"
+    store = session["store"]
+    blob = Path(store.path).parent / "files" / file_id
+    assert blob.exists()
+    store.move_authority("freeze", "handoff")
+    before = _contents(store)
+    paths = sorted({route.path for route in session["app"].routes
+                    if "GET" in (getattr(route, "methods", None) or set())
+                    and "{" not in route.path and route.path.startswith(EXT_PREFIX)
+                    and not route.path.endswith(("/events", "/events/stream", "/stream"))})
+    paths += [f"{EXT_PREFIX}/goals/{goal}", f"{EXT_PREFIX}/memory/timeline",
+              f"{EXT_PREFIX}/memory/summary", f"{EXT_PREFIX}/files?all=true"]
+    # As the participant who set the goal: the host of this fixture reads no
+    # operations, so to it the goal does not exist.
+    planner = {**HEADERS, "Authorization": "Bearer orc-token"}
+    answers = {path: client.get(path, headers=planner).status_code for path in paths}
+    assert not [p for p, status in answers.items() if status >= 500], answers
+    assert answers[f"{EXT_PREFIX}/goals/{goal}"] == 200
+    assert answers[f"{EXT_PREFIX}/memory/summary"] == 200
+    assert not [p for p in paths if client.get(p, headers=host).status_code >= 500]
+    # The expired file: its bytes are still there and its record still true.
+    assert blob.exists()
+    assert store.get_file(file_id)["state"] == "available"
+    assert _contents(store) == before and not store._db.in_transaction
+
+
+def test_a_withdrawn_files_bytes_go_only_after_its_record_says_so(session, client, monkeypatch):
+    """The same order in `DELETE /files/{id}`: unlink, then write. A write
+    refused between the two left a file recorded `available` with no bytes."""
+    from collab.server import policy
+    monkeypatch.setattr(policy, "INTAKE_REQUIRED_FOR_COMMITTED_GOALS", False)
+    host = _seed(session, client)
+    _, file_id = _goal_and_an_expired_file(session, client, host)
+    store = session["store"]
+    blob = Path(store.path).parent / "files" / file_id
+    real = store.mark_file
+
+    def refused(*args, **kwargs):
+        raise sqlite3.IntegrityError(authority.REFUSAL)
+
+    monkeypatch.setattr(store, "mark_file", refused)
+    assert client.delete(f"{EXT_PREFIX}/files/{file_id}", headers=host).status_code == 503
+    assert blob.exists(), "the bytes went before the record could say so"
+    monkeypatch.setattr(store, "mark_file", real)
+    assert client.delete(f"{EXT_PREFIX}/files/{file_id}", headers=host).status_code == 200
+    assert not blob.exists() and store.get_file(file_id)["state"] == "withdrawn"
+
+
+def test_a_background_job_does_nothing_on_a_file_that_may_not_be_written(session, client):
+    """Review R7H-7. The approval-alarm loop treats ANY failure as «a commit
+    may have happened», closes every participant's feed and tries again a
+    second later. On a frozen file with one alarm queued that was four
+    closures in 3.5 s, for as long as the file stayed frozen – and a
+    relinquished file never stops being so. A job asks first, and waits."""
+    import asyncio
+    import json
+    from collab.server import approval_alarms
+    from collab.server import hub as hub_module
+    store, core = session["store"], session["app"].state.approvals
+    alarm = Envelope(kind="system", sender="collab", room="general", text="x",
+                     body={"event": "approval-security"})
+    with store._lock:
+        store._db.execute("INSERT INTO approval_alarm_outbox VALUES('aa_1',?,?,?)",
+                          (core.session_id, 1, json.dumps(alarm.to_dict())))
+        store._db.commit()
+    assert authority.writable(store)
+    store.move_authority("freeze", "handoff")
+    assert not authority.writable(store)
+
+    async def watched() -> tuple[int, str | None, bool]:
+        hub = hub_module.Hub(store, session_id="s_test", host_name="alice")
+        feed = await hub.subscribe("p_watcher")
+        delivered = await approval_alarms.drain(hub, core)
+        return delivered, feed.close_reason or "", feed.queue.empty()
+
+    assert asyncio.run(watched()) == (0, "", True)          # nothing sent, no feed closed
+    with store._lock:
+        assert store._db.execute("SELECT COUNT(*) FROM approval_alarm_outbox").fetchone()[0] == 1
+    assert not store._db.in_transaction
+    # …and it is delivered once the file may be written again.
+    store.move_authority("thaw")
+
+    async def delivered() -> int:
+        hub = hub_module.Hub(store, session_id="s_test", host_name="alice")
+        return await approval_alarms.drain(hub, core)
+
+    assert asyncio.run(delivered()) == 1

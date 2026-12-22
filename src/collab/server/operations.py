@@ -563,6 +563,9 @@ def install(app, hub, store, session_id: str, require) -> None:
             from . import thread_disputes
             while True:
                 await asyncio.sleep(DISPUTE_SWEEP_SECONDS)
+                from . import authority
+                if not await asyncio.to_thread(authority.writable, store):
+                    continue            # not this host's to end (H6.1)
                 try:
                     await thread_disputes.expire(hub, store, time.time())
                 except Exception:                                      # noqa: BLE001
