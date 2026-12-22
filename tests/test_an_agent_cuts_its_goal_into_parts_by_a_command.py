@@ -52,6 +52,7 @@ def test_each_part_is_typed_once_to_its_holder_when_its_turn_comes_and_waits_whe
         finish(team, part["db"], "ann", "hal")
         team.until(lambda: team.handed("hal", f"Collab goal {part['api']}"), "the second part before hal")
         [line] = team.handed("hal", part["api"])
+        assert f'from "bob", cut from goal {whole}. ' in line and "settled from" not in line and "collab intake" not in line
         assert f"It is a part of goal {whole}, and is reported by itself" in line and G.MAY_DELEGATE in line and '"the route"' in line
         # THE WHOLE GETS OTHER WORDS while the third waits: it goes on waiting, whatever it waited for before.
         made = team.rows(f"SELECT intake_id FROM intake_goals WHERE goal_id='{whole}'")[0][0]
@@ -130,6 +131,7 @@ def test_a_part_given_by_a_second_split_is_typed_to_whoever_was_named(team, monk
 
     def life(daemons):
         kept["whole"] = whole = goal(team, "bob", "do it all")
+        # AND GIVEN ON BY HAND, by an operation that does not say it is a part.
         parts = [{**PARTS[0], "to": "ann"}, {k: v for k, v in PARTS[1].items() if k not in ("to", "after")}]
         assert split(team, "bob", whole, parts, monkeypatch) == 0
         assert "with nobody: `collab goal give" in said(capsys)
@@ -151,6 +153,10 @@ def test_a_part_given_by_a_second_split_is_typed_to_whoever_was_named(team, monk
         assert f"db: {kept['db']} kept as it was, for ann" in told
         assert f"api: {kept['api']} given on, for hal" in told
         team.until(lambda: team.handed("hal", f"Collab goal {kept['api']}"), "the second before hal")
+        team.op("ann", "goal.release", {"goal_id": kept["db"], "revision": 1})
+        assert goal_cli.run(SimpleNamespace(goal_action="give", goal_id=kept["db"], to="bob", reason="", json=False), team.profiles["hal"]) == 0
+        team.until(lambda: team.handed("bob", f"Collab goal {kept['db']}"), "the first before bob")
+        assert f'from "hal", cut from goal {whole}. ' in team.handed("bob", f"Collab goal {kept['db']}")[0]
         team.pass_time(daemons, 300, 30)
     team.live_with(life, 300)
     [line] = team.handed("hal", f"Collab goal {kept['api']}")
@@ -251,3 +257,10 @@ def test_the_panel_shows_the_whole_and_not_whichever_part_moved_last(team, monke
         assert f"GOAL {whole}" in drawn and "1 of 3 parts verified" in drawn, drawn
 
     team.live_with(life, 200)
+
+
+def test_a_part_is_never_put_in_the_users_voice():
+    """Given on by the user's own orchestrator it is still in the words of whoever cut the goal."""
+    row = {"goal_id": "g_1", "revision": 2, "intake": '{"id": "in_1"}', "brief": json.dumps(
+        {"objective": "x", "acceptance": ["c"], "reassigned": True, "part": {"of": "g_w", "did": "given"}})}
+    assert G.brief_line(row, "ann", 'your user through their orchestrator "ann"', "make it so") == G.brief_line(row, "ann")
