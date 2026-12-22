@@ -8193,6 +8193,13 @@ def cmd_standby(args: argparse.Namespace) -> int:
     return standby_cli.run(args, _require_own_profile(args))
 
 
+def cmd_decision(args: argparse.Namespace) -> int:
+    """Open, list, decide or reopen a dispute."""
+    from . import decision_cli
+
+    return decision_cli.run(args, _require_own_profile(args))
+
+
 def cmd_who_can(args: argparse.Namespace) -> int:
     """Show who could take a piece of work, and why each other participant
     could not: read-only, assigns nothing, calls no model."""
@@ -9988,6 +9995,12 @@ def build_parser() -> argparse.ArgumentParser:
     # (`client/scheduler.py`).
     from .client.who_can import add_parser as add_who_can_parser
     add_who_can_parser(sub, add_session_flag, cmd_who_can)
+
+    # A DEBATE THAT HAS STOPPED MOVING IS PUT TO SOMEBODY (R3.5): `dispute`
+    # opens, lists and reopens one; `decide` records the decision of whoever
+    # the hub's rule selects. One call adds both verbs.
+    from .decision_cli import add_parser as add_decision_parsers
+    add_decision_parsers(sub, add_session_flag, cmd_decision)
 
     # A STANDBY'S COPY (H6.2): one machine, enrolled by the host's human with
     # the strong gesture, keeps a copy of the session's file. The whole

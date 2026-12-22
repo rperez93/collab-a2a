@@ -32,6 +32,8 @@ Generated from the command parser by `scripts/gen-cli-reference.py`. Existing co
 - [unpause](#unpause)
 - [ask](#ask)
 - [who-can](#who-can)
+- [dispute](#dispute)
+- [decide](#decide)
 - [standby](#standby)
 - [intake](#intake)
 - [feedback](#feedback)
@@ -856,6 +858,113 @@ options:
                      out
   --json             everybody, with each reason's code and detail
   --session SESSION  act on this session id instead of the current one
+```
+
+## dispute
+
+```text
+usage: collab dispute [-h] [--json] [--session SESSION] {list,open,reopen} ...
+
+positional arguments:
+  {list,open,reopen}
+    list              the open disputes you may see, and which are yours to
+                      decide
+    open              put a chat thread that goes round in circles to somebody
+                      outside it
+    reopen            open a decided dispute again, on evidence it has not
+                      weighed
+
+options:
+  -h, --help          show this help message and exit
+  --json              print the answer as JSON
+  --session SESSION   act on this session id instead of the current one
+```
+
+## dispute list
+
+```text
+usage: collab dispute list [-h] [--json] [--session SESSION]
+
+options:
+  -h, --help         show this help message and exit
+  --json             print the answer as JSON
+  --session SESSION  act on this session id instead of the current one
+```
+
+## dispute open
+
+```text
+usage: collab dispute open [-h] --thread LABEL --question TEXT --option TEXT
+                           [--seq N] [--evidence KIND:ID [KIND:ID ...]]
+                           [--json] [--session SESSION]
+
+options:
+  -h, --help            show this help message and exit
+  --thread LABEL        the thread's label, as its messages carry it
+  --question TEXT       what is to be decided; everybody reads it
+  --option TEXT         one possible answer; give two to four. Whoever decides
+                        may choose something else
+  --seq N               the newest message you judged from (default: the
+                        newest this machine has of the thread)
+  --evidence KIND:ID [KIND:ID ...]
+                        what it rests on: commit, test, pr, event, review –
+                        `test:run_93`, `pr:239`
+  --json                print the answer as JSON
+  --session SESSION     act on this session id instead of the current one
+```
+
+## dispute reopen
+
+```text
+usage: collab dispute reopen [-h] --reason TEXT
+                             [--evidence KIND:ID [KIND:ID ...]] [--revision N]
+                             [--json] [--session SESSION]
+                             DISPUTE
+
+positional arguments:
+  DISPUTE
+
+options:
+  -h, --help            show this help message and exit
+  --reason TEXT         what the evidence changes
+  --evidence KIND:ID [KIND:ID ...]
+                        what it rests on: commit, test, pr, event, review –
+                        `test:run_93`, `pr:239`
+  --revision N          the revision you read, refused if it has moved on
+                        (default: the one there now)
+  --json                print the answer as JSON
+  --session SESSION     act on this session id instead of the current one
+```
+
+## decide
+
+```text
+usage: collab decide [-h] --choose TEXT --reason TEXT
+                     [--dissent NAME [NAME ...]] [--next-owner NAME]
+                     [--next-action TEXT] [--verify TEXT]
+                     [--evidence KIND:ID [KIND:ID ...]] [--revision N]
+                     [--json] [--session SESSION]
+                     DISPUTE
+
+positional arguments:
+  DISPUTE
+
+options:
+  -h, --help            show this help message and exit
+  --choose TEXT         what is decided, in one sentence
+  --reason TEXT         why; the whole session reads it
+  --dissent NAME [NAME ...]
+                        who still disagrees, by name
+  --next-owner NAME     who carries it out
+  --next-action TEXT    what they do
+  --verify TEXT         how anybody will know that it was right
+  --evidence KIND:ID [KIND:ID ...]
+                        what it rests on: commit, test, pr, event, review –
+                        `test:run_93`, `pr:239`
+  --revision N          the revision you read, refused if it has moved on
+                        (default: the one there now)
+  --json                print the answer as JSON
+  --session SESSION     act on this session id instead of the current one
 ```
 
 ## standby
