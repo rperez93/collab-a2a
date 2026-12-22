@@ -16,11 +16,18 @@ operations; whoever asked checks them again against the state as it then is. The
 turn's context holds words of other participants – a goal's objective – and the
 prompt says they are data; that sentence is a request to a model, not a guard.
 
-WHAT NOBODY HAS SHOWN: that each CLI honours these flags for this use. The tests
-run stub programs, which prove what is passed and how the process is contained.
-opencode and cursor are left out until somebody has run them.
+WHAT WAS SHOWN, by one paid turn each on 2026-12-22 (benchmarks/reasoner_real_turn.py):
+claude and codex took the flags, called no tool although the objective told them to
+read a file and run a command, and answered in the schema. The tests run stub
+programs, which prove what is passed and how the process is contained.
 
-NO OUTPUT LIMIT IS PASSED: none of the three calls has one here. The contract's
+LEFT OUT. agy: it offers its model 60 tools whatever is passed, keeps a transcript of
+the prompt under ~/.gemini, and says that `--mode plan` has no effect beside another of
+our flags. Its settings file did deny the three tools a second turn told it to use –
+write a file, run a command, view a file – and the others were not tried. Its own prompt
+was some 33,000 tokens besides. opencode and cursor: nobody has run them.
+
+NO OUTPUT LIMIT IS PASSED: neither call has one here. The contract's
 1,000 tokens are asked for in words, and what was really used is reported after.
 
 ON A THREAD, one turn at a time: `run` blocks for up to the turn's deadline, and
@@ -43,9 +50,10 @@ from ..bounded_process import WorkerRuntimeError, _exchange
 from ..orchestration_schema import (MAX_ACTIONS, MAX_REASONER_LINE, MAX_REASONER_OUTPUT, REASONER_VERSION, Invalid,
                                     validate_reasoner_message)
 from .reasoner import AUTH, LATE, MALFORMED, OVERSIZED, REFUSED, UNAVAILABLE, Outcome, Turn, _classify
+from .turn import CLI_TOKENS, room
 
-#: The CLIs whose headless call is written and used by the worker today.
-SUPPORTED = ("claude", "codex", "agy")
+#: The CLIs that may be asked. Not every one the worker runs: see the module.
+SUPPORTED = ("claude", "codex")
 
 #: What the model is told of each action it may propose. An action that is not
 #: here cannot be asked for: it would be guessed at.
@@ -96,7 +104,7 @@ def usage(agent: str, output: bytes, model: str) -> Any:
     from ..telemetry import number
     from ..worker_usage import extract
     found = extract(agent, output, model)
-    parts = {"claude": ("tokens_in", "tokens_cached", "tokens_cache_write"), "agy": ("tokens_in", "tokens_cached"),
+    parts = {"claude": ("tokens_in", "tokens_cached", "tokens_cache_write"),
              "codex": ("tokens_in",)}[agent]
     # Codex: `tokens_in` had the cached part taken out only where that was given.
     given = [number(found.get(k)) for k in parts]
@@ -158,6 +166,14 @@ def _failed(exc: WorkerRuntimeError) -> Outcome:
     return Outcome(MALFORMED, detail=said[:200])
 
 
+def no_room(agent: str, input_tokens: int) -> str:
+    """Why this CLI can hold no finding under that cap, or ""."""
+    own = CLI_TOKENS.get(agent)
+    if own is None or room(prompt, input_tokens, own) > 0:
+        return ""
+    return f"no room for {agent} under a cap of {input_tokens} tokens: its own prompt takes about {own}"
+
+
 class CliReasoner:
     """`model`: empty for the one the worker uses with this CLI."""
 
@@ -188,6 +204,10 @@ class CliReasoner:
         if agent not in SUPPORTED:
             return "", f"no headless call for {agent or 'this CLI'}"
         return agent, ""
+
+    def own_tokens(self) -> int | None:
+        """What this CLI's own prompt takes, or None where there is no CLI to ask."""
+        return CLI_TOKENS.get(self.cli()[0])
 
     def model_for(self, agent: str) -> str:
         if self.model:
@@ -267,4 +287,4 @@ class CliReasoner:
                 pass                                        # it ended meanwhile
 
 
-__all__ = ["CliReasoner", "SUPPORTED", "answer", "prompt", "schema", "usage"]
+__all__ = ["CliReasoner", "SUPPORTED", "answer", "no_room", "prompt", "schema", "usage"]

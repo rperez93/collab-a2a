@@ -20,7 +20,7 @@ DISCONNECTED, only a turn already reserved may run, within the hub's ten minutes
 settlement then waits in the outbox like any operation.
 
 STOPPED BY ITS OWN MISTAKE. A turn that took more input than its cap shows that the
-preflight's allowance for the CLI is wrong (`turn.CLI_TOKENS`), and every later one
+preflight's figure for the CLI is wrong (`turn.CLI_TOKENS`), and every later one
 would be over it too. No other turn runs until a person has seen it (`collab
 reasoning resume`). THE STOP IS A FILE OF ITS OWN, and its being there is the stop:
 this looks for it at every tick, the command takes it away, and neither ever writes
@@ -47,7 +47,7 @@ from . import operations
 from .cli_reasoner import CliReasoner, prompt
 from .followup import Person
 from .reasoner import AUTH, REFUSED, UNAVAILABLE, Reasoner
-from .turn import Batch, Case, Queue, State, batch, over_cap, revalidate
+from .turn import CLI_TOKENS, Batch, Case, Queue, State, batch, over_cap, revalidate, room
 
 FILE = "turns.json"
 STOPPED = "turns-stopped.json"
@@ -133,8 +133,8 @@ def settings() -> Settings:
 
 @dataclass(frozen=True)
 class Result:
-    """What a tick did. `did` is one of: off, busy, idle, halted, waiting, spent, refused, unwritten,
-    released, too_large, asked."""
+    """What a tick did. `did` is one of: off, busy, idle, halted, waiting, no_cli, no_room, spent,
+    refused, unwritten, released, too_large, asked."""
 
     did: str
     status: str = ""                                        # of the reasoner's outcome, with `asked`
@@ -283,6 +283,11 @@ class TurnRunner:
                 waits = self.queue.cases
             if not waits:
                 return Result("idle")
+            # BEFORE anything is reserved or marked: neither is the findings' fault.
+            own = self._own_tokens(chosen)
+            if own is None or room(prompt, chosen.input_tokens, own) <= 0:
+                self._not_before = now + AGAIN
+                return Result("no_cli" if own is None else "no_room")
             made = self._batch(waits, "rq_0", chosen)
             if made.turn is None:
                 return self._too_large(made)
@@ -298,15 +303,20 @@ class TurnRunner:
             return self._release(current)
         with self._guard:
             waits = self.queue.cases
-        made = self._batch(waits, current["request_id"], chosen)
+        made = Batch() if self._own_tokens(chosen) is None else self._batch(waits, current["request_id"], chosen)
         if made.turn is None or self._stop.is_set():
             return self._release(current)                   # what it was for is over
         return self._ask(made, current, chosen)
 
+    def _own_tokens(self, chosen: Settings) -> int | None:
+        """The CLI's own prompt, asked of the reasoner: which CLI it is may change between turns."""
+        own = getattr(self._reasoner(chosen), "own_tokens", None)
+        return own() if own is not None else min(CLI_TOKENS.values())
+
     def _batch(self, waits: Iterable[Case], request_id: str, chosen: Settings) -> Batch:
         version = max((c.finding.evidence_revision for c in waits), default=0)
         return batch(waits, request_id, version, prompt=prompt, input_tokens=chosen.input_tokens,
-                     output_tokens=chosen.output_tokens)
+                     output_tokens=chosen.output_tokens, own_tokens=self._own_tokens(chosen) or 0)
 
     def _too_large(self, made: Batch) -> Result:
         self._mark(made.never)

@@ -113,8 +113,7 @@ def _gone(pid, within=3.0):
 
 @pytest.mark.parametrize("agent,usage", [
     ("claude", {"input_tokens": 100, "cache_read_input_tokens": 4000, "cache_creation_input_tokens": 900, "output_tokens": 50}),
-    ("codex", {"input_tokens": 5000, "cached_input_tokens": 4000, "output_tokens": 50}),
-    ("agy", {"input_tokens": 1000, "cache_read_tokens": 4000, "output_tokens": 50})])
+    ("codex", {"input_tokens": 5000, "cached_input_tokens": 4000, "output_tokens": 50})])
 def test_a_turn_goes_through_the_participants_own_cli_with_the_workers_isolation(stubs, agent, usage):
     reasoner = stubs.on(agent)
     stubs.plays(said=SAID, usage=usage)
@@ -169,8 +168,10 @@ def test_never_another_providers_cli_and_nothing_is_sent_where_there_is_none(stu
         assert (found.status, found.sent, found.usage) == (R.UNAVAILABLE, False, "unknown") and part in found.detail, found
         assert stubs.seen is None, "a program was started"
     refused(CliReasoner(stubs.root), "not known")
-    for other in ("opencode", "cursor"):
+    # agy among them: it offers its model sixty tools whatever we pass (a paid turn, 2026-12-22).
+    for other in ("agy", "opencode", "cursor"):
         refused(stubs.on(other), "no headless call")
+        assert stubs.on(other).own_tokens() is None
     reasoner = stubs.on("codex")
     with monkeypatch.context() as m:
         m.setenv("COLLAB_NO_WORKER", "1")
@@ -256,7 +257,6 @@ def test_a_cli_that_fails_is_classed_and_its_words_are_not_kept(stubs, step, sta
 
 @pytest.mark.parametrize("agent,given,wanted", [
     ("claude", {"input_tokens": 100, "output_tokens": 5}, {"output": 5}),            # the cached part is not said
-    ("agy", {"input_tokens": 100, "output_tokens": 5}, {"output": 5}),
     ("codex", {"input_tokens": 100, "output_tokens": 5}, {"input": 100, "output": 5}),
     ("codex", {"input_tokens": 100}, {"input": 100}), ("claude", {}, "unknown"), ("codex", None, "unknown"),
     ("claude", {"input_tokens": "9", "output_tokens": -1}, "unknown")])

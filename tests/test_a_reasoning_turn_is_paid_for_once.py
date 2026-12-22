@@ -242,6 +242,30 @@ def test_what_waits_is_on_disk_for_whoever_asks(world):
     assert (world.tmp / "ann" / TR.FILE).stat().st_mtime_ns == before, "written again with nothing new"
 
 
+@pytest.mark.parametrize("own,did", [(lambda: 9_500, "no_room"), (lambda: None, "no_cli")])
+def test_where_no_turn_can_be_asked_nothing_is_reserved_and_no_finding_is_used_up(world, own, did):
+    """codex's own prompt is over the cap by itself. Reserved and asked, each finding would
+    have been spent on a turn that could only stop the rest."""
+    reasoner = fake()
+    reasoner.own_tokens = own
+    runner = world.runner(reasoner)
+    for n in range(20):
+        runner.offer([case(1), case(2)])
+        assert runner.tick().did == (did if n == 0 else "waiting")
+    assert world.ledger() == [] and reasoner.turns == [] and len(runner.queue) == 2 and runner._record["asked"] == []
+    reasoner.own_tokens, world.now = (lambda: 4_500), TR.AGAIN + 1       # another CLI, or a cap that has room
+    assert runner.tick().did == "asked"
+
+
+def test_a_turn_reserved_for_a_cli_that_is_gone_is_given_back(world):
+    reasoner = fake()
+    runner = world.runner(reasoner)
+    runner.offer([case()])
+    runner._keep(current=runner._reserve(world.on))
+    reasoner.own_tokens = lambda: None
+    assert runner.tick().did == "released" and world.states() == ["released"] and len(runner.queue) == 1
+
+
 # --- the budget is spent ----------------------------------------------------------------------
 
 def test_with_the_budget_spent_findings_wait_once_each_and_one_person_is_told_once(world):

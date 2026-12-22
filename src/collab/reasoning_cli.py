@@ -92,7 +92,7 @@ def _findings(rows: Any) -> list[dict[str, Any]]:
 def gather(profile: Any, hub: Any) -> dict[str, Any]:
     """All of it, as `--json` prints it. `hub()` gives a client as a context."""
     from .client import turn_runner
-    from .client.cli_reasoner import CliReasoner
+    from .client.cli_reasoner import CliReasoner, no_room
     from .client.hub_client import HubError
     root, chosen = Path(profile.dir), turn_runner.settings()
     reasoner = CliReasoner(root, chosen.model)
@@ -104,7 +104,7 @@ def gather(profile: Any, hub: Any) -> dict[str, Any]:
             budget: dict[str, Any] = {"available": True, **client.budget(chosen.account)}
     except HubError as exc:
         budget = {"available": False, "error": _word(exc, 200)}
-    return {"on": chosen.on, "cli": agent, "cli_missing": why, "model": _word(reasoner.model_for(agent)) if agent else "",
+    return {"on": chosen.on, "cli": agent, "cli_missing": why, "no_room": no_room(agent, chosen.input_tokens), "model": _word(reasoner.model_for(agent)) if agent else "",
             "input_tokens": chosen.input_tokens, "output_tokens": chosen.output_tokens,
             "stopped": turn_runner.stopped(root), "turn": _word(current.get("state", "")) if current else "",
             "waiting": _findings(record.get("waiting")), "told": _findings(record.get("told")), "turns": _turns(root),
@@ -133,6 +133,8 @@ def _print(found: dict[str, Any], c: Any) -> None:
         print(f"reasoning turns: off  ·  they would use: {using}")
         print(c.dim("  `collab config orchestration_reasoner cli` lets this machine's listener ask a model about a stalled goal"))
     print(c.dim(f"  at most {found['input_tokens']} tokens in and {found['output_tokens']} out a turn"))
+    if found["no_room"]:
+        c.warn(f"{found['no_room']}. Nothing is asked and nothing is spent")
     if found["stopped"] is not None:
         c.warn(f"STOPPED: {_over(found['stopped'])}. No turn runs until you say so: `collab reasoning resume`")
     if found["turn"]:

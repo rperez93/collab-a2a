@@ -35,8 +35,11 @@ def case(n=1, *, condition="holder_blocked", evidence=7, **changed):
                    "why": "no_answer", "goal": {**GOAL, "id": name}, "candidates": ("p_liv",), "tasks": (TASK,), **changed})
 
 
-def made(cases, input_tokens=8000):
-    return T.batch(cases, "rq_1", 9, prompt=prompt, input_tokens=input_tokens, output_tokens=1000)
+OWN = T.CLI_TOKENS["claude"]
+
+
+def made(cases, input_tokens=8000, own_tokens=OWN):
+    return T.batch(cases, "rq_1", 9, prompt=prompt, input_tokens=input_tokens, output_tokens=1000, own_tokens=own_tokens)
 
 
 # --- what is asked ----------------------------------------------------------------------------
@@ -75,8 +78,17 @@ def test_a_handoff_may_be_proposed_only_where_there_is_a_task_and_somebody_for_i
 # --- whether it fits --------------------------------------------------------------------------
 
 def test_every_byte_counts_as_a_token_and_the_clis_own_prompt_comes_on_top():
-    assert T.preflight("x" * 3000, 8000) == 0 and T.preflight("x" * 3001, 8000) == -1
-    assert T.preflight("\u20ac" * 1000, 8000) == 0          # three bytes each
+    assert T.preflight("x" * 3000, 8000, 5000) == 0 and T.preflight("x" * 3001, 8000, 5000) == -1
+    assert T.preflight("\u20ac" * 1000, 8000, 5000) == 0          # three bytes each
+
+
+def test_what_each_cli_was_measured_to_take_is_under_its_figure():
+    """The three paid turns of 2026-12-22, 2,026 bytes of ours in each: a figure under the
+    most the CLI's own part can have been would send turns over their cap."""
+    for cli, in_all in (("claude", 4422), ("codex", 8803)):
+        assert in_all - 2026 // 4 < T.CLI_TOKENS[cli] < 1.25 * in_all
+    assert T.room(prompt, 8000, T.CLI_TOKENS["claude"]) > 1600, "less than two findings with a whole objective"
+    assert T.room(prompt, 8000, T.CLI_TOKENS["codex"]) < 0
 
 
 def test_the_oldest_that_fit_go_and_the_rest_wait_in_their_order():
@@ -84,9 +96,8 @@ def test_the_oldest_that_fit_go_and_the_rest_wait_in_their_order():
     cases = [case(n, goal={**long, "id": f"g_{n}"}, tasks=(), since=NOW + n) for n in (3, 1, 2, 4)]
     found = made(cases)
     assert [c.finding.subject for c in found.cases] == ["g_1", "g_2"] and found.never == ()
-    assert T.preflight(prompt(found.turn), 8000) >= 0
-    assert T.preflight(prompt(T.batch([*found.cases, cases[0]], "rq_1", 9, prompt=prompt, input_tokens=10**6,
-                                      output_tokens=1000).turn), 8000) < 0, "a third would have fitted"
+    assert T.preflight(prompt(found.turn), 8000, OWN) >= 0
+    assert T.preflight(prompt(made([*found.cases, cases[0]], 10**6).turn), 8000, OWN) < 0, "a third would have fitted"
 
 
 def test_a_smaller_finding_does_not_go_before_an_older_one():
@@ -95,8 +106,7 @@ def test_a_smaller_finding_does_not_go_before_an_older_one():
     cases = [case(n, goal={**long, "id": f"g_{n}"}, since=NOW + n) for n in (1, 2, 3)]
     small = case(4, goal={**GOAL, "id": "g_4", "objective": ""}, tasks=(), candidates=(), since=NOW + 4)
     # A cap that two long ones and the small one just fit under, and three long ones do not.
-    all_three = T.batch([*cases[:2], small], "rq_1", 9, prompt=prompt, input_tokens=10**6, output_tokens=1000).turn
-    cap = 10**6 - T.preflight(prompt(all_three), 10**6)
+    cap = 10**6 - T.preflight(prompt(made([*cases[:2], small], 10**6).turn), 10**6, OWN)
     assert made([*cases[:2], small], cap).cases == (*cases[:2], small)
     assert made(cases, cap).cases == tuple(cases[:2]) == made([*cases, small], cap).cases
 
@@ -106,7 +116,7 @@ def test_one_that_can_never_fit_is_said_and_holds_nobody_up():
     found = made([huge, case(2, since=NOW + 1)])
     assert found.never == (huge,) and [c.finding.subject for c in found.cases] == ["g_2"]
     assert made([huge]).turn is None and made([]).turn is None
-    assert made([case()], input_tokens=T.CLI_TOKENS).turn is None
+    assert made([case()], input_tokens=OWN).turn is None
 
 
 def test_a_turn_that_took_more_than_its_cap_is_noticed():

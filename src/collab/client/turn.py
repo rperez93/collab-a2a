@@ -14,11 +14,11 @@ with typed actions, which are judged here again.
 
 BEFORE IT IS ASKED (`preflight`): ONE TOKEN FOR EACH BYTE of our text. That is the
 only count no tokenizer passes; ids and JSON take more tokens a character than prose
-does, and three bytes a token was a guess. `CLI_TOKENS` more is for what the CLI
-puts in front, which we never see. IT IS AN ASSUMPTION, the owner's to confirm with
-one paid turn for each CLI. `over_cap` is the check on it: a turn that reports more
-input than its cap means that the number was wrong, and no other is asked until a
-person has seen that.
+does, and three bytes a token was a guess. On top comes what the CLI puts in front,
+which we never see and which differs by a factor of two and more: `CLI_TOKENS`, measured
+with one paid turn each. `over_cap` is the check on it: a turn that reports more input
+than its cap means that the number was wrong, and no other is asked until a person has
+seen that. A CLI whose own prompt leaves nothing of the cap is asked nothing (`room`).
 
 AFTER IT (`revalidate`): the state may have moved while the model thought. An action
 is worth something only if what it was decided on still stands, to the revision.
@@ -39,10 +39,11 @@ from .followup import HUMAN, Person
 from .reasoner import Outcome, Turn
 from .review_loop import MAX_FINDINGS, Finding
 
-#: What the CLI's own prompt is taken to be. The worker's whole prompt was measured at
-#: about 5,600–6,500 tokens (plan 4.8) with some 4.4 KB of ours in it, and its
-#: messages besides: most of the rest is the CLI's.
-CLI_TOKENS = 5_000
+#: What each CLI's own prompt is taken to be. ONE PAID TURN EACH, 2026-12-22, with 2,026
+#: bytes of ours (docs/settings.md has the table): claude reported 4,422 input tokens in
+#: all and codex 8,803, so their own part was at most 3,916 and 8,297, were ours as few as
+#: a token for four bytes. A seventh more on top, for a release that says a little more.
+CLI_TOKENS = {"claude": 4_500, "codex": 9_500}
 
 OBJECTIVE_MAX = 500
 EVIDENCE_MAX, CANDIDATES_MAX, TASKS_MAX = 4, 4, 4
@@ -114,27 +115,37 @@ def _said(case: Case) -> dict[str, Any]:
             "tasks": [{"id": t["id"], "owner": t.get("owner_id")} for t in case.tasks[:TASKS_MAX]]}
 
 
-def preflight(text: str, input_tokens: int) -> int:
+def preflight(text: str, input_tokens: int, own_tokens: int) -> int:
     """How many tokens of the cap are left, by the count above; negative: do not ask."""
-    return input_tokens - CLI_TOKENS - len(text.encode("utf-8", "surrogatepass"))
+    return input_tokens - own_tokens - len(text.encode("utf-8", "surrogatepass"))
+
+
+def _asked(chosen: Sequence[Case], request_id: str, state_version: int, output_tokens: int) -> Turn:
+    # A handoff of a task can only be proposed where there is a task and somebody to take it.
+    allowed = {FOLLOWUP} | ({HANDOFF} if any(c.tasks and c.candidates for c in chosen) else set())
+    return Turn(request_id, "review.finding", state_version, {
+        "findings": [_said(c) for c in chosen],
+        "question": "For each finding: ask one question, hand a task on, or leave it to the person who has been told?"},
+        frozenset(allowed), output_tokens=output_tokens)
+
+
+def room(prompt: Callable[[Turn], str], input_tokens: int, own_tokens: int) -> int:
+    """How many tokens a turn has for findings at all, after the CLI's own prompt and the
+    text that every turn has."""
+    return preflight(prompt(_asked((), "rq_0", 0, 1000)), input_tokens, own_tokens)
 
 
 def batch(cases: Iterable[Case], request_id: str, state_version: int, *, prompt: Callable[[Turn], str],
-          input_tokens: int, output_tokens: int) -> Batch:
+          input_tokens: int, output_tokens: int, own_tokens: int) -> Batch:
     """The turn for the oldest cases that fit, in that order. The rest wait for the next."""
     def asked(chosen: Sequence[Case]) -> Turn:
-        # A handoff of a task can only be proposed where there is a task and somebody to take it.
-        allowed = {FOLLOWUP} | ({HANDOFF} if any(c.tasks and c.candidates for c in chosen) else set())
-        return Turn(request_id, "review.finding", state_version, {
-            "findings": [_said(c) for c in chosen],
-            "question": "For each finding: ask one question, hand a task on, or leave it to the person who has been told?"},
-            frozenset(allowed), output_tokens=output_tokens)
+        return _asked(chosen, request_id, state_version, output_tokens)
     chosen: list[Case] = []
     never: list[Case] = []
     for case in sorted(cases, key=lambda c: (c.since, c.key)):
-        if preflight(prompt(asked([*chosen, case])), input_tokens) >= 0:
+        if preflight(prompt(asked([*chosen, case])), input_tokens, own_tokens) >= 0:
             chosen.append(case)
-        elif preflight(prompt(asked([case])), input_tokens) < 0:
+        elif preflight(prompt(asked([case])), input_tokens, own_tokens) < 0:
             never.append(case)
         else:
             break                                           # not a smaller one before an older one
@@ -247,4 +258,4 @@ class Queue:
 
 
 __all__ = ["BLOCKERS", "Batch", "CLI_TOKENS", "CODES", "Case", "FOLLOWUP", "HANDOFF", "Queue", "State", "batch",
-           "over_cap", "preflight", "revalidate", "worth_a_turn"]
+           "over_cap", "preflight", "revalidate", "room", "worth_a_turn"]

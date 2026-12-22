@@ -88,6 +88,12 @@ def test_it_says_which_cli_and_model_it_would_run_and_records_nothing_by_looking
     assert (found["cli"], found["model"]) == ("codex", get("worker_codex_model")) and store.snapshot() == before
     person.world.on = TR.Settings(on=True, model="my-own")
     assert _json(person, capsys)["model"] == "my-own"
+    # codex takes more than the whole cap by itself, and that is said.
+    said = _json(person, capsys)["no_room"]
+    assert said.startswith("no room for codex under a cap of 8000 tokens")
+    assert person.run() == 0 and said in "".join(capsys.readouterr())
+    store.bind_participant("claude-code")
+    assert _json(person, capsys)["no_room"] == ""
     store.bind_participant("cursor")
     assert "no headless call" in _json(person, capsys)["cli_missing"]
 
