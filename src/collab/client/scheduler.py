@@ -1,36 +1,44 @@
 """Who can take this work, and why each other participant cannot (R3.11).
 
-`choose(need, people, policy, now)` answers for EVERY participant: a verdict and
-all its reasons, not the first one found, each with the figure or the age behind
-it. A person deciding by hand needs to see that the one free agent was passed
-over for a reading 41 minutes old, and a silent choice would not say so.
+`choose(need, people, policy, now)` answers for EVERY participant: `ranked`, those
+who can, best first, and `others` with all their reasons, not the first one
+found, each with the figure or the age behind it. A person deciding by hand
+needs to see that the one free agent was passed over for a reading 41 minutes
+old, and a silent choice would not say so.
 
 PURE. No clock, no disk, no network, no settings and no model: the caller reads
 the roster, the capability cache, the skill lists and the hub's `GET /goals`,
 and hands over what they said. The same inputs give the same answer in the same
 order on every machine.
 
-FOUR VERDICTS, and only `can` is ever selected:
+THREE GROUPS OF REASONS, and any one of them keeps a participant out:
 
-* `can` – every check passed on readings recent enough to assign by;
 * `cannot` – something known rules it out;
-* `unknown` – nothing rules it out, and something needed is missing, withheld or
-  too old. NEVER TREATED AS ROOM: an unread quota is not an empty one. With
-  nobody left the answer is nobody, and what to do then – ask a human, or send
-  with a small budget – is the caller's policy, not a guess made here;
-* `wait` – only its quota stands in the way, and when that returns is known.
+* `not_known` – something needed was never said;
+* `withheld` – it was said once and is too old now, or is kept private.
+
+The last two are NEVER TAKEN FOR ROOM: a reading that does not exist is not
+capacity. With nobody ranked, what to do – ask a human, or send with a small
+budget – is the caller's policy, not a guess made here.
+
+TWO WARNINGS keep nobody out and rank below everybody with none: whose account
+is not said, and a repository matched by its directory's name alone. As reasons
+they would have left out every remote agent, and the scheduler chosen nobody,
+until participants publish a label and a key.
 
 A SHARED ACCOUNT IS COUNTED ONCE. Two agents on one subscription each report the
 whole remainder, and handed work on the strength of it both spend the same one.
 So people are grouped by account, the group's freshest reading of each quota
 window is taken, and `capacity.estimate_capacity` is asked once, with the
 group's open goals as its active children: it keeps a full budget back for each,
-and the next assignment must fit beside them (`_account_key` says who is taken
-to share).
+and the next assignment must fit beside them (`_accounts` says who is taken to
+share).
 
-WHAT IT CANNOT SEE: a goal this reader may not read counts for nothing here, so
-`busy` can miss one and a shared account can have less room than it says.
-Nothing is reserved either. The receiving daemon checks again before it starts.
+WHAT IT CANNOT SEE. A goal this reader may not read counts for nothing here, so
+`busy` can miss one and a shared account can have less room than it says. A
+quota its owner withholds looks the same as one never read: both are
+`quota_unknown`. Nothing is reserved either: two askers at one moment can choose
+the same participant, and the receiving daemon has to check again.
 """
 from __future__ import annotations
 
@@ -41,7 +49,7 @@ from typing import Any, Iterable, Mapping
 from ..capacity import estimate_capacity
 from ..rendezvous import lowest
 
-CAN, CANNOT, UNKNOWN, WAIT = "can", "cannot", "unknown", "wait"
+CANNOT, NOT_KNOWN, WITHHELD = "cannot", "not_known", "withheld"
 
 #: The oldest quota reading work is assigned by. Between two that exist:
 #: `capacity` takes 2 minutes to spawn a child at once on this machine's own
@@ -64,16 +72,21 @@ CONTEXT_LIMIT = 90.0
 #: its clock and the reader measures on its own (`stats.CLOCK_SKEW`).
 SKEW_SECONDS = 5.0
 
-#: Every reason there is, with the verdict it leads to. CLOSED: a reader maps
-#: each to words of its own, and one it does not know would be shown as nothing.
+#: Every reason there is, with its group. CLOSED: a reader maps each to words of
+#: its own, and one it does not know would be shown as nothing.
 REASONS: dict[str, str] = {
     "absent": CANNOT, "not_in_room": CANNOT, "not_allowed": CANNOT,
     "no_skill": CANNOT, "skill_withdrawn": CANNOT, "no_thread": CANNOT, "other_repo": CANNOT,
     "busy": CANNOT, "context_full": CANNOT, "quota_exhausted": CANNOT, "account_committed": CANNOT,
-    "presence_unknown": UNKNOWN, "skills_unknown": UNKNOWN, "skills_private": UNKNOWN, "skills_stale": UNKNOWN,
-    "thread_unknown": UNKNOWN, "repo_unknown": UNKNOWN, "context_unknown": UNKNOWN, "context_stale": UNKNOWN,
-    "quota_unknown": UNKNOWN, "quota_stale": UNKNOWN, "account_unknown": UNKNOWN,
-    "quota_returns": WAIT,
+    "presence_unknown": NOT_KNOWN, "skills_unknown": NOT_KNOWN, "thread_unknown": NOT_KNOWN,
+    "repo_unknown": NOT_KNOWN, "context_unknown": NOT_KNOWN, "quota_unknown": NOT_KNOWN,
+    "skills_private": WITHHELD, "skills_stale": WITHHELD, "context_stale": WITHHELD, "quota_stale": WITHHELD,
+}
+
+#: What a ranked participant may carry, with what is said of it. Closed too.
+WARNINGS: dict[str, str] = {
+    "account_unknown": "account not said: its quota may be shared",
+    "repo_unverified": "the repository is matched by its directory's name alone",
 }
 
 
@@ -125,16 +138,16 @@ class Policy:
 
 @dataclass(frozen=True)
 class Reason:
-    code: str                       # one of REASONS
+    code: str                       # one of REASONS, or of WARNINGS
     detail: str = ""
 
 
 @dataclass(frozen=True)
 class Row:
     id: str
-    verdict: str
-    reasons: tuple[Reason, ...] = ()
-    until: float | None = None      # with `wait`: when the quota that is short returns
+    reasons: tuple[Reason, ...] = ()    # why it cannot; empty in `ranked`
+    warnings: tuple[Reason, ...] = ()
+    until: float | None = None      # with `quota_exhausted`: when it returns, if every short window says
     quota_left: float | None = None  # points left in its tightest window, after the reserve and what is committed
     context_pct: float | None = None
     account: tuple[str, ...] = ()   # its group: rows with the same one share an allowance
@@ -142,8 +155,8 @@ class Row:
 
 @dataclass(frozen=True)
 class Choice:
-    selected: str                   # "" when nobody can
-    rows: tuple[Row, ...]           # everybody: those who can, best first, then the rest
+    ranked: tuple[Row, ...] = ()    # who can, best first
+    others: tuple[Row, ...] = ()    # everybody else
 
 
 def _number(value: Any) -> float | None:
@@ -173,37 +186,38 @@ def _said(seconds: float) -> str:
     return f"{int(seconds)} s" if seconds < 90 else f"{int(seconds // 60)} min"
 
 
-def _account_keys(people: Iterable[Candidate]) -> dict[str, tuple[str, ...]]:
-    """Who is taken to share an allowance: participant -> its group; () when it cannot be told.
+def _accounts(people: Iterable[Candidate]) -> dict[str, tuple[tuple[str, ...], bool]]:
+    """participant -> (its account, whether that is known). Who has the same one shares it.
 
     * A LABEL its owner set, with the CLI: one label may name a person's
       subscriptions to several providers, and those are several allowances.
     * `independent`: an account of its own, by its own report.
-    * Neither: ONE account per CLI and machine. Two agents one person runs side by
-      side are usually signed in once, and taking them for two hands the same
-      remainder out twice. An unlabelled agent beside labelled ones of the same
-      CLI joins their label if there is one, and cannot be told if there are more.
-    * Neither, with no machine or no CLI known: it could share with anybody.
+    * No label, and others with the same CLI on the same machine: ONE account. Two
+      agents one person runs side by side are usually signed in once, and taking
+      them for two hands the same remainder out twice. Beside a labelled one,
+      that label is theirs.
+    * Anybody else, two different labels beside it included: judged on its own
+      reading alone, and its account is NOT known.
     """
     people = list(people)
-    labels: dict[tuple[str, str], set[str]] = {}
+    beside: dict[tuple[str, str], list[Candidate]] = {}
     for person in people:
-        if person.account and person.machine and person.cli:
-            labels.setdefault((person.machine, person.cli), set()).add(person.account)
-    out: dict[str, tuple[str, ...]] = {}
+        if person.machine and person.cli and (person.account or person.quota_scope != "independent"):
+            beside.setdefault((person.machine, person.cli), []).append(person)
+    out: dict[str, tuple[tuple[str, ...], bool]] = {}
     for person in people:
-        place = (person.machine, person.cli)
-        beside = labels.get(place, set())
+        near = beside.get((person.machine, person.cli), [])
+        labels = {other.account for other in near if other.account}
         if person.account:
-            out[person.id] = ("label", person.account, person.cli)
+            out[person.id] = ("label", person.account, person.cli), True
         elif person.quota_scope == "independent":
-            out[person.id] = ("own", person.id)
-        elif not all(place) or len(beside) > 1:
-            out[person.id] = ()
-        elif beside:
-            out[person.id] = ("label", next(iter(beside)), person.cli)
+            out[person.id] = ("own", person.id), True
+        elif len(near) < 2 or len(labels) > 1:
+            out[person.id] = ("own", person.id), False
+        elif labels:
+            out[person.id] = ("label", next(iter(labels)), person.cli), True
         else:
-            out[person.id] = ("machine", *place)
+            out[person.id] = ("machine", person.machine, person.cli), True
     return out
 
 
@@ -248,9 +262,9 @@ def _quota(windows: dict[str, dict[str, Any]], committed: int, need: Need, polic
     if short:
         detail = ", ".join(f"{name}: {fresh[name]:.0f} points left after the reserve" for name in short)
         resets = [windows[name]["resets_at"] for name in short]
-        if all(at is not None for at in resets) and not old and not missing:
-            return [Reason("quota_returns", detail)], max(resets), min(fresh.values())
-        return [Reason("quota_exhausted", detail)], None, min(fresh.values())
+        # WHEN IT RETURNS is said only if that is all it waits for.
+        known = all(at is not None for at in resets) and not old and not missing
+        return [Reason("quota_exhausted", detail)], max(resets) if known else None, min(fresh.values())
     if old or missing or found["status"] == "unknown":
         reasons = [Reason("quota_stale", ", ".join(old))] if old else []
         if missing or not old:
@@ -273,17 +287,18 @@ def _skill(person: Candidate, need: Need) -> Reason | None:
 
 
 def _repo(person: Candidate, need: Need) -> Reason | None:
+    """`other_repo`, `repo_unknown`, or the warning `repo_unverified`."""
     if not need.repo_key and not need.repo_name:
         return None
     if need.repo_key and person.repo_key:
-        return None if need.repo_key == person.repo_key else Reason("other_repo")
-    # A NAME PROVES NOTHING, equal or not: a clone or a worktree is called what its
-    # owner called it. It is said, so that a person can judge by it.
-    if not person.repo_name:
-        return Reason("repo_unknown", "it reports no repository")
-    if person.repo_name == need.repo_name:
-        return Reason("repo_unknown", f"a directory of the same name, {person.repo_name}, is not proof of the same repository")
-    return Reason("repo_unknown", f"it reports a directory named {person.repo_name}")
+        return None if need.repo_key == person.repo_key else Reason("other_repo", "its repository's key is another")
+    # BY THE DIRECTORY'S NAME until both sides have a key, which can be wrong both
+    # ways: a clone or a worktree is called what its owner called it.
+    if not person.repo_name or not need.repo_name:
+        return Reason("repo_unknown", "it reports no repository" if not person.repo_name else person.repo_name)
+    if person.repo_name != need.repo_name:
+        return Reason("other_repo", f"it reports a directory named {person.repo_name}")
+    return Reason("repo_unverified", WARNINGS["repo_unverified"])
 
 
 def _context(person: Candidate, policy: Policy, now: float) -> Reason | None:
@@ -317,18 +332,13 @@ def _others(person: Candidate, need: Need, policy: Policy, now: float) -> list[R
     return [reason for reason in found if reason is not None]
 
 
-def _verdict(reasons: Iterable[Reason]) -> str:
-    said = {REASONS[reason.code] for reason in reasons}
-    return next((verdict for verdict in (CANNOT, UNKNOWN, WAIT) if verdict in said), CAN)
-
-
 def _ranked(rows: list[Row], need: Need, machines: Mapping[str, str]) -> list[Row]:
-    """Local, then most quota left, then lowest context; between equals the one
+    """Nothing to warn about, then local, then most quota left, then lowest context; between equals the one
     rendezvous hash everybody computes alike, so two askers never both prefer
     a different one."""
     def weight(row: Row) -> tuple:
         local = bool(need.machine) and machines[row.id] == need.machine
-        return (not local, -round(row.quota_left or 0.0, 6), row.context_pct or 0.0)
+        return (bool(row.warnings), not local, -round(row.quota_left or 0.0, 6), row.context_pct or 0.0)
     left, out = sorted(rows, key=weight), []
     while left:
         equals = [row.id for row in left if weight(row) == weight(left[0])]
@@ -346,27 +356,27 @@ def choose(need: Need, people: Iterable[Candidate], policy: Policy, now: float) 
     if _percent(need.cost_pct) is None or need.cost_pct <= 0:
         raise ValueError("the cost must be more than 0 and at most 100 percentage points")
     roster = {person.id: person for person in people if person.id}
-    accounts = _account_keys(roster.values())
+    accounts = _accounts(roster.values())
     groups: dict[tuple[str, ...], list[Candidate]] = {}
-    for pid, key in accounts.items():
-        groups.setdefault(key or ("unknown", pid), []).append(roster[pid])
-    judged = {key: _quota(_windows(group, now), sum(max(p.open_goals, 0) for p in group), need, policy, now)
-              for key, group in groups.items()}
-    rows = []
+    for pid, (account, _known) in accounts.items():
+        groups.setdefault(account, []).append(roster[pid])
+    judged = {account: _quota(_windows(group, now), sum(max(p.open_goals, 0) for p in group), need, policy, now)
+              for account, group in groups.items()}
+    ranked, others = [], []
     for pid, person in roster.items():
-        key = accounts[pid]
-        reasons, until, left = judged[key or ("unknown", pid)]
-        reasons = _others(person, need, policy, now) + list(reasons)
-        if not key:
-            reasons.append(Reason("account_unknown", "it may share its quota with somebody and does not say with whom"))
-        verdict = _verdict(reasons)
-        rows.append(Row(pid, verdict, tuple(reasons), until if verdict == WAIT else None, left,
-                        _percent(person.context_pct), key))
-    can = _ranked([row for row in rows if row.verdict == CAN], need, {p.id: p.machine for p in roster.values()})
-    order = {WAIT: 0, UNKNOWN: 1, CANNOT: 2}
-    rest = sorted((row for row in rows if row.verdict != CAN), key=lambda row: (order[row.verdict], row.id))
-    return Choice(can[0].id if can else "", (*can, *rest))
+        account, known = accounts[pid]
+        short, until, left = judged[account]
+        said = [*_others(person, need, policy, now), *short]
+        if not known:
+            said.append(Reason("account_unknown", WARNINGS["account_unknown"]))
+        reasons = tuple(reason for reason in said if reason.code in REASONS)
+        warnings = tuple(reason for reason in said if reason.code in WARNINGS)
+        row = Row(pid, reasons, warnings, until, left, _percent(person.context_pct), account)
+        (others if reasons else ranked).append(row)
+    # Those nothing known rules out come first: a fresh reading may bring them back.
+    others.sort(key=lambda row: (any(REASONS[reason.code] == CANNOT for reason in row.reasons), row.id))
+    return Choice(tuple(_ranked(ranked, need, {p.id: p.machine for p in roster.values()})), tuple(others))
 
 
-__all__ = ["CAN", "CANNOT", "CONTEXT_LIMIT", "CONTEXT_SECONDS", "Candidate", "Choice", "Need", "Policy",
-           "QUOTA_SECONDS", "REASONS", "Reason", "Row", "UNKNOWN", "WAIT", "choose"]
+__all__ = ["CANNOT", "CONTEXT_LIMIT", "CONTEXT_SECONDS", "Candidate", "Choice", "NOT_KNOWN", "Need", "Policy",
+           "QUOTA_SECONDS", "REASONS", "Reason", "Row", "WARNINGS", "WITHHELD", "choose"]

@@ -30,14 +30,22 @@ def _window(used, age=60, resets=NOW + 3600):
 
 
 def _agent(pid, used=30, **changes):
-    """One that can: present, idle, 30% of its quota used a minute ago, on a machine of its own."""
+    """One that can, with nothing to warn about: present, idle, 30% of its own account used a minute ago."""
     facts = dict(id=pid, present=True, machine=f"m_{pid}", cli="codex", context_pct=20, context_at=NOW - 60,
-                 quotas={"five_hour": _window(used)})
+                 quotas={"five_hour": _window(used)}, account=f"a_{pid}")
     return Candidate(**{**facts, **changes})
 
 
 def _row(choice, pid):
-    return next(row for row in choice.rows if row.id == pid)
+    return next(row for row in (*choice.ranked, *choice.others) if row.id == pid)
+
+
+def _ids(choice):
+    return [row.id for row in choice.ranked]
+
+
+def _warned(choice, pid):
+    return [warning.code for warning in _row(choice, pid).warnings]
 
 
 def _codes(choice, pid):
@@ -51,13 +59,13 @@ def test_two_agents_on_one_account_are_not_both_given_its_last_room():
     one, bob, idle and reading the same 65%, has none; on an account of his own he has."""
     ann, bob = (_agent(n, 65, account="work") for n in ("ann", "bob"))
     first = choose(NEED, [ann, bob], Policy(), NOW)
-    assert {r.verdict for r in first.rows} == {"can"} and first.selected in ("ann", "bob")
+    assert sorted(_ids(first)) == ["ann", "bob"] and first.others == ()
     after = choose(NEED, [replace(ann, open_goals=1), bob], Policy(), NOW)
-    assert after.selected == "" and _codes(after, "bob") == ["account_committed"], after
+    assert after.ranked == () and _codes(after, "bob") == ["account_committed"], after
     assert "1 open goal on this account already holds what is left" in _row(after, "bob").reasons[0].detail
     assert _row(after, "ann").account == _row(after, "bob").account
     apart = choose(NEED, [replace(ann, open_goals=1), replace(bob, account="home")], Policy(), NOW)
-    assert apart.selected == "bob"
+    assert _ids(apart) == ["bob"]
 
 
 def test_the_groups_freshest_reading_speaks_for_all_of_it():
@@ -65,17 +73,17 @@ def test_the_groups_freshest_reading_speaks_for_all_of_it():
     bob = _agent("bob", account="work", quotas={"five_hour": _window(10, age=1200)})
     ann = _agent("ann", account="work", quotas={"five_hour": _window(95, age=30)})
     together = choose(NEED, [ann, bob], Policy(), NOW)
-    assert _codes(together, "bob") == ["quota_returns"] and together.selected == ""
+    assert _codes(together, "bob") == ["quota_exhausted"] and together.ranked == ()
     # …and it helps as readily as it hurts: alone his reading is too old to go by.
     assert _codes(choose(NEED, [bob], Policy(), NOW), "bob") == ["quota_stale"]
     ann = replace(ann, quotas={"five_hour": _window(15, age=30)})
-    assert _row(choose(NEED, [ann, bob], Policy(), NOW), "bob").verdict == "can"
+    assert "bob" in _ids(choose(NEED, [ann, bob], Policy(), NOW))
 
 
 def test_of_two_readings_at_the_same_moment_the_fuller_one_counts():
     for used in ((30, 95), (95, 30)):
         pair = [_agent(n, u, account="work") for n, u in zip(("ann", "bob"), used)]
-        assert choose(NEED, pair, Policy(), NOW).selected == ""
+        assert choose(NEED, pair, Policy(), NOW).ranked == ()
 
 
 @pytest.mark.parametrize("bob, shared", [
@@ -89,21 +97,34 @@ def test_of_two_readings_at_the_same_moment_the_fuller_one_counts():
 ], ids=["same CLI and machine", "said to share", "independent", "another CLI", "another machine",
         "same label elsewhere", "same label, another CLI"])
 def test_who_is_taken_to_share(bob, shared):
-    label = {"account": "work"} if "account" in bob else {}
-    ann = _agent("ann", 65, open_goals=1, **label)
-    found = _row(choose(NEED, [ann, _agent("bob", 65, **bob)], Policy(), NOW), "bob")
-    assert ([r.code for r in found.reasons] == ["account_committed"]) is shared, found
+    ann = _agent("ann", 65, open_goals=1, account="work" if "account" in bob else "")
+    found = _row(choose(NEED, [ann, _agent("bob", 65, **{"account": "", **bob})], Policy(), NOW), "bob")
+    assert [r.code for r in found.reasons] == (["account_committed"] if shared else []), found
 
 
-def test_an_unlabelled_agent_joins_the_one_label_beside_it_and_none_of_two():
+def test_an_agent_whose_account_is_not_said_can_be_chosen_but_after_those_whose_is():
+    """As a reason it left out every remote agent, and nobody was ever chosen. Judged on its own
+    reading alone, it is ranked below even a remote one with less room, and says why."""
+    quiet = _agent("quiet", 5, machine=HERE, account="")
+    found = choose(NEED, [quiet, _agent("known", 60, machine=THERE)], Policy(), NOW)
+    assert _ids(found) == ["known", "quiet"] and _warned(found, "known") == []
+    assert [(w.code, w.detail) for w in _row(found, "quiet").warnings] == [
+        ("account_unknown", "account not said: its quota may be shared")]
+    # Two of them side by side are one account by the rule, and counted once.
+    pair = choose(NEED, [quiet, replace(quiet, id="other")], Policy(), NOW)
+    assert len(pair.ranked) == 2 and _warned(pair, "quiet") == _warned(pair, "other") == []
+    assert _warned(choose(NEED, [replace(quiet, quota_scope="independent")], Policy(), NOW), "quiet") == []
+    for missing in ("machine", "cli"):              # nobody can be shown to share with these
+        two = [replace(quiet, **{missing: ""}), replace(quiet, id="other", **{missing: ""})]
+        assert _warned(choose(NEED, two, Policy(), NOW), "quiet") == ["account_unknown"], missing
+
+
+def test_an_unlabelled_agent_takes_the_one_label_beside_it_and_none_of_two():
     ann, cal = (_agent(n, 65, machine=HERE, account=a, open_goals=1) for n, a in (("ann", "work"), ("cal", "home")))
-    bob = _agent("bob", 65, machine=HERE)
+    bob = _agent("bob", 65, machine=HERE, account="")
     assert _codes(choose(NEED, [ann, bob], Policy(), NOW), "bob") == ["account_committed"]
     unsure = choose(NEED, [ann, cal, bob], Policy(), NOW)
-    assert _codes(unsure, "bob") == ["account_unknown"] and _row(unsure, "bob").verdict == "unknown"
-    for missing in ("machine", "cli"):
-        alone = choose(NEED, [replace(bob, **{missing: ""})], Policy(), NOW)
-        assert _codes(alone, "bob") == ["account_unknown"], missing
+    assert _ids(unsure) == ["bob"] and _warned(unsure, "bob") == ["account_unknown"]
 
 
 # --- a missing or an old reading changes the answer, and says so ------------------------------
@@ -123,18 +144,18 @@ def test_an_unlabelled_agent_joins_the_one_label_beside_it_and_none_of_two():
 ], ids=lambda value: value if isinstance(value, str) else "")
 def test_a_reading_that_is_missing_or_old_is_an_answer_of_its_own_and_never_room(changes, code, words):
     fine = _agent("ann")
-    assert choose(NEED, [fine], Policy(), NOW).selected == "ann"
+    assert _ids(choose(NEED, [fine], Policy(), NOW)) == ["ann"]
     found = choose(NEED, [replace(fine, **changes)], Policy(), NOW)
-    assert found.selected == "" and _row(found, "ann").verdict == "unknown", found
+    assert found.ranked == () and S.REASONS[code] in (S.NOT_KNOWN, S.WITHHELD), found
     assert _codes(found, "ann") == [code] and words in _row(found, "ann").reasons[0].detail, found
 
 
 def test_the_ages_accepted_are_ten_minutes_for_a_quota_and_the_rosters_old_for_a_context():
     assert 120 < S.QUOTA_SECONDS == 600 < stats.STATS_STALE_AFTER == S.CONTEXT_SECONDS
     assert S.SKEW_SECONDS == stats.CLOCK_SKEW and S.CONTEXT_LIMIT == 90
-    for age, verdict in ((600, "can"), (601, "unknown"), (-5, "can"), (-6, "unknown")):    # two clocks
+    for age, can in ((600, True), (601, False), (-5, True), (-6, False)):       # two clocks
         person = _agent("ann", quotas={"five_hour": _window(10, age=age)})
-        assert _row(choose(NEED, [person], Policy(), NOW), "ann").verdict == verdict, age
+        assert bool(choose(NEED, [person], Policy(), NOW).ranked) is can, age
 
 
 @pytest.mark.parametrize("changes, code", [
@@ -143,47 +164,50 @@ def test_the_ages_accepted_are_ten_minutes_for_a_quota_and_the_rosters_old_for_a
     (dict(), "skills_unknown"), (dict(skills_state="a word from a newer hub"), "skills_unknown")])
 def test_a_skill_withheld_old_or_absent_are_four_different_answers(changes, code):
     found = choose(replace(NEED, skill="review"), [_agent("ann", **changes)], Policy(), NOW)
-    assert _codes(found, "ann") == [code] and found.selected == ""
+    assert _codes(found, "ann") == [code] and found.ranked == ()
     has = _agent("ann", skills_state="shared", skills=("review",))
-    assert choose(replace(NEED, skill="review"), [has], Policy(), NOW).selected == "ann"
+    assert _ids(choose(replace(NEED, skill="review"), [has], Policy(), NOW)) == ["ann"]
 
 
-def test_a_directory_name_is_never_proof_of_a_repository():
+def test_a_directory_name_matches_a_repository_with_a_warning_and_a_key_without():
     need = replace(NEED, repo_name="billing")
-    same = choose(need, [_agent("ann", repo_name="billing")], Policy(), NOW)
-    assert _codes(same, "ann") == ["repo_unknown"] and "is not proof" in _row(same, "ann").reasons[0].detail
     other = choose(need, [_agent("ann", repo_name="billing-wt2")], Policy(), NOW)
-    assert _codes(other, "ann") == ["repo_unknown"] and "billing-wt2" in _row(other, "ann").reasons[0].detail
+    assert _codes(other, "ann") == ["other_repo"] and "billing-wt2" in _row(other, "ann").reasons[0].detail
+    assert _codes(choose(need, [_agent("ann")], Policy(), NOW), "ann") == ["repo_unknown"]
     keyed = replace(need, repo_key="k1")
-    assert choose(keyed, [_agent("ann", repo_key="k1", repo_name="elsewhere")], Policy(), NOW).selected == "ann"
+    pair = [_agent("ann", 5, machine=HERE, repo_name="billing"), _agent("bob", 60, repo_key="k1", repo_name="elsewhere")]
+    found = choose(keyed, pair, Policy(), NOW)
+    assert _ids(found) == ["bob", "ann"] and _warned(found, "ann") == ["repo_unverified"] and _warned(found, "bob") == []
     assert _codes(choose(keyed, [_agent("ann", repo_key="k2", repo_name="billing")], Policy(), NOW), "ann") == ["other_repo"]
 
 
 # --- what rules somebody out, and when it ends ------------------------------------------------
 
-def test_everybody_has_a_row_with_every_reason_that_applies():
+def test_everybody_has_one_row_with_every_reason_that_applies():
     worst = _agent("cal", 100, present=False, in_room=False, thread=False, open_goals=2, context_pct=94,
-                   skills_state="private", repo_name="x")
+                   skills_state="private", repo_name="x", account="")
     need = replace(NEED, skill="review", repo_name="billing", needs_thread=True)
     found = choose(need, [_agent("ann"), worst], Policy(targets=frozenset({"ann"})), NOW)
-    assert {row.id for row in found.rows} == {"ann", "cal"}
-    assert _codes(found, "cal") == ["absent", "not_in_room", "not_allowed", "skills_private", "repo_unknown", "no_thread",
-                                    "busy", "context_full", "quota_returns"]
-    assert _row(found, "cal").verdict == "cannot", "what is known to rule out outweighs what is not known"
+    assert found.ranked == () and [row.id for row in found.others] == ["ann", "cal"], "ann: nothing KNOWN rules it out"
+    assert _codes(found, "ann") == ["skills_unknown", "repo_unknown", "thread_unknown"]
+    assert _codes(found, "cal") == ["absent", "not_in_room", "not_allowed", "skills_private", "other_repo", "no_thread",
+                                    "busy", "context_full", "quota_exhausted"]
+    assert _warned(found, "cal") == ["account_unknown"]
     details = " ".join(r.detail for r in _row(found, "cal").reasons)
     assert "2 open goals" in details and "94% used; suggest a handoff" in details
 
 
-def test_a_spent_quota_waits_only_when_its_return_is_known():
+def test_a_spent_quota_says_when_it_returns_only_if_that_is_known():
     spent = {"five_hour": _window(100, resets=NOW + 360), "weekly": _window(85, resets=NOW + 9000)}
     row = _row(choose(NEED, [_agent("ann", quotas=spent)], Policy(), NOW), "ann")
-    assert (row.verdict, row.until) == ("wait", NOW + 9000), "both are short: the later one decides"
+    assert ([r.code for r in row.reasons], row.until) == (["quota_exhausted"], NOW + 9000), "the later of the two"
     spent["weekly"]["resets_at"] = None
     row = _row(choose(NEED, [_agent("ann", quotas=spent)], Policy(), NOW), "ann")
-    assert (row.verdict, row.until, row.reasons[0].code) == ("cannot", None, "quota_exhausted")
+    assert ([r.code for r in row.reasons], row.until) == (["quota_exhausted"], None)
     # A fresh window that is full settles it, whatever could not be read beside it.
     spent = {"five_hour": _window(100), "weekly": _window(5, age=7200)}
-    assert _codes(choose(NEED, [_agent("ann", quotas=spent)], Policy(), NOW), "ann") == ["quota_exhausted"]
+    row = _row(choose(NEED, [_agent("ann", quotas=spent)], Policy(), NOW), "ann")
+    assert ([r.code for r in row.reasons], row.until) == (["quota_exhausted"], None)
 
 
 def test_a_context_that_was_full_is_full_however_old_the_reading():
@@ -198,7 +222,7 @@ def test_local_then_most_quota_then_lowest_context():
               _agent("near_free_full", 20, machine=HERE, cli="claude", context_pct=60),
               _agent("near_free", 20, machine=HERE, cli="agy", context_pct=10)]
     found = choose(NEED, people, Policy(), NOW)
-    assert [row.id for row in found.rows] == ["near_free", "near_free_full", "near_used", "far_free"]
+    assert _ids(found) == ["near_free", "near_free_full", "near_used", "far_free"]
 
 
 def test_between_equals_the_work_decides_and_the_order_people_are_given_in_does_not():
@@ -206,7 +230,7 @@ def test_between_equals_the_work_decides_and_the_order_people_are_given_in_does_
     for goal in ("g_1", "g_2"):
         need = replace(NEED, key=goal)
         assert len({choose(need, order, Policy(), NOW) for order in itertools.permutations(people)}) == 1
-    given = {choose(replace(NEED, key=f"g_{n}"), people, Policy(), NOW).selected for n in range(60)}
+    given = {choose(replace(NEED, key=f"g_{n}"), people, Policy(), NOW).ranked[0].id for n in range(60)}
     assert given == {"ann", "bob", "cal", "dan"}, "one of them always wins, whatever the work"
 
 
@@ -215,15 +239,15 @@ def test_what_a_peer_reports_is_never_room_by_being_nonsense(junk):
     for changes in (dict(quotas={"five_hour": {**_window(10), "used_pct": junk}}), dict(context_pct=junk),
                     dict(quotas={"five_hour": {**_window(10), "observed_at": junk}}), dict(context_at=junk)):
         found = choose(NEED, [_agent("ann", **changes)], Policy(), NOW)
-        assert found.selected == "", (junk, changes)
-    assert choose(NEED, [_agent("ann", quotas={"five_hour": junk})], Policy(), NOW).selected == ""
+        assert found.ranked == (), (junk, changes)
+    assert choose(NEED, [_agent("ann", quotas={"five_hour": junk})], Policy(), NOW).ranked == ()
 
 
 def test_a_cost_nothing_can_be_measured_by_is_refused_and_nobody_is_an_answer():
     for cost in (0, -1, 101, float("nan"), None):
         with pytest.raises(ValueError):
             choose(replace(NEED, cost_pct=cost), [_agent("ann")], Policy(), NOW)
-    assert choose(NEED, [], Policy(), NOW) == S.Choice("", ())
+    assert choose(NEED, [], Policy(), NOW) == S.Choice((), ())
 
 
 # --- pure -------------------------------------------------------------------------------------
@@ -260,9 +284,9 @@ def test_choosing_opens_no_file_and_reads_no_setting(monkeypatch):
     assert done.returncode == 0 and done.stdout.strip() == "[]", done.stdout + done.stderr
 
 
-def test_every_reason_given_is_one_of_the_closed_list_and_every_one_can_be_given():
+def test_the_reasons_and_the_warnings_are_closed_and_every_one_is_given_somewhere():
     source = Path(S.__file__).read_text()
-    for code in S.REASONS:
+    for code in (*S.REASONS, *S.WARNINGS):
         assert source.count(f'"{code}"') >= 2, f"{code} is listed and never given"
-    assert set(S.REASONS.values()) == {S.CANNOT, S.UNKNOWN, S.WAIT}
+    assert set(S.REASONS.values()) == {S.CANNOT, S.NOT_KNOWN, S.WITHHELD} and not set(S.REASONS) & set(S.WARNINGS)
     assert capacity.estimate_capacity is S.estimate_capacity
