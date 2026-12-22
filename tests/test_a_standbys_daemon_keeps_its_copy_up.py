@@ -72,9 +72,13 @@ def test_a_round_under_way_does_not_hold_up_a_stop_nor_start_a_second(world, mon
         time.sleep(1.5)
         stopped.append(time.monotonic())
 
+    def ended():
+        stopped.append(time.monotonic())
+        go.set()
+
     try:
-        world.run(meanwhile)
-        assert time.monotonic() - stopped[0] < 5 and begun == [1]
+        world.run(meanwhile, ended=ended)
+        assert stopped[1] - stopped[0] < 5 and begun == [1]
     finally:
         go.set()
 

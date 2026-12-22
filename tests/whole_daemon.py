@@ -111,10 +111,12 @@ class World:
         if failed:
             raise failed[0]
 
-    def run(self, meanwhile, seconds=60):
+    def run(self, meanwhile, seconds=60, *, ended=lambda: None):
         """One life of the daemon: `meanwhile(daemon)` runs on a thread once the
         feed is open, and its return is the SIGTERM. `asyncio.run`, as the
-        process does it, so what is cut off at the end is cut off here."""
+        process does it, so what is cut off at the end is cut off here. `ended()`
+        is called once it has stopped and before what it left running is looked
+        for: a test that held a thread of its lets it go there."""
         failed = []
 
         async def life():
@@ -135,6 +137,7 @@ class World:
 
         with nothing_left_running():
             asyncio.run(life())
+            ended()
         if failed:
             raise failed[0]
 
