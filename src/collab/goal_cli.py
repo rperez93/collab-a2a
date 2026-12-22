@@ -185,6 +185,15 @@ def run(args: Any, profile: Any) -> int:
             elif action == "give":
                 goal = hub.goal(args.goal_id)
                 target, note = _target(hub, args.to, names)
+                # TO WHOEVER ALREADY HOLDS IT is not a handover, and it is not
+                # harmless: the hub commits it as a new revision, and a daemon
+                # that could not bind its thread for that one event typed the
+                # goal into the same thread a second time (review R7C-5). The
+                # daemon's own guard is the real protection; this is the door
+                # that should not have been open.
+                from .client.checkpoints import held
+                if held(goal) and goal.get("holder") == target["participant"]:
+                    raise _Said(f"{args.to} already holds {goal['id']}; nothing was sent")
                 notes.append(note)
                 # ONLY the holder and, at most, a reason: that is the shape
                 # the hub takes without a new request (`policy.py`, «a

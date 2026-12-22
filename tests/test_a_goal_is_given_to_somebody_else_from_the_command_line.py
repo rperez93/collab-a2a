@@ -148,3 +148,21 @@ def test_the_operation_sent_names_the_holder_and_nothing_else_of_the_goal(shared
     assert set(op["body"]) == {"goal_id", "reason"}
     assert op["target"]["participant"] == shared.people["cal"].id
     assert op["expected_revision"] == 1 and "intake" not in op
+
+
+def test_giving_a_goal_to_whoever_already_holds_it_sends_nothing(shared, capsys):
+    """Review R7C-5: the hub commits such a «handover» as a new revision, and a
+    daemon that could not bind its thread for that one event typed the goal
+    into the same thread again. It is not a handover; nothing is sent. After a
+    release the same name IS somebody new to give it to."""
+    g = shared.goal()
+    assert shared.run("ann", "give", g, "--to", "bob") == 1
+    assert "bob already holds" in _said(capsys) and shared.seen(g)["revision"] == 1
+    with shared.store._lock:
+        sent = shared.store._db.execute(
+            "SELECT COUNT(*) FROM operations WHERE kind='goal.revise'").fetchone()[0]
+    assert sent == 0
+    assert shared.run("bob", "release", g) == 0
+    _said(capsys)
+    assert shared.run("ann", "give", g, "--to", "bob") == 0, _said(capsys)
+    assert shared.seen(g)["revision"] == 2
