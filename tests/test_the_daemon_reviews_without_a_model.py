@@ -129,6 +129,25 @@ def test_a_goal_that_stopped_moving_is_found_and_a_promised_one_is_left_alone(wo
     world.run(meanwhile)
 
 
+def test_the_stalled_goal_a_hub_lists_last_is_found_behind_the_busy_ones(world, monkeypatch):
+    """The hub's page two goals long: nothing has happened to it for an hour, and
+    it was the one left out, behind a fresh «reviewed»."""
+    from collab.server import goals as listing
+    monkeypatch.setattr(listing, "MAX_LISTED", 2)
+
+    def meanwhile(daemon):
+        stalled, *busy = (world.goal(f"goal {n}") for n in range(5))
+        _quiet_for(world, stalled, 3600)
+        with world.store._lock:
+            world.store._db.execute("UPDATE goals SET updated_at=updated_at-3600 WHERE goal_id=?", (stalled,))
+            world.store._db.commit()
+        until(lambda: _found(daemon) == [("review.finding", stalled, "no_evidence")], "the stall found", 20)
+        until(lambda: daemon._review.whole, "a whole review", 20)
+        assert {stalled, *busy} <= set(daemon._review._goals)
+
+    world.run(meanwhile)
+
+
 def test_a_goal_its_holder_released_is_nobodys_and_a_finished_one_is_forgotten(world):
     def meanwhile(daemon):
         goal, done = world.goal("one"), world.goal("two")
@@ -307,6 +326,66 @@ def test_what_happens_while_a_goal_is_read_is_news_still(tmp_path, how):
     assert found.incomplete, "raised from a record known to be behind"
 
 
+def _pages(goals, size):
+    """A hub's `fetch` over these goals, `size` a page; and what it was asked."""
+    asked = []
+
+    def fetch(*after):
+        asked.append(after)
+        start = next((n + 1 for n, g in enumerate(goals) if g["id"] == after[1]), 0) if after else 0
+        page = goals[start:start + size]
+        more = start + size < len(goals)
+        return {"goals": page, "more": more, "next": {"at": 1.0, "id": page[-1]["id"]} if more else None}
+    return fetch, asked
+
+
+def test_a_list_cut_short_is_read_on_and_the_stalled_goal_is_found(tmp_path):
+    """The newest first, the one cut is the one nothing happens to (R10C-3)."""
+    wiring, snapshot = _wiring(tmp_path, *TWO)
+    goals = [_record(f"g_{n}", revision_at=4990.0, updated_at=4990.0) for n in range(9)] + [_record("g_stalled")]
+    fetch, asked = _pages(goals, 3)
+    wiring.read_list(fetch, lambda: 60.0, lambda: 0.0)
+    assert len(asked) == 4
+    found = wiring.run(snapshot, live=True, now=60.0, wall=5000.0)
+    assert [f.subject for f in found.findings] == ["g_stalled"] and wiring.whole
+
+
+@pytest.mark.parametrize("hub", ["an older one", "more than the pages", "the same page for ever"])
+def test_a_list_not_read_to_its_end_raises_what_it_has_and_reviews_nobody(tmp_path, hub):
+    wiring, snapshot = _wiring(tmp_path, *TWO)
+    goals = [_record(f"g_{n}") for n in range(30)]
+    fetch, asked = _pages(goals, 2)
+    if hub == "an older one":
+        answer = lambda *after: asked.append(after) or {"goals": goals[:2], "more": True}
+    elif hub == "the same page for ever":
+        answer = lambda *after: fetch()
+    else:
+        answer = fetch
+    wiring.read_list(answer, lambda: 60.0, lambda: 0.0)
+    assert len(asked) == {"an older one": 1, "more than the pages": review_wiring.PAGES}.get(hub, 2)
+    found = wiring.run(snapshot, live=True, now=60.0, wall=5000.0)
+    assert found.findings and not found.incomplete, "what it does see is still raised"
+    assert wiring.reviewed_at is None and wiring.figures(60.0, 5000.0, 0)["complete"] is False
+
+
+def test_a_thousand_open_goals_cost_a_pass_a_few_milliseconds(tmp_path):
+    """And two megabytes. Every one of them quiet, and all of them ours."""
+    import tracemalloc
+    wiring, snapshot = _wiring(tmp_path, *TWO)
+    fetch, _ = _pages([{**_record(f"g_{n}"), "revision_at": 4990.0} for n in range(review_wiring.MAX_GOALS)], 200)
+    tracemalloc.start()
+    wiring.read_list(fetch, lambda: 60.0, lambda: 0.0)
+    held = tracemalloc.get_traced_memory()[0] / 1024 / 1024
+    tracemalloc.stop()
+    spent = []
+    for n in range(5):
+        wiring.run(snapshot, live=True, now=60.0 + n, wall=5000.0)
+        spent.append(wiring.cpu * 1000)
+    print(f"\n{held:.1f} MiB held, {min(spent):.1f} ms a pass")
+    assert len(wiring._goals) == 1000 and wiring.whole
+    assert held < 4 and min(spent) < 40
+
+
 @pytest.mark.parametrize("fails", [False, True])
 @pytest.mark.parametrize("how", ["one goal", "the list"])
 def test_a_pass_during_the_read_does_not_judge_the_record_it_replaces(tmp_path, how, fails):
@@ -478,8 +557,8 @@ def test_what_is_kept_of_threads_and_goals_is_bounded(tmp_path, monkeypatch):
         wiring.note(_say(n, "p_bob", "y" * 5000, thread=f"t{n % 700}"))
         wiring.note(_op("goal.set", f"g_{n}"))
     assert len(wiring._moved) == review_wiring.MAX_GOALS
-    _list(wiring, *(_record(f"g_{n}") for n in range(300)), at=1.0)
-    assert len(wiring._goals) == review_wiring.MAX_GOALS
+    _list(wiring, *(_record(f"g_{n}") for n in range(1300)), at=1.0)
+    assert len(wiring._goals) == review_wiring.MAX_GOALS and wiring._cut
     kept = sum(len(m["text"]) for t in wiring._threads.values() for m in t.messages)
     assert kept == wiring._chars <= 50_000
 

@@ -4238,9 +4238,9 @@ class Daemon:
                         raise NotNow(refused.code) from None      # rate_limited, a policy
                 review = self._review
                 if review.list_due(time.monotonic()):
-                    review.read_list(lambda: hub._bounded_get(
-                        f"{EXT_PREFIX}/goals", params={}, maximum=self.REVIEW_LIST_MAX, label="goals"),
-                        time.monotonic, time.time)
+                    review.read_list(lambda *after: hub._bounded_get(
+                        f"{EXT_PREFIX}/goals", params=dict(zip(("after_at", "after_id"), after)),
+                        maximum=self.REVIEW_LIST_MAX, label="goals"), time.monotonic, time.time)
                 review.read(review.to_read(time.monotonic()), fetch, time.monotonic,
                             (OpRefused, AnswerTooLarge, MalformedAnswer))
 

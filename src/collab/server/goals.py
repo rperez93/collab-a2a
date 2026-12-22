@@ -678,34 +678,44 @@ MAX_LISTED = 200
 MAX_LIST_BYTES = 1024 * 1024
 
 
-def listed(store, viewer_id: str) -> dict[str, Any]:
+def listed(store, viewer_id: str, after: tuple[float, str] | None = None) -> dict[str, Any]:
     """The goals this viewer may read that have not ended, newest first, each
     as `read` serves it – and by `read`, so there is one rule for who may.
 
     A reviewer has to be able to ask what there is to review: a goal that has
-    produced no event on its own feed was one it could not learn of."""
+    produced no event on its own feed was one it could not learn of.
+
+    CUT, IT SAYS WHERE TO GO ON (`next`, given back as `after`). The newest
+    first, what a cut leaves out is the goals nothing has happened to for
+    longest – the stalled ones, which are what a reviewer is looking for
+    (review R10C-3). One that moves between two pages is on neither, and is
+    news on the reader's feed."""
     import time as _time
 
     from .memory import catch_up
     catch_up(store)
     with store._lock:
-        ids = [r[0] for r in store._db.execute(
-            "SELECT goal_id FROM goals WHERE state IN ('active','reported')"
-            " ORDER BY updated_at DESC, goal_id LIMIT ?", (MAX_LISTED + 1,))]
-    more, found, size = len(ids) > MAX_LISTED, [], 0
+        ids = [(r[0], r[1]) for r in store._db.execute(
+            "SELECT goal_id, updated_at FROM goals WHERE state IN ('active','reported')"
+            + (" AND (updated_at<? OR (updated_at=? AND goal_id>?))" if after else "")
+            + " ORDER BY updated_at DESC, goal_id LIMIT ?",
+            (*((after[0], after[0], after[1]) if after else ()), MAX_LISTED + 1))]
+    more, found, size, seen = len(ids) > MAX_LISTED, [], 0, None
     kept_aside = proposals_for(store, viewer_id)
-    for goal_id in ids[:MAX_LISTED]:
+    for goal_id, moved_at in ids[:MAX_LISTED]:
         # The lock is taken per goal: a long list must not hold up live
         # delivery. So one may have ended since the ids were read.
         goal = read(store, goal_id, viewer_id, caught_up=True, kept_aside=kept_aside)
         if goal is None or goal["state"] not in ("active", "reported"):
+            seen = {"at": moved_at, "id": goal_id}
             continue
         size += len(encode(goal))
         if found and size > MAX_LIST_BYTES:
             more = True
             break
         found.append(goal)
-    return {"goals": found, "more": more, "served_at": _time.time()}
+        seen = {"at": moved_at, "id": goal_id}
+    return {"goals": found, "more": more, "next": seen if more else None, "served_at": _time.time()}
 
 
 def read(store, goal_id: str, viewer_id: str, *, caught_up: bool = False,

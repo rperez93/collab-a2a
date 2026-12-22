@@ -34,8 +34,12 @@ from ..rendezvous import lowest
 from . import capabilities, checkpoints, debate, review_loop
 from .followup import Person
 
-#: Goals kept on record: as many as the hub's list answers with.
-MAX_GOALS = 200
+#: Pages of the hub's list read at a time, and goals kept on record: as many as
+#: they hold. A page is 200 goals or 1 MiB. Beyond them the pass still raises what
+#: it sees, and does not call itself a review. What a pass and the memory cost at
+#: a thousand is in the test.
+PAGES = 5
+MAX_GOALS = 1000
 
 #: Single goals read a minute, between two lists. The hub allows a participant 60
 #: reads, and `collab goal` spends from the same count: a third leaves the
@@ -105,6 +109,7 @@ class ReviewWiring:
         self._threads: "OrderedDict[str, _Thread]" = OrderedDict()
         self._chars = 0
         self._left = 0
+        self._cut = False               # more goals are open than were read
         self._reads: deque = deque(maxlen=READS_PER_MINUTE)
         self._members: tuple = ()
         #: Participants the hub said were removed, as the last view had them.
@@ -299,18 +304,28 @@ class ReviewWiring:
         with self._lock:
             return list(reversed(self._moved))[:READS_PER_MINUTE - len(self._reads)]
 
-    def read_list(self, fetch: Callable[[], dict[str, Any]], now: Callable[[], float],
+    def read_list(self, fetch: Callable[..., dict[str, Any]], now: Callable[[], float],
                   wall: Callable[[], float]) -> None:
-        """Every open goal, in one answer; a goal not in it has ended or is not
-        ours to read. What happens to one while the list is on its way is
-        news still. Blocking: a thread."""
+        """Every open goal; one that is in no page has ended or is not ours to
+        read. `fetch()` answers the first page and `fetch(at, id)` the one after
+        those. What happens to a goal while the list is on its way is news
+        still. Blocking: a thread."""
         with self._lock:
             before, self._moved = self._moved, OrderedDict()
             self._reading.update(before)
         try:
-            answer = fetch()
-            goals = {g["id"]: _kept(g) for g in answer["goals"]
-                     if isinstance(g, dict) and isinstance(g.get("id"), str)}
+            goals: dict[str, dict[str, Any]] = {}
+            after: tuple = ()
+            for _ in range(PAGES):
+                answer, had = fetch(*after), len(goals)
+                goals.update((g["id"], _kept(g)) for g in answer["goals"]
+                             if isinstance(g, dict) and isinstance(g.get("id"), str))
+                cut, onward = answer.get("more") is True, answer.get("next")
+                # A HUB THAT CUTS AND DOES NOT SAY WHERE is an older one; one whose
+                # next page brings nothing new would be asked for ever.
+                if not cut or not isinstance(onward, dict) or (after and len(goals) == had):
+                    break
+                after = (onward.get("at"), onward.get("id"))
         except BaseException:
             with self._lock:
                 self._moved = OrderedDict([*before.items(), *self._moved.items()])
@@ -319,6 +334,7 @@ class ReviewWiring:
         self.note_clock({}, {"server_time": answer.get("served_at")}, wall())
         with self._lock:
             self._goals, self._listed_at = dict(list(goals.items())[:MAX_GOALS]), now()
+            self._cut = cut or len(goals) > MAX_GOALS
             self._reading.difference_update(before)
 
     def read(self, goal_ids: list[str], fetch: Callable[[str], dict[str, Any]], now: Callable[[], float],
@@ -449,9 +465,10 @@ class ReviewWiring:
                                      at - (debate._when(last) or 0.0) >= debate.UNANSWERED_AFTER)
         self.looked = frozenset(review_loop.thread_subject(label) for label in looked)
         self.last, self.passes, self.began = found, self.passes + 1, here
-        # REVIEWED IS ALL OF IT: a pass that left threads for the next one raised
-        # what it saw, and is not when anybody was last reviewed.
-        self.whole = not found.incomplete and not self._left
+        # REVIEWED IS ALL OF IT: a pass that left threads for the next one, or
+        # goals the hub did not list, raised what it saw, and is not when anybody
+        # was last reviewed.
+        self.whole = not found.incomplete and not self._left and not self._cut
         if self.whole:
             self.reviewed_at = at
         self.cpu = time.thread_time() - spent

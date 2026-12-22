@@ -107,6 +107,31 @@ def test_a_long_list_is_cut_and_says_so(world, monkeypatch):
     assert len(answer["goals"]) == 1 and answer["more"] is True, "never an empty answer that says «more»"
 
 
+def test_a_cut_list_is_read_to_its_end_by_its_own_next(world, monkeypatch):
+    """Newest first, a cut leaves out the goals nothing happens to: the stalled
+    ones. The times are made equal, so that the id has to decide too."""
+    made = {world.goal("bob", f"goal {n}") for n in range(7)}
+    with world.store._lock:
+        world.store._db.execute("UPDATE goals SET updated_at=1000.5 WHERE goal_id IN (SELECT goal_id FROM goals LIMIT 5)")
+        world.store._db.commit()
+    for name, value in (("MAX_LISTED", 2), ("MAX_LIST_BYTES", 10)):
+        monkeypatch.setattr(goals, name, value)
+        seen, path = [], "/goals"
+        while path:
+            answer = world.get("cal", path)
+            seen += [g["id"] for g in answer["goals"]]
+            onward = answer["next"]
+            assert (onward is not None) is answer["more"]
+            path = onward and f"/goals?after_at={onward['at']!r}&after_id={onward['id']}"
+        assert sorted(seen) == sorted(made), name
+
+
+@pytest.mark.parametrize("at", ["x", "nan", "inf", ""])
+def test_a_place_the_hub_did_not_give_is_refused(world, at):
+    r = world.client.get(f"{V1}/goals?after_at={at}&after_id=g_1", headers=_h(world.people["cal"]["token"]))
+    assert r.status_code == 400 and "invalid_cursor" in r.text
+
+
 def test_two_hundred_goals_are_a_read_a_review_pass_can_afford(world):
     """Measured 2026-12-21: 20 ms of CPU for 200 goals, taken a goal at a time
     under the store's lock."""

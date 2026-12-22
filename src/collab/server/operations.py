@@ -41,6 +41,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
 import time
 from typing import Any
 
@@ -453,13 +454,22 @@ def install(app, hub, store, session_id: str, require) -> None:
 
     @app.get(f"{EXT_PREFIX}/goals", tags=["collab"])
     async def list_goals(request: Request) -> dict[str, Any]:
-        """The goals this reader may read that have not ended, newest first."""
+        """The goals this reader may read that have not ended, newest first;
+        with `after_at` and `after_id`, those behind them."""
         user = require(request)
         if not goal_reads.allow(user.id):
             wait = goal_reads.retry_after(user.id) or 60
             raise Refused(429, "rate_limited", f"ask again in {wait} s", retry_after=wait)
         from . import goals
-        return await asyncio.to_thread(goals.listed, store, user.id)
+        at, after = request.query_params.get("after_at"), None
+        if at is not None:
+            try:
+                after = (float(at), str(request.query_params.get("after_id") or "")[:64])
+            except ValueError:
+                after = (math.nan, "")
+            if not math.isfinite(after[0]):
+                raise Refused(400, "invalid_cursor", "after_at and after_id are a list's own `next`")
+        return await asyncio.to_thread(goals.listed, store, user.id, after)
 
     @app.get(f"{EXT_PREFIX}/goals/{{goal_id}}", tags=["collab"])
     async def read_goal(request: Request, goal_id: str) -> dict[str, Any]:
