@@ -474,10 +474,13 @@ def _overruled(db: sqlite3.Connection, row: sqlite3.Row, held: sqlite3.Row) -> d
     moment ago, whose report is still on its way, goes through here, and then two agents have read it. The first
     is told that it moved (`followup_notices.MOVED`).
 
+    NOR ONE THAT ITS HOLDER HAS CUT INTO PARTS, which is something done about it, whatever its stage: the parts went
+    on, and somebody else had a whole that they did not cut (review R25-7).
+
     NOR ONE THAT IS REPORTED: a report with no word before it leaves the stage empty, and the finished work went
     unverified while somebody began it again. `blocked` and `uncertain` are begun (`STARTED`): a blocked one goes on
     when it is answered, and nobody can say that an uncertain one is not being worked on."""
-    if row["state"] != "active" or row["stage"] in STARTED or db.execute(
+    if row["state"] != "active" or row["stage"] in STARTED or goal_parts.cut_by(db, row["goal_id"], held["assignee_id"]) or db.execute(
             "SELECT 1 FROM goal_chosen WHERE goal_id=? AND generation=?", (row["goal_id"], held["generation"])).fetchone() is None:
         return None
     return {"holder": held["assignee_id"], "generation": int(held["generation"])}

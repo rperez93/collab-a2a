@@ -252,6 +252,17 @@ def test_a_goal_begun_or_reported_is_not_taken_from_whom_a_daemon_chose(goals, s
     assert (goals.seen(goal)["revision"], goals.seen(goal)["assignment"]["assignee"]) == (2, cal)
 
 
+def test_a_goal_that_its_chosen_holder_cut_into_parts_is_not_taken_from_it(goals):
+    """Its parts went on, and somebody else had a whole that they did not cut (review R25-7)."""
+    goal = goals.released()
+    goals.choose(goal)
+    parts = [{"part": k, "objective": k, "acceptance": ["c"], "to": goals.team["ann"]["id"]} for k in ("a", "b")]
+    goals.send("cal", "goal.split", {"goal_id": goal, "parts": parts}, expected_revision=2)
+    assert goals.seen(goal)["stage"] == "" and goals.revise(goal, 2, 409, to="bob")["code"] == "not_released"
+    goals.send("cal", "goal.release", {"goal_id": goal, "revision": 2})
+    assert goals.revise(goal, 2, to="bob")["result"] == "committed", "its holder may always let it go"
+
+
 def test_whoever_let_a_goal_go_may_take_it_back_from_whom_a_daemon_chose_as_it_could_before(goals):
     """The page says «any member», and not «a person»: the hub cannot tell them apart (review R23-7)."""
     before, after = goals.released(), goals.released()
