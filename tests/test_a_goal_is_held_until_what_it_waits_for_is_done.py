@@ -1,0 +1,203 @@
+"""The holder's side of a goal that waits (R3.12 C), with whole daemons on a real hub.
+
+The hub says what a goal waits for (test_a_goal_says_what_it_waits_for); the holder's daemon
+types nothing meanwhile, and types it once when it is over. By the clock and the stand-in panes
+of test_a_request_asks_one_question_and_wakes_nobody_while_it_waits.
+"""
+from __future__ import annotations
+
+import json
+from types import SimpleNamespace
+
+import pytest
+
+from collab import goal_cli, intake_cli
+from collab.client import daemon as d, goal_delivery, intake, panels
+from collab.client.hub_client import HubClient, HubError, OpRefused
+from collab.protocol import Envelope
+from test_a_request_asks_one_question_and_wakes_nobody_while_it_waits import here_only, team  # noqa: F401
+
+
+@pytest.fixture(autouse=True)
+def wired(monkeypatch):
+    """THE LINES FOR client/daemon.py, until they are in it: before a pending goal is typed,
+    `Waits.why(row)`; and `look_again()` for each event about a goal."""
+    if hasattr(d.Daemon, "_goal_waits"):
+        return
+    held, pending = {}, goal_delivery.Deliveries.pending
+    deliver, note = d.Daemon._maybe_deliver_goal, d.Daemon._note_goal
+
+    def of(daemon):
+        return daemon.__dict__.setdefault("_waits_here", goal_delivery.Waits(daemon.profile))
+
+    async def maybe_deliver(daemon):
+        box = goal_delivery.Deliveries(daemon.profile.dir)
+        if box.path.exists():
+            rows = await d.asyncio.to_thread(pending, box)
+            held[str(box.path)] = {(r["goal_id"], r["revision"]) for r in rows if await d.asyncio.to_thread(of(daemon).why, r)}
+        return await deliver(daemon)
+
+    def noted(daemon, env, outcome=None):
+        if env.kind == "op":
+            of(daemon).look_again()
+        return note(daemon, env, outcome)
+    monkeypatch.setattr(goal_delivery.Deliveries, "pending", lambda box: [
+        r for r in pending(box) if (r["goal_id"], r["revision"]) not in held.get(str(box.path), ())])
+    monkeypatch.setattr(d.Daemon, "_maybe_deliver_goal", maybe_deliver)
+    monkeypatch.setattr(d.Daemon, "_note_goal", noted)
+
+
+def goal(team, to, objective, *after, capsys=None):  # noqa: F811
+    """As ann asks and hal settles and commits it, by what their commands run."""
+    hal = team.profiles["hal"]
+    made = intake.create(team.profiles["ann"], f"please {objective}", to=team.people["hal"].id)["id"]
+    intake.claim(hal, made)
+    assert intake_cli.run(SimpleNamespace(intake_action="ready", id=made, objective=objective, check=["c"], after=list(after)), hal) == 0
+    assert goal_cli.run(SimpleNamespace(goal_action="set", intake=made, to=to, json=False), hal) == 0
+    return team.goals(made)[0][0]
+
+
+def report(team, who, goal_id):  # noqa: F811
+    team.op(who, "goal.complete", {"goal_id": goal_id, "revision": 1, "evidence": [{"id": f"e-{goal_id}", "kind": "commit", "sha": "abc1234"}]})
+
+
+def said(capsys):
+    got = capsys.readouterr()
+    return " ".join((got.out + got.err).split())
+
+
+@here_only
+def test_a_goal_that_depends_on_another_is_handed_over_when_that_is_verified_and_once(team, capsys):  # noqa: F811
+    kept = {}
+
+    def first(daemons):
+        kept["a"] = a = goal(team, "bob", "do A")
+        capsys.readouterr()
+        kept["b"] = b = goal(team, "hal", "do B", a)
+        assert f"held until {a} is verified" in said(capsys)
+        goal_cli.run(SimpleNamespace(goal_action="show", goal_id=b), team.profiles["ann"])
+        assert f"held until {a} is verified" in said(capsys)
+        team.until(lambda: team.lines("bob", "do A"), "the first goal before its holder")
+        report(team, "bob", a)
+        team.pass_time(daemons, 7_200, 60)
+        assert team.lines("hal", "do B") == [], "handed over while held"
+        assert not any(team.lines(n, f"Collab question about goal {b}") for n in ("ann", "hal", "bob")), "asked about while held"
+        [row] = goal_delivery.figures(team.profiles["hal"])["waiting"]
+        assert (row["goal_id"], row["for"]) == (b, [{"goal": a, "why": "dependency"}])
+
+    def after_a_restart(daemons):
+        team.pass_time(daemons, 600, 30)
+        assert team.lines("hal", "do B") == []
+        team.op("hal", "goal.verify", {"goal_id": kept["a"], "revision": 1, "result": "verified"})
+        before = team.clock.time()
+        team.until(lambda: team.lines("hal", "do B"), "the goal that waited")
+        assert team.clock.time() - before < goal_delivery.Waits.AGAIN + 30, "not at the moment, but at the next look"
+        team.pass_time(daemons, 600, 30)
+
+    team.live_with(first, 200)
+    team.live_with(after_a_restart, 200)
+    assert len(team.lines("hal", "do B")) == 1 and goal_delivery.figures(team.profiles["hal"])["waiting"] == []
+
+
+@here_only
+def test_an_agents_second_goal_comes_when_it_has_reported_the_first(team, capsys):  # noqa: F811
+    def life(daemons):
+        a = goal(team, "bob", "do A")
+        capsys.readouterr()
+        goal(team, "bob", "do B")
+        assert f"held: bob has {a} open" in said(capsys)
+        goal(team, "ann", "do C")
+        assert "held" not in said(capsys)
+        team.until(lambda: team.lines("bob", "do A") and team.lines("ann", "do C"), "both first goals")
+        team.pass_time(daemons, 900, 30)
+        assert team.lines("bob", "do B") == []
+        report(team, "bob", a)
+        team.until(lambda: team.lines("bob", "do B"), "the second, on the report of the first")
+        # REJECTED NOW, it has two for a while, and neither is typed again.
+        team.op("hal", "goal.verify", {"goal_id": a, "revision": 1, "result": "rejected"})
+        team.pass_time(daemons, 600, 30)
+        assert len(team.lines("bob", "do A")) == len(team.lines("bob", "do B")) == 1
+
+    team.live_with(life, 300)
+
+
+@here_only
+def test_whoever_set_it_is_told_once_that_what_it_waits_for_was_cancelled(team):  # noqa: F811
+    kept = {}
+
+    def life(daemons):
+        kept["a"] = a = goal(team, "bob", "do A")
+        kept["b"] = goal(team, "ann", "do B", a)
+        team.op("bob", "goal.cancel", {"goal_id": a}, expected_revision=1)
+        team.until(lambda: team.lines("hal", "Collab check: "), "the news before who set the goal")
+        team.pass_time(daemons, 7_200, 60)
+        assert team.lines("ann", f"Collab goal {kept['b']}") == [], "let go though what it needed was not done"
+
+    team.live_with(life, 300)
+    team.live_with(team.quiet)
+    [line] = team.lines("hal", "Collab check: ")
+    assert f"bob cancelled goal {kept['a']}, and goal {kept['b']}, which you set, waits for it" in line and "stays held" in line
+    assert team.lines("ann", "Collab check: ") == team.lines("bob", "Collab check: ") == []
+
+
+# --- piece by piece -----------------------------------------------------------------------------
+
+def test_only_a_goal_that_was_held_is_asked_about_and_with_no_answer_it_goes_on_waiting(tmp_path, monkeypatch):
+    asked, answer = [], {}
+
+    def record(profile, goal_id):
+        asked.append(goal_id)
+        if isinstance(answer.get("is"), Exception):
+            raise answer["is"]
+        return answer["is"]
+    monkeypatch.setattr(goal_delivery, "_record", record)
+    clock = SimpleNamespace(now=1000.0)
+    monkeypatch.setattr(goal_delivery, "time", SimpleNamespace(time=lambda: clock.now))
+    box, waits = goal_delivery.Deliveries(tmp_path), goal_delivery.Waits(SimpleNamespace(dir=tmp_path))
+    for n, kept in enumerate((None, [{"goal": "g_a", "why": "dependency"}])):
+        box.note(goal_id=f"g_{n}", revision=1, handle="h", generation=1, seq=n + 1, issuer="p", intake={}, objective="o", checks=[], waits=kept)
+    free, held = box.pending()
+    assert waits.why(free) == "" and asked == []
+    answer["is"] = HubError("away")
+    assert "did not say" in waits.why(held) and len(asked) == 1
+    assert waits.why(held) and len(asked) == 1, "asked at every beat"
+    clock.now += waits.AGAIN + 1
+    answer["is"] = {"revision": 1, "waits_for": [{"goal": "g_a", "why": "dependency"}, {"goal": "\x1b[2J", "why": "dependency"}, 7]}
+    assert waits.why(held) == "goal g_1 waits until g_a is verified" and len(asked) == 2
+    waits.look_again()
+    answer["is"] = {"revision": 1, "waits_for": []}
+    assert waits.why(held) == "" and "waits" not in json.loads(box.get("g_1", 1)["brief"])
+    for over in (OpRefused(404, "unknown_goal"), {"revision": 2, "waits_for": [{"goal": "g_a", "why": "dependency"}]}):
+        waits.look_again()
+        answer["is"] = over
+        assert waits.why(held) == "", "a goal that is over, or was changed, held for what no longer concerns it"
+
+
+def _event(seq, kind, goal_id, **outcome):
+    return Envelope(kind="op", sender="hal", sender_id="p_hal", seq=seq, body={
+        "op": {"kind": kind, "body": {"goal_id": goal_id}}, "issuer": "p_hal", "outcome": {"goal_id": goal_id, **outcome}})
+
+
+def test_past_the_policys_numbers_every_dashboard_says_so_until_it_is_dealt_with():
+    over, within = {"times": 2, "allowed": 1}, {"times": 1, "allowed": 1}
+
+    def shown(*events):
+        ctx = panels.Context(snapshot={}, events=list(events), me_id="p_x", me_name="x", now=0.0)
+        return [text for text, _ in panels.render("needs_you", ctx, 200, 10) if "policy allows" in text]
+    rejected = _event(1, "goal.verify", "g_1", result="rejected", sent_back=over)
+    assert shown(_event(1, "goal.verify", "g_1", result="rejected", sent_back=within)) == []
+    [line] = shown(rejected)
+    assert "goal g_1: sent back 2×, the policy allows 1" in line and "collab goal show g_1" in line
+    assert "given on 3×" in shown(_event(2, "goal.revise", "g_1", result="committed", reassigned={"times": 3, "allowed": 2}))[0]
+    for end in (_event(3, "goal.verify", "g_1", result="verified"), _event(3, "goal.cancel", "g_1", result="cancelled"),
+                _event(3, "goal.revise", "g_1", result="committed")):
+        assert shown(rejected, end) == []
+    assert shown(rejected, _event(3, "goal.progress", "g_1", result="noted")) == [line]
+    assert shown(_event(1, "goal.verify", "g_1", result="rejected", sent_back={"times": "2", "allowed": 1})) == []
+
+
+def test_the_holders_person_sees_the_queue():
+    held = {"waiting": [{"goal_id": "g_2", "revision": 1, "for": [{"goal": "g_1", "why": "holder_busy"}]}, {"goal_id": "g_3", "for": "x"}, 7]}
+    ctx = panels.Context(snapshot={}, events=[], me_id="p_x", me_name="x", now=0.0, held_goals=held)
+    assert [t for t, _ in panels.render("health", ctx, 200, 30) if "g_2" in t or "g_3" in t] == [
+        "goal g_2 waits until g_1 is reported, released or cancelled"]

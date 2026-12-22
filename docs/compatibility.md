@@ -20,6 +20,11 @@ Versions before 2.0.0 are refused by both sides ([v2](v2.md)).
 | After it, at another address | does not follow; needs the new host's link | the same |
 | Coming by that link | under another name: these versions cannot prove who it was, so its tasks and direct messages stay with the old name | as itself |
 
+A goal can be held – by one it depends on, or because its holder has another open – and it is the
+holder's own daemon that holds it. No released version is given goals, so none of them hands a
+held one over. A daemon built from this branch before that was added does: it does not ask, and
+types the goal at once.
+
 `collab handoff` names, before its approval window, the members who will need a
 fresh link; every older client is among them. The new host's `collab url` names
 the session in its link after a handoff, which is how 2.2.0 and later recognise

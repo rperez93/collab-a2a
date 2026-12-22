@@ -259,7 +259,7 @@ class Deliveries:
              issuer: str, intake: dict[str, Any], objective: str, checks: list[str],
              state: str = "pending", fetch: bool = False, confirm: bool = False,
              unbound: bool = False, reassigned: bool = False, reason: str = "",
-             op_id: str = "") -> bool:
+             op_id: str = "", waits: list[dict[str, str]] | None = None) -> bool:
         """A goal for us arrived. True if it is new. A later revision of the
         same goal supersedes an earlier one that was never typed.
 
@@ -267,6 +267,8 @@ class Deliveries:
         (`settle_unbound`). A mark in the brief, like the two below, and not a
         state of its own: the goal IS pending, and everything that cancels,
         supersedes, salvages or counts a pending goal must do so to this one.
+
+        `waits`: what the hub said it waits for (`Waits`).
 
         `reassigned`: it came without the request it was settled from, which
         `resolve_brief` reads from the hub's record with the brief.
@@ -279,7 +281,8 @@ class Deliveries:
                             **({"fetch": True} if fetch else {}),
                             **({"confirm": True} if confirm else {}),
                             **({"unbound": True} if unbound else {}),
-                            **({"reassigned": True} if reassigned else {})})
+                            **({"reassigned": True} if reassigned else {}),
+                            **({"waits": waits} if waits else {})})
         now = time.time()
         with self._db() as db:
             if not confirm and db.execute("DELETE FROM let_go WHERE goal_id=?",
@@ -396,6 +399,20 @@ class Deliveries:
             if not row["handle"]:
                 db.execute("UPDATE goals SET handle=?, generation=? WHERE goal_id=? AND revision=?",
                            (binding["handle"], binding["generation"], goal_id, revision))
+
+    def waits(self, goal_id: str, revision: int, found: list[dict[str, str]]) -> None:
+        """What it waits for now, by the hub; nothing: it may be typed."""
+        with self._db() as db:
+            row = db.execute("SELECT brief FROM goals WHERE goal_id=? AND revision=? AND state='pending'",
+                             (goal_id, revision)).fetchone()
+            if row is None:
+                return
+            brief = json.loads(row["brief"])
+            if brief.get("waits") == found:
+                return
+            brief.pop("waits", None)
+            db.execute("UPDATE goals SET brief=? WHERE goal_id=? AND revision=?",
+                       (json.dumps({**brief, **({"waits": found} if found else {})}), goal_id, revision))
 
     def set_brief(self, goal_id: str, revision: int, objective: str, checks: list[str],
                   intake: str, *, reassigned: bool = False) -> None:
@@ -1024,13 +1041,80 @@ def _apply_event(profile: Any, env: Any, outcome: Any = None) -> bool | str:
                      intake=intake, objective=str(goal.get("objective") or ""),
                      checks=[str(c) for c in goal.get("acceptance") or []],
                      fetch=bool(goal.get("fetch")), confirm=confirm, unbound=bound is None,
-                     reassigned=reassigned,
+                     reassigned=reassigned, waits=waiting_for(result),
                      op_id=str(op.get("op_id") or ""))
     if not noted:
         return False
     # «to_confirm» is acknowledged by `resolve_brief`, once the hub's record
     # has said the goal is held here; «stored», now.
     return "to_confirm" if confirm else "stored"
+
+
+def waiting_for(said: Any) -> list[dict[str, str]]:
+    """The hub's `waits_for`, of a goal's record or of an answer, held to its shape: ids and closed words."""
+    from .followup import _ID
+    found = said.get("waits_for") if isinstance(said, dict) else None
+    return [{"goal": w["goal"], "why": w["why"]} for w in (found if isinstance(found, list) else [])
+            if isinstance(w, dict) and w.get("why") in ("dependency", "holder_busy")
+            and isinstance(w.get("goal"), str) and _ID.match(w["goal"])][:8]
+
+
+def said_of_waiting(goal_id: str, waits: list[dict[str, str]]) -> str:
+    """For this holder: its own open goal, or the goal that one depends on."""
+    named = ", ".join(w["goal"] for w in waits)
+    return (f"goal {goal_id} waits until {named} is reported, released or cancelled" if waits[0]["why"] == "holder_busy"
+            else f"goal {goal_id} waits until {named} is verified")
+
+
+def _record(profile: Any, goal_id: str) -> dict[str, Any]:
+    from ..routes import options
+    from .hub_client import HubClient
+    with HubClient(profile.url, profile.token, session=getattr(profile, "session_id", ""),
+                   state_dir=getattr(profile, "dir", None), **options(profile)) as hub:
+        return hub.goal(goal_id)
+
+
+class Waits:
+    """Whether a goal that the hub said is HELD may be typed now (R3.12).
+
+    ONLY SUCH A GOAL IS ASKED ABOUT: one that waited for nothing when it was committed costs no
+    request, and is typed as it always was, hub or no hub. One that did is asked about again when
+    something was done about any goal (`look_again`), and every `AGAIN` seconds all the same. With
+    no answer it goes on waiting: it was held for a reason, and nothing says that it is over."""
+
+    AGAIN = 30.0
+
+    def __init__(self, profile: Any) -> None:
+        self.profile = profile
+        self._asked: dict[tuple[str, int], tuple[float, str]] = {}
+
+    def look_again(self) -> None:
+        self._asked = {}
+
+    def why(self, row: dict[str, Any]) -> str:
+        """Why it is not to be typed yet; "" when it may be. Blocking: a thread."""
+        from .hub_client import HubError, OpRefused
+        if not json.loads(row["brief"]).get("waits"):
+            return ""
+        goal_id, revision = row["goal_id"], int(row["revision"])
+        until, said = self._asked.get((goal_id, revision), (0.0, ""))
+        if 0 < until - time.time() <= self.AGAIN:
+            return said
+        try:
+            record = _record(self.profile, goal_id)
+        except OpRefused as exc:
+            if exc.status == 404 and exc.code == "unknown_goal":
+                return ""                   # over, or not ours: what reads it next says so
+            said = f"goal {goal_id} waits: the hub did not say whether it still has to"
+        except HubError:
+            said = f"goal {goal_id} waits: the hub did not say whether it still has to"
+        else:
+            found = waiting_for(record) if record.get("revision") == revision else []
+            Deliveries(self.profile.dir).waits(goal_id, revision, found)
+            said = said_of_waiting(goal_id, found) if found else ""
+        if said:
+            self._asked[(goal_id, revision)] = (time.time() + self.AGAIN, said)
+        return said
 
 
 def settle_unbound(profile: Any, *, now: float | None = None) -> list[dict[str, Any]]:
@@ -1343,7 +1427,7 @@ def figures(profile: Any) -> dict[str, Any]:
     """
     path = Path(profile.dir) / "goal-deliveries.db"
     empty = {"pending": 0, "delivered": 0, "uncertain": [], "unsupported": [], "held": [],
-             "refused": 0}
+             "waiting": [], "refused": 0}
     if not path.exists():
         return empty
     try:
@@ -1355,11 +1439,17 @@ def figures(profile: Any) -> dict[str, Any]:
         named = {state: db.execute("SELECT goal_id, revision FROM goals WHERE state=? ORDER BY seq"
                                    " DESC LIMIT ?", (state, FIGURES_NAMED)).fetchall()[::-1]
                  for state in ("uncertain", "unsupported", "held") if counts.get(state)}
-    except sqlite3.Error:
+        waiting = []
+        for goal_id, revision, brief in db.execute(
+                "SELECT goal_id, revision, brief FROM goals WHERE state='pending' AND instr(brief, '\"waits\": [')>0"
+                " ORDER BY seq LIMIT ?", (FIGURES_NAMED,)).fetchall():
+            if found := waiting_for({"waits_for": json.loads(brief).get("waits")}):
+                waiting.append({"goal_id": goal_id, "revision": revision, "for": found})
+    except (sqlite3.Error, ValueError):
         return empty
     finally:
         db.close()
-    return {**empty, **{state: counts.get(state, 0) for state in ("pending", "delivered", "refused")},
+    return {**empty, "waiting": waiting, **{state: counts.get(state, 0) for state in ("pending", "delivered", "refused")},
             **{state: [{"goal_id": g, "revision": r} for g, r in rows]
                for state, rows in named.items()}}
 

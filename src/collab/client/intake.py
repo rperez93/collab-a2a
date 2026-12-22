@@ -323,7 +323,8 @@ def answer(profile: Any, intake_id: str, question_id: str, text: str) -> dict[st
     return {**ref, "question_id": question_id, "result": outcome.get("result")}
 
 
-def ready(profile: Any, intake_id: str, objective: str, checks: list[str]) -> dict[str, Any]:
+def ready(profile: Any, intake_id: str, objective: str, checks: list[str],
+          after: list[str] | None = None) -> dict[str, Any]:
     """Settle the brief: the objective and the checks, with nothing open.
 
     It does NOT commit the goal. `collab goal set --intake ID [--to NAME]`
@@ -331,10 +332,13 @@ def ready(profile: Any, intake_id: str, objective: str, checks: list[str]) -> di
     does it (and, through their published binding, which thread it reaches).
     Committing here too would make the second step `intake_used`, and a goal
     committed here names nobody, so it could never be delivered.
+
+    `after`: goals it waits for. It is held until the last of them is verified.
     """
     ref = _ref(profile, intake_id)
     outcome = _submitted(profile, build(profile, "intake.ready", {
-        "intake": ref, "objective": objective, "acceptance": list(checks)}))
+        "intake": ref, "objective": objective, "acceptance": list(checks),
+        **({"depends_on": list(dict.fromkeys(after))} if after else {})}))
     remember(profile, intake_id, role="handler", revision=ref["revision"], state="ready")
     return {**ref, "result": outcome.get("result")}
 

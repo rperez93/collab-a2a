@@ -36,6 +36,9 @@ that does not report one draws nothing for it, never «none»:
   offered to a pane that no longer holds its agent (it went back to its shell)
   and was never typed. Ids are the hub's and are cleaned; never a goal's words.
 
+* A GOAL PAST THE POLICY'S NUMBERS, given on or sent back more often than it allows, shown to
+  EVERYBODY: nothing refuses it, so somebody has to look.
+
 * STALLS A REVIEW LEAVES TO A PERSON (`status.json` → `review.needs_person`):
   whoever was asked did not answer, or could not be, and nobody may take the
   work without its holder's release. It goes when the evidence moves.
@@ -139,6 +142,30 @@ def intakes(ctx: Context) -> list[str]:
         out.append(f"team request {row['id'][:40]} from {_name(ctx, row.get('requester_id'))}"
                    " · unclaimed")
     return out[:8]
+
+
+def past_the_policy(ctx: Context) -> list[str]:
+    """Goals given on, or sent back, more often than the session's policy allows: nothing was
+    refused, so a person looks at why (R3.12). From the feed, on everybody's screen, until the goal
+    is verified, cancelled or changed."""
+    from ...protocol import KIND_OP, scrub
+    from . import visible
+    found: dict[str, str] = {}
+    for env in visible(ctx):
+        body = env.body if env.kind == KIND_OP and isinstance(env.body, dict) else {}
+        op, done = body.get("op"), body.get("outcome")
+        if not isinstance(op, dict) or not isinstance(done, dict) or not isinstance(done.get("goal_id"), str):
+            continue
+        kind, goal = op.get("kind"), done["goal_id"]
+        if kind in ("goal.revise", "goal.cancel") or done.get("result") == "verified":
+            found.pop(goal, None)
+        for name, what in (("reassigned", "given on"), ("sent_back", "sent back")):
+            count = done.get(name)
+            if isinstance(count, dict) and all(type(count.get(k)) is int for k in ("times", "allowed")) and count["times"] > count["allowed"]:
+                shown = " ".join(scrub(goal).split())[:40]
+                found[goal] = (f"goal {shown}: {what} {count['times']}×, the policy allows {count['allowed']} – look at why · "
+                               f"collab goal show {shown}")
+    return list(found.values())[-4:]
 
 
 def paused(ctx: Context) -> str:
@@ -257,6 +284,7 @@ def items(ctx: Context) -> list[str]:
         found.append(f"{_plural(pending, 'worker decision')} pending · collab worker pending")
     found += intakes(ctx)
     found += held(ctx)
+    found += past_the_policy(ctx)
     found += offers(ctx)
     found += launches(ctx)
     found += disputes(ctx)

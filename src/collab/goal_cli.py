@@ -228,7 +228,8 @@ def run(args: Any, profile: Any) -> int:
     for note in notes:
         if note and not as_json:
             print(dim(f"  {note}"))
-    status = _submit(profile, op, ok, fail, as_json=as_json, paused=paused)
+    status = _submit(profile, op, ok, fail, as_json=as_json, paused=paused,
+                     said=lambda op, done: _said(op, done) + "".join(f" – {x}" for x in (*_waiting(done, names), *_past(done))))
     if paused and status == 0 and not as_json and action in REPORTS:
         print(dim(f"  {paused} – reports, cancellations and verification still count"))
     return status
@@ -594,6 +595,32 @@ def _said(op: dict[str, Any], done: dict[str, Any]) -> str:
     return f"{goal}: {result} (revision {done.get('revision', '?')})"
 
 
+def _waiting(record: dict[str, Any], names: dict[str, str]) -> list[str]:
+    """«held: NAME has g_… open», «held until g_… is verified»: what keeps a goal from its agent."""
+    from .client.goal_delivery import waiting_for
+    waits = waiting_for(record)
+    if not waits:
+        return []
+    named = ", ".join(w["goal"] for w in waits)
+    if waits[0]["why"] == "holder_busy":
+        holder = next((str(w.get("holder") or "") for w in record["waits_for"] if isinstance(w, dict)), "")
+        return [f"held: {names.get(holder) or 'its holder'} has {named} open; it is handed over once that is reported, "
+                "released or cancelled"]
+    over = [str(w["goal"]) for w in record["waits_for"] if isinstance(w, dict) and w.get("state") == "cancelled"]
+    return [f"held until {named} is verified" + (f"; {', '.join(over)} was cancelled, so it stays held until its request is settled anew"
+                                                if over else "")]
+
+
+def _past(done: dict[str, Any]) -> list[str]:
+    """Where the policy's numbers are passed, a person is told; nothing was refused."""
+    said = []
+    for name, what in (("reassigned", "given on"), ("sent_back", "sent back")):
+        found = done.get(name)
+        if isinstance(found, dict) and all(type(found.get(k)) is int for k in ("times", "allowed")) and found["times"] > found["allowed"]:
+            said.append(f"{what} {found['times']}×, more than the {found['allowed']} the session's policy allows: a person should look at why")
+    return said
+
+
 def _show(hub, goal_id: str | None, names: dict[str, str], snapshot: dict[str, Any],
           ok, fail, dim) -> int:
     if not goal_id:
@@ -622,6 +649,8 @@ def _show(hub, goal_id: str | None, names: dict[str, str], snapshot: dict[str, A
                                   if holder else "")))
     if goal.get("intake"):
         print(dim(f"  from request {goal['intake']['id']} r{goal['intake']['revision']}"))
+    for line in _waiting(goal, names):
+        print(dim(scrub(f"  {line}")))
     if goal.get("reported_by"):
         print(dim(f"  reported by {who(goal['reported_by'])}; verify with "
                   f"`collab goal verify {goal['id']} --result verified|rejected`"))

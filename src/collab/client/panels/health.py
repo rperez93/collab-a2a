@@ -25,6 +25,14 @@ def _outbox(ctx: Context) -> Line | None:
             + (f" · {max(1, size // 1024)} KiB" if size else ""), "warn")
 
 
+def _queue(ctx: Context) -> list[Line]:
+    """The goals held for this participant's agent, and what each waits for: its queue."""
+    from ..goal_delivery import said_of_waiting, waiting_for
+    found = (ctx.held_goals or {}).get("waiting")
+    return [(said_of_waiting(str(row.get("goal_id"))[:40], waits), "text") for row in (found if isinstance(found, list) else [])[:4]
+            if isinstance(row, dict) and (waits := waiting_for({"waits_for": row.get("for")}))]
+
+
 def _record(ctx: Context) -> Line | None:
     """The DAEMON's diagnostic record (status.json), else this viewer's own."""
     diag = (ctx.status or {}).get("diagnostics")
@@ -181,6 +189,7 @@ def render(ctx: Context, width: int, height: int) -> list[Line]:
     lines += _reviews(ctx)
     if (line := _outbox(ctx)) is not None:
         lines.append(line)
+    lines += _queue(ctx)
     if "paused" not in snap:
         lines.append(("assignments: not reported by this hub", "dim"))
     elif isinstance(snap.get("paused"), dict):

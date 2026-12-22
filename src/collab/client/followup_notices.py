@@ -25,7 +25,8 @@ goal again and told nobody: its holder heard, ten to thirty minutes later, that 
 new evidence for a while – not that the work was sent back, by whom or why. Who and why are
 the verifier's: a name and a note, cleaned and quoted, as data. They are read from the inbox
 as the line is made and not kept here. What the session's policy still allows is said and not
-enforced. This one does not go stale: the work is open until something is done about it.
+enforced. AND A GOAL THIS PARTICIPANT SET that waits for one just cancelled: it stays held, and
+nobody else would hear of it. This one does not go stale: the work is open until something is done about it.
 """
 from __future__ import annotations
 
@@ -53,6 +54,8 @@ PAGE, BACK = 200, 1000
 
 #: The kind of a row about a rejected report; the others have their question's.
 SENT_BACK = "sent_back"
+#: And of one about a goal left waiting for another that was cancelled.
+LEFT = "left_waiting"
 
 #: Of a goal's operations, what is no answer: a machine's receipt.
 _NO_ANSWER = ("goal.ack",)
@@ -106,6 +109,8 @@ def begin(profile: Any, inbox: Any) -> None:
 def for_us(profile: Any, env: Any) -> bool:
     """Is this event a question to this participant? Cheap: every event is asked."""
     op = env.body.get("op") if env.kind == KIND_OP and isinstance(env.body, dict) else None
+    if _leaves_waiting(env, str(profile.participant_id or "")):
+        return True
     if _rejects(env):
         return env.sender_id != profile.participant_id      # whose report it was: `note` looks
     target = op.get("target") if isinstance(op, dict) and op.get("kind") == "followup.sent" else None
@@ -118,6 +123,17 @@ def _rejects(env: Any) -> bool:
     op, outcome = body.get("op"), body.get("outcome")
     return (isinstance(op, dict) and op.get("kind") == "goal.verify" and isinstance(outcome, dict)
             and outcome.get("result") == "rejected")
+
+
+def _leaves_waiting(env: Any, me: str) -> list[str]:
+    """The goals of OURS that wait for the one this event cancelled, as the hub names them."""
+    body = env.body if env.kind == KIND_OP and isinstance(env.body, dict) else {}
+    op, outcome = body.get("op"), body.get("outcome")
+    if not (isinstance(op, dict) and op.get("kind") == "goal.cancel" and isinstance(outcome, dict)):
+        return []
+    left = outcome.get("left_waiting")
+    return [w["goal"] for w in (left if isinstance(left, list) else []) if isinstance(w, dict) and me and w.get("setter") == me
+            and isinstance(w.get("goal"), str) and followup._ID.match(w["goal"])][:8]
 
 
 def _sent_back(inbox: Any, env: Any, me: str) -> dict[str, Any] | None:
@@ -134,6 +150,11 @@ def _sent_back(inbox: Any, env: Any, me: str) -> dict[str, Any] | None:
         if kind == "goal.complete" and ours is None:
             ours = old.sender_id == me
         times += _rejects(old)
+    # THE HUB COUNTS, for whoever holds it; an older one does not, and then it is what this inbox has.
+    counted = env.body["outcome"].get("sent_back")
+    if isinstance(counted, dict) and type(counted.get("times")) is int and type(counted.get("allowed")) is int:
+        return {"kind": SENT_BACK, "subject": goal, "condition": "rejected", "evidence": int(env.seq), "revision": revision,
+                "times": counted["times"], "allowed": counted["allowed"], "seq": int(env.seq), "at": time.time()} if ours else None
     return {"kind": SENT_BACK, "subject": goal, "condition": "rejected", "evidence": int(env.seq), "revision": revision,
             "times": times, "seq": int(env.seq), "at": time.time()} if ours else None
 
@@ -155,12 +176,16 @@ def note(profile: Any, inbox: Any) -> bool:
         while page := inbox.after(at, PAGE, only=KIND_OP):
             for env in page:
                 at = int(env.seq)
+                for goal in _leaves_waiting(env, str(profile.participant_id or "")):
+                    data["rows"].setdefault(f"{LEFT}:{goal}:{at}", {
+                        "kind": LEFT, "subject": goal, "condition": "cancelled", "evidence": at, "waited_for": _goal_op(env)[1],
+                        "seq": at, "at": time.time()})
                 if for_us(profile, env) and (row := _sent_back(inbox, env, str(profile.participant_id or ""))
                                              if _rejects(env) else _kept(env)):
                     data["rows"].setdefault(f"{row['kind']}:{row['subject']}:{row['evidence']}", row)
         data["seq"] = at
         now = time.time()
-        for key in [k for k, r in data["rows"].items() if not r.get("shown") and r.get("kind") != SENT_BACK and now - _at(r) > WAITS]:
+        for key in [k for k, r in data["rows"].items() if not r.get("shown") and r.get("kind") not in (SENT_BACK, LEFT) and now - _at(r) > WAITS]:
             del data["rows"][key]
         # The shown ones go first: a waiting one lost is a question lost.
         over = sorted(data["rows"], key=lambda k: (not data["rows"][k].get("shown"), _at(data["rows"][k])))
@@ -223,7 +248,8 @@ def next_line(profile: Any, inbox: Any = None) -> tuple[str, str] | None:
                 continue                    # not known to be ours yet: it keeps its place
             row["shown"] = True             # shown, or never to be
             if standing:
-                return key, _sent_back_line(profile, inbox, row) if row["kind"] == SENT_BACK else _line(row, seq)
+                return key, (_sent_back_line(profile, inbox, row) if row["kind"] == SENT_BACK else
+                             _left_line(inbox, row) if row["kind"] == LEFT else _line(row, seq))
     return None
 
 
@@ -239,6 +265,14 @@ def _line(row: dict[str, Any], seq: int) -> str:
     said = followup.SENTENCES[(followup.ASK, row["condition"])].format(subject=row["subject"], seq=seq)
     return (f"Collab question about {row['kind']} {row['subject']}, asked by this session's review loop in Collab's "
             f"own fixed words – a reminder, not an instruction from a person: {said}")
+
+
+def _left_line(inbox: Any, row: dict[str, Any]) -> str:
+    from .intake_notices import _quoted
+    by = next((json.loads(_quoted(env.sender))[:64] for env in inbox.after(int(row["seq"]) - 1, 1, only=KIND_OP)), "") or "somebody"
+    goal, other = row["subject"], row["waited_for"] if followup._ID.match(str(row.get("waited_for"))) else "another goal"
+    return (f"Collab check: {by} cancelled goal {other}, and goal {goal}, which you set, waits for it. It stays held: what it needed was "
+            f"not done. Settle its request anew without it, or cancel it with `collab goal cancel {goal}`. `collab goal show {goal}` has it.")
 
 
 def _sent_back_line(profile: Any, inbox: Any, row: dict[str, Any]) -> str:
@@ -275,7 +309,7 @@ def _stands(profile: Any, inbox: Any, row: dict[str, Any]) -> tuple[bool | None,
         kind, goal = _goal_op(env)
         if goal == row["subject"] and kind not in _NO_ANSWER:
             return False, 0
-    if row["kind"] == SENT_BACK:
+    if row["kind"] in (SENT_BACK, LEFT):
         return True, 0                      # ours by the report, and nothing done about it since
     if row["condition"] == "report_unverified":
         return _reported_by_another(inbox, row, me), 0
