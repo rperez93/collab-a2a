@@ -189,7 +189,8 @@ def test_real_hubs_publish_prefixed_urls_without_owning_shared_proxy(tmp_path, m
     try:
         shared = launch('collab.proxy_main', '--no-tunnel', '--port', str(port),
                         '--primary', first.session_id, '--idle-exit', '30')
-        wait_for(lambda: proxy.ProxyState.load().pid == shared.pid)
+        # Its second save, with the descriptors: the first is followed by it, and took the address written here away.
+        wait_for(lambda: (seen := proxy.ProxyState.load()).pid == shared.pid and seen.descriptors)
         state = proxy.ProxyState.load()
         state.public_url = base
         state.save()
