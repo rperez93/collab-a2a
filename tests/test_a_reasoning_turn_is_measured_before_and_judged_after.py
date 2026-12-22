@@ -55,7 +55,7 @@ def test_the_turn_holds_pointers_and_the_objective_and_nothing_else():
                              "objective": "move the refunds"},
                     "condition": "holder_blocked", "evidence_revision": 7, "why": "no_answer",
                     "evidence": [{"id": "run_93", "kind": "test", "result": "failed"}], "candidates": ["p_liv"],
-                    "tasks": [{"id": "T_1", "owner": "p_hal", "revision": 5}]}
+                    "tasks": [{"id": "T_1", "owner": "p_hal"}]}
     assert "SECRET" not in prompt(asked)
 
 
@@ -94,11 +94,11 @@ def test_a_smaller_finding_does_not_go_before_an_older_one():
     long = {**GOAL, "objective": "z" * 500}
     cases = [case(n, goal={**long, "id": f"g_{n}"}, since=NOW + n) for n in (1, 2, 3)]
     small = case(4, goal={**GOAL, "id": "g_4", "objective": ""}, tasks=(), candidates=(), since=NOW + 4)
-    fits = made(cases).cases
-    assert 0 < len(fits) < 3
-    assert T.preflight(prompt(T.batch([*fits, small], "rq_1", 9, prompt=prompt, input_tokens=10**6, output_tokens=1000).turn),
-                       8000) >= 0, "the small one would not have fitted: the case tests nothing"
-    assert made([*cases, small]).cases == fits
+    # A cap that two long ones and the small one just fit under, and three long ones do not.
+    all_three = T.batch([*cases[:2], small], "rq_1", 9, prompt=prompt, input_tokens=10**6, output_tokens=1000).turn
+    cap = 10**6 - T.preflight(prompt(all_three), 10**6)
+    assert made([*cases[:2], small], cap).cases == (*cases[:2], small)
+    assert made(cases, cap).cases == tuple(cases[:2]) == made([*cases, small], cap).cases
 
 
 def test_one_that_can_never_fit_is_said_and_holds_nobody_up():
@@ -122,8 +122,8 @@ def _ask(**changed):
         **changed}}
 
 
-def _hand(to="p_liv", task="T_1", revision=5):
-    return {"kind": T.HANDOFF, "expected_revision": revision, "body": {"task_id": task, "to": to}}
+def _hand(to="p_liv", task="T_1"):
+    return {"kind": T.HANDOFF, "body": {"task_id": task, "to": to}}
 
 
 STILL = State({"g_1": GOAL}, {"T_1": TASK}, PEOPLE)
@@ -144,7 +144,6 @@ def _goal(**changed):
     (_hand(), replace(STILL, tasks={}), "subject_gone"),
     (_hand(), replace(STILL, tasks={"T_1": {**TASK, "owner_id": "p_liv"}}), "holder_changed"),
     (_hand(), replace(STILL, tasks={"T_1": {**TASK, "updated_at": 6}}), "revision_moved"),
-    (_hand(revision=4), STILL, "revision_moved"), (_hand(revision=None), STILL, "revision_moved"),
     ({**_ask(), "target": {"participant": "p_eve"}}, STILL, "not_a_candidate"), ({**_ask(), "target": None}, STILL, "not_a_candidate"),
     (_hand(to="p_hal"), STILL, "not_a_candidate"),          # to the one who has it
     (_ask(), replace(STILL, people={"p_hal": Person(True, removed=True)}), "target_gone"),
@@ -163,6 +162,34 @@ def test_a_task_the_model_was_not_shown_cannot_be_handed_on():
     after = replace(STILL, tasks={t["id"]: t for t in many})
     assert T.revalidate(_hand(task="T_0"), [case(tasks=many)], after) == "ok"
     assert T.revalidate(_hand(task=f"T_{T.TASKS_MAX}"), [case(tasks=many)], after) == "not_allowed"
+
+
+def test_a_handoff_of_a_task_as_the_hub_really_serves_it_is_one_the_contract_takes(client, session):
+    """The first paid turns found what no stub could: every handoff there could be was refused,
+    because a real task's revision is a time with a fraction. Here the answer is made from
+    nothing but what the turn shows."""
+    from collab.client.cli_reasoner import answer
+    from collab.orchestration_schema import validate_reasoner_message
+    headers = {"Collab-Protocol-Major": "2", "Collab-Version": "2.0.0", "Authorization": f"Bearer {session['host_token']}"}
+    made_task = client.post("/ext/collab/v1/tasks", headers=headers, json={"title": "move refunds", "action": "propose"})
+    assert made_task.status_code == 200, made_task.text
+    task_id = made_task.json()["task"]["id"]
+    assert client.post("/ext/collab/v1/tasks", headers=headers, json={"id": task_id, "action": "claim"}).status_code == 200
+    (task,) = [t for t in client.get("/ext/collab/v1/snapshot", headers=headers).json()["tasks"] if t["id"] == task_id]
+    assert task["owner_id"] and isinstance(task["updated_at"], float), "no longer what the case is about"
+    held = case(tasks=(task,), goal={**GOAL, "holder": task["owner_id"]})
+    asked = made([held]).turn
+    (shown,) = asked.context["findings"]
+    said = {"task_id": shown["tasks"][0]["id"], "to": shown["candidates"][0], "note": "please take it"}
+    assert set(said) == {f.split(" ")[0] for f in FIELDS[T.HANDOFF].split(", ")}, "the fields the prompt asks for"
+    message = {"v": 1, "type": "result", "request_id": asked.request_id,
+               "actions": [{**said, "action_id": "ac_1", "kind": T.HANDOFF}]}
+    (action,) = validate_reasoner_message(message)["actions"]
+    after = State({"g_1": held.goal}, {task_id: task}, {"p_liv": Person(True)})
+    assert T.revalidate(action, [held], after) == "ok"
+    assert T.revalidate(action, [held], replace(after, tasks={task_id: {**task, "updated_at": task["updated_at"] + 1}})) == "revision_moved"
+    outcome = answer(asked, {"reason": "", "actions": [{"kind": T.HANDOFF, "body": json.dumps(said)}]})
+    assert outcome.ok and outcome.actions[0]["body"] == said
 
 
 # --- what waits -------------------------------------------------------------------------------

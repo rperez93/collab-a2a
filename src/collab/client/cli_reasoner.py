@@ -52,7 +52,7 @@ SUPPORTED = ("claude", "codex", "agy")
 FIELDS = {
     "followup.sent": "subject, subject_kind, condition, evidence_revision, question (one question, at most 500 "
                      "characters), target {\"participant\": id}",
-    "task.handoff": "task_id, to (a participant's id), note, expected_revision",
+    "task.handoff": "task_id, to (a participant's id), note",
 }
 
 INSTRUCTIONS = """You are asked for one judgment about shared work. You have no tools and need none.

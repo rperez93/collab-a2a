@@ -107,8 +107,11 @@ def _said(case: Case) -> dict[str, Any]:
                      "objective": scrub(words)[:OBJECTIVE_MAX] if isinstance(words, str) else ""},
             "condition": found.condition, "evidence_revision": found.evidence_revision, "why": case.why,
             "evidence": evidence[-EVIDENCE_MAX:], "candidates": list(case.candidates[:CANDIDATES_MAX]),
-            "tasks": [{"id": t["id"], "owner": t.get("owner_id"), "revision": t.get("updated_at")}
-                      for t in case.tasks[:TASKS_MAX]]}
+            # NO REVISION OF A TASK. Its is the time it last changed, a number with a fraction,
+            # and an action's is an integer: a model that was shown one gave it back, as it
+            # should, and the contract refused every handoff there could be (found by the
+            # first paid turns, 2026-12-22). `revalidate` compares it here instead.
+            "tasks": [{"id": t["id"], "owner": t.get("owner_id")} for t in case.tasks[:TASKS_MAX]]}
 
 
 def preflight(text: str, input_tokens: int) -> int:
@@ -178,7 +181,7 @@ def revalidate(action: Mapping[str, Any], cases: Iterable[Case], after: State) -
             return "subject_gone"
         if now.get("owner_id") != task.get("owner_id"):
             return "holder_changed"
-        if not now.get("updated_at") == task.get("updated_at") == action.get("expected_revision"):
+        if now.get("updated_at") != task.get("updated_at"):
             return "revision_moved"
     if to not in named:
         return "not_a_candidate"
