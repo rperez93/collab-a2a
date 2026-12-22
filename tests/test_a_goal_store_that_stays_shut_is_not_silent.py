@@ -319,3 +319,52 @@ def test_a_pass_goes_on_where_the_last_one_ended(profile, monkeypatch):
         a_pass(9)
     down.clear()
     assert a_pass(9) is True and told == ["g_1", "g_2", "g_3", "g_4", "g_5"] == seen
+
+
+@pytest.mark.parametrize("where", ["in the same life", "in the next"])
+def test_a_full_outbox_keeps_the_debt_until_it_has_room(world, monkeypatch, where):
+    """R8C-4: a hub away long enough to leave goals unreported is also what fills
+    an outbox. The report was refused there without a word, the debt on disk
+    cleared as paid, and the issuers read «stored» for good."""
+    from collab.client import operations
+    path = goal_delivery.Deliveries(world.profile.dir).path
+    monkeypatch.setattr(d.Daemon, "ACCOUNT_AGAIN", 1.0)
+    room, goals = operations.MAX_QUEUED, []
+
+    def owed():
+        return operations.Outbox(world.profile.dir).meta(d.Daemon.ACCOUNT_KEY)
+
+    def first(daemon):
+        goals.append(world.goal("one"))
+        until(lambda: _stage(world, goals[0]) == "stored", "the goal held")
+        monkeypatch.setattr(operations, "MAX_QUEUED", 0)
+        path.write_bytes(path.read_bytes()[:4096] + b"\xff" * 20000)
+        until(lambda: daemon._goals_account_at, "a report the outbox did not take", 30)
+        time.sleep(2 * d.STATUS_HEARTBEAT)
+        assert owed() and daemon._goals_to_account, "taken for paid"
+        if where == "in the same life":
+            monkeypatch.setattr(operations, "MAX_QUEUED", room)
+            until(lambda: _said(world, goals[0]), "the issuer told", 30)
+            until(lambda: not owed(), "the debt paid", 10)
+
+    world.run(first, 90)
+    monkeypatch.setattr(operations, "MAX_QUEUED", room)
+    world.run(lambda daemon: until(lambda: _said(world, goals[0]) and not owed(), "the issuer told", 30))
+    assert len(_said(world, goals[0])) == 1
+
+
+@pytest.mark.parametrize("taken", [True, False])
+def test_the_goals_of_a_store_that_still_reads_are_owed_until_they_are_queued(
+        daemon, profile, monkeypatch, taken):
+    """The same loss by the shorter way: rows that did read, reported at once."""
+    from collab.client import operations
+    box = _store(profile, ("g_1", "pending"), ("g_2", "uncertain"))
+    if not taken:
+        monkeypatch.setattr(operations, "MAX_QUEUED", 0)
+    monkeypatch.setattr(operations, "_first_attempt", lambda *a: {"state": "queued"})
+    monkeypatch.setattr(goal_delivery, "provably_corrupt", lambda exc, path: True)
+    daemon._set_aside_goal_store(sqlite3.DatabaseError("malformed"))
+    outbox = operations.Outbox(profile.dir)
+    assert not box.path.exists()
+    assert bool(outbox.meta(d.Daemon.ACCOUNT_KEY)) is not taken
+    assert outbox.figures()["queued"] == (2 if taken else 0)

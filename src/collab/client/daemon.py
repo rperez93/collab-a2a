@@ -1087,6 +1087,14 @@ class Daemon:
             Outbox(self.profile.dir).set_meta(self.ACCOUNT_KEY, json.dumps(due) if due else "")
         self._goals_to_account = due
 
+    def _report_taken(self, report_stopped: Callable[..., Any], row: dict, note: str) -> bool:
+        """Report a goal stopped; did the outbox TAKE it? Never raises."""
+        try:
+            return report_stopped(self.profile, row["goal_id"], row["revision"], note) is not False
+        except Exception as exc:                              # noqa: BLE001
+            logger.warning("a goal's report could not be queued (%s)", type(exc).__name__)
+            return False
+
     def _account_for_goals(self) -> None:
         """On the beat: report the goals whose rows could not be read. One pass
         at a time, off the loop; a hub that does not answer is asked again.
@@ -1128,12 +1136,20 @@ class Daemon:
                 lambda: time.monotonic() < until and not (stop is not None and stop.is_set()))
             if self._goals_to_account is not due:
                 return 0, True              # the store opened meanwhile
+            told = 0
             for row in rows:
-                report_stopped(self.profile, row["goal_id"], row["revision"], f"{kind}: {why}")
+                if self._report_taken(report_stopped, row, f"{kind}: {why}"):
+                    told += 1
+                else:
+                    # A HUB AWAY FOR LONG IS WHAT FILLS AN OUTBOX, and what this
+                    # was waiting for (R8C-4). To be asked about again.
+                    asked.discard(row["goal_id"])
+                    whole = False
+                    self._goals_account_at = time.monotonic() + self.ACCOUNT_AGAIN
             # Each is on disk in the outbox by now, and only then is this let go.
             if kind == STORE_DAMAGED and whole:
                 self._keep_to_account(None)
-            return len(rows), whole
+            return told, whole
 
         async def go() -> None:
             try:
@@ -1200,17 +1216,16 @@ class Daemon:
             exc = stuck                     # damaged, and it would not move: shut
         if aside is not None:
             name, held, readable = aside
-            for row in held:
-                with contextlib.suppress(Exception):
-                    report_stopped(self.profile, row["goal_id"], row["revision"],
-                                   f"{STORE_DAMAGED}: this machine's goal-delivery record was "
-                                   f"damaged and set aside as {name}; the goal was {row['state']} "
-                                   "and will not be typed from it")
+            taken = [self._report_taken(
+                report_stopped, row,
+                f"{STORE_DAMAGED}: this machine's goal-delivery record was damaged and set aside as "
+                f"{name}; the goal was {row['state']} and will not be typed from it") for row in held]
             # ONE BAD PAGE ENDS THE READ, and with it every goal the store held
             # went unreported (r4 C4). The inbox and the hub say which.
-            self._keep_to_account(None if readable else
+            # So they are asked about what the outbox did not take, too.
+            self._keep_to_account(None if readable and all(taken) else
                                   (STORE_DAMAGED, damaged.format(f" as {name}"), upto))
-            told = (f"{len(held)} held goal(s) reported stopped" if readable else
+            told = (f"{sum(taken)} of {len(held)} held goal(s) reported stopped" if readable else
                     "the goals it held could not be read; the hub is asked which still wait")
             text = f"goal deliveries were damaged ({type(exc).__name__}); set aside as {name}, {told}"
             logger.warning("%s", text)

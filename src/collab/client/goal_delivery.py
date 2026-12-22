@@ -1300,14 +1300,23 @@ def figures(profile: Any) -> dict[str, Any]:
                for state, rows in named.items()}}
 
 
-def report_stopped(profile: Any, goal_id: str, revision: int, note: str) -> None:
-    """`goal.progress` stage `stopped`, with the reason as its note (≤ 500)."""
+def report_stopped(profile: Any, goal_id: str, revision: int, note: str) -> bool:
+    """`goal.progress` stage `stopped`, with the reason as its note (≤ 500).
+
+    False when the outbox is full and did NOT take it (R8C-4). It was swallowed,
+    and who had a debt to pay by this report believed it paid. True otherwise,
+    one that can never be sent included: keeping that would not help it."""
     from .intake import IntakeError, build
     from .operations import Backpressure, submit
-    with contextlib.suppress(IntakeError, Backpressure):
+    try:
         submit(profile, build(profile, "goal.progress", {
             "goal_id": goal_id, "revision": int(revision), "stage": "stopped",
             "note": str(note)[:500]}))
+    except Backpressure:
+        return False
+    except IntakeError:
+        pass
+    return True
 
 
 def report_unsupported(profile: Any, goal_id: str, revision: int) -> None:
