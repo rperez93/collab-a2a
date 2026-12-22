@@ -226,6 +226,11 @@ def retire(cfg: HubConfig, role: Role) -> None:
         temporary.write_text(json.dumps(doc, indent=2) + "\n")
         temporary.chmod(0o600)
         temporary.replace(path)
+        # THE TERM IT PROVED, with its key: what this machine's own daemon believes
+        # that address by. Where no daemon had ever been served by its own hub it
+        # knew no key, and the former host needed a fresh link to its own session.
+        from ..client import host_term
+        host_term.remember(cfg.dir, role.term, role.successor)
     except (OSError, ValueError, AttributeError) as exc:
         logger.warning("the profile still says this machine hosts the session: %s", type(exc).__name__)
     finally:

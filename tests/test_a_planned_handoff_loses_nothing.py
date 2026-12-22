@@ -335,6 +335,46 @@ def test_members_who_cannot_follow_are_named_before_the_gesture(world, capsys):
     assert (r.status_code, r.json()["detail"]["code"]) == (409, "members_changed") and "cal" in r.text
 
 
+@pytest.mark.parametrize("knew", [True, False], ids=["its daemon had been served", "it had not"])
+def test_the_former_hosts_daemon_finds_the_new_host_after_the_standbys_day(world, monkeypatch, knew):
+    """Restarted then, it had its own hub's routes.json, whose standby address was over, and never tried the
+    address its profile names. Both hosts here have no https address, as on one machine or a private net."""
+    from collab.server import host_role
+    monkeypatch.setattr(routes, "trusted_local", lambda *a, **k: "")          # no registry says it either
+    world.standby()
+    alice = world.profiles["alice"]
+    alice.save(make_current=False)
+    with world.client(alice) as hub:
+        routes.remember(alice, hub.snapshot()["routes"], original_url=alice.url)
+    if not knew:
+        (alice.dir / host_term.FILE).unlink()
+    assert world.run("alice", "handoff", "bob") == 0
+    _until(lambda: world.ask("cal", "GET", "/health", base=world.new).json().get("authority") == "active")
+    cfg = HubConfig(session_id="s_test", host_name="alice", port=_port(), bind="127.0.0.1", invite="i" * 32,
+                    host_token=world.tokens["alice"], no_tunnel=True, home=alice.home)
+    monkeypatch.setattr(HubConfig, "dir", property(lambda s: world.host_dir))
+    role = host_role.look(cfg)
+    assert role.successor == world.new
+    host_role.retire(cfg, role)
+    alice.url = json.loads((alice.dir / "profile.json").read_text())["url"]
+    assert alice.url == world.new
+    now = time.time()
+    monkeypatch.setattr(routes.time, "time", lambda: now + 3 * 86400)
+    assert asyncio.run(routes.select(alice)) == world.new
+
+
+def test_an_address_in_the_profile_is_believed_only_when_it_proves_the_handoff(world, monkeypatch):
+    """Whoever answers there with the session's id and no grants is sent nothing."""
+    monkeypatch.setattr(routes, "trusted_local", lambda *a, **k: "")
+    world.standby()
+    world.member_knows_the_way()
+    state = json.loads((world.cal.dir / "routes.json").read_text())
+    state.update(original_user_url="http://127.0.0.1:9", public_url="", local_url="", standby_until=1)
+    (world.cal.dir / "routes.json").write_text(json.dumps(state))
+    world.cal.url = world.old                       # it does serve the session, under term 1
+    assert routes.url(world.cal.url) and asyncio.run(routes.select(world.cal)) == ""
+
+
 def test_what_cannot_be_finished_is_not_begun(world, capsys):
     def refused(code):
         r = world.ask("alice", "POST", "/handoff/prepare", {"participant": world.ids["bob"]})

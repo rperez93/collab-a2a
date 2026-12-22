@@ -416,11 +416,17 @@ async def select(profile):
         timeout = remaining / (len(viable) - index)
         if await healthy(candidate, profile.session_id, timeout=timeout):
             return candidate
-    return await _successor(profile, state)
+    return await _successor(profile, state, tried=seen)
 
 
-async def _successor(profile, state):
-    """The standby's address, if the session is served there NOW; else "".
+async def _successor(profile, state, tried=()):
+    """The standby's address, or the one the profile names, if the session is
+    served there NOW; else "".
+
+    THE PROFILE'S TOO: on the machine that handed the session over it is where
+    its hub saw the new host (`host_role.retire`), and nothing else here says
+    it. routes.json there is still the former hub's own, so a daemon started
+    after the standby's day was over asked every address but the right one.
 
     THE LAST RESORT, and never on being reachable alone (H6.4). A standby that
     has not taken the session over answers 503. One that says it has must prove
@@ -428,13 +434,18 @@ async def _successor(profile, state):
     leaves only after that. A profile with no host's key kept has nothing to
     check it by, and needs a fresh link."""
     from .client import host_term
-    where, known = state.get("standby_url", ""), host_term.known(getattr(profile, "dir", None))
-    if not where or state["standby_until"] <= time.time():
-        return ""
-    proved = await _proved_at(where, profile.session_id, known, profile.token or "", PUBLIC_DEADLINE)
-    # ABOVE 1, not above the one known: a command may have kept the new term
-    # before the daemon that asks here has been served at the new address.
-    return where if proved is not None and proved > 1 else ""
+    known, wanted = host_term.known(getattr(profile, "dir", None)), []
+    if state.get("standby_url") and state["standby_until"] > time.time():
+        wanted.append(state["standby_url"])
+    if url(profile.url) not in ("", *tried, *wanted):
+        wanted.append(url(profile.url))
+    for where in wanted:
+        proved = await _proved_at(where, profile.session_id, known, profile.token or "", PUBLIC_DEADLINE)
+        # ABOVE 1, not above the one known: a command may have kept the new term
+        # before the daemon that asks here has been served at the new address.
+        if proved is not None and proved > 1:
+            return where
+    return ""
 
 
 def proved_at(where, session_id, known, *, timeout):
