@@ -266,7 +266,8 @@ holds the bounds and lists what it does not measure, and why.
 scripted messages to one participant, once with today's worker alone and once with the
 listener answering the four it knows. Two runs of 16 calls each on 2026-12-22, 32 in all, none
 failed. The first gave the worker another name than the hub's and no activity, so its answers
-are not judged here; this is the second.
+are not judged here; this is the second. Measured before the hub fix of 2026-12-22, when every answer
+on a kept connection took some 44 ms: it is in each wait below, and small beside a model's seconds.
 
 | | All at once: worker | listener first | One by one: worker | listener first |
 |---|---|---|---|---|
