@@ -166,7 +166,7 @@ def test_an_ambiguous_one_is_asked_about_once_and_settled_on_the_answer(world):
 
 @pytest.mark.parametrize("step,code", [
     ([ready(), clarify()], "too_many"), ([ready(), ready()], "too_many"), ([], "nothing_proposed"),
-    (ready(ownership={"mode": "exclusive"}), "malformed"), (ready(target={"participant": "p_bob"}), "not_asked_for"),
+    (ready(ownership={"mode": "exclusive"}), "malformed"), (ready(target={"participant": "p_bob"}), "malformed"),
     (ready(depends_on=["g_1"]), "not_asked_for"), (ready(acceptance=[]), "no_checks"),
     (ready(intake={"id": "in_other", "revision": 1}), "another_request"), (ready(intake={"id": "", "revision": 1}), "malformed"),
     (("goal.set", {"objective": "x"}), "malformed"), (("launch.request", {"agent_kind": "codex", "brief": "x"}), "malformed"),
@@ -187,6 +187,15 @@ def test_anything_but_one_of_the_two_forms_does_nothing_and_the_agent_has_the_re
     assert key == "yours:1" and "claimed for you" in line and f"collab intake show {made}" in line and WORDS not in line
     assert [refining.tick().did for _ in range(5)] == ["idle"] * 5 and world.show(refining) == []
     assert len(world.ledger()) == 1, "asked again after a turn that was thrown away"
+
+
+def test_a_step_that_names_somebody_is_refused_here_too():
+    """The contract refuses it before this is reached. Were it to let one through, nobody is named."""
+    said = {"action_id": "a1", "kind": "intake.ready", "body": {"intake": {"id": "in_1", "revision": 1}, "objective": "o", "acceptance": ["c"]}}
+    row = {"id": "in_1", "revision": 1}
+    assert F.Refining._judge(SimpleNamespace(actions=(said,)), row) == (said, "ok")
+    for more in ({"target": {"participant": "p_bob"}}, {"expected_revision": 1}):
+        assert F.Refining._judge(SimpleNamespace(actions=({**said, **more},)), row) == (None, "not_asked_for")
 
 
 def test_a_second_question_is_not_asked(world):

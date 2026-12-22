@@ -874,6 +874,13 @@ MAX_ACTIONS = 4
 
 _ACTION_ENVELOPE = {"action_id", "kind", "target", "expected_revision", "intake"}
 
+#: The kinds whose BODY has a field that is otherwise the envelope's. A step on a request
+#: names the request there, and requires it: taken for the envelope's, it was missing
+#: from every `intake.clarify` and `intake.ready` that a reasoner could propose. NAMED ONE
+#: BY ONE: `intake.create` has no such field, and a test goes over every kind.
+_IN_THE_BODY = dict.fromkeys(("intake.claim", "intake.clarify", "intake.respond", "intake.ready", "intake.cancel"),
+                             frozenset({"intake"}))
+
 
 def validate_action(action: Any) -> dict[str, Any]:
     """One action a reasoner proposed, as the operation it would become.
@@ -891,16 +898,12 @@ def validate_action(action: Any) -> dict[str, Any]:
     spec = KINDS.get(action["kind"]) if type(action["kind"]) is str else None
     if spec is None:
         raise Invalid("unknown_kind", str(action["kind"])[:40])
-    # `intake` IS ENVELOPE FOR EVERY KIND BUT THE INTAKE'S OWN. An action that
-    # comes of a request names it beside its body; `intake.clarify` and
-    # `intake.ready` ARE about the request and carry it IN their body. It was
-    # taken out for all of them, so those two failed «missing_field:
-    # action.intake» whatever a reasoner wrote: the contract had the reason
-    # `intake.refine` and no answer to it could be valid (found on the first
-    # code that tried, 2026-12-22 – as the task revision was by the first paid
-    # turn). A test goes over every kind, so that the next body field named
-    # like an envelope field is caught when it is added.
-    own = {"intake"} if action["kind"].startswith("intake.") else set()
+    own = _IN_THE_BODY.get(action["kind"], frozenset())
+    if own:
+        # As `validate` holds the operation it would become.
+        for name, taken in (("target", spec.target != "none"), ("expected_revision", spec.revisioned)):
+            if name in action and not taken:
+                raise Invalid("unknown_field", f"action.{name}")
     body = {name: value for name, value in action.items() if name not in _ACTION_ENVELOPE - own}
     clean: dict[str, Any] = {"action_id": ident(action["action_id"], "action_id"),
                              "kind": action["kind"], "body": spec.body(body, "action")}

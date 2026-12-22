@@ -537,31 +537,66 @@ def test_the_request_an_action_comes_of_is_envelope_for_every_kind_but_the_intak
     like an envelope field is caught when it is added, not by whoever first
     calls it. For a kind that is not the intake's, `intake` beside the body
     never enters the body (it would be an unknown field there, or a silent
-    second meaning); for the intake's own it is never called missing."""
+    second meaning); for a step on a request, whose body has it, it is never called missing."""
     action = {"action_id": "a_1", "kind": kind, "intake": _REQUEST}
     try:
         clean = schema.validate_action(action)
     except schema.Invalid as refused:
         said = (refused.code, refused.detail)
-        if kind.startswith("intake."):
+        if kind in schema._IN_THE_BODY:
             assert not (refused.code == "missing_field" and refused.detail.endswith("intake")), said
         else:
             assert "intake" not in refused.detail, said        # refused for its OWN missing fields only
         return
-    if kind.startswith("intake."):
+    if kind in schema._IN_THE_BODY:
         assert clean["body"]["intake"] == _REQUEST and "intake" not in clean
     else:
         assert clean["intake"] == _REQUEST and "intake" not in clean["body"]
 
 
-def test_an_action_about_a_request_takes_no_target_and_no_revision_it_has_no_field_for():
-    """The exception is `intake` and nothing else: a target or an expected
-    revision beside an intake action stays envelope, checked as such, and does
-    not reach the body as a field of the request's operation."""
-    clean = schema.validate_action({"action_id": "a_1", "kind": "intake.clarify", "intake": _REQUEST,
-                                    "question_id": "q_1", "question": "which branch?",
-                                    "expected_revision": 3})
-    assert clean["expected_revision"] == 3 and "expected_revision" not in clean["body"]
-    with pytest.raises(schema.Invalid):
-        schema.validate_action({"action_id": "a_1", "kind": "intake.clarify", "intake": _REQUEST,
-                                "question_id": "q_1", "question": "which branch?", "command": "rm -rf /"})
+REF = {"id": "in_1", "revision": 2}
+STEPS = {"intake.clarify": {"question_id": "q_1", "question": "which?"}, "intake.ready": {"objective": "o", "acceptance": ["c"]},
+         "intake.claim": {}, "intake.respond": {"question_id": "q_1", "answer": "a"}, "intake.cancel": {}}
+
+
+def _action(kind, **fields):
+    return schema.validate_reasoner_message({"v": 1, "type": "result", "request_id": "rq_1", "actions": [
+        {"action_id": "ac_1", "kind": kind, **fields}]})["actions"][0]
+
+
+@pytest.mark.parametrize("kind", STEPS)
+def test_a_proposed_step_on_a_request_names_the_request_in_its_body(kind):
+    """`intake` was taken for the envelope's, so the body lacked what it requires: no
+    answer to a turn about a request could be valid."""
+    said = _action(kind, intake=REF, **STEPS[kind])
+    assert said == {"action_id": "ac_1", "kind": kind, "body": {"intake": REF, **STEPS[kind]}}
+    schema.validate({"op_id": WAKE["op_id"], "kind": kind, "session": "s_1", "body": said["body"]})
+    with pytest.raises(schema.Invalid, match="intake"):
+        _action(kind, **STEPS[kind])
+
+
+@pytest.mark.parametrize("more", [{"target": {"participant": "p_bob"}}, {"expected_revision": 1}, {"target": {}},
+                                  {"command": "rm -rf /"}])
+@pytest.mark.parametrize("kind", STEPS)
+def test_a_proposed_step_on_a_request_aims_at_nobody(kind, more):
+    """The operation it would become has neither field; the action must not carry one past us."""
+    with pytest.raises(schema.Invalid, match="unknown_field"):
+        _action(kind, intake=REF, **STEPS[kind], **more)
+
+
+@pytest.mark.parametrize("kind", sorted(schema.KINDS))
+def test_what_an_action_keeps_in_its_body_is_what_its_kind_has_there(kind, monkeypatch):
+    """Every kind there is, so the next one whose body has a field named like the envelope's
+    is found here. And for each of the others `intake`, `target` and `expected_revision` are
+    the envelope's, as they were."""
+    import dataclasses
+    spec, seen = schema.KINDS[kind], []
+    fields = dict(zip(spec.body.__code__.co_freevars, (c.cell_contents for c in spec.body.__closure__)))["fields"]
+    assert set(fields) & schema._ACTION_ENVELOPE == schema._IN_THE_BODY.get(kind, set())
+    if kind in schema._IN_THE_BODY:
+        return
+    monkeypatch.setitem(schema.KINDS, kind, dataclasses.replace(spec, body=lambda body, where: seen.append(body) or body))
+    said = schema.validate_action({"action_id": "ac_1", "kind": kind, "intake": REF, "target": {"participant": "p_b"},
+                                   "expected_revision": 3, "anything": 1})
+    assert seen == [{"anything": 1}]
+    assert (said["intake"], said["target"], said["expected_revision"]) == (REF, {"participant": "p_b"}, 3)
