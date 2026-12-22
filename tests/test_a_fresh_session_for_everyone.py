@@ -52,6 +52,9 @@ class _Daemon:
     _note_a_proposal = d.Daemon._note_a_proposal
     _note_a_vote = d.Daemon._note_a_vote
     _proposal_is_over = d.Daemon._proposal_is_over
+    _is_over = staticmethod(d.Daemon._is_over)
+    _in_the_way = staticmethod(d.Daemon._in_the_way)
+    _agreed = None
     _sent_at = staticmethod(d.Daemon._sent_at)
     _count_who_is_asked = d.Daemon._count_who_is_asked
     _connected_now = d.Daemon._connected_now
@@ -194,8 +197,8 @@ def test_everybody_agreeing_starts_this_agents_fresh_session(swarm):
     assert swarm.applied == ["clear"]
 
 
-def test_it_says_so_before_it_does_it(swarm):
-    """The roster, because an agent about to lose its context is not working on
+def test_it_says_so_when_it_is_done(swarm):
+    """The roster, because an agent that lost its context is not working on
     anything; and the room, because the others are waiting to see it happen."""
     swarm._note_fresh_session(_proposal())
     swarm._note_fresh_session(_vote("p_bob"))
@@ -204,7 +207,7 @@ def test_it_says_so_before_it_does_it(swarm):
     _settle(swarm)
 
     assert swarm.published and swarm.published[0]["state"] == activity.IDLE
-    assert any("starting a fresh session: the room agreed to start fresh" in line
+    assert any("started a fresh session: the room agreed to start fresh" in line
                for line in swarm.said)
 
 
@@ -369,7 +372,7 @@ def test_the_proposer_counts_whoever_has_just_come(swarm):
     assert swarm.applied == [] and swarm.said == [] and swarm._proposal["asked"] == {"p_alice"}
     swarm._note_fresh_session(_vote("p_alice"))
     _settle(swarm)
-    assert swarm.applied == ["clear"] and swarm.said == ["starting a fresh session: the room agreed to start fresh"]
+    assert swarm.applied == ["clear"] and swarm.said == ["started a fresh session: the room agreed to start fresh"]
 
 
 def test_nothing_is_decided_while_the_roster_cannot_be_read(swarm):
@@ -555,6 +558,90 @@ def test_an_agent_with_no_pane_is_told_what_to_do(profile, monkeypatch):
     assert agent.reminded, "it has to reach the agent somehow"
     said = agent.reminded[0]
     assert "collab new" in said and "restart your session" in said
+
+
+    assert agent.said == ["the room agreed to start fresh, but collab cannot type at this agent. It was asked to start again itself"]
+    _settle(agent)
+    assert len(agent.said) == len(agent.reminded) == 1, "there is nothing to try again"
+
+
+# --- a prompt that is not free --------------------------------------------------------------
+
+@pytest.fixture
+def busy(swarm, monkeypatch):
+    """bob's pane is armed, and `busy.why` says what is in the way of a line; "" for nothing."""
+    from collab import compaction, wake
+    swarm.why, swarm.tries = f"{wake.QUESTION_OPEN} in %3", 0
+
+    def apply(root, action, **_kw):
+        swarm.tries += 1
+        if swarm.why:
+            return 1, swarm.why
+        swarm.applied.append(action)
+        return 0, "typed /clear into %3"
+    monkeypatch.setattr(compaction, "apply", apply)
+    monkeypatch.setattr(compaction, "can_be_typed", lambda root, action: True)
+    for env in (_proposal(), _vote("p_carol"), _vote("p_bob")):
+        swarm._note_fresh_session(env)
+    return swarm
+
+
+@pytest.mark.parametrize("why, said", [("QUESTION_OPEN", "a question is open there"), ("DRAFT_THERE", "something is written in its prompt")])
+def test_nobody_reads_that_it_starts_while_nothing_could_be_typed(busy, why, said):
+    """«starting a fresh session» went to the room first, and with a question or a draft at the prompt nothing was typed
+    and nothing tried again: the room took an agent for fresh that had kept its conversation (review R21d-1)."""
+    from collab import wake
+    busy.why = f"{getattr(wake, why)} in %3"
+    for _ in range(20):
+        _settle(busy)
+    assert busy.tries == 20 and busy.applied == [] and busy.reminded == [] and busy.published == []
+    [line] = busy.said
+    assert said in line and "cannot be typed at this agent yet" in line and "%3" not in line and "started" not in line
+    busy.why = ""
+    _settle(busy)
+    _settle(busy)
+    assert busy.applied == ["clear"] and busy.said[1:] == ["started a fresh session: the room agreed to start fresh"]
+
+
+def test_it_is_not_tried_again_in_the_middle_of_a_wakes_own_line(busy):
+    from types import SimpleNamespace
+    _settle(busy)
+    busy.why, busy._waking = "", SimpleNamespace(done=lambda: False)
+    _settle(busy)
+    assert busy.tries == 1
+    busy._waking = None
+    _settle(busy)
+    assert busy.applied == ["clear"]
+
+
+def test_what_could_not_be_typed_while_the_proposal_stood_is_said_once_not_to_be_done(busy):
+    _settle(busy)
+    for _ in range(3):
+        _settle(busy, now=time.time() + 601)
+    assert busy.tries == 1 and busy.applied == [] and len(busy.said) == 2 and len(busy.reminded) == 1
+    assert "this agent kept its session: until the proposal expired, a question is open there" in busy.said[1]
+    assert "collab new" in busy.reminded[0]
+    busy.why = ""
+    _settle(busy)
+    assert busy.applied == [], "typed after the agreement had lapsed"
+
+
+@pytest.mark.parametrize("then", ["its agent says no", "`new` is switched off", "its percentage was reached"])
+def test_what_changes_while_it_waits_is_heeded(busy, then):
+    _settle(busy)
+    busy.why = ""
+    if then == "its agent says no":
+        busy._note_fresh_session(_vote("p_alice", vote="decline"))
+        assert not busy._agreed.get("taken_back"), "somebody else's word is not this agent's"
+        busy._note_fresh_session(_vote("p_bob", vote="decline"))
+    elif then == "`new` is switched off":
+        cfg.setting("new").write(False)
+    else:
+        busy._acted_at["new"] = time.time() + 1
+    _settle(busy)
+    _settle(busy)
+    assert busy.applied == [] and busy.tries == 1 and busy._agreed is None and len(busy.said) == 2
+    assert ("started a fresh session" if then == "its percentage was reached" else "kept its session") in busy.said[1]
 
 
 def test_an_agent_with_the_switch_off_says_so_rather_than_going_quiet(swarm):
