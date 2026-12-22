@@ -106,6 +106,17 @@ def _daemon_answers(value):
         raise ValueError('expected off, count or on')
     return value
 
+def _reasoner(value):
+    if value not in ('off', 'cli'):
+        raise ValueError('expected off or cli')
+    return value
+
+def _reasoner_model(value):
+    """Empty (the worker's model for this participant's CLI), or a model name."""
+    if value == '':
+        return value
+    return _model(value)
+
 def _orchestration_mode(value):
     if value not in ('shared', 'single'):
         raise ValueError('expected shared or single')
@@ -212,6 +223,24 @@ SPECS = (
  # plan's own figure for it counted skipped records, not questions.
  ('orchestration_daemon_answers', 'off', _daemon_answers, 'whether this daemon recognises the few questions it could answer with no model: off; count (recognise, answer nothing, write only how many of each kind to worker.log); on (as count for now – answering is not switched on in this build)'),
  ('orchestration_review_interval_seconds', 60, _review_interval, 'how often this daemon reviews the participants assigned to it, in seconds: 15 to 900, or 0 to turn the periodic review off; no model is called by the pass itself'),
+ # THE ONE PLACE A MODEL MAY BE CALLED BY THE DAEMON ITSELF (plan R3.6, R3.7):
+ # a reasoning turn over findings the review loop could not settle with a
+ # fixed question. OFF by default, and off it starts no program and reserves
+ # nothing at the hub (held by a test over 100 passes). `cli` runs THIS
+ # participant's own CLI – never another provider's – with the worker's
+ # isolation flags and no tools. What the flags are worth with a real CLI,
+ # and whether 5,000 tokens covers that CLI's own prompt, no test here can
+ # show: both wait for one paid turn per CLI by the owner.
+ ('orchestration_reasoner', 'off', _reasoner, 'whether this daemon may ask a model about a stalled goal that a fixed question did not settle: off, or cli (this participant\'s own CLI, no tools, one bounded turn at a time, paid from the session\'s reasoning budget); next turn'),
+ ('orchestration_model', '', _reasoner_model, 'the model a reasoning turn asks for; empty uses the conversation worker\'s model for this participant\'s CLI; next turn'),
+ # The plan's caps for one turn (8,000 in, 1,000 out) are the contract's
+ # ceilings: a higher value is refused here and held there. A LOWER input
+ # cap leaves room for fewer findings – about 5,000 are set aside for the
+ # CLI's own prompt before our text is counted, a byte to a token. The
+ # output cap is only asked for in words: no CLI here takes an output limit,
+ # so a longer answer is refused after it was paid for.
+ ('orchestration_turn_input_tokens', 8000, _integer(1000, 8000), 'the most input one reasoning turn may be sized for, in tokens: 1000 through 8000; about 5,000 are set aside for the CLI\'s own prompt, so a lower value fits fewer findings; next turn'),
+ ('orchestration_turn_output_tokens', 1000, _integer(100, 1000), 'the most output one reasoning turn is asked to produce, in tokens: 100 through 1000; asked for in words, since no CLI takes a limit; next turn'),
 )
 
 def get(name):
