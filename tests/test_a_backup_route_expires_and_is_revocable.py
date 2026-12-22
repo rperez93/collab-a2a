@@ -8,6 +8,7 @@ prove a chain of grants plays it. No tunnel is started here.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import os
 import socket
@@ -322,6 +323,13 @@ def test_a_burst_of_strangers_is_held_to_the_number_that_is_written(world):
     url = _serve(world)
     port, pid = int(url.rsplit(":", 1)[1]), decode(standby_main.running(world.here)["stamp"]).pid
     crowd = []
+
+    def sockets():
+        found = 0
+        for f in Path(f"/proc/{pid}/fd").iterdir():
+            with contextlib.suppress(FileNotFoundError):        # closed since it was listed
+                found += "socket" in os.readlink(f)
+        return found
     try:
         most = 0
         for n in range(900):
@@ -330,12 +338,15 @@ def test_a_burst_of_strangers_is_held_to_the_number_that_is_written(world):
             c.connect_ex(("127.0.0.1", port))
             crowd.append(c)
             if n % 100 == 99:
-                most = max(most, sum(1 for f in Path(f"/proc/{pid}/fd").iterdir()
-                                     if os.path.lexists(f) and "socket" in os.readlink(f)))
+                most = max(most, sockets())
         time.sleep(0.5)
-        left = sum(1 for f in Path(f"/proc/{pid}/fd").iterdir() if "socket" in os.readlink(f))
+        left = sockets()
         print(f"\n900 at once: at most {most} sockets seen, {left} after half a second")
-        assert max(most, left) <= standby_main.MAX_CONNECTIONS + 3 * standby_main.ACCEPTED + 10
+        # WHILE THEY COME, the number and what is on its way in or out: asyncio takes
+        # `ACCEPTED` + 1 a turn, and one is several turns old before it is counted here
+        # and closed. 170 to 199 were seen, the more the busier the machine.
+        assert most <= standby_main.MAX_CONNECTIONS + 6 * (standby_main.ACCEPTED + 1)
+        assert left <= standby_main.MAX_CONNECTIONS + 10, "and once they have come, the number"
         assert standby_main.ask(url, "s_test", world.keys.signing()[1]) == ""
     finally:
         [c.close() for c in crowd]
