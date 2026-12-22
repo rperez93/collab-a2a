@@ -918,7 +918,11 @@ def cmd_host(args: argparse.Namespace) -> int:
             cfg = latest
         try:
             with HubClient(cfg.local_url, timeout=2.0) as probe:
-                probe.health()
+                # THIS SESSION'S HUB, and not whichever answers there: with another
+                # session's on the port, this command took its answer for ours, sent
+                # it our host token, and handed out a link that led to it.
+                if probe.health().get("session_id") != cfg.session_id:
+                    raise HubError("another session's hub answers there")
             reachable = True
             break
         except HubError:
@@ -927,6 +931,10 @@ def cmd_host(args: argparse.Namespace) -> int:
     if not reachable:
         fail("the hub did not come up — see " + str(log))
         return 1
+
+    if args.port and cfg.port != args.port:
+        # Somebody who names a port has something that leads to it: a tunnel of their own, a firewall's rule.
+        warn(f"port {args.port} is taken; this session is on port {cfg.port}, and what leads to {args.port} does not reach it")
 
     if cfg.public_url:
         ok('shared proxy tunnel up' if cfg.tunnel == 'proxy' else
