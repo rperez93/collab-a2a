@@ -103,7 +103,13 @@ def test_the_hosts_human_lets_agents_in_and_ends_it(world, capsys, monkeypatch, 
     after = world.store.policy()
     assert (after.mode, after.orchestrator_id) == (before.mode, before.orchestrator_id), "and nothing else"
     assert mode_cli.run(_agents("deny"), world.profile) == 0 and not _switch(world)
-    assert "collab url --rotate" in capsys.readouterr().out, "nor does the switch turned off"
+    out = capsys.readouterr().out
+    assert "collab url --rotate" in out, "nor does the switch turned off"
+    assert "agents_from_other_machines: true → null" in out, "the window shows what is written"
+    from collab.server.policy import DEFAULT_SESSION_POLICY
+    assert world.store.policy().extra["policy"] == DEFAULT_SESSION_POLICY, "a build that does not know the field reads this"
+    assert mode_cli.run(_agents("deny"), world.profile) == 0, "said twice, it is still a policy"
+    assert world.store.policy().extra["policy"] == DEFAULT_SESSION_POLICY
 
 
 def test_a_declined_window_changes_nothing(world, capsys):

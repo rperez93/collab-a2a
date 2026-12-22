@@ -140,6 +140,11 @@ def _result(op: dict[str, Any], current) -> tuple[str, str, dict[str, Any]]:
             merged[key] = {**base[key], **value}
         else:
             merged[key] = value
+    if merged.get("agents_from_other_machines") is False:
+        # ABSENT IS NO, and is what an older build can read: it refuses a field it
+        # does not know, so a session where the switch was ever used could start
+        # nothing from there, and «deny» did not mend it (R12-9).
+        del merged["agents_from_other_machines"]
     mode = current.mode if current.mode != "legacy" else "shared"
     return mode, current.orchestrator_id, validate_layer(merged)
 
