@@ -461,15 +461,19 @@ def held_before(db: sqlite3.Connection, goal_id: str) -> list[str]:
         "(SELECT MAX(generation) FROM goal_assignments WHERE goal_id=a.goal_id)) ORDER BY a.generation DESC", (goal_id,))))
 
 
-def _overruled(db: sqlite3.Connection, goal_id: str, held: sqlite3.Row, stage: str) -> dict[str, Any] | None:
+def _overruled(db: sqlite3.Connection, row: sqlite3.Row, held: sqlite3.Row) -> dict[str, Any] | None:
     """The choice a person overrules by giving the goal to somebody else, or None where it must be released first.
 
     THE ONE EXCEPTION to «released first» (the lead's decision, 2026-12-22), and it ends when the goal is begun:
     nobody asked for that holder, so nobody need wait for its word. BEGUN BY WHAT THE HUB WAS TOLD: a goal typed a
     moment ago, whose report is still on its way, goes through here, and then two agents have read it. The first
-    is told that it moved (`followup_notices.MOVED`)."""
-    if stage in STARTED or db.execute("SELECT 1 FROM goal_chosen WHERE goal_id=? AND generation=?",
-                                      (goal_id, held["generation"])).fetchone() is None:
+    is told that it moved (`followup_notices.MOVED`).
+
+    NOR ONE THAT IS REPORTED: a report with no word before it leaves the stage empty, and the finished work went
+    unverified while somebody began it again. `blocked` and `uncertain` are begun (`STARTED`): a blocked one goes on
+    when it is answered, and nobody can say that an uncertain one is not being worked on."""
+    if row["state"] != "active" or row["stage"] in STARTED or db.execute(
+            "SELECT 1 FROM goal_chosen WHERE goal_id=? AND generation=?", (row["goal_id"], held["generation"])).fetchone() is None:
         return None
     return {"holder": held["assignee_id"], "generation": int(held["generation"])}
 
@@ -761,7 +765,7 @@ def apply(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float
                 holder = db.execute("SELECT revoked FROM participants WHERE id=?",
                                     (held["assignee_id"],)).fetchone()
                 if holder is not None and not holder["revoked"] \
-                        and (overruled := _overruled(db, goal_id, held, row["stage"])) is None:
+                        and (overruled := _overruled(db, row, held)) is None:
                     raise Refused(409, "not_released",
                                   f"{goal_id} is still held by its assignee; it changes hands "
                                   "after they release it or are removed from the session")

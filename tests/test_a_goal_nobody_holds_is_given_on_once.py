@@ -244,6 +244,21 @@ def test_a_person_gives_a_chosen_goal_to_somebody_else_until_it_is_begun_and_not
     assert goals.revise(other, 2, 409, to="ann")["code"] == "not_released"
 
 
+@pytest.mark.parametrize("said", ["submitted", "started", "working", "blocked", "stopped", "uncertain", "a report alone"])
+def test_a_goal_begun_or_reported_is_not_taken_from_whom_a_daemon_chose(goals, said):
+    """The report alone leaves no stage: finished work was set aside unverified, and somebody began it again."""
+    goal, cal = goals.released(), goals.team["cal"]["id"]
+    goals.choose(goal)
+    if said == "a report alone":
+        goals.send("cal", "goal.complete", {"goal_id": goal, "revision": 2, "evidence": [{"id": "e1", "kind": "commit"}]})
+        assert (goals.seen(goal)["state"], goals.seen(goal)["stage"]) == ("reported", "")
+    else:
+        kind = "goal.ack" if said == "submitted" else "goal.progress"
+        goals.send("cal", kind, {"goal_id": goal, "revision": 2, "stage": said})
+    assert goals.revise(goal, 2, 409, to="bob")["code"] == "not_released"
+    assert (goals.seen(goal)["revision"], goals.seen(goal)["assignment"]["assignee"]) == (2, cal)
+
+
 def test_no_daemon_overrules_a_choice_and_nothing_but_the_holder_is_changed_by_it(goals):
     goal = goals.released()
     goals.choose(goal)
