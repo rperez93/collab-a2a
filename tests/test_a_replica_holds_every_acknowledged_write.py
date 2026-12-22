@@ -147,17 +147,25 @@ def test_a_round_after_the_freeze_holds_everything_ever_acknowledged(pair):
     writers = [threading.Thread(target=write, args=(w,)) for w in "abc"]
     for w in writers:
         w.start()
-    for _ in range(3):
-        time.sleep(0.1)
+    def until(enough):
+        # BY WHAT WAS WRITTEN, and not by the clock: with commits of 0.1 to 0.4 s, as a
+        # busy disk has them, 51 of 120 runs froze before thirty writes were in, and
+        # failed on that alone. The copy was whole in all 120.
+        end = time.monotonic() + 120
+        while not enough() and time.monotonic() < end:
+            time.sleep(0.01)
+    for n in range(3):
+        until(lambda: len(acknowledged) > 10 * (n + 1))
         pair.round()
-    time.sleep(0.1)
+    until(lambda: len(acknowledged) > 40)
     pair.freeze()
-    time.sleep(0.05)
+    until(lambda: refused)
     done = pair.round()
     stop.set()
     for w in writers:
         w.join()
-    assert len(acknowledged) > 30 and refused, "the freeze came in the middle of writing"
+    assert len(acknowledged) > 30, "too little was written to test anything"
+    assert refused, "the freeze came in the middle of writing"
     copy = pair.copy()
     said = {r["seq"]: json.loads(r["payload"])["text"] for r in copy.execute("SELECT seq, payload FROM events")}
     assert said == dict(acknowledged)
