@@ -82,6 +82,10 @@ WHY = {
     "reassigned_enough": "it changed hands as often as the policy allows",
 }
 
+#: Said where the session's policy would start an agent, and this machine's owner has not said so.
+START_WITHHELD = (". No agent was started for it: the session's policy says so, and this machine's own setting has to say it "
+                  "too – `collab config orchestration_assign start`")
+
 #: The steps for each condition, in order. A condition is a key here, or it is
 #: one of `debate.CONDITIONS`.
 _HELP, _TELL = (ASK, OFFER, HUMAN), (ASK, HUMAN)
@@ -287,8 +291,9 @@ def next_step(finding: Finding, issue: Mapping[str, Any] | None, *, me: str, peo
             why = "unreachable" if finding.condition == "holder_unreachable" else instead or "no_answer"
             who = _who_cannot(choice)
             could = [r.id for r in choice.ranked if r.id != about.holder and _ID.match(r.id)][:NAMED] if choice else []
+            withheld = START_WITHHELD if why == "nobody_can" and policy.get("start_withheld") is True else ""
             reason = WHY[why][0].upper() + WHY[why][1:] + (f". Could take it: {', '.join(could)}" if could else "")
-            return Step(HUMAN, why, text=_say(HUMAN, finding, reason=reason + (f". Could not: {who}" if who else "")))
+            return Step(HUMAN, why, text=_say(HUMAN, finding, reason=reason + (f". Could not: {who}" if who else "") + withheld))
     return Step(NOTHING, "done")
 
 

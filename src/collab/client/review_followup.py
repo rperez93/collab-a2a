@@ -66,9 +66,13 @@ def assigning(session: Any, here: str) -> str:
 
     OFF UNTIL SOMEBODY SWITCHES IT ON, the owner's word of 2026-12-22: the session for everybody, or one
     machine for what its own daemon does. An `off` that was SAID, by either, is stronger than any `on`; of two
-    that say how far, the narrower counts."""
+    that say how far, the narrower counts.
+
+    BUT NO POLICY STARTS ANYTHING ON A MACHINE THAT DID NOT SAY `start` ITSELF. Whom a goal is given to is
+    any member's to say today; opening an agent spends somebody's subscription, and the host who writes the
+    policy is not that somebody. So a machine at `session` follows the policy up to `running`."""
     from ..server.policy import ASSIGN
-    said = [word for word in (session, here) if word in ASSIGN]
+    said = [word for word in (session, here if here in ASSIGN else "running" if session == "start" else here) if word in ASSIGN]
     return min(said, key=ASSIGN.index) if said else "off"
 
 
@@ -254,7 +258,8 @@ class FollowUps:
         from .station_forward import session_policy
         doc = session_policy(self.profile).get("doc")
         doc = doc if isinstance(doc, dict) else {}
-        return {**doc, "assign": assigning(doc.get("assign"), assign_here())}
+        return {**doc, "assign": assigning(doc.get("assign"), here := assign_here()),
+                "start_withheld": doc.get("assign") == "start" and here != "start"}
 
     def _candidates(self) -> list[Any] | None:
         from ..routes import options

@@ -188,11 +188,26 @@ def test_nobody_is_chosen_where_that_is_off_or_paused_or_the_hub_does_not_know_i
 
 
 @pytest.mark.parametrize("session,here,does", [
-    (None, "session", "off"), ("running", "session", "running"), ("start", "session", "start"), (None, "running", "running"),
+    (None, "session", "off"), ("running", "session", "running"), ("start", "session", "running"), ("start", "start", "start"), (None, "running", "running"),
     (None, "off", "off"), ("start", "off", "off"), ("off", "start", "off"), ("start", "running", "running"), ("x", 3, "off")])
 def test_goals_nobody_holds_are_a_persons_until_a_session_or_a_machine_switches_it_on(session, here, does):
+    """AND NO POLICY OPENS AN AGENT on a machine that has not said `start` itself: whoever writes it is not
+    whose subscription that is."""
     from collab.client.review_followup import assigning
     assert assigning(session, here) == does
+
+
+def test_a_policy_of_start_starts_nothing_where_the_machine_has_not_said_it_and_a_person_reads_why(monkeypatch):
+    from collab.client import review_followup, station_forward
+    free = goal("goal_unheld", holder="")
+    for here, withheld in (("session", True), ("running", True), ("start", False)):
+        monkeypatch.setattr(review_followup, "assign_here", lambda: here)
+        monkeypatch.setattr(station_forward, "session_policy", lambda profile: {"doc": {"assign": "start", **POLICY}})
+        policy = review_followup.FollowUps._policy(type("F", (), {"profile": None})())
+        assert policy["assign"] == ("start" if here == "start" else "running")
+        told = step(free, choice=NOBODY, policy=policy)
+        assert short(told) == ("human", "nobody_can", "") and "\n" not in told.text
+        assert ("No agent was started for it" in told.text and "`collab config orchestration_assign start`" in told.text) == withheld
 
 
 def test_whoever_let_it_go_is_passed_over_and_one_with_a_figure_missing_comes_after_everybody_known():
