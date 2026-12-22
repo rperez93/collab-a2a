@@ -5532,6 +5532,10 @@ WAKE_ABOUT = {
     # A follow-up question from whoever reviews this agent's work (R3.4):
     # without its own word the typed line said «messages arrived».
     "question": "a reviewer asks about work of yours",
+    # A report of this agent's that somebody rejected (R3.12): nobody told
+    # its holder, who learned of it, if at all, from the review's general
+    # question half an hour later.
+    "check": "a report of yours was rejected",
 }
 
 
