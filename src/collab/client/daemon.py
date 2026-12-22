@@ -491,6 +491,62 @@ class Daemon:
         self._waking = asyncio.create_task(deliver())
         return True
 
+    #: R3.4: may a reviewer's question be waiting for this agent, and the pass that
+    #: looks for one.
+    _questions_wait: bool = False
+    _question_noting: Any = None
+
+    def _note_question(self, env: Envelope) -> None:
+        """A reviewer's question to this participant arrived: keep it, off the loop."""
+        from .followup_notices import for_us
+        if for_us(self.profile, env):
+            self._look_for_questions()
+
+    def _look_for_questions(self) -> None:
+        self._question_noting = asyncio.create_task(self._question_pass())
+
+    async def _question_pass(self) -> None:
+        """At start, for each one that comes, and once a minute as a net: one whose
+        goal was not known here yet is judged again then."""
+        from .followup_notices import note
+        try:
+            if await asyncio.to_thread(note, self.profile, self.inbox):
+                self._questions_wait = True
+        except (OSError, sqlite3.Error, ValueError) as exc:
+            logger.warning("keeping a reviewer's question failed (%s)", type(exc).__name__)
+
+    async def _maybe_question_notice(self) -> bool:
+        """Put the oldest question that still stands before the agent. True if begun.
+
+        MARKED AS SHOWN BEFORE IT IS TYPED (`followup_notices`), unlike a
+        request's line: that is somebody waiting for an answer, this a reminder,
+        and one typed twice is the nagging the ladder exists to prevent. Given
+        back only where the wake proved that nothing was typed."""
+        if not self._questions_wait or watchers(self.profile):
+            return False                    # with a monitor, `collab listen` shows it
+        if not self.waker.config().enabled:
+            return False
+        now = time.time()
+        if ((self.waker.failed_at and now - self.waker.failed_at < self.waker.retry_pause)
+                or now - self.waker.last_attempt < 15):
+            return False
+        from .followup_notices import give_back, next_line
+        found = await asyncio.to_thread(next_line, self.profile, self.inbox)
+        if found is None:
+            self._questions_wait = False    # until the next pass finds one
+            return False
+        key, line = found
+
+        async def deliver() -> None:
+            self._wake_outcome = ""
+            await self._wake(None, line)
+            if self._wake_outcome in ("not_now", "not_sent"):
+                await asyncio.to_thread(give_back, self.profile, key)
+
+        self._waking_batch = None
+        self._waking = asyncio.create_task(deliver())
+        return True
+
     async def _maybe_request_notice(self) -> bool:
         """Say one request the daemon settled as not run – or as unknown –
         to the agent that asked, through the wake. True if begun.
@@ -2937,6 +2993,11 @@ class Daemon:
                 return
         except Exception as exc:                              # noqa: BLE001
             self._say_once("requests", f"not-run notices skipped ({type(exc).__name__})")
+        try:
+            if await self._maybe_question_notice():
+                return
+        except Exception as exc:                              # noqa: BLE001
+            self._say_once("questions", f"a reviewer's question skipped ({type(exc).__name__})")
 
         # W1: a worker failing turn after turn RELEASES the inbox. While it
         # is released the ordinary wake path delivers peer messages to the
@@ -3877,6 +3938,7 @@ class Daemon:
                     self._account_for_goals()
                     self._beat_review()
                     self._beat_standby()
+                    self._schedule_refresh("questions", self._question_pass, interval=INTAKE_EVERY)
                     self._schedule_refresh("goal-prune", self._prune_goals,
                                            interval=self.PRUNE_GOALS_EVERY)
                     if time.monotonic() - self._outbox_at >= OUTBOX_EVERY:
@@ -4516,6 +4578,10 @@ class Daemon:
             await asyncio.to_thread(Deliveries(self.profile.dir).recover)
         await self._resume_goal_notes()
         await self._start_review()
+        with contextlib.suppress(OSError, sqlite3.Error):
+            from .followup_notices import begin
+            await asyncio.to_thread(begin, self.profile, self.inbox)
+        self._look_for_questions()
 
         loop = asyncio.get_running_loop()
         for sig in (signal.SIGTERM, signal.SIGINT):
@@ -4765,6 +4831,7 @@ class Daemon:
                     await self._receive_remote_offer(env)
                     self._note_operation(env)
                     self._note_intake(env)
+                    self._note_question(env)
                     self._note_goal(env)
                     if self._review is not None:
                         self._review.note(env)

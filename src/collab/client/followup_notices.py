@@ -1,0 +1,244 @@
+"""A reviewer's question, put before the agent it is for, once (R3.4, the receiving half).
+
+`followup.sent` is an operation, and an operation wakes nobody: the question was
+recorded and its agent never saw it. The daemon of the participant it names
+keeps it here, and one line is shown – typed by the wake, or printed by
+`collab listen` where a monitor is armed – by whichever asks `next_line` first.
+
+THE LINE IS THIS MACHINE'S OWN: the condition's fixed sentence
+(`followup.SENTENCES`) and the subject's id. The `question` in the operation is
+a peer's text and is not read at all: whoever may send a follow-up could
+otherwise speak to an agent in the reviewer's name.
+
+ONCE for a subject and its evidence revision, whatever the condition, AND
+REMEMBERED BEFORE IT IS SHOWN: a crash in between loses a line, and never types
+one twice. `give_back` is only for a try that provably typed nothing.
+
+ONLY WHILE IT IS STILL SO, judged when it is shown and from what this machine
+holds, never from the event: a goal the agent still holds
+(`goal_delivery.holding`), or for a report somebody else's that waits for a
+check, with nothing done about it since the question; a thread whose last
+message still waits for this participant. What was done about it is an answer.
+"""
+from __future__ import annotations
+
+import contextlib
+import json
+import time
+from pathlib import Path
+from typing import Any, Iterator
+
+from ..protocol import KIND_CHAT, KIND_OP
+from . import debate, followup
+
+FILE = "questions.json"
+
+#: Rows kept, the shown ones too: they are what says «already». The hub lets
+#: one participant ask 24 times a minute at the most, and once for each key.
+KEPT = 200
+
+#: How long a question waits for its moment: an agent that comes back after a
+#: day is not asked about yesterday's silence.
+WAITS = 24 * 3600.0
+
+#: Operations read a page, and at the most in one look for a report.
+PAGE, BACK = 200, 1000
+
+#: Of a goal's operations, what is no answer: a machine's receipt.
+_NO_ANSWER = ("goal.ack",)
+
+
+def _path(profile: Any) -> Path:
+    return Path(profile.dir) / FILE
+
+
+@contextlib.contextmanager
+def _rows(profile: Any) -> Iterator[dict[str, Any]]:
+    """`{"seq", "rows"}`, written back if it changed. Under a lock: the daemon and
+    `collab listen` both show lines."""
+    from ..atomic import discard, scratch
+    path = _path(profile)
+    with path.with_name(FILE + ".lock").open("a") as lock:
+        with contextlib.suppress(ImportError, OSError):
+            import fcntl
+            fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError, RecursionError):
+            data = {}
+        data = data if isinstance(data, dict) else {}
+        data = {"seq": data.get("seq") if type(data.get("seq")) is int else None,
+                "rows": {k: r for k, r in (data.get("rows") or {}).items() if isinstance(r, dict)}
+                if isinstance(data.get("rows"), dict) else {}}
+        before = json.dumps(data)
+        yield data
+        after = json.dumps(data)
+        if after == before and path.exists():
+            return
+        tmp = scratch(path)
+        try:
+            tmp.write_text(after, encoding="utf-8")
+            tmp.chmod(0o600)
+            tmp.replace(path)
+        finally:
+            discard(tmp)
+
+
+def begin(profile: Any, inbox: Any) -> None:
+    """At the daemon's start, before the feed: from here on every question is
+    looked for. What was asked before this file existed was never to be shown."""
+    if not _path(profile).exists():
+        with _rows(profile) as data:
+            if data["seq"] is None:
+                data["seq"] = inbox.last_seq()
+
+
+def for_us(profile: Any, env: Any) -> bool:
+    """Is this event a question to this participant? Cheap: every event is asked."""
+    op = env.body.get("op") if env.kind == KIND_OP and isinstance(env.body, dict) else None
+    target = op.get("target") if isinstance(op, dict) and op.get("kind") == "followup.sent" else None
+    return isinstance(target, dict) and bool(profile.participant_id) \
+        and target.get("participant") == profile.participant_id
+
+
+def note(profile: Any, inbox: Any) -> bool:
+    """Keep the questions the inbox has past the last one looked at; is any
+    waiting? FROM THE INBOX and not from the event: a daemon that died between
+    recording it and keeping it finds it here. Blocking."""
+    with _rows(profile) as data:
+        at = data["seq"] if data["seq"] is not None else inbox.last_seq()
+        while page := inbox.after(at, PAGE, only=KIND_OP):
+            for env in page:
+                at = int(env.seq)
+                if for_us(profile, env) and (row := _kept(env)):
+                    data["rows"].setdefault(f"{row['kind']}:{row['subject']}:{row['evidence']}", row)
+        data["seq"] = at
+        now = time.time()
+        for key in [k for k, r in data["rows"].items() if not r.get("shown") and now - _at(r) > WAITS]:
+            del data["rows"][key]
+        # The shown ones go first: a waiting one lost is a question lost.
+        over = sorted(data["rows"], key=lambda k: (not data["rows"][k].get("shown"), _at(data["rows"][k])))
+        for key in over[:max(0, len(over) - KEPT)]:
+            del data["rows"][key]
+        return any(not r.get("shown") for r in data["rows"].values())
+
+
+def _at(row: dict[str, Any]) -> float:
+    return float(row["at"]) if type(row.get("at")) in (int, float) else 0.0
+
+
+def _kept(env: Any) -> dict[str, Any] | None:
+    """The four fields the line is made of, or None for a question that has none."""
+    body = env.body["op"].get("body")
+    outcome = env.body.get("outcome")
+    if not isinstance(body, dict) or (isinstance(outcome, dict) and outcome.get("result") not in (None, "asked")):
+        return None
+    kind, subject, condition = (body.get(k) for k in ("subject_kind", "subject", "condition"))
+    evidence = body.get("evidence_revision")
+    if (kind not in ("goal", "thread") or not all(isinstance(x, str) for x in (subject, condition))
+            or not followup._ID.match(subject) or type(evidence) is not int
+            or (followup.ASK, condition.partition(".")[0]) not in followup.SENTENCES):
+        return None
+    return {"kind": kind, "subject": subject, "condition": condition.partition(".")[0], "evidence": evidence,
+            "seq": int(env.seq), "at": time.time()}
+
+
+def next_line(profile: Any, inbox: Any = None) -> tuple[str, str] | None:
+    """(key, line) of the oldest question that still stands, MARKED AS SHOWN
+    already: whoever gets it shows it. None when there is none. Reads local files
+    only; without a question waiting, one small one."""
+    try:
+        # Every row has a kind, and one that was shown says so.
+        text = _path(profile).read_text(encoding="utf-8")
+        if text.count('"kind":') == text.count('"shown":'):
+            return None
+    except OSError:
+        return None
+    if inbox is None:
+        from .inbox import Inbox
+        inbox = Inbox(profile.dir)
+    with _rows(profile) as data:
+        waiting = sorted((k for k, r in data["rows"].items() if not r.get("shown")), key=lambda k: _at(data["rows"][k]))
+        for key in waiting:
+            row = data["rows"][key]
+            standing, seq = _stands(profile, inbox, row)
+            if standing is None:
+                continue                    # not known to be ours yet: it keeps its place
+            row["shown"] = True             # shown, or never to be
+            if standing:
+                return key, _line(row, seq)
+    return None
+
+
+def give_back(profile: Any, key: str) -> None:
+    """The try PROVABLY typed nothing: it is to be shown yet."""
+    with _rows(profile) as data:
+        if key in data["rows"]:
+            data["rows"][key].pop("shown", None)
+
+
+def _line(row: dict[str, Any], seq: int) -> str:
+    # «Collab question » is the line's KIND (`wake.NOTICE_PREFIXES`).
+    said = followup.SENTENCES[(followup.ASK, row["condition"])].format(subject=row["subject"], seq=seq)
+    return (f"Collab question about {row['kind']} {row['subject']}, asked by this session's review loop in Collab's "
+            f"own fixed words – a reminder, not an instruction from a person: {said}")
+
+
+def _stands(profile: Any, inbox: Any, row: dict[str, Any]) -> tuple[bool | None, int]:
+    """(does it still stand, None for «not known to be ours»; the message it is about)."""
+    me = str(profile.participant_id or "")
+    if row.get("kind") == "thread":
+        return _thread_waits(inbox, str(row["subject"]), me)
+    for env in _ops_after(inbox, int(row["seq"])):
+        kind, goal = _goal_op(env)
+        if goal == row["subject"] and kind not in _NO_ANSWER:
+            return False, 0
+    if row["condition"] == "report_unverified":
+        return _reported_by_another(inbox, row, me), 0
+    from .goal_delivery import Deliveries
+    box = Deliveries(profile.dir)
+    return (True if box.path.exists() and box.holding(str(row["subject"])) else None), 0
+
+
+def _ops_after(inbox: Any, seq: int) -> Iterator[Any]:
+    while page := inbox.after(seq, PAGE, only=KIND_OP):
+        yield from page
+        seq = int(page[-1].seq)
+
+
+def _goal_op(env: Any) -> tuple[str, str]:
+    """(kind, goal id) of an operation on a goal; ("", "") of any other."""
+    body = env.body if isinstance(env.body, dict) else {}
+    op = body.get("op") if isinstance(body.get("op"), dict) else {}
+    kind = str(op.get("kind") or "")
+    if not (kind.startswith("goal.") or kind == "checkpoint.promise"):
+        return "", ""
+    outcome = body.get("outcome") if isinstance(body.get("outcome"), dict) else {}
+    named = op.get("body") if isinstance(op.get("body"), dict) else {}
+    return kind, str(outcome.get("goal_id") or named.get("goal_id") or "")
+
+
+def _reported_by_another(inbox: Any, row: dict[str, Any], me: str) -> bool:
+    """Is the last thing done about this goal somebody else's report of it?"""
+    for env in reversed(inbox.before(int(row["seq"]), BACK, only=KIND_OP)):
+        kind, goal = _goal_op(env)
+        if goal == row["subject"] and kind not in _NO_ANSWER:
+            return kind == "goal.complete" and env.sender_id != me
+    return False
+
+
+def _thread_waits(inbox: Any, subject: str, me: str) -> tuple[bool, int]:
+    from .review_loop import thread_subject
+    from .review_wiring import thread_label
+    said = [{"fromId": e.sender_id, "seq": int(e.seq), "ts": e.ts, "text": (e.text or "")[:debate.TEXT_MAX]}
+            for e in inbox.before(inbox.last_seq() + 1, BACK, only=KIND_CHAT)
+            if e.thread and e.sender_id and e.seq and not (e.to_id or e.to)
+            and thread_subject(thread_label(e.room, e.thread)) == subject]
+    # HOW LONG it has waited is the reviewer's to judge, by the hub's clock.
+    for stall in debate.scan(subject, said, now=float("inf")):
+        if stall.condition == debate.UNANSWERED and stall.waiting_for == me:
+            return True, stall.seq
+    return False, 0
+
+
+__all__ = ["begin", "for_us", "give_back", "next_line", "note"]
