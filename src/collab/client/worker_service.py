@@ -521,7 +521,10 @@ class Conversation:
             from . import host_term
             where = getattr(self.daemon.profile, "dir", None)
             await check_host(self.daemon._http, self.daemon.profile.url, session,
-                             host_term.known(where), stale_said=host_term.said(where))
+                             host_term.known(where), stale_said=host_term.said(where),
+                             # Never sent: without it a host that only CLAIMS a term is
+                             # taken at its word where none is remembered yet.
+                             token=getattr(self.daemon.profile, "token", "") or "")
         store.reject(message["id"], reason=f"hub answered {status}")
 
     async def _flush_locked(self, store, generation, *, require_enabled: bool = True) -> None:

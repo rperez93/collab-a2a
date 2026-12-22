@@ -92,7 +92,19 @@ def test_the_real_hub_is_served_as_before_and_its_term_kept(live_server, tmp_pat
     assert host_term.known(world.profile.dir) == 1
 
 
-def test_the_daemons_own_check_proves_a_first_host_and_sends_it_no_token(live_server, tmp_path, monkeypatch):
+def test_a_host_that_only_claims_a_term_gets_no_bearer_from_a_daemon_that_remembers_none(tmp_path, host):
+    """It answers for the session and says yes to everything. With nothing kept to
+    hold it against, the daemon's check took its word and used the token."""
+    claims = host(term=7, key=None)
+    profile = _profile(tmp_path, claims.url)
+    profile.participant_id = "p_aaaaaaaaaaaa"
+    assert "live" not in _lives(profile, 5)
+    assert claims.raw and claims.leaked() == []
+    assert host_term.known(profile.dir) == 0
+
+
+@pytest.mark.parametrize("term", [1, 7])
+def test_the_daemons_own_check_proves_a_first_host_and_sends_it_no_token(live_server, tmp_path, monkeypatch, term):
     """The proof of a first contact is checked with the token, which this check
     did not have: the daemon could keep a term only when another client of the same
     profile had, and until then a former host was as good as the real one."""
@@ -116,10 +128,17 @@ def test_the_daemons_own_check_proves_a_first_host_and_sends_it_no_token(live_se
 
     monkeypatch.setattr(d, "check_host", watched)
     # Alone: another client of this profile, first to the hub, leaves its key here.
+    keep = host_term.remember
     monkeypatch.setattr(host_term, "remember", lambda *a, **kw: None)
+    with live_server["store"]._lock:
+        live_server["store"]._db.execute("UPDATE authority SET term=?", (term,))
+        live_server["store"]._db.commit()
+        live_server["store"].term = term
     world = World(live_server, tmp_path / "cal")
     world.run(lambda daemon: None)
-    assert offered[0] == 1 and offered[0].key, "the daemon's check learnt nothing"
+    assert offered[0] == term and offered[0].key, "the daemon's check learnt nothing"
+    keep(world.profile.dir, offered[0])
+    assert host_term.known(world.profile.dir) == term, "and what it learnt is fit to keep"
     assert {path.rsplit("/", 1)[-1] for path, _, _ in asked} == {"compatibility", "identity"}
     assert not any(bearer or world.profile.token in url for _, bearer, url in asked)
 

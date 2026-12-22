@@ -104,3 +104,17 @@ def test_a_former_hosts_refusal_drops_nothing(tmp_path, host):
     host_term.remember(tmp_path, succession.Term(3, succession.new_signing_key()[1]))
     store = _flushed(tmp_path, host(term=2, answer=REFUSAL).url, kind="message")
     assert len(store.outbox()) == 1 and not store.pending()
+
+
+def test_the_refusal_of_a_host_that_only_claims_a_term_drops_nothing(tmp_path, host):
+    """No term is remembered here to hold it against, and none is proved."""
+    there = host(term=7, answer=REFUSAL, key=None)
+    store = _flushed(tmp_path, there.url, kind="message")
+    assert len(store.outbox()) == 1 and not store.pending()
+    asked = [r for r in there.raw if r.startswith(b"GET ")]
+    assert asked and not any(b"uthorization" in r or TOKEN.encode() in r for r in asked)
+
+
+def test_the_refusal_of_a_first_host_that_proves_its_term_is_final(tmp_path, host):
+    store = _flushed(tmp_path, host(term=7, answer=REFUSAL).url, kind="message")
+    assert not store.outbox() and store.pending()
