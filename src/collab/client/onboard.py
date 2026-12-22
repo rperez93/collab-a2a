@@ -713,7 +713,14 @@ def _let_in(base: str, invite: str, wanted: str, hello: dict[str, Any], hinted: 
         except (HubError, OSError) as exc:
             if back is None:
                 raise exc if isinstance(exc, HubError) else HubError(f"nothing was saved: {exc}") from exc
-            _hold(back, result)
+            try:
+                _hold(back, result)
+            except (OSError, ValueError) as lost:
+                # NOWHERE TO PUT IT: a disk that filled up since. The token this name was saved with is retired, and
+                # the join by the same link would be refused without a word of why.
+                raise HubError(f"{exc}. The hub has let you in as {result['name']!r}, and what it gave you to come back by could not be "
+                               f"kept in {back} either ({lost}). Once this is put right, ask the host to run "
+                               f"`collab kick {shlex.quote(result['name'])}`, and join again by the same link") from exc
             raise HubError(f"{exc}. The hub has let you in as {result['name']!r}, and that is kept in {back}: join again by the "
                            "same link once this is put right") from exc
 

@@ -781,3 +781,18 @@ def test_a_join_that_waits_for_another_says_so_in_the_end(home, stranger, monkey
             _join(stranger)
     assert stranger.joins == 0
     assert _join(stranger)[0].token == "theirs"
+
+
+def test_one_whose_new_token_can_be_put_nowhere_is_told_the_way_back(home, stranger, monkeypatch):
+    """The disk was full for the kept profile too: a traceback, and the next join refused «ann» to ann."""
+    present, kept = _kept_one(home, stranger.url, history="of ann")
+    stranger.health = stranger.join = MINE
+
+    def full(*_):
+        raise OSError(28, "No space left on device")
+    monkeypatch.setattr(onboard, "_move_all", full)
+    monkeypatch.setattr("collab.atomic.scratch", full)
+    before = _tree(kept)
+    with pytest.raises(HubError, match="let you in as 'ann'.*could not be kept in .*No space left.*collab kick ann`, and join again"):
+        _join(stranger)
+    assert _tree(kept) == before
