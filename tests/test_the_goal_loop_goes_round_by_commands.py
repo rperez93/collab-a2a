@@ -99,7 +99,8 @@ def test_2_a_failed_check_comes_back_to_the_builder_with_why(world, nth, says): 
     assert judged.returncode == 0, judged.stdout + judged.stderr
     told = world.wait(lambda: (t := [x for x in read_by(world, "builder") if x.startswith("Collab check: ")]) and len(t) == nth and t,
                       "the rejection, read by the builder", 180)
-    assert f"{loser} rejected your report on goal {goal}" in told[-1] and NOTE in told[-1] and says in told[-1], told[-1]
+    # `loser` is an orchestrator of this machine's own person, so this speaks as them (`who_speaks`).
+    assert f'your user through their orchestrator "{loser}" rejected your report on goal {goal}' in told[-1] and NOTE in told[-1] and says in told[-1], told[-1]
 
 
 def test_3_it_changes_hands_only_when_the_builder_lets_go(world):  # noqa: F811

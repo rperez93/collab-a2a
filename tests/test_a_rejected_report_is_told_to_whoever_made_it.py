@@ -201,7 +201,7 @@ def test_a_former_holders_late_report_does_not_take_the_rejection_of_the_holders
 
     team.live_with(life, 200)
     [line] = team.lines("hal", "Collab check: ")
-    assert f"cal rejected your report on goal {kept['goal']} (revision 2)" in line
+    assert f'"cal" rejected your report on goal {kept["goal"]} (revision 2)' in line
     assert team.lines("bob", "Collab check: ") == [], "told that a goal it let go is still its own"
 
 
@@ -256,5 +256,5 @@ def test_a_rejection_of_a_report_too_far_back_to_be_found_is_told_all_the_same(t
     if hub == "does not say":
         assert "could not find out whether it was yours" in line and NOTE not in line
     else:
-        assert "bob rejected your report" in line
+        assert '"bob" rejected your report' in line
         assert team.lines("ann", "Collab check: ") == team.lines("bob", "Collab check: ") == [], "told to one whose it was not"
