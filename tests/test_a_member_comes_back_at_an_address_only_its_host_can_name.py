@@ -351,7 +351,10 @@ def test_an_older_member_reads_the_answer_as_before():
     ("https://new.example/s/real/b", "https://new.example/s/real/a", False),
     ("https://new.example/s/real/../evil", "https://new.example/s/real", False),
     ("https://new.example/x/../s/evil", "https://new.example", False), ("https://new.example/%73/evil", "https://new.example", False),
-    ("https://new.example:8443 ", "https://new.example", False),
+    ("https://new.example:8443 ", "https://new.example", False), ("https://new.example:0", "https://new.example", False),
+    ("https://new.example/a", "https://new.example/a#", False),
+    *((f"https://new.example/{own}", f"https://new.example/{own}", True) for own in ("a+b", "@team", "a:b", "a,b=c", "a!$&'()*b")),
+    ("https://new.example/a%2Bb", "https://new.example/a+b", False), ("https://new.example/a:c", "https://new.example/a:b", False),
     ("https://new.example:8443", "https://new.example", False), ("https://new.example.evil.test", "https://new.example", False),
     ("https://new.example@evil.test", "https://new.example", False)])
 def test_the_address_is_compared_and_not_its_spelling(monkeypatch, tmp_path, ours, signed, same):

@@ -26,7 +26,7 @@ MINE = "s_mine"
 def stranger():
     """Lets everybody in. `health` is the session it says it serves, `join` the one it then answers with."""
     class Hub:
-        health, join, joins = "s_theirs", "s_theirs", 0
+        health, join, joins, snapshot = "s_theirs", "s_theirs", 0, {}
 
     class Handler(http.server.BaseHTTPRequestHandler):
         def log_message(self, *a):
@@ -38,7 +38,7 @@ def stranger():
                 said = advertisement()
             elif self.path.endswith("/join"):
                 Hub.joins += 1
-                said = {"session_id": Hub.join, "name": "ann", "id": "p_x", "token": "theirs", "host": "eve", "snapshot": {}}
+                said = {"session_id": Hub.join, "name": "ann", "id": "p_x", "token": "theirs", "host": "eve", "snapshot": Hub.snapshot}
             else:
                 said = {"status": "ok", "session_id": Hub.health}
             body = json.dumps(said).encode()
@@ -468,3 +468,189 @@ def test_put_back_over_another_name_of_the_same_place_neither_is_lost(home, stra
     assert "was put back" in status["join_notice"] and (mine.dir / "inbox.db").read_bytes() == b"history of ann"
     (now,) = mine.dir.glob("before-*")
     assert json.loads((now / "profile.json").read_text())["token"] == "tok-x"
+
+
+@pytest.mark.parametrize("left", ["nothing there", "somebody else's there"])
+def test_a_state_folder_that_was_moved_is_looked_at_where_it_is(tmp_path, stranger, monkeypatch, left):
+    """A repository renamed with its `.collab` in it: every join of another session ended in a traceback, for the folder
+    that is written in the profile (R20b-1)."""
+    old, new = tmp_path / "old" / ".collab", tmp_path / "new" / ".collab"
+    monkeypatch.setenv("COLLAB_HOME", str(old))
+    _member()
+    stranger.health = stranger.join = MINE
+    _join(stranger, "another")                                  # and one is kept beside
+    new.parent.mkdir()
+    old.rename(new)
+    if left != "nothing there":
+        other = SessionProfile(MINE, "https://other.example", "ann", "x", "tok-other", home=str(old))
+        other.save()
+        (other.dir / "before-20990101-000000").mkdir()
+        (other.dir / "profile.json").replace(other.dir / "before-20990101-000000" / "profile.json")
+    there = _tree(old) if old.exists() else None
+    monkeypatch.setenv("COLLAB_HOME", str(new))
+    stranger.health = stranger.join = "s_theirs"
+    assert _join(stranger)[0].dir == new / "sessions" / "s_theirs"
+    assert _proof("https://old.example", kept=True) == "tok-mine" and _proof("https://other.example", kept=True) == ""
+    # And the membership in it is kept where it is, by the next join from elsewhere.
+    SessionProfile(MINE, "https://third.example", "ann", "x", "tok-3", home=str(old)).save()
+    saved = (old / "sessions" / MINE / "profile.json").read_bytes()
+    (new / "sessions" / MINE / "profile.json").write_bytes(saved)       # one that says it lives in the old folder
+    (new / "sessions" / MINE / "routes.json").unlink()
+    stranger.health = stranger.join = MINE
+    assert str(new) in _join(stranger)[2]["join_notice"]
+    assert (old / "sessions" / MINE / "profile.json").read_bytes() == saved
+    assert there is None or {k: v for k, v in _tree(old).items() if "before-" in k} == {k: v for k, v in there.items() if "before-" in k}
+
+
+def _kept_one(home, url, token="tok-mine", name="ann", **files):
+    """A membership kept beside, under a present one from elsewhere."""
+    where = home / "sessions" / MINE
+    present = SessionProfile(MINE, "https://elsewhere.example", "ann", "eve", "tok-elsewhere")
+    present.save()
+    kept = where / "before-20261222-120000"
+    kept.mkdir()
+    (kept / "profile.json").write_text(json.dumps({"session_id": MINE, "url": url, "name": name, "host_name": "alice",
+                                                   "token": token, "home": str(home)}))
+    for one, text in files.items():
+        (kept / one).write_text(text)
+    return present, kept
+
+
+def test_a_membership_is_not_put_back_past_a_process_that_cannot_be_told(home, stranger):
+    """Asked after the hub had answered, the old token was spent and the new one thrown away (R20b-2)."""
+    present, kept = _kept_one(home, stranger.url)
+    other = _bystander()
+    try:
+        (present.dir / "daemon.pid").write_text(f"{other.pid}\n")
+        stranger.health = stranger.join = MINE
+        with pytest.raises(HubError, match="may be the listener"):
+            _join(stranger)
+        assert stranger.joins == 0 and other.poll() is None
+        assert json.loads((kept / "profile.json").read_text())["token"] == "tok-mine"
+    finally:
+        other.kill()
+        other.wait()
+
+
+@pytest.mark.parametrize("fails", ["the move aside", "the move back"])
+def test_a_token_the_hub_has_issued_is_not_lost_with_a_move_that_fails(home, stranger, monkeypatch, fails):
+    present, kept = _kept_one(home, stranger.url, history="of ann")
+    before, real = _tree(present.dir), onboard.os.replace
+
+    def replace(source, to):
+        if fails == "the move aside" and str(source).endswith("working-path.json") or str(source).endswith("history"):
+            raise OSError(28, "No space left on device")
+        return real(source, to)
+    monkeypatch.setattr(onboard.os, "replace", replace)
+    stranger.health = stranger.join = MINE
+    with pytest.raises(HubError, match="let you in as 'ann'.*join again by the same link"):
+        _join(stranger)
+    after = _tree(present.dir)
+    changed = {name for name in {*before, *after} if before.get(name) != after.get(name)}
+    assert changed == {f"{kept.name}/profile.json"}, "and nothing else is moved or lost"
+    assert json.loads((kept / "profile.json").read_text())["token"] == "theirs" and (kept / "profile.json").stat().st_mode & 0o777 == 0o600
+    monkeypatch.undo()
+    monkeypatch.setenv("COLLAB_HOME", str(home))
+    assert _proof(stranger.url, kept=True) == "theirs"
+    _join(stranger)
+    assert (present.dir / "history").read_text() == "of ann"
+
+
+@pytest.mark.parametrize("seq", [41, None, "41", -1])
+def test_an_armed_wake_goes_on_in_the_new_membership_from_where_its_log_stands(home, stranger, seq):
+    """The commonest case, a tunnel that came back elsewhere: nothing woke the agent any more, and its person read that
+    nothing more was needed (R20b-3)."""
+    from collab import wake
+    old = _member()
+    armed = wake.WakeConfig(command=["tmux", "send-keys", "{prompt}"], notify=["say", "it"], settle=3.0, min_gap=7.0, timeout=9.0,
+                            since_seq=7000, delivery="full")
+    wake.write_config(old.dir, armed)
+    (old.dir / "wake" / "pending.jsonl").write_text("of the old session")
+    stranger.health = stranger.join = MINE
+    stranger.snapshot = {} if seq is None else {"seq": seq}
+    said = _join(stranger)[2]["join_notice"]
+    (kept,) = old.dir.glob("before-*")
+    assert wake.read_config(kept).to_dict() == armed.to_dict()
+    now = wake.read_config(old.dir)
+    if seq == 41:
+        assert now.to_dict() == {**armed.to_dict(), "since_seq": 41} and "is armed here too" in said and "collab wake off" in said
+        assert [p.name for p in (old.dir / "wake").iterdir()] == ["config.json"], "its setting, and nothing that waited"
+    else:
+        assert not now.enabled and "arm it again with `collab wake set`" in said
+
+
+def test_no_wake_is_armed_that_was_not_and_a_reader_is_told_of(home, stranger):
+    import os
+
+    from collab import wake
+    from collab.client.daemon_files import watching
+    old = _member()
+    stranger.health = stranger.join = MINE
+    stranger.snapshot = {"seq": 41}
+    with watching(old):
+        said = _join(stranger)[2]["join_notice"]
+    assert "The wake" not in said and not wake.read_config(old.dir).enabled
+    assert "`collab listen --follow` that was running still reads the old history: start it again" in said and os.getpid()
+
+
+def test_a_kept_membership_with_a_message_still_to_send_is_not_pruned(home, stranger):
+    """The fourth join from elsewhere deleted the first membership, a queue that was never sent with it."""
+    from collab.worker import Store as Worker
+    stranger.health = stranger.join = MINE
+    for n in range(onboard.KEPT + 3):
+        old = _member(f"https://old-{n}.example", f"tok-{n}")
+        if n < 2:
+            Worker(old.dir).configure({"agent": "codex", "model": "m", "scope": "talk"})
+        if n == 0:
+            Worker(old.dir).send("never sent", to="", room="general")
+        said = _join(stranger)[2]["join_notice"]
+    tokens = {json.loads((p / "profile.json").read_text())["token"] for p in old.dir.glob("before-*")}
+    assert tokens == {"tok-0", *(f"tok-{n}" for n in range(3, onboard.KEPT + 3))}
+    assert f"the newest {onboard.KEPT} are, and any with unsent messages" in said
+
+
+def test_a_kept_membership_is_found_when_the_present_ones_profile_is_gone(home, stranger):
+    """Deleted by hand, as anybody would the mistaken one: its own link was then refused its name (R20b-5)."""
+    present, kept = _kept_one(home, stranger.url, history="of ann")
+    (present.dir / "profile.json").unlink()
+    (present.dir / "history").write_text("of the mistaken one")
+    stranger.health = stranger.join = MINE
+    _, _, status = _join(stranger)
+    assert "was put back" in status["join_notice"] and (present.dir / "history").read_text() == "of ann"
+    (aside,) = present.dir.glob("before-*")
+    assert (aside / "history").read_text() == "of the mistaken one"
+
+
+FILES = ("inbox.db", "routes.json", "worker.db", "working-path.json", "profile.json")
+
+
+@pytest.mark.parametrize("moved", range(len(FILES) + 1))
+@pytest.mark.parametrize("way", ["out", "back"])
+def test_a_join_killed_half_way_leaves_one_membership_and_not_two_halves(home, stranger, way, moved):
+    """Its own link brought it back without its history and its queue, which lay in a folder without a profile
+    (R20b-6). At each file of the way: the profile is the last to go."""
+    old = _member(stranger.url)
+    (old.dir / "inbox.db").write_text("history")
+    from collab.worker import Store as Worker
+    Worker(old.dir).stay_off()
+    kept = old.dir / "before-20261222-120000"
+    kept.mkdir()
+    source, to = (old.dir, kept) if way == "out" else (kept, old.dir)
+    if way == "back":
+        for one in FILES:
+            (old.dir / one).replace(kept / one)
+    for one in FILES[:moved]:
+        (source / one).replace(to / one)
+    stranger.health = stranger.join = MINE
+    _join(stranger)
+    assert (old.dir / "inbox.db").read_text() == "history" and SessionProfile.load(MINE).token == "theirs"
+    assert not list(old.dir.glob("before-*"))
+
+
+def test_two_memberships_are_not_taken_for_halves_of_one(home, stranger):
+    present, kept = _kept_one(home, "https://old.example", history="of ann")
+    (kept / "working-path.json").write_text('""')
+    (kept / "profile.json").unlink()
+    before = _tree(present.dir)
+    onboard._make_whole(present.dir)
+    assert _tree(present.dir) == before

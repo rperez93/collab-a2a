@@ -142,28 +142,84 @@ def _place(url: str) -> tuple[str, str, int, str] | None:
     signature made for its neighbour (review R15-1; before that R8C-1). READ BY THE CLIENT THAT SENDS IT, `httpx`,
     because two readers differ: a port with a space after it was none to `urlsplit`, and so 443. And a path that is
     not sent as it is written, or that a proxy may read otherwise – `..`, `//`, a percent sign, `;` – is no place,
-    whichever side has it: nobody's own link needs one, and then the token is only not sent."""
+    whichever side has it: nobody's own link needs one, and then the token is only not sent.
+    Everything else that is sent as it is written is let through: a session published under `/a+b` or `/@team` was one
+    that nobody came back to, not by its own link either (R22-1)."""
     import httpx
     try:
         read = httpx.URL(url)
         scheme, host, path = read.scheme, read.raw_host.decode("ascii").lower(), read.raw_path.decode("ascii")
-        port = read.port or {"http": 80, "https": 443}[scheme]
+        usual = {"http": 80, "https": 443}[scheme]
+        port = usual if read.port is None else read.port
     except (httpx.InvalidURL, KeyError, TypeError, ValueError):
         return None
     path = path.rstrip("/")
     if (read.userinfo or read.query or read.fragment or not re.fullmatch(r"[a-z0-9._:-]+", host)
-            or not re.fullmatch(r"(/[A-Za-z0-9._~-]+)*", path)):
+            or not re.fullmatch(r"(/[A-Za-z0-9._~+@:,=!$&'()*-]+)*", path) or not port):
         return None
-    if re.search(r"[\x00-\x20\x7f]|/\.{1,2}(/|$)", url):
+    if re.search(r"[\x00-\x20\x7f?#]|/\.{1,2}(/|$)", url):
         return None                             # asked of what was WRITTEN: httpx has already taken `..` away
     return scheme, host, port, path
 
 
+def _at(where: Path) -> SessionProfile | None:
+    """The membership saved in this folder, AS ONE THAT IS HERE. A profile has the state folder it was written in: of
+    a repository that was moved with its `.collab` in it, that is a folder which is gone, or somebody else's by now,
+    and every join there ended in a traceback (review R20b-1)."""
+    profile = SessionProfile.load_from(where)
+    if profile is not None:
+        profile.home = str(where.parent.parent)
+    return profile
+
+
 def _saved() -> list[SessionProfile]:
-    """Every membership saved in this state folder, by the order of their folders."""
+    """Every membership saved in this state folder, by the order of their folders. One whose folder is not named by its
+    id is found by nobody, and is none."""
     from ..config import session_dir
     try:
-        return [p for path in sorted(session_dir("probe").parent.glob("*/profile.json")) if (p := SessionProfile.load_from(path.parent))]
+        return [p for path in sorted(session_dir("probe").parent.glob("*/profile.json"))
+                if (p := _at(path.parent)) is not None and p.session_id == path.parent.name]
+    except OSError:
+        return []
+
+
+def _folders() -> list[Path]:
+    from ..config import session_dir
+    try:
+        return sorted(p for p in session_dir("probe").parent.iterdir() if p.is_dir() and not p.is_symlink())
+    except OSError:
+        return []
+
+
+def _make_whole(where: Path) -> None:
+    """Finish what a join that was killed left half done: one membership in two folders, its history and its queue in
+    the one that has no profile (R20b-6). THE PROFILE IS MOVED LAST, both ways, so the folder without one holds the
+    beginning of what belongs to the other.
+
+    ONLY WHERE NO NAME IS IN BOTH. Every membership has a `working-path.json` from its first save, so two that share
+    nothing are halves of one, and two that share anything are two, which are left as they are."""
+    def names(folder: Path) -> set[str]:
+        return {p.name for p in folder.iterdir() if not _is_kept(p)}
+    with contextlib.suppress(OSError):
+        here = names(where)
+        for kept in _kept_in(where):
+            if not (there := names(kept)) and not any(kept.iterdir()):
+                kept.rmdir()                                    # killed before the first of them
+                continue
+            if here & there or "profile.json" not in here | there or not here or not there:
+                continue
+            if "profile.json" in here:                          # killed on the way out: put back what had gone
+                _move_all(kept, where)
+                kept.rmdir()
+            else:                                               # killed on the way back in
+                _move_all(where, kept)
+            return
+
+
+def _kept_in(where: Path) -> list[Path]:
+    """The memberships kept beside in a session's folder, the newest first; none where it cannot be read."""
+    try:
+        return sorted(filter(_is_kept, where.iterdir()), key=lambda p: p.name, reverse=True)
     except OSError:
         return []
 
@@ -312,10 +368,10 @@ def _kept_proof(client: HubClient, name: str) -> tuple[str, Path | None]:
     here, found = _place(getattr(client, "base_url", "") or ""), {}
     if here is None:
         return "", None
-    for profile in _saved():
-        for kept in sorted(filter(_is_kept, profile.dir.iterdir())):
+    for where in _folders():                    # with or without a present membership: it may be gone, by hand or half way
+        for kept in reversed(_kept_in(where)):
             one = SessionProfile.load_from(kept)
-            if one is None or one.session_id != profile.session_id or not one.token or one.name != name or one.is_host:
+            if one is None or one.session_id != where.name or not one.token or one.name != name or one.is_host:
                 continue
             place = SimpleNamespace(dir=kept, session_id=one.session_id, url=one.url)      # its record is in there
             if any(_place(address) == here for address in _recorded(place)):
@@ -338,10 +394,22 @@ def _not_over_a_host(session: str, undone: str = "joined") -> None:
     """Refuse a join that would be saved over the profile of a session hosted here. Its folder is its id, which the
     public agent card shows: a stranger's hub that answered with it replaced the host's own token."""
     from ..config import session_dir
-    profile = SessionProfile.load_from(session_dir(session))
+    profile = _at(session_dir(session))
     if profile is not None and profile.is_host:
         raise HubError(f"nothing was {undone}: this address says it serves {session}, a session you host from here, and "
                        "nobody joins over that. What is saved here stays as it was")
+
+
+def _still_to_send(kept: Path) -> bool:
+    """Has this membership messages nobody was sent? Then it is not pruned: deleting them is its person's to do. One
+    whose queue cannot be read counts as having some."""
+    from ..worker import Store
+    if not (kept / "worker.db").exists():
+        return False
+    try:
+        return bool(Store(kept).outbox())
+    except Exception:                                         # noqa: BLE001 – damaged, locked or of a later build
+        return True
 
 
 def _is_kept(path: Path) -> bool:
@@ -369,7 +437,7 @@ def _elsewhere(client: HubClient, session: str) -> SessionProfile | None:
     the session's host (an older hub, or one over plain http, signs none)."""
     from .. import routes
     from ..config import session_dir
-    profile = SessionProfile.load_from(session_dir(session))
+    profile = _at(session_dir(session))
     here = _place(getattr(client, "base_url", "") or "")
     if profile is None or not profile.token or here is not None and here in {
             _place(one) for one in (*_recorded(profile), routes.trusted_local(session)) if one}:
@@ -406,7 +474,22 @@ def _stopped(profile: SessionProfile) -> bool:
                    "would write that membership back over a new one. End it, then join again")
 
 
-def _keep_beside(client: HubClient, session: str, back: Path | None = None) -> str:
+def _hold(kept: Path, result: dict[str, Any]) -> None:
+    """Write what the hub has just issued into the membership kept beside, where it could not be put in place. THE HUB
+    HAS RETIRED THE TOKEN IT WAS MADE WITH: with the new one thrown away, that name was lost for good (R20b-2)."""
+    from ..atomic import discard, scratch
+    path = kept / "profile.json"
+    data = {**json.loads(path.read_text()), "token": result["token"], "name": result["name"], "participant_id": result.get("id", "")}
+    temporary = scratch(path)
+    try:
+        temporary.write_text(json.dumps(data, indent=2) + "\n")
+        os.chmod(temporary, 0o600)
+        temporary.replace(path)
+    finally:
+        discard(temporary)
+
+
+def _keep_beside(client: HubClient, session: str, back: Path | None = None, seq: Any = None) -> str:
     """Keep a member's saved membership when a join from ANOTHER ADDRESS is about to take its place; what to tell the
     person, "" where there is nothing to keep.
 
@@ -421,12 +504,23 @@ def _keep_beside(client: HubClient, session: str, back: Path | None = None) -> s
     one, and at its next save it would have written the old one back over it.
 
     `back`: the membership kept earlier that this join was made with (`_kept_proof`). It is put in place whole, its
-    history and its queue with it, and the join is saved over its profile like any other return."""
+    history and its queue with it, and the join is saved over its profile like any other return.
+
+    WHAT IS CARRIED into the new membership is the member's own word about its own agent, and nothing of the session:
+    that no worker is to run, and the WAKE it armed. In a session that had only moved the agent was woken by nobody
+    any more, and was told that nothing more was needed (R20b-3). `seq`, where the new hub's log stands: it wakes for
+    what is said from here on, and not for the whole log that is about to arrive."""
     from ..config import session_dir
+    from .. import wake
     from ..worker import Store
+    from .daemon_files import watchers
     where = session_dir(session)
-    saved = SessionProfile.load_from(where)
+    saved = _at(where)
     profile = _elsewhere(client, session) or (saved if back is not None else None)
+    if profile is None and back is not None:
+        # NO PRESENT MEMBERSHIP to keep: its profile is gone. What is left of it goes aside all the same, or its
+        # history would be in the way of the one put back.
+        profile = SessionProfile(session, "an address that is not on record any more", "", "", "", home=str(where.parent.parent))
     if profile is None:
         # THE SAME PLACE, and the listener is stopped there too: the join gave this member a new token, and it has the
         # one before. One that is not proved to be ours is left alone, and is no reason to refuse a return.
@@ -440,6 +534,7 @@ def _keep_beside(client: HubClient, session: str, back: Path | None = None) -> s
         with contextlib.suppress(Exception):            # a store that cannot be read is kept as it is
             old = Store(where)
             unsent, silent = len(old.outbox()), old.said_off()
+    armed, reading = wake.read_config(where), len(watchers(profile))
     made, n = time.strftime("before-%Y%m%d-%H%M%S"), 1
     while True:
         kept = where / (made if n == 1 else f"{made}-{n}")
@@ -463,15 +558,29 @@ def _keep_beside(client: HubClient, session: str, back: Path | None = None) -> s
         raise HubError(f"nothing was saved: the membership in {where} could not be kept beside the new one ({exc})") from exc
     if silent and back is None:
         Store(where).stay_off()                         # the one setting that is carried: nobody is given a worker back
+    woken = ""
+    if back is None and armed.enabled:
+        woken = " The wake you had armed is not: arm it again with `collab wake set`."
+        if type(seq) is int and seq >= 0:
+            with contextlib.suppress(OSError):
+                armed.since_seq = seq
+                wake.write_config(where, armed)
+                woken = " The wake you had armed is armed here too (`collab wake off` ends that)."
+    if reading:
+        woken += " A `collab listen --follow` that was running still reads the old history: start it again."
     for old in sorted(filter(_is_kept, where.iterdir()), key=lambda p: p.stat().st_mtime_ns)[:-KEPT]:
-        shutil.rmtree(old, ignore_errors=True)
+        if not _still_to_send(old):
+            shutil.rmtree(old, ignore_errors=True)
     if back is not None:
-        return (f"The membership kept in {back.name} was put back, with its history and what was not yet sent. The one saved "
-                f"from {address} was kept in {kept}" + ("; its listener was stopped" if stopped else ""))
+        put_back = f"The membership kept in {back.name} was put back, with its history and what was not yet sent."
+        if not any(kept.iterdir()):
+            kept.rmdir()                                    # there was none in its place
+            return put_back
+        return (f"{put_back} The one saved from {address} was kept in {kept}" + ("; its listener was stopped" if stopped else "") + "." + woken)
     waiting = f"{unsent} message{'' if unsent == 1 else 's'} not yet sent, " if unsent else ""
-    return (f"The membership you had in this session, saved from {address}, was kept in {kept}, with {waiting}its history "
+    return (f"The membership you had in this session, saved from {address}, was kept in {kept} (the newest {KEPT} are, and any with unsent messages), with {waiting}its history "
             "and its worker's settings" + ("; its listener was stopped" if stopped else "")
-            + ". Nothing of it was sent here. If the session moved here, nothing more is needed; "
+            + ". Nothing of it was sent here." + woken + " If the session moved here, nothing more is needed; "
             f"to get your old name back, ask the host to run `collab kick {shlex.quote(profile.name)}` and join again as "
             f"that name. If this is NOT your session, join again by your own session's link, and collab puts it back. By hand: `collab daemon stop`, move everything in {where} but the `before-` folders "
             f"away, move what is in {kept.name} there, and `collab daemon start`")
@@ -538,10 +647,14 @@ def join_session(
         hello["agent_kind"] = os.environ["COLLAB_AGENT_KIND"]
     wanted = resolve_name(name)
 
+    for folder in _folders():
+        _make_whole(folder)
     with HubClient(base) as client:
         back = None
         if not (resume := _resume_proof(client, wanted)):
             resume, back = _kept_proof(client, wanted)
+            if back is not None and (present := _at(back.parent)) is not None:
+                _listener(present)              # what would stop it being put back is asked BEFORE its token is spent
         if not resume:
             _before_joining(client)
         try:
@@ -561,7 +674,16 @@ def join_session(
         except ValueError as exc:
             raise HubError(f"{exc}; nothing was saved") from exc
         _not_over_a_host(session, "saved")
-        kept = _keep_beside(client, session, back if back is not None and back.parent.name == session else None)
+        if back is not None and back.parent.name != session:
+            back = None
+        try:
+            kept = _keep_beside(client, session, back, (result.get("snapshot") or {}).get("seq"))
+        except HubError as exc:
+            if back is None:
+                raise
+            _hold(back, result)
+            raise HubError(f"{exc}. The hub has let you in as {result['name']!r}, and that is kept in {back}: join again by the "
+                           "same link once this is put right") from exc
 
     profile = SessionProfile(
         session_id=result["session_id"],

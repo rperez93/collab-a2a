@@ -544,9 +544,12 @@ keep that from becoming «a teammate can run a command on my computer»:
   A hub that names a session you already have, from an address that is neither
   on record nor signed for, may be yours, moved, or a stranger's. You join it as
   a newcomer, and your saved membership is kept whole beside the new one: its
-  history, and what was queued and not yet sent, which goes to no other hub. The
-  join names the folder, and your own session's link puts it back. A hub that names a session you HOST is
-  not joined at all.
+  history, and what was queued and not yet sent, which goes to no other hub. A
+  wake you had armed is armed in the new one as well, and `collab wake off` ends
+  that: until then its messages can start your agent. The join says so, names the
+  folder, and your own session's link puts the kept one back. The newest three are
+  kept, and any with messages still to send. A hub that names a session you HOST
+  is not joined at all.
 - **What that check cannot do.** A host is asked who it is and is believed: the
   session's id is not a secret, so in a session that never changed hosts a
   program at your saved address that claims it gets your token. And a hub that
