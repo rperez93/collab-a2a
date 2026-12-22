@@ -4,7 +4,8 @@
 everybody. One standby a session.
 
 1. THE STANDBY'S OWNER OPTS IN on their own machine, which makes a key and
-   offers its public half (`POST /replica/offer`). Nothing follows from it.
+   offers its public half (`POST /replica/offer`) with that of the key it
+   would sign as the session's host with. Nothing follows from it.
 2. THE HOST'S HUMAN APPROVES, by the strong gesture, on exactly this: that
    participant, that machine, that key, the host's own key, and what the copy
    contains (`POST /replica/prepare`, then `/replica/enrol` with the receipt).
@@ -34,7 +35,6 @@ database, never in it.
 from __future__ import annotations
 
 import asyncio
-import base64
 import json
 import os
 import struct
@@ -47,6 +47,8 @@ from fastapi import Request
 from fastapi.responses import Response
 
 from ..protocol import DEFAULT_ROOM, EXT_PREFIX, KIND_SYSTEM, Envelope
+from ..succession import host_key as signing_key
+from ..succession import key_bytes
 from .operations import Refused, read_body
 from .permissions import Actor, allowed
 from .policy_routes import _token
@@ -125,20 +127,20 @@ class Enrolment:
         with self._lock:
             return {pid: o for pid, o in self._doc["offers"].items() if o["at"] > now - OFFER_SECONDS}
 
-    def offer(self, participant: str, public: str, machine: str, now: float) -> None:
+    def offer(self, participant: str, public: str, signing: str, machine: str, now: float) -> None:
         with self._lock:
             offers = {pid: o for pid, o in self._doc["offers"].items() if o["at"] > now - OFFER_SECONDS}
             if participant not in offers and len(offers) >= MAX_OFFERS:
                 raise Refused(429, "offers_full", f"{MAX_OFFERS} machines already wait for the host",
                               retry_after=3600)
-            offers[participant] = {"public": public, "machine": machine, "at": now}
+            offers[participant] = {"public": public, "signing": signing, "machine": machine, "at": now}
             self._doc["offers"] = offers
             self._save()
 
     def enrol(self, participant: str, offer: dict[str, Any], now: float) -> None:
         with self._lock:
             self._doc["standby"] = {"participant": participant, "public": offer["public"],
-                                    "machine": offer["machine"], "at": now}
+                                    "signing": offer["signing"], "machine": offer["machine"], "at": now}
             self._doc["offers"].pop(participant, None)
             self._doc["held"] = None
             self._save()
@@ -156,21 +158,22 @@ class Enrolment:
 
 
 def _public_key(raw: Any) -> str:
-    try:
-        if type(raw) is str and len(raw) == 44 and len(base64.b64decode(raw, validate=True)) == 32:
-            return raw
-    except ValueError:
-        pass
-    raise Refused(400, "bad_key", "a standby offers a 32-byte X25519 public key, in base64")
+    if key_bytes(raw) is None:
+        raise Refused(400, "bad_key", "a standby offers two 32-byte public keys in base64: `public` "
+                                      "(X25519) and `signing` (Ed25519)")
+    return raw
 
 
-def _operation(session_id: str, person, offer: dict[str, Any], host_public: str) -> dict[str, Any]:
+def _operation(session_id: str, person, offer: dict[str, Any], host_public: str,
+               host_signing: str) -> dict[str, Any]:
     """What the host's human reads and approves, and what the receipt covers."""
     return {"subject": "standby.enrol", "destination": f"{person.name} on machine {offer['machine']}",
             "authority": "lets that machine keep a whole, readable copy of this session",
             "payload": {"participant": person.id, "name": person.name, "machine": offer["machine"],
-                        "standby_key": offer["public"], "standby_fingerprint": fingerprint(offer["public"]),
-                        "host_key": host_public, "host_fingerprint": fingerprint(host_public),
+                        "standby_key": offer["public"], "standby_signing_key": offer["signing"],
+                        "standby_fingerprint": fingerprint(offer["public"], offer["signing"]),
+                        "host_key": host_public, "host_signing_key": host_signing,
+                        "host_fingerprint": fingerprint(host_public, host_signing),
                         "the_copy_contains": list(CONTAINS),
                         "session": session_id}}
 
@@ -224,7 +227,8 @@ def install(app, hub, store, session_id: str, require) -> None:
         """This participant's machine would keep a copy, with this key."""
         user = require(request)
         raw = await read_body(request, limit=4096)
-        public = _public_key(raw.get("public") if isinstance(raw, dict) else None)
+        raw = raw if isinstance(raw, dict) else {}
+        public, signing = _public_key(raw.get("public")), _public_key(raw.get("signing"))
         if user.is_host:
             raise Refused(409, "host_is_no_standby", "a copy on the host's own machine survives nothing "
                                                      "the session does not")
@@ -234,8 +238,8 @@ def install(app, hub, store, session_id: str, require) -> None:
         if not machine or (host is not None and machine == host.meta.get("machine_id")):
             raise Refused(409, "not_another_machine", "a standby is on a machine that names itself and is "
                                                       "not the host's")
-        await asyncio.to_thread(enrolment.offer, user.id, public, machine, time.time())
-        return {"state": "offered", "fingerprint": fingerprint(public),
+        await asyncio.to_thread(enrolment.offer, user.id, public, signing, machine, time.time())
+        return {"state": "offered", "fingerprint": fingerprint(public, signing),
                 "next": "the host's human approves it on their own machine"}
 
     async def _asked(request: Request) -> tuple[Any, dict[str, Any], Any, dict[str, Any], dict[str, Any]]:
@@ -255,7 +259,8 @@ def install(app, hub, store, session_id: str, require) -> None:
         if person is None or person.revoked or found is None:
             raise Refused(404, "no_offer", "that participant has offered no machine, or its offer is over")
         _, public = await asyncio.to_thread(enrolment.host_key)
-        return user, raw, person, found, _operation(session_id, person, found, public)
+        _, signing = await asyncio.to_thread(signing_key, directory)
+        return user, raw, person, found, _operation(session_id, person, found, public, signing)
 
     @app.post(f"{EXT_PREFIX}/replica/prepare", tags=["collab"])
     async def prepare(request: Request) -> dict[str, Any]:
@@ -343,11 +348,12 @@ def install(app, hub, store, session_id: str, require) -> None:
                                   "state": state, "why": why, "behind": behind,
                                   "copied_at": held["at"] if held else None}
                 if found["participant"] == user.id:
-                    public = enrolment.host_key()[1]
-                    out["host_key"], out["host_fingerprint"] = public, fingerprint(public)
+                    public, signing = enrolment.host_key()[1], signing_key(directory)[1]
+                    out["host_key"], out["host_signing_key"] = public, signing
+                    out["host_fingerprint"] = fingerprint(public, signing)
             if user.is_host:
                 out["offers"] = [{"participant": pid, "machine": o["machine"], "at": o["at"],
-                                  "fingerprint": fingerprint(o["public"])}
+                                  "fingerprint": fingerprint(o["public"], o["signing"])}
                                  for pid, o in enrolment.offers(now).items()]
             return out
         return await asyncio.to_thread(answer)

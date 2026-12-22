@@ -173,7 +173,7 @@ def test_a_window_not_approved_is_exit_1_and_enrols_nobody(world, capsys, choice
     assert world.enrolment.standby is None
 
 
-@pytest.mark.parametrize("lie", ["another member", "another fingerprint", "another digest"])
+@pytest.mark.parametrize("lie", ["another member", "another key", "another signing key", "another digest"])
 def test_a_review_that_is_not_what_was_asked_opens_no_window(world, capsys, monkeypatch, lie):
     """A hub, or something in front of it, that shows one key and has another
     approved: the fingerprint is the whole of what the two people compare."""
@@ -189,8 +189,10 @@ def test_a_review_that_is_not_what_was_asked_opens_no_window(world, capsys, monk
         payload = answer["review"]["payload"]
         if lie == "another member":
             payload["participant"] = world.ids["cal"]
-        elif lie == "another fingerprint":
+        elif lie == "another key":
             payload["standby_key"] = replica.new_key()[1]
+        elif lie == "another signing key":
+            payload["standby_signing_key"] = replica.new_key()[1]
         raw = json.dumps(answer["review"]).encode()
         answer["canonical_review"] = b64url(raw)
         made["digest"] = answer["digest"] = hashlib.sha256(raw).hexdigest()

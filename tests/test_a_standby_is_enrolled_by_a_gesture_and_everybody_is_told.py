@@ -8,6 +8,7 @@ test_a_replica_holds_every_acknowledged_write.py.
 
 from __future__ import annotations
 
+import base64
 import json
 import resource
 import socket
@@ -20,6 +21,7 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
+from collab import succession
 from collab.client import standby
 from collab.protocol import KIND_CHAT, Envelope
 from collab.server import authority, replica, replica_routes
@@ -79,8 +81,9 @@ class World:
             "challenge_id": c["challenge_id"], "credential_id": "hello.key",
             "proof": proof(self.key, c)})["receipt"]
 
-    def offer(self, who="bob", public=None):
-        return self.ask(who, "POST", "/replica/offer", {"public": public or self.keys.mine()[1]})
+    def offer(self, who="bob", public=None, signing=None):
+        return self.ask(who, "POST", "/replica/offer", {"public": public or self.keys.mine()[1],
+                                                              "signing": signing or self.keys.signing()[1]})
 
     def approved(self, who="bob"):
         """(the body that enrols `who`), with the host's gesture made."""
@@ -120,7 +123,8 @@ def _refused(response, status, code):
 def test_a_standby_is_approved_told_to_everybody_and_then_holds_the_session(world):
     world.store.add_room("secret", "alice", private=True, creator_id=world.ids["alice"])
     world.say(CANARY, room="secret")
-    assert world.offer().json()["fingerprint"] == replica.fingerprint(world.keys.mine()[1])
+    assert world.offer().json()["fingerprint"] == replica.fingerprint(
+        world.keys.mine()[1], world.keys.signing()[1])
     world.host_enrols_a_key()
     prepared = world.ok("alice", "POST", "/replica/prepare", {"participant": world.ids["bob"]})
     assert prepared["standby_key"] == world.keys.mine()[1] and prepared["machine"] == "m_00000000000000bb"
@@ -161,12 +165,15 @@ def test_a_token_enrols_nobody_and_neither_does_a_flag(world, who):
     assert world.status()["standby"] is None and world.told() == []
 
 
-def test_a_gesture_covers_one_machine_and_one_key(world):
+@pytest.mark.parametrize("other", ["public", "signing"])
+def test_a_gesture_covers_one_machine_and_its_two_keys(world, other):
+    """The signing key is what would speak as the session's host one day: put in
+    after the gesture, it would hand the session to whoever put it there."""
     world.offer()
     world.host_enrols_a_key()
     body = world.approved()
     # The same participant offers another key after the host has approved.
-    world.offer(public=replica.new_key()[1])
+    world.offer(**{other: replica.new_key()[1]})
     assert world.ask("alice", "POST", "/replica/enrol", body).status_code == 403
     assert world.ask("alice", "POST", "/replica/enrol", {**body, "participant": world.ids["cal"]}
                      ).status_code == 404
@@ -178,14 +185,16 @@ def test_a_gesture_covers_one_machine_and_one_key(world):
 
 
 def test_what_is_no_second_machine_is_no_standby(world):
-    _refused(world.ask("alice", "POST", "/replica/offer", {"public": world.keys.mine()[1]}), 409,
-             "host_is_no_standby")
+    _refused(world.ask("alice", "POST", "/replica/offer", {
+        "public": world.keys.mine()[1], "signing": world.keys.signing()[1]}), 409, "host_is_no_standby")
     for machine in ("m_00000000000000aa", ""):
         with world.store.edit_meta(world.ids["bob"]) as meta:
             meta["machine_id"] = machine
         _refused(world.offer(), 409, "not_another_machine")
     for bad in ("", "short", "!" * 44, 7, None):
-        _refused(world.ask("cal", "POST", "/replica/offer", {"public": bad}), 400, "bad_key")
+        for keys in ({"public": bad, "signing": world.keys.signing()[1]},
+                     {"public": world.keys.mine()[1], "signing": bad}, {"public": world.keys.mine()[1]}):
+            _refused(world.ask("cal", "POST", "/replica/offer", keys), 400, "bad_key")
 
 
 def test_offers_are_bounded_and_end(world, monkeypatch):
@@ -271,14 +280,55 @@ def test_a_frozen_host_still_hands_over_its_last_round(world):
     assert world.status()["standby"]["state"] == "ready"
 
 
-def test_a_host_that_answers_with_another_key_is_not_believed(world):
+@pytest.mark.parametrize("which", ["sealing", "signing"])
+def test_a_host_that_answers_with_another_key_is_not_believed(world, which):
     world.enrol()
     standby.one_round(world.profile)
-    enrolment = world.app.state.replica_enrolment
-    enrolment._doc["host"] = dict(zip(("private", "public"), replica.new_key()))
+    if which == "sealing":
+        enrolment = world.app.state.replica_enrolment
+        enrolment._doc["host"] = dict(zip(("private", "public"), replica.new_key()))
+    else:
+        (Path(world.store.path).parent / succession.FILE).unlink()
     with pytest.raises(ReplicaError) as refusal:
         standby.one_round(world.profile)
     assert refusal.value.code == "host_key_changed"
+
+
+def test_no_signing_key_is_in_a_copy_or_an_answer(world):
+    """The copy's holder could otherwise speak as the host it was copied from."""
+    world.enrol()
+    world.say("x")
+    here = Path(world.store.path).parent
+    private, public = succession.host_key(here)
+    assert (here / succession.FILE).stat().st_mode & 0o077 == 0
+    done = standby.one_round(world.profile)
+    assert done.state.ready
+    theirs = world.keys.signing()[0]
+    secrets = [form for key in (private, theirs, world.keys.mine()[0],
+                                world.app.state.replica_enrolment.host_key()[0])
+               for form in (key.encode(), base64.b64decode(key), base64.b64decode(key).hex().encode())]
+    copies = [p for p in (world.profile.dir / "standby").rglob("*") if p.is_file() and p.name != "key.json"]
+    copies += [here / "replica" / "snapshot.db", here / "hub.db"]
+    assert any(p.name == "replica.db" for p in copies)
+    for path in copies:
+        raw = path.read_bytes()
+        assert not any(s in raw for s in secrets), path
+    for who in ("alice", "bob", "cal"):
+        said = json.dumps(world.status(who)).encode()
+        assert not any(s in said for s in secrets)
+    assert public in json.dumps(world.status("bob")), "its public half is for the standby"
+
+
+def test_a_signing_key_that_cannot_be_read_is_never_replaced(tmp_path):
+    """Members have pinned it: a new one in its place shuts every one of them out."""
+    made = succession.host_key(tmp_path)
+    assert succession.host_key(tmp_path) == made
+    path = tmp_path / succession.FILE
+    for bad in ("", "{", "[]", '{"private": "x"}', '{"private": "x", "public": "y"}'):
+        path.write_text(bad)
+        with pytest.raises(OSError):
+            succession.host_key(tmp_path)
+        assert path.read_text() == bad
 
 
 def test_an_enrolment_survives_a_restart_and_one_that_cannot_be_read_is_nobodys(world):

@@ -40,6 +40,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Iterator, Protocol
 
+from .. import succession
 from ..server import authority
 from ..server.replica import (BLOCK, MAX_BLOCKS, MAX_FILES, MAX_REQUEST, VERSION, ReplicaError, Seal,
                               block_hashes, identity, room_for)
@@ -416,11 +417,12 @@ class HubSource:
 
 
 class Keys:
-    """This machine's key for one session, and the host's, once seen.
+    """This machine's two keys for one session, and the host's two, once seen:
+    one of each seals the copy, the other signs as the session's host.
 
-    THE HOST'S KEY IS KEPT THE FIRST TIME the hub says this machine is enrolled
+    THE HOST'S KEYS ARE KEPT THE FIRST TIME the hub says this machine is enrolled
     – over the connection this participant already trusts with its messages –
-    and never exchanged for another: a different one later is refused, and a
+    and never exchanged for others: a different one later is refused, and a
     person compares the fingerprints (`collab.server.replica.fingerprint`)."""
 
     def __init__(self, directory: Path) -> None:
@@ -433,37 +435,46 @@ class Keys:
         except FileNotFoundError:
             return {}
 
-    def _write(self, doc: dict[str, str]) -> None:
-        self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        tmp = self.path.with_name("key.json.writing")
-        tmp.unlink(missing_ok=True)
-        fd = os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-        with os.fdopen(fd, "w") as f:
-            json.dump(doc, f)
-        os.replace(tmp, self.path)
+    def _made(self) -> dict[str, str]:
+        """The file, with whichever of this machine's keys it lacked."""
+        doc = self._read()
+        if not doc.get("private") or not doc.get("signing_private"):
+            from ..server.replica import new_key
+            if not doc.get("private"):
+                doc["private"], doc["public"] = new_key()
+            if not doc.get("signing_private"):
+                doc["signing_private"], doc["signing"] = succession.new_signing_key()
+            succession.write_private(self.path, doc)
+        return doc
 
     def mine(self) -> tuple[str, str]:
-        doc = self._read()
-        if not doc.get("private"):
-            from ..server.replica import new_key
-            doc["private"], doc["public"] = new_key()
-            self._write(doc)
+        doc = self._made()
         return doc["private"], doc["public"]
 
-    def known_host(self) -> str:
-        """The host's key as this machine keeps it; "" before the first round."""
-        return self._read().get("host") or ""
+    def signing(self) -> tuple[str, str]:
+        """The key this machine would sign as the session's host with. It is
+        approved with the other one, long before anything needs it: a handoff
+        then has no key left to exchange."""
+        doc = self._made()
+        return doc["signing_private"], doc["signing"]
 
-    def hosts(self, said: str | None) -> str:
+    def host_fingerprint(self) -> str:
+        """Of the host's keys as this machine keeps them; "" before the first round."""
+        from ..server.replica import fingerprint
         doc = self._read()
-        known = doc.get("host")
-        if not said:
+        return fingerprint(doc["host"], doc["host_signing"]) if doc.get("host") else ""
+
+    def hosts(self, said: Any, signing: Any) -> str:
+        """The host's sealing key, once both of its keys are the ones known here."""
+        doc = self._read()
+        known = (doc["host"], doc.get("host_signing")) if doc.get("host") else None
+        if succession.key_bytes(said) is None or succession.key_bytes(signing) is None:
             raise ReplicaError("not_the_standby", "the hub does not count this machine as its standby")
-        if known and known != said:
+        if known and known != (said, signing):
             raise ReplicaError("host_key_changed", "the host answers with another key than the one this "
                                                    "machine knows; compare the fingerprints with its owner")
         if not known:
-            self._write({**doc, "host": said})
+            succession.write_private(self.path, {**doc, "host": said, "host_signing": signing})
         return said
 
 
@@ -530,7 +541,7 @@ def one_round(profile: Any, *, seconds: float = 600.0) -> Round:
     keys = Keys(directory)
     private, _ = keys.mine()
     status = _status(profile, seconds)
-    host = keys.hosts(status.get("host_key"))
+    host = keys.hosts(status.get("host_key"), status.get("host_signing_key"))
     source = HubSource(profile, deadline)
     done = Replica(directory, profile.session_id).round(
         source, private=private, host_public=host, live=Path(profile.dir) / "hub.db", deadline=deadline)

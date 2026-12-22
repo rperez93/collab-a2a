@@ -92,9 +92,11 @@ def _b64(raw: bytes) -> str:
     return base64.b64encode(raw).decode()
 
 
-def fingerprint(public: str) -> str:
-    """What two people read to each other: the key's digest, in groups."""
-    digest = hashlib.sha256(base64.b64decode(public)).hexdigest()[:32]
+def fingerprint(public: str, signing: str) -> str:
+    """What two people read to each other: the digest of a machine's TWO public
+    keys, in groups. One seals its copies, the other would sign as the session's
+    host (`collab.succession`); compared apart, the second would be forgotten."""
+    digest = hashlib.sha256(base64.b64decode(public) + base64.b64decode(signing)).hexdigest()[:32]
     return " ".join(digest[i:i + 4] for i in range(0, 32, 4))
 
 

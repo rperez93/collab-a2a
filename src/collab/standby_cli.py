@@ -172,11 +172,12 @@ def _offer(hub: Any, profile: Any) -> dict[str, Any]:
                                            "`collab standby sync` brings it up to date")
     if found:
         raise _Said("standby_exists", "the session already has its standby; nothing was sent")
-    public = Keys(_directory(profile)).mine()[1]
-    hub.standby("offer", {"public": public})
-    # OUR OWN KEY's fingerprint, not the one the hub answers with: it is what
+    keys = Keys(_directory(profile))
+    public, signing = keys.mine()[1], keys.signing()[1]
+    hub.standby("offer", {"public": public, "signing": signing})
+    # OUR OWN KEYS' fingerprint, not the one the hub answers with: it is what
     # the two people compare, so it must not come from what they are checking.
-    return {"state": "offered", "fingerprint": fingerprint(public), "name": profile.name}
+    return {"state": "offered", "fingerprint": fingerprint(public, signing), "name": profile.name}
 
 
 def _remove(hub: Any, profile: Any) -> dict[str, Any]:
@@ -207,14 +208,13 @@ def _status(hub: Any, profile: Any) -> dict[str, Any]:
 
 def _sync(profile: Any) -> dict[str, Any]:
     from .client.standby import Keys, one_round
-    from .server.replica import fingerprint
     done = one_round(profile)
     return {"state": "ready" if done.state.ready else "incomplete", "seq": done.state.seq,
             "term": done.state.term, "fetched_blocks": done.fetched, "reused_blocks": done.reused,
             "missing_files": len(done.state.missing), "seconds": round(done.seconds, 2),
             "copy": str(_directory(profile) / "replica.db"),
             # The key this copy was really opened with, kept on this machine.
-            "host_fingerprint": fingerprint(Keys(_directory(profile)).known_host())}
+            "host_fingerprint": Keys(_directory(profile)).host_fingerprint()}
 
 
 def _approve(hub: Any, name: str, profile: Any, say: Any) -> dict[str, Any]:
@@ -274,7 +274,7 @@ def _approve(hub: Any, name: str, profile: Any, say: Any) -> dict[str, Any]:
 def _verified(answer: dict[str, Any], prepared: dict[str, Any], participant: str, profile: Any) -> Any:
     """The hub's review, checked before any window: its digest recomputed and
     equal to prepare's, this participant asking and answering, and the subject,
-    the member, the session and the KEY'S OWN fingerprint the ones asked for."""
+    the member, the session and the fingerprint OF THE KEYS IN IT the ones asked for."""
     from .client import approval as strong
     from .consent_hello import unb64url
     from .server.replica import fingerprint
@@ -290,7 +290,8 @@ def _verified(answer: dict[str, Any], prepared: dict[str, Any], participant: str
                  and review["session_id"] == payload["session"] == profile.session_id
                  and review["requester_id"] == review["target_id"] == me
                  and payload["participant"] == participant
-                 and payload["standby_fingerprint"] == fingerprint(payload["standby_key"])
+                 and payload["standby_fingerprint"] == fingerprint(
+                     payload["standby_key"], payload["standby_signing_key"])
                  and all(type(line) is str for line in payload["the_copy_contains"]))
     except (KeyError, TypeError, ValueError, RecursionError):
         sound = False

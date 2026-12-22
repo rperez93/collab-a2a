@@ -242,7 +242,7 @@ CPU and about 22 MB.
 
 A session has at most one standby.
 
-- **Enrolment.** The standby's owner offers their machine, which makes a key. The host's human then approves exactly that member, machine and key with the strong gesture. The approval window lists what the copy contains. A system event tells the whole session before anything is sent.
+- **Enrolment.** The standby's owner offers their machine, which makes two keys: one seals the copy, the other is the one it would sign as the session's host with. The host's human then approves exactly that member, machine and pair of keys with the strong gesture. The approval window lists what the copy contains. A system event tells the whole session before anything is sent.
 - **The commands.** On the standby's machine, `collab standby offer`; then on the host's, `collab standby approve NAME`; then on the standby's again, `collab standby sync`. `collab standby status` works for every member. `collab standby remove` ends it.
 - **What the copy contains.** The whole file:
   - every message, private rooms and direct conversations included;
@@ -253,7 +253,7 @@ A session has at most one standby.
 
   Members' tokens and invites are in it as hashes only. The host's own token and its tunnel's credentials are not in it.
 - **Private rooms.** A copy cannot leave them out. With `replicate_private_rooms: false` in the session's policy nothing is sent at all, and the standby's status is `excluded`.
-- **On the way.** The file travels in blocks of 64 KiB, and only those that changed are sent again. They are encrypted between the two machines, so a tunnel's provider can neither read them nor put in its own. Each side shows a fingerprint of the other's key; compare them once.
+- **On the way.** The file travels in blocks of 64 KiB, and only those that changed are sent again. They are encrypted between the two machines, so a tunnel's provider can neither read them nor put in its own. Each side shows one fingerprint for the other's two keys; compare them once.
 - **On the standby.** The copy is `standby/replica.db` in that session's directory. It takes the place of the previous one only when every block matches, SQLite finds it sound, and it is marked as a file that may not be written.
 - **How far behind.** A message counts as stored when the host has it; nobody waits for the standby. `GET /ext/collab/v1/replica` says how many events the copy is behind, and one of these states:
 
@@ -267,5 +267,7 @@ A session has at most one standby.
 | `removed` | The member has left the session |
 
 - **Ending it.** The host or the standby can end it at any time, without a gesture, and the session is told. What was already copied stays on that machine; collab cannot delete it from there.
+
+The host's own signing key is `host-signing.json` beside the database, readable by its owner alone. It is never in the database, so no copy carries it. Do not delete it: members recognise the host by it.
 
 On the host, the enrolment and the last snapshot are in `replica/` in the session's directory. The snapshot needs as much free disk as the session's file.
