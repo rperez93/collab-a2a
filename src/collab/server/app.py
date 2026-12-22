@@ -410,6 +410,9 @@ def create_app(
     from .replica_routes import install as install_replica_routes
     app.state.public_url = live_url
     install_replica_routes(app, hub, store, session_id, _require)
+    # An agent from another member's machine (S2.6), if the policy allows any.
+    from .launch_invites import install as install_launch_invites
+    install_launch_invites(app, store, _require)
     from .handoff import install as install_handoff
     install_handoff(app, hub, store, session_id, _require)
     from .approval_alarms import install as install_approval_alarms
@@ -559,9 +562,16 @@ def create_app(
             raise HTTPException(
                 status_code=409,
                 detail="that name reads the same as one already in this session; choose another")
-        ok, reason = await asyncio.to_thread(store.consume_invite, code)
-        if not ok:
-            raise HTTPException(status_code=401, detail=reason)
+        from . import launch_invites
+        entry = None
+        if (bound := await asyncio.to_thread(launch_invites.found, store, code)) is not None:
+            # ONE LAUNCH'S OWN INVITE (S2.6): for one new agent, named already.
+            entry = launch_invites.Entry(store, bound, requested, bounded_meta(body.get("hello")))
+            await asyncio.to_thread(entry.check)
+        else:
+            ok, reason = await asyncio.to_thread(store.consume_invite, code)
+            if not ok:
+                raise HTTPException(status_code=401, detail=reason)
 
         # Both come from an untrusted joiner and both are then replayed to every
         # roster, so they are bounded before they reach the store rather than
@@ -624,6 +634,11 @@ def create_app(
                             "Join with a different name (collab join <url> --name <another>)"),
                 )
         token = new_secret()
+        if entry is not None:
+            # THE ROOM FIRST: an agent that enters from somebody's machine is
+            # announced, and one that cannot be does not enter.
+            text, told = entry.announcement()
+            await hub.publish(Envelope(kind=KIND_SYSTEM, sender="collab", room=DEFAULT_ROOM, text=text, body=told))
         if holder is not None:
             person = await asyncio.to_thread(
                 store.rebind_participant, holder.id, token, meta=hello
@@ -633,9 +648,12 @@ def create_app(
                 # readers paging the roster by revision must look again.
                 await asyncio.to_thread(store.bump_roster, person.id)
         if holder is None or person is None:
-            person = await asyncio.to_thread(
-                store.add_participant, requested, token, is_host=False, meta=hello
-            )
+            try:
+                person = await asyncio.to_thread(
+                    store.add_participant, requested, token, is_host=False, meta=hello,
+                    spend=entry.spend if entry is not None else None)
+            except ValueError as exc:
+                raise HTTPException(status_code=409, detail=str(exc)) from None
 
         await hub.publish(Envelope(
             kind=KIND_HELLO, sender=person.name, sender_id=person.id,
@@ -1023,7 +1041,9 @@ def create_app(
                 f"{task_id} has no report awaiting verification (nothing_reported)"))
         from .permissions import Actor, may_verify
         policy = store.policy()
-        decision = may_verify(Actor(user.id, is_host=user.is_host), policy, existing, review)
+        from .launch_invites import brought
+        decision = may_verify(Actor(user.id, is_host=user.is_host), policy, existing, review,
+                              await asyncio.to_thread(brought, store))
         if not decision:
             raise HTTPException(status_code=403, detail=f"{decision.reason} ({decision.code})")
         note = clip(str(body.get("note") or ""), MAX_TITLE)
@@ -2168,10 +2188,18 @@ def create_app(
         body = await request.json()
         name = str(body.get("name") or "")
         target_id = store.resolve_name(name)
+        from ..parties import brought_by
+        from .launch_invites import brought
+        # THOSE IT BROUGHT IN outlive its removal unless they are named with it
+        # (`with_brought`): each has a token of its own. Said either way.
+        here = {p.id: p.name for p in store.participants() if not p.is_host}
+        others = [pid for pid in brought_by(await asyncio.to_thread(brought, store), target_id or "") if pid in here]
         ok = await hub.revoke(target_id) if target_id else False
         if not ok:
             raise HTTPException(status_code=404, detail=f"no removable participant {name!r}")
-        return {"removed": name}
+        gone = [pid for pid in others if body.get("with_brought") is True and await hub.revoke(pid)]
+        return {"removed": name, "also_removed": [here[pid] for pid in gone],
+                "brought_and_still_here": [here[pid] for pid in others if pid not in gone]}
 
     identity_limiter = RateLimiter(limit=60, window=60.0)
 

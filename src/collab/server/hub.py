@@ -664,12 +664,17 @@ class Hub:
         if self._last_spoke is None:
             self._last_spoke = self.store.last_spoke_all()
         spoke = self._last_spoke
+        from .launch_invites import brought
+        launched = brought(self.store)
         people = []
         for p in self.store.participants():
             people.append({
                 "id": p.id,
                 "name": p.name,
                 "is_host": p.is_host,
+                # WHO BROUGHT IT IN, by the hub's own record and never by what it
+                # says: whoever decides about it is to know (S2.6).
+                **({"launched": launched[p.id]} if p.id in launched else {}),
                 "remote_consent_version": p.meta.get("remote_consent_version", 0),
                 "connected": p.id in connected,
                 "present": is_present(self.presence(p.id),

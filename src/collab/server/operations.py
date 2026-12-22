@@ -882,6 +882,8 @@ def install(app, hub, store, session_id: str, require) -> None:
             from . import goals
             from .permissions import Actor, allowed
             actor = Actor(user.id, is_host=getattr(user, "is_host", False))
+            from .launch_invites import brought
+            launched = await asyncio.to_thread(brought, store) if op["kind"] == "goal.verify" else {}
 
             def may_change(_row) -> None:
                 decision = allowed("goal.change", actor, decided)
@@ -891,7 +893,8 @@ def install(app, hub, store, session_id: str, require) -> None:
             def may_verify(row, holder: str) -> None:
                 # `holder` is `goals.owner`'s answer, the one owner rule.
                 decision = allowed("task.verify", actor, decided,
-                                   {"owner_id": holder or "", "reporter_id": row["reported_by"]})
+                                   {"owner_id": holder or "", "reporter_id": row["reported_by"],
+                                    "launched": launched})
                 if not decision:
                     raise Refused(403, decision.code, decision.reason)
 

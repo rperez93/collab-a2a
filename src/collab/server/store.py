@@ -529,6 +529,7 @@ class Store:
             from .report_budget import SCHEMA as REPORT_BUDGET_SCHEMA
             from .memory import SCHEMA as MEMORY_SCHEMA
             from .remote_launch import SCHEMA as REMOTE_LAUNCH_SCHEMA
+            from .launch_invites import SCHEMA as LAUNCH_INVITES_SCHEMA
             from .review import SCHEMA as REVIEW_SCHEMA
             from .budget import SCHEMA as BUDGET_SCHEMA
             from .decisions import SCHEMA as DECISIONS_SCHEMA
@@ -541,7 +542,7 @@ class Store:
                 self._db.execute("ALTER TABLE goal_revisions ADD COLUMN digest TEXT NOT NULL DEFAULT ''")
             self._db.executescript(SCHEMA + skill_approval_policy.SCHEMA + GOALS_SCHEMA
                                    + INTAKE_SCHEMA + REPORT_BUDGET_SCHEMA
-                                   + MEMORY_SCHEMA + REMOTE_LAUNCH_SCHEMA + REVIEW_SCHEMA
+                                   + MEMORY_SCHEMA + REMOTE_LAUNCH_SCHEMA + LAUNCH_INVITES_SCHEMA + REVIEW_SCHEMA
                                    + DECISIONS_SCHEMA + BUDGET_SCHEMA
                                    + THREADS_SCHEMA)
             # WHO CARRIES A REQUEST OUT (S2.6), on its ledger row: a ledger
@@ -1556,8 +1557,12 @@ class Store:
 
 
     def add_participant(self, name: str, token: str, *, is_host: bool = False,
-                        meta: dict[str, Any] | None = None) -> Participant:
-        """Insert a participant, suffixing the name if it is already taken."""
+                        meta: dict[str, Any] | None = None, spend: Any = None) -> Participant:
+        """Insert a participant, suffixing the name if it is already taken.
+
+        `spend(db, participant_id)` runs in the same transaction, before it is
+        committed: what admitted this member is used up with it, or neither
+        happens (`launch_invites.Entry`). With one, a taken name is a refusal."""
         validate_participant_name(name)
         now = time.time()
         pid = new_participant_id()
@@ -1598,6 +1603,14 @@ class Store:
                 " claimed_at) VALUES (?,?,?)",
                 (final, pid, now),
             )
+            if spend is not None:
+                try:
+                    spend(self._db, pid)
+                    if final != name:
+                        raise ValueError(f"the name {name!r} was taken meanwhile")
+                except BaseException:
+                    self._db.rollback()
+                    raise
             # An arrival is a roster change: a reader paging by revision learns
             # of it, and of any skills its hello already carried.
             self._db.execute(
@@ -1916,6 +1929,9 @@ class Store:
             self._db.execute("BEGIN IMMEDIATE")
             try:
                 cleared = self._db.execute("DELETE FROM invites").rowcount
+                # THE DOOR IS LOCKED FOR EVERYBODY: a launch's own invite, given
+                # before the host rotated the link, admits nobody after it.
+                self._db.execute("DELETE FROM launch_invites WHERE used=0")
                 self._db.execute(
                     "INSERT INTO invites"
                     " (code_hash, created_at, expires_at, max_uses, uses)"

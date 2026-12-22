@@ -1,0 +1,244 @@
+"""An agent may enter the session from another member's machine, by one launch and no other way (S2.6).
+
+A station brings an agent in with its host's own invite, and a guest's machine has none: a launch there ended
+`unavailable`, its owner's own `collab bring` included. So the hub gives the EXECUTOR of a recorded launch an
+invite for it – one use, two minutes – if the session's policy says `agents_from_other_machines`. ABSENT IS NO:
+whoever may enter is the host's human's to say, by the enrolled key.
+
+WHAT IT IS BOUND TO is on its row: the launch, the executor, the machine, the agent's kind and one name. A joiner
+SAYS its name, kind and machine, so those stop a mix-up and not a liar. What stops a liar is that the code went
+to the executor alone, that the launch must still be open when it is used, and that it is used once.
+
+EVERY CONDITION IS ASKED TWICE, when the invite is given and again inside the transaction that adds the member
+(`_stands`): a launch cancelled, a switch turned off, an executor removed or a `remote-launch` closed in between
+leaves an invite that admits nobody. Rotating the session's link retires these too.
+
+THE ROOM IS TOLD FIRST (`announcement`), and if that cannot be recorded nobody enters.
+
+WHO BROUGHT WHOM (`launched`) is written by the hub in that same transaction and can be said by no joiner. It is on
+the roster, `kick` reads it, and `parties` does: a member and whoever carried it in are ONE PARTY where somebody
+independent is asked for. A machine that is not honest could otherwise hold a goal, review it and verify it.
+
+What this gives a dishonest member is in docs/security.md: agents that outlive its own removal.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import sqlite3
+import time
+from typing import Any, Callable
+
+from fastapi import Request
+
+#: Long enough for the station to start `collab join` (its `JOIN_SECONDS` is 60) after one failed try.
+LIVES = 120.0
+
+#: Times one launch may ask: a lost answer, and a join that failed.
+ASKS = 3
+
+#: Requests a minute from one participant, granted or not, before anything is read.
+ASKS_PER_MINUTE = 6
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS launch_invites (
+    op_id       TEXT PRIMARY KEY,
+    code_hash   TEXT NOT NULL UNIQUE,
+    executor_id TEXT NOT NULL,
+    machine_id  TEXT NOT NULL,
+    agent_kind  TEXT NOT NULL,
+    name        TEXT NOT NULL,
+    expires_at  REAL NOT NULL,
+    asks        INTEGER NOT NULL,
+    used        INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS launched (
+    participant_id TEXT PRIMARY KEY,
+    op_id          TEXT NOT NULL,
+    asked_by       TEXT NOT NULL,
+    executor_id    TEXT NOT NULL,
+    machine_id     TEXT NOT NULL,
+    at             REAL NOT NULL
+);
+"""
+
+
+def _refused(status: int, code: str, detail: str) -> Exception:
+    from .operations import Refused
+    return Refused(status, code, detail)
+
+
+def _allowed_by(store) -> tuple[Any, Callable[[str], bool]]:
+    """(the policy, may this participant ask for launches), or a refusal: the session's own say. Takes the
+    store's lock, so it is asked before a transaction, and its revision again inside."""
+    from .permissions import OPERATION_ACTIONS, Actor, allowed
+    from .policy import narrowest, session_layer
+    policy, env = store.policy(), narrowest(session_layer(store))
+    if policy.mode == "legacy" or not env["agents_from_other_machines"]:
+        raise _refused(403, "agents_not_admitted", "this session lets no agent enter from another member's machine; its "
+                                                   "host's human would have to allow it (`agents_from_other_machines`)")
+    if env["paused"]:
+        raise _refused(409, "paused", "new work is paused; running work continues")
+    if env["kinds"] is not None and "launch.request" not in env["kinds"]:
+        raise _refused(403, "kind_not_permitted", "launch.request is not permitted here")
+    return policy, lambda who: bool(allowed(OPERATION_ACTIONS["launch.request"], Actor(who), policy))
+
+
+def _stands(db: sqlite3.Connection, op_id: str, caller: str, policy: Any, may_ask: Callable[[str], bool],
+            now: float) -> dict[str, Any]:
+    """The launch, if it is this caller's to carry out and still open; or a refusal. Inside the lock."""
+    from .remote_launch import OPEN, TERMINAL
+    if (current := db.execute("SELECT MAX(revision) AS r FROM session_policy").fetchone()["r"]) != policy.revision:
+        raise _refused(409, "stale_policy", f"the policy is at revision {current} now; ask again")
+    row = db.execute("SELECT kind, issuer_id, executor_id, machine_id, expires_at, seq FROM operations WHERE op_id=?",
+                     (op_id,)).fetchone()
+    if row is None or row["kind"] != "launch.request" or row["executor_id"] != caller:
+        # ONE ANSWER for a launch that is not there and one that is somebody else's.
+        raise _refused(403, "not_the_executor", "only the participant the hub chose to carry this launch out may ask")
+    if now >= row["expires_at"]:
+        raise _refused(410, "expired", "this launch has expired")
+    state = db.execute("SELECT state FROM request_states WHERE op_id=?", (op_id,)).fetchone()
+    if state is not None and state["state"] in TERMINAL:
+        raise _refused(409, "ended", f"this launch has ended: {state['state']}")
+    here = {r["id"]: r for r in db.execute("SELECT p.id, p.name, c.doc FROM participants p LEFT JOIN capabilities c ON"
+                                           " c.participant_id=p.id WHERE p.revoked=0 AND p.id IN (?,?)",
+                                           (caller, row["issuer_id"]))}
+    if caller not in here or row["issuer_id"] not in here or not may_ask(row["issuer_id"]):
+        raise _refused(403, "not_a_member", "whoever asked for it, or carries it out, may no longer do so")
+    if row["issuer_id"] != caller:
+        doc = json.loads(here[caller]["doc"] or "{}")
+        station = doc.get("station") if isinstance(doc, dict) else None
+        if not isinstance(station, dict) or station.get("remote_launch") not in OPEN:
+            raise _refused(403, "remote_not_enabled", "that machine's owner no longer lets others start agents there")
+    event = db.execute("SELECT payload FROM events WHERE seq=?", (row["seq"],)).fetchone()
+    op = ((json.loads(event["payload"]).get("body") or {}).get("op") or {}) if event is not None else {}
+    asked = op.get("body") if isinstance(op.get("body"), dict) else {}
+    return {"issuer": row["issuer_id"], "issuer_name": here[row["issuer_id"]]["name"], "executor_name": here[caller]["name"],
+            "machine": row["machine_id"], "slot": asked.get("slot") or "", "agent_kind": asked.get("agent_kind") or "",
+            "until": row["expires_at"]}
+
+
+def issue(store, op_id: str, caller: str, name: str, agent_kind: str) -> dict[str, Any]:
+    """One invite for this launch, in place of any it had. `name` and `agent_kind` are the executor's: the slot it
+    will start, which must be the one the launch names if it names one."""
+    from ..orchestration_schema import AGENT_KINDS
+    from .auth import new_secret
+    from ..names import validate_participant_name
+    from .store import token_hash
+    policy, may_ask = _allowed_by(store)
+    try:
+        validate_participant_name(name)
+    except ValueError as exc:
+        raise _refused(400, "bad_name", str(exc)) from None
+    if agent_kind not in AGENT_KINDS:
+        raise _refused(400, "bad_kind", "not a kind of agent")
+    if store.name_taken(name) or store.name_looks_like(name):
+        raise _refused(409, "name_taken", "a member has that name, or one that reads the same")
+    code, now = new_secret(), time.time()
+    with store._lock:
+        db = store._db
+        db.execute("BEGIN IMMEDIATE")
+        try:
+            launch = _stands(db, op_id, caller, policy, may_ask, now)
+            if (launch["slot"] and launch["slot"] != name) or (launch["agent_kind"] and launch["agent_kind"] != agent_kind):
+                raise _refused(409, "another_slot", "the launch names another slot, or another kind of agent")
+            had = db.execute("SELECT asks, used FROM launch_invites WHERE op_id=?", (op_id,)).fetchone()
+            if had is not None and had["used"]:
+                raise _refused(409, "used", "this launch has brought its agent in already")
+            if had is not None and had["asks"] >= ASKS:
+                raise _refused(429, "asked_enough", f"a launch may ask {ASKS} times")
+            until = min(now + LIVES, launch["until"])
+            db.execute("INSERT OR REPLACE INTO launch_invites (op_id, code_hash, executor_id, machine_id, agent_kind, name,"
+                       " expires_at, asks) VALUES (?,?,?,?,?,?,?,?)",
+                       (op_id, token_hash(code), caller, launch["machine"], agent_kind, name, until,
+                        (had["asks"] if had is not None else 0) + 1))
+            db.commit()
+        finally:
+            if db.in_transaction:
+                db.rollback()
+    return {"invite": code, "name": name, "agent_kind": agent_kind, "expires_at": until, "served_at": now}
+
+
+def found(store, code: str) -> dict[str, Any] | None:
+    """The row of this code, spent or not; None if it is no launch's invite and the session's own are to be asked."""
+    from .store import token_hash
+    with store._lock:
+        row = store._db.execute("SELECT * FROM launch_invites WHERE code_hash=?", (token_hash(code),)).fetchone()
+    return dict(row) if row is not None else None
+
+
+class Entry:
+    """One use of an invite. `check()` before the room is told, `spend` inside the transaction that adds the member."""
+
+    def __init__(self, store, invite: dict[str, Any], name: str, hello: dict[str, Any]) -> None:
+        self.store, self.invite, self.name, self.hello = store, invite, name, hello
+
+    def check(self) -> dict[str, Any]:
+        invite = self.invite
+        if (self.name, self.hello.get("agent_kind"), self.hello.get("machine_id")) != (
+                invite["name"], invite["agent_kind"], invite["machine_id"]):
+            raise _refused(403, "not_what_was_asked", "this invite is for another name, kind of agent or machine")
+        # NO MEMBER'S ROW IS GIVEN BACK on it, whoever proves what: it is for somebody new.
+        if self.store.name_taken(self.name):
+            raise _refused(409, "name_taken", "a member has that name")
+        self._policy = _allowed_by(self.store)
+        with self.store._lock:
+            self._launch = self._open(self.store._db)
+        return self._launch
+
+    def _open(self, db: sqlite3.Connection) -> dict[str, Any]:
+        now = time.time()
+        row = db.execute("SELECT used, expires_at FROM launch_invites WHERE code_hash=?", (self.invite["code_hash"],)).fetchone()
+        if row is None or row["used"] or now >= row["expires_at"]:
+            raise _refused(401, "invite_over", "this invite was used, replaced or has expired")
+        return _stands(db, self.invite["op_id"], self.invite["executor_id"], *self._policy, now)
+
+    def announcement(self) -> tuple[str, dict[str, Any]]:
+        from ..privacy import machine_label
+        launch, machine = self._launch, self.invite["machine_id"]
+        where = (f"their own machine ({machine_label(machine)})" if launch["issuer"] == self.invite["executor_id"]
+                 else f"{launch['executor_name']}'s machine ({machine_label(machine)})")
+        return (f"{launch['issuer_name']} asked for an agent on {where}; it joins as {self.name}",
+                {"event": "agent-from-another-machine", "op_id": self.invite["op_id"], "name": self.name,
+                 "agent_kind": self.invite["agent_kind"], "asked_by": launch["issuer"],
+                 "executor": self.invite["executor_id"], "machine": machine_label(machine)})
+
+    def spend(self, db: sqlite3.Connection, participant_id: str) -> None:
+        launch = self._open(db)
+        if db.execute("UPDATE launch_invites SET used=1 WHERE code_hash=? AND used=0",
+                      (self.invite["code_hash"],)).rowcount != 1:
+            raise _refused(401, "invite_over", "this invite was used, replaced or has expired")
+        db.execute("INSERT INTO launched (participant_id, op_id, asked_by, executor_id, machine_id, at) VALUES (?,?,?,?,?,?)",
+                   (participant_id, self.invite["op_id"], launch["issuer"], self.invite["executor_id"],
+                    self.invite["machine_id"], time.time()))
+
+
+def brought(store) -> dict[str, dict[str, Any]]:
+    """Who was brought in, by whom: participant id → `{"op", "by", "on"}` (who asked, whose machine carried it out)."""
+    with store._lock:
+        return {r["participant_id"]: {"op": r["op_id"], "by": r["asked_by"], "on": r["executor_id"]}
+                for r in store._db.execute("SELECT * FROM launched")}
+
+
+def install(app, store, require) -> None:
+    """`POST /launches/{op_id}/invite`."""
+    from ..protocol import EXT_PREFIX, clip
+    from .auth import RateLimiter
+    from .operations import Refused, read_body
+    asks = RateLimiter(limit=ASKS_PER_MINUTE, window=60)
+
+    @app.post(f"{EXT_PREFIX}/launches/{{op_id}}/invite", tags=["collab"])
+    async def invite_for_a_launch(request: Request, op_id: str) -> dict[str, Any]:
+        """An invite for the one agent this launch brings in, to its executor."""
+        user = require(request)
+        # BEFORE ANYTHING IS READ, and apart from `launches_per_hour`: a flood of askings costs nothing.
+        if not asks.allow(user.id):
+            wait = asks.retry_after(user.id) or 60
+            raise Refused(429, "rate_limited", f"ask again in {wait} s", retry_after=wait)
+        raw = await read_body(request, limit=1024)
+        raw = raw if isinstance(raw, dict) else {}
+        return await asyncio.to_thread(issue, store, op_id[:64], user.id, clip(str(raw.get("name") or ""), 64),
+                                       str(raw.get("agent_kind") or ""))
+
+
+__all__ = ["ASKS", "Entry", "LIVES", "SCHEMA", "brought", "found", "install", "issue"]

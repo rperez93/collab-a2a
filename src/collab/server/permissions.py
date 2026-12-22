@@ -198,9 +198,14 @@ def allowed(action: str, actor: Actor, policy: Policy,
             False, "not_owner", "only the task's current owner may do that")
     if how == "independent":
         involved = {subject.get("owner_id") or "", subject.get("reporter_id") or ""} - {""}
-        return ALLOW if actor.id not in involved else Decision(
+        if actor.id in involved:
+            return Decision(False, "not_independent",
+                            "a task is verified by someone other than whoever did or reported it")
+        from ..parties import independent
+        launched = subject.get("launched") or {}
+        return ALLOW if all(independent(launched, actor.id, one) for one in involved) else Decision(
             False, "not_independent",
-            "a task is verified by someone other than whoever did or reported it")
+            "a task is not verified by an agent brought in by, or for, whoever did or reported it")
     if how == "released":
         return ALLOW if subject.get("released") else Decision(
             False, "not_released",
@@ -234,7 +239,7 @@ def allowed(action: str, actor: Actor, policy: Policy,
 
 
 def may_verify(actor: Actor, policy: Policy, task: dict[str, Any],
-               review: dict[str, Any]) -> Decision:
+               review: dict[str, Any], launched: dict[str, Any] | None = None) -> Decision:
     """Who may verify this task's report. THE ONE FUNCTION R3.2 NARROWS.
 
     In M2 there is no reviewer assignment, so «independent assigned reviewer»
@@ -244,4 +249,4 @@ def may_verify(actor: Actor, policy: Policy, task: dict[str, Any],
     """
     return allowed("task.verify", actor, policy,
                    {"owner_id": task.get("owner_id") or "",
-                    "reporter_id": review.get("reported_by") or ""})
+                    "reporter_id": review.get("reported_by") or "", "launched": launched})

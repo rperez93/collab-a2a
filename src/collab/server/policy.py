@@ -95,6 +95,9 @@ _LAYER = record({
     # May a standby's copy hold this session's private rooms (H6.2)? It cannot
     # hold the rest without them, so «no» means no copy is sent at all.
     "replicate_private_rooms": flag,
+    # May an agent enter from another member's machine, by a launch it carried
+    # out (`launch_invites`)? Absent is NO: who may enter is the host's human's.
+    "agents_from_other_machines": flag,
 })
 
 
@@ -144,7 +147,12 @@ def narrowest(*layers: Layer) -> dict[str, Any]:
     out: dict[str, Any] = {"limits": {}, "needs_human": set(), "paths_excluded": set(),
                            "repositories": None, "kinds": None, "paused": False,
                            "replicate_private_rooms": True,
+                           # The one field that OPENS something: a layer has to say
+                           # yes, and any that says no wins.
+                           "agents_from_other_machines": False,
                            "sources": {}}
+    says = [layer.doc["agents_from_other_machines"] for layer in layers if "agents_from_other_machines" in layer.doc]
+    out["agents_from_other_machines"] = bool(says) and all(says)
     for layer in layers:
         doc = layer.doc
         for name, value in (doc.get("limits") or {}).items():

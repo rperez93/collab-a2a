@@ -1,0 +1,342 @@
+"""S2.6: the invite a launch's executor gets, and who the agent it brings in may count as.
+
+The hub's part, through its own routes: each refusal is the answer to the request as the hub gets it. What the
+station and the daemon do with the invite is in test_a_remote_launch_is_the_machines_owners_to_allow.
+"""
+from __future__ import annotations
+
+import itertools
+import json
+import time
+from concurrent.futures import ThreadPoolExecutor
+
+import pytest
+
+from collab import orchestration_schema as schema, parties
+from collab.server import launch_invites as L
+from collab.server.policy import DEFAULT_SESSION_POLICY, validate_layer
+from test_an_operation_repeated_is_one_operation import _code, _headers, _join, _post
+
+V1 = "/ext/collab/v1"
+HERE, THERE = "m_00000000000000aa", "m_00000000000000bb"
+
+
+class Session:
+    """ann hosts nothing and asks; cal's machine carries out, and lets others start agents; dee is on neither."""
+
+    def __init__(self, client, session):
+        self.client, self.store, self.invite, self.host = client, session["store"], session["invite"], session["host_token"]
+        for limiter in session["app"].state.operation_budgets.values():
+            limiter.limit = 10**6
+        self.people = {"ann": _join(client, session, "ann", machine=HERE), "cal": _join(client, session, "cal", machine=THERE),
+                       "dee": _join(client, session, "dee", machine="m_00000000000000cc")}
+        self.policy(agents_from_other_machines=True)
+        self.station("allow")
+
+    def policy(self, **fields):
+        self.store.set_policy("shared", set_by="test", body={"policy": {**DEFAULT_SESSION_POLICY, **fields}})
+
+    def station(self, mode):
+        doc = {"rev": int(time.time() * 1000) % 10**9, "cli": "codex", **({"station": {"remote_launch": mode}} if mode else {})}
+        r = self.client.put(f"{V1}/capabilities", headers=_headers(self.people["cal"]["token"]), json=doc)
+        assert r.status_code == 200, r.text
+
+    def launch(self, who="ann", machine=THERE, **body):
+        op = {"op_id": schema.new_op_id(), "kind": "launch.request", "session": "s_test", "target": {"machine": machine},
+              "body": body or {"slot": "builder", "agent_kind": "codex"}}
+        r = _post(self.client, self.people[who]["token"], op)
+        assert r.status_code == 200, r.text
+        return op["op_id"]
+
+    def status(self, of, state, who="cal"):
+        r = _post(self.client, self.people[who]["token"], {
+            "op_id": schema.new_op_id(), "kind": "launch.status", "session": "s_test", "body": {"of": of, "state": state}})
+        assert r.status_code == 200, r.text
+
+    def ask(self, op_id, who="cal", name="builder", kind="codex"):
+        return self.client.post(f"{V1}/launches/{op_id}/invite", headers=_headers(self.people[who]["token"]),
+                                json={"name": name, "agent_kind": kind})
+
+    def invited(self, op_id, **kw):
+        r = self.ask(op_id, **kw)
+        assert r.status_code == 200, r.text
+        return r.json()["invite"]
+
+    def join(self, code, name="builder", kind="codex", machine=THERE, **extra):
+        return self.client.post(f"{V1}/join", json={
+            "protocol_major": 2, "version": "2.0.0", "invite": code, "name": name,
+            "hello": {"agent_kind": kind, "machine_id": machine, "orchestration": 1}, **extra})
+
+    def entered(self):
+        return sorted(p.name for p in self.store.participants() if p.name not in ("ann", "cal", "dee") and not p.is_host)
+
+    def told(self):
+        with self.store._lock:
+            rows = self.store._db.execute("SELECT payload FROM events WHERE kind IN ('system','hello') ORDER BY seq").fetchall()
+        return [json.loads(r[0]) for r in rows]
+
+
+@pytest.fixture
+def session_(client, session, monkeypatch):
+    made = Session(client, session)
+    # The askings of one test are not a flood; the limit has a test of its own.
+    monkeypatch.setattr("collab.server.auth.RateLimiter.allow", lambda self, key: True)
+    return made
+
+
+# -- the way in ------------------------------------------------------------------------------
+
+def test_one_launch_brings_one_agent_in_and_the_room_is_told_first(session_):
+    op = session_.launch()
+    joined = session_.join(session_.invited(op))
+    assert joined.status_code == 200 and session_.entered() == ["builder"]
+    told = session_.told()[-2:]
+    assert told[0]["kind"] == "system" and told[1]["kind"] == "hello", "announced, and then there"
+    assert told[0]["text"].startswith("ann asked for an agent on cal's machine (") and "joins as builder" in told[0]["text"]
+    roster = session_.client.get(f"{V1}/participants", headers=_headers(session_.people["dee"]["token"])).json()["participants"]
+    marks = {p["name"]: p.get("launched") for p in roster}
+    assert marks["builder"] == {"op": op, "by": session_.people["ann"]["id"], "on": session_.people["cal"]["id"]}
+    assert marks["cal"] is None and not next(p for p in roster if p["name"] == "builder")["is_host"]
+
+
+def test_a_members_own_machine_may_bring_its_own_agent_in(session_):
+    """`collab bring` by a guest: the executor is whoever asked. No `remote-launch` is needed for one's own."""
+    session_.station(None)
+    op = session_.launch(who="cal")
+    assert session_.join(session_.invited(op)).status_code == 200
+    assert "cal asked for an agent on their own machine" in session_.told()[-2]["text"]
+
+
+def test_a_kind_without_a_slot_takes_the_executors_name_for_it(session_):
+    op = session_.launch(agent_kind="codex")
+    assert _code(session_.ask(op, kind="gemini")) == "another_slot"
+    assert session_.join(session_.invited(op, name="codex-1"), name="codex-1").status_code == 200
+
+
+# -- who gets no invite ----------------------------------------------------------------------
+
+@pytest.mark.parametrize("mode", ["absent", "no", "legacy"])
+def test_a_session_that_has_not_said_yes_admits_nobody_so(session_, mode):
+    op = session_.launch()
+    if mode == "legacy":
+        with session_.store._lock:
+            session_.store._db.execute("DELETE FROM session_policy")
+            session_.store._db.commit()
+    else:
+        session_.policy(**({"agents_from_other_machines": False} if mode == "no" else {}))
+    assert _code(session_.ask(op)) == "agents_not_admitted"
+
+
+def test_the_switch_is_a_policy_field_that_absent_is_no():
+    from collab.server.policy import Layer, narrowest
+    assert "agents_from_other_machines" not in DEFAULT_SESSION_POLICY
+    say = lambda *docs: narrowest(*(Layer(str(n), doc) for n, doc in enumerate(docs)))["agents_from_other_machines"]
+    yes, no = {"agents_from_other_machines": True}, {"agents_from_other_machines": False}
+    assert validate_layer(yes) == yes
+    assert (say(), say({}), say(yes), say({}, yes), say(yes, no), say(no)) == (False, False, True, True, False, False)
+
+
+@pytest.mark.parametrize("who", ["ann", "dee"])
+def test_only_the_executor_may_ask(session_, who):
+    assert _code(session_.ask(session_.launch(), who=who)) == "not_the_executor"
+    assert _code(session_.ask("op_" + "0" * 32, who=who)) == "not_the_executor", "and hears no more of one that is not there"
+
+
+def test_a_launch_that_is_over_gives_none(session_):
+    for state in ("failed", "unavailable", "needs_local_action", "joined"):
+        op = session_.launch()
+        session_.status(op, state)
+        assert _code(session_.ask(op)) == "ended"
+    op = session_.launch()
+    with session_.store._lock:
+        session_.store._db.execute("UPDATE operations SET expires_at=? WHERE op_id=?", (time.time() - 1, op))
+        session_.store._db.commit()
+    assert _code(session_.ask(op)) == "expired"
+
+
+@pytest.mark.parametrize("kw", [{"name": "other"}, {"kind": "gemini"}])
+def test_another_slot_or_kind_than_the_launch_names_is_refused(session_, kw):
+    assert _code(session_.ask(session_.launch(), **kw)) == "another_slot"
+
+
+def test_a_name_somebody_has_is_refused(session_):
+    for name in ("dee", "dee\u200d"):
+        assert session_.ask(session_.launch(agent_kind="codex"), name=name).status_code in (400, 409)
+
+
+def test_a_flood_of_askings_is_refused_before_anything_is_read(client, session, monkeypatch):
+    made = Session(client, session)
+    op, reads = made.launch(), []
+    monkeypatch.setattr(L, "issue", lambda *a: reads.append(1) or {})
+    codes = [made.ask(op).status_code for _ in range(30)]
+    assert codes.count(200) == len(reads) == L.ASKS_PER_MINUTE and codes[-1] == 429
+
+
+# -- one that was given ----------------------------------------------------------------------
+
+def test_it_is_used_once_by_two_at_once(session_):
+    code = session_.invited(session_.launch())
+    with ThreadPoolExecutor(4) as pool:
+        codes = sorted(r.status_code for r in pool.map(lambda _: session_.join(code), range(4)))
+    assert codes[0] == 200 and all(c in (401, 409) for c in codes[1:]) and session_.entered() == ["builder"]
+
+
+def test_asked_again_the_earlier_one_admits_nobody_and_three_times_is_enough(session_):
+    op = session_.launch()
+    first, second, third = (session_.invited(op) for _ in range(3))
+    assert _code(session_.ask(op)) == "asked_enough"
+    assert session_.join(first).status_code == session_.join(second).status_code == 401
+    assert session_.join(third).status_code == 200
+    assert _code(session_.ask(op)) in ("used", "asked_enough", "name_taken")
+
+
+@pytest.mark.parametrize("kw", [{"name": "other"}, {"kind": "gemini"}, {"kind": None}, {"machine": HERE}])
+def test_it_admits_only_what_it_was_given_for_and_a_mistake_does_not_spend_it(session_, kw):
+    code = session_.invited(session_.launch())
+    assert _code(session_.join(code, **kw)) == "not_what_was_asked" and session_.entered() == []
+    assert session_.join(code).status_code == 200
+
+
+def _executor_gone(s):
+    s.store.revoke(s.people["cal"]["id"])
+
+
+def _rotated(s):
+    s.store.replace_invite("another-link")
+
+
+CLOSED = {
+    "the launch ended": lambda s, op: s.status(op, "failed"),
+    "the owner turned remote-launch off": lambda s, op: s.station(None),
+    "the switch was turned off": lambda s, op: s.policy(),
+    "the session was paused": lambda s, op: s.policy(agents_from_other_machines=True, paused=True),
+    "the executor was removed": lambda s, op: _executor_gone(s),
+    "the asker was removed": lambda s, op: s.store.revoke(s.people["ann"]["id"]),
+    "the host rotated the link": lambda s, op: _rotated(s),
+    "its time ran out": lambda s, op: s.store._db.execute("UPDATE launch_invites SET expires_at=0") and s.store._db.commit(),
+}
+
+
+@pytest.mark.parametrize("what", CLOSED)
+def test_what_closes_the_door_in_between_closes_it(session_, what):
+    op = session_.launch()
+    code = session_.invited(op)
+    CLOSED[what](session_, op)
+    before = len(session_.told())
+    assert session_.join(code).status_code in (401, 403, 409) and session_.entered() == []
+    assert len(session_.told()) == before, "and nobody is told of one that did not come"
+
+
+def test_what_closes_it_after_the_room_was_told_closes_it_too(session_, monkeypatch):
+    """The last asking is in the transaction that adds the member."""
+    op = session_.launch()
+    code, announce = session_.invited(op), L.Entry.announcement
+
+    def meanwhile(self):
+        found = announce(self)
+        with session_.store._lock:                  # as a PUT /capabilities without it would, on the hub's own loop
+            session_.store._db.execute("UPDATE capabilities SET doc='{}' WHERE participant_id=?", (session_.people["cal"]["id"],))
+            session_.store._db.commit()
+        return found
+    monkeypatch.setattr(L.Entry, "announcement", meanwhile)
+    assert _code(session_.join(code)) == "remote_not_enabled" and session_.entered() == []
+    session_.station("allow")
+    monkeypatch.setattr(L.Entry, "announcement", announce)
+    assert session_.join(code).status_code == 200, "not spent: neither happened"
+
+
+def test_a_room_that_cannot_be_told_lets_nobody_in(session_, monkeypatch):
+    code, publish = session_.invited(session_.launch()), session_.client.app.state.hub.publish
+
+    async def full(env, **kw):
+        if env.kind == "system":
+            raise OSError("no space left on device")
+        return await publish(env, **kw)
+    monkeypatch.setattr(session_.client.app.state.hub, "publish", full)
+    with pytest.raises(OSError):
+        session_.join(code)
+    assert session_.entered() == []
+
+
+def test_no_members_place_is_taken_with_it(session_):
+    """Not even by who proves to be that member: it is for somebody new."""
+    op = session_.launch()
+    code = session_.invited(op)
+    again = session_.client.post(f"{V1}/join", json={"protocol_major": 2, "version": "2.0.0", "invite": session_.invite,
+                                                     "name": "builder", "hello": {}}).json()
+    r = session_.join(code, resume_token=again["token"])
+    assert r.status_code == 409 and _code(r) == "name_taken"
+
+
+def test_the_code_is_kept_nowhere_as_it_is(session_):
+    op = session_.launch()
+    code = session_.invited(op)
+    session_.join(code)
+    with session_.store._lock:
+        dump = "\n".join(session_.store._db.iterdump())
+    assert code not in dump and op in dump
+
+
+def test_nobody_says_of_themselves_that_they_were_launched(session_):
+    r = session_.client.post(f"{V1}/join", json={"protocol_major": 2, "version": "2.0.0", "invite": session_.invite, "name": "eve",
+                                                 "hello": {"launched": {"by": "p_x", "on": "p_y"}, "launched_by": "ann"}})
+    assert r.status_code == 200
+    roster = session_.client.get(f"{V1}/participants", headers=_headers(r.json()["token"])).json()["participants"]
+    assert "launched" not in next(p for p in roster if p["name"] == "eve")
+
+
+# -- who counts as somebody else ---------------------------------------------------------------
+
+#: ann asked cal's machine for b1 and b2, and b1's own machine carried b3 in for dee.
+LAUNCHED = {"b1": {"by": "ann", "on": "cal"}, "b2": {"by": "ann", "on": "cal"}, "b3": {"by": "dee", "on": "b1"}}
+
+
+@pytest.mark.parametrize("checker, of, may", [
+    ("dee", "ann", True), ("ann", "ann", False),
+    ("b1", "cal", False), ("cal", "b1", False), ("b1", "b2", False), ("b3", "cal", False), ("cal", "b3", False),
+    ("b1", "ann", False), ("ann", "b1", True), ("b3", "dee", False), ("b3", "ann", False), ("dee", "b3", True),
+    ("b1", "dee", True)])
+def test_an_agent_is_no_somebody_else_to_whom_it_was_brought_in_by_or_for(checker, of, may):
+    assert parties.independent(LAUNCHED, checker, of) is may
+
+
+def test_a_record_that_goes_round_still_ends():
+    ring = {"a": {"on": "b", "by": "a"}, "b": {"on": "a", "by": "b"}}
+    assert parties.independent(ring, "a", "c") and parties.brought_by(ring, "a") == ["b"]
+    assert parties.party({"a": {"on": 3}}, "a") == "a"
+
+
+def test_a_goal_is_not_verified_by_the_agent_its_holder_brought_in(session_):
+    from review_subjects import said  # noqa: F401  (the helpers a goal needs live beside it)
+    op = session_.launch()
+    builder = session_.join(session_.invited(op)).json()
+    session_.people["builder"] = builder
+
+    def send(who, kind, body, **extra):
+        return _post(session_.client, session_.people[who]["token"], {
+            "op_id": schema.new_op_id(), "kind": kind, "session": "s_test", "body": body, **extra})
+    intake = send("ann", "intake.create", {"text": "x"}).json()["operation"]["intake_id"]
+    ref, brief = {"id": intake, "revision": 1}, {"objective": "x", "acceptance": ["c"]}
+    send("dee", "intake.claim", {"intake": ref})
+    send("dee", "intake.ready", {"intake": ref, **brief})
+    goal = send("dee", "goal.set", brief, intake=ref, target={"participant": session_.people["cal"]["id"]}).json()["operation"]["goal_id"]
+    assert send("cal", "goal.complete", {"goal_id": goal, "revision": 1, "evidence": [{"id": "e", "kind": "test"}]}).status_code == 200
+    verify = {"goal_id": goal, "revision": 1, "result": "verified"}
+    assert _code(send("builder", "goal.verify", verify)) == "not_independent"
+    assert send("dee", "goal.verify", verify).status_code == 200
+
+
+# -- a removal ---------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("with_them", [False, True])
+def test_a_kick_names_those_it_brought_in_and_removes_them_only_if_told_to(session_, with_them):
+    names = itertools.count()
+    for _ in range(2):
+        name = f"codex-{next(names)}"
+        session_.join(session_.invited(session_.launch(agent_kind="codex"), name=name), name=name)
+    r = session_.client.post(f"{V1}/revoke", headers=_headers(session_.host),
+                             json={"name": "cal", **({"with_brought": True} if with_them else {})}).json()
+    both = ["codex-0", "codex-1"]
+    assert sorted(r["also_removed"]) == (both if with_them else [])
+    assert sorted(r["brought_and_still_here"]) == ([] if with_them else both)
+    assert session_.entered() == ([] if with_them else both)
