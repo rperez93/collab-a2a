@@ -1,0 +1,268 @@
+"""R3.11: who can take the work, with an allowance shared by several agents counted once.
+
+The faults: two agents on one subscription each handed work on the strength of
+the whole remainder; a missing or old reading taken for room; somebody passed
+over with no word of why; two askers with the same facts choosing differently.
+Readings here are made up: the function is pure and wired to nothing yet.
+"""
+from __future__ import annotations
+
+import ast
+import itertools
+import subprocess
+import sys
+from dataclasses import replace
+from pathlib import Path
+
+import pytest
+
+from collab import capacity, stats
+from collab.client import scheduler as S
+from collab.client.scheduler import Candidate, Need, Policy, choose
+
+NOW = 1_800_000_000.0
+HERE, THERE = "m_here", "m_there"
+NEED = Need(key="g_1", cost_pct=10, machine=HERE)
+
+
+def _window(used, age=60, resets=NOW + 3600):
+    return {"used_pct": used, "observed_at": None if age is None else NOW - age, "resets_at": resets}
+
+
+def _agent(pid, used=30, **changes):
+    """One that can: present, idle, 30% of its quota used a minute ago, on a machine of its own."""
+    facts = dict(id=pid, present=True, machine=f"m_{pid}", cli="codex", context_pct=20, context_at=NOW - 60,
+                 quotas={"five_hour": _window(used)})
+    return Candidate(**{**facts, **changes})
+
+
+def _row(choice, pid):
+    return next(row for row in choice.rows if row.id == pid)
+
+
+def _codes(choice, pid):
+    return [reason.code for reason in _row(choice, pid).reasons]
+
+
+# --- one allowance, counted once --------------------------------------------------------------
+
+def test_two_agents_on_one_account_are_not_both_given_its_last_room():
+    """65% used, 20 kept in reserve: 15 points, room for one piece of work of 10. Once ann holds
+    one, bob, idle and reading the same 65%, has none; on an account of his own he has."""
+    ann, bob = (_agent(n, 65, account="work") for n in ("ann", "bob"))
+    first = choose(NEED, [ann, bob], Policy(), NOW)
+    assert {r.verdict for r in first.rows} == {"can"} and first.selected in ("ann", "bob")
+    after = choose(NEED, [replace(ann, open_goals=1), bob], Policy(), NOW)
+    assert after.selected == "" and _codes(after, "bob") == ["account_committed"], after
+    assert "1 open goal on this account already holds what is left" in _row(after, "bob").reasons[0].detail
+    assert _row(after, "ann").account == _row(after, "bob").account
+    apart = choose(NEED, [replace(ann, open_goals=1), replace(bob, account="home")], Policy(), NOW)
+    assert apart.selected == "bob"
+
+
+def test_the_groups_freshest_reading_speaks_for_all_of_it():
+    """bob's own reading says 10% used, twenty minutes ago; ann has since taken it to 95%."""
+    bob = _agent("bob", account="work", quotas={"five_hour": _window(10, age=1200)})
+    ann = _agent("ann", account="work", quotas={"five_hour": _window(95, age=30)})
+    together = choose(NEED, [ann, bob], Policy(), NOW)
+    assert _codes(together, "bob") == ["quota_returns"] and together.selected == ""
+    # …and it helps as readily as it hurts: alone his reading is too old to go by.
+    assert _codes(choose(NEED, [bob], Policy(), NOW), "bob") == ["quota_stale"]
+    ann = replace(ann, quotas={"five_hour": _window(15, age=30)})
+    assert _row(choose(NEED, [ann, bob], Policy(), NOW), "bob").verdict == "can"
+
+
+def test_of_two_readings_at_the_same_moment_the_fuller_one_counts():
+    for used in ((30, 95), (95, 30)):
+        pair = [_agent(n, u, account="work") for n, u in zip(("ann", "bob"), used)]
+        assert choose(NEED, pair, Policy(), NOW).selected == ""
+
+
+@pytest.mark.parametrize("bob, shared", [
+    (dict(machine="m_ann"), True),                                      # nothing said: one CLI, one machine
+    (dict(machine="m_ann", quota_scope="shared_account"), True),
+    (dict(machine="m_ann", quota_scope="independent"), False),          # its own, by its own report
+    (dict(machine="m_ann", cli="claude"), False),                       # another provider
+    (dict(machine=THERE), False),
+    (dict(machine=THERE, account="work"), True),                        # the label crosses machines
+    (dict(machine=THERE, account="work", cli="claude"), False),         # and not providers
+], ids=["same CLI and machine", "said to share", "independent", "another CLI", "another machine",
+        "same label elsewhere", "same label, another CLI"])
+def test_who_is_taken_to_share(bob, shared):
+    label = {"account": "work"} if "account" in bob else {}
+    ann = _agent("ann", 65, open_goals=1, **label)
+    found = _row(choose(NEED, [ann, _agent("bob", 65, **bob)], Policy(), NOW), "bob")
+    assert ([r.code for r in found.reasons] == ["account_committed"]) is shared, found
+
+
+def test_an_unlabelled_agent_joins_the_one_label_beside_it_and_none_of_two():
+    ann, cal = (_agent(n, 65, machine=HERE, account=a, open_goals=1) for n, a in (("ann", "work"), ("cal", "home")))
+    bob = _agent("bob", 65, machine=HERE)
+    assert _codes(choose(NEED, [ann, bob], Policy(), NOW), "bob") == ["account_committed"]
+    unsure = choose(NEED, [ann, cal, bob], Policy(), NOW)
+    assert _codes(unsure, "bob") == ["account_unknown"] and _row(unsure, "bob").verdict == "unknown"
+    for missing in ("machine", "cli"):
+        alone = choose(NEED, [replace(bob, **{missing: ""})], Policy(), NOW)
+        assert _codes(alone, "bob") == ["account_unknown"], missing
+
+
+# --- a missing or an old reading changes the answer, and says so ------------------------------
+
+@pytest.mark.parametrize("changes, code, words", [
+    (dict(quotas={}), "quota_unknown", "no quota reading"),
+    (dict(quotas={"five_hour": _window(None)}), "quota_unknown", "five_hour"),
+    (dict(quotas={"five_hour": _window(10, age=None)}), "quota_unknown", "five_hour"),
+    (dict(quotas={"five_hour": _window(10, age=-3600)}), "quota_unknown", "five_hour"),     # an hour ahead
+    (dict(quotas={"five_hour": _window(10, age=41 * 60)}), "quota_stale", "read 41 min ago"),
+    (dict(quotas={"five_hour": _window(10, resets=NOW - 1)}), "quota_stale", "has reset since"),
+    (dict(quotas={"five_hour": _window(10), "weekly": _window(10, age=3600)}), "quota_stale", "weekly read 60 min"),
+    (dict(context_pct=None), "context_unknown", "no context reading"),
+    (dict(context_at=None), "context_unknown", "nobody knows when"),
+    (dict(context_at=NOW - 3600), "context_stale", "read 60 min ago"),
+    (dict(present=None), "presence_unknown", ""),
+], ids=lambda value: value if isinstance(value, str) else "")
+def test_a_reading_that_is_missing_or_old_is_an_answer_of_its_own_and_never_room(changes, code, words):
+    fine = _agent("ann")
+    assert choose(NEED, [fine], Policy(), NOW).selected == "ann"
+    found = choose(NEED, [replace(fine, **changes)], Policy(), NOW)
+    assert found.selected == "" and _row(found, "ann").verdict == "unknown", found
+    assert _codes(found, "ann") == [code] and words in _row(found, "ann").reasons[0].detail, found
+
+
+def test_the_ages_accepted_are_ten_minutes_for_a_quota_and_the_rosters_old_for_a_context():
+    assert 120 < S.QUOTA_SECONDS == 600 < stats.STATS_STALE_AFTER == S.CONTEXT_SECONDS
+    assert S.SKEW_SECONDS == stats.CLOCK_SKEW and S.CONTEXT_LIMIT == 90
+    for age, verdict in ((600, "can"), (601, "unknown"), (-5, "can"), (-6, "unknown")):    # two clocks
+        person = _agent("ann", quotas={"five_hour": _window(10, age=age)})
+        assert _row(choose(NEED, [person], Policy(), NOW), "ann").verdict == verdict, age
+
+
+@pytest.mark.parametrize("changes, code", [
+    (dict(skills_state="shared", skills=("lint",)), "no_skill"), (dict(skills_state="withdrawn"), "skill_withdrawn"),
+    (dict(skills_state="private"), "skills_private"), (dict(skills_state="stale", skills=("review",)), "skills_stale"),
+    (dict(), "skills_unknown"), (dict(skills_state="a word from a newer hub"), "skills_unknown")])
+def test_a_skill_withheld_old_or_absent_are_four_different_answers(changes, code):
+    found = choose(replace(NEED, skill="review"), [_agent("ann", **changes)], Policy(), NOW)
+    assert _codes(found, "ann") == [code] and found.selected == ""
+    has = _agent("ann", skills_state="shared", skills=("review",))
+    assert choose(replace(NEED, skill="review"), [has], Policy(), NOW).selected == "ann"
+
+
+def test_a_directory_name_is_never_proof_of_a_repository():
+    need = replace(NEED, repo_name="billing")
+    same = choose(need, [_agent("ann", repo_name="billing")], Policy(), NOW)
+    assert _codes(same, "ann") == ["repo_unknown"] and "is not proof" in _row(same, "ann").reasons[0].detail
+    other = choose(need, [_agent("ann", repo_name="billing-wt2")], Policy(), NOW)
+    assert _codes(other, "ann") == ["repo_unknown"] and "billing-wt2" in _row(other, "ann").reasons[0].detail
+    keyed = replace(need, repo_key="k1")
+    assert choose(keyed, [_agent("ann", repo_key="k1", repo_name="elsewhere")], Policy(), NOW).selected == "ann"
+    assert _codes(choose(keyed, [_agent("ann", repo_key="k2", repo_name="billing")], Policy(), NOW), "ann") == ["other_repo"]
+
+
+# --- what rules somebody out, and when it ends ------------------------------------------------
+
+def test_everybody_has_a_row_with_every_reason_that_applies():
+    worst = _agent("cal", 100, present=False, in_room=False, thread=False, open_goals=2, context_pct=94,
+                   skills_state="private", repo_name="x")
+    need = replace(NEED, skill="review", repo_name="billing", needs_thread=True)
+    found = choose(need, [_agent("ann"), worst], Policy(targets=frozenset({"ann"})), NOW)
+    assert {row.id for row in found.rows} == {"ann", "cal"}
+    assert _codes(found, "cal") == ["absent", "not_in_room", "not_allowed", "skills_private", "repo_unknown", "no_thread",
+                                    "busy", "context_full", "quota_returns"]
+    assert _row(found, "cal").verdict == "cannot", "what is known to rule out outweighs what is not known"
+    details = " ".join(r.detail for r in _row(found, "cal").reasons)
+    assert "2 open goals" in details and "94% used; suggest a handoff" in details
+
+
+def test_a_spent_quota_waits_only_when_its_return_is_known():
+    spent = {"five_hour": _window(100, resets=NOW + 360), "weekly": _window(85, resets=NOW + 9000)}
+    row = _row(choose(NEED, [_agent("ann", quotas=spent)], Policy(), NOW), "ann")
+    assert (row.verdict, row.until) == ("wait", NOW + 9000), "both are short: the later one decides"
+    spent["weekly"]["resets_at"] = None
+    row = _row(choose(NEED, [_agent("ann", quotas=spent)], Policy(), NOW), "ann")
+    assert (row.verdict, row.until, row.reasons[0].code) == ("cannot", None, "quota_exhausted")
+    # A fresh window that is full settles it, whatever could not be read beside it.
+    spent = {"five_hour": _window(100), "weekly": _window(5, age=7200)}
+    assert _codes(choose(NEED, [_agent("ann", quotas=spent)], Policy(), NOW), "ann") == ["quota_exhausted"]
+
+
+def test_a_context_that_was_full_is_full_however_old_the_reading():
+    found = choose(NEED, [_agent("ann", context_pct=90, context_at=NOW - 7200)], Policy(), NOW)
+    assert _codes(found, "ann") == ["context_full"]
+
+
+# --- the order, and that everybody finds the same -----------------------------------------------
+
+def test_local_then_most_quota_then_lowest_context():
+    people = [_agent("far_free", 5, machine=THERE), _agent("near_used", 50, machine=HERE),
+              _agent("near_free_full", 20, machine=HERE, cli="claude", context_pct=60),
+              _agent("near_free", 20, machine=HERE, cli="agy", context_pct=10)]
+    found = choose(NEED, people, Policy(), NOW)
+    assert [row.id for row in found.rows] == ["near_free", "near_free_full", "near_used", "far_free"]
+
+
+def test_between_equals_the_work_decides_and_the_order_people_are_given_in_does_not():
+    people = [_agent(n) for n in ("ann", "bob", "cal", "dan")]
+    for goal in ("g_1", "g_2"):
+        need = replace(NEED, key=goal)
+        assert len({choose(need, order, Policy(), NOW) for order in itertools.permutations(people)}) == 1
+    given = {choose(replace(NEED, key=f"g_{n}"), people, Policy(), NOW).selected for n in range(60)}
+    assert given == {"ann", "bob", "cal", "dan"}, "one of them always wins, whatever the work"
+
+
+@pytest.mark.parametrize("junk", [float("nan"), float("inf"), 10 ** 400, -5, 250, "40", True, [], None])
+def test_what_a_peer_reports_is_never_room_by_being_nonsense(junk):
+    for changes in (dict(quotas={"five_hour": {**_window(10), "used_pct": junk}}), dict(context_pct=junk),
+                    dict(quotas={"five_hour": {**_window(10), "observed_at": junk}}), dict(context_at=junk)):
+        found = choose(NEED, [_agent("ann", **changes)], Policy(), NOW)
+        assert found.selected == "", (junk, changes)
+    assert choose(NEED, [_agent("ann", quotas={"five_hour": junk})], Policy(), NOW).selected == ""
+
+
+def test_a_cost_nothing_can_be_measured_by_is_refused_and_nobody_is_an_answer():
+    for cost in (0, -1, 101, float("nan"), None):
+        with pytest.raises(ValueError):
+            choose(replace(NEED, cost_pct=cost), [_agent("ann")], Policy(), NOW)
+    assert choose(NEED, [], Policy(), NOW) == S.Choice("", ())
+
+
+# --- pure -------------------------------------------------------------------------------------
+
+def test_it_has_no_path_to_a_model_a_process_or_the_network():
+    forbidden = {"reasoner", "subprocess", "socket", "httpx", "urllib", "asyncio", "worker_runtime", "hub_client",
+                 "light_http", "requests", "os", "time", "sqlite3", "pathlib", "threading"}
+    package = Path(S.__file__).parent.parent
+    for path, also in ((package / "client" / "scheduler.py", set()), (package / "rendezvous.py", set()),
+                       (package / "capacity.py", {"time"})):        # its own default for `now`, given here
+        imported = set()
+        for node in ast.walk(ast.parse(path.read_text())):
+            if isinstance(node, ast.Import):
+                imported |= {alias.name.split(".")[0] for alias in node.names}
+            elif isinstance(node, ast.ImportFrom):
+                imported |= {(node.module or "").split(".")[-1]} | {alias.name for alias in node.names}
+        assert not imported & (forbidden - also), (path.name, sorted(imported & forbidden))
+
+
+def test_choosing_opens_no_file_and_reads_no_setting(monkeypatch):
+    """By execution: the interpreter's own audit events while it chooses. `estimate_capacity`
+    takes from this machine's settings whatever it is not given."""
+    from collab import runtime_settings
+    monkeypatch.setattr(runtime_settings, "get", lambda name: pytest.fail(f"read the setting {name}"))
+    choose(NEED, [_agent("ann"), _agent("bob", 95)], Policy(), NOW)
+    code = ("import sys; sys.path.insert(0, sys.argv[1])\n"
+            "import test_a_shared_account_is_counted_once as t\n"
+            "people = [t._agent('ann', account='a'), t._agent('bob', 95), t._agent('cal', quotas={})]\n"
+            "t.choose(t.NEED, people, t.Policy(), t.NOW)\n"             # the lazy imports, once
+            "seen = []\nsys.addaudithook(lambda name, args: seen.append(name))\n"
+            "t.choose(t.NEED, people, t.Policy(), t.NOW)\n"
+            "print(sorted({n for n in seen if n.split('.')[0] in ('open', 'socket', 'subprocess', 'os', 'sqlite3')}))\n")
+    done = subprocess.run([sys.executable, "-c", code, str(Path(__file__).parent)], capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0 and done.stdout.strip() == "[]", done.stdout + done.stderr
+
+
+def test_every_reason_given_is_one_of_the_closed_list_and_every_one_can_be_given():
+    source = Path(S.__file__).read_text()
+    for code in S.REASONS:
+        assert source.count(f'"{code}"') >= 2, f"{code} is listed and never given"
+    assert set(S.REASONS.values()) == {S.CANNOT, S.UNKNOWN, S.WAIT}
+    assert capacity.estimate_capacity is S.estimate_capacity
