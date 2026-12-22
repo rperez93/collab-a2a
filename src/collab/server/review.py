@@ -28,12 +28,16 @@ session today (their contract `Spec`), so the audience part is «session».
   A question with no finding before it opens the issue itself.
 * `recovery.attempt` — one per key, like a finding, so a machine that vanished
   raises ONE recovery, however many reviewers noticed.
-* `review.resolve` — THE END of an issue: by its handler, by the subject's
-  confirmed reviewer, or by anybody once the handler was removed or is the
-  participant it is about. That participant ends it only as a confirmed
-  self-review; otherwise reporting one's own stall first would be a way to
-  end it. A goal that is cancelled or verified ends
-  its own (`end_subject`). Until 2026-12-21 nothing ended one, so ten thousand
+* `review.resolve` — THE END of an issue, and it is its REVIEWER'S to say. The
+  confirmed reviewer's word is final until the evidence moves (`resolved`).
+  Recording a finding makes nobody its judge: while its finder could end it,
+  any member recorded one at the true evidence, ended it, and the reviewer's
+  own finding and question were refused for as long as the stall lasted
+  (review R7H-3). Where no reviewer is confirmed, anybody but the one it is
+  about may set it aside (`set_aside`), which does not bind a reviewer that is
+  confirmed later; so may a participant that is its own confirmed reviewer,
+  which binds nobody else. A goal that is cancelled or verified ends its own
+  (`end_subject`). Until 2026-12-21 nothing ended an issue, so ten thousand
   distinct conditions closed the table for the life of the session (R6-11).
 
 AN EVIDENCE REVISION IS THE SEQ OF THE NEWEST EVENT IT RESTS ON — the one
@@ -310,11 +314,12 @@ def _known_evidence(db: sqlite3.Connection, evidence: int) -> None:
 
 
 def _trim_resolved(db: sqlite3.Connection, audience: str) -> None:
-    extra = db.execute("SELECT COUNT(*) FROM issues WHERE audience=? AND state='resolved'",
+    extra = db.execute("SELECT COUNT(*) FROM issues WHERE audience=? AND"
+                       " state IN ('resolved','set_aside')",
                        (audience,)).fetchone()[0] - MAX_RESOLVED_ISSUES
     if extra > 0:
         db.execute("DELETE FROM issues WHERE rowid IN (SELECT rowid FROM issues WHERE audience=?"
-                   " AND state='resolved' ORDER BY at LIMIT ?)", (audience, extra))
+                   " AND state IN ('resolved','set_aside') ORDER BY at LIMIT ?)", (audience, extra))
 
 
 def end_subject(db: sqlite3.Connection, subject: str, now: float) -> None:
@@ -343,22 +348,17 @@ def resolve(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: flo
     said = {"generation": int(row["generation"]), "handler": row["handler_id"]}
     if row["state"] != "open":
         return {"result": "already_resolved", **said}
-    holder = db.execute("SELECT revoked FROM participants WHERE id=?",
-                        (row["handler_id"],)).fetchone()
-    gone = holder is None or holder["revoked"]
     who = about(db, subject)
-    may = (_confirmed(db, who) == who if issuer_id == who else
-           gone or row["handler_id"] == who or
-           issuer_id in (row["handler_id"], current_reviewer(db, subject)))
-    if not may:
+    reviewer = _confirmed(db, who)
+    if issuer_id != reviewer and (issuer_id == who or reviewer not in (None, who)):
         raise Refused(403, "not_reviewer",
-                      f"{subject}/{condition} is resolved by its handler or its reviewer; by the "
-                      "one it is about only as a confirmed self-review")
-    # Its handler from here on is WHO ENDED IT: one ended by the participant it
-    # is about can be opened again by somebody else.
-    db.execute("UPDATE issues SET state='resolved', at=?, handler_id=? WHERE rowid=(SELECT rowid FROM"
+                      f"{subject}/{condition} is for its confirmed reviewer to resolve; with none, "
+                      "for anybody but the one it is about")
+    # Its handler from here on is WHO ENDED IT.
+    db.execute("UPDATE issues SET state=?, at=?, handler_id=? WHERE rowid=(SELECT rowid FROM"
                " issues WHERE audience='session' AND family=? AND subject=? AND condition=?)",
-               (now, issuer_id, row["family"], subject, condition))
+               ("resolved" if issuer_id == reviewer != who else "set_aside", now, issuer_id,
+                row["family"], subject, condition))
     _trim_resolved(db, "session")
     return {"result": "resolved", "generation": said["generation"], "handler": issuer_id}
 
@@ -396,7 +396,10 @@ def apply(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float
     who = about(db, subject)
     # What the one it is about did with it holds nobody else back: see the module.
     own = row is not None and row["handler_id"] == who and issuer_id != who
-    if row is None or evidence > int(row["evidence_revision"]) or (own and row["state"] != "open"):
+    # …and what was only set aside does not bind its confirmed reviewer.
+    again = row is not None and row["state"] == "set_aside" and (
+        own or issuer_id == current_reviewer(db, subject))
+    if row is None or evidence > int(row["evidence_revision"]) or again:
         # A NEW KEY. It takes the place of the condition's older one, BEFORE
         # the cap is asked: replacing an open issue adds none, and asked first
         # the cap refused new evidence on an issue already open (R6-11).

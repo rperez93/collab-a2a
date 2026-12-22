@@ -278,6 +278,34 @@ def test_the_one_an_issue_is_about_ends_it_only_as_a_confirmed_self_review(team)
     _refused(team.send("bob", _op("review.finding", body(far))), 409, "issue_resolved")
 
 
+def test_recording_a_finding_makes_nobody_its_judge(team):
+    """far recorded one at the goal's true evidence and, as its handler, ended
+    it; the reviewer was then refused until new evidence, which a stalled goal
+    never brings (R7H-3)."""
+    team.assign(team.first)
+    body = {"subject": team.id("bob"), "condition": "no_progress", "evidence_revision": 1}
+    assert team.send("far", _op("review.finding", body)).status_code == 200
+    _refused(team.send("far", _op("review.resolve", body)), 403, "not_reviewer")
+    assert team.send(team.first, _op("review.finding", body)).json()["operation"]["result"] == "coalesced"
+    assert team.ask(team.first).status_code == 200
+    assert team.send(team.first, _op("review.resolve", body)).json()["operation"]["result"] == "resolved"
+    _refused(team.send("far", _op("review.finding", body)), 409, "issue_resolved")
+
+
+def test_an_end_from_before_there_was_a_reviewer_does_not_bind_one(team):
+    """The same silence, bought a moment earlier."""
+    body = {"subject": team.id("bob"), "condition": "no_progress", "evidence_revision": 1}
+    team.send("far", _op("review.finding", body))
+    assert team.send("far", _op("review.resolve", body)).json()["operation"]["result"] == "resolved"
+    team.assign(team.first)
+    _refused(team.send("far", _op("review.finding", body)), 409, "issue_resolved")
+    again = team.send(team.first, _op("review.finding", body)).json()["operation"]
+    assert (again["result"], again["generation"]) == ("recorded", 2)
+    # What the reviewer itself ended stays ended, for it as for everybody.
+    team.send(team.first, _op("review.resolve", body))
+    _refused(team.send(team.first, _op("review.finding", body)), 409, "issue_resolved")
+
+
 def test_the_confirmed_reviewer_takes_a_finding_another_made(team):
     team.send("far", _op("review.finding", {"subject": team.id("bob"), "condition": "no_progress",
                                             "evidence_revision": 1}))

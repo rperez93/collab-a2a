@@ -173,11 +173,10 @@ def test_a_resolved_issue_makes_room_and_recurs_only_on_newer_evidence(client, t
     assert _code(_send(client, team["rev1"], _resolve())) == (409, "stale_evidence")
 
 
-def test_only_its_handler_or_reviewer_resolves_an_issue(client, team):
+def test_with_no_reviewer_anybody_but_the_one_it_is_about_ends_an_issue(client, team):
     _send(client, team["rev1"], _finding())
-    assert _code(_send(client, team["rev2"], _resolve())) == (403, "not_reviewer")
-    team["store"].revoke(team["rev1"]["id"])
     assert _result(_send(client, team["rev2"], _resolve())) == "resolved"
+    assert _code(_send(client, team["rev1"], _finding())) == (409, "issue_resolved")
     assert _code(_send(client, team["rev2"], _resolve(subject="g_none"))) == (404, "unknown_issue")
 
 
