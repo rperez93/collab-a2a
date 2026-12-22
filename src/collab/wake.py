@@ -415,19 +415,35 @@ LOOKED_AT = "claude"
 def runs_claude_code(target: str, what: str, runner=None) -> bool:
     """Is it Claude Code in front in this pane? BY ITS PROGRAM where its name does not say so: tmux calls it by the
     file it was started from, and started by its full path that is `2.1.355`, or whatever a link of the person's own
-    is called. It then got the line and its Enter in one call, unlooked at (review R21b-5)."""
+    is called. It then got the line and its Enter in one call, unlooked at (review R21b-5). Started by a script that
+    waits for it, it is the script's shell: then whatever that has running in front is asked (R21c-1). Only behind a
+    shell: another agent may run Claude Code for a while, and is no less another agent."""
     if what.strip().lower() == LOOKED_AT:
         return True
     try:
         shell = int(pane_identity(target, runner)[0])
         front = int(Path(f"/proc/{shell}/stat").read_text().rsplit(")", 1)[1].split()[5])
-        program = os.readlink(f"/proc/{front}/exe")
-        script = Path(f"/proc/{front}/cmdline").read_bytes()[:4096].decode("utf-8", "replace").split("\0")[1:3]
+        return _is_claude_code(front) or what.strip().lower() in SHELLS and any(map(_is_claude_code, _in_front(front)))
     except (OSError, ValueError, IndexError):
         # NO /proc to ask: no other agent known here is named like a version.
         return re.fullmatch(r"\d+\.\d+\.\d+", what.strip()) is not None
+
+
+def _is_claude_code(pid: int) -> bool:
+    program = os.readlink(f"/proc/{pid}/exe")
+    script = Path(f"/proc/{pid}/cmdline").read_bytes()[:4096].decode("utf-8", "replace").split("\0")[1:3]
     return ("/claude/versions/" in program or Path(program).name == LOOKED_AT
             or any("/@anthropic-ai/claude-code/" in part for part in script))
+
+
+def _in_front(group: int) -> Iterable[int]:
+    """The other processes of this group whose program can be read."""
+    for entry in os.listdir("/proc"):
+        with contextlib.suppress(OSError, ValueError, IndexError):
+            if entry.isdigit() and int(entry) != group and int(
+                    Path(f"/proc/{entry}/stat").read_text().rsplit(")", 1)[1].split()[2]) == group:
+                os.readlink(f"/proc/{entry}/exe")
+                yield int(entry)
 
 
 def pane_holds_an_agent(target: str, runner=None, *, expect_pid: str = "",
