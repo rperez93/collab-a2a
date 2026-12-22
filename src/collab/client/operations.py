@@ -294,7 +294,9 @@ class Outbox:
             kind, said = "", {}
             with contextlib.suppress(ValueError, AttributeError):
                 kind = str(json.loads(text).get("kind", ""))
-            if kind in ("review.assign", "review.finding", "recovery.attempt"):
+            if kind in ("review.assign", "review.finding", "recovery.attempt",
+                        # Nor a reasoning turn's (R3.7): the turn runner reads its own answers.
+                        "budget.reserve", "budget.settle", "budget.release"):
                 continue
             with contextlib.suppress(ValueError):
                 said = json.loads(answer or "{}")

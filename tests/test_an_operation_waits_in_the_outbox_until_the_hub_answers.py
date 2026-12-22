@@ -444,3 +444,17 @@ async def test_with_a_monitor_armed_the_wake_leaves_it_to_listen(woken, monkeypa
     operations.send(box, op(1)["op_id"], Hub(OpRefused(403, "denied", "x")), background=True)
     monkeypatch.setattr(d, "watchers", lambda profile: ["a monitor"])
     assert not await woken._maybe_request_notice() and woken.typed == []
+
+
+def test_a_budget_operation_refused_in_a_round_is_not_told_as_a_request_not_run(tmp_path):
+    """Nobody asked for it, and the runner reads the answer itself. A person's own still is told."""
+    from collab import orchestration_schema as schema
+    from collab.client.operations import Outbox
+    box = Outbox(tmp_path)
+    for kind, body in (("budget.reserve", {"request_id": "rq_1", "reason": "review.finding", "input_tokens": 1, "output_tokens": 1}),
+                       ("budget.settle", {"request_id": "rq_1"}), ("budget.release", {"request_id": "rq_1"}),
+                       ("goal.release", {"goal_id": "g_1", "revision": 1})):
+        op = schema.validate({"op_id": schema.new_op_id(), "kind": kind, "session": "s_test", "body": body})
+        box.enqueue(op)
+        box.settle(op["op_id"], "refused", {"code": "x"}, background=True)
+    assert [row["kind"] for row in box.untold()] == ["goal.release"]
