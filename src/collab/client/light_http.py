@@ -7,9 +7,13 @@ CA bundle – another 4.7 MB. The idle 8-participant dashboard went from 33 MiB
 to 46–52 MiB (bisected to 4447ace1, the intake poll) and past the plan's
 45 MiB (4.13). The standard library's `urllib` and `ssl` cost 2.7 MB here.
 
-The same bounds as `HubClient._bounded_request`: the answer is read in chunks
-and refused past `maximum` bytes; the whole exchange has a deadline checked
-between chunks; redirects are not followed (a hub that redirects is not
+Three bounds, and all three sit UNDER http.client, where the bytes come off the
+socket (`_Clocked`): one deadline for the whole read, with the questions asked
+before it; a cap on the head; a cap on what crosses the wire for a body of
+`maximum` bytes. Above it they missed what http.client reads by itself – the
+status line, the headers, an error's body – and a peer sending a byte every few
+seconds there held the poll's thread for as long as it liked (review R6-10).
+Redirects are not followed (a hub that redirects is not
 answering); the protocol headers are the client's own (`request_headers`);
 the secure local route's pinned certificate comes from `routes.options`, the
 same choice `HubClient` makes, and a plain `http://` address builds no TLS
@@ -17,6 +21,8 @@ context at all.
 """
 from __future__ import annotations
 
+import http.client
+import io
 import json
 import time
 import urllib.error
@@ -41,6 +47,127 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 #: Bytes read per chunk.
 CHUNK = 64 * 1024
 
+#: The largest head accepted, status line and headers together. http.client
+#: allows a hundred lines of 64 KiB and keeps them all: 98 of them took a bare
+#: process from 28 to 78 MiB, against the 45 MiB this module exists to keep the
+#: whole viewer under. A hub's own head, through a tunnel, is under 2 KiB.
+MAX_HEAD = 32 * 1024
+
+#: Bytes that may cross the wire per byte of body allowed, for a chunked answer:
+#: a body sent one byte a chunk costs six. Beyond it the sizes and extensions of
+#: chunks are the traffic, which a cap on the body alone never counts.
+WIRE_PER_BYTE = 8
+
+#: What is read of an error's body: a code and a sentence.
+ERROR_BODY = 4096
+
+
+class _Clocked(io.RawIOBase):
+    """A socket's reader that ends when the exchange's time or bytes are spent.
+
+    BEFORE EACH READ the socket is given what is left of the deadline, or the
+    per-read `timeout` if that is less: a peer that sends nothing is given up
+    on at the deadline, and one that sends a byte at a time is too, because
+    every byte comes back through here."""
+
+    def __init__(self, raw: Any, sock: Any, until: float, timeout: float, maximum: int) -> None:
+        self.raw, self.sock, self.until, self.timeout = raw, sock, until, timeout
+        self.taken, self.wire = 0, MAX_HEAD + maximum * WIRE_PER_BYTE
+        self.in_head = True
+
+    def readable(self) -> bool:
+        return True
+
+    def readinto(self, buffer: Any) -> int:
+        left = self.until - time.monotonic()
+        if left <= 0:
+            raise LightError(LATE)
+        self.sock.settimeout(min(self.timeout, left))
+        try:
+            got = self.raw.readinto(buffer) or 0
+        except TimeoutError:
+            raise LightError(LATE if self.until - time.monotonic() <= 0.001 else
+                             f"no answer in {self.timeout:g} s") from None
+        self.taken += got
+        if self.in_head and self.taken > MAX_HEAD:
+            raise LightError(f"the answer's headers are over {MAX_HEAD // 1024} KiB")
+        if self.taken > self.wire:
+            raise LightError("the answer is far larger on the wire than the body it carries")
+        return got
+
+    def close(self) -> None:
+        if not self.closed:
+            self.raw.close()
+            super().close()
+
+
+LATE = "no whole answer before the deadline"
+
+
+def _connections(until: float, timeout: float, maximum: int) -> tuple[Any, Any]:
+    """http.client's two connection classes, reading through `_Clocked`.
+
+    Name resolution is the one step no clock here covers: `getaddrinfo` blocks
+    as long as the system's resolver does. Connecting tries each address in turn
+    with what is left, where the library gives EVERY address the whole timeout."""
+    import socket
+
+    class Response(http.client.HTTPResponse):
+        def __init__(self, sock: Any, *args: Any, **kw: Any) -> None:
+            super().__init__(sock, *args, **kw)
+            self.clocked = _Clocked(self.fp.detach(), sock, until, timeout, maximum)
+            self.fp = io.BufferedReader(self.clocked)
+
+        def begin(self) -> None:
+            super().begin()
+            self.clocked.in_head = False
+
+    def connect(address: Any, _timeout: Any = None, source: Any = None) -> Any:
+        failed: Exception | None = None
+        for family, kind, proto, _, place in socket.getaddrinfo(*address, 0, socket.SOCK_STREAM):
+            left = until - time.monotonic()
+            if left <= 0:
+                raise LightError(LATE)
+            sock = socket.socket(family, kind, proto)
+            try:
+                sock.settimeout(min(timeout, left))
+                sock.connect(place)
+                return sock
+            except OSError as exc:
+                failed = exc
+                sock.close()
+        raise failed or OSError("no address")
+
+    class Plain(http.client.HTTPConnection):
+        response_class = Response
+
+        def __init__(self, *args: Any, **kw: Any) -> None:
+            super().__init__(*args, **kw)
+            self._create_connection = connect
+
+    class Secure(http.client.HTTPSConnection):
+        response_class = Response
+
+        def __init__(self, *args: Any, **kw: Any) -> None:
+            super().__init__(*args, **kw)
+            self._create_connection = connect
+
+    return Plain, Secure
+
+
+def _handlers(plain: Any, secure: Any, context: Any) -> list[Any]:
+    class Http(urllib.request.HTTPHandler):
+        def http_open(self, req: Any) -> Any:
+            return self.do_open(plain, req)
+
+    found: list[Any] = [_NoRedirect(), Http()]
+    if context is not None:
+        class Https(urllib.request.HTTPSHandler):
+            def https_open(self, req: Any) -> Any:
+                return self.do_open(secure, req, context=context)
+        found.append(Https(context=context))
+    return found
+
 
 def get_json(profile: Any, path: str, *, params: dict[str, Any] | None = None, maximum: int,
              timeout: float = 5.0, deadline: float = 15.0, checked: bool = False) -> Any:
@@ -51,9 +178,12 @@ def get_json(profile: Any, path: str, *, params: dict[str, Any] | None = None, m
     (`check`), as `HubClient` does (L8). `checked=True` is for the second and
     later reads of one poll round, after its first read made that check."""
     token = getattr(profile, "token", "") or None
+    # ONE CLOCK for the question and the read it precedes: four requests with a
+    # deadline each would hold the poll's thread four times as long.
+    until = time.monotonic() + deadline
     term = check(profile, timeout=timeout, deadline=deadline) if token and not checked else None
     answer = _get(profile, path, params=params, maximum=maximum, token=token,
-                  timeout=timeout, deadline=deadline)
+                  timeout=timeout, deadline=until - time.monotonic())
     if term:
         from . import host_term             # after the token was accepted, never before
         host_term.remember(getattr(profile, "dir", None), term)
@@ -73,9 +203,10 @@ def check(profile: Any, *, timeout: float = 5.0, deadline: float = 15.0) -> int 
     from . import host_term
     from .hub_client import WRONG_SESSION
     from ..protocol import EXT_PREFIX
+    until = time.monotonic() + deadline
     try:
         peer = _get(profile, f"{EXT_PREFIX}/compatibility", maximum=64 * 1024, token=None,
-                    timeout=timeout, deadline=deadline)
+                    timeout=timeout, deadline=until - time.monotonic())
     except LightError as exc:
         raise LightError(f"cannot establish host compatibility; no bearer was sent ({exc})") from None
     if reason := incompatibility(peer, role="host"):
@@ -87,7 +218,7 @@ def check(profile: Any, *, timeout: float = 5.0, deadline: float = 15.0) -> int 
     for path, maximum in SESSION_ROUTES:
         try:
             status, answer = 200, _get(profile, f"{EXT_PREFIX}{path}", maximum=maximum, token=None,
-                          timeout=timeout, deadline=deadline)
+                                       timeout=timeout, deadline=until - time.monotonic())
         except LightError as exc:
             status, answer = exc.status, None
         if proof.take(status, answer):
@@ -105,10 +236,10 @@ def _get(profile: Any, path: str, *, params: dict[str, Any] | None = None, maxim
         url += "?" + urllib.parse.urlencode(params)
     if not url.startswith(("http://", "https://")):
         raise LightError("not an http(s) address")
-    handlers: list[Any] = [_NoRedirect()]
+    until = time.monotonic() + deadline
+    context = None
     if url.startswith("https://"):
         import ssl
-        context = None
         try:
             from ..routes import options
             context = options(profile).get("verify")
@@ -116,20 +247,17 @@ def _get(profile: Any, path: str, *, params: dict[str, Any] | None = None, maxim
             context = None
         if not isinstance(context, ssl.SSLContext):
             context = ssl.create_default_context()
-        handlers.append(urllib.request.HTTPSHandler(context=context))
-    opener = urllib.request.build_opener(*handlers)
+    opener = urllib.request.build_opener(
+        *_handlers(*_connections(until, timeout, maximum), context))
     request = urllib.request.Request(url, headers=request_headers(
         token, extra={"Accept": "application/json",
                                                       "Accept-Encoding": "identity"}))
-    until = time.monotonic() + deadline
     data = bytearray()
     try:
-        with opener.open(request, timeout=timeout) as response:
+        with opener.open(request, timeout=max(min(timeout, until - time.monotonic()), 0.001)) as response:
             if response.headers.get("Content-Encoding", "identity") != "identity":
                 raise LightError("the hub sent a compressed answer")
             while True:
-                if time.monotonic() > until:
-                    raise LightError(f"no whole answer in {deadline:g} s")
                 # read1, NOT read: `read(n)` waits until n bytes or the end, so a
                 # hub sending a byte at a time kept it past any deadline (probed).
                 chunk = response.read1(CHUNK) if hasattr(response, "read1") else response.read(CHUNK)
@@ -139,8 +267,11 @@ def _get(profile: Any, path: str, *, params: dict[str, Any] | None = None, maxim
                     raise LightError(f"answer over {maximum // 1024} KiB")
                 data.extend(chunk)
     except urllib.error.HTTPError as exc:
+        # The STATUS is the answer; its words are read under the same clock and
+        # dropped if they do not come, so a 404 that drips is still a 404.
         try:
-            said = exc.read(4096).decode("utf-8", errors="replace")
+            with exc:
+                said = exc.read(ERROR_BODY).decode("utf-8", errors="replace")
         except Exception:  # noqa: BLE001
             said = ""
         raise LightError(f"failed ({exc.code}): {said}", exc.code) from None

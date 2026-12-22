@@ -9,6 +9,12 @@ The faults:
   elsewhere, or answers with something that is not JSON, being believed or
   holding a thread for ever;
 - a refusal whose status is lost (404 is how an older hub says «no such route»).
+- a bound that stops at the body (review R6-10): http.client reads the status
+  line, the headers and an error's body itself, each under the per-read timeout
+  alone. A byte every few seconds there held the poll's thread 25.0 s against a
+  15 s deadline (HubClient: 15.1 s), and 98 header lines of 64 KiB took a bare
+  process from 28 to 78 MiB with a 4 KiB cap on the body. Under one clock and
+  a capped head (WSL2, 2026-12-21): 15.0 s, and 28 to 30 MiB.
 """
 from __future__ import annotations
 
@@ -102,3 +108,164 @@ def test_not_json_and_too_deep_are_errors_not_crashes():
 def test_an_unreachable_hub_is_a_light_error():
     with pytest.raises(L.LightError, match="no answer"):
         L.get_json(_profile("http://127.0.0.1:9"), "/x", maximum=1024, timeout=1)
+
+
+# --- one clock and one count under everything http.client reads (review R6-10) ----------------
+
+HEAD = b"HTTP/1.1 200 OK\r\n"
+#: What the peer sends at once, then the byte it repeats every 50 ms, for ever.
+DRIPS = {
+    "the status line": (b"HTTP/1.1 ", b"2"),
+    "a header": (HEAD + b"X-A: ", b"a"),
+    "an interim answer": (b"HTTP/1.1 100 Continue\r\nX-A: ", b"a"),
+    "a body": (HEAD + b"Content-Length: 90000\r\n\r\n", b"a"),
+    "an error's body": (b"HTTP/1.1 503 X\r\nContent-Length: 90000\r\n\r\n", b"a"),
+    "a chunk's size": (HEAD + b"Transfer-Encoding: chunked\r\n\r\n", b"0"),
+    "nothing at all": (b"", b""),
+}
+
+
+def _peer(first: bytes, again: bytes, *, every: float = 0.05, tls=None):
+    """Sends `first`, then `again` every `every` seconds until the client leaves. Returns the
+    URL and the list its last connection's fate is written to."""
+    server = socket.socket()
+    server.bind(("127.0.0.1", 0))
+    server.listen(4)
+    fate: list[str] = []
+
+    def one(conn):
+        until = time.monotonic() + 20
+        try:
+            if tls is not None:
+                conn = tls.wrap_socket(conn, server_side=True)
+            conn.recv(65536)
+            conn.sendall(first)
+            while time.monotonic() < until:
+                if again:
+                    conn.sendall(again)
+                elif conn.recv(1) == b"":
+                    break
+                if every:
+                    time.sleep(every)
+        except OSError:
+            pass
+        fate.append("the client left" if time.monotonic() < until else "")
+        conn.close()
+
+    def run():
+        while True:
+            try:
+                conn, _ = server.accept()
+            except OSError:
+                return
+            threading.Thread(target=one, args=(conn,), daemon=True).start()
+    threading.Thread(target=run, daemon=True).start()
+    port = server.getsockname()[1]
+    return f"{'https' if tls else 'http'}://127.0.0.1:{port}", fate, server
+
+
+@pytest.mark.parametrize("where", DRIPS)
+def test_one_clock_covers_every_byte_of_the_answer(where):
+    """Deadline 0.6 s against a peer that would go on for 20: measured 0.60 s in every place,
+    0.00-0.01 s of CPU. Before, only «a body» was cut in time."""
+    url, fate, server = _peer(*DRIPS[where])
+    before, began = time.thread_time(), time.monotonic()
+    try:
+        with pytest.raises(L.LightError) as caught:
+            L.get_json(_profile(url), "/x", maximum=1 << 20, timeout=5, deadline=0.6)
+        took, cpu = time.monotonic() - began, time.thread_time() - before
+        assert 0.5 < took < 3, f"{where}: {took:.2f} s"
+        assert cpu < 0.3, f"{where}: {cpu:.2f} s of CPU"
+        # An error's status came before the drip and is kept: a 404 is an answer.
+        assert caught.value.status == (503 if where == "an error's body" else 0), caught.value
+        until = time.monotonic() + 5
+        while not any(fate) and time.monotonic() < until:
+            time.sleep(0.02)
+        assert any(fate), "the connection was left open behind the error"
+    finally:
+        server.close()
+
+
+def test_the_same_clock_runs_under_tls(tmp_path, monkeypatch):
+    from collab import routes
+    from test_routes_keep_their_authority import read_certificate, server_context
+    tls = server_context(tmp_path / "tls", "127.0.0.1")
+    context = routes.tls_context(read_certificate(tmp_path / "tls"))
+    monkeypatch.setattr(routes, "options", lambda profile: {"verify": context})
+    whole, _, first = _peer(HEAD + b"Content-Length: 9\r\n\r\n" + b'{"a": 12}', b"", tls=tls)
+    drip, _, second = _peer(HEAD + b"X-A: ", b"a", tls=tls)
+    try:
+        assert L.get_json(_profile(whole), "/x", maximum=1024) == {"a": 12}
+        began = time.monotonic()
+        with pytest.raises(L.LightError, match="deadline"):
+            L.get_json(_profile(drip), "/x", maximum=1024, timeout=5, deadline=0.6)
+        assert time.monotonic() - began < 3
+    finally:
+        first.close(), second.close()
+
+
+def test_the_question_and_the_read_share_one_deadline():
+    """Four requests with 15 s each could hold the poll's thread for a minute."""
+    asked = []
+
+    def slow(profile, path, *, deadline, **kw):
+        asked.append(deadline)
+        time.sleep(0.1)
+        from collab.compatibility import advertisement
+        return advertisement() if path.endswith("compatibility") else {"session_id": "s_1"}
+    profile = SimpleNamespace(url="http://h", token="t", session_id="s_1", dir=None)
+    real, L._get = L._get, slow
+    try:
+        L.get_json(profile, "/x", maximum=1024, deadline=2.0)
+    finally:
+        L._get = real
+    assert len(asked) == 3 and asked[0] <= 2.0, asked
+    assert asked[0] - asked[1] >= 0.09 and asked[1] - asked[2] >= 0.09, asked
+
+
+FLOOD = """
+import json, sys, time
+from types import SimpleNamespace
+from collab.client import light_http as L
+def peak():
+    return next(int(r.split()[1]) for r in open('/proc/self/status') if r.startswith('VmHWM')) / 1024
+before, cpu, began = peak(), time.process_time(), time.monotonic()
+try:
+    said = L.get_json(SimpleNamespace(url=sys.argv[1], token='', dir=None), '/x', maximum=4096)
+except L.LightError as exc:
+    said = str(exc)
+print(json.dumps([str(said), peak() - before, time.process_time() - cpu, time.monotonic() - began]))
+"""
+
+
+@pytest.mark.skipif(not Path("/proc/self/status").exists(), reason="no /proc to read a peak from")
+@pytest.mark.parametrize("first, again, words", [
+    (HEAD, b"X-A: " + b"h" * 65000 + b"\r\n", "headers are over"),
+    (HEAD + b"X-A: ", b"h" * 65536, "headers are over"),
+    (HEAD + b"Transfer-Encoding: chunked\r\n\r\n", b"1;" + b"e" * 60000 + b"\r\n1\r\n", "on the wire"),
+    (HEAD + b"\r\n", b"x" * 65536, "over 4 KiB"),
+], ids=["header lines", "one header", "chunk extensions", "body"])
+def test_a_flood_anywhere_is_refused_small_and_at_once(first, again, words):
+    """In a process of its own, so the peak is this read's. Measured (WSL2, 2026-12-21):
+    2.3-2.4 MiB added, 0.006-0.007 s of CPU; 98 such header lines added 50 MiB before."""
+    url, _, server = _peer(first, again, every=0)
+    try:
+        done = subprocess.run([sys.executable, "-c", FLOOD, url], capture_output=True, text=True, timeout=60,
+                              env={"PYTHONPATH": str(SRC), "PATH": "/usr/bin:/bin"})
+    finally:
+        server.close()
+    assert done.returncode == 0, done.stderr
+    import json
+    said, added, cpu, took = json.loads(done.stdout)
+    print(f"\n{words}: +{added:.1f} MiB, {cpu:.3f} s CPU, {took:.2f} s")
+    assert words in said, said
+    assert added < 12 and cpu < 1 and took < 10, (added, cpu, took)
+
+
+def test_a_head_and_chunks_an_honest_proxy_sends_are_read():
+    """The caps must not refuse a real answer: 6 KiB of headers and one byte a chunk."""
+    body = b'{"rows": [' + b"1," * 300 + b"1]}"
+    chunks = b"".join(b"1\r\n" + bytes([b]) + b"\r\n" for b in body) + b"0\r\n\r\n"
+    head = HEAD + b"".join(b"X-%d: " % i + b"v" * 200 + b"\r\n" for i in range(30))
+    url = _serve(head + b"Transfer-Encoding: chunked\r\n\r\n" + chunks)
+    assert len(L.get_json(_profile(url), "/x", maximum=len(body))["rows"]) == 301
