@@ -168,6 +168,14 @@ next one. EVERY OTHER AGENT gets the line and its Enter in one call, as always, 
 whether that can answer a question of theirs was not measured: `collab config
 compact off` and `new off` keep the short commands away from them.
 
+**The rule is not perfect.** Collab looks at the prompt, and then presses Enter. A key
+of yours that falls into the few milliseconds between the two goes with collab's
+line: when somebody began to type 0.05 seconds after the line, one letter did. That
+gap cannot be closed from outside. At 0 and 0.02 seconds collab saw the letters and
+pressed nothing; at 0.1 and 0.3 its line went alone (one try each). A line that has
+your words behind it stays in the prompt with them, and holds back every other line
+until you send or delete it.
+
 Claude Code can show a suggestion of its own in the empty prompt, in grey. In its six
 themes it is told from what you wrote by that colour. With `NO_COLOR` or
 `FORCE_COLOR=0` nothing tells them apart, so a suggestion counts as a draft and holds
