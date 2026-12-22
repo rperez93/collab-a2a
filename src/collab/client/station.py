@@ -771,6 +771,8 @@ def execute(station: Station, operation: Any, issuer_id: str, *,
             try:
                 plan = (_launch_plan(station, op, progress, remote=remote, route=route) if op["kind"] == "launch.request"
                         else _wake_plan(station, op, progress))
+                if remote:
+                    plan["still"] = lambda: admits(station.session_id, op, shown)
                 if "immediate" in plan:
                     receipt = plan["immediate"]
                     station.journal.mark(op_id, "submitted", receipt=receipt)
@@ -1252,6 +1254,10 @@ def _start_slot(station: Station, plan: dict[str, Any], *, progress: dict[str, A
     from . import workspace
     slot, backend = plan["slot"], plan["backend"]
     name = slot["slot"]
+    # THE OWNER'S SETTING ONCE MORE, the last thing before anything begins (review R14-7): it can have waited for its
+    # slot since it was let in, and `off` in that time is off. Read from this machine's file; it costs nothing.
+    if "still" in plan and (why := plan["still"]()):
+        raise _Outcome("needs_local_action", "denied", why)
     previous = station.slots.get(name) or {}
     profile = None
     if previous.get("home"):

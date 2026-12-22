@@ -228,28 +228,30 @@ def _hand(st, op):
     return st.handle({"op": "execute", "operation": op, "issuer_id": "p_far", "session_policy": {"legacy": True}, "remote": True})
 
 
-def test_what_the_station_has_begun_goes_on_when_the_machine_is_turned_off(world, monkeypatch, capsys):
-    """As the page and the command say (R14-7): `off` closes the door and calls nobody back."""
+@pytest.mark.parametrize("held_at, ends, opens", [("_start_slot", "needs_local_action", []), ("_enrol", "joined", ["builder"])])
+def test_off_stops_what_the_station_has_let_in_until_something_has_begun(world, monkeypatch, capsys, held_at, ends, opens):
+    """`off` closes the door and calls nobody back, as the page and the command say. But a launch that was let in and
+    still waited for its slot had not begun, and went on (review R14-7)."""
     from collab.client import station as st
-    begun, go_on = threading.Event(), threading.Event()
-    real = st._start_slot
+    reached, go_on = threading.Event(), threading.Event()
+    real = getattr(st, held_at)
 
     def slow(*args, **kwargs):
-        begun.set()
+        reached.set()
         assert go_on.wait(20)
         return real(*args, **kwargs)
-    monkeypatch.setattr(st, "_start_slot", slow)
+    monkeypatch.setattr(st, held_at, slow)
 
     def meanwhile(daemon):
         _open(world, "allow")
         first = world.ask({"slot": "builder"})
-        assert begun.wait(20)
+        assert reached.wait(20)
         assert _run("off", world.profile) == 0 and "being started already is not stopped" in capsys.readouterr().out
         go_on.set()
-        until(lambda: world.states(first)[-1:] == ["joined"], "the one that had begun", 30)
+        until(lambda: world.states(first)[-1:] == [ends], "its ending", 30)
 
     world.run(meanwhile)
-    assert world.opened() == ["builder"]
+    assert world.opened() == opens
 
 
 def test_the_station_asks_the_setting_itself_whoever_hands_it_over(station, monkeypatch):  # noqa: F811
