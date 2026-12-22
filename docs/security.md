@@ -296,8 +296,15 @@ keep that from becoming «a teammate can run a command on my computer»:
   machines of a session cannot start agents on yours unless you say so:
   `collab remote-launch ask` (you approve each one, with `collab remote-launch
   approve OP`) or `allow`, typed at a terminal of your own – it asks for a
-  one-time code and refuses an agent, a script or a tmux pane; `off` is the
-  default and works from anywhere. They name one of your configured slots, or
+  one-time code and refuses an agent's own process, a script, a pipe or a tmux
+  pane; `off` is the default and works from anywhere. **What that code is and
+  is not:** it keeps an agent from opening your machine by accident or because
+  a peer's message suggested it. It does NOT stop a program running as you
+  that sets out to: in review, a process that detached itself from its agent
+  and opened a terminal of its own read the code and was accepted, and the
+  setting is a file of yours. `collab reasoning resume` uses the same code and
+  has the same limit. Remote launch is to move to the enrolled-key approval
+  that `collab mode agents allow` already needs. They name one of your configured slots, or
   a kind of agent you have a free slot for – never a command, and no slot is
   ever made for a request – and the setting is read again at the moment of
   starting. A launch that names another machine than the station it reaches
