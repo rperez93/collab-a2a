@@ -116,13 +116,15 @@ can reach was open to nobody outside that machine.
 
   ```bash
   sqlite3 "file:<state folder>/hub.db?mode=ro" \
-    "SELECT seq, ts, payload FROM events WHERE kind='chat'
-     AND json_extract(payload,'$.from')='anonymous'
+    "SELECT seq, ts, kind, payload FROM events
+     WHERE json_extract(payload,'$.from')='anonymous'
      AND json_extract(payload,'$.fromId') IS NULL"
   ```
 
-  No lines means none was kept. A purged session cannot be asked, and the hub
-  keeps no record of the address a message came from.
+  No lines means none was kept. In a session begun on a 1.x release it may also
+  show a member who chose the name `anonymous`, because the first releases kept
+  no participant's id. A purged session cannot be asked, and the hub keeps no
+  record of the address a message came from.
 
 ## In 2.4.0
 
