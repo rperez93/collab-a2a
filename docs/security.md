@@ -196,7 +196,8 @@ never had cannot be told from another session that claims its id, so its
 member does not get the old name back by itself: join under another name, or
 have the host run `collab kick NAME` first. The old membership is kept whole in
 a folder beside the new one – nothing of it, queued messages included, goes to
-the new address – and joining again by the session's own link puts it back.
+the new address – and joining again by the session's own link, under the same
+name, puts it back; under another name it is a new participant.
 The same holds for where a join is SAVED: a session's id is checked before any
 folder is made from it, and a join is never saved over a host's profile.
 
