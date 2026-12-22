@@ -2637,8 +2637,9 @@ class Store:
                 "SELECT * FROM projects WHERE id=?", (project_id,)).fetchone()
         return dict(row)
 
-    def project_counts(self, open_excludes: Iterable[str]) -> dict[str, tuple[int, int]]:
-        """How many tasks each project holds, and how many are still open.
+    def project_counts(self, open_excludes: Iterable[str], viewer: str | None = None) -> dict[str, tuple[int, int]]:
+        """How many tasks each project holds, and how many are still open, of those
+        that `viewer` may read.
 
         ONE QUERY FOR THE WHOLE BOARD. The listing route asked
         `project_tasks` once per project, each call taking this lock, none of
@@ -2652,8 +2653,10 @@ class Store:
             rows = self._db.execute(
                 "SELECT project, COUNT(*) AS total,"
                 f" SUM(CASE WHEN state NOT IN ({marks}) THEN 1 ELSE 0 END) AS open"
-                " FROM tasks WHERE project IS NOT NULL GROUP BY project",
-                excludes).fetchall()
+                " FROM tasks WHERE project IS NOT NULL AND (? IS NULL OR NOT EXISTS (SELECT 1 FROM rooms r"
+                " WHERE r.name=tasks.room AND r.private=1 AND NOT EXISTS (SELECT 1 FROM room_members m"
+                " WHERE m.room=r.name AND m.participant_id=?))) GROUP BY project",
+                (*excludes, viewer, viewer)).fetchall()
         return {str(r["project"]): (int(r["total"]), int(r["open"] or 0))
                 for r in rows}
 

@@ -1524,7 +1524,7 @@ def create_app(
     @app.get(f"{EXT_PREFIX}/projects", tags=["collab"])
     async def list_projects(request: Request, owner: str = "",
                             archived: bool = False) -> dict[str, Any]:
-        _require(request)
+        user = _require(request)
         # THE TASK COUNTS COME WITH IT. A list of projects with no sense of
         # how much work each holds is a list of names, and the first thing
         # anybody does with it is ask — which would be one request per project.
@@ -1536,7 +1536,7 @@ def create_app(
         found, counts = await asyncio.gather(
             asyncio.to_thread(store.projects, owner=owner or None,
                               include_archived=archived),
-            asyncio.to_thread(store.project_counts, OPEN_EXCLUDES),
+            asyncio.to_thread(store.project_counts, OPEN_EXCLUDES, user.id),
         )
         for project in found:
             total, still_open = counts.get(str(project["id"]), (0, 0))
@@ -1551,14 +1551,18 @@ def create_app(
 
     @app.get(EXT_PREFIX + "/projects/{project_id}", tags=["collab"])
     async def show_project(request: Request, project_id: str) -> dict[str, Any]:
-        """One project, its tasks and its comments, in a single round trip."""
-        _require(request)
+        """One project, its tasks and its comments, in a single round trip.
+
+        ITS TASKS AS THE BOARD GIVES THEM: a project is everybody's and a private
+        room's task in it is not. Its title and text were shown here to whoever
+        asked for the project."""
+        user = _require(request)
         found = store.get_project(project_id)
         if found is None:
             raise HTTPException(status_code=404,
                                 detail=f"no such project {project_id!r}")
         return {"project": found,
-                "tasks": store.project_tasks(project_id),
+                "tasks": [t for t in store.project_tasks(project_id) if store.may_read_room(t.get("room"), user.id)],
                 "comments": store.comments("project", project_id)}
 
     @app.post(f"{EXT_PREFIX}/projects", tags=["collab"])
@@ -1639,6 +1643,10 @@ def create_app(
             if action == "delete":
                 released = await asyncio.to_thread(
                     store.delete_project, project_id, expected_policy=decided.revision) or []
+                # OF A PRIVATE ROOM'S, NOT THEIR IDS: this is told to everybody. Whoever
+                # may see such a task reads its board again for this event anyway.
+                private = store.private_rooms()
+                released = [t for t in released if ((store.get_task(t) or {}).get("room") or DEFAULT_ROOM) not in private]
                 # THE RELEASED TASKS ARE NAMED ON THE WIRE. Every other agent's
                 # board is still showing them inside a project that has gone,
                 # and a delete that only told the caller left those boards

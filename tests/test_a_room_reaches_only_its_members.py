@@ -48,8 +48,9 @@ def room(client, session):
           {"name": "secret", "private": True, "members": ["carol"]})
     _post(client, bob, "/ext/collab/v1/messages",
           {"text": f"the plan is {CANARY}", "room": "secret"})
+    project = _post(client, bob, "/ext/collab/v1/projects", {"action": "propose", "title": "everybody's"})["project"]["id"]
     task = _post(client, bob, "/ext/collab/v1/tasks",
-                 {"action": "propose", "title": f"build {CANARY}", "room": "secret"})["task"]
+                 {"action": "propose", "title": f"build {CANARY}", "room": "secret", "project": project})["task"]
     _post(client, carol, "/ext/collab/v1/tasks", {"action": "claim", "id": task["id"]})
     # A handoff is a timeline row (M5.1): its title carries the canary into
     # the memory routes, which must keep it as private as the room.
@@ -61,7 +62,7 @@ def room(client, session):
                      files={"file": (f"{CANARY}.txt", io.BytesIO(b"x"), "text/plain")})
     assert up.status_code == 200, up.text
     return {"bob": bob, "carol": carol, "dave": outsider, "olde": older, "task": task,
-            "file": up.json(), "session": session}
+            "file": up.json(), "session": session, "project": project}
 
 
 GET_ROUTES = ["/ext/collab/v1/history", "/ext/collab/v1/replay?after=0", "/ext/collab/v1/rooms",
@@ -86,6 +87,7 @@ def _every_get_says(client, who, room) -> str:
     task_id = room["task"]["id"]
     bodies.append(client.get("/ext/collab/v1/comments", params={"subject": "task", "id": task_id},
                              headers=_headers(who["token"])).text)
+    bodies.append(client.get(f"/ext/collab/v1/projects/{room['project']}", headers=_headers(who["token"])).text)
     bodies.append(client.get("/ext/collab/v1/task-prs", params={"id": task_id},
                              headers=_headers(who["token"])).text)
     file_id = room["file"].get("id") or room["file"].get("file", {}).get("id", "")
@@ -101,7 +103,7 @@ def test_every_get_route_is_listed_here(client, session):
     present = {r.path for r in app.routes
                if "GET" in (getattr(r, "methods", None) or ()) and r.path.startswith("/ext/collab/v1/")}
     swept = {route.split("?")[0] for route in GET_ROUTES} | {
-        "/ext/collab/v1/comments", "/ext/collab/v1/task-prs",
+        "/ext/collab/v1/comments", "/ext/collab/v1/task-prs", "/ext/collab/v1/projects/{project_id}",
         "/ext/collab/v1/files/{file_id}/content"}
     # Not about room content: the version handshake, health, the feed (tested
     # live below), and two routes keyed by an id the outsider would need first.
@@ -109,7 +111,7 @@ def test_every_get_route_is_listed_here(client, session):
               # The session id and the host's term, nothing else (M5.5; held
               # by test_restored_means_verified_from_outside).
               "/ext/collab/v1/identity",
-              "/ext/collab/v1/task-pr-capabilities", "/ext/collab/v1/projects/{project_id}",
+              "/ext/collab/v1/task-pr-capabilities",
               "/ext/collab/v1/shared-skills/{skill_id}",
               # Keyed by an intake id; swept with markers in a request, a
               # question and an answer by test_a_goal_comes_only_from_a_ready_request.
@@ -136,6 +138,23 @@ def test_members_read_everything_in_the_room(client, room):
 @pytest.mark.parametrize("who", ["dave", "olde"])
 def test_an_outsider_or_an_older_client_reads_none_of_it(client, room, who):
     assert CANARY not in _every_get_says(client, room[who], room)
+
+
+def test_a_project_tells_an_outsider_nothing_of_a_private_task_in_it(client, room):
+    """Its title and text on the project's page, one more in its count, and its id when the project was deleted."""
+    def seen(who):
+        (row,) = client.get("/ext/collab/v1/projects", headers=_headers(who["token"])).json()["projects"]
+        page = client.get(f"/ext/collab/v1/projects/{room['project']}", headers=_headers(who["token"])).json()
+        return row["task_count"], row["open_count"], [t["id"] for t in page["tasks"]]
+    assert seen(room["carol"]) == (1, 1, [room["task"]["id"]]) and seen(room["dave"]) == (0, 0, [])
+    host = {"token": room["session"]["host_token"]}
+    assert seen(host) == (0, 0, [])
+    open_task = _post(client, room["bob"], "/ext/collab/v1/tasks",
+                      {"action": "propose", "title": "open", "project": room["project"]})["task"]["id"]
+    done = _post(client, room["bob"], "/ext/collab/v1/projects", {"action": "delete", "id": room["project"]})
+    assert done["released"] == [open_task]
+    told = client.get("/ext/collab/v1/history?limit=500", headers=_headers(room["dave"]["token"])).text
+    assert open_task in told and room["task"]["id"] not in told
 
 
 def test_a_removed_member_reads_none_of_it(client, room):
