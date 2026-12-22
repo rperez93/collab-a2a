@@ -18,9 +18,15 @@ only for a body larger than `PIECE` – almost no answer is:
   is refused with 429 – not queued, a queue is the same memory. One answer is
   always let through to a participant that has none, however large.
 
-And for every request of a member: at most `WORKED_ON` are being answered at the
-same time. It ends with the answer's head, so an open event feed counts for
-nothing.
+And for every READ of a member: at most `WORKED_ON` are being answered at the same
+time. It ends with the answer's head, so an open event feed counts for nothing.
+Not for a write: its body arrives as slowly as its sender likes, and four slow
+uploads were a member's four turns – its other requests, its daemon's among them,
+waited for minutes or for ever (review R10P-2). A turn taken only once a body had
+arrived could be waited for by a route that holds a lock which the four with a
+turn want. And writes answer in a few hundred bytes, A2A's included – but for
+`/join`, whose snapshot was 460 KB in a full session: ten a minute for one
+address, sent piece by piece and cut off like the rest.
 
 WHO A CALLER IS: the participant its token was accepted for, which is why this
 stands behind authentication. The digest of its header came before, and one
@@ -48,7 +54,7 @@ PIECE = 64 * 1024
 #: page of the log and a snapshot side by side: far below the first.
 CALLER, ALL = 32 * 1024 ** 2, 128 * 1024 ** 2
 
-#: Requests of one member worked on at once; the rest wait their turn, which
+#: Reads of one member worked on at once; the rest wait their turn, which
 #: holds nothing yet. The size of an answer is known only when it is made, and
 #: twenty made at the same moment were 200 MiB before any could be refused.
 WORKED_ON = 4
@@ -113,9 +119,9 @@ class PacedAnswers:
                     self.under_way[who] = left
                 else:
                     del self.under_way[who]
-        # A MEMBER'S OWN TURNS. Not for somebody the hub does not know: behind a
+        # A MEMBER'S OWN TURNS, FOR READS: they wait for no body. Not for somebody the hub does not know: behind a
         # tunnel they are one address, and a few slow strangers would keep out the rest.
-        if not member:
+        if not member or not reading:
             await self.app(scope, receive, paced)
         else:
             turn = self.turns.setdefault(who, [asyncio.Semaphore(WORKED_ON), 0])

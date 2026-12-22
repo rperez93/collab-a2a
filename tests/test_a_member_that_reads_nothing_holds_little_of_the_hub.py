@@ -118,6 +118,65 @@ def test_an_open_feed_takes_no_turn_and_starts_at_once(hub):  # noqa: F811
         [c.close() for c in clients]
 
 
+def _send(hub, path, kind, length, begin):  # noqa: F811
+    s = socket.create_connection(("127.0.0.1", hub.cfg.port))
+    head = "".join(f"{k}: {v}\r\n" for k, v in {**HEADERS, "Authorization": "Bearer bob-token", "Host": "x",
+                                               "Content-Type": kind, "Content-Length": length}.items())
+    s.sendall(f"POST {V1}{path} HTTP/1.1\r\n{head}\r\n".encode() + begin)
+    hub.sockets.append(s)
+    return s
+
+
+def _slowest_small_request(hub, times=10):  # noqa: F811
+    took = []
+    for n in range(times):
+        began = time.monotonic()
+        assert hub.ask("GET", "/rooms").status_code == 200
+        r = httpx.post(f"{hub.cfg.local_url}{V1}/messages", timeout=20, json={"text": f"small {n}", "room": "general"},
+                       headers={**HEADERS, "Authorization": "Bearer bob-token"})
+        assert r.status_code == 200
+        took.append(time.monotonic() - began)
+    return max(took)
+
+
+def test_requests_whose_body_never_arrives_hold_up_nothing_else(hub):  # noqa: F811
+    """Review R10P-2: four of them had the member's four turns, and its next request got nothing in 40 s."""
+    for _ in range(2 * paced.WORKED_ON):
+        _send(hub, "/messages", "application/json", 1000, b"{")
+    time.sleep(0.5)
+    slowest = _slowest_small_request(hub)
+    print(f"\nslowest pair of small requests beside eight stalled bodies: {slowest:.3f} s")
+    assert slowest < 5
+
+
+def test_four_slow_uploads_delay_none_of_the_members_own_requests(hub):  # noqa: F811
+    """Review R10P-2, the honest one: four files at 100 KB/s, and `capabilities()` timed out after 5 s."""
+    from collab.client.hub_client import HubClient
+    piece, pieces, said = b"d" * 10_000, 60, []
+
+    def upload(n):
+        begin = f'--b\r\nContent-Disposition: form-data; name="file"; filename="a{n}"\r\n\r\n'.encode()
+        end = b"\r\n--b--\r\n"
+        s = _send(hub, "/files", "multipart/form-data; boundary=b", len(begin) + len(piece) * pieces + len(end), begin)
+        for _ in range(pieces):
+            s.sendall(piece)
+            time.sleep(0.1)
+        s.sendall(end)
+        s.settimeout(20)
+        said.append(s.recv(4096).split(b"\r\n")[0])
+
+    threads = [threading.Thread(target=upload, args=(n,)) for n in range(paced.WORKED_ON)]
+    [t.start() for t in threads]
+    time.sleep(1)
+    slowest = _slowest_small_request(hub)
+    with HubClient(hub.cfg.local_url, "bob-token") as client:
+        assert client.capabilities()
+    assert all(t.is_alive() for t in threads), "all four were still being sent"
+    print(f"\nslowest pair of small requests beside four uploads: {slowest:.3f} s")
+    [t.join(60) for t in threads]
+    assert slowest < 5 and said == [b"HTTP/1.1 200 OK"] * paced.WORKED_ON
+
+
 def test_a_member_that_goes_away_leaves_no_turn_and_no_count_behind(session):
     """In this process, to look inside."""
     from fastapi.testclient import TestClient
