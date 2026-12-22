@@ -182,10 +182,10 @@ def test_a_part_is_asked_about_before_it_is_typed_though_it_waited_for_nothing_w
     box.note(goal_id="g_1", part={"of": "g_w", "did": "made"}, **common)
     box.note(goal_id="g_2", **common)
     asked, record = [], {"revision": 1, "waits_for": [{"goal": "g_w", "why": "parent_moved", "state": "active"}]}
-    monkeypatch.setattr(G, "_record", lambda profile, goal_id: asked.append(goal_id) or record)
+    monkeypatch.setattr(G, "_record", lambda profile, goal_id: asked.append(goal_id) or (record if goal_id == "g_1" else {"revision": 1}))
     waits = G.Waits(SimpleNamespace(dir=tmp_path))
     assert "which it is a part of and which was changed" in waits.why(box.get("g_1", 1)) and waits.why(box.get("g_2", 1)) == ""
-    assert asked == ["g_1"], "an ordinary goal cost a request"
+    assert asked == ["g_1", "g_2"], "every goal is asked about right before it is typed"
     record["waits_for"] = []
     waits.look_again()
     assert waits.why(box.get("g_1", 1)) == ""

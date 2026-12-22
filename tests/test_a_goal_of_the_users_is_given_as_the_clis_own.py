@@ -507,7 +507,7 @@ async def test_a_goal_that_the_hub_holds_is_not_given_natively_either_and_is_ahe
     goal is not looked at here, and the user's next one does not queue behind it."""
     pane()
     held = ["goal g_1 waits until g_0 is verified"]
-    daemon._goal_waits = SimpleNamespace(why=lambda row: held[0] if row["goal_id"] == "g_1" else "", look_again=lambda: None)
+    daemon._goal_waits = SimpleNamespace(why=lambda row, **_: held[0] if row["goal_id"] == "g_1" else "", look_again=lambda: None)
     box = Deliveries(me.dir)
     brief = {**json.loads(box.get("g_1", 1)["brief"]), "waits": [{"goal": "g_0", "why": "dependency"}]}
     with box._db() as db:

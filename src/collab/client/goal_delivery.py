@@ -1174,46 +1174,59 @@ def _record(profile: Any, goal_id: str) -> dict[str, Any]:
 
 
 class Waits:
-    """Whether a goal that the hub said is HELD may be typed now (R3.12).
+    """Whether a goal may be typed now, or the hub HOLDS it (R3.12).
 
-    ONLY SUCH A GOAL IS ASKED ABOUT: one that waited for nothing when it was committed costs no
-    request, and is typed as it always was, hub or no hub. One that did is asked about again when
-    something was done about any goal (`look_again`), and every `AGAIN` seconds all the same. With
-    no answer it goes on waiting: it was held for a reason, and nothing says that it is over."""
+    EVERY GOAL IS ASKED ABOUT, right before it would be typed. Only one that was held when it was committed used to
+    be, and what keeps a goal back changes later: another came free before it, or the policy's number went down. Four
+    were typed where three are allowed, and nobody had told the fourth (review R23-2).
+
+    One that is held is asked about again when something was done about any goal (`look_again`), and every `AGAIN`
+    seconds all the same. With no answer it goes on waiting: it was held for a reason, and nothing says that it is
+    over. One that nobody ever called held is typed then, hub or no hub, as it always was.
+
+    A HUB THAT DOES NOT ANSWER IS ASKED ONCE IN `AGAIN` SECONDS, about whichever goal: this runs on the heartbeat, and
+    each look takes its whole timeout. With six goals and more there was always one to ask about, and every beat
+    stood for five seconds (review R23-8)."""
 
     AGAIN = 30.0
+    #: How long «it may be typed» holds: it can be waiting for its agent's prompt, and be looked at at every beat.
+    FREE_FOR = 5.0
 
     def __init__(self, profile: Any) -> None:
         self.profile = profile
         self._asked: dict[tuple[str, int], tuple[float, str]] = {}
+        self._silent_until = 0.0
 
     def look_again(self) -> None:
-        self._asked = {}
+        """Something was done about a goal, and the hub said so: it answers."""
+        self._asked, self._silent_until = {}, 0.0
 
-    def why(self, row: dict[str, Any]) -> str:
-        """Why it is not to be typed yet; "" when it may be. Blocking: a thread."""
+    def why(self, row: dict[str, Any], *, there: bool = True) -> str:
+        """Why it is not to be typed yet; "" when it may be. `there`: is the hub known to be? If not it is not asked,
+        which would take five seconds to find out again. Blocking: a thread."""
         from .hub_client import HubError, OpRefused
         brief = json.loads(row["brief"])
-        if not brief.get("waits") and not brief.get("part"):
-            return ""
+        held = bool(brief.get("waits") or brief.get("part"))
         goal_id, revision = row["goal_id"], int(row["revision"])
         until, said = self._asked.get((goal_id, revision), (0.0, ""))
         if 0 < until - time.time() <= self.AGAIN:
             return said
+        unknown = f"goal {goal_id} waits: the hub did not say whether it still has to" if held else ""
+        if not there or 0 < self._silent_until - time.time() <= self.AGAIN:
+            return unknown
         try:
             record = _record(self.profile, goal_id)
         except OpRefused as exc:
             if exc.status == 404 and exc.code == "unknown_goal":
                 return ""                   # over, or not ours: what reads it next says so
-            said = f"goal {goal_id} waits: the hub did not say whether it still has to"
+            said = unknown
         except HubError:
-            said = f"goal {goal_id} waits: the hub did not say whether it still has to"
+            self._silent_until, said = time.time() + self.AGAIN, unknown
         else:
-            found = waiting_for(record) if record.get("revision") == revision else []
+            found = waiting_for(record) if isinstance(record, dict) and record.get("revision") == revision else []
             Deliveries(self.profile.dir).waits(goal_id, revision, found)
             said = said_of_waiting(goal_id, found) if found else ""
-        if said:
-            self._asked[(goal_id, revision)] = (time.time() + self.AGAIN, said)
+        self._asked[(goal_id, revision)] = (time.time() + (self.AGAIN if said else self.FREE_FOR), said)
         return said
 
 

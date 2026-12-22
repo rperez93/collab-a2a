@@ -936,20 +936,20 @@ class Daemon:
         for candidate in rows:
             if json.loads(candidate["brief"]).get("unbound"):
                 continue                    # noted since the settling above: next beat
-            # HELD BY THE HUB (R3.12): it waits for another goal, and those behind it
-            # do not wait for it. Asked for such a goal only: any other costs nothing.
-            if json.loads(candidate["brief"]).get("waits"):
-                if slow:
-                    continue
-                if self._goal_waits is None:
-                    from .goal_delivery import Waits
-                    self._goal_waits = Waits(self.profile)
-                began = time.monotonic()
-                why = await asyncio.to_thread(self._goal_waits.why, candidate)
-                slow = time.monotonic() - began > self.SLOW_LOOK
-                if why:
-                    self._wake_note = why
-                    continue
+            # HELD BY THE HUB (R3.12)? Then those behind it do not wait for it. Asked
+            # for EVERY goal: what keeps one back can come after its commit.
+            if slow:
+                continue
+            if self._goal_waits is None:
+                from .goal_delivery import Waits
+                self._goal_waits = Waits(self.profile)
+            began = time.monotonic()
+            why = await asyncio.to_thread(functools.partial(
+                self._goal_waits.why, candidate, there=getattr(self, "state", "") == "live"))
+            slow = time.monotonic() - began > self.SLOW_LOOK
+            if why:
+                self._wake_note = why
+                continue
             # ONE THAT WAITS TO BE GIVEN AS `/goal` HOLDS UP NO LINE behind it, and
             # is looked at every few seconds and not at every beat.
             if self._waits_to_be_given(candidate):

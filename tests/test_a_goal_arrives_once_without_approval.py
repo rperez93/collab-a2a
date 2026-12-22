@@ -524,7 +524,8 @@ async def test_a_goal_that_the_hub_holds_is_not_typed_and_holds_up_nothing(daemo
         def look_again(self):
             asked.append("again")
 
-        def why(self, row):
+        def why(self, row, *, there):
+            assert not there, "its feed is not open"
             asked.append(row["goal_id"])
             if answers.get("slow"):
                 time.sleep(0.05)
@@ -537,10 +538,11 @@ async def test_a_goal_that_the_hub_holds_is_not_typed_and_holds_up_nothing(daemo
     for n in (1, 2, 3):
         box.waits(f"g_{n}", 1, [{"goal": "g_0", "why": "holder_busy"}])
     answers.update({f"g_{n}": f"goal g_{n} waits" for n in (1, 2, 3)}, slow=True)
-    assert await _turn(daemon) and "goal g_4 " in daemon.typed[0], "one that waits for nothing goes"
-    assert asked == ["g_1"], "a hub that is slow is asked once a beat"
+    assert not await _turn(daemon) and asked == ["g_1"], "a hub that is slow is asked once a beat"
     answers["slow"] = False
-    assert not await _turn(daemon) and asked == ["g_1"] + ["g_1", "g_2", "g_3"] and daemon._wake_note == "goal g_3 waits"
+    assert await _turn(daemon) and "goal g_4 " in daemon.typed[0], "one that waits for nothing goes"
+    assert asked == ["g_1"] + ["g_1", "g_2", "g_3", "g_4"]
+    assert not await _turn(daemon) and daemon._wake_note == "goal g_3 waits"
     daemon._note_goal(SimpleNamespace(kind=KIND_OP, seq=0, body={"op": "goal.x"}))
     assert "again" not in asked
     await _noted(daemon, _goal(daemon, goal_id="g_1", seq=11))

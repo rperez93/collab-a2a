@@ -7,6 +7,7 @@ of test_a_request_asks_one_question_and_wakes_nobody_while_it_waits.
 from __future__ import annotations
 
 import json
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -133,7 +134,38 @@ def test_whoever_set_it_is_told_once_that_what_it_waits_for_was_cancelled(team):
 
 # --- piece by piece -----------------------------------------------------------------------------
 
-def test_only_a_goal_that_was_held_is_asked_about_and_with_no_answer_it_goes_on_waiting(tmp_path, monkeypatch):
+@here_only
+@pytest.mark.parametrize("how", ["one came free before it", "the number went down"])
+def test_no_more_are_handed_over_than_the_policy_allows_though_none_was_held_at_its_commit(team, capsys, how):  # noqa: F811
+    """X waited for Y; A, B and C waited for nothing. Then Y was verified, X came before C, and all four were typed to
+    an agent that is to have three (review R23-2). Or three were given, and the number went down to one."""
+    lowered = how == "the number went down"
+
+    def limit(n):
+        team.store.set_policy("shared", set_by="test", body={"policy": {
+            **DEFAULT_SESSION_POLICY, "limits": {**DEFAULT_SESSION_POLICY["limits"], "concurrent_goals_per_agent": n}}})
+
+    def life(daemons):
+        first = [] if lowered else [goal(team, "hal", "do Y")]
+        names = [] if lowered else ["X"]
+        if not lowered:
+            goal(team, "bob", "do X", first[0])
+        for name in "ABC":
+            goal(team, "bob", f"do {name}")
+        names += "ABC"
+        if lowered:
+            limit(1)
+        else:
+            report(team, "hal", first[0])
+            team.op("ann", "goal.verify", {"goal_id": first[0], "revision": 1, "result": "verified"})
+        team.pass_time(daemons, 900, 30)
+        typed = [n for n in names if team.handed("bob", f"do {n}")]
+        assert len(typed) == (1 if lowered else 3), typed
+
+    team.live_with(life, 300)
+
+
+def test_every_goal_is_asked_about_and_with_no_answer_only_one_that_was_held_goes_on_waiting(tmp_path, monkeypatch):
     asked, answer = [], {}
 
     def record(profile, goal_id):
@@ -148,8 +180,16 @@ def test_only_a_goal_that_was_held_is_asked_about_and_with_no_answer_it_goes_on_
     for n, kept in enumerate((None, [{"goal": "g_a", "why": "dependency"}])):
         box.note(goal_id=f"g_{n}", revision=1, handle="h", generation=1, seq=n + 1, issuer="p", intake={}, objective="o", checks=[], waits=kept)
     free, held = box.pending()
-    assert waits.why(free) == "" and asked == []
     answer["is"] = HubError("away")
+    assert waits.why(free) == waits.why(free) == "" and asked == ["g_0"], "typed as ever, and not asked at every beat"
+    clock.now += waits.AGAIN + 1
+    answer["is"] = {"revision": 1, "waits_for": [{"goal": "g_a", "why": "holder_busy"}]}
+    assert waits.why(free) == "goal g_0 waits until g_a is reported, released or cancelled"
+    waits.look_again()
+    asked.clear()
+    assert waits.why(free, there=False) == "" and "did not say" in waits.why(held, there=False) and asked == []
+    answer["is"] = HubError("away")
+    waits.look_again()
     assert "did not say" in waits.why(held) and len(asked) == 1
     assert waits.why(held) and len(asked) == 1, "asked at every beat"
     clock.now += waits.AGAIN + 1
@@ -162,6 +202,29 @@ def test_only_a_goal_that_was_held_is_asked_about_and_with_no_answer_it_goes_on_
         waits.look_again()
         answer["is"] = over
         assert waits.why(held) == "", "a goal that is over, or was changed, held for what no longer concerns it"
+
+
+def test_a_hub_that_accepts_and_says_nothing_costs_one_timeout_in_half_a_minute(tmp_path, monkeypatch):
+    """Eight goals held: each beat stood for five seconds, with next to no CPU. MEASURED when written: five beats took one
+    timeout in all, 5.0 s, and 0.03 s of CPU; each of them after the first under a millisecond a goal."""
+    import socket
+    from collab.config import SessionProfile
+    from collab.client.exclusive import stamp_for                                  # noqa: F401 – loaded before the clock
+    with socket.create_server(("127.0.0.1", 0)) as silent:
+        me = SessionProfile(session_id="s_t", url=f"http://127.0.0.1:{silent.getsockname()[1]}", name="bob", host_name="h",
+                            token="t", home=str(tmp_path / "bob"), participant_id="p_bob")
+        me.save(make_current=False)
+        box, waits = goal_delivery.Deliveries(me.dir), goal_delivery.Waits(me)
+        for n in range(8):
+            box.note(goal_id=f"g_{n}", revision=1, handle="h", generation=1, seq=n + 1, issuer="p", intake={}, objective="o", checks=[],
+                     waits=[{"goal": "g_a", "why": "dependency"}])
+        rows, took, cpu = box.pending(), [], time.process_time()
+        for _ in range(5):
+            began = time.monotonic()
+            assert all("did not say" in waits.why(row) for row in rows)
+            took.append(time.monotonic() - began)
+        print(f"\nbeats {[round(t, 3) for t in took]} s, CPU {time.process_time() - cpu:.2f} s")
+        assert took[0] < 8 and max(took[1:]) < 0.1 and time.process_time() - cpu < 1
 
 
 def _event(seq, kind, goal_id, **outcome):
