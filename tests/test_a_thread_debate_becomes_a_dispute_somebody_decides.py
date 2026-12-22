@@ -175,15 +175,105 @@ def test_an_opener_cannot_name_a_message_from_before_it_joined_in(world):
     assert world.id("cal") in _ok(world.open("cal", seq=before))["parties"]
 
 
-def test_an_openers_own_words_count_however_far_back(world, monkeypatch):
-    monkeypatch.setattr(thread_disputes, "LOOK_BACK", 4)
-    world.say("cal", "me too")
-    for _ in range(4):
-        world.say("dan", "noise", thread="elsewhere")
-    world.say("ann", "still no")
-    seq = world.say("bob", "still yes")
-    _refused(world.open("cal"), 409, "stale_message")
-    assert _ok(world.open("cal", seq=seq))["parties"] == sorted(world.id(n) for n in ("ann", "bob", "cal"))
+def test_a_debater_is_a_party_however_long_ago_it_wrote(world):
+    """Its words 5,000 events back, a debater was «outside» its own debate and
+    could decide it – by posting that much elsewhere, or because others did
+    (R8H-2)."""
+    with world.store._lock:
+        world.store._db.executemany(
+            "INSERT INTO events (kind, room, sender, sender_id, ts, payload) VALUES"
+            " ('chat','general','dan',?,'','{\"kind\": \"chat\", \"thread\": \"elsewhere\"}')",
+            ((world.id("dan"),) for _ in range(6000)))
+        world.store._db.commit()
+    seq = world.say("cal", "still going, I see")
+    for opener in ("cal", "ann"):
+        opened = _ok(world.open(opener, seq=seq))
+        assert opened["result"] == ("opened" if opener == "cal" else "already_open")
+    with world.store._lock:
+        parties = json.loads(world.store._db.execute("SELECT parties FROM disputes").fetchone()[0])
+    assert parties == sorted(world.id(n) for n in ("ann", "bob", "cal"))
+    assert world.judge(opened["dispute"], among=("dan",)) == "dan"
+    _ok(world.record("dan", opened["dispute"]))
+
+
+def test_a_writer_is_noted_once_and_only_where_everybody_may_read(world):
+    def rows():
+        with world.store._lock:
+            return sorted(r[0] for r in world.store._db.execute("SELECT participant_id FROM thread_writers"))
+    before = rows()
+    for _ in range(3):
+        world.say("ann", "again")
+    world.say("cal", "between us", to="dan")
+    world.post("cal", "/messages", {"text": "in no thread"})
+    assert rows() == before == sorted([world.id("ann"), world.id("bob")])
+    # A label is anybody's text, of any length; the row is not.
+    world.say("ann", "x", thread="long " * 2000)
+    world.say("ann", "x", thread="«refunds», \"where\"? \\ 返金")
+    with world.store._lock:
+        assert {len(r[0]) for r in world.store._db.execute("SELECT thread FROM thread_writers")} == {16}
+
+
+def test_a_message_that_is_not_stored_notes_no_writer(world):
+    def refuse(db):
+        raise RuntimeError("called off")
+    from collab.protocol import KIND_CHAT, Envelope
+    with pytest.raises(RuntimeError):
+        world.store._append_keyed(Envelope(kind=KIND_CHAT, sender="dan", sender_id=world.id("dan"),
+                                           thread=THREAD, text="x"), remember=lambda db, seq: refuse(db))
+    assert world.id("dan") not in _ok(world.open())["parties"]
+
+
+def test_a_session_from_before_is_read_once(tmp_path):
+    """And again only for what an older collab wrote in between. Measured
+    2026-12-21: 0.1 s for 200,000 messages, once."""
+    path = tmp_path / "hub.db"
+    store = Store(path)
+    mine = json.dumps({"kind": "chat", "text": "x" * 400, "thread": THREAD})
+    other = json.dumps({"kind": "chat", "text": "x" * 400})
+
+    def insert(store, rows):
+        store._db.executemany("INSERT INTO events (kind, room, sender, sender_id, ts, payload) VALUES"
+                              " ('chat','general','x',?,'',?)", rows)
+        store._db.commit()
+    insert(store, [("p_a", mine), ("p_b", mine)] + [("p_c", other)] * 200_000 + [("p_d", "not json, \"thread\"")])
+    store._db.execute("DROP TABLE thread_writers")
+    store._db.execute("DROP TABLE thread_writers_to")
+    store._db.commit()
+    store.close()
+
+    def writers(store):
+        return [r[0] for r in store._db.execute("SELECT participant_id FROM thread_writers ORDER BY 1")]
+    from collab.server.thread_disputes import catch_up
+    store = Store(path)
+    assert writers(store) == ["p_a", "p_b"]
+    insert(store, [("p_e", mine)])           # as an older build would
+    store.close()
+    store = Store(path)
+    assert writers(store) == ["p_a", "p_b", "p_e"]
+    store._db.execute("DELETE FROM thread_writers_to")
+    began = time.thread_time()
+    catch_up(store._db)
+    first = time.thread_time() - began
+    began = time.thread_time()
+    catch_up(store._db)
+    again = time.thread_time() - began
+    store.close()
+    print(f"\n{first * 1000:.0f} ms for 200,000 messages, {again * 1000:.2f} ms when there is nothing new")
+    assert first < 3 and again < 0.05
+
+
+def test_a_file_that_may_not_be_written_still_opens(tmp_path):
+    from collab.server import authority
+    path = tmp_path / "hub.db"
+    store = Store(path)
+    store._db.execute("INSERT INTO events (kind, room, sender, sender_id, ts, payload) VALUES"
+                      " ('chat','general','x','p_a','',?)", (json.dumps({"kind": "chat", "thread": THREAD}),))
+    authority.freeze(store._db, "handoff")
+    store._db.commit()
+    store.close()
+    again = Store(path)
+    assert again._db.execute("SELECT COUNT(*) FROM events").fetchone()[0] == 1
+    again.close()
 
 
 def test_the_hub_checks_the_message_and_that_there_is_a_debate(world):
@@ -293,28 +383,24 @@ def test_a_disputes_table_from_before_threads_still_opens(tmp_path):
     again.close()
 
 
-def test_opening_costs_a_bounded_read_of_the_log(tmp_path):
-    """The dear case is an opener that never wrote in the thread but wrote a
-    great deal elsewhere: both looks run to their end, inside the commit.
-    Measured 2026-12-21: 8.1 ms, beside a commit of about 2."""
+def test_opening_costs_the_same_however_long_the_log(tmp_path):
+    """Measured 2026-12-21: under 1 ms with 50,000 messages in the thread."""
     store = Store(tmp_path / "hub.db")
     try:
         ids = [store.add_participant(n, n * 32, meta={"orchestration": 1}).id for n in "ab"]
         payload = json.dumps({"kind": "chat", "text": "x" * 400, "thread": THREAD})
-        other = json.dumps({"kind": "chat", "text": "x" * 400, "thread": "elsewhere"})
         store._db.executemany(
-            "INSERT INTO events (kind, room, sender, sender_id, ts, payload) VALUES ('chat','general',?,?,'',?)",
-            [("b", ids[1], other)] * 50_000 + [("a", ids[0], payload)])
+            "INSERT INTO events (kind, room, sender, sender_id, ts, payload) VALUES ('chat','general','a',?,'',?)",
+            ((ids[n % 2], payload) for n in range(50_000)))
+        thread_disputes.catch_up(store._db)
         store._db.commit()
         seq = store._db.execute("SELECT MAX(seq) FROM events").fetchone()[0]
         began = time.thread_time()
-        with pytest.raises(operations.Refused) as refusal:
-            thread_disputes.open_dispute(store._db, {"body": {
-                "thread": THREAD, "seq": seq, "question": "q", "options": ["a", "b"]}},
-                ids[1], time.time())
+        opened = thread_disputes.open_dispute(store._db, {"body": {
+            "thread": THREAD, "seq": seq, "question": "q", "options": ["a", "b"]}}, ids[0], time.time())
         spent = time.thread_time() - began
-        assert refusal.value.detail["code"] == "not_a_debate"
-        print(f"\n{spent * 1000:.1f} ms with 50,000 messages in the log")
-        assert spent < 0.1
+        assert opened["parties"] == sorted(ids)
+        print(f"\n{spent * 1000:.2f} ms with 50,000 messages in the thread")
+        assert spent < 0.02
     finally:
         store.close()

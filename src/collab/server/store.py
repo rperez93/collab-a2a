@@ -30,7 +30,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterable
 
 from ..batch import DONE_STATE as COMPLETED_STATE
-from ..protocol import KIND_OP, Envelope, public_stats, supports_orchestration
+from ..protocol import KIND_CHAT, KIND_OP, Envelope, public_stats, supports_orchestration
 from ..names import validate_participant_name
 from ..pr_review import MAX_TASK_PRS, PREFIX, TaskPrLimit
 from . import skill_approval_policy
@@ -532,6 +532,7 @@ class Store:
             from .review import SCHEMA as REVIEW_SCHEMA
             from .budget import SCHEMA as BUDGET_SCHEMA
             from .decisions import SCHEMA as DECISIONS_SCHEMA
+            from .thread_disputes import SCHEMA as THREADS_SCHEMA
             # A goal_revisions table from a development build before digests
             # were stored gets the column first, or the index below fails.
             if "goal_revisions" in {r[0] for r in self._db.execute(
@@ -541,7 +542,8 @@ class Store:
             self._db.executescript(SCHEMA + skill_approval_policy.SCHEMA + GOALS_SCHEMA
                                    + INTAKE_SCHEMA + REPORT_BUDGET_SCHEMA
                                    + MEMORY_SCHEMA + REMOTE_LAUNCH_SCHEMA + REVIEW_SCHEMA
-                                   + DECISIONS_SCHEMA + BUDGET_SCHEMA)
+                                   + DECISIONS_SCHEMA + BUDGET_SCHEMA
+                                   + THREADS_SCHEMA)
             # WHO CARRIES A REQUEST OUT (S2.6), on its ledger row: a ledger
             # from before it gets the column, empty, which admits nobody new.
             if "executor_id" not in self._columns("operations"):
@@ -603,6 +605,8 @@ class Store:
 
     def _migrate_and_backfill(self) -> None:
         self._migrate()
+        from .thread_disputes import catch_up
+        catch_up(self._db)
         # EVERY PARTICIPANT HAS A PLACE IN THE ROSTER REVISION. A session
         # from before capabilities has participants and no rows, and a
         # late arrival paging from 0 would see nobody — so the missing
@@ -1020,6 +1024,9 @@ class Store:
                 self._db.execute("UPDATE events SET payload=? WHERE seq=?",
                                  (json.dumps(env.to_dict()), env.seq))
                 skill_approval_policy.record(self._db, env)
+                if env.kind == KIND_CHAT and env.thread and not (env.to or env.to_id):
+                    from .thread_disputes import wrote
+                    wrote(self._db, env.room, env.thread, env.sender_id)
                 answer: Any = env
                 if remember is not None:
                     answer = remember(self._db, env.seq)

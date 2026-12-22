@@ -5,14 +5,17 @@ thread leaves the hub nothing to see it by. `dispute.open` says so: this
 thread, as of this message, on this question. From there it
 is one more row in `disputes`, and `decisions` decides, reopens and lists it.
 
-WHOSE DEBATE IT IS, THE LOG SAYS (`_writers`): everybody who has written in the
-thread is a party, and none of them decides it while somebody outside it can.
-The opener used to name two. One of the debaters opened it naming two others,
-was then the only member «outside» it, and decided its own debate (review
-R7H-1). Whoever is excluded, others are chosen, so that was never the opener's
-to say. A member that wrote one idle line is excluded too: the hub does not
-read what was said, and the rule for a debate with nobody outside it still
-finds one of them (`decisions.tie_breaker`).
+WHOSE DEBATE IT IS, THE RECORD SAYS (`thread_writers`): everybody who has ever
+written in the thread is a party, and none of them decides it while somebody
+outside it can. The opener used to name two, and one of the debaters opened it
+naming two others, was the only member «outside» it, and decided its own debate
+(review R7H-1). Read back from the log's last 5,000 events instead, a debater
+whose words were older than that was outside it again – on purpose, by posting
+that much elsewhere, or with no malice at all (R8H-2). So each writer is noted
+as it writes, once, in the message's own transaction. A member that wrote one
+idle line is a party too: the hub does not read what was said, and the rule for
+a debate with nobody outside it still finds one of them
+(`decisions.tie_breaker`).
 
 THE HUB CHECKS FACTS, NOT THE DEBATE: the message exists, in that thread, in a
 room everybody may read, and at least two have written there. Whether it has
@@ -34,6 +37,7 @@ earlier decision, if this was a reopening, stands again.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import secrets
 import sqlite3
@@ -49,14 +53,21 @@ MAX_OPEN = 100
 #: does not hold its place, and the thread can be disputed again.
 EXPIRES_SECONDS = 24 * 3600.0
 
-#: How far back the thread's writers are looked for: this many of the newest
-#: events, and this many of the opener's own messages, however old. From the
-#: END OF THE LOG and not from the message named, or an opener would leave
-#: itself out by naming one from before it joined in. A message older than
-#: that is no longer a debate that has just stalled (`stale_message`). Without
-#: an end this read the whole log inside the commit
-#: (test_opening_costs_a_bounded_read_of_the_log has the figure).
-LOOK_BACK = 5000
+SCHEMA = """
+-- WHO HAS WRITTEN IN A THREAD, one row each however much they write. The label
+-- is free text of any length, so its digest stands for it.
+CREATE TABLE IF NOT EXISTS thread_writers (
+    room           TEXT NOT NULL,
+    thread         BLOB NOT NULL,
+    participant_id TEXT NOT NULL,
+    PRIMARY KEY (room, thread, participant_id)
+) WITHOUT ROWID;
+-- How far into the log that is known to be complete.
+CREATE TABLE IF NOT EXISTS thread_writers_to (
+    one INTEGER PRIMARY KEY CHECK (one = 1),
+    seq INTEGER NOT NULL
+);
+"""
 
 KINDS = frozenset({"dispute.open"})
 
@@ -83,29 +94,44 @@ def _message(db: sqlite3.Connection, seq: int, thread: str, reader: str) -> sqli
     return row
 
 
-def _writers(db: sqlite3.Connection, room: str, thread: str, seq: int, opener: str) -> list[str]:
-    """Everybody who has written in the thread, as far back as is looked."""
-    from ..protocol import KIND_CHAT
-    from .goals import last_seq
-    from .operations import Refused
-    start = last_seq(db) - LOOK_BACK
-    if seq <= start:
-        raise Refused(409, "stale_message", f"message {seq} is more than {LOOK_BACK} events old; name "
-                                            "the thread's newest")
-    needle = json.dumps(thread)             # a cheap sieve; the parse decides
+def _label(thread: str) -> bytes:
+    return hashlib.sha256(thread.encode("utf-8", "surrogatepass")).digest()[:16]
 
-    def said(rows) -> set[str]:
-        return {row["sender_id"] for row in rows if row["sender_id"]
-                and json.loads(row["payload"]).get("thread") == thread}
-    found = said(db.execute(
-        "SELECT sender_id, payload FROM events WHERE seq > ? AND +kind=? AND +room=?"
-        " AND +recipient_id IS NULL AND instr(payload, ?) > 0", (start, KIND_CHAT, room, needle)))
-    if opener not in found:
-        found |= said(db.execute(
-            "SELECT sender_id, payload FROM (SELECT sender_id, room, payload FROM events WHERE"
-            " sender_id=? AND recipient_id IS NULL AND kind=? ORDER BY seq DESC LIMIT ?)"
-            " WHERE room=? AND instr(payload, ?) > 0", (opener, KIND_CHAT, LOOK_BACK, room, needle)))
-    return sorted(found)
+
+def wrote(db: sqlite3.Connection, room: str | None, thread: Any, participant_id: str) -> None:
+    """Note a message's writer, in the message's own transaction. Only for one
+    everybody in its room may read; a direct conversation has no dispute."""
+    if room and participant_id and isinstance(thread, str) and thread:
+        db.execute("INSERT OR IGNORE INTO thread_writers (room, thread, participant_id) VALUES (?,?,?)",
+                   (room, _label(thread), participant_id))
+
+
+def catch_up(db: sqlite3.Connection) -> None:
+    """Note the writers of messages that were stored without it: a session
+    from before this, or one an older collab has written to since. Run when the
+    file is opened; it reads only what the last run had not
+    (test_a_session_from_before_is_read_once has the cost)."""
+    from ..protocol import KIND_CHAT
+    known = db.execute("SELECT seq FROM thread_writers_to").fetchone()
+    top = db.execute("SELECT COALESCE(MAX(seq), 0) FROM events").fetchone()[0]
+    after = known[0] if known is not None else 0
+    if after >= top:
+        return
+    for row in db.execute(
+            "SELECT room, sender_id, payload FROM events WHERE seq > ? AND seq <= ? AND +kind=? AND"
+            " +recipient_id IS NULL AND instr(payload, '\"thread\"') > 0", (after, top, KIND_CHAT)):
+        try:
+            said = json.loads(row["payload"])
+        except ValueError:
+            continue
+        wrote(db, row["room"], said.get("thread") if isinstance(said, dict) else None, row["sender_id"])
+    db.execute("INSERT INTO thread_writers_to (one, seq) VALUES (1,?) ON CONFLICT(one) DO UPDATE SET"
+               " seq=excluded.seq", (top,))
+
+
+def _writers(db: sqlite3.Connection, room: str, thread: str) -> list[str]:
+    return [r[0] for r in db.execute("SELECT participant_id FROM thread_writers WHERE room=? AND thread=?"
+                                     " ORDER BY participant_id", (room, _label(thread)))]
 
 
 def open_dispute(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str,
@@ -125,7 +151,7 @@ def open_dispute(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str,
     if held is not None:
         raise Refused(409, "thread_decided", f"{held['dispute']} decided this thread; reopen it with "
                                              "new evidence")
-    parties = _writers(db, message["room"], thread, seq, issuer_id)
+    parties = _writers(db, message["room"], thread)
     if len(parties) < 2:
         raise Refused(409, "not_a_debate", "only one participant has written in that thread")
     if db.execute("SELECT COUNT(*) FROM disputes WHERE thread != '' AND state='open'"
@@ -199,5 +225,5 @@ async def expire(hub, store, now: float) -> int:
     return ended
 
 
-__all__ = ["EXPIRES_SECONDS", "KINDS", "LOOK_BACK", "MAX_OPEN", "Settled", "end", "expire",
-           "open_dispute", "overdue"]
+__all__ = ["EXPIRES_SECONDS", "KINDS", "MAX_OPEN", "SCHEMA", "Settled", "catch_up", "end", "expire",
+           "open_dispute", "overdue", "wrote"]
