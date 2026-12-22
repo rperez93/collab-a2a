@@ -104,6 +104,11 @@ class Finding:
     #: with «there and not moving».
     kind: str
     subject: str
+    #: What the subject IS – `goal` or `thread` here. The hub looks an id up
+    #: as the kind it is told and nothing else: guessed from which table
+    #: happened to hold the id, a task proposed under a machine's id or a
+    #: thread's label took over that subject's follow-ups (review R8H-1).
+    subject_kind: str
     condition: str
     evidence_revision: int
     #: How the reviewer comes to be looking: local, self-review, cross-machine,
@@ -182,7 +187,7 @@ def one_pass(view: View, *, now: float, every: float = DEFAULT_INTERVAL,
             continue
         found.append(Finding(
             "recovery.attempt" if progress.kind == checkpoints.UNREACHABLE else "review.finding",
-            subject, progress.condition, revision, coverage))
+            subject, "goal", progress.condition, revision, coverage))
 
     # A THREAD HAS ONE REVIEWER TOO, or every daemon that can read a room
     # would raise the same stall. Among the participants that review, one
@@ -198,8 +203,8 @@ def one_pass(view: View, *, now: float, every: float = DEFAULT_INTERVAL,
             if stall.evidence_seq <= 0:
                 unkeyed += 1
                 continue
-            found.append(Finding("review.finding", thread_subject(label), stall.condition,
-                                 stall.evidence_seq, "thread"))
+            found.append(Finding("review.finding", thread_subject(label), "thread",
+                                 stall.condition, stall.evidence_seq, "thread"))
 
     found.sort(key=lambda f: (f.subject, f.condition))
     return Findings(tuple(found[:MAX_FINDINGS]), watched=len(mine), uncovered=uncovered,

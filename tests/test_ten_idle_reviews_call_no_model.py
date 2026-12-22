@@ -91,7 +91,8 @@ def test_a_stalled_goal_of_somebody_i_review_is_one_finding_keyed_by_its_own_evi
     stalled = _goal("g_1", holder, now=now, quiet_for=3600, seq=77)
     result = one_pass(View(me="me", members=TEAM, goals=[stalled], reachable={holder: True}), now=now)
     assert result.findings == (review_loop.Finding(
-        "review.finding", "g_1", "no_evidence", 77, review_rule.assignments(TEAM)[holder].kind),)
+        "review.finding", "g_1", "goal", "no_evidence", 77,
+        review_rule.assignments(TEAM)[holder].kind),)
     # THE SAME finding at every later pass while nothing moves: same subject,
     # same condition, same revision – which is what lets the hub ask once.
     later = one_pass(View(me="me", members=TEAM,
@@ -160,7 +161,8 @@ def test_a_stalled_thread_is_raised_by_one_reviewer_outside_the_argument():
     assert len(by) == 1, by
     (who, finding), = by.items()
     assert who not in ("ann", "bob") and who in {m.id for m in TEAM if m.reviews}
-    assert (finding.subject, finding.condition, finding.coverage) == ("refunds", "debate_exchanges", "thread")
+    assert (finding.subject, finding.subject_kind, finding.condition, finding.coverage) == (
+        "refunds", "thread", "debate_exchanges", "thread")
     assert finding.evidence_revision == 100          # no pointer was ever brought: the thread's start
     assert review_loop.thread_subject("where do refunds live?").startswith("t_")
     assert review_loop.thread_subject("where do refunds live?") == review_loop.thread_subject(
