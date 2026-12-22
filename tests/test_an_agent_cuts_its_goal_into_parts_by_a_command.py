@@ -15,13 +15,7 @@ from collab import goal_cli
 from collab.client import goal_delivery as G, panels as P
 from collab.protocol import KIND_OP, Envelope, op_line
 from test_a_goal_is_held_until_what_it_waits_for_is_done import goal, said
-from test_a_goal_is_split_into_parts_that_know_what_they_came_from import with_split
 from test_a_request_asks_one_question_and_wakes_nobody_while_it_waits import here_only, team  # noqa: F401
-
-
-@pytest.fixture(autouse=True)
-def the_kind(monkeypatch):
-    with_split(monkeypatch)
 
 
 def split(team, who, goal_id, parts, monkeypatch, **args):  # noqa: F811

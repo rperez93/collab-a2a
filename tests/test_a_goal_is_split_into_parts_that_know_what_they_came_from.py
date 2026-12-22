@@ -9,25 +9,12 @@ import time
 
 import pytest
 
-from collab import orchestration_schema as schema
 from test_a_goal_says_what_it_waits_for import Goals
 from test_a_promise_says_when_a_goal_is_overdue import _h, _op, _seen, _send, team  # noqa: F401 – fixture
 
 
-def with_split(monkeypatch):
-    """THE KIND FOR orchestration_schema.py. Once it is there it is USED, so that words which do not fit fail here."""
-    if "goal.split" in schema.KINDS:
-        return
-    part = schema.record({"part": schema.ident, "objective": schema.text(2000), "acceptance": schema.many(schema.text(300), 16),
-                          "after": schema.many(schema.ident, 32), "to": schema.ident, "subagents": schema.flag}, ("part", "objective", "acceptance"))
-    monkeypatch.setitem(schema.KINDS, "goal.split", schema.Spec(
-        schema.record({"goal_id": schema.ident, "parts": schema.many(part, 16)}, ("goal_id", "parts")), revisioned=True))
-    monkeypatch.setattr(schema, "ENABLED", schema.ENABLED | {"goal.split"})
-
-
 @pytest.fixture
-def goals(client, team, monkeypatch):  # noqa: F811
-    with_split(monkeypatch)
+def goals(client, team):  # noqa: F811
     return Parts(client, team)
 
 
