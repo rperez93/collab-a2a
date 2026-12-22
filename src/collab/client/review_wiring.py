@@ -317,13 +317,14 @@ class ReviewWiring:
             goals: dict[str, dict[str, Any]] = {}
             after: tuple = ()
             for _ in range(PAGES):
-                answer, had = fetch(*after), len(goals)
+                answer = fetch(*after)
                 goals.update((g["id"], _kept(g)) for g in answer["goals"]
                              if isinstance(g, dict) and isinstance(g.get("id"), str))
                 cut, onward = answer.get("more") is True, answer.get("next")
                 # A HUB THAT CUTS AND DOES NOT SAY WHERE is an older one; one whose
-                # next page brings nothing new would be asked for ever.
-                if not cut or not isinstance(onward, dict) or (after and len(goals) == had):
+                # `next` does not move would be asked for ever. A page with nothing
+                # new in it is no end: its goals may be none of ours to read.
+                if not cut or not isinstance(onward, dict) or (onward.get("at"), onward.get("id")) == after:
                     break
                 after = (onward.get("at"), onward.get("id"))
         except BaseException:

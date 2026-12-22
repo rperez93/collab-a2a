@@ -380,6 +380,21 @@ def test_a_list_cut_short_is_read_on_and_the_stalled_goal_is_found(tmp_path):
     assert [f.subject for f in found.findings] == ["g_stalled"] and wiring.whole
 
 
+def test_a_page_of_goals_this_reader_may_not_read_does_not_end_the_reading(tmp_path):
+    """It looked like a hub that had stopped moving: the goal after it was never seen, and the pass was cut."""
+    wiring, snapshot = _wiring(tmp_path, *TWO)
+    ours = _record("g_stalled")
+    pages = {(): ([_record("g_0", revision_at=4990.0, updated_at=4990.0)], (3.0, "g_0")), (3.0, "g_0"): ([], (2.0, "g_1")),
+             (2.0, "g_1"): ([], (1.0, "g_2")), (1.0, "g_2"): ([ours], None)}
+
+    def fetch(*after):
+        goals, onward = pages[after]
+        return {"goals": goals, "more": onward is not None, "next": onward and dict(zip(("at", "id"), onward))}
+    wiring.read_list(fetch, lambda: 60.0, lambda: 0.0)
+    found = wiring.run(snapshot, live=True, now=60.0, wall=5000.0)
+    assert [f.subject for f in found.findings] == ["g_stalled"] and wiring.whole
+
+
 @pytest.mark.parametrize("hub", ["an older one", "more than the pages", "the same page for ever"])
 def test_a_list_not_read_to_its_end_raises_what_it_has_and_reviews_nobody(tmp_path, hub):
     wiring, snapshot = _wiring(tmp_path, *TWO)
