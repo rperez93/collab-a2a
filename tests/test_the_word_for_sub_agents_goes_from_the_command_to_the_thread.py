@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
-from collab.client import goal_delivery as G, intake
+from collab.client import goal_delivery as G
 from test_a_request_asks_one_question_and_wakes_nobody_while_it_waits import here_only, team  # noqa: F401 – fixtures
 
 
@@ -14,8 +14,7 @@ def test_the_word_typed_at_a_command_line_reaches_the_agents_thread_once(team, m
 
     def life(daemons):
         for word, to, times in ((["--subagents"], "ann", 1), ([], "bob", 0)):
-            made = team.ask_for()
-            intake.claim(team.profiles["hal"], made)
+            made = team.ask_for(f"for {to}")            # other words, or it is the first request again
             monkeypatch.setattr(cli, "_require_own_profile", lambda *a, **k: team.profiles["hal"])
             assert cli.main(["intake", "ready", made, "--objective", "ship", "--check", "c", *word]) == 0, capsys.readouterr()
             assert goal_cli.run(SimpleNamespace(goal_action="set", intake=made, to=to, json=False), team.profiles["hal"]) == 0
