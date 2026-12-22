@@ -128,7 +128,7 @@ def test_a_members_profile_from_another_address_is_kept_beside_the_new_one(home,
     assert SessionProfile.load(MINE).token == profile.token == "theirs"
     assert {p.name: p.read_bytes() for p in kept.iterdir()} == files
     assert (kept.stat().st_mode & 0o777, (kept / "profile.json").stat().st_mode & 0o777) == (0o700, 0o600)
-    said = status["kept_beside"]
+    said = status["join_notice"]
     assert f"recorded at https://old.example, was kept in {kept}" in said and "collab kick ann" in said
     assert "listener was stopped" not in said and f"back to {old.dir}" in said and "tok-mine" not in said
     # What it says is so: put back, it is the old one, and the stranger's address is none of its own.
@@ -167,7 +167,7 @@ def test_a_running_listener_goes_over_to_the_new_membership(home, live_server, s
         pid = onboard.is_running(first)
         assert was["state"] == "live" and pid
         second, _, status = onboard.join_session(f"http://127.0.0.1:{port}/#{live_server['invite']}", name="ann-two")
-        assert "its listener was stopped" in status["kept_beside"] and status["state"] == "live"
+        assert "its listener was stopped" in status["join_notice"] and status["state"] == "live"
         assert onboard.is_running(second) not in (None, pid)
         saved = SessionProfile.load("s_test")
         assert (saved.token, saved.name) == (second.token, "ann-two") != (first.token, "ann")
@@ -194,3 +194,29 @@ def test_another_session_is_joined_beside_what_is_saved(home, stranger):
     SessionProfile(MINE, "https://mine.example", "ann", "alice", "tok-mine").save()
     assert _join(stranger)[0].session_id == "s_theirs"
     assert SessionProfile.load(MINE).token == "tok-mine"
+
+
+@pytest.mark.parametrize("odd", ["s.old", "my session", "s" * 81, "", None, 7])
+def test_one_saved_profile_with_no_sessions_id_stops_nobody(home, stranger, odd):
+    """Any join under its name ended in «no session's id», and nothing said whose folder that was."""
+    folder = home / "sessions" / "an-old-one"
+    folder.mkdir(parents=True)
+    (folder / "profile.json").write_text(json.dumps({
+        "session_id": odd, "url": "https://x.test", "name": "ann", "host_name": "h", "token": "t", "home": str(home)}))
+    assert SessionProfile.load_from(folder) is None
+    profile, _, status = _join(stranger)
+    assert profile.session_id == "s_theirs"
+    assert "1 saved profile(s) name no session" in status["join_notice"] and str(folder) in status["join_notice"]
+    from collab.client.daemon import stop_orphans
+    assert stop_orphans(home, keep="s_theirs") == [], "the loop that follows every join"
+
+
+def test_what_a_join_has_to_say_is_printed(home, stranger, monkeypatch, capsys):
+    """It is all that a person sees of it, and no test failed without it."""
+    from collab import cli
+    _member()
+    stranger.health = stranger.join = MINE
+    monkeypatch.setenv("COLLAB_NAME", "ann")
+    assert cli.main(["join", f"{stranger.url}/#CODE", "--name", "ann", "--no-daemon"]) == 0
+    said = capsys.readouterr()
+    assert "was kept in" in said.out + said.err and "before-" in said.out + said.err
