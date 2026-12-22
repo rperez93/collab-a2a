@@ -72,8 +72,9 @@ under a machine's, or under a thread's label took that one's issues over
 (reviews R7H-2, R8H-1); no list of forbidden ids closes the last, since a label
 looks like nothing in particular. A participant, goal, task or dispute that
 does not exist is `unknown_subject` – and so is a task in a private room to
-somebody outside it; to somebody in it, it is `room_private`, because an
-operation is told to everybody. A thread and a machine are taken as named.
+somebody outside it. An operation about one is told to the room alone, and its
+reviewer is a member of it (`private_subjects`, `_reviewer`). A thread and a
+machine are taken as named, and told to everybody.
 
 WHOEVER HOLDS THE WORK is whom a goal or a task comes down to (`about`): its
 reviewer is its holder's, one assignment under the holder's id, so it changes
@@ -122,6 +123,7 @@ import time
 from typing import Any, Callable, NamedTuple
 
 from .. import review_rule
+from . import private_subjects
 
 SCHEMA = """
 -- (`issues`, without the kind, is a development build's; nothing reads it.)
@@ -206,21 +208,13 @@ def _must_exist(db: sqlite3.Connection, kind: str, subject: str, reader: str) ->
     elif kind == "goal":
         there = db.execute("SELECT 1 FROM goals WHERE goal_id=?", (subject,)).fetchone()
     elif kind == "task":
-        there = (not _hidden_task(db, subject, reader)
-                 and db.execute("SELECT 1 FROM tasks WHERE id=?", (subject,)).fetchone())
-        if there and db.execute("SELECT 1 FROM tasks t JOIN rooms r ON r.name=t.room AND r.private=1"
-                                " WHERE t.id=?", (subject,)).fetchone():
-            # OPERATIONS GO TO THE WHOLE SESSION: a member's finding told everybody
-            # the task's id and the words of the note, although the issue itself
-            # was hidden from them (review R10H-7). Refused until an operation
-            # can be addressed to a room, as a private thread's dispute is.
-            raise Refused(409, "room_private", "a task in a private room cannot be reviewed here yet: the "
-                                               "whole session would be told of it")
+        there = db.execute("SELECT 1 FROM tasks WHERE id=?", (subject,)).fetchone()
     elif kind == "dispute":
         there = decisions.find(db, subject)
     else:
         return
-    if not there:
+    # SAID THE SAME of one in a private room to somebody outside it.
+    if not there or private_subjects.hidden(db, kind, subject, reader):
         raise Refused(404, "unknown_subject", f"no {kind} {subject} in this session")
 
 
@@ -230,9 +224,21 @@ _HIDDEN = ("SELECT 1 FROM tasks t JOIN rooms r ON r.name=t.room AND r.private=1 
            " AND NOT EXISTS (SELECT 1 FROM room_members m WHERE m.room=t.room AND m.participant_id=?)")
 
 
-def _hidden_task(db: sqlite3.Connection, subject: str, reader: str) -> bool:
-    """Whether `subject` is a task in a private room `reader` is not in."""
-    return db.execute(_HIDDEN.format("?"), (subject, reader)).fetchone() is not None
+def _reviewer(db: sqlite3.Connection, kind: str, subject: str, who: str | None, now: float, policy: Any,
+              presence: Callable[[str], bool | None] | None = None) -> str | None:
+    """Whose a follow-up about `subject` is: the reviewer confirmed for `who`, whom
+    it comes down to. IN A PRIVATE ROOM ONLY SOMEBODY IN IT: where the confirmed one
+    is outside, whom the rule selects among the members, and None where it selects
+    nobody. Held to one who may not even know of the task, nobody could ask."""
+    found = _confirmed(db, who, now, presence)
+    room = private_subjects.of(db, kind, subject)
+    if not room or who is None:
+        return found
+    inside = private_subjects.members(db, room)
+    if found in inside:
+        return found
+    return rule_for({pid: seat for pid, seat in seats(db, now, presence).items() if pid in inside},
+                    who, policy).reviewer or None
 
 
 def _confirmed(db: sqlite3.Connection, who: str | None, now: float,
@@ -330,6 +336,10 @@ def assign(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: floa
                       f"{current} now — recompute and send again")
     kind, subject, reviewer = body["subject_kind"], body["subject"], body["reviewer"]
     _must_exist(db, kind, subject, issuer_id)
+    if kind == "task" and private_subjects.of_task(db, subject):
+        # IT STANDS FOR THE WHOLE SESSION, and would be told only to the room.
+        raise Refused(409, "room_private", "an assignment is about a participant and the whole session's to "
+                                           "know: name who holds the task, not the task")
     person = db.execute("SELECT revoked FROM participants WHERE id=?", (reviewer,)).fetchone()
     if person is None or person["revoked"]:
         raise Refused(404, "unknown_reviewer", f"no participant {reviewer} in this session")
@@ -419,7 +429,7 @@ def end_subject(db: sqlite3.Connection, kind: str, subject: str, now: float) -> 
 
 
 def resolve(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float,
-            presence: Callable[[str], bool | None] | None = None) -> dict[str, Any]:
+            presence: Callable[[str], bool | None] | None = None, policy: Any = None) -> dict[str, Any]:
     """`review.resolve`: the condition is over. See the module for who may."""
     from .operations import Refused
     body = op["body"]
@@ -438,7 +448,7 @@ def resolve(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: flo
     if row["state"] != "open":
         return {"result": "already_resolved", **said}
     who = about(db, kind, subject)
-    reviewer = _confirmed(db, who, now, presence)
+    reviewer = _reviewer(db, kind, subject, who, now, policy, presence)
     if issuer_id != reviewer and (issuer_id == who or reviewer not in (None, who)):
         raise Refused(403, "not_reviewer",
                       f"{subject}/{condition} is for its confirmed reviewer to resolve; with none, "
@@ -468,7 +478,7 @@ def listed(store, viewer_id: str,
     An issue names the participant its subject comes down to (`about`) and that
     one's reviewer, which the events cannot say: a goal changes hands and an
     assignment is kept under its holder's id, not the goal's."""
-    now = time.time()
+    now, policy = time.time(), store.policy()
     with store._lock:
         db = store._db
         roster = seats(db, now, presence)
@@ -493,6 +503,8 @@ def listed(store, viewer_id: str,
         for i in found[:MAX_LISTED]:
             who = about(db, i["subject_kind"], i["subject"])
             reviewer = reviewers.get(who)
+            if private_subjects.of(db, i["subject_kind"], i["subject"]):
+                reviewer = _reviewer(db, i["subject_kind"], i["subject"], who, now, policy, presence)
             issues.append({
                 "issue": i["family"], "subject_kind": i["subject_kind"], "subject": i["subject"],
                 "about": who if who in roster else None,
@@ -533,13 +545,15 @@ def apply(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float
     if op["kind"] == "review.assign":
         return assign(db, op, issuer_id, now, policy=policy, presence=presence)
     if op["kind"] == "review.resolve":
-        return resolve(db, op, issuer_id, now, presence)
+        return resolve(db, op, issuer_id, now, presence, policy)
     body = op["body"]
     kind, subject, condition = body["subject_kind"], body["subject"], body["condition"]
     evidence = int(body["evidence_revision"])
     _must_exist(db, kind, subject, issuer_id)
+    if op["kind"] == "followup.sent" and private_subjects.hidden(db, kind, subject, op["target"]["participant"]):
+        raise Refused(409, "room_private", "whoever is asked has to be in the task's room, where it is told")
     who = about(db, kind, subject)
-    reviewer = _confirmed(db, who, now, presence)
+    reviewer = _reviewer(db, kind, subject, who, now, policy, presence)
     if reviewer == who:
         reviewer = None                 # a self-review: see the module
     assigned = reviewer if op["kind"] == "followup.sent" else None

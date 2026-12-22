@@ -148,6 +148,7 @@ def readable(store, viewer_id: str,
     those it is the one to decide, then those it is a party to or opened."""
     import time
 
+    from . import private_subjects
     from .review import seats
     policy, now, out = store.policy(), time.time(), []
     if policy.mode == "legacy":
@@ -165,7 +166,8 @@ def readable(store, viewer_id: str,
         found = {pid: find(db, pid) for pid in ids}
         for dispute, one in found.items():
             choice = tie_breaker(db, dispute, one, policy, now, roster=roster)
-            if viewer_id not in (*one["parties"], one["opened_by"], choice):
+            if viewer_id not in (*one["parties"], one["opened_by"], choice) \
+                    or private_subjects.hidden(db, "dispute", dispute, viewer_id):
                 continue
             goal = db.execute("SELECT revision, state, record, updated_at FROM goals WHERE goal_id=?",
                               (one["subject"],)).fetchone()
@@ -183,16 +185,28 @@ def readable(store, viewer_id: str,
     return out[:MAX_LISTED]
 
 
+def voices(db: sqlite3.Connection, dispute: str, found: dict[str, Any]) -> set[str] | None:
+    """Who can read a private room's debate from its first message; None for one
+    that everybody can."""
+    from . import private_subjects
+    room = private_subjects.of_dispute(db, dispute)
+    if not room:
+        return None
+    return {pid for pid, since in private_subjects.members(db, room).items() if since < found["proposed"]["first"]}
+
+
 def tie_breaker(db: sqlite3.Connection, dispute: str, found: dict[str, Any], policy: Any,
                 now: float, presence: Callable[[str], bool | None] | None = None,
                 roster: dict | None = None) -> str | None:
     """Who decides this dispute's current revision, or None: see the module's
     rule. `roster` is `review.seats`, for a caller that already read it."""
     from .review import seats
+    able = voices(db, dispute, found)
     if policy.mode == "single":
-        return policy.orchestrator_id or None
+        return (policy.orchestrator_id or None) if able is None or policy.orchestrator_id in able else None
     members = {pid: seat for pid, seat in
-               (seats(db, now, presence) if roster is None else roster).items() if seat.reads}
+               (seats(db, now, presence) if roster is None else roster).items()
+               if seat.reads and (able is None or pid in able)}
     neutral = [pid for pid in members if pid not in found["parties"]]
     if not neutral:
         return lowest((pid for pid in members if pid in found["parties"]),
@@ -218,10 +232,11 @@ def apply(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float
     from .permissions import OPERATION_ACTIONS, Actor, allowed
     if op["kind"] == "dispute.open":
         from .thread_disputes import open_dispute
-        return open_dispute(db, op, issuer_id, now)
+        return open_dispute(db, op, issuer_id, now, policy)
     body = op["body"]
     dispute, evidence = body["dispute"], body.get("evidence") or []
-    found = find(db, dispute)
+    from . import private_subjects
+    found = find(db, dispute) if not private_subjects.hidden(db, "dispute", dispute, issuer_id) else None
     if found is None:
         raise Refused(404, "unknown_dispute", f"no open dispute {dispute}")
     revision = found["revision"]

@@ -326,6 +326,12 @@ def _goal_still_open(db, op: dict[str, Any]) -> None:
         raise Refused(404, "unknown_goal", f"no open goal {goal_id}")
 
 
+def _place(db, env: Envelope, op: dict[str, Any]) -> None:
+    """Into the private room of what it is about (`private_subjects`), before the event is written."""
+    from .private_subjects import of_operation
+    env.room = of_operation(db, op) or env.room
+
+
 def _audience_peer(store, op: dict[str, Any], issuer_id: str):
     """The one other participant a `target`-audience operation is for: the
     named target, or — for a goal's own report, issued BY its target — the
@@ -906,9 +912,9 @@ def install(app, hub, store, session_id: str, require) -> None:
                 env, op=op, issuer_id=user.id, digest=op_digest(op),
                 expires_at=now + op["ttl_seconds"], apply=apply,
                 check=lambda db: (store._require_policy(decided.revision),
-                                  _goal_still_open(db, op),
+                                  _goal_still_open(db, op), _place(db, env, op),
                                   owning_machine(db, op, user.id, now, chosen,
-                                                 hub.is_connected))[2])
+                                                 hub.is_connected))[-1])
         except PolicyChanged as exc:
             # Checked inside the commit: a mode change landing between the
             # permission check above and this write refuses the write.

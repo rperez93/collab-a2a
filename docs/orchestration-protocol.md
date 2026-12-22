@@ -389,8 +389,8 @@ The hub takes two things on trust: the machine a participant reports, and that a
 
 **Reading it.** `GET /ext/collab/v1/review` gives a participant that reads operations what is true now: `{assignments, issues, more, served_at}`, each list newest first and at most 200 long, with `more.assignments` and `more.issues` saying whether it was cut.
 - An assignment has `subject` (always a participant), `reviewer`, `coverage`, `generation`, `at`, and `counts`: whether that reviewer reviews at the moment. With `counts: false` the subject stands as one with no reviewer.
-- An issue has `issue` (`finding` or `recovery`), `subject_kind`, `subject`, `condition`, `evidence_revision`, `generation`, `state` (`found`, or `asked` once its question was sent), `handler` and `at`. `asked_at` is the hub's time when the question now standing was asked, and null while there is none; `at` does not move when one is asked. `about` is the participant the subject comes down to – a goal's holder, a task's owner – and `reviewer` that one's reviewer while it counts; each is null where there is none. Only open issues are listed. A task in a private room is no subject of a review operation (`409 room_private`): the operation would be told to the whole session. A `generation` above 1 says the issue was opened again, not why.
-- An issue about a private room's task is left out for anybody outside the room. The tie-breaker of a dispute is not listed here; its parties read it on `GET /disputes`.
+- An issue has `issue` (`finding` or `recovery`), `subject_kind`, `subject`, `condition`, `evidence_revision`, `generation`, `state` (`found`, or `asked` once its question was sent), `handler` and `at`. `asked_at` is the hub's time when the question now standing was asked, and null while there is none; `at` does not move when one is asked. `about` is the participant the subject comes down to – a goal's holder, a task's owner – and `reviewer` that one's reviewer while it counts; each is null where there is none. Only open issues are listed. A `generation` above 1 says the issue was opened again, not why.
+- An issue about a private room's task is left out for anybody outside the room, and its `reviewer` is one of the members (see [In a private room](#in-a-private-room)). The tie-breaker of a dispute is not listed here; its parties read it on `GET /disputes`.
 
 The review loop and the wording of questions are not the hub's.
 
@@ -423,10 +423,18 @@ Only members that read operations count. The hash is `collab.rendezvous.lowest`,
 - The question and the options are the opener's words, which is why every record of the dispute names the opener. The tie-breaker may choose something that is not among the options.
 - The hub checks that the message is in that thread and that at least two participants have written there (`unknown_message`, `not_a_debate`). It does not judge whether the debate has stalled.
 - A thread has one dispute. While it is open, opening it again is answered `already_open` with the same id. Once decided, it is refused `thread_decided`: use `decision.reopen`.
-- **Only threads in open rooms.** In a private room it is refused `room_private`; in a direct conversation `no_neutral`, because nobody else may read it.
+- **Not a direct conversation**: it is refused `no_neutral`, because nobody else may read it. In a private room, see below.
 - At most 100 are open at once (`disputes_full`). After 24 hours undecided one expires: the hub writes a system event, `dispute-expired`, and the thread may be disputed again. If it had been reopened, the earlier decision stands.
 
 Detecting a stalled debate and summarising it are not the hub's.
+
+### In a private room
+
+An operation about a private room's task, or about a dispute over a thread in one, is that room's. The hub works out which room from what the operation names; there is no field for it. Its event is placed in the room, so the feed, replay and the timeline give it to the members alone, each from when it was let in. To anybody else the task and the dispute do not exist: `unknown_subject`, `unknown_dispute`, `unknown_message`, in the words used for an id that nobody has.
+- **Who reviews a private task**: the reviewer confirmed for its holder, if that one is in the room. If not, whom the same rule selects among the members, with nothing to confirm; if it selects nobody, any member may follow up. A follow-up's `target` must be in the room (`room_private`).
+- **`review.assign` names a participant**, never a private task (`room_private`): an assignment stands for the whole session.
+- **Who decides a private thread's dispute**: the rule above, over the members who can read the thread from its first message. One let in later is not asked, and one who left neither sees it nor decides it. In single-orchestrator mode it is refused `room_private` unless the orchestrator is such a member.
+- The notice that a dispute expired is given in the room.
 
 **From the command line:** `collab dispute open`, `collab dispute list`, `collab decide` and `collab dispute reopen` send these operations and print the hub's refusal code with what to do next. Evidence is written `KIND:ID`, for example `test:run_93` or `pr:239`.
 

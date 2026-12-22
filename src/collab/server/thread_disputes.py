@@ -18,7 +18,7 @@ a debate with nobody outside it still finds one of them
 (`decisions.tie_breaker`).
 
 THE HUB CHECKS FACTS, NOT THE DEBATE: the message exists, in that thread, in a
-room everybody may read, and at least two have written there. Whether it has
+room its opener may read, and at least two have written there. Whether it has
 stalled is the daemon's judgment (`client/debate.py`). ANYBODY may open one:
 opening decides nothing, nor who will.
 
@@ -26,10 +26,14 @@ THE QUESTION AND THE OPTIONS ARE THE OPENER'S WORDS, and the opener may be a
 party. So the record and the timeline say who opened it, and the tie-breaker
 may choose something that is not among the options.
 
-OPEN ROOMS ONLY. In a direct conversation there is nobody else who may read
-the thread, so nobody neutral (`no_neutral`). A private room's dispute would
-have to be addressed to its members, and operations are addressed to the
-session: refused (`room_private`), until they can be.
+NOT A DIRECT CONVERSATION: there is nobody else who may read the thread, so
+nobody neutral (`no_neutral`).
+
+IN A PRIVATE ROOM it is its members' alone (`private_subjects`), and only one who
+could read the thread from its FIRST message may decide it (`decisions.voices`):
+somebody let in halfway would decide what they cannot read. In a session with one
+orchestrator who is not such a member it is refused (`room_private`): a member
+deciding instead would take what the mode gives the orchestrator.
 
 IT ENDS after `EXPIRES_SECONDS` undecided, with an event that says so. An
 earlier decision, if this was a reopening, stands again.
@@ -90,7 +94,6 @@ def _message(db: sqlite3.Connection, seq: int, thread: str, reader: str) -> sqli
                             (row["room"], reader)).fetchone()
         if member is None or seq <= member["since_seq"]:
             raise unknown
-        raise Refused(409, "room_private", "a thread in a private room cannot be disputed yet")
     return row
 
 
@@ -135,7 +138,8 @@ def _writers(db: sqlite3.Connection, room: str, thread: str) -> list[str]:
 
 
 def open_dispute(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str,
-                 now: float) -> dict[str, Any]:
+                 now: float, policy: Any) -> dict[str, Any]:
+    from . import private_subjects
     from .decisions import weigh
     from .operations import Refused
     body = op["body"]
@@ -158,11 +162,21 @@ def open_dispute(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str,
                   ).fetchone()[0] >= MAX_OPEN:
         raise Refused(429, "disputes_full", f"{MAX_OPEN} threads already wait for a decision",
                       retry_after=60)
+    first = 0
+    if private_subjects.if_private(db, message["room"]):
+        # WHERE THE THREAD BEGINS, read once and kept: who may decide it is asked often.
+        first = db.execute("SELECT seq FROM events WHERE kind='chat' AND room=? AND recipient_id IS NULL AND"
+                           " json_extract(payload, '$.thread')=? ORDER BY seq LIMIT 1",
+                           (message["room"], thread)).fetchone()["seq"]
+        since = private_subjects.members(db, message["room"]).get(policy.orchestrator_id)
+        if policy.mode == "single" and (since is None or since >= first):
+            raise Refused(409, "room_private", "the orchestrator decides in this session and is not in this room, or "
+                                               "not since the thread began: let them in, or settle it among yourselves")
     dispute = "d_" + secrets.token_hex(6)
     db.execute("INSERT INTO disputes (dispute, subject, parties, revision, state, proposed, thread,"
                " opened_by, opened_at) VALUES (?,'',?,1,'open',?,?,?,?)",
                (dispute, json.dumps(parties),
-                json.dumps({"room": message["room"], **{k: body[k] for k in (
+                json.dumps({"room": message["room"], **({"first": first} if first else {}), **{k: body[k] for k in (
                     "thread", "seq", "question", "options", "evidence") if k in body}},
                     ensure_ascii=False), key, issuer_id, now))
     weigh(db, dispute, 1, body.get("evidence") or [])
@@ -201,17 +215,19 @@ async def expire(hub, store, now: float) -> int:
     """End every overdue dispute and tell the session about each."""
     import asyncio
 
+    from . import private_subjects
     from ..protocol import DEFAULT_ROOM, KIND_SYSTEM, Envelope
     ended = 0
     for dispute in await asyncio.to_thread(overdue, store, now):
         with store._lock:
             row = store._db.execute("SELECT revision, opened_by FROM disputes WHERE dispute=?",
                                     (dispute,)).fetchone()
+            room = private_subjects.of_dispute(store._db, dispute) or DEFAULT_ROOM
         if row is None:
             continue
         stands = row["revision"] > 1
         # NONE OF THE OPENER'S WORDS: a system line is not shown as somebody's.
-        env = Envelope(kind=KIND_SYSTEM, sender="collab", room=DEFAULT_ROOM,
+        env = Envelope(kind=KIND_SYSTEM, sender="collab", room=room,
                        text=f"dispute {dispute} expired: nobody decided it in 24 hours"
                             + ("; the earlier decision stands" if stands else ""),
                        body={"event": "dispute-expired", "dispute": dispute,

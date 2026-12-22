@@ -287,12 +287,12 @@ def test_the_hub_checks_the_message_and_that_there_is_a_debate(world):
     assert world.id("dan") not in _ok(world.open())["parties"]
 
 
-def test_a_private_room_is_refused_and_a_stranger_is_told_nothing(world):
+def test_a_private_rooms_thread_is_disputed_by_its_members_and_a_stranger_is_told_nothing(world):
     world.post("ann", "/rooms", {"name": "secret", "private": True, "members": ["bob"]})
     world.say("ann", "move", room="secret")
     seq = world.say("bob", "keep", room="secret")
-    _refused(world.open("ann", seq=seq), 409, "room_private")
     _refused(world.open("cal", seq=seq), 404, "unknown_message")
+    assert _ok(world.open("ann", seq=seq))["result"] == "opened"
 
 
 def test_a_direct_conversation_has_nobody_neutral(world):
@@ -397,7 +397,7 @@ def test_opening_costs_the_same_however_long_the_log(tmp_path):
         seq = store._db.execute("SELECT MAX(seq) FROM events").fetchone()[0]
         began = time.thread_time()
         opened = thread_disputes.open_dispute(store._db, {"body": {
-            "thread": THREAD, "seq": seq, "question": "q", "options": ["a", "b"]}}, ids[0], time.time())
+            "thread": THREAD, "seq": seq, "question": "q", "options": ["a", "b"]}}, ids[0], time.time(), store.policy())
         spent = time.thread_time() - began
         assert opened["parties"] == sorted(ids)
         print(f"\n{spent * 1000:.2f} ms with 50,000 messages in the thread")

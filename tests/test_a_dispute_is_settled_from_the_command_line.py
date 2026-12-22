@@ -209,7 +209,9 @@ def test_every_refusal_says_its_code_and_what_to_do(disputed, said):
     w.post("ann", "/rooms", {"name": "secret", "private": True, "members": ["bob"]})
     w.say("ann", "move", room="secret")
     hidden = w.say("bob", "keep", room="secret")
+    w.store.set_policy("single", orchestrator_id=w.people["cal"]["id"], set_by="test")
     refused("room_private", "ann", "dispute", "open", "--thread", THREAD, "--seq", str(hidden), *ASK)
+    w.store.set_policy("shared", set_by="test")
 
     # A second question over the same thread is answered, and NOT added.
     assert w.run("bob", "dispute", "open", "--thread", THREAD, "--seq", str(w.seq), "--question", "mine?",

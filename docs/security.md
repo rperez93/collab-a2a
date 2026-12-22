@@ -394,6 +394,13 @@ keep that from becoming «a teammate can run a command on my computer»:
   in, so that it can remove them. Only somebody with as many open as anybody is
   answered `503`. A flood of new connections
   every second can still delay others while it lasts (`server/connections.py`).
+- **Reviews and disputes in a private room.** A review of its task and a dispute
+  over its thread are told to its members only, and to anybody else that task or
+  dispute does not exist. What somebody outside can still learn is that something
+  was written, because the log's numbers have gaps for them, as with a direct
+  message; that a hundred disputes over threads are open, by being refused
+  another; and that some thread outside the open room has stalled, when a daemon
+  says so: it names the thread by a digest and not its room. The host's machine holds the whole database, private rooms included.
 - **Goals and requests.** A goal is committed only from a request refined in
   private and settled, word for word. A requester may refine its own request,
   so the gate guarantees a settled brief, not a second person's agreement. A
