@@ -3935,6 +3935,33 @@ def cmd_kill(args: argparse.Namespace) -> int:
             if current is None:
                 fail("no active collab session in this repo")
                 return 1
+            # A MACHINE THAT KEEPS THE SESSION'S COPY (H6.2). What follows
+            # retires this state folder, and with it the copy – while the
+            # host may still be counting on it, or, if the host is lost, while
+            # it may be the last copy there is. No file here says whether the
+            # copy is still counted on (it stays on disk after `collab standby
+            # remove`, on purpose), so the file only decides whether to ASK;
+            # the hub's answer decides. Asked BEFORE anything is stopped, so a
+            # refusal leaves everything running.
+            if (current.dir / "standby" / "replica.db").exists():
+                from .client.hub_client import HubError
+                try:
+                    with _client(current) as hub:
+                        found = hub.standby().get("standby") or {}
+                except HubError:
+                    found = None                    # the hub did not say
+                if found is None and not (args.purge and args.yes):
+                    fail("this machine keeps a copy of the session, and the host did not answer "
+                         "whether it still counts on it")
+                    print(dim("  if the host is lost, this may be the last copy; to delete it all "
+                              "the same: collab kill --purge --yes"))
+                    return 1
+                if (found and found.get("participant") == current.participant_id
+                        and found.get("state") != "removed"):
+                    fail("the session's host still counts on the copy this machine keeps")
+                    print(dim("  end that first with `collab standby remove`, then run "
+                              "`collab kill` again"))
+                    return 1
             stopped = stop_daemon(current)
             lockfile.release(current.home)
             ok(f"stopped listening to {current.session_id}"

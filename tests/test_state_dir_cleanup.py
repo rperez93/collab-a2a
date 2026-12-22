@@ -102,3 +102,72 @@ def test_purging_a_hosted_session_takes_the_directory_too(repo, monkeypatch, cap
     main(["kill", "--purge", "--yes"])
 
     assert not home.exists(), "nothing was kept, so nothing should remain"
+
+
+class _Hub:
+    """What the guest's `kill` asks: who keeps a copy of this session."""
+
+    def __init__(self, answer):
+        self.answer = answer
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def standby(self):
+        from collab.client.hub_client import HubError
+        if self.answer is None:
+            raise HubError("no answer")
+        return {"standby": self.answer}
+
+
+def _keeps_a_copy(repo, monkeypatch, answer):
+    from collab import cli
+    home = repo / ".collab-bob"
+    profile = _guest_in(home, monkeypatch)
+    profile.participant_id = "p_bob"
+    profile.save()
+    (profile.dir / "standby").mkdir()
+    (profile.dir / "standby" / "replica.db").write_bytes(b"the copy")
+    monkeypatch.setattr(cli, "_client", lambda p: _Hub(answer))
+    stopped = []
+    monkeypatch.setattr(cli, "stop_daemon", lambda p: stopped.append(p) or True)
+    return home, stopped
+
+
+def test_a_machine_the_host_still_counts_on_for_its_copy_is_not_retired(repo, monkeypatch, capsys):
+    """A guest's `kill` retires its state folder – and with it a standby's copy
+    of the session, while the host still counts that machine as its standby.
+    Refused BEFORE anything is stopped, with what to run first."""
+    home, stopped = _keeps_a_copy(repo, monkeypatch, {"participant": "p_bob", "state": "ready"})
+    assert main(["kill"]) == 1
+    said = capsys.readouterr()
+    assert "still counts on the copy" in said.out + said.err
+    assert "collab standby remove" in said.out + said.err
+    assert home.exists() and stopped == [], "refused, and the listener is still running"
+
+
+def test_after_the_standby_is_ended_the_copy_goes_with_the_folder(repo, monkeypatch, capsys):
+    """The copy stays on disk after `collab standby remove`, on purpose – so a
+    check that looked at the file alone would refuse for ever, even after the
+    person did what it asked. The hub's answer decides."""
+    for answer in ({}, {"participant": "p_bob", "state": "removed"},
+                   {"participant": "p_somebody_else", "state": "ready"}):
+        home, stopped = _keeps_a_copy(repo, monkeypatch, answer)
+        assert main(["kill"]) == 0, capsys.readouterr()
+        assert not home.exists() and len(stopped) == 1
+
+
+def test_a_host_that_does_not_answer_may_have_lost_everything_but_this_copy(repo, monkeypatch, capsys):
+    """If the host does not say, its machine may be gone and this copy the last
+    one. Refused, with the one way to delete it all the same."""
+    home, stopped = _keeps_a_copy(repo, monkeypatch, None)
+    assert main(["kill"]) == 1
+    said = capsys.readouterr()
+    assert "may be the last copy" in said.out + said.err
+    assert "collab kill --purge --yes" in said.out + said.err
+    assert home.exists() and stopped == []
+    assert main(["kill", "--purge", "--yes"]) == 0
+    assert not home.exists()
