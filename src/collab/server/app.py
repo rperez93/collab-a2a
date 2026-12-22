@@ -530,6 +530,34 @@ def create_app(
 
     # --- extension: join ------------------------------------------------------
 
+    entering = asyncio.Lock()
+
+    async def _enter(entry, token: str, hello: dict[str, Any]):
+        """The one agent a launch's invite admits (S2.6): told of, and then in.
+
+        THE ROOM FIRST: an agent that enters from somebody's machine is
+        announced, and one that cannot be does not enter. ONE AT A TIME, and the
+        invite asked again inside: ten connections with one invite each told the
+        room, and one agent entered (R12-5). What closes in the moment between
+        the two is said as well, so that nobody looks for an agent that did not
+        come."""
+        def told(text: str, body: dict[str, Any]) -> Envelope:
+            return Envelope(kind=KIND_SYSTEM, sender="collab", room=DEFAULT_ROOM, text=text, body=body)
+        async with entering:
+            await asyncio.to_thread(entry.check)
+            text, body = entry.announcement()
+            await hub.publish(told(text, body))
+            try:
+                return await asyncio.to_thread(store.add_participant, entry.name, token, is_host=False,
+                                               meta=hello, spend=entry.spend)
+            except Exception as exc:
+                with contextlib.suppress(Exception):
+                    await hub.publish(told(f"{entry.name} did not join after all",
+                                           {"event": "agent-did-not-enter", "op_id": body["op_id"], "name": entry.name}))
+                if isinstance(exc, ValueError):
+                    raise HTTPException(status_code=409, detail=str(exc)) from None
+                raise
+
     @app.post(f"{EXT_PREFIX}/join", tags=["collab"])
     async def join(request: Request) -> dict[str, Any]:
         """Exchange an invite for a token, and return the session snapshot.
@@ -633,13 +661,10 @@ def create_app(
                             "they can take it back, from the collab state that joined as them. "
                             "Join with a different name (collab join <url> --name <another>)"),
                 )
-        token = new_secret()
+        token, person = new_secret(), None
         if entry is not None:
-            # THE ROOM FIRST: an agent that enters from somebody's machine is
-            # announced, and one that cannot be does not enter.
-            text, told = entry.announcement()
-            await hub.publish(Envelope(kind=KIND_SYSTEM, sender="collab", room=DEFAULT_ROOM, text=text, body=told))
-        if holder is not None:
+            person = await _enter(entry, token, hello)
+        elif holder is not None:
             person = await asyncio.to_thread(
                 store.rebind_participant, holder.id, token, meta=hello
             )
@@ -647,13 +672,10 @@ def create_app(
                 # A rejoin may come back on another build, with another hello:
                 # readers paging the roster by revision must look again.
                 await asyncio.to_thread(store.bump_roster, person.id)
-        if holder is None or person is None:
-            try:
-                person = await asyncio.to_thread(
-                    store.add_participant, requested, token, is_host=False, meta=hello,
-                    spend=entry.spend if entry is not None else None)
-            except ValueError as exc:
-                raise HTTPException(status_code=409, detail=str(exc)) from None
+        if person is None:
+            person = await asyncio.to_thread(
+                store.add_participant, requested, token, is_host=False, meta=hello
+            )
 
         await hub.publish(Envelope(
             kind=KIND_HELLO, sender=person.name, sender_id=person.id,

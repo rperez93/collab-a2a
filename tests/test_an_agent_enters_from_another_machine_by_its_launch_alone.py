@@ -217,6 +217,23 @@ def test_it_is_used_once_by_two_at_once(session_):
     assert codes[0] == 200 and all(c in (401, 409) for c in codes[1:]) and session_.entered() == ["builder"]
 
 
+def test_ten_connections_with_one_invite_tell_the_room_once(session_, monkeypatch):
+    """Eight announcements were made for the one agent that entered (R12-5)."""
+    code, before = session_.invited(session_.launch()), len(session_.told())
+    publish = session_.client.app.state.hub.publish
+
+    async def slowly(env, **kw):                    # the others arrive while the first is being told of
+        if env.kind == "system":
+            import asyncio
+            await asyncio.sleep(0.3)
+        return await publish(env, **kw)
+    monkeypatch.setattr(session_.client.app.state.hub, "publish", slowly)
+    with ThreadPoolExecutor(10) as pool:
+        codes = sorted(r.status_code for r in pool.map(lambda _: session_.join(code), range(10)))
+    assert codes[0] == 200 and all(c in (401, 409) for c in codes[1:])
+    assert [e["kind"] for e in session_.told()[before:]] == ["system", "hello"] and session_.entered() == ["builder"]
+
+
 def test_asked_again_the_earlier_one_admits_nobody_and_three_times_is_enough(session_):
     op = session_.launch()
     first, second, third = (session_.invited(op) for _ in range(3))
@@ -276,6 +293,7 @@ def test_what_closes_it_after_the_room_was_told_closes_it_too(session_, monkeypa
         return found
     monkeypatch.setattr(L.Entry, "announcement", meanwhile)
     assert _code(session_.join(code)) == "remote_not_enabled" and session_.entered() == []
+    assert session_.told()[-1]["text"] == "builder did not join after all", "whoever was told of it is told that too"
     session_.station("allow")
     monkeypatch.setattr(L.Entry, "announcement", announce)
     assert session_.join(code).status_code == 200, "not spent: neither happened"
