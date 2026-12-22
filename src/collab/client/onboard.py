@@ -269,6 +269,18 @@ def _not_over_a_host(session: str, undone: str = "joined") -> None:
                        "nobody joins over that. What is saved here stays as it was")
 
 
+def _still_to_send(kept: Path) -> bool:
+    """Has this membership messages nobody was sent? Then it is not pruned: deleting them is its person's to do. One
+    whose queue cannot be read counts as having some."""
+    from ..worker import Store
+    if not (kept / "worker.db").exists():
+        return False
+    try:
+        return bool(Store(kept).outbox())
+    except Exception:                                         # noqa: BLE001 – damaged, locked or of a later build
+        return True
+
+
 def _is_kept(path: Path) -> bool:
     return path.name.startswith("before-") and path.is_dir() and not path.is_symlink()
 
@@ -415,12 +427,13 @@ def _keep_beside(base: str, session: str, back: Path | None = None, seq: Any = N
     if reading:
         woken += " A `collab listen --follow` that was running still reads the old history: start it again."
     for old in sorted(filter(_is_kept, where.iterdir()), key=lambda p: p.stat().st_mtime_ns)[:-KEPT]:
-        shutil.rmtree(old, ignore_errors=True)
+        if not _still_to_send(old):
+            shutil.rmtree(old, ignore_errors=True)
     if back is not None:
         return (f"The membership kept in {back.name} was put back, with its history and what was not yet sent. The one saved "
                 f"from {address} was kept in {kept}" + ("; its listener was stopped" if stopped else "") + "." + woken)
     waiting = f"{unsent} message{'' if unsent == 1 else 's'} not yet sent, " if unsent else ""
-    return (f"The membership you had in this session, saved from {address}, was kept in {kept}, with {waiting}its history "
+    return (f"The membership you had in this session, saved from {address}, was kept in {kept} (the newest {KEPT} are, and any with unsent messages), with {waiting}its history "
             "and its worker's settings" + ("; its listener was stopped" if stopped else "")
             + ". Nothing of it was sent here." + woken + " If the session moved here, nothing more is needed; "
             f"to get your old name back, ask the host to run `collab kick {shlex.quote(profile.name)}` and join again as "

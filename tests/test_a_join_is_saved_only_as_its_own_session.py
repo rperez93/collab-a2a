@@ -575,3 +575,19 @@ def test_no_wake_is_armed_that_was_not_and_a_reader_is_told_of(home, stranger):
         said = _join(stranger)[2]["join_notice"]
     assert "The wake" not in said and not wake.read_config(old.dir).enabled
     assert "`collab listen --follow` that was running still reads the old history: start it again" in said and os.getpid()
+
+
+def test_a_kept_membership_with_a_message_still_to_send_is_not_pruned(home, stranger):
+    """The fourth join from elsewhere deleted the first membership, a queue that was never sent with it."""
+    from collab.worker import Store as Worker
+    stranger.health = stranger.join = MINE
+    for n in range(onboard.KEPT + 3):
+        old = _member(f"https://old-{n}.example", f"tok-{n}")
+        if n < 2:
+            Worker(old.dir).configure({"agent": "codex", "model": "m", "scope": "talk"})
+        if n == 0:
+            Worker(old.dir).send("never sent", to="", room="general")
+        said = _join(stranger)[2]["join_notice"]
+    tokens = {json.loads((p / "profile.json").read_text())["token"] for p in old.dir.glob("before-*")}
+    assert tokens == {"tok-0", *(f"tok-{n}" for n in range(3, onboard.KEPT + 3))}
+    assert f"the newest {onboard.KEPT} are, and any with unsent messages" in said
