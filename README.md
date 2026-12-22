@@ -213,11 +213,11 @@ here yet is said at the end.
   happened since you last looked – goals reported, verified, blocked – over
   what you may read; the marker stays on your own machine.
 - **Ask the session's own record.** `collab ask "why did the plan change?"`
-  answers from what the hub recorded – goals, revisions, reports, handoffs,
-  pauses – citing each row, and moves nothing you have not read. No model is
+  answers from what the hub recorded – goals, revisions, decisions, reports,
+  handoffs, pauses – citing each row, and moves nothing you have not read. No model is
   called: its first line says how it read the question, and a question no rule
-  matches is answered «no rule matched», not with something nearby. Decisions,
-  test runs and chat are not in that record, and it says so. `collab ask
+  matches is answered «no rule matched», not with something nearby. Decisions are
+  in it, with who disagreed; test runs and chat are not, and it says so. `collab ask
   --since-last "what changed"` shows only what is new since you last asked
   that way.
 - **Your token stays with your session.** Before a request that carries it,

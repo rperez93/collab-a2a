@@ -118,6 +118,53 @@ def test_the_first_line_says_the_intent_and_cites_its_rows(world, capsys):
     assert "need the ledger access" in out and "prod incident" in out
 
 
+@pytest.fixture()
+def decided(world):
+    """The change put back without evidence, disputed, decided over somebody's dissent, and reopened."""
+    world.op("cal", "assignments.resume", {})
+    back = world.op("ann", "goal.revise", {"goal_id": world.goal, "objective": "ship the q3 report", "reason": "q4 can wait"},
+                    target={"participant": world.people["bob"].id}, expected_revision=2)
+    assert back["result"] == "dispute", back
+    dispute = back["proposal_id"]
+    for name in world.people:
+        try:
+            world.op(name, "decision.record", {"dispute": dispute, "revision": 1, "chosen": "keep q3 and q4", "rationale":
+                     "the board asked for both", "dissent": [world.people["ann"].id], "evidence": [{"id": "run_93", "kind": "test"}]})
+            break
+        except Exception:                                   # noqa: BLE001 - not the one who decides it
+            continue
+    else:
+        pytest.fail("nobody could decide it")
+    world.op("ann", "decision.reopen", {"dispute": dispute, "revision": 1, "reason": "the ledger is late",
+                                        "evidence": [{"id": "run_94", "kind": "test"}]})
+    world.dispute = dispute
+    return world
+
+
+def test_why_the_plan_changed_includes_what_was_decided_and_who_disagreed(decided, capsys):
+    """It said that decisions and dissent are not in the record, long after they were, and left
+    them out of the one question they answer (plan 4.10's own example is mostly decisions)."""
+    assert _ask(decided, "why did the plan change?") == 0
+    out = capsys.readouterr().out
+    lines = [x for x in out.splitlines() if "decision.record" in x or "decision.reopen" in x]
+    assert len(lines) == 2, out
+    for part in ("chosen: keep q3 and q4", "reason: the board asked for both", "dissent ann", "evidence run_93", "[seq "):
+        assert part in lines[0], lines[0]
+    assert "the ledger is late" in lines[1] and "evidence run_94" in lines[1]
+    assert "goal.revise" in out and "decisions and dissent" not in out
+    assert "test runs" in out and "chat" in out, "what is still not there is still said"
+    # Kept under its goal, so its history has it.
+    assert _ask(decided, "why did the plan change?", "--goal", decided.goal) == 0
+    assert "decision.record" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("question", ["who decided to keep q4?", "what was the decision", "was there any dissent", "is anything disputed?"])
+def test_a_question_about_a_decision_is_read_as_one(decided, capsys, question):
+    assert _ask(decided, question) == 0
+    out = capsys.readouterr().out
+    assert "reading this as: what was decided" in out and "keep q3 and q4" in out and "goal.progress" not in out
+
+
 def test_a_question_no_rule_matches_says_so(world, capsys):
     assert _ask(world, "pizza toppings?") == 0
     out = capsys.readouterr().out

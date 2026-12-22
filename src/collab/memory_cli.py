@@ -8,7 +8,7 @@ answer, it SELECTS one. It picks an intent from the question's words and says
 which on its first line («reading this as: what is blocked»); when no rule
 matches it says so and shows the rows that mention the question's words,
 rather than answering something adjacent. What it cannot know it says it
-cannot: decisions and dissent (no such kinds yet), test runs and reasoning
+cannot: test runs and reasoning
 turns (not rows), anything said in chat.
 
 ASKING IS A READ. No outbox, no operation, no cursor: the inbox's read
@@ -51,6 +51,7 @@ VISIT_FILE = "memory_visit.json"
 #: the goal blocked?» is about what is blocked, not about plan changes; and
 #: «shown» is not «own». A stem ends in «*»; anything else must be the word.
 INTENTS = (
+    ("decided", ("decid*", "decision*", "dissent*", "disput*"), "what was decided, and who disagreed"),
     ("blocked", ("block*", "stuck", "wait*", "paus*"), "what is blocked or paused"),
     ("done", ("verif*", "done", "report*", "finish*", "complet*"), "what was reported and verified"),
     ("holders", ("who", "hold*", "assign*", "own", "owns", "owner*", "handoff*", "hand*"),
@@ -60,8 +61,10 @@ INTENTS = (
     ("changes", ("why", "chang*", "revis*", "revers*", "plan*"), "why the plan changed"),
 )
 
-CANNOT = ("rows only: decisions and dissent, test runs, reasoning turns and chat are not in "
-          "the timeline")
+CANNOT = "rows only: test runs, reasoning turns and chat are not in the timeline"
+
+#: Rows of a dispute and of what was decided about it.
+DECIDED = ("dispute.open", "decision.record", "decision.reopen", "dispute.expired")
 
 
 def add_parser(sub: Any, add_session_flag: Any, func: Any) -> None:
@@ -168,7 +171,12 @@ def _words(question: str) -> list[str]:
 
 def select(intent: str, rows: list[dict[str, Any]], question: str) -> list[dict[str, Any]]:
     if intent == "changes":
-        return [r for r in rows if r["kind"] == "goal.revise"]
+        # A plan changes by a revision, and by a decision about one: the revision that was
+        # refused as going round in circles has its reason there and nowhere else.
+        return [r for r in rows if r["kind"] == "goal.revise" or r["kind"] in DECIDED]
+    if intent == "decided":
+        return [r for r in rows if r["kind"] in DECIDED
+                or (r["kind"] == "goal.revise" and r["detail"].get("result") == "dispute")]
     if intent == "blocked":
         return [r for r in rows if (r["kind"] == "goal.progress"
                                     and r["detail"].get("stage") == "blocked")
@@ -206,6 +214,9 @@ def line(row: dict[str, Any], names: dict[str, str]) -> str:
     for key in ("dispute", "question", "chosen", "objective", "title", "reason", "note"):
         if d.get(key):
             bits.append(f"{key}: {d[key]}")
+    for key, said in (("dissent", who), ("evidence", str)):
+        if isinstance(d.get(key), list) and d[key]:
+            bits.append(f"{key} " + ", ".join(str(said(one)) for one in d[key][:16] if isinstance(one, str)))
     if d.get("notice"):
         bits.append("(the log went quiet after this)")
     rev = f" r{row['revision']}" if row.get("revision") else ""
