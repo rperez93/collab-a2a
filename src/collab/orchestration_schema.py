@@ -815,7 +815,10 @@ TRACE_ENVELOPE = frozenset({"v", "ts", "proc", "pid", "inst", "build", "mach", "
 TRACE_NAMED = ("op", "parent", "attempt", "stage", "dur_ms", "trigger", "reason", "outcome", "who")
 TRACE_EXTRA = frozenset({
     "seq", "hub_seq", "child", "wait", "error_class", "retry_in_ms", "quota_age_s", "used_pct",
-    "evidence", "verification", "of", "issuer", "elapsed_since_intent_ms", "profile", "kind", "phase"})
+    "evidence", "verification", "of", "issuer", "elapsed_since_intent_ms", "profile", "kind", "phase",
+    # R3.1: how many milliseconds after it was due a review pass began – a
+    # number, so that a pass delayed by a slow beat does not look punctual.
+    "late_ms"})
 TRACE_FIELDS = TRACE_ENVELOPE | frozenset(TRACE_NAMED) | TRACE_EXTRA
 WAIT_CLASSES = ("quota_reset", "clarification", "approval", "provider", "dependency", "tunnel")
 
@@ -834,9 +837,12 @@ TRACE_EVENTS = frozenset({
     # G7.7, goal delivery and a refined request (`client/goal_trace.py`): a goal
     # refused at typing, a goal held rather than typed again, and the three
     # steps of a request's refinement.
-    "goal.refused", "goal.held", "intake.asked", "intake.answered", "intake.ready"})
+    "goal.refused", "goal.held", "intake.asked", "intake.answered", "intake.ready",
+    # R3.1: one record per review pass – how late it began and whether its
+    # view was complete. Never what it found: a finding is an operation.
+    "review.pass"})
 TRACE_STAGES = frozenset({"schedule", "transport", "launch", "goal", "thread", "intent", "op",
-                          "intake"})
+                          "intake", "review"})
 #: Why a scheduling decision went the way it did, as classes — never the reasoning.
 TRACE_REASON_FACTORS = frozenset({"capacity_ok", "stale_quota", "no_capacity", "skill_missing",
                                   "skill", "profile"})
