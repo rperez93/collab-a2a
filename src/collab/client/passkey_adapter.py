@@ -245,7 +245,7 @@ class ApprovalTransport:
                         raw.extend(chunk)
                 self.check()  # No stale response may mutate approval/receipt state.
                 if self._term is not None:      # the host accepted the bearer: its term counts now
-                    host_term.remember(getattr(self.profile, "dir", None), self._term)
+                    host_term.remember(getattr(self.profile, "dir", None), self._term, self.base)
                     self._term = None
                 result = strict_json(bytes(raw), depth=18, nodes=4096)
                 if type(result) is not dict or type(result.get("api_version")) is not int or result["api_version"] != 1:

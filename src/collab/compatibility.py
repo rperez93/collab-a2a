@@ -117,7 +117,8 @@ class HostProof:
         return 'stale' if self.term < self.known else ''
 
 
-async def check_host(client, base_url: str, session: str = "", known_term: int = 0) -> int | None:
+async def check_host(client, base_url: str, session: str = "", known_term: int = 0,
+                     stale_said: str = STALE_HOST) -> int | None:
     """Bounded public preflight before a daemon exposes its authenticated client.
 
     No bearer is submitted, and redirects cannot silently move the proof to
@@ -131,7 +132,8 @@ async def check_host(client, base_url: str, session: str = "", known_term: int =
     proceed, and one that did not answer may not (`named_session`).
 
     `known_term` is the term remembered for the session (`host_term.known`): a
-    host answering under a lower one has been replaced and is refused (H6.1).
+    host answering under a lower one has been replaced and is refused (H6.1),
+    in the words of `stale_said` (`host_term.said`, which names the file).
     Returns the term the host named, for the caller to `host_term.remember`
     ONCE THE HOST HAS ACCEPTED ITS TOKEN, or None.
     """
@@ -176,7 +178,7 @@ async def check_host(client, base_url: str, session: str = "", known_term: int =
                 break
         if proof.fault:
             from .client.hub_client import WRONG_SESSION
-            raise RuntimeError({'wrong': WRONG_SESSION, 'stale': STALE_HOST}.get(proof.fault, SESSION_UNPROVEN))
+            raise RuntimeError({'wrong': WRONG_SESSION, 'stale': stale_said}.get(proof.fault, SESSION_UNPROVEN))
         return proof.term
     return await asyncio.wait_for(read(), timeout=15)
 

@@ -41,8 +41,7 @@ class Host(StandIn):
         else:
             status, body = self.answer
         with conn:
-            conn.settimeout(5)
-            self.raw.append(conn.recv(65536))
+            self.raw.append(self.whole(conn))
             out = json.dumps(body).encode()
             conn.sendall(b"HTTP/1.1 %d X\r\nContent-Type: application/json\r\nContent-Length: %d\r\n"
                          b"Connection: close\r\n\r\n" % (status, len(out)) + out)
@@ -75,7 +74,7 @@ def test_no_reader_sends_a_bearer_to_a_host_of_a_lower_term(tmp_path, host):
     with _client(profile) as client, pytest.raises(H.StaleHost, match="former host"):
         client.snapshot()
     outcome = operations.submit(profile, _op("5"))
-    assert outcome["state"] == "queued" and outcome["detail"] == STALE_HOST, outcome
+    assert outcome["state"] == "queued" and outcome["detail"] == host_term.said(profile.dir), outcome
     row = operations.Outbox(profile.dir).get(_op("5")["op_id"])
     assert row["state"] == "queued" and not int(row.get("attempts") or 0), row
     with pytest.raises(light_http.LightError, match="former host"):
@@ -250,7 +249,7 @@ def test_a_former_host_is_not_given_the_proof_of_a_returning_guest(tmp_path, hos
     profile = _profile(tmp_path, former.url)
     profile.save()
     host_term.remember(profile.dir, 5)
-    with pytest.raises(H.HubError, match="former host.*nothing was joined"):
+    with pytest.raises(H.HubError, match="nothing was joined.*former host.*host-term.json"):
         onboard.join_session(f"{former.url}/#inv_{'k' * 24}", name="ann", start_daemon=False)
     assert former.leaked() == [] and not any(b"/join " in r for r in former.raw), former.raw
     former.identity_body["term"] = 5
@@ -273,3 +272,36 @@ def test_a_session_id_that_is_a_path_is_never_looked_up(tmp_path, host, monkeypa
     with pytest.raises(H.HubError):
         onboard.join_session(f"{liar.url}/#inv_{'k' * 24}", name="ann", start_daemon=False)
     assert asked == [] and liar.leaked() == [], (asked, liar.leaked())
+
+
+def test_a_participant_locked_out_by_a_lie_is_told_where_it_came_from_and_can_undo_it(tmp_path, host):
+    """A host that accepts any token and claims a huge term is believed over the real hub from
+    then on, and nothing said why or what to do (R7C-16). It cannot be prevented until a hub can
+    prove itself; it is said, with the file, and deleting the file is the way back in."""
+    liar, real = host(term=2**31 - 1), host(term=1)
+    profile = _profile(tmp_path, liar.url)
+    with _client(profile) as client:
+        client.snapshot()
+    profile.url = real.url
+    with _client(profile) as client, pytest.raises(H.StaleHost) as caught:
+        client.snapshot()
+    said, path = str(caught.value), profile.dir / host_term.FILE
+    assert str(path) in said and liar.url in said and str(2**31 - 1) in said, said
+    assert "delete that file" in said and "fresh link" in said and TOKEN not in said, said
+    outcome = operations.submit(profile, _op("9"))
+    assert outcome["state"] == "queued" and str(path) in outcome["detail"], outcome
+    path.unlink()
+    with _client(profile) as client:
+        client.snapshot()
+    assert host_term.known(profile.dir) == 1
+
+
+def test_what_a_host_put_in_the_file_is_printed_clean_and_an_old_file_still_reads(tmp_path):
+    path = tmp_path / host_term.FILE
+    path.write_text(json.dumps({"term": 4}))                    # written before it kept an address
+    assert "term 4 from a host, which had accepted" in host_term.said(tmp_path)
+    path.write_text(json.dumps({"term": 4, "at": 1e300, "url": "http://h/\x1b[2J" + "x" * 900}))
+    said = host_term.said(tmp_path)
+    assert "\x1b" not in said and len(said) < 900, said
+    path.unlink()
+    assert host_term.said(tmp_path) == STALE_HOST == host_term.said(None)

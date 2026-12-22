@@ -139,9 +139,9 @@ class StaleHost(WrongSession):
     host the session has moved away from. Handled as `WrongSession` is – no
     bearer goes to it, and a queued operation waits for the current host."""
 
-    def __init__(self) -> None:
-        from ..compatibility import STALE_HOST
-        super().__init__(STALE_HOST)
+    def __init__(self, state_dir: Path | str | None = None) -> None:
+        from . import host_term
+        super().__init__(host_term.said(state_dir))
 
 
 class NotAuthority(HubError):
@@ -300,14 +300,15 @@ class HubClient:
         from . import host_term
         proof = self._ask_host(host_term.known(self.state_dir))
         if proof.fault:
-            raise {"wrong": WrongSession, "stale": StaleHost}.get(proof.fault, SessionUnproven)()
+            raise (WrongSession() if proof.fault == "wrong" else
+                   StaleHost(self.state_dir) if proof.fault == "stale" else SessionUnproven())
         self._term_offered, self._host_named = proof.term, bool(proof.named)
 
     def _accepted(self) -> None:
         """An authenticated answer came back good: its term may be remembered now."""
         if self._term_offered is not None:
             from . import host_term
-            host_term.remember(self.state_dir, self._term_offered)
+            host_term.remember(self.state_dir, self._term_offered, self.base_url)
             self._term_offered = None
 
     def host_session(self, known: Callable[[str], int] | None = None) -> str:

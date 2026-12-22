@@ -214,7 +214,7 @@ def get_json(profile: Any, path: str, *, params: dict[str, Any] | None = None, m
                   timeout=timeout, deadline=until - time.monotonic())
     if term:
         from . import host_term             # after the token was accepted, never before
-        host_term.remember(getattr(profile, "dir", None), term)
+        host_term.remember(getattr(profile, "dir", None), term, str(getattr(profile, "url", "") or ""))
     return answer
 
 
@@ -224,10 +224,9 @@ def check(profile: Any, *, timeout: float = 5.0, deadline: float = 15.0) -> int 
     `HubClient.host_session`: `/identity`, else `/health`; a hub SHOWN to name
     no session proceeds, one that did not answer does not (R6-6). A mismatch
     raises `LightError` with `WRONG_SESSION` and never names the other session;
-    a former host of this session, with `STALE_HOST` (H6.1). Returns the term
+    a former host of this session, with `host_term.said` (H6.1). Returns the term
     the host named, if it did."""
-    from ..compatibility import (SESSION_ROUTES, SESSION_UNPROVEN, STALE_HOST, HostProof,
-                                 incompatibility)
+    from ..compatibility import (SESSION_ROUTES, SESSION_UNPROVEN, HostProof, incompatibility)
     from . import host_term
     from .hub_client import WRONG_SESSION
     from ..protocol import EXT_PREFIX
@@ -251,8 +250,10 @@ def check(profile: Any, *, timeout: float = 5.0, deadline: float = 15.0) -> int 
             status, answer = exc.status, None
         if proof.take(status, answer):
             break
+    if proof.fault == "stale":
+        raise LightError(host_term.said(getattr(profile, "dir", None)))
     if proof.fault:
-        raise LightError({"wrong": WRONG_SESSION, "stale": STALE_HOST}.get(proof.fault, SESSION_UNPROVEN))
+        raise LightError(WRONG_SESSION if proof.fault == "wrong" else SESSION_UNPROVEN)
     return proof.term
 
 

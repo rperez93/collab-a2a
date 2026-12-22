@@ -59,23 +59,33 @@ class StandIn:
                 return
             threading.Thread(target=self._one, args=(conn,), daemon=True).start()
 
+    @staticmethod
+    def whole(conn) -> bytes:
+        """One request, body and all: the body often comes in a packet of its own, and a
+        token in it would be missed – or missing, for a test that expects one."""
+        conn.settimeout(5)
+        data = b""
+        while b"\r\n\r\n" not in data:
+            chunk = conn.recv(65536)
+            if not chunk:
+                return data
+            data += chunk
+        head, _, rest = data.partition(b"\r\n\r\n")
+        length = 0
+        for line in head.split(b"\r\n"):
+            if line.lower().startswith(b"content-length:"):
+                length = int(line.split(b":")[1])
+        while len(rest) < length and (chunk := conn.recv(65536)):
+            rest += chunk
+        return head + b"\r\n\r\n" + rest
+
     def _one(self, conn):
         with conn:
-            conn.settimeout(5)
-            data = b""
-            while b"\r\n\r\n" not in data:
-                chunk = conn.recv(65536)
-                if not chunk:
-                    return
-                data += chunk
-            head, _, rest = data.partition(b"\r\n\r\n")
-            length = 0
-            for line in head.split(b"\r\n"):
-                if line.lower().startswith(b"content-length:"):
-                    length = int(line.split(b":")[1])
-            while len(rest) < length:
-                rest += conn.recv(65536)
-            self.raw.append(head + b"\r\n\r\n" + rest)
+            data = self.whole(conn)
+            if not data:
+                return
+            head = data.partition(b"\r\n\r\n")[0]
+            self.raw.append(data)
             path = head.split(b" ")[1].split(b"?")[0].decode()
             status, body = (200, {"api_version": 1}) if self.served else (401, {"detail": "invalid or revoked token"})
             if path.endswith("/compatibility"):
@@ -327,7 +337,7 @@ class Mute(StandIn):
         if not any(p in first.split(b"\r\n")[0] for p in (b"/identity", b"/health")):
             return super()._one(conn)
         with conn:
-            self.raw.append(conn.recv(65536))
+            self.raw.append(self.whole(conn))
             if self.how == "reset":
                 conn.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
             elif self.how == "silent":
@@ -634,7 +644,7 @@ class TakenByAProgram(StandIn):
             return super()._one(conn)
         with conn:
             conn.settimeout(5)
-            self.raw.append(conn.recv(65536))
+            self.raw.append(self.whole(conn))
             status, body = self.how
             conn.sendall(b"HTTP/1.1 %d X\r\nContent-Type: application/json\r\nContent-Length: %d\r\n"
                          b"Connection: close\r\n\r\n" % (status, len(body)) + body)
@@ -669,7 +679,7 @@ def test_a_404_by_another_sessions_hub_settles_nothing(tmp_path):
                 return super()._one(conn)
             self.identity = self.health = OTHER
             with conn:
-                self.raw.append(conn.recv(65536))
+                self.raw.append(self.whole(conn))
                 conn.sendall(b"HTTP/1.1 404 X\r\nContent-Length: 22\r\nConnection: close\r\n\r\n"
                              b'{"detail":"Not Found"}')
     hub = Moved(b"/ops")
@@ -690,7 +700,7 @@ def test_a_404_by_an_older_hub_is_final_and_by_a_program_that_replaced_it_is_not
                 first = conn.recv(65536, socket.MSG_PEEK).split(b"\r\n")[0]
                 if not replaced and self.after in first:
                     with conn:
-                        self.raw.append(conn.recv(65536))
+                        self.raw.append(self.whole(conn))
                         conn.sendall(b"HTTP/1.1 404 X\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}")
                     return None
                 return super()._one(conn)
@@ -712,7 +722,7 @@ def test_a_refusal_by_this_sessions_own_hub_is_final(tmp_path, old_port, how, wo
             if b"/ops" not in first:
                 return super()._one(conn)
             with conn:
-                self.raw.append(conn.recv(65536))
+                self.raw.append(self.whole(conn))
                 conn.sendall(b"HTTP/1.1 %d X\r\nContent-Length: %d\r\nConnection: close\r\n\r\n"
                              % (how[0], len(how[1])) + how[1])
     hub = Refusing(identity=MINE, health=MINE)

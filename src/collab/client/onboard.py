@@ -205,10 +205,16 @@ def _resume_proof(client: HubClient, name: str, *addresses: str) -> str:
     try:
         # Only a session we hold a token for is looked up: the id is the
         # host's word, and `session_dir` would make a path of whatever it said.
-        return saved.get(client.host_session(
-            lambda session: host_term.known(session_dir(session)) if session in saved else 0), "")
+        where: list = []
+
+        def known(session: str) -> int:
+            if session not in saved:
+                return 0
+            where.append(session_dir(session))
+            return host_term.known(where[-1])
+        return saved.get(client.host_session(known), "")
     except StaleHost as exc:
-        raise HubError(f"{exc}; nothing was joined – ask for a fresh link") from exc
+        raise HubError(f"nothing was joined: {host_term.said(where[-1] if where else None)}") from exc
     except WrongSession as exc:
         raise HubError("the host did not say which session it answers for, so the saved proof "
                        f"that you are {name!r} was not sent; nothing was joined – try again") from exc
