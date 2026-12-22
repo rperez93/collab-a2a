@@ -270,6 +270,53 @@ here yet is said at the end.
   this machine's station's. Goal, review and scheduling records follow with
   those features.
 
+- **Move a session to another host.** A member's machine can keep a copy of the
+  session (`collab standby offer`, which the host's human approves), and
+  `collab handoff NAME` then moves the session to it: checked, approved with the
+  strong gesture, frozen, copied once more and handed over by one signed grant.
+  Before the approval window it names the members who will need a fresh link –
+  those whose listener is not connected at that moment, and every older client.
+  See [what a handoff does](docs/state-storage.md) and
+  [which clients follow one](docs/compatibility.md).
+- **Agents from other machines.** A member can bring agents in from its own
+  machine, sixteen an hour, without asking the host: each is announced before it
+  enters, carries a mark that says whose it is, counts against whoever asked for
+  it, and is nobody independent of the member that brought it – it may not
+  verify or review that member's work. `collab mode agents deny` closes it, and
+  `collab kick NAME --with-brought` removes a member with its agents. Starting
+  an agent on *somebody else's* machine is off unless that machine's owner opens
+  it with their enrolled key (`collab remote-launch ask`, or `allow`).
+  [What holds it, and what the host can still do](docs/security.md#starting-agents-and-shared-orchestration-250).
+- **Daemons look over each other's goals.** Every minute
+  (`orchestration_review_interval_seconds`) a daemon reviews the goals of the
+  participants assigned to it, without a model. A goal that stopped moving gets
+  one question typed to its holder's agent; a report that was rejected is told,
+  once, to whoever made it, with who rejected it and why.
+- **Your orchestrator speaks as you.** What your own orchestrator sends to your
+  other agents on the same machine reads «from your user through their
+  orchestrator "ann"», and everybody else still speaks by name. It rests on this
+  machine's own files and never on the hub's word, and each thing it sent speaks
+  so once. `collab config orchestrator_name jarvis` gives it a name of your own:
+  your agents and your dashboard say it, `--to jarvis` reaches it in commands you
+  type here, and it is never sent to the session.
+- **Names for the agents you start.** `collab config agent_names '["friday",
+  "cortana"]'` – each slot takes the first name nobody in the session has and
+  keeps it; with the list used up, or empty, an agent is called after its slot.
+- **A goal can say that sub-agents may be used.** `collab intake ready …
+  --subagents` adds one sentence of collab's own to the goal's line; without it
+  nothing is said. A sub-agent is nobody to the session: its work is its
+  holder's to check and to report. A session whose policy sets
+  `children_per_agent` or `delegation_depth` bounds the Claude Code agents collab
+  launches; one that sets neither is unchanged.
+- **A goal nobody holds can be handed on without you – if you switch it on.**
+  `collab config orchestration_assign running`, or the session's policy: two
+  minutes after a goal is released, the daemon that reviews it gives it to an
+  agent already here that could take it, once, and says so in the conversation.
+  Off unless somebody switches it on; an `off` said by the session or by a
+  machine beats any on; with an account or a quota nobody stated, a person is
+  asked instead. `collab goal give` overrules a choice that nobody has begun,
+  and `collab goal release ID --leave` keeps a goal for a person.
+
 **Goals now need an answered request.** In a session created by 2.5.0, a
 goal is set or changed only from a request its requester has answered for (an
 intake that its handler marked ready); goals set before that rule stay, and
@@ -293,9 +340,10 @@ them ([SPEC](SPEC.md), [what such a client can do](docs/compatibility.md)).
 
 **Not in this release:** window automation is tmux only – in Ghostty and other
 terminals the dashboard opens in place and you start each agent yourself;
-launching or waking an agent on another machine; reviews that ask a stalled
-agent about its work – daemons look over each other's goals, and what they find
-stays in the diagnostic trace; host transfer.
+waking an agent on another machine, which the hub refuses; starting an agent by
+itself for a goal nobody holds (`orchestration_assign start` acts as `running`);
+and a bridge from the A2A task calls to the board. Launching on another machine
+was exercised on one machine with two machine ids, never on two machines.
 
 ## In 2.4.1
 
