@@ -9,43 +9,12 @@ from __future__ import annotations
 import json
 from types import SimpleNamespace
 
-import pytest
-
 from collab import goal_cli, intake_cli
-from collab.client import daemon as d, goal_delivery, intake, panels
+from collab.client import goal_delivery, intake, panels
 from collab.client.hub_client import HubClient, HubError, OpRefused
 from collab.protocol import Envelope
 from collab.server.policy import DEFAULT_SESSION_POLICY
 from test_a_request_asks_one_question_and_wakes_nobody_while_it_waits import here_only, team  # noqa: F401
-
-
-@pytest.fixture(autouse=True)
-def wired(monkeypatch):
-    """THE LINES FOR client/daemon.py, until they are in it: before a pending goal is typed,
-    `Waits.why(row)`; and `look_again()` for each event about a goal."""
-    if hasattr(d.Daemon, "_goal_waits"):
-        return
-    held, pending = {}, goal_delivery.Deliveries.pending
-    deliver, note = d.Daemon._maybe_deliver_goal, d.Daemon._note_goal
-
-    def of(daemon):
-        return daemon.__dict__.setdefault("_waits_here", goal_delivery.Waits(daemon.profile))
-
-    async def maybe_deliver(daemon):
-        box = goal_delivery.Deliveries(daemon.profile.dir)
-        if box.path.exists():
-            rows = await d.asyncio.to_thread(pending, box)
-            held[str(box.path)] = {(r["goal_id"], r["revision"]) for r in rows if await d.asyncio.to_thread(of(daemon).why, r)}
-        return await deliver(daemon)
-
-    def noted(daemon, env, outcome=None):
-        if env.kind == "op":
-            of(daemon).look_again()
-        return note(daemon, env, outcome)
-    monkeypatch.setattr(goal_delivery.Deliveries, "pending", lambda box: [
-        r for r in pending(box) if (r["goal_id"], r["revision"]) not in held.get(str(box.path), ())])
-    monkeypatch.setattr(d.Daemon, "_maybe_deliver_goal", maybe_deliver)
-    monkeypatch.setattr(d.Daemon, "_note_goal", noted)
 
 
 def goal(team, to, objective, *after, capsys=None):  # noqa: F811

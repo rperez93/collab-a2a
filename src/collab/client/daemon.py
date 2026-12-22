@@ -682,6 +682,9 @@ class Daemon:
         """
         if env.kind != KIND_OP or not isinstance(env.body, dict):
             return
+        op = env.body.get("op")
+        if self._goal_waits is not None and isinstance(op, dict) and str(op.get("kind", "")).startswith("goal."):
+            self._goal_waits.look_again()   # it may be what a held goal waited for
         try:
             loop = asyncio.get_running_loop()
         except RuntimeError:
@@ -887,6 +890,13 @@ class Daemon:
         return functools.partial(send, self.profile, str(body.get("goal_id") or ""),
                                  int(body.get("revision") or 1))
 
+    #: Which of this agent's goals the hub HOLDS, and why (R3.12, `goal_delivery.Waits`). Made when first asked;
+    #: class-level for `__new__` tests.
+    _goal_waits: Any = None
+    #: A look at the hub slower than this is the last of its beat. This runs on the heartbeat, and each held goal
+    #: asks: against a hub that does not answer, eight of them would hold it for eight timeouts.
+    SLOW_LOOK = 2.0
+
     async def _maybe_deliver_goal(self) -> bool:
         """Type the oldest pending goal into the bound thread. True if begun.
 
@@ -917,9 +927,24 @@ class Daemon:
         rows = await asyncio.to_thread(box.pending)
         row = None
         fetched = 0
+        slow = False
         for candidate in rows:
             if json.loads(candidate["brief"]).get("unbound"):
                 continue                    # noted since the settling above: next beat
+            # HELD BY THE HUB (R3.12): it waits for another goal, and those behind it
+            # do not wait for it. Asked for such a goal only: any other costs nothing.
+            if json.loads(candidate["brief"]).get("waits"):
+                if slow:
+                    continue
+                if self._goal_waits is None:
+                    from .goal_delivery import Waits
+                    self._goal_waits = Waits(self.profile)
+                began = time.monotonic()
+                why = await asyncio.to_thread(self._goal_waits.why, candidate)
+                slow = time.monotonic() - began > self.SLOW_LOOK
+                if why:
+                    self._wake_note = why
+                    continue
             # A REVISE NOTED WITHOUT ITS WHOLE BRIEF (review C7): read the
             # goal record now. Superseded or not held here meanwhile → it is
             # cancelled there, and the next row is looked at.

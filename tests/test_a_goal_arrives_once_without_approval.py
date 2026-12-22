@@ -7,10 +7,13 @@ and a real delivery store.
 """
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import subprocess
 import sys
+import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -464,6 +467,44 @@ def test_a_policy_refusal_is_reported_with_its_own_reason(profile, monkeypatch):
 
 #: What the hub's goal record says while this agent holds g_1.
 HELD_HERE = {"holder": "p_ann", "assignment": {"generation": 1, "assignee": "p_ann", "state": "active"}}
+
+
+@pytest.mark.asyncio
+async def test_a_goal_that_the_hub_holds_is_not_typed_and_holds_up_nothing(daemon, monkeypatch):
+    """The hub held it, and its holder's daemon did not ask: it was typed at once. And with a hub that does not
+    answer, each held goal cost the heartbeat a timeout of its own, one after another."""
+    asked, answers = [], {}
+
+    class Waits:
+        def __init__(self, profile):
+            pass
+
+        def look_again(self):
+            asked.append("again")
+
+        def why(self, row):
+            asked.append(row["goal_id"])
+            if answers.get("slow"):
+                time.sleep(0.05)
+            return answers.get(row["goal_id"], "")
+    monkeypatch.setattr(goal_delivery, "Waits", Waits)
+    monkeypatch.setattr(type(daemon), "SLOW_LOOK", 0.03)
+    for n in range(1, 5):
+        await _noted(daemon, _goal(daemon, goal_id=f"g_{n}", seq=10 + n))
+    box = goal_delivery.Deliveries(daemon.profile.dir)
+    for n in (1, 2, 3):
+        box.waits(f"g_{n}", 1, [{"goal": "g_0", "why": "holder_busy"}])
+    answers.update({f"g_{n}": f"goal g_{n} waits" for n in (1, 2, 3)}, slow=True)
+    assert await _turn(daemon) and "goal g_4 " in daemon.typed[0], "one that waits for nothing goes"
+    assert asked == ["g_1"], "a hub that is slow is asked once a beat"
+    answers["slow"] = False
+    assert not await _turn(daemon) and asked == ["g_1"] + ["g_1", "g_2", "g_3"] and daemon._wake_note == "goal g_3 waits"
+    daemon._note_goal(SimpleNamespace(kind=KIND_OP, seq=0, body={"op": "goal.x"}))
+    assert "again" not in asked
+    await _noted(daemon, _goal(daemon, goal_id="g_1", seq=11))
+    assert asked[-1] == "again", "whatever happened to a goal may be what another waited for"
+    answers.pop("g_2")
+    assert await _turn(daemon) and "goal g_2 " in daemon.typed[1] and len(daemon.typed) == 2
 
 
 def _revise(daemon, *, revision=2, body=None, target=None, seq=20):
