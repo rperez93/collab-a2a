@@ -436,6 +436,32 @@ def test_a_thread_is_keyed_by_its_first_message_when_only_its_tail_is_held(tmp_p
     assert [(f.condition, f.evidence_revision) for f in found] == [("debate_exchanges", 1)]
 
 
+def test_a_pass_that_left_threads_unread_is_not_when_anybody_was_reviewed(tmp_path):
+    wiring, snapshot = _wiring(tmp_path, *TWO)
+    for n in range(300):
+        wiring.note(_say(n + 1, "p_bob", "done", thread=f"t{n}"))
+    passes = 0
+    while wiring.reviewed_at is None:
+        assert not wiring.run(snapshot, live=True, now=60.0 + passes, wall=1000.0).incomplete
+        passes += 1
+        assert wiring.figures(60.0, 1000.0, 0)["complete"] is (wiring._left == 0), wiring._left
+    assert passes == 300 // review_wiring.THREADS_A_PASS and wiring._left == 0
+
+
+def test_a_thread_waits_its_turn_however_many_others_move(tmp_path):
+    """Newest first, somebody who kept posting kept it from ever being read."""
+    wiring, snapshot = _wiring(tmp_path, *TWO)
+    seq = 1
+    wiring.note(_say(seq, "p_bob", "is anybody there?", thread="old", at=1000.0))
+    for n in range(4):
+        for k in range(review_wiring.THREADS_A_PASS * 2):
+            seq += 1
+            wiring.note(_say(seq, "p_bob", "done", thread=f"loud{k}", at=1000.0))
+        wiring.run(snapshot, live=True, now=60.0 + n, wall=1000.0)
+        assert wiring._threads["old"].read_to == 1
+    assert wiring._left, "there were always more than a pass reads"
+
+
 def test_a_private_thread_is_never_named_to_the_session(tmp_path):
     wiring, _ = _wiring(tmp_path, *THREE)
     wiring.note(_say(1, "p_bob", "between us?", to_id="p_ann", to="ann"))

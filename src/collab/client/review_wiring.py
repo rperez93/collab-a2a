@@ -51,7 +51,7 @@ RETRY_SECONDS = 6.0
 
 #: Thread messages: this many a thread, which is what `debate.scan` reads.
 MESSAGES_A_THREAD = debate.WINDOW
-#: Threads looked at in one pass, and messages in them, what moved first. The
+#: Threads looked at in one pass, and messages in them, what waited longest first. The
 #: others wait for the next, which then comes in seconds. Set against the 20 ms
 #: of CPU a pass may take: reading a message for pointers is 9 µs here, twice
 #: that with every core busy, and the first pass after a start, with fifty full
@@ -83,6 +83,7 @@ class _Thread:
     cited: dict = field(default_factory=dict)
     moved: int = 0
     read_to: int = 0                # the newest message a complete pass has read
+    unread: int = 0                 # the oldest one it has not; 0 for none
     looked: bool = False            # and nothing more can come of it as it is
 
 
@@ -124,6 +125,7 @@ class ReviewWiring:
         #: saw everything, by the hub's: only that one is a review of anybody.
         self.began: float | None = None
         self.reviewed_at: float | None = None
+        self.whole = False
         self.coverage: dict[str, str] = {}
         #: For the follow-ups: everybody, with whoever is known to have been
         #: removed, and the threads the last pass read, by subject.
@@ -222,7 +224,7 @@ class ReviewWiring:
             if len(kept.messages) == kept.messages.maxlen:
                 self._chars -= self._forget(kept, kept.messages[0])
             kept.messages.append(message)
-            kept.looked = False
+            kept.looked, kept.unread = False, kept.unread or message["seq"]
             self._chars += size
             self._threads.move_to_end(label)
             while len(self._threads) > MAX_THREADS or (self._chars > MAX_CHARS
@@ -393,8 +395,12 @@ class ReviewWiring:
                 # was somebody else's to look at may be ours now.
                 for thread in self._threads.values():
                     thread.looked, thread.read_to = False, 0
+                    thread.unread = thread.messages[0]["seq"]
             waiting = [(label, t) for label, t in reversed(self._threads.items()) if not t.looked]
-            waiting.sort(key=lambda one: one[1].read_to == one[1].messages[-1]["seq"])
+            # THE ONE THAT HAS WAITED LONGEST FIRST. The latest first, somebody who
+            # kept posting in many threads kept the older ones from ever being
+            # read (review R10C-5). Those with nothing unread come after.
+            waiting.sort(key=lambda one: one[1].unread or float("inf"))
             due, messages = [], 0
             for label, thread in waiting:
                 messages += len(thread.messages)
@@ -437,11 +443,16 @@ class ReviewWiring:
                         continue
                     last = view.threads[label][-1]
                     thread.read_to = last["seq"]
+                    # What came while the pass ran is unread, and nothing before it.
+                    thread.unread = 0 if thread.messages[-1]["seq"] == last["seq"] else last["seq"] + 1
                     thread.looked = (thread.messages[-1]["seq"] == last["seq"] and
                                      at - (debate._when(last) or 0.0) >= debate.UNANSWERED_AFTER)
         self.looked = frozenset(review_loop.thread_subject(label) for label in looked)
         self.last, self.passes, self.began = found, self.passes + 1, here
-        if not found.incomplete:
+        # REVIEWED IS ALL OF IT: a pass that left threads for the next one raised
+        # what it saw, and is not when anybody was last reviewed.
+        self.whole = not found.incomplete and not self._left
+        if self.whole:
             self.reviewed_at = at
         self.cpu = time.thread_time() - spent
         return found
@@ -452,7 +463,7 @@ class ReviewWiring:
         `now` monotonic, `wall` this machine's time at that moment."""
         due, last = self.schedule.next, self.last
         return {"every": self.schedule.every, "began_at": self.began, "reviewed_at": self.reviewed_at,
-                "complete": None if last is None else not last.incomplete,
+                "complete": None if last is None else self.whole,
                 "due_at": wall + due - now if self.schedule.every else None,
                 "reviewing": dict(sorted(self.coverage.items())[:FIGURES_NAME]),
                 "found": 0 if last is None else len(last.findings), "waiting": waiting}

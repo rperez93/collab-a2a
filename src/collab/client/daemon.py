@@ -4261,7 +4261,7 @@ class Daemon:
         diagnostics.trace("review.pass", op=new_op_id(), stage="review",
                           dur_ms=int((time.monotonic() - began) * 1000),
                           late_ms=int(review.late * 1000),
-                          outcome="uncertain" if found.incomplete else "ok")
+                          outcome="ok" if review.whole else "uncertain")
 
     #: The wake command and binding the capability document last carried,
     #: or None before the first publish. Class-level for `__new__` tests.
