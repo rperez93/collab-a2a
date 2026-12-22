@@ -55,7 +55,11 @@ MOST = 1000
 
 def limit() -> int:
     """How many connections this process may have open, its descriptors asked for
-    first: the usual 1,024 (256 on a Mac) would leave few."""
+    first: the usual 1,024 (256 on a Mac) would leave few.
+
+    A tunnel started again later inherits the higher number (review R10Q-4) and is
+    left with it: it is a ceiling, not a use, and programs written in Go, as ngrok
+    is, ask theirs up to the hard limit themselves when they start."""
     try:
         import resource
     except ImportError:                         # Windows counts none
