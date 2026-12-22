@@ -900,6 +900,12 @@ class HubClient:
     def revoke(self, name: str) -> str:
         return self._request("POST", f"{EXT_PREFIX}/revoke", json={"name": name})["removed"]
 
+    def kick(self, name: str, *, with_brought: bool = False) -> dict[str, Any]:
+        """`revoke`, with the whole answer: `removed`, and of the agents that member brought in from its
+        machine (S2.6), `also_removed` and `brought_and_still_here`. A hub from before says only the first."""
+        return self._request("POST", f"{EXT_PREFIX}/revoke",
+                             json={"name": name, **({"with_brought": True} if with_brought else {})})
+
     # --- tasks ----------------------------------------------------------------
 
     def tasks(self, open_only: bool = False) -> list[dict[str, Any]]:

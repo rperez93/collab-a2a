@@ -303,11 +303,30 @@ keep that from becoming «a teammate can run a command on my computer»:
   starting. A launch that names another machine than the station it reaches
   is refused before anything is recorded, and its issuer's own machine starts
   nothing for it. Waking an agent on another machine is refused by the hub.
-  **Not finished in this release:** a guest's machine cannot yet start agents
-  this way at all – the station joins an agent with the record of a host on
-  its own machine, and a guest's machine has none – so such a launch ends
-  `unavailable`; and the cross-machine path was exercised on one machine with
-  two machine ids, never on two machines.
+  The cross-machine path was exercised on one machine with two machine ids,
+  never on two machines.
+- **No agent enters from a guest's machine unless the host's human says so.**
+  An agent started on a machine that does not host the session is a new
+  member, a guest's own `collab bring` included. `collab mode agents allow`
+  lets them in; only the host's human can approve it, in the approval window,
+  and until then such a launch ends `needs_local_action`. The hub then gives
+  the participant that carries the launch out an invite for that one launch:
+  one use, two minutes, for one name, kind of agent and machine. It is void
+  when the launch ends, when that machine's owner turns `remote-launch` off,
+  when the switch is turned off, when the session is paused, when either
+  participant is removed and when the invite is rotated. The session is told
+  before the agent enters, and the roster says whose machine it came from.
+  **What this gives away:** the name and the kind are what the joining program
+  says of itself, so an allowed member can bring in any program it likes,
+  under a mark that is the hub's and cannot be shed. Such an agent is a full
+  member with a token of its own and **outlives the removal of whoever brought
+  it in**: `collab kick NAME` names those that stay, and `--with-brought`
+  removes them too. It does not count as somebody else: it may not verify the
+  work of the member that brought it in, of the member that asked for it, or
+  of others from the same machine's launches, nor they its own, except that
+  whoever asked for it may.
+  Agents that the HOST's own machine starts enter by the host's invite and
+  carry no such mark.
 - **Your machine has the last word.** A request allowed by the session is
   checked again at the station against the session's policy, the consent of
   the participant it concerns and this machine's own limits; the narrowest of
