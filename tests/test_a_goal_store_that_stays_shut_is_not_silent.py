@@ -259,11 +259,11 @@ def test_a_stop_does_not_wait_for_a_slow_hub_to_be_asked(world, monkeypatch):
     not asked by then is asked by the next daemon, and nobody is told twice."""
     from collab.client.hub_client import HubClient
     path = goal_delivery.Deliveries(world.profile.dir).path
-    goals, asked, real, stopped_at = [], [], HubClient.goal, []
+    goals, asked, real, stopped_at, answers = [], [], HubClient.goal, [], threading.Event()
 
     def slow(self, goal_id):
         asked.append(goal_id)
-        time.sleep(5)
+        answers.wait(5)
         return real(self, goal_id)
 
     def meanwhile(daemon):
@@ -275,11 +275,14 @@ def test_a_stop_does_not_wait_for_a_slow_hub_to_be_asked(world, monkeypatch):
         until(lambda: asked, "the hub asked", 30)
         stopped_at.append(time.monotonic())
 
-    world.run(meanwhile, 90)
-    took = time.monotonic() - stopped_at[0]
+    def ended():
+        stopped_at.append(time.monotonic())
+        answers.set()                           # the thread a real process would have cut off
+
+    world.run(meanwhile, 90, ended=ended)
+    took = stopped_at[1] - stopped_at[0]
     print(f"stopped in {took:.3f} s, {len(asked)} asked")
     assert took < 4 and len(asked) == 1
-    time.sleep(6)                               # the thread cut off with a real process
     monkeypatch.setattr(HubClient, "goal", real)
     world.run(lambda daemon: until(lambda: all(_said(world, g) for g in goals), "all told", 40))
     assert [len(_said(world, g)) for g in goals] == [1] * 6
