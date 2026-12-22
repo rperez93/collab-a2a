@@ -2244,6 +2244,7 @@ def cmd_listen(args: argparse.Namespace) -> int:
                 _print_one_intake_line(profile, args.json)
                 _print_unsupported_goals(profile, args.json)
                 _print_requests_not_run(profile, args.json)
+                _print_one_question_notice(profile, args.json)
             # Recover unread backlog on startup and after each consumed page.
             # Filtering happens in SQL before LIMIT, so presence/own echoes
             # cannot hide a relevant request forever behind the first page.
@@ -2424,6 +2425,29 @@ def _print_requests_not_run(profile, as_json: bool) -> None:
         print(json.dumps({"kind": "request_notice", "local": True, "text": text})
               if as_json else text, flush=True)
         box.told(row["op_id"])
+
+
+def _print_one_question_notice(profile, as_json: bool) -> None:
+    """A reviewer's follow-up question about this agent's own work (R3.4), for
+    an agent that follows by `collab listen`.
+
+    The question is an operation event, and operation events wake nobody: a
+    stall was asked about in silence and a person told after the waits. While
+    a monitor is armed the daemon leaves the line to it, exactly as it does
+    the intake lines above, so one is never shown by both. The sentence is
+    this machine's own, built from the fixed ones (`followup_notices`): the
+    sender's words are never read. One line a pass, already marked as shown
+    when it is returned, so a crash here loses it and never repeats it.
+    """
+    try:
+        from .client.followup_notices import next_line
+        found = next_line(profile)
+    except Exception:            # a local file's fault never ends the reader
+        return
+    if found:
+        text = found[1]
+        print(json.dumps({"kind": "question_notice", "local": True, "text": text})
+              if as_json else text, flush=True)
 
 
 def _print_unsupported_goals(profile, as_json: bool) -> None:
@@ -5454,6 +5478,9 @@ WAKE_ABOUT = {
     # or unanswered: said on the wake path as well as on `collab listen`, or an
     # agent woken by keystrokes was never told.
     "request": "a request of yours was not run, or may not have been",
+    # A follow-up question from whoever reviews this agent's work (R3.4):
+    # without its own word the typed line said «messages arrived».
+    "question": "a reviewer asks about work of yours",
 }
 
 

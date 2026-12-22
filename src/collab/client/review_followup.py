@@ -151,7 +151,7 @@ class FollowUps:
             logger.warning("%s", step.text)
             from ..orchestration_schema import new_op_id
             waited = now - min(self.taken.of(finding).values(), default=now)
-            diagnostics.trace("wait", op=new_op_id(), stage="review", wait="dependency",
+            diagnostics.trace("wait", op=new_op_id(), stage="review", wait="person",
                               dur_ms=int(max(waited, 0.0) * 1000))
         return []
 

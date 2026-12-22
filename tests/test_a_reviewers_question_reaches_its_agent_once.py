@@ -230,3 +230,36 @@ def test_the_line_is_a_notice_of_its_own_kind(me, tmp_path):
     assert wake.notice_kind(line) == "question"
     waker = wake.Waker(tmp_path, "s_r", attended=lambda: False)
     assert waker.turn_prompt(None, line) == line, "wrapped as the standing reminder"
+
+
+@pytest.mark.parametrize("as_json", [False, True])
+def test_an_agent_that_follows_by_collab_listen_is_shown_the_question_once(me, capsys, as_json):
+    """With a monitor armed the daemon leaves the line to `collab listen`, so
+    until the reader printed it an agent with a monitor saw no question at
+    all. Printed by the function the loop calls: once, as a local notice of its
+    own kind under `--json`, in this machine's words, and never again."""
+    import json
+
+    from collab import cli
+
+    me.ask()
+    N.note(me.profile, me.box)
+    cli._print_one_question_notice(me.profile, as_json)
+    out = capsys.readouterr().out.strip()
+    assert out.count("\n") == 0 and "g_1" in out and HOSTILE not in out
+    if as_json:
+        said = json.loads(out)
+        assert said["kind"] == "question_notice" and said["local"] is True and "g_1" in said["text"]
+    cli._print_one_question_notice(me.profile, as_json)
+    assert capsys.readouterr().out == "", "one line for one evidence"
+    assert cli.WAKE_ABOUT["question"] == "a reviewer asks about work of yours"
+
+
+def test_a_missing_or_broken_notice_file_never_ends_the_reader(me, capsys, monkeypatch):
+    from collab import cli
+
+    (me.profile.dir / N.FILE).write_text("{not json")
+    cli._print_one_question_notice(me.profile, False)
+    monkeypatch.setattr(N, "next_line", lambda profile: 1 / 0)
+    cli._print_one_question_notice(me.profile, True)
+    assert capsys.readouterr().out == ""

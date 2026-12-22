@@ -828,7 +828,10 @@ TRACE_EXTRA = frozenset({
     # number, so that a pass delayed by a slow beat does not look punctual.
     "late_ms"})
 TRACE_FIELDS = TRACE_ENVELOPE | frozenset(TRACE_NAMED) | TRACE_EXTRA
-WAIT_CLASSES = ("quota_reset", "clarification", "approval", "provider", "dependency", "tunnel")
+#: `person`: the review's follow-up ladder has reached its last step and waits
+#: for a human (R3.4). It had been traced as `dependency`, which reads as «some
+#: other work», and a report could not tell the two apart.
+WAIT_CLASSES = ("quota_reset", "clarification", "approval", "provider", "dependency", "tunnel", "person")
 
 #: THE WORDS A TRACE MAY USE. A trace field that is not an id or a number is a
 #: CLASS, and a class is a member of a set written down here — never whatever
