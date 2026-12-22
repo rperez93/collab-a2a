@@ -791,8 +791,8 @@ an authority is what this is built without.
 
 A Claude Code agent is told and not cleared: its person may have given it work since it
 agreed. It finishes that, and runs `collab new` itself.
-Any other agent is typed to as before, and then its daemon publishes `idle` and says
-one line in the room, so the others see it happen.
+Any other agent is typed to as before, and then its daemon publishes `idle` and says in
+the room that the command was typed, and that it is not known whether it started.
 Where there is no pane to type into, it says that the agent kept its session, and puts
 the outcome in front of its own agent as an instruction instead — run `collab new`, or
 restart the session by hand.

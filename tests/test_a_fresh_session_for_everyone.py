@@ -210,7 +210,7 @@ def test_it_says_so_when_it_is_done(swarm):
     _settle(swarm)
 
     assert swarm.published and swarm.published[0]["state"] == activity.IDLE
-    assert any("started a fresh session: the room agreed to start fresh" in line
+    assert any("typed at this agent, and it is not known whether it started" in line
                for line in swarm.said)
 
 
@@ -375,7 +375,8 @@ def test_the_proposer_counts_whoever_has_just_come(swarm):
     assert swarm.applied == [] and swarm.said == [] and swarm._proposal["asked"] == {"p_alice"}
     swarm._note_fresh_session(_vote("p_alice"))
     _settle(swarm)
-    assert swarm.applied == ["clear"] and swarm.said == ["started a fresh session: the room agreed to start fresh"]
+    assert swarm.applied == ["clear"] and swarm.said == [
+        "the room agreed to start fresh: the command for it was typed at this agent, and it is not known whether it started"]
 
 
 def test_nothing_is_decided_while_the_roster_cannot_be_read(swarm):
@@ -567,6 +568,28 @@ def test_an_agent_with_no_pane_is_told_what_to_do(profile, monkeypatch):
         "the room agreed to start fresh, but this agent kept its session: collab could not type at it. It is told how to start again itself"]
 
 
+@pytest.mark.parametrize("detail, said", [("no tmux pane is armed", "kept its session"),
+                                          ("send-keys failed \u2014 tmux would not run (timed out)", "it is not known whether it started")])
+def test_an_agent_is_said_to_have_kept_its_session_only_where_that_is_known(swarm, monkeypatch, detail, said):
+    monkeypatch.setattr("collab.compaction.apply", lambda root, action, **_kw: (1, detail))
+    for env in (_proposal(), _vote("p_bob"), _vote("p_carol", seq=3)):
+        swarm._note_fresh_session(env)
+    _settle(swarm)
+    [line] = swarm.said
+    assert said in line and ("kept its session" in line) == (said == "kept its session")
+
+
+@pytest.mark.parametrize("votes, says, silent", [
+    ({"p_alice": "agree", "p_carol": "agree"}, "everybody here has agreed", "time left"),
+    ({"p_alice": "agree", "p_carol": "decline"}, "declined: nobody starts fresh", "time left"),
+    ({"p_alice": "agree"}, "time left", "settled")])
+def test_the_listing_does_not_count_down_over_a_proposal_that_is_settled(profile, monkeypatch, votes, says, silent):
+    _inbox_holds(profile, _proposal(by="p_bob"), *(_vote(who, vote=v, seq=n) for n, (who, v) in enumerate(votes.items(), 2)))
+    monkeypatch.setattr(cli, "_roster_now", lambda p: [{"id": f"p_{n}", "name": n} for n in ("bob", "alice", "carol")])
+    code, out = _cli(profile, monkeypatch, [], status=True)
+    assert code == 0 and says in out and silent not in out
+
+
 @pytest.fixture
 def claude(profile, monkeypatch):
     """bob in Claude Code, its prompt recognised and empty: every line that is tried goes in."""
@@ -596,7 +619,8 @@ def test_nothing_is_typed_into_claude_code_for_an_agreement_not_even_at_an_empty
     [line] = claude.said
     assert "starts fresh itself once it has finished what it is doing" in line and "started a fresh" not in line and "question" not in line
     told = claude._fresh_notice
-    assert "given something to do since, finish that first" in told and "`collab new`" in told
+    assert "If you have begun nothing new since you agreed or asked, run `collab new` now" in told, "the condition comes first"
+    assert told.index("begun nothing new") < told.index("collab new") and "If you have, finish that first" in told
     path = claude.waker.write_prompt(None, told)
     assert path.name.startswith("fresh-notice-") and path.read_text() == told, "not framed as the standing reminder"
 

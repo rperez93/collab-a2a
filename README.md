@@ -1433,8 +1433,8 @@ right price.
 **A Claude Code agent is told and not cleared**: its daemon types nothing for an
 agreement. The agent gets one line, finishes whatever it was given since, and runs
 `collab new` itself; the room reads that it was told. Any other agent is typed to as
-before. When it was, its daemon publishes `idle` and says one line in the room, so the
-others see it happen. Where there is no pane to type into — a Codex thread, a headless
+before. When it was, its daemon publishes `idle` and says in the room that the command
+was typed, and that it is not known whether it started. Where there is no pane to type into — a Codex thread, a headless
 recipe, no wake armed — it says that the agent kept its session, and puts the outcome
 in front of its own agent as an instruction instead: run `collab new`, or restart the
 session by hand.
