@@ -210,6 +210,8 @@ def test_a_policy_of_start_starts_nothing_where_the_machine_has_not_said_it_and_
         told = step(free, choice=NOBODY, policy=policy)
         assert short(told) == ("human", "nobody_can", "") and "\n" not in told.text
         assert ("No agent was started for it" in told.text and "`collab config orchestration_assign start`" in told.text) == withheld
+        # BEFORE WHO COULD NOT, up to eight of them with their reasons: behind those it was past the panel's 320 characters.
+        assert not withheld or told.text.index("orchestration_assign start") < told.text.index("Could not: ")
 
 
 def test_whoever_let_it_go_is_passed_over_and_one_with_a_figure_missing_comes_after_everybody_known():

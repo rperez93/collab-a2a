@@ -316,7 +316,7 @@ def next_step(finding: Finding, issue: Mapping[str, Any] | None, *, me: str, peo
             could = [r.id for r in choice.ranked if r.id != about.holder and _ID.match(r.id)][:NAMED] if choice else []
             withheld = START_WITHHELD if why == "nobody_can" and policy.get("start_withheld") is True else ""
             reason = WHY[why][0].upper() + WHY[why][1:] + (f". Could take it: {', '.join(could)}" if could else "")
-            return Step(HUMAN, why, text=_say(HUMAN, finding, reason=reason + (f". Could not: {who}" if who else "") + withheld))
+            return Step(HUMAN, why, text=_say(HUMAN, finding, reason=reason + withheld + (f". Could not: {who}" if who else "")))
     return Step(NOTHING, "done")
 
 

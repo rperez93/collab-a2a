@@ -48,6 +48,7 @@ says so rather than showing «none».
 """
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from .. import orchestrator_name
@@ -249,6 +250,10 @@ def disputes(ctx: Context) -> list[str]:
     return out
 
 
+#: How `followup` begins a line about a goal.
+_GOAL_LINE = re.compile(r"\A(g_[A-Za-z0-9_-]{1,60}) needs a person: ")
+
+
 def reviews(ctx: Context) -> list[str]:
     """What this machine's review loop asked, waited for, and leaves to a person
     (`review_followup.lines`): ids and Collab's own fixed sentences."""
@@ -256,7 +261,10 @@ def reviews(ctx: Context) -> list[str]:
     found = (ctx.status or {}).get("review")
     found = found if isinstance(found, dict) else {}
     lines = found.get("needs_person") if isinstance(found.get("needs_person"), list) else []
-    out = [" ".join(scrub(line).split())[:QUESTION_CHARS * 2] for line in lines[:4] if isinstance(line, str)]
+    # THE COMMAND FIRST, as for a dispute: the strip is cut at the terminal's width, and at 80, 120 and 200 columns
+    # alike the end of the reason was never on it. `collab goal show` prints the whole of it (`goal_cli._to_a_person`).
+    out = [_GOAL_LINE.sub(r"\1 needs a person · collab goal show \1 · ", " ".join(scrub(line).split()))[:QUESTION_CHARS * 2]
+           for line in lines[:4] if isinstance(line, str)]
     more = whole(found.get("more"))
     if out and more:
         out.append(f"{more} more stalled")

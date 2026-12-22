@@ -93,6 +93,10 @@ to run a skill is listed by `collab skills requests`. It can show:
   something and nobody has taken it up. Only its id and who asked are shown,
   never what they asked: that stays between them and whoever claims it. Your
   own request is not listed here;
+- «g_… needs a person · collab goal show g_… · goal unheld. …» – this
+  machine's daemon has done what it could about a goal and leaves it to you.
+  The strip is cut at the width of the terminal; the command, typed on this
+  machine, prints the whole reason after «put to you here»;
 - «outbox full: N requests waiting for the hub, nothing more can be queued ·
   collab status» – requests you made (a `collab bring`, a task move) have not
   reached the hub, and no more can be held; the hub is down or unreachable;

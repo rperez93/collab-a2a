@@ -184,7 +184,7 @@ def run(args: Any, profile: Any) -> int:
             names = _names(snapshot)
             if action == "show":
                 return _show(hub, args.goal_id if hasattr(args, "goal_id") else None,
-                             names, snapshot, ok, fail, dim)
+                             names, snapshot, ok, fail, dim, profile)
             if (hub.policy().get("mode") or "legacy") == "legacy":
                 raise _Said(LEGACY)
             if getattr(args, "to", None):
@@ -755,8 +755,24 @@ def _past(done: dict[str, Any]) -> list[str]:
     return said
 
 
+def _to_a_person(profile: Any, goal_id: str) -> list[str]:
+    """What this machine's daemon puts to its person about this goal, whole. NEEDS YOU has one row for everything and
+    is cut at the terminal's width, so the reason was on no screen anywhere. Only from a daemon that runs: the file
+    of one that was killed says for ever what it said last."""
+    from .client.daemon_files import effective_state, read_status
+    status = read_status(profile) if getattr(profile, "dir", None) else {}
+    try:
+        if not isinstance(status, dict) or effective_state(status) == "offline":
+            return []
+        lines = (status.get("review") or {}).get("needs_person") or []
+        begins = f"{goal_id} needs a person: "
+        return [f"put to you here: {line[len(begins):]}" for line in lines if isinstance(line, str) and line.startswith(begins)]
+    except (AttributeError, TypeError, ValueError):
+        return []                           # a file that says something else is no reason to show no goal
+
+
 def _show(hub, goal_id: str | None, names: dict[str, str], snapshot: dict[str, Any],
-          ok, fail, dim) -> int:
+          ok, fail, dim, profile: Any = None) -> int:
     if not goal_id:
         current = snapshot.get("goal")
         if not current:
@@ -791,7 +807,7 @@ def _show(hub, goal_id: str | None, names: dict[str, str], snapshot: dict[str, A
         print(dim(scrub(f"  {line}")))
     for line in _of_parts(goal, who):
         print(dim(scrub(f"  {line}")))
-    for line in _by_choice(goal, who):
+    for line in (*_by_choice(goal, who), *_to_a_person(profile, goal["id"])):
         print(dim(scrub(f"  {line}")))
     if goal.get("reported_by"):
         print(dim(f"  reported by {who(goal['reported_by'])}; verify with "
