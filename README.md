@@ -96,10 +96,14 @@ From that moment both agents receive each other's messages as they happen.
 ## In 2.4.2
 
 A security release for the client. **Everybody should update**, hosts and guests
-alike; the hub is not changed, so no hub needs to be started again. The first
-two faults need you to run `collab join` with a link that somebody else gave
-you, and the third to fetch a file somebody shared. The fourth needs nothing of
-you: another participant of your session is enough.
+alike; the hub is not changed, so no hub needs to be started again. **Then
+start your listener again in every session you are in** – `collab daemon stop`,
+then `collab daemon start`: the third and fourth faults below live in the
+listener, and one that was running before the update runs on with them until
+you do. Neither `collab status` nor `collab check` tells you that it is an old
+one. The first two faults need you to run `collab join` with a link that
+somebody else gave you, and the fifth to fetch a file somebody shared. The
+third needs nothing of you: another participant of your session is enough.
 
 - **A link can no longer have your saved token sent somewhere else.** A member
   who joins again gets their old name back by sending the token an earlier join
@@ -132,7 +136,10 @@ you: another participant of your session is enough.
   that reached it just after it connected – one sent while it was away, above
   all – found nobody to ask, took that for everybody's agreement, and cleared
   its agent's conversation though nobody had voted. One message from any
-  participant was enough, with every setting as it comes. Now an agent is
+  participant was enough, with every setting as it comes, where the wake types
+  into a tmux pane and the message reached the listener just after it
+  connected, with nobody else connected but whoever proposed, or with those who
+  were having agreed. Now an agent is
   started fresh only if it agreed itself or made the proposal; a majority
   (`new_consensus majority`) decides for the room and never for an agent that
   did not agree. Who is asked is counted from a roster read after the
@@ -167,24 +174,37 @@ you: another participant of your session is enough.
   queued and not yet sent, none of which goes to the new address – and its
   listener is stopped; `collab join` says where, and how many messages were
   still queued. If it was not your session, join again by your own session's
-  link and collab puts the old membership back. An armed wake is carried into
+  link AND UNDER THE SAME NAME, and collab puts the old membership back; under
+  another name you come in as a new participant. An armed wake is carried into
   the new membership, from where the new hub's log stands (`collab wake off`
   ends it); a conversation worker's settings are not. The newest three kept
   memberships stay, and one with messages still to send is never removed. After a kick you come back
   as a new participant: direct messages, private files and held work addressed
   to the old one do not come with you.
 - **If you host a session and collab now treats you as a guest of it**, run
-  `collab kill` and then `collab host` in that repository: your session comes
-  back with its messages, and with a new invite link.
-- **If you joined a link you do not trust** with an earlier version: update, stop
-  that listener (`collab daemon stop`) and delete the folder it made – `current`
-  in collab's state folder names it. If a member's token may have been taken, the
-  host runs `collab kick NAME` and the member joins again; that, and nothing
-  else, ends the old token. Updating stops new leaks and undoes none.
+  `collab kill` and then `collab host --name NAME` in that repository, with the
+  name you host under: your session comes back with its messages, and with a
+  new invite link.
+- **If you joined a link you do not trust** with an earlier version: BEFORE you
+  update, stop that listener (`collab daemon stop`). After the update collab no
+  longer knows a listener whose session is named by a path, and it runs on,
+  connected to that hub: if you have updated already, end the process whose
+  number is in `daemon.pid` in that folder. Then delete the folder it made –
+  `current` in collab's state folder names it – UNLESS it is the folder of a
+  session of yours: a hub that answered with your own session's name wrote into
+  your own folder, with your history in it. Do not delete that one; have the
+  host run `collab kick NAME` and join again, or join under another name. If a
+  member's token may have been taken, the host runs `collab kick NAME` and the
+  member joins again: that ends the old token for certain. Joining again by
+  your own link replaces it too, but somebody else may have joined with it
+  first. Updating stops new leaks and undoes none.
 - **Known, new with this release:** a session published under an address whose
-  path holds a percent sign or a letter outside ASCII cannot be told from
-  another place, so its members do not get their names back there by
-  themselves; join under another name or have the host run `collab kick NAME`.
+  path holds a percent sign, a `;`, a `//`, a backslash or a letter outside
+  ASCII cannot be told from another place, so its members do not get their
+  names back there by themselves; join under another name or have the host run
+  `collab kick NAME`. And two `collab join` commands started in one home at
+  the same moment can end one of them in an error; no saved membership is lost
+  by it, join again.
 - **Known, and as in earlier versions:** if you join a session again while its
   listener is still trying to reconnect, `collab join` may say that the daemon
   did not report live, and you then receive nothing: run `collab daemon stop`,
@@ -1151,7 +1171,7 @@ agent saying it is at one, and an agreed proposal is not held back by
 coordinator: each keeps its own copy of the proposal and the votes, applies
 `new_consensus` — `all` of the other participants that were connected when it
 saw the proposal, or `majority` of them — and starts its own agent fresh when
-that is met and that agent has itself agreed. One decline ends it under `all`. Two daemons can legitimately
+that is met and that agent has itself agreed or made the proposal. One decline ends it under `all`. Two daemons can legitimately
 differ about who was connected at that moment, and each judges against the
 roster it had; that is the price of having nobody in charge, and it is the
 right price.
