@@ -167,6 +167,57 @@ def test_a_goal_in_parts_takes_none_of_its_holders_places_and_its_parts_do(goals
     assert goals.waits(a["b"]["goal_id"]) == [("holder_busy", a["a"]["goal_id"])]
 
 
+def asked(goals, handler="bob", to="cal"):
+    """A goal of ann's request that `handler` settled and gave to somebody else: so the handler may cut it too."""
+    made = goals.send("ann", "intake.create", {"text": "x"})["intake_id"]
+    ref, brief = {"intake": {"id": made, "revision": 1}}, {"objective": "o", "acceptance": ["c"]}
+    goals.send(handler, "intake.claim", ref)
+    goals.send(handler, "intake.ready", {**ref, **brief})
+    return goals.send(handler, "goal.set", brief, **ref, target={"participant": goals.team[to]["id"]})["goal_id"]
+
+
+@pytest.mark.parametrize("typed_first", [True, False], ids=["cut when its agent has it", "cut before that"])
+def test_nobody_empties_another_agents_places_by_cutting_what_it_holds(goals, typed_first):
+    """bob gave cal twelve goals one after another and cut each for himself: none was held, none was finished, and cal
+    had no place taken (review R25-3). Cut before it was typed it is typed all the same, so that is no way round."""
+    wholes = []
+    for _ in range(6):
+        whole = asked(goals)
+        wholes.append(whole)
+        if goals.waits(whole):
+            continue
+        if typed_first:
+            goals.begun(whole, "cal")
+        goals.split(whole, part("a", to="bob"), part("b", to="bob"))
+        if not typed_first and not goals.waits(whole):
+            goals.begun(whole, "cal")
+    assert [bool(goals.waits(g)) for g in wholes] == [False] * 3 + [True] * 3
+    goals.send("cal", "goal.release", {"goal_id": wholes[0], "revision": 1})
+    assert goals.waits(wholes[3]) == [], "its holder may always let one go"
+    # ITS HOLDER'S OWN CUT frees the place, as before: it is cal who says that others do it.
+    goals.split(asked(goals), part("a", to="bob"), part("b", to="bob"), who="cal")
+    taken = [goals.seen(g)["place"]["standing"] for g in wholes[1:3]]
+    assert "active" not in taken, "there is nothing for cal to do on a goal that is in parts"
+
+
+def test_a_part_never_waits_behind_its_own_whole_nor_what_the_part_waits_for(goals):
+    """With one place, and the whole in it: the whole waits for its parts, and they would have waited for its place."""
+    goals.policy(concurrent_goals_per_agent=1)
+    whole = asked(goals)
+    goals.begun(whole, "cal")
+    first, other = (goals.set("cal")["goal_id"] for _ in range(2))
+    assert goals.waits(first) == [("holder_busy", whole)]
+    parts = goals.split(whole, part("a", first, to="cal"), part("b", to="cal"))
+    a, b = (parts[k]["goal_id"] for k in "ab")
+    assert (goals.waits(first), goals.waits(b), goals.waits(other)) == ([], [("holder_busy", first)], [("holder_busy", whole), ("holder_busy", first)][:1])
+    for goal, then in ((first, a), (a, b), (b, None)):
+        goals.begun(goal, "cal")
+        goals.done(goal, "cal", "ann")
+        assert then is None or goals.waits(then) == [], "held for good"
+    goals.done(whole, "cal", "ann")
+    assert goals.waits(other) == []
+
+
 def test_what_the_whole_waits_for_its_parts_wait_for_too(goals):
     needed = goals.set("cal")["goal_id"]
     whole = goals.set("bob", needed)["goal_id"]

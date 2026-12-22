@@ -653,11 +653,17 @@ def _turns(db: sqlite3.Connection, who: str, kept: dict[str, Any] | None = None
     WAITS ONLY BEHIND OTHERS OF ITS OWN PARTY (review R23-3): three requests that a stranger made, settled and gave to
     an agent kept that agent's own user waiting until the agent did or dropped them. So such a goal may have ONE place
     past the number, and one at a time: a second waits behind it. Keeping a place free instead would have made two of
-    the owner's three wherever agents were joined by hand, which to the hub are all strangers."""
+    the owner's three wherever agents were joined by hand, which to the hub are all strangers.
+
+    A GOAL IN PARTS TAKES NO PLACE IF ITS HOLDER CUT IT, who says by that that others do it. Cut by whoever handled its
+    request it goes on taking its place, as if it were whole: twelve goals were put before one agent that way, none
+    finished and none held (review R25-3). Whether it was begun when it was cut is not asked, since it is typed
+    afterwards all the same. BUT WHAT SUCH A GOAL NEEDS TO BE DONE does not wait behind it, or with one place each would
+    wait for the other for good. That has an end of its own, twice the number."""
     if kept is not None and who in kept:
         return kept[who]
     limit, in_parts, own = max(_limit(db, "concurrent_goals_per_agent"), 1), goal_parts.split(db), None
-    begun, given, held_back, setter = [], [], [], {}
+    begun, given, held_back, setter, cut = [], [], [], {}, []
     for row in db.execute(
         # A PART IS WHOSE THE WHOLE IS: whoever cut it wrote the parts, and that is as a rule the holder itself.
         "SELECT g.goal_id, g.stage, g.record, COALESCE((SELECT w.author_id FROM goal_parts p JOIN goals w ON"
@@ -666,17 +672,24 @@ def _turns(db: sqlite3.Connection, who: str, kept: dict[str, Any] | None = None
         " FROM goal_assignments a JOIN goals g ON g.goal_id=a.goal_id"
             " WHERE a.assignee_id=? AND a.state='active' AND g.state='active' ORDER BY a.updated_at, g.goal_id", (who,)):
         setter[row["goal_id"]] = row["author_id"]
-        if row["goal_id"] in in_parts:
-            # CUT INTO PARTS, and they are open: nothing of it is its holder's to do, as with one put down.
-            begun.append((row["begun_at"] or row["updated_at"], row["goal_id"], "stopped"))
+        if row["goal_id"] in in_parts and (row["stage"] in STARTED or goal_parts.cut_by(db, row["goal_id"], who)):
+            # NOTHING OF IT IS ITS HOLDER'S TO DO while a part is open, as with one put down.
+            theirs = row["stage"] not in LET_LIE and not goal_parts.cut_by(db, row["goal_id"], who)
+            begun.append((row["begun_at"] or row["updated_at"], row["goal_id"], "blocked" if theirs else "stopped"))
+            cut += [row["goal_id"]] if theirs else []
         elif row["stage"] in STARTED:
             begun.append((row["begun_at"] or row["updated_at"], row["goal_id"], row["stage"]))
         else:
             (held_back if _kept_back(db, row) else given).append(row)
     begun.sort()
-    taken, placed, waits = [g for _, g, stage in begun if stage not in LET_LIE], [], {}
+    everything, placed, waits = [g for _, g, stage in begun if stage not in LET_LIE], [], {}
+    cut += [row["goal_id"] for row in given if row["goal_id"] in in_parts]
+    needed = goal_parts.needed(db, cut) if cut else set()
     for row in given:
         goal_id = row["goal_id"]
+        taken, beside = everything, [g for g in everything if g not in cut]
+        if goal_id in needed and (len(everything) < 2 * limit or len(beside) >= limit):
+            taken = beside
         if len(taken) >= limit:
             own = own or _own_party(db, who)
             ours = [g for g in taken if own(setter[g])]
@@ -687,7 +700,7 @@ def _turns(db: sqlite3.Connection, who: str, kept: dict[str, Any] | None = None
                 waits[goal_id] = [{"goal": one, "why": "holder_busy", "holder": who} for one in behind]
                 held_back.append(row)
                 continue
-        taken.append(goal_id)
+        everything.append(goal_id)
         placed.append(goal_id)
     held_back.sort(key=lambda r: (r["updated_at"], r["goal_id"]))
     found = [*((g, "put down" if stage in PUT_DOWN else "ready") for _, g, stage in begun),

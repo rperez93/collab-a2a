@@ -31,6 +31,11 @@ CREATE TABLE IF NOT EXISTS goal_parts (
     parent_revision INTEGER NOT NULL
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS goal_parts_parent ON goal_parts(parent, goal_id);
+CREATE TABLE IF NOT EXISTS goal_cut (
+    goal_id TEXT NOT NULL,
+    by_id   TEXT NOT NULL,
+    PRIMARY KEY (goal_id, by_id)
+) WITHOUT ROWID;
 """
 
 #: What a part takes from what was sent, beside its dependencies.
@@ -80,6 +85,25 @@ def cancel_all(db: sqlite3.Connection, goal_id: str, issuer_id: str, op_id: str,
         said.append(_said(db, of(db, one)["part"], one, int(row["revision"]) + 1, "cancelled"))
         goals.cancel(db, row, issuer_id, op_id, now)
     return said
+
+
+def cut_by(db: sqlite3.Connection, goal_id: str, who: str) -> bool:
+    """Did `who` ever cut this goal into parts?"""
+    return db.execute("SELECT 1 FROM goal_cut WHERE goal_id=? AND by_id=?", (goal_id, who)).fetchone() is not None
+
+
+def needed(db: sqlite3.Connection, wholes: list[str]) -> set[str]:
+    """Every goal that has to be done before these can be: their open parts, and what those depend on, all the way."""
+    left, found = [p for whole in wholes for p in still_open(db, whole)], set()
+    while left:
+        one = left.pop()
+        if one in found:
+            continue
+        found.add(one)
+        row = db.execute("SELECT state, record FROM goals WHERE goal_id=?", (one,)).fetchone()
+        if row is not None and row["state"] in ("active", "reported"):
+            left += [*(json.loads(row["record"]).get("depends_on") or []), *still_open(db, one)]
+    return found
 
 
 def still_open(db: sqlite3.Connection, goal_id: str) -> list[str]:
@@ -218,6 +242,7 @@ def apply(db: sqlite3.Connection, op: dict[str, Any], row: sqlite3.Row, issuer_i
         if one["did"] != "cancelled":
             goals.check_dependencies(db, one["goal_id"], json.loads(goals._row(db, one["goal_id"])["record"]).get("depends_on"))
     left = goals.left_waiting(db, *dropped)
+    db.execute("INSERT OR IGNORE INTO goal_cut (goal_id, by_id) VALUES (?,?)", (goal_id, issuer_id))
     for one in said:
         if one["did"] != "cancelled" and (waits := goals.waits_for(db, one["goal_id"])):
             one["waits_for"] = waits
@@ -234,4 +259,4 @@ def _said(db: sqlite3.Connection, name: str, goal_id: str, revision: int, did: s
             "to": held["assignee_id"] if held is not None and held["state"] == "active" else ""}
 
 
-__all__ = ["MAX_PARTS", "SCHEMA", "apply", "follow", "moved", "of", "shown", "split", "still_open"]
+__all__ = ["MAX_PARTS", "SCHEMA", "apply", "cut_by", "follow", "moved", "needed", "of", "shown", "split", "still_open"]
