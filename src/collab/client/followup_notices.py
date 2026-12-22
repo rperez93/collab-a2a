@@ -61,6 +61,10 @@ LEFT = "left_waiting"
 _NO_ANSWER = ("goal.ack",)
 
 
+#: What the hub answers a report that it takes for the holder's.
+REPORTED = ("reported", "report_corrected")
+
+
 def _path(profile: Any) -> Path:
     return Path(profile.dir) / FILE
 
@@ -147,7 +151,10 @@ def _sent_back(inbox: Any, env: Any, me: str) -> dict[str, Any] | None:
         kind, about = _goal_op(old)
         if about != goal or (old.body["op"].get("body") or {}).get("revision") != revision:
             continue
-        if kind == "goal.complete" and ours is None:
+        # THE REPORT THAT WAS REJECTED is one the hub took for a report. Whoever held the goal before may send
+        # one too, on this very revision, and it is kept as late evidence: its sender was told that the
+        # work is «still yours», and the one whose work it was nothing (R16-1).
+        if kind == "goal.complete" and ours is None and (old.body.get("outcome") or {}).get("result") in REPORTED:
             ours = old.sender_id == me
         times += _rejects(old)
     # THE HUB COUNTS, for whoever holds it; an older one does not, and then it is what this inbox has.

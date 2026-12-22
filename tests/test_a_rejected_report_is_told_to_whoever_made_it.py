@@ -172,3 +172,34 @@ def test_its_holder_has_its_time_again_from_the_rejection(team):  # noqa: F811
         assert len(team.lines("hal", asked)) == 1, "never asked again after a rejection"
 
     team.live_with(life, 300)
+
+
+def _given_on(team):  # noqa: F811
+    """bob holds a goal, lets it go, and hal has it at revision 2."""
+    from types import SimpleNamespace
+    from collab import goal_cli
+    goal = _goal(team, "bob")
+    team.op("bob", "goal.release", {"goal_id": goal, "revision": 1})
+    assert goal_cli.run(SimpleNamespace(goal_action="give", goal_id=goal, to="hal", reason="", json=False), team.profiles["ann"]) == 0
+    team.until(lambda: team.lines("hal", "Collab goal"), "the goal before its new holder")
+    return goal
+
+
+def test_a_former_holders_late_report_does_not_take_the_rejection_of_the_holders_own(team):  # noqa: F811
+    """bob let the goal go, and reported on hal's revision after hal had: the hub keeps that as late evidence.
+    bob was told that his report was rejected and the work «still yours», and hal nothing (R16-1)."""
+    team.join("cal", machine_id=peers.machine_id())
+    kept = {}
+
+    def life(daemons):
+        kept["goal"] = goal = _given_on(team)
+        _report(team, goal, "hal", revision=2)
+        _report(team, goal, "bob", n=2, revision=2)
+        _reject(team, goal, "cal", revision=2)
+        team.until(lambda: team.lines("hal", "Collab check: ") or team.lines("bob", "Collab check: "), "the rejection, before somebody")
+        team.quiet(daemons)
+
+    team.live_with(life, 200)
+    [line] = team.lines("hal", "Collab check: ")
+    assert f"cal rejected your report on goal {kept['goal']} (revision 2)" in line
+    assert team.lines("bob", "Collab check: ") == [], "told that a goal it let go is still its own"
