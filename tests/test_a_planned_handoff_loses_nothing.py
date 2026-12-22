@@ -1265,9 +1265,9 @@ def test_a_standby_of_the_host_before_can_be_the_new_hosts(world):
     assert keys.hosts(theirs, new[1], signed(new), "s_test") == theirs
 
 
-@pytest.mark.parametrize("allowed", [True, False, None], ids=["let in", "denied", "never said"])
-def test_the_new_host_lets_no_agent_in_that_its_own_human_never_allowed(world, allowed):
-    """The switch went over still on, and an invite given before still admitted its agent (R12-3)."""
+@pytest.mark.parametrize("allowed", [True, False, None], ids=["said yes", "denied", "never said"])
+def test_whether_agents_may_enter_goes_with_the_session_and_no_invite_given_before_does(world, allowed):
+    """A «no» stays a «no» at the new host. An invite the former host gave still admitted its agent there (R12-3)."""
     from collab.server.launch_invites import found
     from collab.server.policy import DEFAULT_SESSION_POLICY
     from collab.server.store import token_hash
@@ -1289,15 +1289,14 @@ def test_the_new_host_lets_no_agent_in_that_its_own_human_never_allowed(world, a
     row = db.execute("SELECT * FROM session_policy ORDER BY revision DESC LIMIT 1").fetchone()
     db.close()
     policy = json.loads(row["body"])["policy"]
-    assert policy.get("agents_from_other_machines") is not True and policy["stop"] == ["human_pause"]
+    assert policy.get("agents_from_other_machines") is allowed and policy["stop"] == ["human_pause"]
     assert (row["mode"], row["set_by"]) == (before.mode, before.set_by)
-    assert row["revision"] == before.revision + (allowed is True), "a new policy only where something changed"
+    assert row["revision"] == before.revision, "nobody changed the policy"
     _until(lambda: _try(lambda: world.ask("cal", "GET", "/health", base=world.new).status_code) == 200)
     served = world.ask("cal", "GET", "/policy", base=world.new).json()
     assert served["revision"] == row["revision"]
-    done = next(body for event, body in world.told(world.bob.dir / "hub.db") if event == "handoff-done")
-    texts = " ".join(e["text"] for e in world.ask("cal", "GET", "/history", base=world.new).json()["events"] if e.get("text"))
-    assert ("no longer let in" in texts) == (allowed is True) == (done.get("agents_from_other_machines") is False)
+    from collab.server.policy import Layer, narrowest
+    assert narrowest(Layer("s", served["policy"]))["agents_from_other_machines"] is (allowed is not False)
 
 
 def test_nothing_of_an_ended_approval_reaches_the_new_host(world):

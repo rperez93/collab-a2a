@@ -48,8 +48,8 @@ def guest(world, monkeypatch):  # noqa: F811
     ask = HubClient.launch_invite
     monkeypatch.setattr(station_mod, "_enrol", enrol)
     monkeypatch.setattr(HubClient, "launch_invite", lambda self, *a: world.asked_hub.append(a) or ask(self, *a))
-    world.allow = lambda **fields: world.store.set_policy("shared", set_by="test", body={"policy": {
-        **DEFAULT_SESSION_POLICY, "agents_from_other_machines": True, **fields}})
+    world.policy = lambda **fields: world.store.set_policy("shared", set_by="test", body={"policy": {
+        **DEFAULT_SESSION_POLICY, **fields}})
     world.names = lambda: sorted(p.name for p in world.store.participants())
     return world
 
@@ -59,7 +59,7 @@ def _ending(world, op, state, seconds=30):  # noqa: F811
 
 
 def test_a_launch_from_elsewhere_brings_a_new_agent_in(guest):
-    guest.allow()
+    guest.policy()
     done = []
 
     def meanwhile(daemon):
@@ -74,7 +74,9 @@ def test_a_launch_from_elsewhere_brings_a_new_agent_in(guest):
     assert kept and not [p for p in kept if code.encode() in p.read_bytes()], "in no journal, log or queue"
 
 
-def test_a_session_that_lets_none_in_says_that_and_starts_nothing(guest):
+def test_a_session_that_denies_it_says_that_and_starts_nothing(guest):
+    guest.policy(agents_from_other_machines=False)
+
     def meanwhile(daemon):
         _open(guest, "allow")
         op = guest.ask({"slot": "builder"})
@@ -103,7 +105,7 @@ def _settled(guest, op):
 
 
 def test_a_guests_own_bring_needs_no_remote_launch(guest):
-    guest.allow()
+    guest.policy()
     op = _own(guest)
     assert _hand(guest, op)["state"] == "reserved" and _settled(guest, op)["state"] == "joined"
     assert "builder" in guest.names()
@@ -111,7 +113,7 @@ def test_a_guests_own_bring_needs_no_remote_launch(guest):
 
 def test_the_command_and_the_daemon_at_once_ask_for_one_invite(guest):
     """Each hands the same request over; a second asking would end the invite that is being used."""
-    guest.allow()
+    guest.policy()
     op, told = _own(guest), []
     both = [threading.Thread(target=lambda: told.append(_hand(guest, op))) for _ in range(4)]
     [t.start() for t in both]
@@ -122,12 +124,12 @@ def test_the_command_and_the_daemon_at_once_ask_for_one_invite(guest):
 
 def test_an_agent_that_is_a_member_already_is_started_again_with_no_invite(guest):
     """Its own saved profile is its way in, and its own folder where it starts."""
-    guest.allow()
+    guest.policy()
     first = _own(guest)
     _hand(guest, first)
     _settled(guest, first)
     guest.station.fake.stop_children()
-    guest.store.set_policy("shared", set_by="test")                      # the switch off again
+    guest.policy(agents_from_other_machines=False)                        # denied meanwhile
     until(lambda: not guest.station.slots.alive(guest.station.slots.get("builder")), "it ended")
     again = _own(guest)
     assert _hand(guest, again)["state"] == "reserved" and _settled(guest, again)["state"] == "joined"
@@ -136,7 +138,7 @@ def test_an_agent_that_is_a_member_already_is_started_again_with_no_invite(guest
 
 
 def test_no_answer_from_the_hub_leaves_the_request_to_be_handed_over_again(guest, monkeypatch):
-    guest.allow()
+    guest.policy()
     op, ask = _own(guest), HubClient.launch_invite
 
     def lost(self, *a):
@@ -149,7 +151,7 @@ def test_no_answer_from_the_hub_leaves_the_request_to_be_handed_over_again(guest
 
 
 def test_with_no_address_to_join_by_no_invite_is_asked_for(guest, monkeypatch):
-    guest.allow()
+    guest.policy()
     monkeypatch.setattr(routes, "for_a_newcomer", lambda profile: "")
     answer = _hand(guest, _own(guest))
     assert (answer["state"], answer["class"]) == ("unavailable", "network") and guest.asked_hub == []

@@ -31,7 +31,7 @@ class Session:
             limiter.limit = 10**6
         self.people = {"ann": _join(client, session, "ann", machine=HERE), "cal": _join(client, session, "cal", machine=THERE),
                        "dee": _join(client, session, "dee", machine="m_00000000000000cc")}
-        self.policy(agents_from_other_machines=True)
+        self.policy()
         self.station("allow")
 
     def policy(self, **fields):
@@ -123,21 +123,22 @@ def test_a_kind_without_a_slot_takes_the_executors_name_for_it(session_):
 
 # -- who gets no invite ----------------------------------------------------------------------
 
-@pytest.mark.parametrize("mode", ["absent", "no", "legacy"])
-def test_a_session_that_has_not_said_yes_admits_nobody_so(session_, mode):
+@pytest.mark.parametrize("mode, says", [("no", "denied in this session"), ("legacy", "keeps its rules")])
+def test_a_session_that_denies_it_or_is_older_admits_nobody_so(session_, mode, says):
     op = session_.launch()
     if mode == "legacy":
         with session_.store._lock:
             session_.store._db.execute("DELETE FROM session_policy")
             session_.store._db.commit()
     else:
-        session_.policy(**({"agents_from_other_machines": False} if mode == "no" else {}))
-    assert _code(session_.ask(op)) == "agents_not_admitted"
+        session_.policy(agents_from_other_machines=False)
+    r = session_.ask(op)
+    assert _code(r) == "agents_not_admitted" and says in r.json()["detail"]["detail"]
 
 
 def test_the_sessions_own_link_is_another_door_and_rotating_it_is_what_closes_it(session_):
     """What docs/security.md says of it (R12-4), held here so that the page changes if this does."""
-    session_.policy()                                            # the switch is off
+    session_.policy(agents_from_other_machines=False)
     for n in range(3):
         assert session_.join(session_.invite, name=f"x{n}").status_code == 200
     roster = session_.client.get(f"{V1}/participants", headers=_headers(session_.people["dee"]["token"])).json()["participants"]
@@ -146,13 +147,13 @@ def test_the_sessions_own_link_is_another_door_and_rotating_it_is_what_closes_it
     assert session_.join(session_.invite, name="x3").status_code == 401
 
 
-def test_the_switch_is_a_policy_field_that_absent_is_no():
+def test_the_switch_is_a_policy_field_that_absent_is_yes_and_any_no_wins():
     from collab.server.policy import Layer, narrowest
     assert "agents_from_other_machines" not in DEFAULT_SESSION_POLICY
     say = lambda *docs: narrowest(*(Layer(str(n), doc) for n, doc in enumerate(docs)))["agents_from_other_machines"]
     yes, no = {"agents_from_other_machines": True}, {"agents_from_other_machines": False}
     assert validate_layer(yes) == yes
-    assert (say(), say({}), say(yes), say({}, yes), say(yes, no), say(no)) == (False, False, True, True, False, False)
+    assert (say(), say({}), say(yes), say({}, yes), say(yes, no), say(no)) == (True, True, True, True, False, False)
 
 
 @pytest.mark.parametrize("who", ["ann", "dee"])
@@ -193,7 +194,7 @@ def test_a_flood_of_askings_is_refused_before_anything_is_read(client, session, 
 
 def test_the_limit_is_the_partys_and_not_each_agents_own(session_):
     """Each of the sixteen brought in was an issuer with sixteen of its own (R12-1)."""
-    session_.policy(agents_from_other_machines=True, limits={**DEFAULT_SESSION_POLICY["limits"], "launches_per_hour": 3})
+    session_.policy(limits={**DEFAULT_SESSION_POLICY["limits"], "launches_per_hour": 3})
     for n in range(2):
         name = f"a{n}"
         session_.people[name] = session_.join(session_.invited(session_.launch(who="cal", agent_kind="codex"), name=name),
@@ -268,8 +269,8 @@ CLOSED = {
     "the launch ended": lambda s, op: s.status(op, "failed"),
     "the owner turned remote-launch off": lambda s, op: s.station(None),
     "its approval ended, and it says allow still": lambda s, op: s.station("allow", record=False),
-    "the switch was turned off": lambda s, op: s.policy(),
-    "the session was paused": lambda s, op: s.policy(agents_from_other_machines=True, paused=True),
+    "the switch was turned off": lambda s, op: s.policy(agents_from_other_machines=False),
+    "the session was paused": lambda s, op: s.policy(paused=True),
     "the executor was removed": lambda s, op: _executor_gone(s),
     "the asker was removed": lambda s, op: s.store.revoke(s.people["ann"]["id"]),
     "the host rotated the link": lambda s, op: _rotated(s),

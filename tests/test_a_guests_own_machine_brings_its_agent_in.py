@@ -19,9 +19,9 @@ import pytest
 
 from test_an_agent_that_starts_collab_appears_once import World, pytestmark  # noqa: F401
 
-TEAM = [{"slot": "helper", "agent": "codex", "launch": "on_demand"}]
+TEAM = [{"slot": slot, "agent": "codex", "launch": "on_demand"} for slot in ("helper", "second")]
 
-#: `collab mode agents allow` as the host's human gives it, in one process with their key. The key is enrolled by
+#: `collab mode agents deny` as the host's human gives it, in one process with their key. The key is enrolled by
 #: the real route; only its ten minutes of cooling-off are skipped, in this test's own hub.
 APPROVE = """
 import sqlite3, sys
@@ -92,21 +92,9 @@ def _until_seen(world, command, seconds=45):
     return done
 
 
-def test_a_guest_brings_its_own_agent_in_and_wakes_it_when_the_hosts_human_has_allowed_it(two):
+def test_a_guest_brings_its_own_agent_in_and_wakes_it_unless_the_hosts_human_denies_it(two):
     host, guest = two
     bring = ("bring", "--slot", "helper", "brief: check T1")
-    done = guest.shell(*bring, home=guest.home)
-    assert done.returncode != 0 and "needs_local_action" in done.stdout, done.stdout
-    assert "collab mode agents allow" in done.stdout and "not reachable" not in done.stdout
-    assert "helper" not in guest.marked()
-
-    hub = list(_databases_with(host.root, "approval_keys"))
-    assert len(hub) == 1, hub
-    env = {**host.env, "COLLAB_HOME": str(host.home), "PYTHONPATH": os.environ["PYTHONPATH"]}
-    said = subprocess.run([sys.executable, "-c", APPROVE, str(Path(__file__).parent), str(hub[0]), "mode", "agents", "allow"],
-                          env=env, cwd=host.repo, capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL)
-    assert said.returncode == 0 and "agents may now enter" in said.stdout, said.stdout + said.stderr
-
     done = _until_seen(guest, bring)
     assert done.returncode == 0, done.stdout
     who = lambda: host.collab("who", home=host.home).stdout
@@ -120,5 +108,17 @@ def test_a_guest_brings_its_own_agent_in_and_wakes_it_when_the_hosts_human_has_a
     assert done.returncode == 0, done.stdout
     guest.wait(lambda: "helper" in guest.marked(), "the woken agent's window", 60)
     assert who().count("helper") == 1 and "helper-2" not in who()
+    hub = list(_databases_with(host.root, "approval_keys"))
+    assert len(hub) == 1, hub
     with contextlib.closing(sqlite3.connect(hub[0], timeout=10)) as db:
         assert db.execute("SELECT asks, used FROM launch_invites").fetchall() == [(1, 1)]
+
+    # THE HOST'S HUMAN SAYS NO, with their key: what is in stays, and no other enters.
+    env = {**host.env, "COLLAB_HOME": str(host.home), "PYTHONPATH": os.environ["PYTHONPATH"]}
+    said = subprocess.run([sys.executable, "-c", APPROVE, str(Path(__file__).parent), str(hub[0]), "mode", "agents", "deny"],
+                          env=env, cwd=host.repo, capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL)
+    assert said.returncode == 0 and "no more agents may enter" in said.stdout, said.stdout + said.stderr
+    done = _until_seen(guest, ("bring", "--slot", "second", "brief: check T2"))
+    assert done.returncode != 0 and "needs_local_action" in done.stdout, done.stdout
+    assert "denied in this session" in done.stdout and "collab mode agents allow" in done.stdout
+    assert "helper" in who() and "second" not in who() and "second" not in guest.marked()

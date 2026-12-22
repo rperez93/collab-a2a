@@ -2,8 +2,10 @@
 
 A station brings an agent in with its host's own invite, and a guest's machine has none: a launch there ended
 `unavailable`, its owner's own `collab bring` included. So the hub gives the EXECUTOR of a recorded launch an
-invite for it – one use, two minutes – if the session's policy says `agents_from_other_machines`. ABSENT IS NO:
-whoever may enter is the host's human's to say, by the enrolled key.
+invite for it – one use, two minutes – unless the session's policy says no (`agents_from_other_machines: false`).
+ABSENT IS YES: any member may bring agents in from its own machine, and what holds it is not a permission but what
+follows here – announced before it enters, marked, counted by party, never independent of whoever brought it in, and
+removable with it. The host's human closes it, and opens it again, with the enrolled key.
 
 WHAT IT IS BOUND TO is on its row: the launch, the executor, the machine, the agent's kind and one name. A joiner
 SAYS its name, kind and machine, so those stop a mix-up and not a liar. What stops a liar is that the code went
@@ -81,9 +83,12 @@ def _allowed_by(store) -> tuple[Any, Callable[[str], bool], int | None]:
     from .permissions import OPERATION_ACTIONS, Actor, allowed
     from .policy import narrowest, session_layer
     policy, env = store.policy(), narrowest(session_layer(store))
-    if policy.mode == "legacy" or not env["agents_from_other_machines"]:
-        raise _refused(403, "agents_not_admitted", "the host of this session has not allowed agents from other machines; "
-                                                   "the host's human can, with `collab mode agents allow`")
+    if policy.mode == "legacy":
+        raise _refused(403, "agents_not_admitted", "this session was created by an earlier version and keeps its rules, "
+                                                   "which know no agents from other machines")
+    if not env["agents_from_other_machines"]:
+        raise _refused(403, "agents_not_admitted", "agents from other machines are denied in this session; "
+                                                   "the host's human can allow them again with `collab mode agents allow`")
     if env["paused"]:
         raise _refused(409, "paused", "new work is paused; running work continues")
     if env["kinds"] is not None and "launch.request" not in env["kinds"]:
@@ -245,27 +250,6 @@ def close(db: sqlite3.Connection) -> None:
         db.execute("UPDATE launch_invites SET expires_at=0 WHERE used=0")
 
 
-def shut(db: sqlite3.Connection, now: float) -> bool:
-    """For a session that has another host now: agents enter from other machines no longer; True if they did.
-
-    THE PERMISSION WAS THE FORMER HOST'S HUMAN'S, and this one's was never asked. A new revision of the policy,
-    without the field, by whoever had set the one before: nothing else in it is this step's to change."""
-    row = db.execute("SELECT * FROM session_policy ORDER BY revision DESC LIMIT 1").fetchone() if db.execute(
-        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='session_policy'").fetchone() else None
-    if row is None:
-        return False
-    names = [c[1] for c in db.execute("PRAGMA table_info(session_policy)")]
-    old = dict(zip(names, row))
-    body = json.loads(old["body"] or "{}")
-    if not isinstance(body.get("policy"), dict) or body["policy"].pop("agents_from_other_machines", None) is not True:
-        return False
-    body.pop("approved", None)              # it was approved for the policy before
-    old.update(revision=old["revision"] + 1, set_at=now, body=json.dumps(body))
-    db.execute(f"INSERT INTO session_policy ({','.join(names)}) VALUES ({','.join('?' * len(names))})",
-               [old[name] for name in names])
-    return True
-
-
 def brought(store) -> dict[str, dict[str, Any]]:
     with store._lock:
         return marks(store._db)
@@ -359,4 +343,4 @@ def install(app, store, require) -> None:
 
 
 __all__ = ["ASKS", "Entry", "LIVES", "SCHEMA", "brought", "close", "found", "host_marks", "install", "issue", "marks",
-           "note_own", "shown", "shut", "within_the_host"]
+           "note_own", "shown", "within_the_host"]

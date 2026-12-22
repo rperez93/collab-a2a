@@ -97,15 +97,14 @@ def _checked(op_raw: Any, session_id: str, store, user) -> tuple[dict[str, Any],
             raise Refused(403, "human_required",
                           "a session from before this build is upgraded by its host's human")
     else:
-        # WHO MAY COME IN is the host's human's to say (S2.6), as the invite is. In
-        # shared mode any member's human may change the policy, so the member whose
-        # machine would bring agents in could have allowed itself to. The host's
-        # human needs no other right for this one field; closing it is open to
-        # whoever may change the policy.
+        # A «NO» IS TAKEN BACK BY THE HOST'S HUMAN ALONE (S2.6). In shared mode any
+        # member's human may change the policy, so the member whose machine was
+        # denied could have undone it. The host's human needs no other right for
+        # this one field; saying no is open to whoever may change the policy.
         admits = op["body"].get("agents_from_other_machines") if op["kind"] == "policy.set" else None
         by_host = allowed("agents.admit", actor, current)
         if admits is True and not by_host:
-            raise Refused(403, by_host.code, "only the host's human may let agents in from other members' machines")
+            raise Refused(403, by_host.code, "only the host's human may let agents in from other members' machines again")
         if not (by_host and set(op["body"]) == {"agents_from_other_machines"}):
             decision = allowed("policy.change", actor, current)
             if not decision:
@@ -140,10 +139,11 @@ def _result(op: dict[str, Any], current) -> tuple[str, str, dict[str, Any]]:
             merged[key] = {**base[key], **value}
         else:
             merged[key] = value
-    if merged.get("agents_from_other_machines") is False:
-        # ABSENT IS NO, and is what an older build can read: it refuses a field it
-        # does not know, so a session where the switch was ever used could start
-        # nothing from there, and «deny» did not mend it (R12-9).
+    if merged.get("agents_from_other_machines") is True:
+        # ABSENT IS YES, so that is how yes is written. A build from before this
+        # field refuses a policy that holds it (`layer_unreadable`) and starts
+        # nothing in that session: right for a session that denies, and not the
+        # price of one that allows (R12-9).
         del merged["agents_from_other_machines"]
     mode = current.mode if current.mode != "legacy" else "shared"
     return mode, current.orchestrator_id, validate_layer(merged)

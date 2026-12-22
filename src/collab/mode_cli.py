@@ -3,7 +3,8 @@
 `collab mode` prints the current policy revision, the mode and its orchestrator.
 `collab mode set shared|single [--orchestrator NAME]` changes it, in three steps
 and nowhere else (server/policy_routes.py). `collab mode agents allow|deny` changes, the same way, whether
-agents may enter from other members' machines (`agents_from_other_machines`); «allow» is the host's human's.
+agents may enter from other members' machines (`agents_from_other_machines`): they may until that is denied, and
+only the host's human can allow it again.
 
 1. PREPARE. The hub checks the change and opens a strong-approval request
    addressed to this participant, carrying the exact operation and the policy
@@ -88,6 +89,10 @@ def _show(current: dict[str, Any], hub, ok, dim) -> int:
         who = _names(hub).get(current.get("orchestrator_id") or "") or current.get("orchestrator_id")
         line += f" · orchestrator {who}"
     ok(line)
+    denied = (current.get("policy") or {}).get("agents_from_other_machines") is False
+    print(dim("  agents from other members' machines: " + (
+        "denied (the host's human can `collab mode agents allow`)" if denied else
+        "they may enter, one for each launch there (`collab mode agents deny` ends it)")))
     return 0
 
 
@@ -163,7 +168,7 @@ def _change(what: dict[str, Any], profile, hub, current, ok, fail, dim) -> int:
     written = hub.policy_commit(op, reviewed.request_id, receipt)["policy"]
     ok(f"{written['mode']} mode · policy revision {written['revision']}")
     if "agents_from_other_machines" in op["body"]:
-        print(dim("  agents may now enter from members' own machines, one for each launch there"
+        print(dim("  agents may enter from members' own machines, one for each launch there"
                   if op["body"]["agents_from_other_machines"] else
                   "  no more agents may enter from members' own machines; those already here stay"))
         # SAID EITHER WAY (R12-4): the switch is about launches, and reads as if it

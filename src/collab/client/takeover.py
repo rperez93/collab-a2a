@@ -271,17 +271,12 @@ def _adopt(copy: Path, doc: dict[str, Any], profile: Any) -> None:
         # NO LINK SHARED BEFORE OPENS THIS HOST: they lead to the old address.
         db.execute("DELETE FROM invites")
         launch_invites.close(db)
-        # NOR IS A PERMISSION THIS HOST'S HUMAN NEVER GAVE (S2.6): agents from
-        # members' machines were let in by the one before.
-        shut = launch_invites.shut(db, now)
         db.execute("INSERT INTO invites (code_hash, created_at, expires_at, max_uses, uses) VALUES (?,?,?,?,0)",
                    (token_hash(doc["invite"]), now, now + INVITE_TTL, INVITE_MAX_USES))
         env = Envelope(kind=KIND_SYSTEM, sender="collab", room=DEFAULT_ROOM,
-                       text=f"{name[0]}'s machine hosts this session now" + (
-                           "; agents from other members' machines are no longer let in – its human can allow them "
-                           "again with `collab mode agents allow`" if shut else ""),
+                       text=f"{name[0]}'s machine hosts this session now",
                        body={"event": "handoff-done", "participant": profile.participant_id,
-                             "term": int(grant["term"]), **({"agents_from_other_machines": False} if shut else {})})
+                             "term": int(grant["term"])})
         env.seq = int(db.execute("INSERT INTO events (kind, room, sender, ts, payload) VALUES (?,?,?,?,'')",
                                  (env.kind, env.room, env.sender, env.ts)).lastrowid)
         db.execute("UPDATE events SET payload=? WHERE seq=?", (json.dumps(env.to_dict()), env.seq))

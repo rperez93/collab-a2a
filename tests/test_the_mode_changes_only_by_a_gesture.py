@@ -78,17 +78,20 @@ def _switch(w):
     return narrowest(session_layer(w.store))["agents_from_other_machines"]
 
 
-def test_a_member_who_is_not_the_host_lets_no_agents_in_though_a_human_approves(world, capsys):
-    """In shared mode any member's human may change the policy; the member whose machine would bring the agents
-    in could have allowed itself to."""
+def test_any_members_human_denies_it_and_only_the_hosts_allows_it_again(world, capsys):
+    """In shared mode any member's human may change the policy; the member whose machine was denied could have
+    undone it."""
     _enrol(world)
+    assert _switch(world), "nobody has to allow it first"
+    assert mode_cli.run(_agents("deny"), world.profile) == 0 and not _switch(world)
     assert mode_cli.run(_agents("allow"), world.profile) == 1
     said = capsys.readouterr()
-    assert "only the host's human" in said.out + said.err and world.hello.windows == [] and not _switch(world)
+    assert "only the host's human" in said.out + said.err and len(world.hello.windows) == 1 and not _switch(world)
 
 
 @pytest.mark.parametrize("mode", ["shared", "single, set by another"])
-def test_the_hosts_human_lets_agents_in_and_ends_it(world, capsys, monkeypatch, mode):
+def test_the_hosts_human_denies_agents_and_allows_them_again(world, capsys, monkeypatch, mode):
+    from collab.server.policy import DEFAULT_SESSION_POLICY
     if mode != "shared":
         world.store.set_policy("single", orchestrator_id=world.bob.id, set_by="somebody else")
     with world.store._lock:
@@ -96,20 +99,23 @@ def test_the_hosts_human_lets_agents_in_and_ends_it(world, capsys, monkeypatch, 
         world.store._db.commit()
     _enrol(world)
     before = world.store.policy()
-    assert mode_cli.run(_agents("allow"), world.profile) == 0 and _switch(world)
+    show = lambda: (mode_cli.run(SimpleNamespace(mode_action=None), world.profile), capsys.readouterr().out)[1]
+    assert "they may enter" in show()
+    assert mode_cli.run(_agents("deny"), world.profile) == 0 and not _switch(world)
     out = capsys.readouterr().out
-    assert "agents_from_other_machines: null → true" in out and len(world.hello.windows) == 1
+    assert "agents_from_other_machines: null → false" in out and len(world.hello.windows) == 1
     assert "does not stop anybody who has the session's link" in out and "collab url --rotate" in out
     after = world.store.policy()
     assert (after.mode, after.orchestrator_id) == (before.mode, before.orchestrator_id), "and nothing else"
-    assert mode_cli.run(_agents("deny"), world.profile) == 0 and not _switch(world)
-    out = capsys.readouterr().out
-    assert "collab url --rotate" in out, "nor does the switch turned off"
-    assert "agents_from_other_machines: true → null" in out, "the window shows what is written"
-    from collab.server.policy import DEFAULT_SESSION_POLICY
-    assert world.store.policy().extra["policy"] == DEFAULT_SESSION_POLICY, "a build that does not know the field reads this"
-    assert mode_cli.run(_agents("deny"), world.profile) == 0, "said twice, it is still a policy"
-    assert world.store.policy().extra["policy"] == DEFAULT_SESSION_POLICY
+    assert after.extra["policy"] == {**DEFAULT_SESSION_POLICY, "agents_from_other_machines": False}
+    assert "denied" in show()
+    # Another change leaves the «no» as it is.
+    assert mode_cli.run(_set("shared") if mode != "shared" else _set("single", "bob"), world.profile) == 0
+    assert not _switch(world)
+    assert mode_cli.run(_agents("allow"), world.profile) == 0 and _switch(world)
+    assert "agents_from_other_machines: false → null" in capsys.readouterr().out, "the window shows what is written"
+    assert "agents_from_other_machines" not in world.store.policy().extra["policy"], \
+        "a build that does not know the field reads this"
 
 
 def test_a_declined_window_changes_nothing(world, capsys):
