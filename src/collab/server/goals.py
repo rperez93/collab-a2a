@@ -402,6 +402,11 @@ IN_FLIGHT = ("started", "working", "blocked")
 
 #: Stages that say a goal was put before its agent, whatever became of it then.
 STARTED = ("submitted", "started", "working", "blocked", "stopped", "finished_anyway", "uncertain")
+#: Those of them in which its holder says that nobody works on it, so that it takes nobody's place. A goal
+#: refused at delivery is reported `stopped`: with an agent replaced while three goals waited for it, those
+#: three kept every further goal from whoever came after it. Not `blocked`, which goes on when it is
+#: answered, and not `uncertain`, which may be under way.
+LET_LIE = ("stopped", "finished_anyway")
 
 
 def _policy(db: sqlite3.Connection) -> dict[str, Any]:
@@ -523,7 +528,7 @@ def waits_for(db: sqlite3.Connection, goal_id: str) -> list[dict[str, str]]:
     * `dependency`: a goal it depends on is not VERIFIED yet. Cancelled later, it is still waited
       for: what this goal needed was not done, and whoever set it is told.
     * `holder_busy`: its holder has as many open goals as the policy allows one agent. A goal
-      stops counting when it is REPORTED, released or cancelled – not when it is verified, or an
+      stops counting when it is REPORTED, released or cancelled, or its holder says it is stopped (`LET_LIE`) – not when it is verified, or an
       agent would stand idle while somebody checks. SO A HOLDER CAN HAVE ONE MORE FOR A WHILE: the
       next one began on its report, and the report was rejected.
 
@@ -543,6 +548,8 @@ def waits_for(db: sqlite3.Connection, goal_id: str) -> list[dict[str, str]]:
         "SELECT g.goal_id, g.stage, g.record, a.updated_at FROM goal_assignments a JOIN goals g ON g.goal_id=a.goal_id"
         " WHERE a.assignee_id=? AND a.state='active' AND g.state='active' AND g.goal_id!=? ORDER BY a.updated_at, g.goal_id",
             (held["assignee_id"], goal_id)):
+        if other["stage"] in LET_LIE:
+            continue
         if other["stage"] in STARTED or ((other["updated_at"], other["goal_id"]) < mine
                                          and not _unmet(db, json.loads(other["record"]))):
             before.append(other["goal_id"])
@@ -591,7 +598,7 @@ def place(db: sqlite3.Connection, goal_id: str, kept: dict[str, Any] | None = No
             else:
                 (waiting if _unmet(db, json.loads(row["record"])) else given).append(row)
         begun.sort()
-        free = max(limit - len(begun), 0)
+        free = max(limit - sum(1 for _, _, stage in begun if stage not in LET_LIE), 0)
         late = sorted([*waiting, *given[free:]], key=lambda r: (r["updated_at"], r["goal_id"]))
         order = [*((g, "put down" if stage in PUT_DOWN else "ready") for _, g, stage in begun),
                  *((r["goal_id"], "ready") for r in given[:free]), *((r["goal_id"], "held") for r in late)]

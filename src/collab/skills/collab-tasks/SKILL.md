@@ -74,7 +74,7 @@ collab goal verify G_ID --result verified --note 'ran it'  # not by whoever repo
   request and did not settle it. `collab intake show` has its words; go on with `ask` or `ready`.
 - A goal may be HELD: `collab intake ready IN_ID … --after G_ID` settles that it waits until
   G_ID is verified, and an agent with three open goals (`concurrent_goals_per_agent` in the session's
-  policy) gets no further one until one is reported, released or cancelled. The answer to
+  policy) gets no further one until one is reported, released, cancelled or said to be stopped. The answer to
   `collab goal set` and `collab goal show` say «held» and by what. Of several that are yours,
   work on the one `collab goal show` calls active, and report each as soon as it is done.
 - «Collab check: NAME cancelled goal G_1, and goal G_2, which you set, waits for it»: G_2 stays

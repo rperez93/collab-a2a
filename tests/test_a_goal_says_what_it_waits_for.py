@@ -146,6 +146,18 @@ def test_a_goal_given_on_is_begun_by_nobody_until_its_new_holder_begins_it(goals
     assert goals.waits(given) == [] and _seen(goals.client, goals.team, given)["place"]["standing"] == "active"
 
 
+@pytest.mark.parametrize("stage,counts", [("stopped", False), ("finished_anyway", False), ("blocked", True), ("uncertain", True)])
+def test_a_goal_its_holder_says_is_stopped_keeps_no_other_waiting(goals, stage, counts):
+    """What its daemon refused to hand over is reported stopped: three of those shut out an agent's replacement."""
+    first, second = goals.set("bob")["goal_id"], goals.set("bob")["goal_id"]
+    goals.send("bob", "goal.progress", {"goal_id": first, "revision": 1, "stage": stage})
+    assert goals.waits(second) == ([("holder_busy", first)] if counts else [])
+    at = _seen(goals.client, goals.team, second)["place"]
+    assert at["standing"] == ("held" if counts else "active")
+    goals.send("bob", "goal.progress", {"goal_id": first, "revision": 1, "stage": "working"})
+    assert goals.waits(second) == [("holder_busy", first)], "taken up again, it counts again"
+
+
 def test_a_rejected_report_leaves_it_with_two_for_a_while_and_holds_neither(goals):
     first, second = goals.set("bob")["goal_id"], goals.set("bob")["goal_id"]
     goals.begun(first)
