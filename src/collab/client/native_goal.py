@@ -99,10 +99,13 @@ def remember(profile: Any, raw: str, *, now: float | None = None) -> None:
     from ..lockfile import ancestry
     now = time.time() if now is None else now
     file = Path(profile.dir) / SESSION
-    row = {"session": session, "path": path, "above": ancestry()[1:]}
+    # NOTHING ASKED OF A MODEL YET (measured: both are 0 until the first answer, and again after `/clear`).
+    spent = [part.get(key) if isinstance(part := told.get(name), dict) else None
+             for name, key in (("cost", "total_api_duration_ms"), ("context_window", "total_input_tokens"))]
+    row = {"session": session, "path": path, "above": ancestry()[1:], "new": spent == [0, 0]}
     kept = _read(file)
     # The status line and its shell are new processes each time; those above them are the agent's.
-    same = kept.get("path") == path and set(_pids(kept)) & set(row["above"][1:])
+    same = kept.get("path") == path and kept.get("new") == row["new"] and set(_pids(kept)) & set(row["above"][1:])
     if same and 0 <= now - _at(kept) < REWRITE_SECONDS:
         return
     with contextlib.suppress(OSError):
@@ -143,15 +146,13 @@ def record(profile: Any, *, now: float | None = None) -> tuple[Path | None, str]
 # -- what the record says ---------------------------------------------------------------------------
 
 def state(path: Path) -> dict[str, Any]:
-    """`{"idle", "goal", "met"}`: is a turn under way or a prompt queued, and the last goal set. A session that has
-    had no prompt yet has no record, and is idle.
+    """`{"idle", "goal", "met"}`: is a turn under way or a prompt queued, and the last goal set. No record is NOT
+    KNOWN, an `OSError` like one that cannot be read: what it says of a new session is `found`'s.
 
     WHAT WAS NOT SEEN IS NOT «IDLE» AND NOT «NO GOAL». Of a record longer than `TAIL` the turns are read from its end,
     and an end that shows none – one pasted picture is a line of megabytes – is an agent at work. Its goals are looked
     for in all of it. Raises `OSError` for a record that cannot be read, or is longer than is looked through. Blocking."""
     out: dict[str, Any] = {"idle": True, "goal": "", "met": True}
-    if not path.exists():
-        return out
     queued = 0
     with path.open("rb") as file:
         size = os.fstat(file.fileno()).st_size
@@ -187,6 +188,25 @@ def state(path: Path) -> dict[str, Any]:
             queued = max(0, queued + (1 if row.get("operation") == "enqueue" else -1))
     out["idle"] = out["idle"] and not queued
     return out
+
+
+def found(profile: Any, path: Path, goal: str = "") -> dict[str, Any]:
+    """What `state` says, or for a session THAT HAS HAD NO PROMPT YET, which has no record: idle, and no goal.
+
+    A MISSING RECORD ALONE IS NO SIGN OF THAT (review R26-3). Where Claude Code cannot write, it names the path, works
+    on, and writes nothing there: measured with a folder it may not write to. Taken for an idle agent, each goal was
+    typed over the one before, and a person's own would have been. So all of: the status line says that nothing was
+    asked of a model yet, the folder can be written to, and no other goal than `goal` («id:revision») was given to this
+    session. LEFT: a disk that is full, and a person's prompt that has had no answer yet. Raises `OSError`. Blocking."""
+    if path.exists():
+        return state(path)
+    kept = _read(Path(profile.dir) / SESSION)
+    folder = next((above for above in path.parents if above.exists()), path.parent)
+    if kept.get("new") is not True or not os.access(folder, os.W_OK) or any(
+            isinstance(row, dict) and row.get("session") == kept.get("session") and row.get("why") == "native" and key != goal
+            for key, row in _read(Path(profile.dir) / GIVEN).items()):
+        raise FileNotFoundError("there is no record, and this is no new session")
+    return {"idle": True, "goal": "", "met": True}
 
 
 def _row(line: bytes) -> dict[str, Any]:
@@ -271,21 +291,21 @@ def way(profile: Any, row: Mapping[str, Any], voice: str, asked: str = "", *, no
     if shown != wake.EMPTY:
         return "typed", "unknown_prompt"                    # another version may draw it otherwise
     try:
-        found = state(path)
+        stands = found(profile, path, f"{row['goal_id']}:{int(row['revision'])}")
     except OSError:
         return "typed", "record"
     said = text(row, voice)
     if _counted("/goal " + said) > TEXT_MAX:
         return "typed", "too_long"
-    if found["goal"] and not found["met"]:
-        if found["goal"] == said or _replaces(profile, found["goal"], str(row["goal_id"]), int(row["revision"])):
+    if stands["goal"] and not stands["met"]:
+        if stands["goal"] == said or _replaces(profile, stands["goal"], str(row["goal_id"]), int(row["revision"])):
             return "native", said                           # it stands already: `give` types nothing. Or it is changed
-        if found["goal"] in _ours(profile):
-            if found["goal"] == over(profile):
-                return "clear", found["goal"]
+        if stands["goal"] in _ours(profile):
+            if stands["goal"] == over(profile):
+                return "clear", stands["goal"]
             return ("typed", "changed") if changes(profile, row) else ("queue", "")
         return ("typed", "changed") if changes(profile, row) else ("wait", "own_goal")
-    if found["idle"]:
+    if stands["idle"]:
         return "native", said
     return ("typed", "changed") if changes(profile, row) else ("wait", "busy")
 
@@ -311,12 +331,15 @@ def _ours(profile: Any) -> dict[str, str]:
 
 
 def note(profile: Any, goal_id: str, revision: int, given: str, why: str = "", said: str = "") -> None:
-    """Which way a goal went, and why not natively: for its `goal.ack` and `collab goal show`. `said`: the text, of a native one."""
+    """Which way a goal went, and why not natively: for its `goal.ack` and `collab goal show`. `said`: the text, of a native one,
+    with the session that it was given to."""
     path = Path(profile.dir) / GIVEN
+    session = _read(Path(profile.dir) / SESSION).get("session") if given == "native" else None
     rows = _read(path)
     rows.pop(f"{goal_id}:{revision}", None)
     rows = dict([*list(rows.items())[-KEPT + 1:], (f"{goal_id}:{revision}", {
-        "why": "native" if given == "native" else why, "text": said, "at": time.time()})])
+        "why": "native" if given == "native" else why, "text": said, "at": time.time(),
+        **({"session": session} if isinstance(session, str) else {})})])
     with contextlib.suppress(OSError):
         _write(path, rows)
 
@@ -386,16 +409,17 @@ def give(profile: Any, condition: str, *, runner: Any = None, within: float = SH
     may have begun something, or set a goal of theirs, since `way` looked. Blocking."""
     path, _ = record(profile)
     try:
-        found = state(path) if path is not None else {"idle": False, "goal": "", "met": True}
+        about = _ours(profile).get(condition, "")
+        stands = found(profile, path, about) if path is not None else {"idle": False, "goal": "", "met": True}
     except OSError:
         return "not_now"
-    goal_id, _, revision = _ours(profile).get(condition, "").rpartition(":")
-    if not found["met"]:
-        if found["goal"] == condition:
+    goal_id, _, revision = about.rpartition(":")
+    if not stands["met"]:
+        if stands["goal"] == condition:
             return "arrived"
-        if not revision.isdigit() or not _replaces(profile, found["goal"], goal_id, int(revision)):
+        if not revision.isdigit() or not _replaces(profile, stands["goal"], goal_id, int(revision)):
             return "not_now"
-    elif not found["idle"]:
+    elif not stands["idle"]:
         return "not_now"
     typed, _ = _type(profile, f"/goal {condition}", runner)
     if not typed:

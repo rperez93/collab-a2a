@@ -64,7 +64,7 @@ def record(me, tmp_path, monkeypatch):
     _bound(me)
     monkeypatch.setattr(wake, "shows", lambda target, runner=None: shown[0])
     shown = [wake.EMPTY]
-    native_goal._write(me.dir / native_goal.SESSION, {"session": "aaaa", "path": str(path), "above": [os.getpid()], "at": time.time()})
+    native_goal._write(me.dir / native_goal.SESSION, {"session": "aaaa", "path": str(path), "above": [os.getpid()], "at": time.time(), "new": True})
 
     def write(*rows):
         path.write_text("".join(json.dumps(r) + "\n" for r in rows))
@@ -556,6 +556,43 @@ def test_a_goal_that_lies_across_the_mark_is_seen(record, monkeypatch, into):
     record.path.write_text((json.dumps(ASSISTANT) + "\n") * 30 + entry + after)
     monkeypatch.setattr(native_goal, "TAIL", len(after) + len(entry) - into)
     assert native_goal.state(record.path) == {"idle": True, "goal": "the person's own", "met": False}
+
+
+def _native_there(me, goal_id="g_9"):
+    native_goal.note(me, goal_id, 1, "native", said="another")
+
+
+@pytest.mark.parametrize("sign", ["asked of a model", "a folder that cannot be written", "a goal of ours before it", "not said"])
+def test_no_record_is_an_idle_agent_only_where_the_session_is_known_to_be_new(me, record, sign):
+    """Where Claude Code cannot write its record it names the path all the same, and works on: goal after goal was typed
+    over the one before, and a person's own would have been (review R26-3)."""
+    assert native_goal.way(me, ROW, VOICE)[0] == "native", "a new session, before its first prompt"
+    file, folder = me.dir / native_goal.SESSION, record.path.parent
+    kept = json.loads(file.read_text())
+    if sign == "a goal of ours before it":
+        _native_there(me)
+    elif sign == "a folder that cannot be written":
+        if os.geteuid() == 0:
+            pytest.skip("root writes anywhere")
+        folder = folder / "projects"
+        folder.mkdir(mode=0o500)
+        native_goal._write(file, {**kept, "path": str(folder / "aaaa.jsonl")})
+    else:
+        native_goal._write(file, {**{k: v for k, v in kept.items() if k != "new"}, **({"new": False} if sign != "not said" else {})})
+    assert native_goal.way(me, ROW, VOICE) == ("typed", "record") and native_goal.give(me, "x") == "not_now"
+
+
+def test_a_goal_that_could_not_be_typed_yet_into_a_new_session_is_no_sign_against_itself(me, record):
+    native_goal.note(me, "g_1", 1, "native", said=native_goal.text(ROW, VOICE))
+    assert native_goal.way(me, ROW, VOICE)[0] == "native"
+
+
+@pytest.mark.parametrize("cost, tokens, new", [(0, 0, True), (12029, 1, False), (0, 1, False), (None, None, False)])
+def test_the_status_line_says_whether_anything_was_asked_of_a_model(me, tmp_path, cost, tokens, new):
+    path = tmp_path / "aaaa.jsonl"
+    native_goal.remember(me, _told(path, cost={"total_api_duration_ms": 0}, context_window={"total_input_tokens": 0}))
+    native_goal.remember(me, _told(path, cost={"total_api_duration_ms": cost}, context_window={"total_input_tokens": tokens}))
+    assert json.loads((me.dir / native_goal.SESSION).read_text())["new"] is new, "written at once, not some seconds later"
 
 
 async def test_typed_and_not_seen_is_held_as_uncertain_and_never_typed_again(daemon, me, pane, monkeypatch):
