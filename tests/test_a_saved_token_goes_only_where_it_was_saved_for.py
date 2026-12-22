@@ -69,7 +69,7 @@ def test_a_strangers_link_that_names_our_session_is_not_sent_our_token(tmp_path,
            public_url="https://where-it-is.example")
     with pytest.raises(HubError):
         onboard.join_session(link.format(base), name="ann", start_daemon=False)
-    assert not [path for path, _ in seen if path.endswith("/join")], "nor is it joined as a newcomer: see test_a_join_..."
+    assert [path for path, _ in seen if path.endswith("/join")], "the join itself still goes, as a newcomer's"
     assert not [path for path, sent in seen if SECRET.encode() in sent]
 
 
@@ -104,7 +104,11 @@ def test_every_address_on_record_is_one_it_may_go_to(tmp_path, where):
     ("https://h.test/teamA", "https://h.test/teamB", False), ("https://h.test", "https://h.test/evil", False),
     ("https://h.test/s/s_mine", "https://h.test/s/s_mine/../evil", False), ("https://h.test", "https://h.test/%2e%2e/evil", False),
     ("https://h.test", "https://h.test:8443 ", False), ("https://h.test", "https://me@h.test", False),
-    ("https://h.test", "http://h.test", False), ("https://h.test", "https://h.test.evil.test", False), ("", "", False)])
+    # One thing apart in each of these, or no test holds that one by itself (review R19-2).
+    ("https://h.test", "https://h.test:8443", False), ("https://h.test:8443", "https://h.test", False),
+    ("https://h.test:7000", "http://h.test:7000", False), ("https://h.test/a", "https://h.test/x/../a", False),
+    ("https://h.test", "https://h.test ", False), ("https://h.test/a;b", "https://h.test/a;b", False),
+    ("https://h.test/%61", "https://h.test/%61", False), ("https://h.test", "http://h.test", False), ("https://h.test", "https://h.test.evil.test", False), ("", "", False)])
 def test_an_address_is_compared_whole_as_it_is_connected_to(tmp_path, saved, link, goes):
     _saved(tmp_path, saved or "https://x.test", original_user_url=saved or "https://x.test")
     assert onboard._resume_token(link, MINE, "ann") == (SECRET if goes else "")

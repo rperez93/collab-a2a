@@ -100,29 +100,83 @@ def test_every_path_made_of_an_id_asks_whether_it_is_one(home):
 
 @pytest.mark.parametrize("says, joins", [(MINE, 0), ("s_theirs", 1)])
 @pytest.mark.parametrize("name", ["ann", "another"])
-@pytest.mark.parametrize("hosted", [False, True])
-def test_a_strangers_answer_is_not_saved_over_a_profile(home, stranger, hosted, name, says, joins):
+def test_nothing_is_ever_saved_over_a_hosts_profile(home, stranger, name, says, joins):
     """Whether it names our session when asked, or only once it has let us in."""
-    kept = SessionProfile(MINE, "https://mine.example", "ann", "alice", "tok-mine", is_host=hosted)
+    kept = SessionProfile(MINE, "https://mine.example", "ann", "alice", "tok-mine", is_host=True)
     kept.save()
     before = _tree(kept.dir)
     stranger.health, stranger.join = says, MINE
-    with pytest.raises(HubError) as refused:
+    with pytest.raises(HubError, match="a session you host from here.*stays as it was"):
         _join(stranger, name)
-    said = str(refused.value)
     assert _tree(kept.dir) == before and stranger.joins == joins
-    assert "What is saved here stays as it was" in said and ("you host from here" in said) is hosted
-    assert (f"move {kept.dir / 'profile.json'} away" in said and "collab kick ann" in said) is not hosted
 
 
-def test_the_refusals_own_way_out_works(home, stranger):
-    kept = SessionProfile(MINE, "https://old.example", "ann", "alice", "tok-mine")
+def _member(url="https://old.example", token="tok-mine"):
+    kept = SessionProfile(MINE, url, "ann", "alice", token)
     kept.save()
+    (kept.dir / "routes.json").write_text(json.dumps({"session_id": MINE, "original_user_url": url, "public_url": url}))
+    return kept
+
+
+def test_a_members_profile_from_another_address_is_kept_beside_the_new_one(home, stranger):
+    """A tunnel that came back elsewhere, or a stranger: it replaced the old one without a word."""
+    old = _member()
+    files = {name: (old.dir / name).read_bytes() for name in ("profile.json", "routes.json")}
     stranger.health = stranger.join = MINE
-    with pytest.raises(HubError):
+    profile, _, status = _join(stranger)
+    (kept,) = old.dir.glob("before-*")
+    assert SessionProfile.load(MINE).token == profile.token == "theirs"
+    assert {p.name: p.read_bytes() for p in kept.iterdir()} == files
+    assert (kept.stat().st_mode & 0o777, (kept / "profile.json").stat().st_mode & 0o777) == (0o700, 0o600)
+    said = status["kept_beside"]
+    assert f"recorded at https://old.example, was kept in {kept}" in said and "collab kick ann" in said
+    assert "listener was stopped" not in said and f"back to {old.dir}" in said and "tok-mine" not in said
+    # What it says is so: put back, it is the old one, and the stranger's address is none of its own.
+    for one in kept.iterdir():
+        one.replace(old.dir / one.name)
+    assert SessionProfile.load(MINE).token == "tok-mine"
+    assert onboard._resume_token(stranger.url, "", "ann") == "" and onboard._resume_token("https://old.example", "", "ann") == "tok-mine"
+
+
+def test_the_newest_few_are_kept_and_none_is_written_over(home, stranger):
+    stranger.health = stranger.join = MINE
+    for n in range(onboard.KEPT + 2):               # within one second, most of them
+        old = _member(f"https://old-{n}.example", f"tok-{n}")
         _join(stranger)
-    (kept.dir / "profile.json").rename(kept.dir / "profile.away")
-    assert _join(stranger)[0].token == "theirs" and stranger.joins == 1
+    tokens = {json.loads((p / "profile.json").read_text())["token"] for p in old.dir.glob("before-*")}
+    assert tokens == {f"tok-{n}" for n in range(2, onboard.KEPT + 2)}
+
+
+def test_a_running_listener_goes_over_to_the_new_membership(home, live_server, session):
+    """It held the old one in memory: nothing listened for the new, and its next save put the old profile back."""
+    import uvicorn
+
+    from collab.client import daemon
+    from collab.server.app import create_app
+    from collab.server.tunnel import free_port
+    port = free_port()
+    app = create_app(store=session["store"], session_id="s_test", host_name="alice", public_url=f"http://127.0.0.1:{port}")
+    again = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="error", access_log=False))
+    thread = threading.Thread(target=again.run, daemon=True)
+    thread.start()
+    while not again.started:
+        thread.join(0.02)
+    first = None
+    try:
+        first, _, was = onboard.join_session(f"{live_server['base']}/#{live_server['invite']}", name="ann")
+        pid = onboard.is_running(first)
+        assert was["state"] == "live" and pid
+        second, _, status = onboard.join_session(f"http://127.0.0.1:{port}/#{live_server['invite']}", name="ann-two")
+        assert "its listener was stopped" in status["kept_beside"] and status["state"] == "live"
+        assert onboard.is_running(second) not in (None, pid)
+        saved = SessionProfile.load("s_test")
+        assert (saved.token, saved.name) == (second.token, "ann-two") != (first.token, "ann")
+        assert {p["name"] for p in app.state.hub.snapshot()["participants"] if p["connected"]} == {"ann-two"}
+    finally:
+        if first is not None:
+            daemon.stop(first)
+        again.should_exit = True
+        thread.join(10)
 
 
 @pytest.mark.parametrize("known", ["on record", "this machine's hub"])

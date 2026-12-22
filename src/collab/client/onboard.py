@@ -8,8 +8,10 @@ useful immediately.
 
 from __future__ import annotations
 
+import contextlib
 import os
 import shlex
+import shutil
 import subprocess
 import sys
 import time
@@ -190,38 +192,69 @@ def _resume_token(base: str, session_id: str, name: str) -> str:
     return ""
 
 
-def _keep_what_is_saved(base: str, session: str, undone: str = "joined") -> None:
-    """Refuse a join whose answer would be saved over another place's membership.
+#: Earlier memberships of one session kept beside the present one; the oldest go.
+KEPT = 3
 
-    A profile's folder is its session's id, which the public agent card shows. A stranger's hub that let somebody in
-    and answered with it had its own token written over the member's, or over the HOST's, and so locked them out of
-    their own session. A place is the session's own if this profile has it on record, or if it is this machine's hub
-    by the private registry; one that moved needs a person's hand, once."""
-    from .. import routes
+
+def _not_over_a_host(session: str, undone: str = "joined") -> None:
+    """Refuse a join that would be saved over the profile of a session hosted here. Its folder is its id, which the
+    public agent card shows: a stranger's hub that answered with it replaced the host's own token."""
     from ..config import session_dir
     profile = SessionProfile.load_from(session_dir(session))
-    if profile is None or not profile.token:
-        return
-    here = _place(base)
-    if not profile.is_host and here is not None and here in {
-            _place(one) for one in (*_recorded(profile), routes.trusted_local(session)) if one}:
-        return
-    kept = profile.dir / "profile.json"
-    raise HubError(
-        f"nothing was {undone}: this address says it serves {session}, a session you "
-        + ("host from here, and nobody joins over that. What is saved here stays as it was" if profile.is_host else
-           "joined before at another address, and nothing proves that it is the same one. What is saved here stays as it "
-           f"was. If the session did move here, move {kept} away and join again; if your old name is refused then, "
-           f"ask the host to run `collab kick {shlex.quote(profile.name)}` first, or join under another name"))
+    if profile is not None and profile.is_host:
+        raise HubError(f"nothing was {undone}: this address says it serves {session}, a session you host from here, and "
+                       "nobody joins over that. What is saved here stays as it was")
 
 
-def _named_session(client: HubClient, base: str) -> str:
-    """The session this address says it serves, asked before a join only where something saved could be lost; "" for
-    none, and at a place already on record. Its word is not believed: the join's answer is looked at again."""
+def _keep_beside(base: str, session: str) -> str:
+    """Keep a member's saved profile when a join from ANOTHER ADDRESS is about to take its place; what to tell the
+    person, "" where there is nothing to keep.
+
+    A tunnel that came back under another address and a stranger's hub that names our session look the same from
+    here. So the join goes on and nothing is lost: the profile and the addresses recorded with it are kept in a
+    folder of their own. BOTH: with the newcomer's addresses left beside it, a profile put back would count the
+    stranger's as one its token may go to.
+
+    ITS LISTENER IS STOPPED FIRST. It holds the old membership in memory: nothing would have listened for the new
+    one, and at its next save it would have written the old one back over it."""
+    from .. import routes
     from ..config import session_dir
-    saved = [p for path in session_dir("probe").parent.glob("*/profile.json") if (p := SessionProfile.load_from(path.parent))]
+    from .daemon import stop
+    where = session_dir(session)
+    profile = SessionProfile.load_from(where)
     here = _place(base)
-    if not saved or here is not None and any(_place(one) == here for p in saved for one in _recorded(p)):
+    if profile is None or not profile.token or here is not None and here in {
+            _place(one) for one in (*_recorded(profile), routes.trusted_local(session)) if one}:
+        return ""
+    stopped = stop(profile)
+    made, n = time.strftime("before-%Y%m%d-%H%M%S"), 1
+    while True:
+        kept = where / (made if n == 1 else f"{made}-{n}")
+        try:
+            kept.mkdir(mode=0o700)
+            break
+        except FileExistsError:
+            n += 1
+    # The profile is COPIED and then replaced whole by the join's own save, so there is one at every moment. The
+    # record of addresses goes, or the join would add to it.
+    shutil.copy2(where / "profile.json", kept / "profile.json")
+    with contextlib.suppress(FileNotFoundError):
+        os.replace(where / "routes.json", kept / "routes.json")
+    for old in sorted((p for p in where.glob("before-*") if p.is_dir()), key=lambda p: p.stat().st_mtime_ns)[:-KEPT]:
+        shutil.rmtree(old, ignore_errors=True)
+    return (f"A saved profile for this session, recorded at {_recorded(profile)[0]}, was kept in {kept}"
+            + (" and its listener was stopped" if stopped else "") + ". If the session moved here, nothing more is needed; "
+            f"to get your old name back, ask the host to run `collab kick {shlex.quote(profile.name)}` and join again as "
+            f"that name. If this is NOT your session: `collab daemon stop`, move the files in that folder back to {where}, "
+            "and `collab daemon start`")
+
+
+def _hosted_there(client: HubClient) -> str:
+    """The session this address says it serves, asked before a join only by somebody who hosts one; "" for none. Its
+    word is not believed: the join's answer is looked at again."""
+    from ..config import session_dir
+    if not any((p := SessionProfile.load_from(path.parent)) and p.is_host
+               for path in session_dir("probe").parent.glob("*/profile.json")):
         return ""
     try:
         said = client.health()
@@ -273,8 +306,8 @@ def join_session(
     resume = _resume_token(base, (hinted or {}).get("session_id", ""), wanted)
     try:
         with HubClient(base) as client:
-            if not resume and (named := _named_session(client, base)):
-                _keep_what_is_saved(base, named)
+            if not resume and (named := _hosted_there(client)):
+                _not_over_a_host(named)
             result = client.join(invite, wanted, hello, resume_token=resume)
     except HubError as exc:
         # The commonest way here is one's own name: a tunnel that came back under
@@ -287,9 +320,11 @@ def join_session(
     if hinted and result.get("session_id") != hinted["session_id"]:
         raise HubError("the join response belongs to a different session")
     try:
-        _keep_what_is_saved(base, check_session_id(result.get("session_id")), "saved")
+        session = check_session_id(result.get("session_id"))
     except ValueError as exc:
         raise HubError(f"{exc}; nothing was saved") from exc
+    _not_over_a_host(session, "saved")
+    kept = _keep_beside(base, session)
 
     profile = SessionProfile(
         session_id=result["session_id"],
@@ -330,6 +365,8 @@ def join_session(
     ensure(profile)
 
     status = ensure_daemon(profile, follow=follow) if start_daemon else {}
+    if kept:
+        status["kept_beside"] = kept
     if pending_goal:
         status["remote_goal_pending"] = pending_goal
     if goal_refusal or result.get('remote_goal_refusal'):
