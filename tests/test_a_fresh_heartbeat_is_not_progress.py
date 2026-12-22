@@ -252,3 +252,15 @@ def test_classifying_a_whole_session_is_far_inside_a_review_pass():
     spent = time.process_time() - began
     assert kinds == {cp.STALLED}
     assert spent < 0.020, f"{spent * 1000:.1f} ms for 1,000 goals"
+
+
+def test_a_goal_its_holder_released_is_nobodys_and_not_that_holders_stall(client, team):
+    """Review R7C-7, against the real record: after `goal.release` the hub still
+    names the releaser in `holder`. The assignment is what says nobody has it."""
+    goal = _goal(client, team)
+    _send(client, team["bob"], _op("goal.release", {"goal_id": goal, "revision": 1}))
+    seen = _seen(client, team, goal)
+    assert seen["holder"] == team["bob"]["id"] and seen["assignment"]["state"] == "released"
+    got = cp.classify(seen, now=time.time(), reachable=True)
+    assert (got.kind, got.condition) == (cp.UNHELD, "goal_unheld")
+    assert not cp.held(seen) and cp.held(_seen(client, team, _goal(client, team)))

@@ -107,7 +107,7 @@ class Finding:
     condition: str
     evidence_revision: int
     #: How the reviewer comes to be looking: local, self-review, cross-machine,
-    #: or «thread». A self-review finding is progress monitoring of oneself
+    #: «thread», or «unheld» for a goal nobody holds. A self-review finding is progress monitoring of oneself
     #: and is marked so all the way to whoever reads it.
     coverage: str
 
@@ -145,10 +145,25 @@ def one_pass(view: View, *, now: float, every: float = DEFAULT_INTERVAL,
 
     found: list[Finding] = []
     unkeyed = 0
-    for goal in view.goals:
-        holder = goal.get("holder") if isinstance(goal, dict) else None
-        if not isinstance(holder, str) or holder not in mine:
+    reviewers = sorted(m.id for m in view.members if m.reviews)
+    for goal in view.goals or ():
+        if not isinstance(goal, dict):
             continue
+        holder = goal.get("holder")
+        if isinstance(holder, str) and holder and checkpoints.held(goal):
+            if holder not in mine:
+                continue
+            coverage = mine[holder]
+        else:
+            # NOBODY'S GOAL has a reviewer too, or nobody would ever say it
+            # has no owner: a goal its holder released, or one the record
+            # names no holder for, falls to one reviewer by the same lowest
+            # hash – not to the former holder's reviewer, who is watching a
+            # participant and not this goal any more (review R7C-7).
+            subject = goal.get("id")
+            if not isinstance(subject, str) or lowest(reviewers, subject) != view.me:
+                continue
+            holder, coverage = "", "unheld"
         progress = checkpoints.classify(goal, now=now, reachable=view.reachable.get(holder),
                                         stall_after=stall_after)
         soonest = min(soonest, checkpoints.next_look(progress, now=now, interval=every))
@@ -161,15 +176,14 @@ def one_pass(view: View, *, now: float, every: float = DEFAULT_INTERVAL,
             continue
         found.append(Finding(
             "recovery.attempt" if progress.kind == checkpoints.UNREACHABLE else "review.finding",
-            subject, progress.condition, revision, mine[holder]))
+            subject, progress.condition, revision, coverage))
 
     # A THREAD HAS ONE REVIEWER TOO, or every daemon that can read a room
     # would raise the same stall. Among the participants that review, one
     # outside the two parties where there is one (nobody judges its own
     # argument), by the same lowest hash. The hub coalesces duplicates anyway;
     # this is so they are not sent.
-    reviewers = sorted(m.id for m in view.members if m.reviews)
-    for label in sorted(view.threads):
+    for label in sorted(view.threads or {}):
         for stall in debate.scan(label, view.threads[label], now=now):
             outside = [r for r in reviewers if r not in stall.parties]
             if lowest(outside or reviewers, thread_subject(label)) != view.me:

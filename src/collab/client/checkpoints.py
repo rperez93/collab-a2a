@@ -23,6 +23,12 @@ THE CLASSES, in the order they are decided:
                  somebody else to verify: the holder owes nothing more, so
                  this is not its stall – but a report nobody has looked at
                  for `stall_after` is a pending decision, and is raised
+    unheld       the goal is live and NOBODY holds it: its holder released it
+                 or the assignment ended. The hub goes on naming the last
+                 holder in `holder` (it is who may still report late
+                 evidence), so the assignment is what is read – or the one
+                 who let it go would be chased for a stall, and that the goal
+                 has no owner would never be said (review R7C-7)
     blocked      the holder's own latest word on it is «blocked» or «stopped»
                  (`goal.progress`'s stage). It said so; no promise shields
                  that, and nobody has to infer it from silence
@@ -49,13 +55,13 @@ from typing import Any
 
 CLOSED, OVERDUE, PROMISED, UNKNOWN = "closed", "overdue", "promised", "unknown"
 PROGRESSING, UNREACHABLE, STALLED = "progressing", "unreachable", "stalled"
-REPORTED, UNVERIFIED, BLOCKED = "reported", "unverified", "blocked"
-KINDS = (CLOSED, REPORTED, UNVERIFIED, BLOCKED, OVERDUE, PROMISED, UNKNOWN, PROGRESSING,
+REPORTED, UNVERIFIED, BLOCKED, UNHELD = "reported", "unverified", "blocked", "unheld"
+KINDS = (CLOSED, REPORTED, UNVERIFIED, UNHELD, BLOCKED, OVERDUE, PROMISED, UNKNOWN, PROGRESSING,
          UNREACHABLE, STALLED)
 
 #: The kinds a review pass raises a finding for. `unknown` is among them on
 #: purpose: «mark anything missing or stale as unknown, never as fine».
-NEEDS_A_LOOK = frozenset({OVERDUE, UNKNOWN, UNREACHABLE, STALLED, UNVERIFIED, BLOCKED})
+NEEDS_A_LOOK = frozenset({OVERDUE, UNKNOWN, UNREACHABLE, STALLED, UNVERIFIED, BLOCKED, UNHELD})
 
 #: The hub's own words for a goal's state (`server/goals.py`): `active` while
 #: it is being worked, `reported` once its holder has called it complete,
@@ -78,7 +84,8 @@ STALL_AFTER = 15 * 60.0
 #: reviewers, so two spellings of one condition would be two issues.
 CONDITIONS = {OVERDUE: "promise_overdue", UNKNOWN: "record_incomplete",
               UNREACHABLE: "holder_unreachable", STALLED: "no_evidence",
-              UNVERIFIED: "report_unverified", BLOCKED: "holder_blocked"}
+              UNVERIFIED: "report_unverified", BLOCKED: "holder_blocked",
+              UNHELD: "goal_unheld"}
 
 
 @dataclass(frozen=True)
@@ -99,7 +106,27 @@ class Progress:
 def _number(value: Any) -> float | None:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
-    return float(value) if value == value and abs(value) != float("inf") else None
+    try:
+        number = float(value)
+    except OverflowError:
+        # JSON has no ceiling on an integer: 10**400 parses, and `float()` of
+        # it raises. One such `due_at` ended the pass for every goal after it
+        # (review R7C-9).
+        return None
+    return number if number == number and abs(number) != float("inf") else None
+
+
+def held(goal: Any) -> bool:
+    """Whether somebody holds this goal NOW. `holder` alone does not say: the
+    hub keeps naming the last holder after a release. An assignment that is
+    not `active` – released, ended, unresolved – is nobody's; a record with no
+    assignment at all (an older hub) is taken at its `holder`'s word."""
+    if not isinstance(goal, dict):
+        return False
+    assignment = goal.get("assignment")
+    if isinstance(assignment, dict) and assignment.get("state") not in (None, "active"):
+        return False
+    return True
 
 
 def classify(goal: dict[str, Any], *, now: float, reachable: bool | None,
@@ -134,13 +161,17 @@ def classify(goal: dict[str, Any], *, now: float, reachable: bool | None,
         # «closed»: it is unreadable, and that is said.
         return Progress(UNKNOWN, CONDITIONS[UNKNOWN], missing="state")
 
+    if not held(goal):
+        return Progress(UNHELD, CONDITIONS[UNHELD], since=_number(goal.get("updated_at")) or 0.0)
+
     if goal.get("stage") in ("blocked", "stopped"):
         # Keyed by which of the two it said, so «blocked» that becomes
         # «stopped» is a new condition and not a repeat of the old one.
         return Progress(BLOCKED, f"holder_{goal['stage']}",
                         since=_number(goal.get("updated_at")) or 0.0)
 
-    promises = [p for p in goal.get("promises") or [] if isinstance(p, dict)]
+    listed = goal.get("promises")
+    promises = [p for p in listed if isinstance(p, dict)] if isinstance(listed, list) else []
     overdue = sorted((_number(p.get("due_at")) or 0.0, str(p.get("evidence_kind") or ""))
                      for p in promises if p.get("overdue") is True)
     if overdue:
@@ -196,5 +227,5 @@ def next_look(progress: Progress, *, now: float, interval: float) -> float:
 
 
 __all__ = ["CLOSED", "CONDITIONS", "KINDS", "NEEDS_A_LOOK", "OVERDUE", "PROGRESSING", "PROMISED",
-           "BLOCKED", "Progress", "REPORTED", "STALLED", "STALL_AFTER", "UNKNOWN", "UNREACHABLE", "UNVERIFIED",
-           "classify", "next_look"]
+           "BLOCKED", "Progress", "REPORTED", "STALLED", "STALL_AFTER", "UNHELD", "UNKNOWN", "UNREACHABLE", "UNVERIFIED",
+           "classify", "held", "next_look"]

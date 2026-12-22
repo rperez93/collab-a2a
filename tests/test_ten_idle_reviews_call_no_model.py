@@ -219,3 +219,44 @@ def test_a_setting_that_cannot_be_read_does_not_turn_the_review_off(value, want)
     stopped every review would be found by nobody."""
     assert review_loop.interval(value) == want
     assert checkpoints.STALL_AFTER == 900.0
+
+
+def test_a_released_goal_is_nobodys_and_one_reviewer_says_so_not_its_former_holders():
+    """Review R7C-7. The hub goes on naming the participant who released a goal
+    as its `holder`. Read by that field, the one who let it go was chased for a
+    stall and nobody was told the goal had no owner. It is raised once, as
+    what it is, by one reviewer chosen by the goal's id – whoever watches the
+    former holder is watching a participant, not this goal."""
+    now = 50_000.0
+    released = _goal("g_1", "bob", now=now, quiet_for=3600, seq=91,
+                     assignment={"generation": 1, "assignee": "bob", "state": "released"})
+    orphan = _goal("g_2", None, now=now, quiet_for=3600, seq=92)
+    raised = {}
+    for member in TEAM:
+        result = one_pass(View(me=member.id, members=TEAM, goals=[released, orphan],
+                               reachable={m.id: True for m in TEAM}), now=now)
+        for finding in result.findings:
+            raised.setdefault(finding.subject, []).append((member.id, finding))
+    assert sorted(raised) == ["g_1", "g_2"]
+    (who, finding), = raised["g_1"]
+    assert (finding.condition, finding.coverage, finding.evidence_revision) == ("goal_unheld", "unheld", 91)
+    assert who in {m.id for m in TEAM if m.reviews}
+    (_, missing), = raised["g_2"]
+    assert (missing.condition, missing.coverage) == ("record_incomplete", "unheld")
+
+
+@pytest.mark.parametrize("goals", [None, [None, "text", 7], [{"id": "g", "holder": "ann",
+    "state": "active", "promises": 7, "evidence_at": 10**400, "revision_at": True,
+    "evidence_seq": 5}], [{"id": "g", "holder": "ann", "state": "active", "updated_at": 1.0,
+    "promises": [{"due_at": 10**400, "overdue": True}, {"due_at": 10**400}], "evidence_seq": 5}]])
+def test_a_record_no_hub_should_send_does_not_end_the_pass(goals):
+    """Review R7C-9: `promises: 7`, a time of 10**400, `goals` null. Only a wrong
+    hub sends these – and one bad goal must not end the pass for all the rest."""
+    good = _goal("g_good", "ann", now=50_000.0, quiet_for=3600, seq=9)
+    team = (Member("me", "m1", True), Member("ann", "m1", False))
+    view = View(me="me", members=team, goals=(list(goals) + [good]) if goals else goals,
+                reachable={"ann": True}, threads={"t": [{"fromId": "ann", "seq": 1, "ts": 10**400,
+                                                           "text": "anyone?"}]})
+    result = one_pass(view, now=50_000.0)
+    if goals:
+        assert "g_good" in {f.subject for f in result.findings}

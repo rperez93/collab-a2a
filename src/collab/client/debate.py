@@ -61,12 +61,25 @@ ACK_MAX = 24
 #: checks only ever need the tail.
 WINDOW = 200
 TEXT_MAX = 2000
+#: How far back pointers are REMEMBERED: a pointer cited 300 messages ago is
+#: still not new. Wider than `WINDOW` on purpose – with one window for both,
+#: a thread past 200 messages forgot its early pointers, every later «see
+#: #12» counted as new evidence, and the finding's key moved with each
+#: message (R7C-8). Past this many messages a caller that wants a steady key
+#: passes `first_seq`.
+REMEMBER = 2000
 
 POINTERS = (
     re.compile(r"\b(?=[0-9a-f]*[0-9])(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}\b"),   # a commit id
     re.compile(r"https?://[^\s<>\"']{4,200}"),                               # a link
     re.compile(r"(?<![\w#])#\d{1,9}\b"),                                     # an event or PR number
-    re.compile(r"\b[a-z]{1,6}_[0-9a-zA-Z]{2,40}\b"),                         # an id: tr_88, op_…, d_12
+    # An id: tr_88, d_12, op_3fa9…. With a DIGIT in it: without that every
+    # snake_case word was a pointer, and twelve turns of «no, read_turn is
+    # wrong» with a new identifier each looked like evidence arriving (R7C-8).
+    re.compile(r"\b[a-z]{1,6}_(?=[0-9a-zA-Z]*[0-9])[0-9a-zA-Z]{2,40}\b"),
+    # A place in a file: src/collab/cli.py:120. Eight turns each citing a new
+    # line were «no new evidence» until this was a shape too.
+    re.compile(r"(?<![\w/.-])[\w./-]{1,120}\.[A-Za-z]{1,5}:\d{1,7}\b"),
 )
 
 REPEATED, UNANSWERED = "debate_repeated", "debate_unanswered"
@@ -120,7 +133,10 @@ def _said(message: dict[str, Any]) -> str:
 def _when(message: dict[str, Any]) -> float | None:
     stamp = message.get("ts")
     if isinstance(stamp, (int, float)) and not isinstance(stamp, bool):
-        return float(stamp)
+        try:
+            return float(stamp)
+        except OverflowError:
+            return None
     if not isinstance(stamp, str):
         return None
     try:
@@ -131,7 +147,7 @@ def _when(message: dict[str, Any]) -> float | None:
 
 def scan(thread: str, messages: Iterable[dict[str, Any]], *, now: float,
          unanswered_after: float = UNANSWERED_AFTER,
-         exchange_limit: int = EXCHANGE_LIMIT) -> list[Stall]:
+         exchange_limit: int = EXCHANGE_LIMIT, first_seq: int | None = None) -> list[Stall]:
     """The stalls one thread shows, at most one per condition.
 
     `messages` are the thread's chat events as the hub serves them (`fromId`,
@@ -143,11 +159,13 @@ def scan(thread: str, messages: Iterable[dict[str, Any]], *, now: float,
               if isinstance(m, dict) and isinstance(m.get("fromId"), str) and m["fromId"]
               and isinstance(m.get("seq"), int) and not isinstance(m.get("seq"), bool)]
     usable.sort(key=lambda m: m["seq"])
-    usable = usable[-WINDOW:]
     if not usable:
         return []
-    last = usable[-1]
-    found: list[Stall] = []
+    # THE KEY'S FLOOR: the thread's first message as far as the caller knows
+    # it. Taken BEFORE anything is cut off, so it does not move as the thread
+    # grows.
+    floor = usable[0]["seq"] if first_seq is None else int(first_seq)
+    usable = usable[-REMEMBER:]
 
     # What each message ADDED: pointers the thread had not seen before it.
     seen: set[str] = set()
@@ -156,9 +174,10 @@ def scan(thread: str, messages: Iterable[dict[str, Any]], *, now: float,
         new = pointers(message) - seen
         seen |= new
         added.append(frozenset(new))
-
-    moved = next((m["seq"] for m, new in zip(reversed(usable), reversed(added)) if new),
-                 usable[0]["seq"])
+    moved = next((m["seq"] for m, new in zip(reversed(usable), reversed(added)) if new), floor)
+    usable, added = usable[-WINDOW:], added[-WINDOW:]
+    last = usable[-1]
+    found: list[Stall] = []
 
     # 1. The same words again from the same participant, with nothing new.
     said: dict[tuple[str, str], int] = {}
@@ -177,7 +196,14 @@ def scan(thread: str, messages: Iterable[dict[str, Any]], *, now: float,
     if not owed and len(speakers) == 2:
         owed = next(iter(speakers - {last["fromId"]}))
     at = _when(last)
-    if owed and owed != last["fromId"] and at is not None and now - at >= unanswered_after:
+    # ONLY SOMETHING THAT ASKS. «done, merged» / «thanks!» is the end of a
+    # thread, not a message waiting for its answer: without this every closed
+    # conversation between two people was raised ten minutes later (R7C-8).
+    # A question mark, in any script that has one, or a message its sender
+    # addressed to somebody by name.
+    asks = bool(last.get("toId")) or any(mark in _said(last) for mark in ("?", "？", "؟", "¿"))
+    if (owed and owed != last["fromId"] and asks and at is not None
+            and now - at >= unanswered_after):
         found.append(Stall(thread, UNANSWERED, tuple(sorted({last["fromId"], owed})),
                            last["seq"], waiting_for=owed, evidence_seq=moved))
 
@@ -204,5 +230,5 @@ def scan(thread: str, messages: Iterable[dict[str, Any]], *, now: float,
 
 
 __all__ = ["ACK_LOOP", "ACK_LOOPING", "ACK_MAX", "CONDITIONS", "EXCHANGES", "EXCHANGE_LIMIT",
-           "POINTERS", "REPEATED", "Stall", "TEXT_MAX", "UNANSWERED", "UNANSWERED_AFTER",
+           "POINTERS", "REMEMBER", "REPEATED", "Stall", "TEXT_MAX", "UNANSWERED", "UNANSWERED_AFTER",
            "WINDOW", "pointers", "scan"]

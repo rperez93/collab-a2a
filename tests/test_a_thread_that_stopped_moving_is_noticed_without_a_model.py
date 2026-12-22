@@ -103,6 +103,8 @@ def test_an_acknowledgement_loop_is_four_short_replies_and_not_two():
     ("see https://example.test/pr/12 and #482", {"https://example.test/pr/12", "#482"}),
     ("test run tr_88 and decision d_12", {"tr_88", "d_12"}),
     ("deadbeef is a word and 1234567 a number", set()),      # letters only; digits only
+    ("no, read_turn is wrong and so is my_var", set()),      # a name in code is not evidence
+    ("see src/collab/cli.py:120 and tests/test_hub.py:7", {"src/collab/cli.py:120", "tests/test_hub.py:7"}),
     ("no pointer here at all", set()),
     ("", set()),
 ])
@@ -141,3 +143,36 @@ def test_a_flooded_thread_costs_a_bounded_scan():
     spent = time.process_time() - began
     assert {stall.condition for stall in found} == {debate.EXCHANGES}
     assert spent < 0.3, f"{spent * 1000:.0f} ms"
+
+
+def test_a_thread_that_simply_ended_is_not_waiting_for_anybody():
+    """Review R7C-8: «done, merged» / «thanks!» between two people was raised as
+    unanswered ten minutes later – every finished conversation, once. Only a
+    message that ASKS waits: a question mark, or one addressed by name."""
+    ended = _thread(("a", "the fix is merged, commit 3fa9c1d"), ("b", "thanks, closing this"))
+    assert debate.UNANSWERED not in _conditions(ended, now=99_999.0)
+    asked = _thread(("a", "the fix is merged, commit 3fa9c1d"), ("b", "which branch did it land on?"))
+    assert _conditions(asked, now=99_999.0)[debate.UNANSWERED].waiting_for == "a"
+    spanish = _thread(("a", "listo"), ("b", "¿en qué rama quedó"))
+    assert debate.UNANSWERED in _conditions(spanish, now=99_999.0)
+
+
+def test_the_key_does_not_move_as_a_long_thread_grows():
+    """Review R7C-8: past 200 messages the finding's evidence revision fell back
+    to the oldest message still in the window, so it moved with every new
+    message and the hub was asked again after each «as I said» – the one thing
+    the revision exists to prevent. Also when everybody cites the same #12:
+    a pointer seen 300 messages ago is not new."""
+    def thread(n, text):
+        return [{"fromId": "a" if k % 2 == 0 else "b", "seq": 1 + k, "ts": 1000.0 + k,
+                 "text": text.format(k=k)} for k in range(n)]
+    for text in ("my position number {k} stands exactly as I stated it",
+                 "as I said, the answer is in #12 and nowhere else, turn {k}"):
+        keys = set()
+        for n in (150, 200, 205, 210, 250, 600):
+            stalls = {s.condition: s for s in debate.scan("t1", thread(n, text), now=5000.0)}
+            keys.add(stalls[debate.EXCHANGES].evidence_seq)
+        assert keys == {1}, (text, keys)
+    # A caller holding only the tail of a very long thread names its start.
+    tail = thread(5000, "my position number {k} stands exactly as I stated it")[-300:]
+    assert {s.evidence_seq for s in debate.scan("t1", tail, now=9000.0, first_seq=1)} == {1}
