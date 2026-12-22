@@ -260,3 +260,64 @@ def test_deleting_an_agent_does_not_take_a_copy_its_host_counts_on(repo, monkeyp
     monkeypatch.setattr(cli, "_client", lambda p: _Hub({"participant": p.participant_id, "state": "removed"}))
     assert main(["agent", "delete", "bob", "--force"]) == 0, capsys.readouterr()
     assert not home.exists()
+
+
+def _handed(repo, monkeypatch, *, grant=True, serving=False):
+    """bob's machine as a standby that the session was handed to (H6.3)."""
+    from collab import cli
+    home = repo / ".collab-bob"
+    profile = _guest_in(home, monkeypatch)
+    standby = profile.dir / "standby"
+    standby.mkdir()
+    (standby / "replica.db").write_bytes(b"the copy")
+    if grant:
+        (standby / "grant.json").write_text("{}")
+    if serving:
+        (standby / "serving.json").write_text("{}")
+    monkeypatch.setattr(cli, "_client", lambda p: _Hub({}))          # the old host counts on nothing now
+    monkeypatch.setattr(cli, "stop_daemon", lambda p: True)
+    return home, standby
+
+
+@pytest.mark.parametrize("flags", [[], ["--purge", "--yes"]])
+def test_a_session_handed_here_and_not_yet_served_is_removed_by_no_flag(repo, monkeypatch, capsys, flags):
+    """Between the old host letting go and this machine's hub starting, the
+    grant and the copy beside it are the only session there is. A guest's
+    `kill` retires the folder; `--purge --yes` is the way past a silent host,
+    and must not be a way past this."""
+    home, standby = _handed(repo, monkeypatch)
+    assert main(["kill", *flags]) == 1
+    said = capsys.readouterr()
+    assert "handed to this machine" in said.out + said.err and "collab start" in said.out + said.err
+    assert (standby / "grant.json").exists() and (standby / "replica.db").exists()
+
+
+def test_the_process_that_keeps_a_standbys_address_is_ended_first_or_nothing_goes(repo, monkeypatch, capsys):
+    """That process may take the session over until the moment it ends, so it
+    is ended before anybody asks whether a grant is here – and if it will not
+    end, nothing is removed."""
+    from collab import standby_main
+    home, standby = _handed(repo, monkeypatch, grant=False, serving=True)
+    asked = []
+    monkeypatch.setattr(standby_main, "stop", lambda directory, wait=10.0: asked.append(directory) or False)
+    assert main(["kill"]) == 1
+    said = capsys.readouterr()
+    assert "did not stop" in said.out + said.err and asked == [standby] and home.exists()
+    monkeypatch.setattr(standby_main, "stop", lambda directory, wait=10.0: True)
+    assert main(["kill"]) == 0, capsys.readouterr()
+    assert not home.exists(), "an ordinary copy its host no longer counts on goes with the folder"
+
+
+def test_neither_the_retiring_nor_an_agents_deletion_takes_a_session_handed_here(repo, monkeypatch, capsys):
+    from collab import cli, config
+    home = config.agent_home("bob")
+    assert str(home).startswith(str(repo)), home
+    profile = _guest_in(home, monkeypatch)
+    (profile.dir / "standby").mkdir()
+    (profile.dir / "standby" / "grant.json").write_text("{}")
+    cli._retire_state_dir(home, copies_cleared=True)
+    assert home.exists() and "handed to this machine" in capsys.readouterr().out
+    lockfile.release(home)
+    monkeypatch.delenv("COLLAB_HOME", raising=False)
+    assert main(["agent", "delete", "bob", "--force"]) == 1
+    assert home.exists() and "handed to this machine" in "".join(capsys.readouterr())

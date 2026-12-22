@@ -3993,6 +3993,24 @@ def cmd_kill(args: argparse.Namespace) -> int:
                     return 1
                 cleared = True
             stopped = stop_daemon(current)
+            # AFTER THE LISTENER, which would start it again: the process that
+            # keeps this standby's address open (H6.4). Ended by its own stamp,
+            # never by a bare number; if it will not end, nothing is removed.
+            standby = current.dir / "standby"
+            if (standby / "serving.json").exists():
+                from . import standby_main
+                if not standby_main.stop(standby):
+                    fail("the process that keeps this standby's address did not stop in 10 s; "
+                         "nothing was removed – run this again")
+                    return 1
+            # AFTER THAT PROCESS, which may have taken the session over until
+            # it ended: a grant received and not yet served IS the session at
+            # this moment – the old host has let go. No flag removes it.
+            if held := _grants_not_served(current.home):
+                fail(f"session {held[0]} was handed to this machine and is not served yet; "
+                     "removing it would lose it")
+                print(dim("  start listening again (`collab start`): that finishes the move"))
+                return 1
             lockfile.release(current.home)
             ok(f"stopped listening to {current.session_id}"
                if stopped else "nothing was running")
@@ -4058,6 +4076,17 @@ def _standby_copies(home: Path | str) -> list[Path]:
     """The session directories under `home` that keep a standby's copy."""
     try:
         return sorted(p.parent.parent for p in (Path(home) / "sessions").glob("*/standby/replica.db"))
+    except OSError:
+        return []
+
+
+def _grants_not_served(home: Path | str) -> list[str]:
+    """The sessions under `home` that were HANDED to this machine and are not
+    served yet (`standby/grant.json`, H6.3). Between the old host letting go
+    and this machine's hub starting, that file and the copy beside it are the
+    only session there is."""
+    try:
+        return sorted(p.parent.parent.name for p in (Path(home) / "sessions").glob("*/standby/grant.json"))
     except OSError:
         return []
 
@@ -4145,6 +4174,12 @@ def _retire_state_dir(home: Path | str, *, copies_cleared: bool = False) -> None
     # say it no longer counts on it. Ending a session HOSTED here used to
     # retire the folder with another session's copy in it (R10H-2). Kept, the
     # copy costs disk; deleted, it may have been the last one.
+    # A SESSION HANDED HERE AND NOT YET SERVED is never removed, whoever asks
+    # and with whatever flags: there is no host to ask any more.
+    if handed := _grants_not_served(home):
+        print(dim(f"       {home.name} kept — session {handed[0]} was handed to this machine "
+                  "and is not served yet; `collab start` finishes the move"))
+        return
     if not copies_cleared and (copies := _standby_copies(home)):
         print(dim(f"       {home.name} kept — it keeps a copy of "
                   f"{', '.join(c.name for c in copies[:3])}{' …' if len(copies) > 3 else ''} "
@@ -6941,6 +6976,11 @@ def _agent_delete(args: argparse.Namespace) -> int:
     # means «no person is here», not «whatever is in it» (R10H-2: it deleted
     # even the current session's copy without asking anybody). Asked before
     # the prompt, so nobody confirms a deletion that is then refused.
+    if handed := _grants_not_served(home):
+        fail(f"session {handed[0]} was handed to this machine and is not served yet; "
+             "deleting this agent would lose it")
+        print(dim(f"  finish the move first: COLLAB_HOME={home} collab start"))
+        return 1
     held = _copies_counted_on(home, override=False)
     if held:
         for _session, why, _how in held:
@@ -8347,6 +8387,13 @@ def cmd_ask(args: argparse.Namespace) -> int:
     from . import memory_cli
 
     return memory_cli.run(args, _require_own_profile(args))
+
+
+def cmd_handoff(args: argparse.Namespace) -> int:
+    """The host's human: move this session to its standby's machine (H6.3)."""
+    from . import handoff_cli
+
+    return handoff_cli.run(args, _require_own_profile(args))
 
 
 def cmd_standby(args: argparse.Namespace) -> int:
@@ -10196,6 +10243,11 @@ def build_parser() -> argparse.ArgumentParser:
     # session is told before anything leaves the host.
     from .standby_cli import add_parser as add_standby_parser
     add_standby_parser(sub, add_session_flag, cmd_standby)
+    # THE PLANNED HANDOFF (H6.3): the host's own gesture, one host before and
+    # one after, nothing acknowledged left behind. Automatic promotion is not
+    # built and stays off (docs/proxy-hosting.md says why, with the figures).
+    from .handoff_cli import add_parser as add_handoff_parser
+    add_handoff_parser(sub, add_session_flag, cmd_handoff)
 
     # THE REQUEST THAT A GOAL COMES FROM. Called `intake` and not `request`:
     # `--request <id>` already means an operation's id on `start` and `bring`,

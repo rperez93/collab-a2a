@@ -49,6 +49,11 @@ OPERATOR_ONLY: dict[str, str] = {
                "session, private rooms included. An agent must never offer, "
                "approve or end one by itself, so no agent page teaches the verb – "
                "docs/state-storage.md describes it for the person",
+    "handoff": "the HOST'S HUMAN moves the session to its standby's machine, with "
+               "the strong gesture; it gives the whole session, and the authority "
+               "to write it, to another machine. An agent must never start one, so "
+               "no agent page teaches the verb – docs/state-storage.md and "
+               "docs/proxy-hosting.md describe it for the person",
     "lock show": "the lock is collab's own record; `lock clear` is documented "
                  "for the one case an agent meets, a stale lock",
     "rooms": "no agent page introduces rooms as a concept; a verb without its "

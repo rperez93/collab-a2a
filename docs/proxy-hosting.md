@@ -99,8 +99,7 @@ The proxy owns its tunnel supervision; a hub merely observes the shared address.
 
 No write waits for a second copy: a standby's copy follows behind (see «A
 standby's copy» in [state-storage.md](state-storage.md)), and a host that is
-lost takes the session with it until it returns. Before any design for a standby
-is chosen, the cost of keeping one was measured on the hub's real write – one
+lost takes the session with it until it returns. Before a design was chosen, the cost of keeping a second copy was measured on the hub's real write – one
 commit to its database – with a copy in a separate process and a delay added
 to the link (`benchmarks/replica_latency.py`; one writer, a constant delay, no
 batching, so these are the figures of a single waiting write).
@@ -183,13 +182,10 @@ reads this before approving a handoff. How to hand a session over is in
 
 **Off, and staying off: automatic promotion.** The three-copy design passed
 the model, and a model is not the proof the plan asks for. It needs three
-independent machines – several agents on one machine count once – a replica
-stream that does not exist, and an implementation held to the same three
+independent machines – several agents on one machine count once – a replica stream that a write can wait for, where today's copy only follows behind, and an implementation held to the same three
 properties against the real store; and each write would then cost a round
 trip to another machine (the table in the section above). Until that is
-shown, no setting turns it on. The asynchronous copy is offered, if ever, only
-as what it is: a way to start a *separate* session from the last state that
-arrived, with the missing tail said.
+shown, no setting turns it on. The asynchronous copy serves the planned handoff and nothing else. No command starts a session from it after a host is lost.
 
 **How a write without authority is stopped.** The hub writes from more than
 forty places in ten modules; a check at each would be forgotten at the next.
@@ -205,22 +201,16 @@ So the rule is held by the database (see «Which host may write a session» in
   timeline, retention, the reaper – and whatever is written later; a test
   must list the tables from the database itself so a new one cannot arrive
   unfenced. Measured: 0.6 to 1.1 µs a row, against a commit of about 2 ms.
-- A hub reads that row before it serves, before it publishes a tunnel and
-  before a listener revives it. A relinquished host does none of those: it
-  delivers its grant to the one machine named in it, answers which session
-  and term it was, and rejoins as a participant.
-- Every client already asks an address which session answers before a token
-  leaves; the same answer carries the term. A client keeps the highest term
-  it has verified and neither sends to nor believes a lower one.
+- A hub reads that row when it starts, before it opens a port or a tunnel, whoever started it. If the session is already served elsewhere, it ends there and the machine becomes a member. A relinquished host whose successor has not been heard from does start, tunnel included: it takes no writes, answers reads, hands its grant to the one machine named in it, and ends once that machine serves.
+- Every client asks an address which session answers, and under which term, before a token leaves. It keeps the highest term a host has proved, with that host's signing key. It sends nothing to a host that names a lower term, or a higher one without a chain of signed grants from the host it knows. Term 1 is served without proof, as older hubs give none.
 
 **How an action is stopped from running twice.** An action outside the hub –
 starting an agent, typing a goal or a wake line, carrying out an approved
-request – is recorded as *about to run, under this term* before it runs, by
+request – is recorded as *about to run* before it runs, by
 the machine that runs it; the station's launch journal does this today. One
 that is claimed and not recorded done is never run again by anybody: it is
 «uncertain», and its receiver or a person settles it. On a change of host,
-approvals and permits not yet used are void, used ones stay used, and what
-the old host had accepted but not handed over comes back as proposals.
+approvals and permits not yet used are void, used ones stay used, everything the old host accepted moves with the session. What a member had not sent yet goes to the new host as usual, where an edit to a goal that has moved on is kept aside as a proposal.
 
 What the model leaves out: it exchanges whole messages between machines that
 can reach each other, so a crash falls between steps and never inside one;

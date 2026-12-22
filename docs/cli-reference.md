@@ -37,6 +37,7 @@ Generated from the command parser by `scripts/gen-cli-reference.py`. Existing co
 - [dispute](#dispute)
 - [decide](#decide)
 - [standby](#standby)
+- [handoff](#handoff)
 - [intake](#intake)
 - [feedback](#feedback)
 - [issue](#issue)
@@ -1009,16 +1010,18 @@ options:
 
 ```text
 usage: collab standby [-h] [--session SESSION]
-                      {status,offer,approve,sync,remove} ...
+                      {status,offer,approve,sync,serve,remove} ...
 
 positional arguments:
-  {status,offer,approve,sync,remove}
+  {status,offer,approve,sync,serve,remove}
     status              who keeps a copy, and how far behind it is
     offer               offer this machine to keep the copy; the host's human
                         decides
     approve             the host's human: let a member's machine keep the
                         copy, in the approval window
     sync                the standby: bring its copy up to date now
+    serve               the standby: keep open the address the session would
+                        move to, and have members told of it
     remove              the host or the standby: end it; what was copied stays
                         where it is
 
@@ -1074,10 +1077,41 @@ options:
   --session SESSION  act on this session id instead of the current one
 ```
 
+## standby serve
+
+```text
+usage: collab standby serve [-h] (--domain D | --url URL | --stop) [--port N]
+                            [--bind HOST] [--json] [--session SESSION]
+
+options:
+  -h, --help         show this help message and exit
+  --domain D         a reserved ngrok domain of this machine's account
+  --url URL          an https:// address you already lead to this port
+  --stop             stop serving it
+  --port N           the local port (default: a free one)
+  --bind HOST        the local address to listen on
+  --json             print the answer as JSON
+  --session SESSION  act on this session id instead of the current one
+```
+
 ## standby remove
 
 ```text
 usage: collab standby remove [-h] [--json] [--session SESSION]
+
+options:
+  -h, --help         show this help message and exit
+  --json             print the answer as JSON
+  --session SESSION  act on this session id instead of the current one
+```
+
+## handoff
+
+```text
+usage: collab handoff [-h] [--json] [--session SESSION] NAME
+
+positional arguments:
+  NAME               the standby (`collab standby status`)
 
 options:
   -h, --help         show this help message and exit
