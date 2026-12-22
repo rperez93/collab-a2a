@@ -447,6 +447,50 @@ def test_a_claim_that_overtook_the_window_is_refused_at_the_record(world, monkey
     assert refused.value.detail["code"] == "machine_claimed"
 
 
+@pytest.mark.parametrize("ended", ["missing", "changed", "reset"])
+def test_what_a_key_opened_is_closed_when_the_key_is_no_longer_good(world, monkeypatch, ended):
+    """The owner reported the key missing, or found that a program had enrolled it, and the machine stayed open to
+    everybody (R14-4)."""
+    hello = _key(world, monkeypatch, "cal")
+    assert _run("allow", world.profile) == 0
+    with world.store._lock:
+        world.store._db.execute("INSERT INTO remote_launch_yes VALUES ('op_1',?,'d',?)", (world.people["cal"].id, time.time()))
+        if ended == "reset":
+            world.store._db.execute("UPDATE participants SET is_host=(id=?)", (world.people["cal"].id,))
+        world.store._db.commit()
+    with HubClient(world.live["base"], "cal-token") as client:
+        if ended == "reset":
+            world.live["app"].state.approvals.reset_host_credentials()
+        else:
+            key, = strong.ApprovalClient(client).keys()
+            other = "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE" + "A" * 86
+            strong.ApprovalClient(client).report_key(key["credential_id"], other if ended == "changed" else None)
+        assert client.remote_launch() == {"participant": world.people["cal"].id, "machine": "", "mode": "off", "approved": {}}
+    assert remote.published(world.profile) == "", "nor does the machine say that it is open"
+    with world.store._lock:
+        assert not world.store._db.execute("SELECT 1 FROM remote_launch_yes").fetchall()
+
+
+def test_an_approval_whose_key_was_frozen_meanwhile_opens_nothing(world, monkeypatch):
+    """Consumed, and before the record was written the key was reported: two transactions."""
+    from collab import standby_cli
+    _key(world, monkeypatch)
+    core, here = world.live["app"].state.approvals, {"machine": peers.machine_id(), "mode": "allow"}
+    real = core.consume
+
+    def then_frozen(token, request_id, **kw):
+        done = real(token, request_id, **kw)
+        core.report_missing(token, core.keys(token)[0]["credential_id"])
+        return done
+    monkeypatch.setattr(core, "consume", then_frozen)
+    with HubClient(world.live["base"], "cal-token") as client:
+        prepared = client.remote_launch("prepare", here)
+        request, receipt = standby_cli.gesture(client, prepared, "remote-launch", lambda p: True, lambda p: None, world.profile, "no")
+        with pytest.raises(OpRefused) as refused:
+            client.remote_launch("grant", {**here, "approval_request_id": request, "receipt": receipt})
+        assert refused.value.code == "credential_changed" and client.remote_launch()["mode"] == "off"
+
+
 def test_what_was_approved_ends_with_the_setting(world):
     remote.set_mode("s_test", "ask", "p_me")
     assert remote.approve("s_test", "op_1", "d")

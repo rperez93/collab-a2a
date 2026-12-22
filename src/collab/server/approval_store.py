@@ -18,6 +18,7 @@ import time
 from . import approval_challenge as challenges
 from . import approval_crypto as crypto
 from . import approval_alarms as alarms
+from . import remote_launch_grants
 from .store import token_hash
 
 KEY_COOLDOWN = 600
@@ -529,6 +530,7 @@ class ApprovalStore:
             db.execute("UPDATE approval_keys SET state='frozen' WHERE session_id=? AND owner_id=? AND credential_id=?",
                        (self.session_id, owner, credential_id))
             db.execute("UPDATE approval_generation SET generation=generation+1 WHERE session_id=? AND owner_id=?", (self.session_id, owner))
+            remote_launch_grants.end(db, owner)
             self._audit(db, owner, "key_reported_missing" if observed is None else "key_reported_changed", now,
                         fingerprint=key["fingerprint"], observed_fingerprint=observed, verified_human=False)
             return self._key_metadata(db, owner, credential_id)
@@ -569,6 +571,7 @@ class ApprovalStore:
                 fingerprint = keys[0]["fingerprint"] if keys else "0" * 64
                 db.execute("UPDATE approval_keys SET state='retired' WHERE session_id=? AND owner_id=?",
                            (self.session_id, host))
+                remote_launch_grants.end(db, host)
                 db.execute("INSERT INTO approval_generation(session_id,owner_id,generation,bootstrapped) "
                            "VALUES(?,?,1,0) ON CONFLICT(session_id,owner_id) "
                            "DO UPDATE SET generation=generation+1, bootstrapped=0",

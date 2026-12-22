@@ -310,6 +310,9 @@ keep that from becoming «a teammate can run a command on my computer»:
   second one is refused and the session is told; the first claim is announced
   too, with who else reports the same machine, because if somebody claims yours
   before you do, that notice is how you learn of it: have the host remove them.
+  **The record is worth what your key is:** it ends when a key of yours is
+  reported missing or changed, or is replaced, and you open the machine again
+  with the key you have then.
   **What the host can still do** once you have opened it: the
   host holds these records and routes the launches. Under `allow` it can start
   your configured agents, within your own limits, in any member's name. Under

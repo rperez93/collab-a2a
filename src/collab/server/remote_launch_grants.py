@@ -164,6 +164,25 @@ def _write(db: sqlite3.Connection, participant_id: str, payload: dict[str, Any],
                    (payload["op_id"], participant_id, payload["digest"], now))
 
 
+def end(db: sqlite3.Connection, participant_id: str) -> None:
+    """What a participant's key opened is open no longer. In the transaction of whoever calls it.
+
+    A YES IS WORTH WHAT ITS KEY IS (review R14-4): it stood after that key was reported missing, and after it was
+    replaced – by an owner who had found that a program enrolled it. ANY key of the participant ends it: which one
+    gave the yes may have been forgotten by then, and giving it again is one gesture."""
+    db.execute("DELETE FROM remote_launch_grants WHERE participant_id=?", (participant_id,))
+    db.execute("DELETE FROM remote_launch_yes WHERE participant_id=?", (participant_id,))
+
+
+def _key_stands(db: sqlite3.Connection, request_id: str) -> None:
+    """The key was good when the approval was used; it may have been frozen since, in a transaction before this one."""
+    from .operations import Refused
+    if db.execute("SELECT 1 FROM approval_requests r JOIN approval_keys k ON k.session_id=r.session_id AND"
+                  " k.owner_id=r.target_id AND k.credential_id=r.credential_id AND k.state='active' WHERE r.id=?",
+                  (request_id,)).fetchone() is None:
+        raise Refused(409, "credential_changed", "the key that approved this is no longer in force")
+
+
 def install(app: Any, store: Any, session_id: str, require: Any) -> None:
     from ..privacy import machine_label
     from ..protocol import DEFAULT_ROOM, EXT_PREFIX, KIND_SYSTEM, Envelope
@@ -234,6 +253,7 @@ def install(app: Any, store: Any, session_id: str, require: Any) -> None:
         first = "mode" in operation["payload"] and not await asyncio.to_thread(locked, lambda db: owner_of(db, machine))
 
         def write(db: sqlite3.Connection) -> dict[str, Any]:
+            _key_stands(db, raw["approval_request_id"])
             _write(db, user.id, operation["payload"], raw["approval_request_id"], time.time())
             return current(db, user.id, time.time())
         made = await asyncio.to_thread(locked, write)
@@ -255,10 +275,9 @@ def install(app: Any, store: Any, session_id: str, require: Any) -> None:
         user = require(request)
 
         def drop(db: sqlite3.Connection) -> dict[str, Any]:
-            db.execute("DELETE FROM remote_launch_grants WHERE participant_id=?", (user.id,))
-            db.execute("DELETE FROM remote_launch_yes WHERE participant_id=?", (user.id,))
+            end(db, user.id)
             return current(db, user.id, time.time())
         return await asyncio.to_thread(locked, drop)
 
 
-__all__ = ["MEANS", "SCHEMA", "SUBJECT", "current", "install", "owner_of"]
+__all__ = ["MEANS", "SCHEMA", "SUBJECT", "current", "end", "install", "owner_of"]
