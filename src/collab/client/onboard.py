@@ -11,6 +11,7 @@ from __future__ import annotations
 import contextlib
 
 import os
+import re
 import subprocess
 import sys
 import time
@@ -140,8 +141,6 @@ def _place(url: str) -> tuple[str, str, int, str] | None:
     because two readers differ: a port with a space after it was none to `urlsplit`, and so 443. And a path that is
     not sent as it is written, or that a proxy may read otherwise – `..`, `//`, a percent sign, `;` – is no place,
     whichever side has it: nobody's own link needs one, and then the token is only not sent."""
-    import re
-
     import httpx
     try:
         read = httpx.URL(url)
@@ -158,6 +157,14 @@ def _place(url: str) -> tuple[str, str, int, str] | None:
     return scheme, host, port, path
 
 
+def _recorded(profile: SessionProfile) -> tuple[str, ...]:
+    """Every address this profile has on record for its session's hub (`_resume_tokens`)."""
+    from .. import routes
+    known = routes.load(profile)
+    return tuple(one for one in (profile.url, *(known.get(key) for key in (
+        "original_user_url", "public_url", "local_url", "secure_local_url"))) if one)
+
+
 def _resume_tokens(name: str) -> dict[str, tuple[str, tuple[str, ...]]]:
     """This state's own guest tokens under `name`: session → (token, addresses).
 
@@ -171,7 +178,6 @@ def _resume_tokens(name: str) -> dict[str, tuple[str, tuple[str, ...]]]:
     by the very link it first used was at «another address» and was refused
     as a stranger (review R8C-1, run against a real hub).
     """
-    from .. import routes
     from ..config import session_dir
     try:
         candidates = sorted(session_dir("probe").parent.glob("*/profile.json"))
@@ -182,10 +188,7 @@ def _resume_tokens(name: str) -> dict[str, tuple[str, tuple[str, ...]]]:
         profile = SessionProfile.load_from(path.parent)
         if (profile is not None and profile.token and profile.session_id
                 and profile.name == name and not profile.is_host):
-            known = routes.load(profile)
-            addresses = [profile.url or ""] + [known.get(key) or "" for key in (
-                "original_user_url", "public_url", "local_url", "secure_local_url")]
-            found[profile.session_id] = (profile.token, tuple(a for a in addresses if a))
+            found[profile.session_id] = (profile.token, _recorded(profile))
     return found
 
 
@@ -259,20 +262,69 @@ def _proof_elsewhere(client: HubClient, mine: dict[str, str]) -> str:
 
     Asked without a word of who is asking. Never raises for what it is told: this
     is somebody's link, and joining there as a newcomer is still theirs to do."""
-    from . import host_term
     from .. import succession
+    named, signed = _who_answers(client) if mine and succession.nameable(getattr(client, "base_url", "") or "") else ("", False)
+    return mine.get(named, "") if signed else ""
+
+
+def _who_answers(client: HubClient) -> tuple[str, bool]:
+    """(the session this host says it serves, does that session's own host sign THIS address – all of
+    `_proof_elsewhere`). The first is anybody's word."""
+    from . import host_term
     from ..config import session_dir
-    here = getattr(client, "base_url", "") or ""
-    place = _place(here)
-    if not mine or place is None or not succession.nameable(here):
-        return ""
+    place = _place(getattr(client, "base_url", "") or "")
     client.check_host()
     proof = client._ask_host()
-    if proof.named not in mine or proof.term is None:
-        return ""
+    if place is None or proof.term is None or not _SESSION.fullmatch(proof.named):
+        return proof.named, False
     known = host_term.known(session_dir(proof.named))
     at = proof.question.addresses(proof.said, proof.named, proof.term, known)
-    return mine[proof.named] if any(_place(address) == place for address in at) else ""
+    return proof.named, any(_place(address) == place for address in at)
+
+
+#: What a session's id may be made of. It is a folder's name here, and in a join it is the host's word: `../..` would
+#: have put the profile anywhere this user can write.
+_SESSION = re.compile(r"[A-Za-z0-9_-]{1,80}")
+
+
+def _keep_what_is_saved(client: HubClient, session: str = "") -> None:
+    """Refuse a join whose answer would be saved over another place's membership.
+
+    A profile's folder is its session's id, and that id is on the public agent card. A stranger's hub that accepted
+    a join and answered with it had its own token written over the member's – or over the HOST's, whose folder holds
+    the session itself. REFUSED, and not saved beside it: every command, the listener and the inbox find a session by
+    that folder's name, so a second one of the same id would be two sessions taken for each other.
+
+    Asked BEFORE the join (`session` ""), of what the host says it serves, so that at a session which has only moved
+    nobody is left behind under our name; and again of what it then answered, which may be something else.
+
+    A place is the session's own if it is on record, is this machine's hub by the private registry, or is signed for
+    by the session's host. One that moved and cannot sign (an older hub, plain http) needs a person's hand, once."""
+    from .. import routes
+    from ..config import session_dir
+    asked, signed, here = not session, None, _place(getattr(client, "base_url", "") or "")
+    if asked:
+        saved = [p for path in session_dir("probe").parent.glob("*/profile.json") if (p := SessionProfile.load_from(path.parent))]
+        if not saved or here is not None and any(_place(one) == here for p in saved for one in _recorded(p)):
+            return                      # nothing to lose, or a place we know: what it answers is looked at all the same
+        session, signed = _who_answers(client)
+    if not _SESSION.fullmatch(session):
+        if asked:
+            return
+        raise HubError("the host named its session in a way that is no session's id; nothing was saved")
+    profile = SessionProfile.load_from(session_dir(session))
+    if profile is None or not profile.token:
+        return
+    if not profile.is_host and here is not None and (any(_place(one) == here for one in _recorded(profile))
+                                                     or _place(routes.trusted_local(session)) == here):
+        return
+    if not profile.is_host and (_who_answers(client) == (session, True) if signed is None else signed):
+        return
+    whose = "you host from here" if profile.is_host else "you have joined before, at another address"
+    raise HubError(f"{'nothing was joined' if asked else 'nothing was saved'}: this address says it serves {session}, a "
+                   f"session {whose}, and does not prove that it is the same one. What is saved here stays as it was"
+                   + ("" if profile.is_host else f". If the session did move here, move {profile.dir / 'profile.json'} "
+                                                 "away and join again"))
 
 
 def receive_connection_goal(profile, result):
@@ -320,7 +372,11 @@ def join_session(
     wanted = resolve_name(name)
 
     with HubClient(base) as client:
-        result = client.join(invite, wanted, hello, resume_token=_resume_proof(client, wanted))
+        if not (resume := _resume_proof(client, wanted)):
+            _keep_what_is_saved(client)
+        result = client.join(invite, wanted, hello, resume_token=resume)
+        named = result.get("session_id")
+        _keep_what_is_saved(client, named if isinstance(named, str) and named else "-/-")     # no id at all
     if hinted and result.get("session_id") != hinted["session_id"]:
         raise HubError("the join response belongs to a different session")
 

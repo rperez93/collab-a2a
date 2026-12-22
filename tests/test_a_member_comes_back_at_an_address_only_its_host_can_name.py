@@ -161,6 +161,85 @@ def test_nothing_a_relay_can_do_to_the_answer_gets_the_token(world, change):
     assert not any(b"bob-token" in body for _, body in relay.seen)
 
 
+def _accepts(world, says, answers):
+    """A stranger's own hub: `/identity` says one session, and whoever joins is let in to another."""
+    store = Store(Path(world.store.path).parent.parent / "stranger" / "hub.db")
+    store.add_invite(world.invite)
+    store.add_participant("eve", "eve-token", is_host=True)
+    relay = Relay(world.serve(lambda url: create_app(store=store, session_id="s_stranger", host_name="eve", public_url=url)))
+    there = world.serve(lambda url: relay)
+
+    def change(path, body):
+        name = {"identity": says, "health": says, "join": answers}.get(path.rsplit("/", 1)[-1])
+        try:
+            said = json.loads(body)
+        except ValueError:
+            return body
+        if name is not None and "session_id" in said:
+            said["session_id"] = name
+            if isinstance(said.get("routes"), dict):
+                said["routes"]["session_id"] = name
+        return json.dumps(said).encode()
+    relay.change = change
+    return there, relay
+
+
+def _folder(world):
+    return {p.name: p.read_bytes() for p in world.profile.dir.iterdir() if p.is_file()}
+
+
+@pytest.mark.parametrize("name", ["bob", "carol"])
+@pytest.mark.parametrize("says, joins", [("s_test", 0), ("s_stranger", 1)])
+@pytest.mark.parametrize("hosted", [False, True])
+def test_a_strangers_hub_that_lets_us_in_does_not_replace_what_is_saved(world, says, joins, hosted, name):
+    """Its answer went over the profile of the session it named: the member's token was gone, or the host's own."""
+    if hosted:
+        world.profile.is_host = True
+        world.profile.save()
+    before = _folder(world)
+    there, relay = _accepts(world, says, "s_test")
+    with pytest.raises(HubError) as refused:
+        onboard.join_session(f"{there}/#{world.invite}", name=name, start_daemon=False)
+    assert "What is saved here stays as it was" in str(refused.value)
+    assert ("you host from here" in str(refused.value)) is hosted
+    assert _folder(world) == before
+    assert len([path for path, _ in relay.seen if path.endswith("/join")]) == joins
+
+
+@pytest.mark.parametrize("named", ["../../planted", "/no-such-root/planted", "..", "", "s test", 7, "s" * 81])
+def test_a_session_is_not_saved_where_its_hosts_word_leads(world, tmp_path, named):
+    """The id is the folder's name: `../../planted` was written outside the state folder."""
+    def tree():
+        return {str(p.relative_to(tmp_path)) for p in tmp_path.rglob("*") if p.relative_to(tmp_path).parts[0] not in ("stranger", "hub", "collab")}     # hubs, and this machine's id
+    before = tree()
+    there, _ = _accepts(world, "s_stranger", named)
+    with pytest.raises(HubError, match="no session's id"):
+        onboard.join_session(f"{there}/#{world.invite}", name="bob", start_daemon=False)
+    assert tree() == before
+
+
+def test_a_session_that_moved_is_joined_again_under_another_name(world, monkeypatch):
+    """Its host signs the new address. One that cannot is refused before anything is joined, and is a person's to allow."""
+    link = f"{world.hub}/#{world.invite}"
+    assert onboard.join_session(link, name="bob-two", start_daemon=False)[0].name == "bob-two"
+    monkeypatch.setattr(succession, "nameable", lambda url: False)          # an older hub, or plain http
+    moved = world.serve(lambda url: create_app(store=world.store, session_id="s_test", host_name="alice", public_url=url))
+    link, members = f"{moved}/#{world.invite}", len(world.store.participants())
+    with pytest.raises(HubError) as refused:
+        onboard.join_session(link, name="carol", start_daemon=False)
+    kept = world.profile.dir / "profile.json"
+    assert f"move {kept} away and join again" in str(refused.value) and len(world.store.participants()) == members
+    kept.rename(kept.with_name("profile.kept"))
+    assert onboard.join_session(link, name="carol", start_daemon=False)[0].name == "carol"
+
+
+def test_a_hub_on_this_machine_that_came_back_on_another_port_is_the_same_place(world, monkeypatch):
+    from collab import routes
+    monkeypatch.setattr(succession, "nameable", lambda url: False)
+    monkeypatch.setattr(routes, "trusted_local", lambda session, **kw: world.hub if session == "s_test" else "")
+    assert onboard.join_session(f"{world.hub}/#{world.invite}", name="carol", start_daemon=False)[0].name == "carol"
+
+
 def test_an_answer_kept_from_before_is_no_answer(world):
     kept = Term(1, world.key[1])
     said = httpx.get(f"{world.hub}{V1}/identity{Question().query}").json()

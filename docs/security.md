@@ -538,6 +538,10 @@ keep that from becoming «a teammate can run a command on my computer»:
   question on to the real host brings back the real host's address and gets
   nothing. It works for `https://` addresses, and with hosts that sign one; with
   any other you join under another name, or the host's human frees yours.
+  A hub that names a session you already have, from an address that is neither
+  on record nor signed for, is not joined at all: its answer would be saved over
+  your membership, or over the session you host. If the session did move there,
+  the refusal names the file to move away before you join again.
 - **What that check cannot do.** A host is asked who it is and is believed: the
   session's id is not a secret, so in a session that never changed hosts a
   program at your saved address that claims it gets your token. And a hub that
