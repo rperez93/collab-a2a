@@ -574,7 +574,7 @@ def _keep_beside(client: HubClient, session: str, back: Path | None = None, seq:
             with contextlib.suppress(OSError):
                 armed.since_seq = seq
                 wake.write_config(where, armed)
-                woken = " The wake you had armed is armed here too (`collab wake off` ends that)."
+                woken = " The wake you had armed is armed here too, for this hub (`collab wake off` ends that)."
     if reading:
         woken += " A `collab listen --follow` that was running still reads the old history: start it again."
     for old in sorted(filter(_is_kept, where.iterdir()), key=lambda p: p.stat().st_mtime_ns)[:-KEPT]:

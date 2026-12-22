@@ -596,7 +596,7 @@ def test_an_armed_wake_goes_on_in_the_new_membership_from_where_its_log_stands(h
     assert wake.read_config(kept).to_dict() == armed.to_dict()
     now = wake.read_config(old.dir)
     if seq == 41:
-        assert now.to_dict() == {**armed.to_dict(), "since_seq": 41} and "is armed here too" in said and "collab wake off" in said
+        assert now.to_dict() == {**armed.to_dict(), "since_seq": 41} and "is armed here too, for this hub" in said and "collab wake off" in said
         assert [p.name for p in (old.dir / "wake").iterdir()] == ["config.json"], "its setting, and nothing that waited"
     else:
         assert not now.enabled and "arm it again with `collab wake set`" in said
