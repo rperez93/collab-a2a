@@ -437,6 +437,12 @@ The first line is the one people miss. This is collab pressing keys in a window
 somebody is working in, so it is a decision rather than a default, and until it
 is made the command refuses in one line saying exactly that.
 
+**With Claude Code neither is typed in this release.** The Enter behind so short
+a line answers whatever question the agent has open, a command waiting for your
+permission among them, and collab cannot yet tell whether one is. The command
+says so; type `/compact` or `/clear` yourself. `collab status` says it once a
+percentage you set was reached.
+
 `collab new` is the other half of the same mechanism and starts a fresh session
 instead of summarising this one. It keeps nothing, so it has a switch of its
 own — `collab config new on` — and neither switch turns the other on.
