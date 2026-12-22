@@ -226,9 +226,9 @@ You cannot compact yourself: the command is a slash command at your tool's own
 prompt, and you cannot type at your own prompt from inside a turn. Collab can,
 through the tmux pane your wake is armed on.
 
-**It has to be enabled first, and that is the user's decision, not yours.**
-This is collab pressing keys at their prompt, so it ships off; until they turn
-it on the command refuses in one line and does nothing else.
+**Whether it may is the user's decision, not yours.** This is collab pressing keys
+at their prompt. Both switches ship on; one that they turned off makes the command
+refuse in one line and do nothing else.
 
 ```bash
 collab config compact on   # THEIRS to run, not yours to assume
@@ -238,19 +238,20 @@ collab new                 # start again, keeping nothing
 ```
 
 If you meet that refusal, say what the setting does and let them decide — do not
-turn it on for them. It is the one setting here that lets this program type into
-the window they are working in.
+turn it back on for them. It is what keeps this program from typing these commands
+into the window they are working in.
 
 Reach for `compact` and not `new`. Compacting keeps a summary of what you were
 doing; `collab new` keeps nothing at all, and an agent that starts itself a
 fresh session mid-task comes back not knowing there was a task. If the work
 really is finished and the window is still full, say so and let them decide.
 
-Once it is on: say what you are doing first — `collab working "…"` — and finish
+Where it is on: say what you are doing first — `collab working "…"` — and finish
 the piece of work you are on. A compaction lands as a turn, so anything you were
 part-way through is what gets summarised. If it refuses for another reason, read
 the line: it says whether the wake is armed against something with no prompt to
-type at, or whether the pane has changed under it.
+type at, whether the pane has changed under it, or, in Claude Code, that a question
+or a dialog is open there or something is already written in the prompt.
 `collab config compact_at <percent>` and `collab config new_at <percent>` make
 the user's own daemon do these without being asked; those are theirs to set
 too.
