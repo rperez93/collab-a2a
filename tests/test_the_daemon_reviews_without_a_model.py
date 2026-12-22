@@ -384,8 +384,9 @@ def test_a_thread_waiting_for_an_answer_is_found_when_its_time_comes_and_then_le
     wiring.note(_say(2, "p_cal", "is the migration tested?"))
     assert wiring.run(snapshot, live=True, now=60.0, wall=1100.0).findings == ()
     found = wiring.run(snapshot, live=True, now=120.0, wall=1000.0 + debate.UNANSWERED_AFTER)
+    # Keyed by the message that waits, not by where the thread began (R10C-2).
     assert [(f.subject, f.condition, f.evidence_revision) for f in found.findings] == [
-        ("t", "debate_unanswered", 1)]
+        ("t", "debate_unanswered", 2)]
     assert wiring.view(snapshot, live=True, now=180.0, wall=9000.0)[1] == [], "read again for nothing"
     wiring.note(_say(3, "p_bob", "yes, in #12"))
     assert wiring.view(snapshot, live=True, now=180.0, wall=9000.0)[1] == ["t"]
@@ -462,3 +463,71 @@ def test_the_wiring_has_no_path_to_a_model():
         elif isinstance(node, ast.ImportFrom):
             imported |= {(node.module or "").split(".")[-1]} | {alias.name for alias in node.names}
     assert not imported & forbidden, sorted(imported & forbidden)
+
+
+def test_a_waiting_question_has_one_key_wherever_the_readers_record_of_the_thread_begins(tmp_path):
+    """Review R10C-2, reproduced with whole daemons: a thread of 8 whose last
+    message asks; the reviewer asks; 1,996 other lines; a restart, after which
+    the reviewer's record of the thread began at message 5 and not 1. The key
+    had been the thread's first message AS THIS READER HOLDS IT, so the same
+    sentence about the same message went to the same participant again at
+    revision 5, and the hub took it as new evidence. The waiting message names
+    itself: one key, whatever the reader still holds."""
+    def asked(first):
+        wiring, snapshot = _wiring(tmp_path / str(first), *THREE)
+        for n in range(first, 8):
+            wiring.note(_say(n, "p_bob" if n % 2 else "p_cal", f"noted, point {n}"))
+        wiring.note(_say(8, "p_bob", "which branch did it land on?"))
+        found = wiring.run(snapshot, live=True, now=60.0, wall=1000.0 + debate.UNANSWERED_AFTER).findings
+        return {(f.subject, f.condition, f.evidence_revision) for f in found if f.condition == "debate_unanswered"}
+    for first in (1, 5):
+        (tmp_path / str(first)).mkdir()
+    assert asked(1) == asked(5) == {("t", "debate_unanswered", 8)}
+
+
+def test_a_pointer_said_again_after_its_first_saying_left_the_window_is_not_new(tmp_path):
+    """The same finding while running, with no restart: message 1 cites #12,
+    message 250 repeats it. The wiring hands the detector 200 messages, so the
+    first saying was gone and the repeat counted as new evidence – the key
+    went from 1 to the repeat's seq. What leaves the window is remembered."""
+    wiring, snapshot = _wiring(tmp_path, *THREE)
+    wiring.note(_say(1, "p_bob", "the answer is in #12"))
+    looks = []
+    for n in range(2, review_wiring.MESSAGES_A_THREAD + 120):
+        text = "as I said, it is in #12" if n == 250 else f"no, it is not so, for reason {n}"
+        wiring.note(_say(n, "p_bob" if n % 2 else "p_cal", text))
+        if n in (150, 240, 251, 300):
+            at = 60.0 * (1 + len(looks))
+            _list(wiring, at=at - 1.0)                  # a list read just before, so the pass is whole
+            found = wiring.run(snapshot, live=True, now=at, wall=1001.0).findings
+            looks.append({f.evidence_revision for f in found if f.condition == "debate_exchanges"})
+    assert looks == [{1}, {1}, {1}, {1}], looks
+    thread = wiring._threads["t"]
+    assert thread.moved == 1 and "#12" in thread.cited
+    assert not any(f.about.floor_keyed for f in found), "a pointer was cited: the key is not a floor"
+
+
+def test_a_peers_evidence_of_any_size_costs_its_ids_and_no_more(tmp_path):
+    """Review R10C-1: the wiring kept `body.evidence[:16]` WHOLE and counted the
+    text alone. The hub caps a chat's text, not its body: sixty «hi» with a
+    2 MB evidence item each were all accepted, and the daemon held 114 MiB
+    while its own count said 120 characters – and again after every restart.
+    Only an item's id is read; only that is kept, cut, and counted."""
+    import resource
+    import sys
+    wiring, _ = _wiring(tmp_path, *THREE)
+    before = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    for n in range(1, 61):
+        wiring.note(_say(n, "p_bob", "hi", thread=f"t{n}", body={"evidence": [
+            {"id": "e" * 500, "pad": "x" * 2_000_000}, "not a record", {"id": 7}, *({"id": f"i{k}"} for k in range(40))]}))
+    kept = [m for t in wiring._threads.values() for m in t.messages]
+    assert len(kept) == 60
+    for message in kept:
+        items = message["body"]["evidence"]
+        assert len(items) <= 16 and all(set(i) == {"id"} and len(i["id"]) <= 80 for i in items)
+    held = sum(len(m["text"]) + sum(len(i["id"]) for i in m.get("body", {}).get("evidence", [])) for m in kept)
+    assert wiring._chars == held, "what is kept is what is counted"
+    assert sum(sys.getsizeof(i["id"]) for m in kept for i in m["body"]["evidence"]) < 200_000
+    # 120 MB went through; almost none of it stayed (114 MiB did, before).
+    grown = (resource.getrusage(resource.RUSAGE_SELF).ru_maxrss - before) / 1024
+    assert grown < 40, f"{grown:.0f} MiB"

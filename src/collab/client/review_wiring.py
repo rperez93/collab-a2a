@@ -64,6 +64,11 @@ MAX_THREADS = 500
 MAX_CHARS = 1_000_000
 #: Chat lines read back from the inbox at start. One pass over them, once.
 BACKLOG = 2000
+#: Pointers remembered of a thread's messages that have left its 200: enough
+#: that a `#12` everybody repeats is not new evidence the 201st time (R10C-2),
+#: few enough to count – each is at most 80 characters and is counted in
+#: `MAX_CHARS` like the texts.
+CITED_A_THREAD = 128
 
 #: The room whose thread labels may be named to the session as they are.
 OPEN_ROOM = "general"
@@ -73,6 +78,10 @@ OPEN_ROOM = "general"
 class _Thread:
     messages: deque = field(default_factory=lambda: deque(maxlen=MESSAGES_A_THREAD))
     first_seq: int = 0
+    #: What the messages that left `messages` had cited, oldest first, and the
+    #: seq of the last of them that cited something new (`debate.scan`).
+    cited: dict = field(default_factory=dict)
+    moved: int = 0
     read_to: int = 0                # the newest message a complete pass has read
     looked: bool = False            # and nothing more can come of it as it is
 
@@ -192,23 +201,49 @@ class ReviewWiring:
             return
         text = env.text[:debate.TEXT_MAX] if isinstance(env.text, str) else ""
         evidence = env.body.get("evidence") if isinstance(env.body, dict) else None
-        message = {"fromId": env.sender_id, "seq": int(env.seq), "ts": env.ts, "text": text,
-                   **({"body": {"evidence": evidence[:16]}} if isinstance(evidence, list) else {})}
+        # ONLY THE IDS, CUT, AND COUNTED. This kept `evidence[:16]` whole and
+        # counted the text alone, and the hub caps a chat's text but not its
+        # body: sixty «hi» with a 2 MB evidence item each left 114 MiB here
+        # while `_chars` said 120, and 114 MiB again after every restart
+        # (review R10C-1). An id is all `debate.pointers` reads of an item.
+        ids = [{"id": item["id"][:80]} for item in evidence[:16]
+               if isinstance(item, dict) and isinstance(item.get("id"), str) and item["id"]
+               ] if isinstance(evidence, list) else []
+        size = len(text) + sum(len(item["id"]) for item in ids)
+        message = {"fromId": env.sender_id, "seq": int(env.seq), "ts": env.ts, "text": text, "n": size,
+                   **({"body": {"evidence": ids}} if ids else {})}
         label = thread_label(env.room, env.thread)
         with self._lock:
             kept = self._threads.setdefault(label, _Thread(first_seq=int(env.seq)))
             if kept.messages and kept.messages[-1]["seq"] >= message["seq"]:
                 return                                  # read back at start, and again live
             if len(kept.messages) == kept.messages.maxlen:
-                self._chars -= len(kept.messages[0]["text"])
+                self._chars -= self._forget(kept, kept.messages[0])
             kept.messages.append(message)
             kept.looked = False
-            self._chars += len(text)
+            self._chars += size
             self._threads.move_to_end(label)
             while len(self._threads) > MAX_THREADS or (self._chars > MAX_CHARS
                                                        and len(self._threads) > 1):
                 _, gone = self._threads.popitem(last=False)
-                self._chars -= sum(len(m["text"]) for m in gone.messages)
+                self._chars -= sum(m["n"] for m in gone.messages) + sum(map(len, gone.cited))
+
+    @staticmethod
+    def _forget(kept: _Thread, oldest: dict[str, Any]) -> int:
+        """A message is about to leave a thread's 200: remember what it cited,
+        so that the same pointer said again later is not new. Returns the
+        characters given back (the message's, less what the memory now holds)."""
+        freed = oldest["n"]
+        new = [p for p in debate.pointers(oldest) if p not in kept.cited]
+        if new:
+            kept.moved = oldest["seq"]
+        for pointer in new:
+            kept.cited[pointer] = None
+            freed -= len(pointer)
+        while len(kept.cited) > CITED_A_THREAD:
+            freed += len(next(iter(kept.cited)))
+            del kept.cited[next(iter(kept.cited))]
+        return freed
 
     # -- the goals' records, outside the pass ------------------------------------------
 
@@ -359,10 +394,12 @@ class ReviewWiring:
             self._left = sum(t.read_to != t.messages[-1]["seq"] for _, t in waiting[len(due):])
             threads = {label: list(self._threads[label].messages) for label in due}
             first = {label: self._threads[label].first_seq for label in due}
+            cited = {label: frozenset(self._threads[label].cited) for label in due if self._threads[label].cited}
+            moved = {label: self._threads[label].moved for label in due if self._threads[label].moved}
         return review_loop.View(
             me=self.me, members=members, mode=mode, orchestrator=orchestrator, goals=goals,
             reachable={p["id"]: _present(p) for p in people},
-            threads=threads, first_seqs=first, removed=self._removed,
+            threads=threads, first_seqs=first, cited=cited, moved=moved, removed=self._removed,
             complete=complete), due
 
     def run(self, snapshot: dict[str, Any], *, live: bool, now: float | None = None,

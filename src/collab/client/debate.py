@@ -108,7 +108,18 @@ class Stall:
     #: first message if none did: what a finding is keyed by as its evidence
     #: revision. Not `seq` – every new message moves that, and a question
     #: keyed by it would be asked again after each «as I said».
+    #: FOR `debate_unanswered` IT IS THE WAITING MESSAGE'S OWN SEQ: the finding
+    #: is «this message waits», and that names itself. Keyed by the thread's
+    #: first message, it moved whenever the reader's memory of the thread began
+    #: somewhere else – after a restart behind 2,000 other lines the same
+    #: question about the same message was put to the same participant a second
+    #: time, and the hub took it as new evidence (review R10C-2).
     evidence_seq: int = 0
+    #: True when no pointer was ever seen and the key is only where THIS reader's
+    #: record of the thread begins: stable while it runs, not across a restart or
+    #: between two readers. Whoever sends on such a key should prefer one the hub
+    #: already holds for the same thread and condition.
+    floor_keyed: bool = False
 
 
 def pointers(message: dict[str, Any], *, limit: int = TEXT_MAX) -> frozenset[str]:
@@ -153,13 +164,22 @@ def _when(message: dict[str, Any]) -> float | None:
 
 def scan(thread: str, messages: Iterable[dict[str, Any]], *, now: float,
          unanswered_after: float = UNANSWERED_AFTER,
-         exchange_limit: int = EXCHANGE_LIMIT, first_seq: int | None = None) -> list[Stall]:
+         exchange_limit: int = EXCHANGE_LIMIT, first_seq: int | None = None,
+         cited_before: Iterable[str] = (), moved_before: int | None = None) -> list[Stall]:
     """The stalls one thread shows, at most one per condition.
 
     `messages` are the thread's chat events as the hub serves them (`fromId`,
     `toId`, `text`, `ts`, `seq`, `body`), in any order; anything that is not a
     message from an identified participant is skipped. Reads the newest
     `WINDOW` of them.
+
+    A caller that holds only the tail of a thread says what it remembers of the
+    rest: `first_seq`, the pointers already cited by messages it no longer
+    holds (`cited_before`), and the seq of the last of those that added one
+    (`moved_before`). Without them a `#12` repeated after the first one had
+    left the caller's 200 messages counted as new evidence, and the key went
+    from 1 to 150 (R10C-2) – `REMEMBER` below cannot help a caller that hands
+    over fewer messages than it.
     """
     if not isinstance(messages, (list, tuple)):
         return []                               # a hub that sent something else: no thread
@@ -176,14 +196,17 @@ def scan(thread: str, messages: Iterable[dict[str, Any]], *, now: float,
     usable = usable[-REMEMBER:]
 
     # What each message ADDED: pointers the thread had not seen before it.
-    seen: set[str] = set()
+    seen: set[str] = {p for p in cited_before if isinstance(p, str)} if not isinstance(cited_before, str) else set()
     added: list[frozenset[str]] = []
     older = len(usable) - WINDOW
     for index, message in enumerate(usable):
         new = pointers(message, limit=OLDER_TEXT_MAX if index < older else TEXT_MAX) - seen
         seen |= new
         added.append(frozenset(new))
-    moved = next((m["seq"] for m, new in zip(reversed(usable), reversed(added)) if new), floor)
+    earlier = moved_before if type(moved_before) is int and moved_before > 0 else None
+    moved = next((m["seq"] for m, new in zip(reversed(usable), reversed(added)) if new), earlier or floor)
+    #: No pointer anywhere this reader knows of: the key is only its own floor.
+    floored = earlier is None and not any(added)
     usable, added = usable[-WINDOW:], added[-WINDOW:]
     last = usable[-1]
     found: list[Stall] = []
@@ -195,7 +218,8 @@ def scan(thread: str, messages: Iterable[dict[str, Any]], *, now: float,
         if key[1] and key in said and not new and len(key[1]) > ACK_MAX:
             others = sorted({m["fromId"] for m in usable} - {message["fromId"]})
             found.append(Stall(thread, REPEATED,
-                               tuple(sorted({message["fromId"], *others[:1]})), message["seq"], evidence_seq=moved))
+                               tuple(sorted({message["fromId"], *others[:1]})), message["seq"],
+                               evidence_seq=moved, floor_keyed=floored))
             break
         said.setdefault(key, message["seq"])
 
@@ -215,7 +239,7 @@ def scan(thread: str, messages: Iterable[dict[str, Any]], *, now: float,
     if (owed and owed != last["fromId"] and asks and at is not None
             and now - at >= unanswered_after):
         found.append(Stall(thread, UNANSWERED, tuple(sorted({last["fromId"], owed})),
-                           last["seq"], waiting_for=owed, evidence_seq=moved))
+                           last["seq"], waiting_for=owed, evidence_seq=last["seq"]))
 
     # 3 and 4 read the tail back to the last message that added a pointer.
     tail: list[dict[str, Any]] = []
@@ -233,9 +257,9 @@ def scan(thread: str, messages: Iterable[dict[str, Any]], *, now: float,
         if (len(recent) == ACK_LOOP
                 and all(a["fromId"] != b["fromId"] for a, b in zip(recent, recent[1:]))
                 and all(0 < len(_said(m)) <= ACK_MAX and "?" not in _said(m) for m in recent)):
-            found.append(Stall(thread, ACK_LOOPING, parties, last["seq"], evidence_seq=moved))
+            found.append(Stall(thread, ACK_LOOPING, parties, last["seq"], evidence_seq=moved, floor_keyed=floored))
         elif turns >= max(2, int(exchange_limit)):
-            found.append(Stall(thread, EXCHANGES, parties, last["seq"], evidence_seq=moved))
+            found.append(Stall(thread, EXCHANGES, parties, last["seq"], evidence_seq=moved, floor_keyed=floored))
     return found
 
 

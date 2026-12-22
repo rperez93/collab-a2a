@@ -193,3 +193,31 @@ def test_the_key_does_not_move_as_a_long_thread_grows():
     # A caller holding only the tail of a very long thread names its start.
     tail = thread(5000, "my position number {k} stands exactly as I stated it")[-300:]
     assert {s.evidence_seq for s in debate.scan("t1", tail, now=9000.0, first_seq=1)} == {1}
+
+
+def test_a_caller_that_holds_only_the_tail_says_what_the_rest_had_cited():
+    """R10C-2, in the detector: `REMEMBER` cannot help a caller that hands over
+    200 messages. It says what the older ones cited and where the last of those
+    was, and a repeat of that pointer is then not new evidence. Without a
+    pointer anywhere the key is only the reader's own floor, and says so."""
+    def thread(n, text):
+        return [{"fromId": "a" if k % 2 == 0 else "b", "seq": 1 + k, "ts": 1000.0 + k,
+                 "text": text.format(k=k)} for k in range(n)]
+    whole = thread(400, "as I said, the answer is in #12 and nowhere else, turn {k}")
+    tail = whole[-200:]
+    alone = {s.condition: s for s in debate.scan("t1", tail, now=5000.0, first_seq=1)}
+    assert alone[debate.EXCHANGES].evidence_seq == tail[0]["seq"], "the fault: the tail's first repeat looks new"
+    told = {s.condition: s for s in debate.scan("t1", tail, now=5000.0, first_seq=1,
+                                                cited_before={"#12"}, moved_before=1)}
+    assert told[debate.EXCHANGES].evidence_seq == 1 and not told[debate.EXCHANGES].floor_keyed
+    bare = {s.condition: s for s in debate.scan("t1", thread(60, "no, reason {k}, it is not so"), now=5000.0)}
+    assert bare[debate.EXCHANGES].floor_keyed and bare[debate.EXCHANGES].evidence_seq == 1
+    # What a caller says is its own bounded memory: garbage there is no pointer.
+    assert debate.scan("t1", tail, now=5000.0, cited_before="#12", moved_before=True)[0].evidence_seq == tail[0]["seq"]
+
+
+def test_an_unanswered_question_is_keyed_by_the_message_that_waits():
+    asked = _thread(("a", "the fix is merged, commit 3fa9c1d"), ("b", "noted"), ("a", "which branch did it land on?"))
+    stall = _conditions(asked, now=99_999.0)[debate.UNANSWERED]
+    assert stall.evidence_seq == stall.seq == asked[-1]["seq"] and not stall.floor_keyed
+    assert _conditions(asked[1:], now=99_999.0)[debate.UNANSWERED].evidence_seq == stall.evidence_seq

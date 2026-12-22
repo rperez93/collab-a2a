@@ -39,7 +39,7 @@ from __future__ import annotations
 import hashlib
 import re
 from dataclasses import dataclass, field
-from typing import Any, Mapping, Sequence
+from typing import Any, Iterable, Mapping, Sequence
 
 from .. import review_rule
 from ..rendezvous import lowest
@@ -96,6 +96,10 @@ class View:
     #: thread label → the seq of its first message, where the caller holds only
     #: the tail: what a finding is keyed by must not move as the tail does.
     first_seqs: Mapping[str, int] = field(default_factory=dict)
+    #: thread label → the pointers cited by messages the caller no longer holds,
+    #: and the seq of the last of those that added one (`debate.scan`).
+    cited: Mapping[str, Iterable[str]] = field(default_factory=dict)
+    moved: Mapping[str, int] = field(default_factory=dict)
     #: Participants KNOWN to have been removed: the hub said so (`withdrawn` in
     #: its capabilities). One that is merely not in `members` is not in here.
     removed: frozenset[str] = frozenset()
@@ -127,6 +131,10 @@ class About:
     #: A thread outside the open room: its name here is a digest, and only
     #: that room's members may be asked about it.
     private: bool = False
+    #: Of a thread: the evidence revision is only where this reader's record of
+    #: the thread begins (`debate.Stall.floor_keyed`), so another reader, or
+    #: this one after a restart, may name a different one for the same stall.
+    floor_keyed: bool = False
 
 
 #: The name `review_wiring.thread_label` gives a thread outside the open room.
@@ -258,8 +266,11 @@ def one_pass(view: View, *, now: float, every: float = DEFAULT_INTERVAL,
     # this is so they are not sent.
     threads = view.threads if isinstance(view.threads, dict) else {}
     firsts = view.first_seqs if isinstance(view.first_seqs, dict) else {}
+    cited = view.cited if isinstance(view.cited, dict) else {}
+    moved = view.moved if isinstance(view.moved, dict) else {}
     for label in sorted(key for key in threads if isinstance(key, str)):
-        for stall in debate.scan(label, threads[label], now=now, first_seq=firsts.get(label)):
+        for stall in debate.scan(label, threads[label], now=now, first_seq=firsts.get(label),
+                                 cited_before=cited.get(label) or (), moved_before=moved.get(label)):
             outside = [r for r in reviewers if r not in stall.parties]
             if lowest(outside or reviewers, thread_subject(label)) != view.me:
                 continue
@@ -269,7 +280,7 @@ def one_pass(view: View, *, now: float, every: float = DEFAULT_INTERVAL,
             found.append(Finding("review.finding", thread_subject(label), "thread",
                                  stall.condition, stall.evidence_seq, "thread",
                                  About(parties=stall.parties, waiting_for=stall.waiting_for, seq=stall.seq,
-                                       private=bool(_OUTSIDE.match(label)))))
+                                       private=bool(_OUTSIDE.match(label)), floor_keyed=stall.floor_keyed)))
 
     found.sort(key=lambda f: (f.subject, f.condition))
     return Findings(tuple(found[:MAX_FINDINGS]), watched=len(mine), uncovered=uncovered,
