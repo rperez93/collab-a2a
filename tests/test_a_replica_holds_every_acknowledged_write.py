@@ -402,3 +402,57 @@ def test_a_round_holds_a_few_megabytes_whatever_the_size_of_the_session(pair):
     size = pair.replica.path.stat().st_size
     print(f"\n{size / 1e6:.0f} MB copied in {done.seconds:.2f} s; at most {peak / 1e6:.1f} MB held")
     assert size > 60e6 and peak < 16e6
+
+
+@pytest.mark.parametrize("folder", ["C#proj", "what?x", "a%20b", "plain", "ñ and spaces"])
+def test_a_session_is_copied_wherever_it_is_kept(tmp_path, folder):
+    """R10H-4: the path went into a `file:` address as it was, and «#» ended it."""
+    (tmp_path / folder).mkdir()
+    pair = Pair(tmp_path / folder)
+    pair.say("here")
+    assert pair.round(pair.wire()).state.ready
+
+
+def test_what_the_session_deleted_is_not_in_the_copy(tmp_path):
+    """R10H-5. A long value's pages go back to the file with their bytes, and the backup copies them; the host's
+    human was told that a command line is there until it is used."""
+    pair = Pair(tmp_path)
+    secret = "ZQX-the-command-line-ZQX "
+    with pair.store._lock:
+        db = pair.store._db
+        for n in range(40):
+            db.execute("INSERT INTO events (kind, room, sender, ts, payload) VALUES ('chat','general','a','',?)",
+                       (secret * 2000,))
+        db.commit()
+        db.execute("DELETE FROM events WHERE payload LIKE 'ZQX%'")
+        db.commit()
+        db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        free = db.execute("PRAGMA freelist_count").fetchone()[0]
+    assert free > 400 and secret.encode() in pair.db.read_bytes(), "nothing was left to clear: this tests nothing"
+    last = pair.say("kept")
+    assert pair.round(pair.wire()).state.ready
+    raw = pair.replica.path.read_bytes()
+    assert secret.encode() not in raw and b"ZQX" not in raw
+    copy = sqlite3.connect(pair.replica.path)
+    assert copy.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+    assert copy.execute("PRAGMA freelist_count").fetchone()[0] == free, "the free pages are free still"
+    assert "kept" in copy.execute("SELECT payload FROM events WHERE seq=?", (last,)).fetchone()[0]
+    copy.close()
+    assert secret.encode() in pair.db.read_bytes(), "the session's own file is not touched"
+
+
+def test_a_list_of_free_pages_that_makes_no_sense_ends_the_round(tmp_path):
+    path = tmp_path / "x.db"
+    db = sqlite3.connect(path)
+    db.execute("CREATE TABLE t (a)")
+    db.executemany("INSERT INTO t VALUES (?)", (("y" * 9000,) for _ in range(20)))
+    db.commit()
+    db.execute("DELETE FROM t")
+    db.commit()
+    db.close()
+    whole = path.read_bytes()
+    assert replica.clear_free_pages(path) > 10
+    for at, value in ((32, 10 ** 6), ):
+        path.write_bytes(whole[:at] + value.to_bytes(4, "big") + whole[at + 4:])
+        with pytest.raises(ReplicaError):
+            replica.clear_free_pages(path)

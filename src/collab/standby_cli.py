@@ -63,6 +63,7 @@ NEXT = {
     "too_many_files": "the host collects some shared files (`collab file list`), then sync again",
     "file_gone": "run `collab standby sync` again",
     "bad_request": "run `collab standby sync` again",
+    "no_snapshot": "the host's owner looks at `hub.log` in the session's directory there",
     "busy": "run `collab standby sync` again in a few seconds",
     "rate_limited": "wait a minute and run it again",
     "disk_full": "free some space: a copy needs as much as the session's file, on both machines",

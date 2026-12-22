@@ -282,17 +282,61 @@ def test_a_frozen_host_still_hands_over_its_last_round(world):
 
 
 @pytest.mark.parametrize("which", ["sealing", "signing"])
-def test_a_host_that_answers_with_another_key_is_not_believed(world, which):
+def test_a_host_that_answers_with_another_key_is_not_believed(world, which, monkeypatch):
     world.enrol()
     standby.one_round(world.profile)
-    if which == "sealing":
+    if which == "sealing":                      # another's, that the host's own key did not sign
         enrolment = world.app.state.replica_enrolment
         enrolment._doc["host"] = dict(zip(("private", "public"), replica.new_key()))
+        monkeypatch.setattr(replica_routes, "sign", lambda *a: "x" * 88)
     else:
         (Path(world.store.path).parent / succession.FILE).unlink()
     with pytest.raises(ReplicaError) as refusal:
         standby.one_round(world.profile)
     assert refusal.value.code == "host_key_changed"
+
+
+def test_a_host_that_lost_its_sealing_key_is_still_the_same_host(world):
+    """R10H-3. Its file unreadable, it made another key, and after a new offer and a new gesture every sync was
+    refused, with no command to clear that. The key that IS the host now vouches for the new one."""
+    world.enrol()
+    standby.one_round(world.profile)
+    enrolment = world.app.state.replica_enrolment
+    before = enrolment.host_key()[1]
+    enrolment.path.write_text("")
+    enrolment._doc = enrolment._load()
+    assert enrolment.standby is None and enrolment.host_key()[1] != before
+    world.offer()
+    world.ok("alice", "POST", "/replica/enrol", world.approved())
+    assert standby.one_round(world.profile).state.ready
+    # Not on its own word: another program with the token would say another key too.
+    host = succession.host_key(Path(world.store.path).parent)
+    other, good = replica.new_key()[1], succession.sign(host[0], "sealing", {"session": "s_test", "key": before})
+    for said, signature in ((other, ""), (other, good), (other, "x" * 88), (before, succession.sign(
+            succession.new_signing_key()[0], "sealing", {"session": "s_test", "key": before}))):
+        with pytest.raises(ReplicaError) as refusal:
+            world.keys.hosts(said, host[1], signature, "s_test")
+        assert refusal.value.code == "host_key_changed"
+
+
+def test_a_removal_while_a_snapshot_is_taken_leaves_none_behind(world, monkeypatch):
+    """R10H-9: it looked for the file a moment before it was there, and the session stayed on the disk twice."""
+    world.enrol()
+    here = Path(world.store.path).parent / "replica"
+    real, taken = replica.Host._copy, threading.Event()
+
+    def slow(self, making):
+        taken.set()
+        time.sleep(0.5)
+        real(self, making)
+    monkeypatch.setattr(replica.Host, "_copy", slow)
+    out = []
+    asking = threading.Thread(target=lambda: out.append(world.ask("bob", "GET", "/replica/manifest").status_code))
+    asking.start()
+    assert taken.wait(10)
+    assert world.ok("alice", "POST", "/replica/remove")["state"] == "removed"
+    asking.join(20)
+    assert out == [403] and not list(here.glob("snapshot*"))
 
 
 def test_no_signing_key_is_in_a_copy_or_an_answer(world):

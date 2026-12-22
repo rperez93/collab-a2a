@@ -33,6 +33,7 @@ them – anybody can encrypt to a public key.
 WHAT IS IN IT, for the page that asks for consent: the whole file. Private
 rooms, direct messages, requests being refined, and approvals waiting – with a
 receiver's command line and working directory – until they are used or expire.
+What was deleted from the file is not in the copy (`clear_free_pages`).
 Participants' tokens and invites are in it as hashes only. The host's own token
 and its tunnel's credentials are not in the file at all.
 """
@@ -49,6 +50,7 @@ import threading
 import time
 from pathlib import Path
 from typing import Any, Iterable
+from urllib.parse import quote
 
 #: Bytes of one block. Sixteen of SQLite's pages: small enough that a message
 #: moves a few of them, large enough that a big session's list stays short.
@@ -176,6 +178,54 @@ def room_for(directory: Path, size: int) -> None:
                                         f"{SPARE_BYTES} to spare; {free} are free")
 
 
+def uri(path: Path, **asked: Any) -> str:
+    """A path for SQLite's `file:` form. QUOTED: in a folder called «C#proj» the
+    rest of the path was a fragment, and no copy could be taken (review R10H-4)."""
+    return f"file:{quote(str(path))}?" + "&".join(f"{k}={v}" for k, v in asked.items())
+
+
+def clear_free_pages(path: Path) -> int:
+    """Overwrite with zeros every page the file no longer uses; how many.
+
+    THE COPY MUST NOT HOLD WHAT THE SESSION DELETED. Deleting a long value – the
+    command line of an approval that was used – gives its pages back to the file
+    and leaves their bytes, `secure_delete=FAST` included, and SQLite's backup
+    copies them: 1,121 pieces of one were found on a standby, whose owner had
+    been approved for what the session holds (review R10H-5).
+
+    IN PLACE, and not `VACUUM`: that writes every page anew somewhere else, and
+    a standby fetches what moved. The list of free pages is SQLite's own
+    (fileformat2, 1.5): a chain of trunk pages, each naming leaf pages whose
+    content means nothing. Only on a file nobody has open."""
+    cleared = 0
+    with open(path, "r+b") as f:
+        head = f.read(100)
+        size = int.from_bytes(head[16:18], "big")
+        size = 65536 if size == 1 else size
+        trunk, left = int.from_bytes(head[32:36], "big"), int.from_bytes(head[36:40], "big")
+        pages = path.stat().st_size // size
+        while trunk and left > 0:
+            if not 1 < trunk <= pages:
+                raise ReplicaError("damaged", "the session's file lists a free page it does not have")
+            f.seek((trunk - 1) * size)
+            page = f.read(size)
+            count = int.from_bytes(page[4:8], "big")
+            if count > size // 4 - 2:
+                raise ReplicaError("damaged", "the session's file lists more free pages than a page can")
+            for n in range(count):
+                leaf = int.from_bytes(page[8 + 4 * n:12 + 4 * n], "big")
+                if not 1 < leaf <= pages:
+                    raise ReplicaError("damaged", "the session's file lists a free page it does not have")
+                f.seek((leaf - 1) * size)
+                f.write(bytes(size))
+            used = 8 + 4 * count
+            f.seek((trunk - 1) * size + used)
+            f.write(bytes(size - used))
+            cleared, left = cleared + count + 1, left - count - 1
+            trunk = int.from_bytes(page[:4], "big")
+    return cleared
+
+
 class Snapshot:
     """One consistent copy on the host's disk, being handed to one standby."""
 
@@ -256,9 +306,14 @@ class Host:
             target, making = self.directory / "snapshot.db", self.directory / "snapshot.making"
             making.unlink(missing_ok=True)
             room_for(self.directory, size)
-            self._copy(making)
+            try:
+                self._copy(making)
+                clear_free_pages(making)
+                read = self._read(making)
+            except sqlite3.Error as exc:
+                raise ReplicaError("no_snapshot", f"no copy of the session's file could be taken: {exc}") from None
             hashes = block_hashes(making)
-            manifest = {**self._read(making), "v": VERSION, "session": self.session_id,
+            manifest = {**read, "v": VERSION, "session": self.session_id,
                         "id": identity(hashes), "size": making.stat().st_size, "block": BLOCK,
                         "blocks": len(hashes), "hashes": _b64(b"".join(hashes)), "taken_at": time.time()}
             os.replace(making, target)
@@ -269,7 +324,7 @@ class Host:
 
     def _copy(self, making: Path) -> None:
         os.close(os.open(making, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
-        source = sqlite3.connect(f"file:{self.database}?mode=ro", uri=True, timeout=10)
+        source = sqlite3.connect(uri(self.database, mode="ro"), uri=True, timeout=10)
         copy = sqlite3.connect(making, isolation_level=None)
         try:
             # NOTHING WAITS FOR THE DISK HERE. This copy is read back at once and
@@ -286,7 +341,7 @@ class Host:
 
     def _read(self, making: Path) -> dict[str, Any]:
         """What the copy says of itself, read from the copy."""
-        db = sqlite3.connect(f"file:{making}?mode=ro&immutable=1", uri=True)
+        db = sqlite3.connect(uri(making, mode="ro", immutable=1), uri=True)
         db.row_factory = sqlite3.Row
         try:
             row = db.execute("SELECT term, state FROM authority").fetchone()
@@ -310,5 +365,5 @@ class Host:
 
 
 __all__ = ["BLOCK", "Host", "MAX_BLOCKS", "MAX_FILES", "MAX_REQUEST", "ReplicaError", "SPARE_BYTES",
-           "Seal", "Snapshot", "VERSION", "block_hashes", "fingerprint", "identity", "new_key",
+           "Seal", "Snapshot", "VERSION", "block_hashes", "clear_free_pages", "fingerprint", "identity", "new_key",
            "room_for"]

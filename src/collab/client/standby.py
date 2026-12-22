@@ -422,8 +422,10 @@ class Keys:
 
     THE HOST'S KEYS ARE KEPT THE FIRST TIME the hub says this machine is enrolled
     – over the connection this participant already trusts with its messages –
-    and never exchanged for others: a different one later is refused, and a
-    person compares the fingerprints (`collab.server.replica.fingerprint`)."""
+    and a different SIGNING key later is refused: a person compares the
+    fingerprints (`collab.server.replica.fingerprint`). The sealing key may
+    change – a host that lost its file makes another – if the signing key known
+    here has signed the new one."""
 
     def __init__(self, directory: Path) -> None:
         self.path = Path(directory) / "key.json"
@@ -464,12 +466,15 @@ class Keys:
         doc = self._read()
         return fingerprint(doc["host"], doc["host_signing"]) if doc.get("host") else ""
 
-    def hosts(self, said: Any, signing: Any) -> str:
-        """The host's sealing key, once both of its keys are the ones known here."""
+    def hosts(self, said: Any, signing: Any, signature: Any = "", session: str = "") -> str:
+        """The host's sealing key, once it is shown to be the known host's."""
         doc = self._read()
         known = (doc["host"], doc.get("host_signing")) if doc.get("host") else None
         if succession.key_bytes(said) is None or succession.key_bytes(signing) is None:
             raise ReplicaError("not_the_standby", "the hub does not count this machine as its standby")
+        if known and known[1] == signing and known[0] != said and succession.signed_by(
+                signing, "sealing", {"session": session, "key": said}, signature):
+            known = None
         if known and known != (said, signing):
             raise ReplicaError("host_key_changed", "the host answers with another key than the one this "
                                                    "machine knows; compare the fingerprints with its owner")
@@ -541,7 +546,8 @@ def one_round(profile: Any, *, seconds: float = 600.0) -> Round:
     keys = Keys(directory)
     private, _ = keys.mine()
     status = _status(profile, seconds)
-    host = keys.hosts(status.get("host_key"), status.get("host_signing_key"))
+    host = keys.hosts(status.get("host_key"), status.get("host_signing_key"),
+                      status.get("host_key_signature"), profile.session_id)
     source = HubSource(profile, deadline)
     done = Replica(directory, profile.session_id).round(
         source, private=private, host_public=host, live=Path(profile.dir) / "hub.db", deadline=deadline)

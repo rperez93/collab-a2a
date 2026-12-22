@@ -36,7 +36,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import os
 import struct
 import threading
 import time
@@ -48,7 +47,7 @@ from fastapi.responses import Response
 
 from ..protocol import DEFAULT_ROOM, EXT_PREFIX, KIND_SYSTEM, Envelope
 from ..succession import host_key as signing_key
-from ..succession import key_bytes
+from ..succession import key_bytes, sign, write_private
 from .operations import Refused, read_body
 from .permissions import Actor, allowed
 from .policy_routes import _token
@@ -109,12 +108,9 @@ class Enrolment:
         return {"host": None, "standby": None, "offers": {}, "held": None}
 
     def _save(self) -> None:
-        self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        tmp = self.path.with_name("standby.json.writing")
-        fd = os.open(tmp, os.O_CREAT | os.O_TRUNC | os.O_WRONLY, 0o600)
-        with os.fdopen(fd, "w") as f:
-            json.dump(self._doc, f)
-        os.replace(tmp, self.path)
+        # SYNCED: one that came back empty after a power cut says that nobody is
+        # the standby, and the host makes itself another sealing key.
+        write_private(self.path, self._doc)
 
     def host_key(self) -> tuple[str, str]:
         with self._lock:
@@ -265,7 +261,12 @@ def install(app, hub, store, session_id: str, require) -> None:
         held, current["snapshot"] = current["snapshot"], None
         if held is not None:
             held.close()
-        (directory / "replica" / "snapshot.db").unlink(missing_ok=True)
+        discard()
+
+    def discard() -> None:
+        """The snapshot's file, unless it is the one being handed over."""
+        if current["snapshot"] is None or enrolment.standby is None:
+            (directory / "replica" / "snapshot.db").unlink(missing_ok=True)
 
     def private_rooms_travel() -> bool:
         from .policy import narrowest, session_layer
@@ -422,6 +423,11 @@ def install(app, hub, store, session_id: str, require) -> None:
                     public, signing = enrolment.host_key()[1], signing_key(directory)[1]
                     out["host_key"], out["host_signing_key"] = public, signing
                     out["host_fingerprint"] = fingerprint(public, signing)
+                    # THE KEY THAT SEALS, SIGNED BY THE ONE THAT IS THIS HOST. A host
+                    # that lost the first made another, and its standby refused it
+                    # for good (review R10H-3).
+                    out["host_key_signature"] = sign(signing_key(directory)[0], "sealing", {
+                        "session": session_id, "key": public})
             if user.is_host:
                 out["offers"] = [{"participant": pid, "machine": o["machine"], "at": o["at"],
                                   "fingerprint": fingerprint(o["public"], o["signing"])}
@@ -454,8 +460,19 @@ def install(app, hub, store, session_id: str, require) -> None:
             raise Refused(429 if exc.code == "busy" else 507 if exc.code == "disk_full" else 409,
                           exc.code, exc.detail, retry_after=5 if exc.code == "busy" else 0) from None
         # ASKED AGAIN after the second it took: it may have been removed, or the
-        # policy changed, while the snapshot was being made.
-        await asyncio.to_thread(standby_of, user)
+        # policy changed, while the snapshot was being made. Then what was made
+        # goes too: a removal had looked for it before it was there, and the
+        # whole session stayed on the disk beside itself (review R10H-9).
+        try:
+            await asyncio.to_thread(standby_of, user)
+        except Refused:
+            made.close()
+            await asyncio.to_thread(discard)
+            raise
+        if enrolment.standby != found:                  # in the moment since: no `await` from here on
+            made.close()
+            discard()
+            raise Refused(403, "not_the_standby", "only the session's enrolled standby is sent its copy")
         was, current["snapshot"] = current["snapshot"], made
         if was is not None:
             was.close()
