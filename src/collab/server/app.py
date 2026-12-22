@@ -12,6 +12,7 @@ import contextlib
 import hashlib
 import json
 import os
+import re
 import uuid
 import sqlite3
 import logging
@@ -257,6 +258,10 @@ async def _join_body(request: Request) -> dict[str, Any]:
     return body
 
 
+#: The HTTP+JSON binding, which the SDK also mounts under any one first segment.
+_REST = re.compile(rf"(?:/[^/]+)?{re.escape(REST_PREFIX)}/")
+
+
 class TokenGate:
     """Nothing but `_PUBLIC` answers a caller without a token.
 
@@ -273,9 +278,17 @@ class TokenGate:
     arguments: a stranger's whole upload was taken in before it was refused."""
 
     def __init__(self, app) -> None:
-        self.app = app
+        self.app, self.rest = app, set()        # the participants that use what is going away
 
     async def __call__(self, scope, receive, send) -> None:
+        if scope["type"] == "http" and scope["user"].is_authenticated and _REST.match(scope["path"]):
+            who = getattr(scope["user"], "id", "")
+            if who not in self.rest:
+                # ONCE EACH, and nothing of what they sent: whether anybody uses it is
+                # what nobody could say when it was to be removed.
+                self.rest.add(who)
+                logger.warning("participant %s uses %s, which is deprecated and goes in the release after 2.5: %s and "
+                               "%s stay", who, REST_PREFIX, RPC_PATH, EXT_PREFIX)
         if scope["type"] == "http" and not scope["user"].is_authenticated and scope["path"] not in _PUBLIC:
             # In the words a wrong token gets, which for the approval routes have a
             # shape of their own.
@@ -545,10 +558,15 @@ def create_app(
 
     # One-shot: each SendMessage's task is closed once answered. The stock
     # handler kept one per message for the hub's whole life (R17).
+    # `SendStreamingMessage` STILL ANSWERS, with its one event, for whoever calls it;
+    # the card no longer offers it, and the SDK refuses what its handler's card lacks.
+    answers = type(card)()
+    answers.CopyFrom(card)
+    answers.capabilities.streaming = True
     handler = OneShotRequestHandler(
         agent_executor=CollabAgentExecutor(hub),
         task_store=InMemoryTaskStore(),
-        agent_card=card,
+        agent_card=answers,
     )
     app.state.a2a_handler = handler
 

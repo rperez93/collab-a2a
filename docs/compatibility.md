@@ -2,11 +2,11 @@
 
 Which released clients can work with a newer host, and what a handoff is to
 them. Each row is held by `tests/test_older_clients_meet_this_hub.py`, which
-exports 2.1.2, 2.2.0, 2.3.0, 2.3.3 and 2.4.0 from their tags and runs their own
+exports 2.0.0, 2.1.2, 2.2.0, 2.3.0, 2.3.3, 2.4.0 and 2.4.1 from their tags and runs their own
 client, daemon and commands against this hub, on one machine over loopback.
 Versions before 2.0.0 are refused by both sides ([v2](v2.md)).
 
-| | 2.1.2 | 2.2.0 – 2.4.0 |
+| | 2.0.0, 2.1.2 | 2.2.0 – 2.4.1 |
 |---|---|---|
 | Join, live feed, messages, direct messages, history | yes | yes |
 | Rooms, tasks, comments, pull requests, projects, batches | yes | yes |
@@ -18,12 +18,28 @@ Versions before 2.0.0 are refused by both sides ([v2](v2.md)).
 | After it, at the former host | writes refused with «ask for a fresh link»; reads go on until that hub ends | the same |
 | After it, where the address moves with the session (a reserved domain) | follows by itself, nothing missed, nothing twice | the same |
 | After it, at another address | does not follow; needs the new host's link | the same |
-| Coming by that link | under another name: this version cannot prove who it was, so its tasks and direct messages stay with the old name | as itself |
+| Coming by that link | under another name: these versions cannot prove who it was, so its tasks and direct messages stay with the old name | as itself |
 
 `collab handoff` names, before its approval window, the members who will need a
 fresh link; every older client is among them. The new host's `collab url` names
 the session in its link after a handoff, which is how 2.2.0 and later recognise
 their own session at an address they have never seen.
 
-Not tested: these versions through a real tunnel, on Windows or macOS, and as
+## A client that is not collab's
+
+The A2A SDK's own client (`a2a-sdk` 1.1), run against this hub over loopback with
+a participant's token (`tests/test_a_foreign_a2a_client_meets_this_hub.py`):
+
+| | with collab's two headers | with the token only |
+|---|---|---|
+| Reads the agent card | yes | yes; before 2.5.0 it was refused (`426`), so it could not learn which headers it lacks |
+| Sends a message | yes, and it is in the session under its participant's name | no: `426` |
+| Asks about tasks | refused as not supported, with the board's route | no: `426` |
+| Subscribes to a task | does not ask: the card offers no streaming | the same |
+
+So such a client can speak in a session and not listen: what the others say comes
+on the extension's feed. It does not send the headers by itself, although the card
+marks the extension that names them as required; whoever sets it up has to.
+
+Not tested: any other A2A client; and these versions through a real tunnel, on Windows or macOS, and as
 hosts for a newer guest.

@@ -27,7 +27,7 @@ def test_agent_card_is_a_valid_a2a_card(client):
     r = client.get("/.well-known/agent-card.json")
     assert r.status_code == 200
     card = ParseDict(r.json(), AgentCard())  # raises if it isn't conformant
-    assert card.capabilities.streaming is True
+    assert card.capabilities.streaming is False, "one message at a time; the feed is the extension's"
     assert card.supported_interfaces[0].protocol_version == "1.0"
     assert any(e.uri == EXTENSION_URI for e in card.capabilities.extensions)
     assert "bearer" in card.security_schemes

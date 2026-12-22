@@ -23,7 +23,7 @@ from older import Older, Refused
 from test_a_planned_handoff_loses_nothing import _freeze, _port, _until, no_real_prompt, world  # noqa: F401
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSIONS = ("v2.1.2", "v2.2.0", "v2.3.0", "v2.3.3", "v2.4.0")
+VERSIONS = ("v2.0.0", "v2.1.2", "v2.2.0", "v2.3.0", "v2.3.3", "v2.4.0", "v2.4.1")
 
 
 @pytest.fixture(scope="session")
@@ -207,11 +207,11 @@ def test_a_handoff_loses_it_nothing_and_it_follows_only_an_address_that_moves(wo
     assert old("L.stop()")
 
     # BY THE NEW HOST'S LINK otherwise. It names the session, by which 2.2.0 and later come back as who they were,
-    # at an address they never saw. 2.1.2 cannot prove that, and has to come under another name.
+    # at an address they never saw. 2.0.0 and 2.1.2 cannot prove that, and have to come under another name.
     link = shlex.split(join_line(HubConfig.load("s_test", world.bob.home)))[-1]
     assert link.startswith(world.new) and "collab_session=s_test" in link
     name, own = "older", old.command("join", link, "--no-daemon", "--no-update-check", "--name", "older")
-    if request.node.callspec.params["member"] == "v2.1.2":
+    if request.node.callspec.params["member"] in ("v2.0.0", "v2.1.2"):
         assert own.returncode == 1 and "Join with a different name" in own.stderr, own.stdout + own.stderr
         name, own = "older-2", old.command("join", link, "--no-daemon", "--no-update-check", "--name", "older-2")
     assert own.returncode == 0, own.stdout + own.stderr

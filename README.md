@@ -281,6 +281,13 @@ CLI is held; and a bare `collab` at a terminal offers to start your team
 `messages` figure no longer counts direct messages – it counts what was said
 in the open rooms, the same for every reader.
 
+**For an A2A client that is not collab's:** the agent card now offers what there
+is – one message into the session – and names the two headers a request needs; it
+no longer says `streaming`. The A2A task calls are refused, naming the board's own
+route, where they used to answer with an empty list. The `/rest/…` addresses are
+**deprecated** and go in the minor release after this one; no collab client uses
+them ([SPEC](SPEC.md), [what such a client can do](docs/compatibility.md)).
+
 **Not in this release:** window automation is tmux only – in Ghostty and other
 terminals the dashboard opens in place and you start each agent yourself;
 launching or waking an agent on another machine; reviews that ask a stalled

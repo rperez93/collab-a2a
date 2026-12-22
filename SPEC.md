@@ -147,7 +147,7 @@ repository, and a client that ignores it loses nothing but that file.
 |---|---|
 | `GET /.well-known/agent-card.json` | discovery; **no auth required** |
 | `POST /a2a` | JSON-RPC 2.0 |
-| `/rest/...` | HTTP+JSON binding of the same calls. Not on the card, and no collab client uses it |
+| `/rest/...` | HTTP+JSON binding of the same calls. **Deprecated**: it answers in 2.5 and is gone in the minor release after it. Not on the card, and no collab client uses it; a hub writes one line in its log for each participant that does, without the message |
 
 JSON-RPC method names in A2A 1.0 are gRPC-style. **`A2A-Version: 1.0` must be
 sent**, or the request is interpreted as 0.3.
@@ -155,15 +155,17 @@ sent**, or the request is interpreted as 0.3.
 | Call | Here |
 |---|---|
 | `SendMessage` | one `chat` message into the session; answered with its place in the log |
-| `SendStreamingMessage` | the same, answered as a stream of that one event, which then ends. The session's feed is `/ext/collab/v1/events` |
-| `GetTask`, `ListTasks`, `CancelTask`, `SubscribeToTask` | answered by the SDK about tasks of its own, of which the hub keeps none: «not found», or an empty list. **They do not see the shared board** (section 7) |
-| `GetExtendedAgentCard`, push notifications | refused as not supported |
+| `SendStreamingMessage` | the same, answered as a stream of that one event, which then ends. The card does not offer it (`streaming` is false): the session's feed is `/ext/collab/v1/events` |
+| `GetTask`, `ListTasks`, `CancelTask`, `SubscribeToTask` | refused as not supported (`UNSUPPORTED_OPERATION`), with the route of the shared board, `/ext/collab/v1/tasks` (section 7) |
+| `GetExtendedAgentCard`, push notifications | refused as not supported. A client that finds this in the card gives the public one without asking |
 
 **A client that is not collab's needs three headers beside its request**:
 `Authorization: Bearer <participant token>`, and `Collab-Protocol-Major: 2` with
 `Collab-Version: 2.0.0` or a later stable 2.x. Without the last two it is
 answered `426` (section 4 says why). The token comes from `/join`, which asks for
-the same two in its body. A message sent twice is two messages: a `messageId`
+the same two in its body. The card names the headers too, in the `params` of the
+collab extension, which it marks as `required`; it is given to anybody, whatever
+else a request for it carries. A message sent twice is two messages: a `messageId`
 is not looked at.
 
 The 0.3 spellings (`message/send`, `message/stream`, `tasks/get`,
@@ -377,8 +379,12 @@ sent in a request line and stays out of proxy and server logs.
 
 Task states are named as in the A2A `TaskState` enum. The board itself is read
 and changed through `/ext/collab/v1/tasks` only: the A2A calls about tasks
-(`GetTask`, `ListTasks`, `tasks/get`, …) know nothing of it, and answer that
-there is no such task.
+(`GetTask`, `ListTasks`, `tasks/get`, …) are refused, naming that route.
+
+There is no bridge between the two, on purpose. A task on the board has a room, an
+owner, a revision, somebody who verifies it and a policy it was decided under; an
+A2A task has an id, a state and a history. A bridge would leave out what keeps the
+board safe, or be a second way to change it with checks of its own.
 
 ```
 propose  → TASK_STATE_SUBMITTED    (unclaimed)

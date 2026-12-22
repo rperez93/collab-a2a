@@ -20,6 +20,8 @@ from starlette.authentication import (
 )
 from starlette.requests import HTTPConnection
 
+from a2a.utils.constants import AGENT_CARD_WELL_KNOWN_PATH
+
 from .store import Store
 
 TOKEN_BYTES = 32
@@ -67,6 +69,11 @@ class BearerBackend(AuthenticationBackend):
         self.store = store
 
     async def authenticate(self, conn: HTTPConnection):
+        if conn.scope["path"] == AGENT_CARD_WELL_KNOWN_PATH:
+            # THE CARD IS FOR WHOEVER ASKS, a client that sends its token along too.
+            # It says which headers that client lacks, and lacking them it was
+            # refused the card: 426, met by the A2A SDK's own client.
+            return None
         header = conn.headers.get("authorization")
         if not header:
             return None
