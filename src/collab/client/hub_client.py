@@ -689,6 +689,16 @@ class HubClient:
             raise MalformedAnswer("the hub's goal answer is malformed")
         return answer["goal"]
 
+    def open_goals(self) -> dict[str, Any]:
+        """The goals this participant may read that have not ended (GET /goals):
+        `{"goals": [...], "more": bool}`, at most 200 and 1 MiB of them by the
+        hub's own caps; one goal over that is let through, hence the room."""
+        answer = self._coded("GET", f"{EXT_PREFIX}/goals", maximum=2 * 1024 * 1024)
+        rows = answer.get("goals")
+        if not isinstance(rows, list):
+            raise MalformedAnswer("the hub's list of goals is malformed")
+        return {"goals": [row for row in rows if isinstance(row, dict)], "more": answer.get("more") is True}
+
     def intake(self, intake_id: str) -> dict[str, Any]:
         """One request, whole (GET /intakes/{id}), to its requester or – once
         it has claimed – its handler: the words, the questions with their
