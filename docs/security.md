@@ -160,7 +160,8 @@ percentage asked for, are tried again later. `collab compact` and `collab new` t
 once and say why. **On its own collab never types `/clear` into Claude Code**, not for what
 the room agreed to and not at `new_at`: the agent is told, and runs `collab new` itself.
 That command is typed at once, whoever runs it; `--agent NAME` lets anything that runs as
-you on this machine do it for any of your agents here. Measured on 2026-12-22 with 2.1.355
+you on this machine do it for any of your agents here. What you had queued before it is
+answered first, and then gone with the rest. Measured on 2026-12-22 with 2.1.355
 and no model.
 
 What this does not cover: a version of Claude Code that draws its prompt otherwise

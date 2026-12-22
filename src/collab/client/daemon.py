@@ -1672,7 +1672,7 @@ class Daemon:
                 f"{how}. Nothing was typed into your prompt."
                 " If you have begun nothing new since you agreed or asked, run `collab new` now:"
                 " it starts you a fresh session and keeps nothing of this one."
-                " If you have, finish that first, and then run it.")
+                " If you have, finish that first, and then run it.", proposal)
             return
         code, detail = await asyncio.to_thread(
             compaction.apply, self.paths.root, "clear")
@@ -1697,7 +1697,7 @@ class Daemon:
             f"{how}."
             " If you have begun nothing new since you agreed or asked, run `collab new` now if your tool"
             " lets collab type at your prompt, otherwise restart your session yourself and rejoin."
-            " If you have, finish that first.")
+            " If you have, finish that first.", proposal)
 
     #: What this agent is still to be told of a fresh session, by its wake.
     _fresh_notice: str = ""
@@ -1730,13 +1730,36 @@ class Daemon:
             if self._fresh_notice.startswith(f"{wake.FRESH_NOTICE}your context"):
                 self._fresh_notice = ""     # not delivered yet, and not true any more
 
-    def _tell_of_a_fresh_session(self, text: str) -> None:
+    #: The proposal that word is about; None for `new_at`'s.
+    _notice_of: dict[str, Any] | None = None
+
+    def _tell_of_a_fresh_session(self, text: str, proposal: dict[str, Any] | None = None) -> None:
         """By the monitor where one follows, and otherwise by the wake's own line, when nothing more urgent goes.
         It was left for a monitor alone: an agent reached through its pane was never told at all."""
         if watchers(self.profile) or not self.waker.config().enabled:
             self.waker.offer_reminder(text)
         else:
             self._fresh_notice = wake.FRESH_NOTICE + text
+            self._notice_of = {"id": proposal["id"], "since": time.time()} if proposal else None
+
+    def _heed_a_late_decline(self, env: Envelope) -> None:
+        """This agent's own «no» after the room had settled, and before it was told: then it is not told (R21e-5)."""
+        said = env.body.get(FRESH_SESSION_VOTE) if isinstance(env.body, dict) else None
+        if (self._fresh_notice and self._notice_of and isinstance(said, dict) and said.get("proposal") == self._notice_of["id"]
+                and env.sender_id == self.profile.participant_id and str(said.get("vote") or "").strip().lower() == "decline"):
+            self._fresh_notice = ""
+
+    def _the_notice_stands(self) -> bool:
+        """Is the word that waits still true? It could wait for hours behind a question, and was then told to a
+        conversation that had begun since. Not with `new` off, nor longer after the room settled than a proposal
+        stands: counted from when it was MADE, a last vote in its last seconds left none to be told in."""
+        from ..config import new_consensus_minutes, new_enabled
+
+        if self._fresh_notice and (not new_enabled() or self._notice_of is not None
+                                   and time.time() - self._notice_of["since"] > new_consensus_minutes() * 60):
+            logger.info("the agent was not told of a fresh session in time, and is not told now")
+            self._fresh_notice = ""
+        return bool(self._fresh_notice)
 
     async def _deliver_fresh_notice(self) -> None:
         text, before = self._fresh_notice, self.waker.last_delivery
@@ -1914,7 +1937,7 @@ class Daemon:
         if (not cfg.enabled or now - self.waker.last_attempt < 15
                 or (self.waker.failed_at and now - self.waker.failed_at < self.waker.retry_pause)):
             return
-        if self._fresh_notice:
+        if self._the_notice_stands():
             self._waking_batch = None
             self._waking = asyncio.create_task(self._deliver_fresh_notice())
             return
@@ -3403,6 +3426,7 @@ class Daemon:
                     self._note_any_learning(env)
                     self._note_task_boundary(env)
                     self._note_fresh_session(env)
+                    self._heed_a_late_decline(env)
                     self.waker.note(env, own_name=self.profile.name)
                     delivery = asyncio.create_task(self.bridge.broadcast(env))
                     try:
