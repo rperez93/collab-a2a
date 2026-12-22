@@ -126,6 +126,11 @@ def _digest(brief: Mapping[str, Any]) -> str:
     return hashlib.sha256(json.dumps([brief.get("objective"), brief.get("acceptance")]).encode()).hexdigest()[:24]
 
 
+def made_as(revision: Any, brief: Mapping[str, Any]) -> str:
+    """What `intakes.json` keeps of a goal that was made here: of which revision, and which words."""
+    return f"{revision}:{_digest(brief)}"
+
+
 def _gone(exc: Any) -> bool:
     """No longer ours to read, by the hub's status AND its code (as `intake_notices.pass_once`)."""
     return exc.status == 404 and exc.code == "unknown_intake"
@@ -471,6 +476,8 @@ class Refining(Paid):
         # UNDER THE POLICY JUST READ, by its number: the hub refuses the goal in its own commit if
         # another applies by then. So does it a request changed or cancelled meanwhile.
         policy = snapshot.get("policy_revision")
+        # BEFORE IT IS SENT: the goal's event may be handed to the agent before the answer to this is here.
+        intake.remember(self.profile, intake_id, first_pass=made_as(row["revision"], row["brief"]))
         try:
             self._submit("goal.set", dict(row["brief"]), target=target, intake={"id": intake_id, "revision": row["revision"]},
                          **({"policy_revision": policy} if type(policy) is int else {}))
@@ -489,4 +496,4 @@ class Refining(Paid):
         return intake._submitted(self.profile, op)
 
 
-__all__ = ["HOLD", "REASON", "Refining", "first_pass", "may_commit", "request_turn"]
+__all__ = ["HOLD", "REASON", "Refining", "first_pass", "made_as", "may_commit", "request_turn"]

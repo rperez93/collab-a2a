@@ -655,7 +655,9 @@ def test_in_whole_daemons_the_agent_is_handed_the_goal_and_nothing_before_it(tea
         ann, hal = team.profiles["ann"], team.people["hal"].id
         intake.create(ann, "tidy the changelog", to=hal)
         team.until(lambda: team.handed("hal", OBJECTIVE), "the goal before its holder")
-        assert [kind for kind, _ in team.typed("hal")] == ["goal"]
+        [(kind, line)] = team.typed("hal")
+        assert kind == "goal" and 'asked for by "ann" in request in_' in line and "A model read the request for you" in line
+        assert 'from "hal"' not in line and "their words" not in line, "it told hal that hal had asked (review R26-6)"
         # Done and verified: left quiet, its reviewer would rightly ask about it.
         first = team.op("hal", "goal.complete", {"goal_id": team.rows("SELECT goal_id FROM goals")[0][0], "revision": 1, "evidence": [
             {"id": "e1", "kind": "commit", "sha": "abc1234"}]})["goal_id"]
@@ -735,6 +737,21 @@ def test_with_a_monitor_armed_the_agent_has_every_request_and_the_pass_none(worl
     assert refining._record["requests"][first]["with"] == "agent"
     second = world.request("and after")
     assert not refining.holds(second) and not refining.wanted() and len(model.turns) == 1
+
+
+def test_only_a_goal_of_the_pass_itself_is_said_to_be_one(world):
+    """Not one that the agent settled itself, one of another revision of the request, nor one that somebody else set."""
+    from collab.client import goal_delivery as G
+    hal, ann, names = world.profiles["hal"], world.people["ann"].id, {world.people["ann"].id: "ann"}
+
+    def row(issuer=hal.participant_id, revision=1, of=1, objective=OBJECTIVE):
+        return {"goal_id": "g_1", "revision": revision, "issuer": issuer, "intake": json.dumps({"id": "in_1", "revision": of}),
+                "brief": json.dumps({"objective": objective, "acceptance": CHECKS})}
+    intake.remember(hal, "in_1", role="handler", requester_id=ann)
+    assert G.first_passed(hal, row(), names) == ""
+    intake.remember(hal, "in_1", first_pass=F.made_as(1, {"objective": OBJECTIVE, "acceptance": CHECKS}))
+    assert G.first_passed(hal, row(), names) == '"ann"' and "no record of" in G.first_passed(hal, row(), {})
+    assert [G.first_passed(hal, one, names) for one in (row(issuer=ann), row(revision=2), row(of=2), row(objective="mine"))] == [""] * 4
 
 
 def test_an_agent_that_no_goal_can_be_typed_to_is_told_of_every_request(world):

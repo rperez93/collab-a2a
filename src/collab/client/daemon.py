@@ -1045,8 +1045,9 @@ class Daemon:
                     await asyncio.to_thread(acknowledge, self.profile, row)
             return False
         from . import native_goal
-        from .goal_delivery import acknowledge, brief_line
-        line = brief_line(row, names.get(row["issuer"], ""), voice, asked)
+        from .goal_delivery import acknowledge, brief_line, first_passed
+        first = "" if voice else await asyncio.to_thread(first_passed, self.profile, row, names)
+        line = brief_line(row, names.get(row["issuer"], ""), voice, asked, first)
         # BEFORE IT IS TYPED: a goal set by a process that died here is still ours.
         await asyncio.to_thread(native_goal.note, self.profile, row["goal_id"], int(row["revision"]), how,
                                 "" if how == "native" else what, what if how == "native" else "")
