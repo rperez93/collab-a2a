@@ -303,6 +303,52 @@ def test_a_round_overtaken_by_a_newer_one_is_told_to_begin_again(world):
         assert r.status_code == 400, (n, r.text)
 
 
+def test_keeping_up_asks_for_a_snapshot_only_when_one_is_due(world, monkeypatch, capsys):
+    """A snapshot is the host's whole file written again, whatever changed. The
+    daemon asks every minute; an idle 543 MB session would have cost its host
+    780 GB of writes a day."""
+    asked, clock = [], [time.time()]
+    real = standby.HubSource.manifest
+    monkeypatch.setattr(standby.HubSource, "manifest", lambda self: asked.append(1) or real(self))
+    statuses, real_status = [], standby._status
+    monkeypatch.setattr(standby, "_status", lambda *a: statuses.append(1) or real_status(*a))
+
+    def due():
+        asked.clear()
+        statuses.clear()
+        done = standby.keep_up(world.profile, now=lambda: clock[0])
+        assert bool(done) == bool(asked)
+        return bool(done), len(statuses)
+    fresh = SimpleNamespace(**{**vars(world.profile), "dir": world.profile.dir / "never offered"})
+    assert standby.keep_up(fresh) is None and statuses == [] and not fresh.dir.exists()
+    world.offer()
+    assert due() == (False, 1), "offered, not approved"
+    world.host_enrols_a_key()
+    world.ok("alice", "POST", "/replica/enrol", world.approved())
+    assert due() == (True, 2), "nothing held yet"
+    clock[0] = time.time()
+    world.say("news")
+    assert due() == (False, 0), "too soon, and the host is not even asked"
+    clock[0] += standby.LEAST_GAP + 1
+    assert due() == (True, 2), "behind"
+    clock[0] = time.time() + standby.LEAST_GAP + 1
+    wall, cpu = time.monotonic(), time.thread_time()
+    assert due() == (False, 1), "nothing new"
+    print(f"\nat rest: {time.monotonic() - wall:.3f} s wall, {time.thread_time() - cpu:.3f} s CPU")
+    assert time.thread_time() - cpu < 0.5
+    clock[0] = time.time() + standby.REFRESH + 1
+    assert due() == (True, 2), "rows change without an event"
+    clock[0] = time.time() - 9999
+    assert due() == (True, 2), "a clock put back does not stop it"
+    clock[0] = time.time() + standby.LEAST_GAP + 1
+    world.say("more")
+    monkeypatch.setattr(standby, "DISK_RATE", 1)
+    assert due() == (False, 0), "a large file waits longer"
+    monkeypatch.setattr(standby, "DISK_RATE", 256 * 1024)
+    world.policy(replicate_private_rooms=False)
+    assert due() == (False, 1), "nothing would be sent"
+
+
 # --- a hub that misbehaves ----------------------------------------------------------------------------
 
 class Rogue:

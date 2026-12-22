@@ -29,6 +29,7 @@ round (`deadline`) between them.
 from __future__ import annotations
 
 import base64
+import contextlib
 import hashlib
 import json
 import os
@@ -37,7 +38,7 @@ import stat
 import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Protocol
+from typing import Any, Callable, Iterator, Protocol
 
 from ..server import authority
 from ..server.replica import (BLOCK, MAX_BLOCKS, MAX_FILES, MAX_REQUEST, VERSION, ReplicaError, Seal,
@@ -106,13 +107,43 @@ class Replica:
 
         `live` is where this machine's own session file is, or would be: the
         one file that must never be marked a standby."""
+        self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        os.chmod(self.directory, 0o700)
+        with self._alone():
+            return self._round(source, private, host_public, live, deadline, clock)
+
+    @contextlib.contextmanager
+    def _alone(self) -> Iterator[None]:
+        """One round at a time on this machine, whoever asked for it.
+
+        The daemon's round and a person's `collab standby sync` fill the SAME
+        receiving file. Together, the slower one goes on writing through its
+        open file after the other has checked it and renamed it: into the
+        replica itself, past every digest. Refused rather than waited for: the
+        round under way brings what this one wanted. The lock is the open
+        file's, so a killed round leaves none behind."""
+        try:
+            import fcntl
+        except ImportError:                     # native Windows: no lock to take
+            yield
+            return
+        fd = os.open(self.directory / "round.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+        try:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise ReplicaError("round_running", "another round is bringing this copy up to date") from None
+            yield
+        finally:
+            os.close(fd)
+
+    def _round(self, source: Source, private: str, host_public: str, live: Path, deadline: float,
+               clock: Callable[[], float]) -> Round:
         began = clock()
 
         def on_time() -> None:
             if clock() >= deadline:
                 raise ReplicaError("too_slow", "the round's time is over; what arrived is kept")
-        self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-        os.chmod(self.directory, 0o700)
         seal, manifest, hashes = self._manifest(source, private, host_public)
         on_time()
         held = self.state()
@@ -419,6 +450,10 @@ class Keys:
             self._write(doc)
         return doc["private"], doc["public"]
 
+    def known_host(self) -> str:
+        """The host's key as this machine keeps it; "" before the first round."""
+        return self._read().get("host") or ""
+
     def hosts(self, said: str | None) -> str:
         doc = self._read()
         known = doc.get("host")
@@ -432,19 +467,70 @@ class Keys:
         return said
 
 
-def one_round(profile: Any, *, seconds: float = 600.0) -> Round:
-    """Bring this machine's copy of the profile's session up to date."""
+#: What a copy kept up in the background may cost the HOST's disk, on average.
+#: A round's snapshot is the session's whole file written again, whatever
+#: changed: measured unchanged, 11 MB, 109 MB and 543 MB written for files of
+#: those sizes (0.02, 0.16 and 0.74 s of the host's CPU). Every minute, the
+#: largest would be 780 GB a day. At 256 KiB/s it is at most 23 GB a day for a
+#: file of any size: a busy 100 MB session is copied every 7 minutes, one of
+#: 543 MB every 35. A handoff brings the last round itself, so nothing waits
+#: on this one.
+DISK_RATE = 256 * 1024
+
+#: Never closer together than this, however small the file.
+LEAST_GAP = 60.0
+
+#: A copy with every event is taken again after this long all the same: some
+#: rows change without an event – a name, a token's last use, a waiting
+#: approval – and only a new snapshot has them.
+REFRESH = 6 * 3600.0
+
+
+def _status(profile: Any, seconds: float) -> dict[str, Any]:
     from .light_http import LightError, get_json
     from ..protocol import EXT_PREFIX
+    try:
+        said = get_json(profile, f"{EXT_PREFIX}/replica", maximum=64 * 1024, deadline=min(seconds, 30.0))
+    except LightError as exc:
+        raise ReplicaError("unreachable", str(exc)[:300]) from None
+    return said if isinstance(said, dict) else {}
+
+
+def keep_up(profile: Any, *, seconds: float = 600.0,
+            now: Callable[[], float] = time.time) -> Round | None:
+    """One round if one is due; None, cheaply, if not. What a daemon calls.
+
+    Safe to call every minute: this machine never having offered costs one
+    `stat`; too soon after the last round, one small file read; nothing new on
+    the host, one status read. Only then is a snapshot asked for. A person's
+    `collab standby sync` is `one_round`, which waits for none of this."""
+    directory = Path(profile.dir) / "standby"
+    if not (directory / "key.json").exists():
+        return None
+    copy = Replica(directory, profile.session_id)
+    state, age = copy.state(), None
+    if state.snapshot:
+        # A clock put back must not stop the copying until it catches up.
+        age = now() - state.received_at if now() >= state.received_at else REFRESH
+        if age < max(LEAST_GAP, copy.path.stat().st_size / DISK_RATE):
+            return None
+    found = _status(profile, seconds).get("standby")
+    if (not isinstance(found, dict) or found.get("participant") != profile.participant_id
+            or found.get("state") in ("excluded", "removed")):
+        return None
+    if age is not None and found.get("behind") == 0 and age < REFRESH:
+        return None
+    return one_round(profile, seconds=seconds)
+
+
+def one_round(profile: Any, *, seconds: float = 600.0) -> Round:
+    """Bring this machine's copy of the profile's session up to date."""
     deadline = time.monotonic() + seconds
     directory = Path(profile.dir) / "standby"
     keys = Keys(directory)
     private, _ = keys.mine()
-    try:
-        status = get_json(profile, f"{EXT_PREFIX}/replica", maximum=64 * 1024, deadline=min(seconds, 30.0))
-    except LightError as exc:
-        raise ReplicaError("unreachable", str(exc)[:300]) from None
-    host = keys.hosts(status.get("host_key") if isinstance(status, dict) else None)
+    status = _status(profile, seconds)
+    host = keys.hosts(status.get("host_key"))
     source = HubSource(profile, deadline)
     done = Replica(directory, profile.session_id).round(
         source, private=private, host_public=host, live=Path(profile.dir) / "hub.db", deadline=deadline)
@@ -457,4 +543,4 @@ def _plain(name: Any) -> bool:
     return type(name) is str and 0 < len(name) <= 128 and name.replace("_", "").replace("-", "").isalnum()
 
 
-__all__ = ["HubSource", "Keys", "NAME", "Replica", "Round", "Source", "State", "one_round"]
+__all__ = ["HubSource", "Keys", "NAME", "Replica", "Round", "Source", "State", "keep_up", "one_round"]
