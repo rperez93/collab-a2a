@@ -3851,6 +3851,7 @@ class Daemon:
         try:
             while not self._stop.is_set():
                 try:
+                    self._follow_role()
                     self._announce_locally()
                     self._refresh_lock()
                     # BEFORE THE WAKE AND EVERYTHING UNDER IT. A daemon whose agent
@@ -4355,7 +4356,32 @@ class Daemon:
             # from there would switch which session the CLI answers about while
             # somebody is working in a different one. A hotter path than the
             # reconnect one, and the same mistake.
-            self.profile.save(make_current=False)
+            self._save_profile()
+
+    def _save_profile(self, *, make_current: bool = False) -> None:
+        """Our copy to `profile.json`, WITHOUT TAKING THE ROLE BACK: who hosts is
+        written there by a handoff, and a whole profile saved over it for a new
+        address or a new name would make the former host one again."""
+        self._follow_role()
+        self.profile.save(make_current=make_current)
+
+    def _follow_role(self) -> None:
+        """Host or guest, as `profile.json` says it now.
+
+        Read once, at start, it outlived a handoff: the daemon of the machine
+        that had given the session up went on announcing itself as its host, and
+        at the next drop started that machine's hub again – a second one.
+        Anything but a plain yes or no in the file changes nothing."""
+        try:
+            hosts = json.loads((Path(self.profile.dir) / "profile.json").read_text(encoding="utf-8")).get("is_host")
+        except (OSError, ValueError, AttributeError, TypeError):
+            return
+        if type(hosts) is not bool or hosts == bool(self.profile.is_host):
+            return
+        logger.warning("this participant %s this session now", "hosts" if hosts else "no longer hosts")
+        self.profile.is_host = hosts
+        if (waker := getattr(self, "waker", None)) is not None:
+            waker.is_host = hosts               # which standing reminder the agent gets
 
     def _follow_url_change(self) -> None:
         """Pick up a new address for the hub we were talking to.
@@ -4372,7 +4398,7 @@ class Daemon:
             # WITHOUT MOVING THE POINTER. `save()` also writes `home/current`,
             # so a background daemon quietly made ITS session the one the CLI
             # answers about — while somebody was working in another one.
-            self.profile.save(make_current=False)
+            self._save_profile()
 
     def _hub_address(self) -> str:
         return saved_hub_address(self.profile, prefer_local=True)
@@ -4473,7 +4499,7 @@ class Daemon:
         self.profile.bridge_port = self.bridge.port
         # This one DOES claim the pointer: a daemon starting up for a session is
         # that session beginning, which is exactly when `current` should move.
-        self.profile.save()
+        self._save_profile(make_current=True)
         self.write_status()
         # The repository's private session index (L1.10): a new terminal, with
         # a new agent key, finds this session through it instead of hosting a
@@ -4589,7 +4615,7 @@ class Daemon:
                     raise RuntimeError("no authenticated session route is reachable")
                 if selected != self.profile.url:
                     self.profile.url = selected
-                    self.profile.save(make_current=False)
+                    self._save_profile()
                 # Each reconnect builds a new pool. A certificate change must
                 # never reuse connections authenticated with the previous pin.
                 async with httpx.AsyncClient(
@@ -4636,6 +4662,7 @@ class Daemon:
                 # host published the pre-move address on the very cycle
                 # that moved it, and needed another failed cycle — up to
                 # BACKOFF_CAP plus jitter — to catch up with itself.
+                self._follow_role()             # and never one that is no longer ours
                 self._revive_hub_if_host()
                 self._follow_url_change()
                 self.write_status()
