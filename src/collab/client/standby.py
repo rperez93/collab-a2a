@@ -39,6 +39,7 @@ import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Iterator, Protocol
+from urllib.parse import quote
 
 from .. import succession
 from ..server import authority
@@ -56,7 +57,14 @@ class Source(Protocol):
 
 @dataclass
 class State:
-    """What this machine holds, kept beside the copy and not in it."""
+    """What this machine holds.
+
+    WHICH SNAPSHOT IT IS stands IN THE COPY, written before the copy got its
+    name (`Replica._install`), so that the two are never apart. It was only in
+    a file beside it, not synced: a power cut could bring back the record of
+    the round before, and a standby that held the very snapshot it was being
+    given said that it did not, for good (review R9-2). `replica.json` keeps the
+    rest, and is believed only about the copy it names."""
 
     snapshot: str = ""
     term: int = 0
@@ -89,18 +97,48 @@ class Replica:
         self.files = self.directory / "files"
 
     def state(self) -> State:
-        """What is held; nothing, if the copy or its record is not readable."""
+        """What is held; nothing, if there is no copy or it cannot be read."""
+        said = self._says_of_itself()
+        if said is None:
+            return State()
         try:
             raw = json.loads((self.directory / "replica.json").read_text())
             state = State(**{k: raw[k] for k in State.__dataclass_fields__ if k in raw})
+            if state.snapshot == said.snapshot:
+                return state
         except (OSError, ValueError, TypeError):
-            return State()
-        return state if self.path.exists() else State()
+            pass
+        return said
+
+    def _says_of_itself(self) -> State | None:
+        """From the copy alone. A shared file it lists and that is not here is
+        missing, whoever lost it."""
+        if not self.path.exists():
+            return None
+        try:
+            db = sqlite3.connect(f"file:{quote(str(self.path))}?mode=rw", uri=True, timeout=5)
+            try:
+                row = db.execute("SELECT term, reason FROM authority").fetchone()
+                mark = json.loads(row[1])
+                seq = db.execute("SELECT seq FROM sqlite_sequence WHERE name='events'").fetchone()
+                listed = db.execute("SELECT id, size FROM files WHERE state='available' ORDER BY id").fetchall()
+            finally:
+                db.close()
+            return State(snapshot=str(mark["snapshot"]), term=int(row[0]), seq=int(seq[0]) if seq else 0,
+                         taken_at=float(mark["taken_at"]), received_at=self.path.stat().st_mtime,
+                         authority=str(mark["authority"]),
+                         missing=[i for i, size in listed if not self._have(str(i), int(size))])
+        except (sqlite3.Error, OSError, ValueError, TypeError, KeyError):
+            return None
+
+    def _have(self, file_id: str, size: int) -> bool:
+        try:
+            return _plain(file_id) and (self.files / file_id).stat().st_size == size
+        except OSError:
+            return False
 
     def _keep(self, state: State) -> None:
-        tmp = self.directory / "replica.json.writing"
-        tmp.write_text(json.dumps(asdict(state)))
-        os.replace(tmp, self.directory / "replica.json")
+        succession.write_private(self.directory / "replica.json", asdict(state))
 
     def round(self, source: Source, *, private: str, host_public: str, live: Path,
               deadline: float, clock: Callable[[], float] = time.monotonic) -> Round:
@@ -275,6 +313,11 @@ class Replica:
                 # Cut short, the file is still only the receiving one, and the
                 # next round fetches again whatever block this had touched.
                 authority.receive(db, live)
+                # AND WHICH SNAPSHOT IT IS, in the one row a copy may write. It
+                # goes with the state when the copy is adopted.
+                db.execute("UPDATE authority SET reason=?", (json.dumps({
+                    "snapshot": manifest["id"], "authority": manifest["authority"],
+                    "taken_at": float(manifest["taken_at"])}),))
             except sqlite3.Error as exc:
                 raise ReplicaError("damaged", f"the copy is not a session's file: {exc}") from None
             except authority.WrongState as exc:
@@ -288,11 +331,7 @@ class Replica:
         with open(self.receiving, "rb") as f:
             os.fsync(f.fileno())
         os.replace(self.receiving, self.path)
-        where = os.open(self.directory, os.O_RDONLY)
-        try:
-            os.fsync(where)
-        finally:
-            os.close(where)
+        _sync(self.directory)
 
     # --- shared files ---------------------------------------------------------------
 
@@ -310,6 +349,9 @@ class Replica:
                 continue                # it was proved when it was put there
             if f["state"] != "present" or not self._file(source, seal, manifest["id"], f, path, on_time):
                 missing.append(file_id)
+        # THE NAMES as well as the bytes, before «none is missing» is said: the
+        # host gives the session away on that word.
+        _sync(self.files)
         return missing
 
     def _file(self, source: Source, seal: Seal, snapshot: str, f: dict[str, Any], path: Path,
@@ -574,6 +616,15 @@ def one_round(profile: Any, *, seconds: float = 600.0) -> Round:
         source, private=private, host_public=host, live=Path(profile.dir) / "hub.db", deadline=deadline)
     source.held(done.state)
     return done
+
+
+def _sync(path: Path) -> None:
+    """A file's bytes, or a directory's names, on the disk and not on its way."""
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
 
 
 def _plain(name: Any) -> bool:

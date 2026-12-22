@@ -257,15 +257,25 @@ def install(app: Any, hub: Any, store: Any, session_id: str, require: Any) -> No
         """Where a handoff stands, to every member: they were told it began."""
         require(request)
         held, found = await asyncio.to_thread(store.authority), enrolment.standby
-        moving = held["state"] in (authority.FROZEN, authority.RELINQUISHED)
-        return {"state": held["state"], "term": held["term"],
-                "participant": found["participant"] if moving and found else None}
+        to = found["participant"] if held["state"] == authority.FROZEN and found else None
+        if held["state"] == authority.RELINQUISHED and held["grant"]:
+            to = json.loads(held["grant"])["grant"]["participant"]
+        return {"state": held["state"], "term": held["term"], "participant": to}
 
     @app.get(f"{EXT_PREFIX}/handoff/finish", tags=["collab"])
     async def finish(request: Request) -> dict[str, Any]:
         """The standby holds the frozen snapshot: the session is its own from here."""
         user, asked_for = require(request), request.query_params
-        found = await asyncio.to_thread(app.state.replica_standby_of, user)
+        held = await asyncio.to_thread(store.authority)
+        if held["state"] == authority.RELINQUISHED and held["grant"]:
+            # WHOSE IT IS STANDS IN THE GRANT, in the session's own file. Who is
+            # enrolled, or what a policy says, has no more part in it.
+            granted = json.loads(held["grant"])["grant"]
+            if granted["participant"] != user.id:
+                raise Refused(403, "not_the_standby", "this session was handed to another member's machine")
+            found = {"signing": granted["key"]}
+        else:
+            found = await asyncio.to_thread(app.state.replica_standby_of, user)
         snapshot_id, missing = asked_for.get("snapshot") or "", asked_for.get("missing") or ""
         if len(snapshot_id) > 128 or not missing.isascii() or not missing.isdigit() or len(missing) > 9:
             raise Refused(400, "bad_request", "snapshot and missing")

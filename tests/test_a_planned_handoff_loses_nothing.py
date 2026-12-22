@@ -580,6 +580,68 @@ def test_the_tunnel_and_the_port_are_free_before_the_new_hub_takes_them(world, m
     assert not use_proxy(cfg.tunnel_mode, "on"), "its own tunnel, whatever this machine's setting"
 
 
+@pytest.mark.parametrize("left", ["the record of the round before", "an empty one", "none"])
+def test_a_power_cut_that_takes_back_the_copys_record_does_not_take_the_session(world, monkeypatch, left):
+    """R9-2. The host lets go on the strength of the snapshot the standby says it holds. The record of that was
+    in a file beside the copy that nothing had synced; with an older one back, the grant was refused for good,
+    and a new round was too, for a host that has let go offers none."""
+    world.standby(serve=False)
+    record = world.here / "replica.json"
+    before = record.read_bytes()
+    _freeze(world, monkeypatch)
+    with monkeypatch.context() as m:
+        m.setattr(takeover, "_check", lambda *a: (_ for _ in ()).throw(Crash()))
+        with pytest.raises(Crash):
+            takeover.attempt(world.bob, CHOSEN)
+    assert world.store.authority()["state"] == "relinquished" and takeover.pending(world.here) == {}
+    if left == "none":
+        record.unlink()
+    else:
+        record.write_bytes(before if "before" in left else b"")
+    assert takeover.attempt(world.bob, CHOSEN) is True
+    assert authority.read(sqlite3.connect(world.bob.dir / "hub.db"))["term"] == 2
+
+
+def test_what_the_handoff_leans_on_is_on_the_disk_before_the_next_step(world, monkeypatch):
+    """Every file it reads again after a crash, its bytes and its name. Order seen from the calls: no test here
+    can cut the power."""
+    world.standby(serve=False)
+    synced, real = [], os.fsync
+
+    def fsync(fd):
+        synced.append(os.readlink(f"/proc/self/fd/{fd}"))
+        return real(fd)
+    if not Path("/proc/self/fd").exists():
+        pytest.skip("no /proc to name what was synced")
+    _freeze(world, monkeypatch)
+    monkeypatch.setattr(os, "fsync", fsync)
+    assert takeover.attempt(world.bob, CHOSEN) is True
+    here, home, host = str(world.here), str(world.bob.dir), str(world.host_dir / "replica")
+    at = {name: max((n for n, p in enumerate(synced) if p.startswith(name)), default=-1) for name in (
+        f"{here}/replica.db.receiving", f"{here}/files", f"{here}/replica.json", f"{host}/standby.json",
+        f"{here}/grant.json", f"{home}/host-signing.json", f"{home}/hub.json", f"{home}/profile.json")}
+    assert min(at.values()) >= 0, at
+    first_grant = min(n for n, p in enumerate(synced) if p.startswith(f"{here}/grant.json"))
+    for name in ("replica.db.receiving", "files", "replica.json"):
+        assert at[f"{here}/{name}"] < first_grant, (name, at)
+    assert at[f"{home}/hub.json"] < at[f"{here}/grant.json"], "«settled» is said after it"
+    assert here in synced and home in synced, "and the names in both directories"
+
+
+def test_a_host_whose_enrolment_was_lost_still_knows_whom_it_gave_the_session_to(world, monkeypatch):
+    world.standby(serve=False)
+    _freeze(world, monkeypatch)
+    with monkeypatch.context() as m:
+        m.setattr(takeover, "_check", lambda *a: (_ for _ in ()).throw(Crash()))
+        with pytest.raises(Crash):
+            takeover.attempt(world.bob, CHOSEN)
+    world.app.state.replica_enrolment._doc["standby"] = None
+    assert world.ask("cal", "GET", "/handoff").json()["participant"] == world.ids["bob"]
+    r = world.ask("cal", "GET", "/handoff/finish", snapshot="x", missing=0, signature="s")
+    assert (r.status_code, r.json()["detail"]["code"]) == (403, "not_the_standby")
+    assert takeover.attempt(world.bob, CHOSEN) is True
+
+
 STEPS = ["adopt", "adopted", "key", "files", "rename", "renamed", "forget", "settle", "settled"]
 
 

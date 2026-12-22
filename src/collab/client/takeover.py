@@ -16,6 +16,8 @@ missing, and the file goes last. Two rules hold between the steps:
 * ONLY THEN DOES IT GET THE NAME A HUB OPENS, and never over a file that says it
   still holds a session.
 
+EVERY STEP IS ON THE DISK, name and bytes, before the next one leans on it.
+
 WHAT IS CHECKED. The grant must follow, by its signature, from the host this
 machine enrolled with; name this machine's key; and name the very snapshot held
 here. One that does not is not kept.
@@ -35,6 +37,7 @@ from ..protocol import DEFAULT_ROOM, EXT_PREFIX, KIND_SYSTEM, Envelope
 from ..server import authority
 from ..server.replica import ReplicaError
 from . import standby
+from .standby import _sync
 
 #: The grant, from its arrival until the hub it is for has been started.
 PENDING = "grant.json"
@@ -156,14 +159,6 @@ def finish(profile: Any) -> None:
     _settle(profile, doc)
 
 
-def _sync(directory: Path) -> None:
-    fd = os.open(directory, os.O_RDONLY)
-    try:
-        os.fsync(fd)
-    finally:
-        os.close(fd)
-
-
 def _move_files(source: Path, target: Path) -> None:
     target.mkdir(mode=0o700, exist_ok=True)
     if source.is_dir():
@@ -231,9 +226,15 @@ def _settle(profile: Any, doc: dict[str, Any]) -> None:
             tunnel_mode="own" if serve.get("domain") else "", no_tunnel=not serve.get("domain"),
             fixed_url=str(serve.get("url") or ""))
         cfg.save()
+        # ON THE DISK BEFORE «settled» IS: a power cut that took this back and left
+        # that would start the hub on whatever `hub.json` was here before.
+        _sync(cfg.dir / "hub.json")
+        _sync(cfg.dir)
         succession.write_private(Path(profile.dir) / "standby" / PENDING, {**doc, "settled": True})
     profile.is_host, profile.url, profile.host_name = True, cfg.local_url, profile.name
     profile.save(make_current=False)
+    _sync(Path(profile.dir) / "profile.json")
+    _sync(Path(profile.dir))
 
 
 #: Seconds to wait for the new hub to serve. `collab host` waits as long.

@@ -120,8 +120,9 @@ class Enrolment:
         return {"host": None, "standby": None, "offers": {}, "held": None, "route": None}
 
     def _save(self) -> None:
-        # SYNCED: one that came back empty after a power cut says that nobody is
-        # the standby, and the host makes itself another sealing key.
+        # SYNCED: it is written in a handoff's last round too. One that came back
+        # empty after a power cut says that nobody is the standby, and the host
+        # makes itself another sealing key.
         write_private(self.path, self._doc)
 
     def host_key(self) -> tuple[str, str]:
