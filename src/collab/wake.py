@@ -407,6 +407,28 @@ def pane_identity(target: str, runner=None) -> tuple[str, str, str]:
     return parts[0], parts[1], parts[2].strip()
 
 
+#: The program whose screens are known here, as tmux names it.
+LOOKED_AT = "claude"
+
+
+def runs_claude_code(target: str, what: str, runner=None) -> bool:
+    """Is it Claude Code in front in this pane? BY ITS PROGRAM where its name does not say so: tmux calls it by the
+    file it was started from, and started by its full path that is `2.1.355`, or whatever a link of the person's own
+    is called. It then got the line and its Enter in one call, unlooked at (review R21b-5)."""
+    if what.strip().lower() == LOOKED_AT:
+        return True
+    try:
+        shell = int(pane_identity(target, runner)[0])
+        front = int(Path(f"/proc/{shell}/stat").read_text().rsplit(")", 1)[1].split()[5])
+        program = os.readlink(f"/proc/{front}/exe")
+        script = Path(f"/proc/{front}/cmdline").read_bytes()[:4096].decode("utf-8", "replace").split("\0")[1:3]
+    except (OSError, ValueError, IndexError):
+        # NO /proc to ask: no other agent known here is named like a version.
+        return re.fullmatch(r"\d+\.\d+\.\d+", what.strip()) is not None
+    return ("/claude/versions/" in program or Path(program).name == LOOKED_AT
+            or any("/@anthropic-ai/claude-code/" in part for part in script))
+
+
 def pane_holds_an_agent(target: str, runner=None, *, expect_pid: str = "",
                         expect_command: str = "") -> tuple[bool, str]:
     """Is the thing we armed against still the thing in this pane?
@@ -478,7 +500,7 @@ def deliver_to_tmux(target: str, prompt_path: str, *, runner=None,
                      or "not an agent" in what)
         return (TRY_AGAIN if transient else 1), what
     line = (f"collab: {about} — read {prompt_path} at the next safe task boundary")
-    code, said = send_keys(target, line, program=what, runner=runner)
+    code, said = send_keys(target, line, program=LOOKED_AT if runs_claude_code(target, what, runner) else what, runner=runner)
     if code != 0:
         return code, said
     return 0, f"typed into {target} (running {what})"
@@ -498,9 +520,6 @@ LOOK_EVERY = 0.05
 
 #: What a pane that runs Claude Code can show (`_shown`).
 EMPTY, DRAFT, ASKING, UNKNOWN = "empty", "draft", "asking", "unknown"
-
-#: The program whose screens are known here, as tmux names it.
-LOOKED_AT = "claude"
 
 #: What «not now» says where the agent shows a question.
 QUESTION_OPEN = "nothing typed: a question is open"

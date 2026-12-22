@@ -311,6 +311,38 @@ def test_an_enter_that_was_lost_is_no_delivery_and_not_sent_again(pane, tmp_path
     assert pane.submitted() == [line, another]
 
 
+@needs_tmux
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="reads /proc")
+@pytest.mark.parametrize("path, started, claude", [
+    ("claude/versions/2.1.355", "claude/versions/2.1.355", True), ("claude/versions/2.1.355", "cc", True),
+    ("claude/versions/2.1.355", "codex", True), ("other/agy", "other/agy", False), ("other/9.9.9", "other/9.9.9", False)])
+def test_claude_code_is_known_by_its_program_whatever_it_was_started_as(tmp_path, monkeypatch, path, started, claude):
+    """tmux calls it by the file it was started from: `2.1.355` by its full path, or a link's own name."""
+    program = tmp_path / path
+    program.parent.mkdir(parents=True)
+    shutil.copy(shutil.which("sleep"), program)
+    if started != path:
+        (tmp_path / started).symlink_to(program)
+    socket = f"collab-name-{tmp_path.name[-8:]}"
+
+    def tmux(args, runner=None):
+        done = subprocess.run(["tmux", "-L", socket, "-f", "/dev/null", *args], capture_output=True, text=True, timeout=20)
+        return done.returncode, (done.stdout + done.stderr).strip()
+    monkeypatch.setattr(wake, "_tmux", tmux)
+    typed = []
+    monkeypatch.setattr(wake, "send_keys", lambda target, line, *, program, runner=None: typed.append(program) or (0, ""))
+    try:
+        assert tmux(["new-session", "-d", "-s", "a", "sh"])[0] == 0
+        tmux(["send-keys", "-t", "a", f"{tmp_path / started} 60", "Enter"])
+        name, until = started.rsplit("/", 1)[-1], time.monotonic() + 10
+        while wake.pane_identity("a")[2] != name and time.monotonic() < until:
+            time.sleep(0.05)
+        assert wake.pane_identity("a")[2] == name
+        assert wake.deliver_to_tmux("a", "/x/prompt-1.txt")[0] == 0 and typed == ["claude" if claude else name]
+    finally:
+        tmux(["kill-server"])
+
+
 def test_only_a_wakes_line_as_it_was_typed_is_sent_by_the_next_one(tmp_path):
     """One that a person had changed was sent without them, for its first and last words."""
     import inspect

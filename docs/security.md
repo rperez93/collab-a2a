@@ -161,7 +161,8 @@ no model.
 
 What this does not cover: a version of Claude Code that draws its prompt otherwise
 is never typed into, and after an hour the room is told that messages do not
-arrive; so it is in a pane of seven rows or fewer. A line can be typed and then left
+arrive, and why; so it is in a pane of seven rows or fewer. In a pane under 16 columns or 12
+rows a long line may be typed and stay there unsent, since not all of it is in view. A line can be typed and then left
 where the agent does not read for more than five seconds, and is sent before the
 next one. EVERY OTHER AGENT gets the line and its Enter in one call, as always, and
 whether that can answer a question of theirs was not measured: `collab config
