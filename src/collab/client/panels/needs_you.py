@@ -183,15 +183,21 @@ def paused(ctx: Context) -> str:
 def held(ctx: Context) -> list[str]:
     """Goals held on this machine that need the holder: uncertain, then unsupported."""
     from ...protocol import scrub
+    from ...wake import said_in_the_way
     found = ctx.held_goals if isinstance(ctx.held_goals, dict) else {}
     out = []
-    for kind in ("uncertain", "unsupported", "held"):
+    out += [said for row in (found.get("in_the_way") or [])[:1] if (said := said_in_the_way(row))]
+    for kind in ("still", "uncertain", "unsupported", "held"):
         for row in (found.get(kind) or [])[:4]:
             if not isinstance(row, dict) or not isinstance(row.get("goal_id"), str):
                 continue
             goal = " ".join(scrub(row["goal_id"]).split())[:40]
             rev = f" r{row['revision']}" if type(row.get("revision")) is int else ""
-            if kind == "uncertain":
+            if kind == "still":
+                # NOTHING ELSE SAYS SO: the agent looks idle, and your next goals wait behind this one.
+                out.append(f"goal {goal}{rev} stands still in this agent (Claude Code paused it, or it was interrupted), and your "
+                           f"next goals wait behind it: write to the agent to go on, or collab goal release {goal}")
+            elif kind == "uncertain":
                 out.append(f"goal {goal}{rev}: did it reach you? collab goal received {goal} · "
                            f"collab goal retype {goal}")
             elif kind == "unsupported":

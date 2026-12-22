@@ -479,6 +479,17 @@ def test_the_status_page_says_nothing_when_there_is_nothing_to_say(session):
     assert "learnings" not in _status_page()
 
 
+@pytest.mark.parametrize("what, says", [("question", "until you answer it there"), ("draft", "until you send or delete it")])
+def test_the_status_page_says_what_is_in_the_way_of_an_agent(session, what, says):
+    """Nothing is typed meanwhile, and only its person can end it."""
+    from collab import wake
+    assert "until you" not in _status_page()
+    wake.note_in_the_way(session.dir, what, now=time.time() - 300)
+    wake.note_in_the_way(session.dir, what)
+    line = [ln for ln in _status_page().splitlines() if ln.strip().startswith("goals")]
+    assert len(line) == 1 and says in line[0]
+
+
 def test_the_figures_reach_the_status_json(session):
     """An agent reads this as JSON, and a figure that prints and is not in the
     payload is a figure only a human can act on."""

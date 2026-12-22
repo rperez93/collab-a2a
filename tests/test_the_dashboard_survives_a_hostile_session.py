@@ -557,10 +557,11 @@ def test_goals_held_here_ask_the_holder_and_name_the_commands_that_settle_them(t
     viewer.dash.station_at = viewer.dash.intakes_at = time.monotonic() + 3600
     viewer.dash.goals_at = time.monotonic() + 3600
     viewer.dash.held_goals = {"pending": 1, "uncertain": [{"goal_id": "g_1a2b", "revision": 2}],
-                              "unsupported": [{"goal_id": "g_\x1b[2Jx", "revision": 1}]}
+                              "unsupported": [{"goal_id": "g_\x1b[2Jx", "revision": 1}], "still": [{"goal_id": "g_9", "revision": 1}]}
     needs = " | ".join(t for t, _ in P.render("needs_you", D.context(viewer), 300, 20))
     assert ("goal g_1a2b r2: did it reach you? collab goal received g_1a2b · collab goal retype g_1a2b"
             in needs), needs
+    assert "goal g_9 r1 stands still in this agent" in needs and "collab goal release g_9" in needs
     assert "cannot be typed here: no thread bound" in needs and "\x1b" not in needs
 
 
@@ -580,6 +581,19 @@ def test_the_held_goals_are_read_from_the_local_record_off_the_ui_thread(tmp_pat
     while not viewer.dash.held_goals and time.monotonic() < deadline:
         time.sleep(0.02)
     assert viewer.dash.held_goals.get("uncertain") == [{"goal_id": "g_held", "revision": 1}]
+    # AND AN OPEN QUESTION, which only the reading above can let through to the panel.
+    from collab.client import panels as P
+    from collab import wake
+    wake.note_in_the_way(viewer.model.profile.dir, "question")
+    from collab.client import native_goal
+    native_goal.note(viewer.model.profile, "g_still", 1, "native", said="x")
+    native_goal.mark_still(viewer.model.profile, "g_still:1")
+    viewer.dash.goals_at, deadline = 0.0, time.monotonic() + 10
+    while not viewer.dash.held_goals.get("in_the_way") and time.monotonic() < deadline:
+        D.poll_goals(viewer)
+        time.sleep(0.02)
+    needs = " | ".join(t for t, _ in P.render("needs_you", D.context(viewer), 300, 20))
+    assert "your agent has shown a question in its pane since" in needs and "goal g_still r1 stands still" in needs, needs
 
 
 def test_a_goal_held_for_want_of_an_agent_in_the_pane_says_so(tmp_path):

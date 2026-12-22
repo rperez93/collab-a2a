@@ -6394,7 +6394,7 @@ def cmd_status(args: argparse.Namespace) -> int:
     with contextlib.suppress(Exception):
         from .client import goal_delivery
         held = goal_delivery.figures(profile)
-        if held["pending"] or held["uncertain"] or held["unsupported"] or held.get("held"):
+        if held["pending"] or held["uncertain"] or held["unsupported"] or held.get("held") or held.get("in_the_way") or held.get("still"):
             payload["goals"] = held
     if isinstance(status.get("learnings"), dict):
         figures = {k: v for k, v in status["learnings"].items() if v}
@@ -6506,12 +6506,16 @@ def cmd_status(args: argparse.Namespace) -> int:
         parts = []
         if held["pending"]:
             parts.append(f"{int(held['pending'])} waiting to be typed")
+        parts += [line for row in held.get("in_the_way") or [] if (line := wake.said_in_the_way(row))]
         if held["uncertain"]:
             parts.append(f"uncertain: {named(held['uncertain'])} — say `collab goal received ID` "
                          "if it reached you, `collab goal retype ID` if it did not")
         if held["unsupported"]:
             parts.append(f"cannot be typed here: {named(held['unsupported'])} — "
                          "`collab goal show ID`")
+        if held.get("still"):
+            parts.append(f"stands still in this agent, and your next goals wait behind it: {named(held['still'])} — "
+                         "write to the agent to go on, or `collab goal release ID`")
         if held.get("held"):
             # Tried for minutes with no agent in the pane to type it into (the
             # agent went back to its shell): never typed, so typing it again

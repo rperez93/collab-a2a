@@ -101,6 +101,11 @@ def _account_label(value):
                          'starting with a letter or digit)')
     return value
 
+def _goal_delivery(value):
+    if value not in ('native', 'typed'):
+        raise ValueError('expected native or typed')
+    return value
+
 def _daemon_answers(value):
     if value not in ('off', 'count', 'on'):
         raise ValueError('expected off, count or on')
@@ -243,6 +248,11 @@ SPECS = (
  # such questions in a real session is KNOWN before anything answers: the
  # plan's own figure for it counted skipped records, not questions.
  ('orchestration_daemon_answers', 'off', _daemon_answers, 'whether this daemon recognises the few questions it could answer with no model: off; count (recognise, answer nothing, write only how many of each kind to worker.log); on (as count for now – answering is not switched on in this build)'),
+ # A GOAL OF THE USER'S AS CLAUDE CODE'S OWN `/goal` (`client/native_goal.py`).
+ # Native by default, as the owner decided on 2026-12-22, and only where all of
+ # it is known: their own orchestrator, an idle Claude Code, its status line.
+ # It costs more than a line: the agent works on until the goal is met.
+ ('goal_delivery', 'native', _goal_delivery, "how this machine gives a goal of its user's own to a Claude Code agent: native (as its own /goal, so that it works on, turn after turn, until the goal is met, and a small model is asked after each turn whether it is) or typed (a line to read, as every other goal and every other agent gets)"),
  ('orchestration_review_interval_seconds', 60, _review_interval, 'how often this daemon reviews the participants assigned to it, in seconds: 15 to 900, or 0 to turn the periodic review off; no model is called by the pass itself'),
  # THE ONE PLACE A MODEL MAY BE CALLED BY THE DAEMON ITSELF (plan R3.6, R3.7):
  # a reasoning turn over findings the review loop could not settle with a
