@@ -595,3 +595,17 @@ A line is at most 64 KiB, a whole reply at most 256 KiB, and a turn at most
 
 A human-only kind is not proved by a participant's token. It needs a verified
 control surface bound to that exact operation.
+
+## Which sessions of a CLI can be addressed
+
+Measured by hand on 2026-12-22 with `benchmarks/thread_addressing.py`, on Linux: claude 2.1.355 (`claude-haiku-5-5`, five turns) and codex-cli 0.179.0 (`gpt-5.6-luna`, three turns). Two sessions were each told a word of their own, and one was sent a marker by its id. A cell says «works» only if the answer had both the word and the marker, came under the same id, and the other session's record had neither.
+
+| | id known from outside | goes on after its process ended | an unknown id is refused | reaches the process that has it open | the CLI's own goal operation |
+|---|---|---|---|---|---|
+| claude | works (`--session-id`) | works (`--print --resume ID`) | works | unsupported | not measured: it lists a `goal` command, and the five turns went to the other columns |
+| codex | works (`thread.started` under `--json`) | works (`exec resume ID`) | works | not measured: neither the open CLI nor `codex queue` can leave the owner's settings out | not measured, for the same reason |
+| agy | not measured | not measured | not measured | not measured | not measured: withheld on 2026-12-22 until its owner decides about the agy worker |
+
+**Resuming a claude session that is still open is not reaching it.** The resumed process answered as it should, and the open one was never told: asked for the marker, it answered `NONE`. The two then went on beside each other in one record.
+
+Nothing in Collab uses these yet. A goal is typed into a bound tmux pane or Codex thread as before, and everything else is `unsupported`.
