@@ -240,6 +240,14 @@ def test_revoking_and_rotating_are_the_hosts_humans():
             assert allowed(action, Actor("p_host", is_host=True, human=True), policy)
 
 
+def test_letting_agents_in_from_other_machines_is_the_hosts_humans():
+    """Row: let agents enter from other members' machines (S2.6) – a member could else allow its own."""
+    for policy in (SHARED, SINGLE):
+        assert not allowed("agents.admit", HOST, policy), "a host token is not a human"
+        assert not allowed("agents.admit", Actor("p_bob", human=True), policy)
+        assert allowed("agents.admit", Actor("p_host", is_host=True, human=True), policy)
+
+
 def test_letting_a_machine_keep_a_copy_is_the_hosts_humans():
     """Row: enrol a standby (4.11) — its copy holds every private room."""
     for policy in (SHARED, SINGLE):
@@ -291,6 +299,7 @@ ROW_TESTS = {
     "policy.change": "test_policy_and_mode_change_only_by_a_verified_human",
     "participant.revoke": "test_revoking_and_rotating_are_the_hosts_humans",
     "invite.rotate": "test_revoking_and_rotating_are_the_hosts_humans",
+    "agents.admit": "test_letting_agents_in_from_other_machines_is_the_hosts_humans",
     "standby.enrol": "test_letting_a_machine_keep_a_copy_is_the_hosts_humans",
     "session.handoff": "test_handing_the_session_to_another_machine_is_the_hosts_humans",
     "standby.promote": "test_promoting_a_standby_is_not_available_in_this_build",
