@@ -166,6 +166,10 @@ def _change(what: dict[str, Any], profile, hub, current, ok, fail, dim) -> int:
         print(dim("  agents may now enter from members' own machines, one for each launch there"
                   if op["body"]["agents_from_other_machines"] else
                   "  no more agents may enter from members' own machines; those already here stay"))
+        # SAID EITHER WAY (R12-4): the switch is about launches, and reads as if it
+        # were about everybody.
+        print(dim("  this does not stop anybody who has the session's link, which lets in any number for a day; "
+                  "`collab url --rotate` closes it"))
     return 0
 
 

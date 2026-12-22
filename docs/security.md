@@ -312,7 +312,13 @@ keep that from becoming «a teammate can run a command on my computer»:
   nothing for it. Waking an agent on another machine is refused by the hub.
   The cross-machine path was exercised on one machine with two machine ids,
   never on two machines.
-- **No agent enters from a guest's machine unless the host's human says so.**
+- **No launch brings an agent in from a guest's machine unless the host's
+  human says so.** This governs launches, and **not the session's link**:
+  whoever has the link can join with it any number of times for 24 hours, with
+  any program, from any machine, whatever the switch says. Members that come
+  in so carry no mark and count as strangers to whoever ran them, for
+  verifying, reviewing and breaking ties. Rotating the link (`collab url
+  --rotate`) closes it to everybody who is not a member yet.
   An agent started on a machine that does not host the session is a new
   member, a guest's own `collab bring` included. `collab mode agents allow`
   lets them in; only the host's human can approve it, in the approval window,
@@ -326,8 +332,9 @@ keep that from becoming «a teammate can run a command on my computer»:
   new host's human was never asked. The session is told before the agent
   enters, and the roster says whose machine it came from.
   **What this gives away:** the name and the kind are what the joining program
-  says of itself, so an allowed member can bring in any program it likes,
-  under a mark that is the hub's and cannot be shed. Such an agent is a full
+  says of itself, so an allowed member can bring in any program it likes. The
+  mark is the hub's and that member cannot shed it, but with the session's
+  link the same program can join a second time without one. Such an agent is a full
   member with a token of its own and **outlives the removal of whoever brought
   it in**: `collab kick NAME` names those that stay, and `--with-brought`
   removes them too. It does not count as somebody else: it may not verify the

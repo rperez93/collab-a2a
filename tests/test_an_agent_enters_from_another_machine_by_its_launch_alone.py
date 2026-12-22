@@ -129,6 +129,17 @@ def test_a_session_that_has_not_said_yes_admits_nobody_so(session_, mode):
     assert _code(session_.ask(op)) == "agents_not_admitted"
 
 
+def test_the_sessions_own_link_is_another_door_and_rotating_it_is_what_closes_it(session_):
+    """What docs/security.md says of it (R12-4), held here so that the page changes if this does."""
+    session_.policy()                                            # the switch is off
+    for n in range(3):
+        assert session_.join(session_.invite, name=f"x{n}").status_code == 200
+    roster = session_.client.get(f"{V1}/participants", headers=_headers(session_.people["dee"]["token"])).json()["participants"]
+    assert not [p for p in roster if "launched" in p]
+    _rotated(session_)
+    assert session_.join(session_.invite, name="x3").status_code == 401
+
+
 def test_the_switch_is_a_policy_field_that_absent_is_no():
     from collab.server.policy import Layer, narrowest
     assert "agents_from_other_machines" not in DEFAULT_SESSION_POLICY

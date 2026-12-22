@@ -97,10 +97,13 @@ def test_the_hosts_human_lets_agents_in_and_ends_it(world, capsys, monkeypatch, 
     _enrol(world)
     before = world.store.policy()
     assert mode_cli.run(_agents("allow"), world.profile) == 0 and _switch(world)
-    assert "agents_from_other_machines: null → true" in capsys.readouterr().out and len(world.hello.windows) == 1
+    out = capsys.readouterr().out
+    assert "agents_from_other_machines: null → true" in out and len(world.hello.windows) == 1
+    assert "does not stop anybody who has the session's link" in out and "collab url --rotate" in out
     after = world.store.policy()
     assert (after.mode, after.orchestrator_id) == (before.mode, before.orchestrator_id), "and nothing else"
     assert mode_cli.run(_agents("deny"), world.profile) == 0 and not _switch(world)
+    assert "collab url --rotate" in capsys.readouterr().out, "nor does the switch turned off"
 
 
 def test_a_declined_window_changes_nothing(world, capsys):
