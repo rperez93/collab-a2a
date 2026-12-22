@@ -10271,9 +10271,10 @@ def build_parser() -> argparse.ArgumentParser:
     # that may answer without a model can tell it without reading meaning.
     from .inquire_cli import add_parser as add_inquire_parser
     add_inquire_parser(sub, add_session_flag, cmd_inquire)
-    # WHAT THE REASONING TURNS DO AND COST (R3.6, R3.7), and the one way a
-    # person lets them go on after a turn went over its cap – at a terminal
-    # they opened themselves, never from an agent or a script.
+    # WHAT THE REASONING TURNS DO AND COST (R3.6, R3.7), and the way they go
+    # on after a turn went over its cap: a one-time code at a terminal. That
+    # is a convention against accidents, not proof of a person (R13-1); what
+    # it lets through is bounded by the session's reasoning turns an hour.
     from .reasoning_cli import add_parser as add_reasoning_parser
     add_reasoning_parser(sub, add_session_flag, cmd_reasoning)
 
@@ -10293,9 +10294,12 @@ def build_parser() -> argparse.ArgumentParser:
     # built and stays off (docs/proxy-hosting.md says why, with the figures).
     from .handoff_cli import add_parser as add_handoff_parser
     add_handoff_parser(sub, add_session_flag, cmd_handoff)
-    # WHETHER ANOTHER MACHINE MAY START AN AGENT HERE (S2.6). Off unless this
-    # machine's owner opens it at a terminal of their own; a request names a
-    # configured slot and never a command.
+    # WHETHER ANOTHER MACHINE MAY START AN AGENT HERE (S2.6). Off by default; a
+    # request names a configured slot and never a command. Opening it asks for
+    # a one-time code at a terminal, which keeps an agent from doing so by
+    # accident or at a peer's suggestion and does NOT stop a program running
+    # as the owner that sets out to (review R13-1: a detached process with a
+    # terminal of its own was accepted) – it is to move to the enrolled key.
     from .remote_launch_cli import add_parser as add_remote_launch_parser
     add_remote_launch_parser(sub, add_session_flag, cmd_remote_launch)
 
