@@ -308,8 +308,8 @@ def _line(row: dict[str, Any], seq: int) -> str:
 
 
 def _left_line(inbox: Any, row: dict[str, Any]) -> str:
-    from .intake_notices import _quoted
-    by = next((json.loads(_quoted(env.sender))[:64] for env in inbox.after(int(row["seq"]) - 1, 1, only=KIND_OP)), "") or "somebody"
+    from ..names import quoted
+    by = next((quoted(env.sender) for env in inbox.after(int(row["seq"]) - 1, 1, only=KIND_OP)), "somebody")
     goal, other = row["subject"], row["waited_for"] if followup._ID.match(str(row.get("waited_for"))) else "another goal"
     return (f"Collab check: {by} cancelled goal {other}, and goal {goal}, which you set, waits for it. It stays held: what it needed was "
             f"not done. Settle its request anew without it, or cancel it with `collab goal cancel {goal}`. `collab goal show {goal}` has it.")

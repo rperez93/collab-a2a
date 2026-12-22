@@ -140,7 +140,7 @@ def test_whoever_set_it_is_told_once_that_what_it_waits_for_was_cancelled(team):
     team.live_with(life, 300)
     team.live_with(team.quiet)
     [line] = team.lines("hal", "Collab check: ")
-    assert f"bob cancelled goal {kept['a']}, and goal {kept['b']}, which you set, waits for it" in line and "stays held" in line
+    assert f'Collab check: "bob" cancelled goal {kept["a"]}' in line and f"goal {kept['a']}, and goal {kept['b']}, which you set, waits for it" in line and "stays held" in line
     assert team.lines("ann", "Collab check: ") == team.lines("bob", "Collab check: ") == []
 
 
