@@ -46,6 +46,7 @@ import shlex
 import stat
 import subprocess
 import time
+import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Iterable, Sequence
@@ -477,27 +478,222 @@ def deliver_to_tmux(target: str, prompt_path: str, *, runner=None,
                      or "not an agent" in what)
         return (TRY_AGAIN if transient else 1), what
     line = (f"collab: {about} — read {prompt_path} at the next safe task boundary")
-    code, said = send_keys(target, line, runner=runner)
+    code, said = send_keys(target, line, program=what, runner=runner)
     if code != 0:
-        return 1, said
+        return code, said
     return 0, f"typed into {target} (running {what})"
 
 
-def send_keys(target: str, line: str, *, runner=None) -> tuple[int, str]:
-    """Type one line into a pane and submit it. NOTHING IS CHECKED HERE.
+#: How long a typed line is looked for in the pane before its Enter (`send_keys`).
+#: A pause of 0.15 s was tried first, and an agent that did not read for 0.25 s left
+#: the line in its prompt as before (Claude Code 2.1.355, 2026-12-22). Seconds,
+#: since a loaded machine is where it happens; far under a wake's own timeout.
+SEEN_WITHIN = 5.0
 
-    Split out of `deliver_to_tmux` when a second caller appeared — compacting
-    an agent's context types a slash command into the same pane — so that the
+#: And how long it may still be in the prompt after its Enter.
+GONE_WITHIN = 2.0
+
+#: Between two looks. One is a call of tmux, some 2 ms.
+LOOK_EVERY = 0.05
+
+#: What a pane that runs Claude Code can show (`_shown`).
+EMPTY, DRAFT, ASKING, UNKNOWN = "empty", "draft", "asking", "unknown"
+
+#: The program whose screens are known here, as tmux names it.
+LOOKED_AT = "claude"
+
+#: What «not now» says where the agent shows a question.
+QUESTION_OPEN = "nothing typed: a question is open"
+
+#: And where it is not a question, but not an empty prompt either.
+NOT_FREE = "nothing typed: the agent's prompt is not free"
+
+_RULE = re.compile("\u2500{10}")
+_ASKS = re.compile(r"\b(?:esc to (?:cancel|close|clear|go back)|enter to (?:confirm|submit|select))\b", re.I)
+_CHOICE = re.compile("^ *\u276f|^\u2594{10}")
+_SGR = re.compile("\x1b\\[([0-9;]*)m")
+_LINK = re.compile("\x1b\\][^\x1b\x07]*(?:\x1b\\\\|\x07)")
+
+#: A whole line of a wake's own, as it stands in a prompt without its blanks: it may be sent, whoever typed it.
+_WAKES = re.compile("collab:.+\u2014read/.+atthenextsafetaskboundary")
+
+
+def _bare(text: str) -> str:
+    """Without what a prompt puts between two halves of a line it wraps: blanks and line ends."""
+    return "".join(text.split())
+
+
+def _shown(rows: list[str], row: int, hint: bool = False) -> tuple[str, str]:
+    """What a pane of Claude Code shows, and the text in its prompt, `_bare`. `hint`: what stands behind the cursor is
+    the CLI's own grey suggestion.
+
+    THE PROMPT is a rule across the pane, «\u276f» in the first column under it, rows indented by two, and a rule
+    again, with the cursor in one of its rows: so at rest, at work and in a narrow pane (2.1.355). No question looks
+    so. EMPTY is that with nothing in it; anything in it is somebody's DRAFT, wherever they left the cursor.
+
+    A QUESTION is a permission, a list, a folder to trust, a dialog: a hint at the foot that names a key, which a
+    narrow pane wraps, under a choice marked «\u276f» or a line of «\u2594». «!» for «\u276f» in the prompt is no
+    prompt either: a shell runs what is typed there.
+
+    UNKNOWN is everything else: a search field, a transcript, another version.
+    """
+    top = row
+    while 0 < top < len(rows) and rows[top].startswith("  "):
+        top -= 1
+    end = next((n for n in range(row + 1, len(rows)) if _RULE.match(rows[n])), 0)
+    if 0 < top < len(rows) and end and _RULE.match(rows[top - 1]) and rows[top][1:2] in ("\xa0", " ", ""):
+        if rows[top][0] == "\u276f":
+            text = "" if hint and row == top else _bare("".join([rows[top][1:], *rows[top + 1:end]]))
+            return (DRAFT if text else EMPTY), text
+        if rows[top][0] == "!":
+            return ASKING, ""
+    foot = [r for r in rows if r.strip()]
+    asks = _ASKS.search(" ".join(" ".join(foot[-6:]).split())) and any(map(_CHOICE.match, foot))
+    return (ASKING if asks else UNKNOWN), ""
+
+
+def _plain(row: str, column: int | None = None) -> tuple[str, bool]:
+    """A row without its colours; and with `column`, whether what follows that cell is drawn dim."""
+    text, taken, dim, follows, at = "", 0, False, False, 0
+    for part in [*_SGR.finditer(row), None]:
+        for c in row[at:part.start() if part else len(row)]:
+            # COLUMNS AS tmux COUNTS THEM. `columns.width` calls «\u276f» two, for screens that draw it so.
+            wide = 0 if unicodedata.combining(c) else 2 if unicodedata.east_asian_width(c) in "WF" else 1
+            if column is not None and taken == column + 1 and not c.isspace():
+                follows = dim
+                column = None
+            text, taken = text + c, taken + wide
+        if part is None:
+            break
+        at, codes = part.end(), [int(n or 0) for n in part[1].split(";")]
+        while codes:
+            code = codes.pop(0)
+            if code in (38, 48) and codes:
+                del codes[:2 if codes[0] == 5 else 4]
+            else:
+                dim = code == 2 or dim and code not in (0, 22)
+    return text, follows
+
+
+@dataclass(frozen=True)
+class _Look:
+    """A pane at one moment."""
+
+    shows: str                  # `_shown`
+    text: str                   # what is in the prompt, `_bare`
+
+
+def _look(target: str, runner=None) -> _Look | None:
+    """The pane and its cursor, in ONE call of tmux so that they belong together; None if it cannot be seen."""
+    code, said = _tmux(["display-message", "-p", "-t", target, "#{cursor_x} #{cursor_y}", ";",
+                        "capture-pane", "-e", "-p", "-t", target], runner)
+    first, _, screen = said.partition("\n")
+    where = first.split()
+    if code != 0 or len(where) != 2 or not all(n.isdecimal() for n in where):
+        return None
+    column, row = map(int, where)
+    drawn = _LINK.sub("", screen).split("\n")
+    rows = [_plain(r)[0].replace("\x1b", "") for r in drawn]
+    hint = row < len(drawn) and column == 2 and _plain(drawn[row], column)[1]
+    return _Look(*_shown(rows, row, hint))
+
+
+def _until(ready: Callable[[], Any], seconds: float) -> Any:
+    end = time.monotonic() + seconds
+    while not (found := ready()) and time.monotonic() < end:
+        time.sleep(LOOK_EVERY)
+    return found
+
+
+def shows(target: str, runner=None) -> str:
+    """EMPTY, DRAFT, ASKING or UNKNOWN, for a pane that runs Claude Code; "" for one that cannot be seen."""
+    look = _look(target, runner)
+    return look.shows if look is not None else ""
+
+
+def send_keys(target: str, line: str, *, program: str = "", runner=None) -> tuple[int, str]:
+    """Type one line into a pane and submit it. WHETHER THE AGENT IS STILL THERE IS NOT CHECKED HERE.
+
+    Split out of `deliver_to_tmux` when a second caller appeared \u2014 compacting
+    an agent's context types a slash command into the same pane \u2014 so that the
     `--` that stops tmux reading a leading dash as a flag, and the `Enter` that
     submits, are written once. Both callers do their own
     `pane_holds_an_agent` first, and this deliberately does not: a function
     that sometimes checks and sometimes does not is worse than one that never
     claims to.
+
+    `program` is what they found there. INTO CLAUDE CODE a line is typed only
+    where its prompt stands EMPTY (`_shown`), and its Enter goes by itself once
+    the line is seen in it. All of it was measured with 2.1.355:
+
+    * Read together with its Enter, a text of 64 characters or more is a paste:
+      the Enter became part of it, the line stayed in the prompt, and it was
+      recorded as delivered. A shorter one is typed keys, and at an open question
+      its Enter is the answer: `/compact` allowed a command 18 times in 18.
+    * An Enter by itself answers too. One was sent with the mark on «Yes, and
+      always allow»: the command ran and was allowed for good.
+    * Behind what a person had begun to write, the line took that with it: half a
+      sentence went off as a message, and behind `/clear` the conversation was gone.
+
+    So for everything but the empty prompt it is «not now», and it is tried again.
+    ANY OTHER PROGRAM gets the line and its Enter in one call, as it always did:
+    its screens are not known here, and whether a line answers a question of its is
+    not known either.
+
+    A LINE NOT SUBMITTED IS NOT TAKEN AWAY: keys sent to clear it would wait
+    unread behind it, and could clear what a person typed instead. The next try
+    finds it: the same line, or any whole line of a wake, is given the Enter it
+    lacks. And NO SECOND ENTER, whatever is seen after the first: while there is
+    text in the prompt a question takes none, and the first one empties it.
     """
-    code, said = _tmux(["send-keys", "-t", target, "--", line, "Enter"], runner)
+    # A «;» AT THE END IS tmux'S, not the line's, unless it is escaped.
+    text = line[:-1] + "\\;" if line.endswith(";") else line
+    if program.strip().lower() != LOOKED_AT:
+        code, said = _tmux(["send-keys", "-t", target, "--", text, "Enter"], runner)
+        return (1, f"send-keys failed \u2014 {said}") if code != 0 else (0, f"typed into {target}")
+    was = _look(target, runner)
+    if was is None:
+        return 1, "nothing typed: the pane cannot be seen"
+    whole = _bare(line)
+    if was.shows == DRAFT and was.text != whole and _WAKES.fullmatch(was.text):
+        code, said = _enter(target, was.text, runner)       # ours, and left there: it goes first, by itself
+        was = _look(target, runner) if code == 0 else was
+    if was is None or was.shows != EMPTY and not (was.shows == DRAFT and was.text == whole):
+        why = {ASKING: f"{QUESTION_OPEN} in {target}, or it takes a shell's command",
+               DRAFT: f"{NOT_FREE}; something is written in it already"}.get(
+            was.shows if was else UNKNOWN, f"{NOT_FREE}, or Claude Code shows it in a way collab does not know")
+        return TRY_AGAIN, why
+    if was.shows == EMPTY:
+        code, said = _tmux(["send-keys", "-t", target, "-l", "--", text], runner)
+        if code != 0:
+            return 1, f"send-keys failed \u2014 {said}"
+
+        def seen() -> _Look | None:
+            now = _look(target, runner)
+            return now if now is not None and now.text == whole else None
+        now = _until(seen, SEEN_WITHIN) or _look(target, runner)
+        if now is None or now.shows != DRAFT:
+            return 1, f"typed and not seen in the prompt in {SEEN_WITHIN:g} s: not submitted"
+        # NOT SHOWN AS TYPED: a long line stands there as «[Pasted text]». Of a command, every letter counts: with
+        # vim's keys the first ones can be taken for commands of the editor.
+        if now.text != whole and (len(line) < 64 or line.startswith("/")):
+            return 1, "typed, and the prompt shows something else: not submitted"
+        whole = now.text
+    return _enter(target, whole, runner)
+
+
+def _enter(target: str, text: str, runner=None) -> tuple[int, str]:
+    """Submit what stands in the prompt. 0 once it no longer does."""
+    code, said = _tmux(["send-keys", "-t", target, "Enter"], runner)
     if code != 0:
-        return 1, f"send-keys failed — {said}"
-    return 0, f"typed into {target}"
+        return 1, f"typed and not submitted: send-keys failed for Enter \u2014 {said}"
+
+    def gone() -> bool:
+        now = _look(target, runner)
+        return now is None or now.text != text
+    if _until(gone, GONE_WITHIN):
+        return 0, f"typed into {target}"
+    return 1, "typed, and still in the prompt after its Enter: not known to be submitted"
 
 
 def deliver_to_codex(target: str, prompt: str, *, runner=None) -> tuple[int, str]:

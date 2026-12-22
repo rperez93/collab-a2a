@@ -36,6 +36,7 @@ from collab import cli, config as cfg, wake
 from collab.client import daemon as d
 from collab.config import SessionProfile
 from collab.protocol import Envelope
+from drawn_pane import DrawnPane
 
 MINUTE = 60.0
 #: A phrase that appears in the reminder's own framing and NOWHERE in the
@@ -180,10 +181,13 @@ def test_a_reminder_only_turn_reaches_a_tmux_pane(profile, tmp_path, monkeypatch
     assert REMINDER_MARK in written.read_text(), \
         "the file the pane is pointed at does not hold the reminder"
 
-    typed = []
-    monkeypatch.setattr(wake, "_tmux", lambda argv, runner=None: (
-        typed.append(argv) or (0, "900 0 claude") if "display-message" in argv
-        else (typed.append(argv) or (0, ""))))
+    typed, pane = [], DrawnPane()
+
+    def tmux(argv, runner=None):
+        typed.append(argv)
+        drawn = pane(argv)
+        return 0, drawn if drawn is not None else "900 0 claude" if "display-message" in argv else ""
+    monkeypatch.setattr(wake, "_tmux", tmux)
     monkeypatch.setenv("COLLAB_WAKE_PROMPT", handed["prompt"])
     monkeypatch.setenv("COLLAB_WAKE_KIND", "reminder")
     monkeypatch.setattr(sys.stdin, "isatty", lambda: True)

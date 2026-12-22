@@ -181,7 +181,7 @@ def apply(root: Path, action: str, *, runner: Callable[..., Any] | None = None,
         pane.target, runner, expect_pid=pane.pid, expect_command=pane.command)
     if not holds:
         return 1, what
-    code, said = wake.send_keys(pane.target, line, runner=runner)
+    code, said = wake.send_keys(pane.target, line, program=pane.command, runner=runner)
     if code != 0:
         return 1, said
     return 0, f"typed {line} into {pane.target} (running {what})"
