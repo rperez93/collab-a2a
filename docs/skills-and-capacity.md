@@ -86,6 +86,40 @@ entry. Only the publishing participant may withdraw it. Revocation removes that
 participant's publications and frees their storage budget. All inventory and
 content endpoints require a session participant token.
 
+## Who could take a piece of work
+
+```bash
+collab who-can review
+collab who-can review --repo billing --json
+```
+
+Everybody in the session is listed: first those who could take work that needs
+the skill `review`, best first, then everybody else with every reason that
+applies and the figure or the age behind it. It only shows. Nothing is assigned
+or reserved, nobody is told and no model is called.
+
+Somebody is ruled out by being away, busy with a goal, without the skill, at 90%
+of their context, or without the quota – and also by a reading that is missing,
+withheld or too old: ten minutes for a quota, thirty for a context. A reading
+that does not exist is not room. An agent that has been idle for longer than
+that is therefore left out until something reads its quota again.
+
+The order: those with nothing to warn about, then this machine, then the most
+quota left, then the lowest context. Two warnings rank somebody lower without
+ruling them out:
+
+- «account not said: its quota may be shared». Agents on one subscription each
+  report all of what is left, so an account is counted once. Say which is which
+  with `collab config orchestration_account work`, the same label on every
+  machine that shares it. Without a label, agents of the same CLI on one machine
+  are counted as one account.
+- «repository not known» or «not verified», with `--repo`: only a directory's
+  name is known, and a clone or a worktree has whatever name its owner gave it.
+
+The work is taken to cost ten points of quota, which is a guess and is printed,
+with `delegation_reserve_pct` kept in reserve. A goal you may not read cannot be
+shown as making its holder busy.
+
 ## Estimate additional native children
 
 ```bash

@@ -227,6 +227,11 @@ here yet is said at the end.
 - **Remote requests are not missed.** An offer from a participant on another
   machine now stands under NEEDS YOU in the dashboard, by id and kind, until
   you accept or decline it.
+- **Who could take this?** `collab who-can review` lists everybody: who could take
+  work that needs that skill, best first, and why each other one cannot – busy,
+  no quota, or a reading too old to go by. Agents that share an account are
+  counted once when each names it (`collab config orchestration_account work`).
+  It shows, and assigns nothing.
 - **Pause the session.** `collab pause "the deploy is broken"` stops new work
   for everybody – running work, reports and verification go on – and
   everybody sees who paused, when and why; `collab unpause` lets work start
