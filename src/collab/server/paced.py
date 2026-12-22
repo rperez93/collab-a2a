@@ -7,7 +7,8 @@ MB, and sixty unread ones took a hub from 118 to 1,054 MiB. Any member could,
 guests included. (`replica_routes.Paced` is the same cure for a standby's copy,
 which is sealed for one peer and has a tighter count of its own.)
 
-IN FRONT OF EVERY ROUTE, so that one added later is covered. Three rules, and
+IN FRONT OF EVERY ROUTE, so that one added later is covered. What answers before
+it, the authority gate and authentication, answers in a sentence. Three rules, and
 only for a body larger than `PIECE` – almost no answer is:
 
 * it goes out piece by piece, each once the one before was taken;
@@ -15,14 +16,18 @@ only for a body larger than `PIECE` – almost no answer is:
   `SLOWEST`, loses the connection and what waits in it;
 * one caller has at most `CALLER` bytes under way, and all together `ALL`. More
   is refused with 429 – not queued, a queue is the same memory. One answer is
-  always let through to a caller that has none, however large.
+  always let through to a participant that has none, however large.
 
 And for every request of a member: at most `WORKED_ON` are being answered at the
 same time. It ends with the answer's head, so an open event feed counts for
 nothing.
 
-WHO A CALLER IS: its bearer token, by a digest; without one, its address. Behind
-a tunnel every address is the tunnel's, which is why the token comes first.
+WHO A CALLER IS: the participant its token was accepted for, which is why this
+stands behind authentication. The digest of its header came before, and one
+token has as many spellings as it has spaces in front: sixty of them were sixty
+callers, each with an answer let through whatever the total was, and the hub
+was at 989 MiB again (review R10P-1). Without a participant, its address – and
+then nothing is let through beyond the total: addresses cost nothing.
 
 Untouched: everything small, the event feed and file downloads, which are
 already sent in pieces that wait for their peer.
@@ -31,7 +36,6 @@ already sent in pieces that wait for their peer.
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import json
 import time
 from typing import Any
@@ -59,14 +63,15 @@ class PacedAnswers:
 
     def __init__(self, app: Any) -> None:
         self.app = app
-        self.under_way: dict[bytes, int] = {}
-        self.turns: dict[bytes, list[Any]] = {}     # a member -> [its turns, requests that hold or want one]
+        self.under_way: dict[str, int] = {}
+        self.turns: dict[str, list[Any]] = {}     # a member -> [its turns, requests that hold or want one]
 
     async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
         if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
-        who = _caller(scope)
+        member = getattr(scope.get("user"), "id", "")
+        who = member or f"address {(scope.get('client') or ('',))[0]}"      # an id has no space in it
         started: list[dict[str, Any]] = []      # the head of a large answer, until its body is let through
         refused, reading = False, scope.get("method") in ("GET", "HEAD")
 
@@ -90,7 +95,8 @@ class PacedAnswers:
             # ONLY A READ IS REFUSED: whatever else was asked is done by now, and
             # «ask again» would have it done twice. And only while the head has
             # not gone out: after it there is no other answer to give.
-            if reading and started and mine and (mine + len(body) > CALLER or sum(self.under_way.values()) + len(body) > ALL):
+            full = mine + len(body) > CALLER or sum(self.under_way.values()) + len(body) > ALL
+            if reading and started and full and (mine or not member):
                 refused = True
                 started.clear()
                 del body, message
@@ -107,9 +113,9 @@ class PacedAnswers:
                     self.under_way[who] = left
                 else:
                     del self.under_way[who]
-        # A MEMBER'S OWN TURNS. Not for somebody without a token: behind a tunnel
-        # they are one address, and a few slow strangers would keep out the rest.
-        if not any(name == b"authorization" for name, _ in scope.get("headers") or ()):
+        # A MEMBER'S OWN TURNS. Not for somebody the hub does not know: behind a
+        # tunnel they are one address, and a few slow strangers would keep out the rest.
+        if not member:
             await self.app(scope, receive, paced)
         else:
             turn = self.turns.setdefault(who, [asyncio.Semaphore(WORKED_ON), 0])
@@ -137,13 +143,6 @@ class PacedAnswers:
                     self.turns.pop(who, None)
         if started:                             # a head and no body at all
             await send(started.pop())
-
-
-def _caller(scope: Any) -> bytes:
-    for name, value in scope.get("headers") or ():
-        if name == b"authorization":
-            return hashlib.sha256(value).digest()
-    return repr((scope.get("client") or ("",))[0]).encode()
 
 
 def _length(start: dict[str, Any]) -> int:

@@ -14,9 +14,11 @@ Measured 2026-12-22 (Linux, Python 3.13), one run each, with other test runs bes
 
 from __future__ import annotations
 
+import asyncio
 import socket
 import threading
 import time
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -25,13 +27,16 @@ from collab.server import paced
 from test_a_standby_that_reads_nothing_holds_little_of_the_hub import HEADERS, V1, Hub, hub, pytestmark  # noqa: F401
 
 
-def _ask_and_read_nothing(hub, count, path="/history?limit=500", token="bob-token"):  # noqa: F811
-    head = "".join(f"{k}: {v}\r\n" for k, v in {**HEADERS, "Authorization": f"Bearer {token}", "Host": "x"}.items())
+MEMBER = SimpleNamespace(id="p_1")
+
+
+def _ask_and_read_nothing(hub, count, path="/history?limit=500", said="Bearer bob-token", extra=""):  # noqa: F811
+    head = "".join(f"{k}: {v}\r\n" for k, v in {**HEADERS, "Authorization": said, "Host": "x"}.items())
     for _ in range(count):
         s = socket.socket()
         s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
         s.connect(("127.0.0.1", hub.cfg.port))
-        s.sendall(f"GET {V1}{path} HTTP/1.1\r\n{head}\r\n".encode())
+        s.sendall(f"GET {V1}{path} HTTP/1.1\r\n{head}{extra}\r\n".encode())
         hub.sockets.append(s)
 
 
@@ -64,6 +69,22 @@ def test_answers_a_member_never_reads_do_not_pile_up(full):
     while full.ask("GET", "/history", limit=500).status_code != 200:
         assert time.monotonic() - began < paced.STALLED + 20, "those nobody takes are cut off"
         time.sleep(0.5)
+
+
+def test_one_token_is_one_caller_however_its_header_is_written(full):
+    """Review R10P-1: one more space in front of the token each time was one more caller each time,
+    and 20, 40 and 60 unread answers were 528, 774 and 989 MiB."""
+    before, held = full.mib, []
+    for n in range(60):
+        _ask_and_read_nothing(full, 1, said="Bearer" + " " * (n + 1) + "bob-token")
+        if n % 20 == 19:
+            time.sleep(5)
+            held.append(full.mib)
+    print(f"\n0, 20, 40, 60 spellings: {before}, {', '.join(map(str, held))} MiB")
+    assert max(held) - before < 300
+    r = httpx.get(f"{full.cfg.local_url}{V1}/history?limit=500", timeout=60,
+                  headers={**HEADERS, "Authorization": "BEARER bob-token"})
+    assert r.status_code == 429, "and the sixty-first spelling is the same caller too"
 
 
 def test_a_large_answer_arrives_whole_and_the_same(full):
@@ -112,10 +133,45 @@ def test_a_member_that_goes_away_leaves_no_turn_and_no_count_behind(session):
         assert layer.turns == {} and layer.under_way == {}
 
 
+def _layer(size, go):
+    """The layer alone before an app that answers `size` bytes; `ask` gives the status, and nothing is taken until `go`."""
+    async def app(scope, receive, send):
+        await send({"type": "http.response.start", "status": 200, "headers": [(b"content-length", str(size).encode())]})
+        await send({"type": "http.response.body", "body": b"x" * size})
+
+    layer = paced.PacedAnswers(app)
+
+    async def ask(status, **scope):
+        async def send(message):
+            if message["type"] == "http.response.start":
+                status.append(message["status"])
+            else:
+                await go.wait()
+        await layer({"type": "http", "method": "GET", "headers": [], **scope}, None, send)
+    return layer, ask
+
+
+@pytest.mark.parametrize("named", [True, False])
+def test_only_a_participant_is_let_through_a_total_that_is_full(named):
+    """One answer to somebody with none under way, whatever the total: for a participant. An address costs nothing,
+    and each new one would be such a somebody."""
+    async def run():
+        go, got = asyncio.Event(), []
+        layer, ask = _layer(paced.CALLER // 2, go)
+        asked = [asyncio.create_task(ask(got, client=(f"10.0.0.{n}", 1), **(
+            {"user": SimpleNamespace(id=f"p_{n}")} if named else {}))) for n in range(12)]
+        await asyncio.sleep(0.05)
+        assert sum(layer.under_way.values()) == (12 if named else 8) * (paced.CALLER // 2)
+        go.set()
+        await asyncio.gather(*asked)
+        assert layer.under_way == {} and layer.turns == {}
+        assert sorted(got) == ([200] * 12 if named else [200] * 8 + [429] * 4)
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize("method, refused", [("GET", True), ("POST", False), ("PUT", False), ("DELETE", False)])
 def test_only_a_read_is_ever_refused(method, refused):
     """What else was asked is done by the time its answer is known: «ask again» would have it done twice."""
-    import asyncio
     body, done, sent, go = b"x" * (paced.CALLER // 2 + 1), [], {}, asyncio.Event()
 
     async def app(scope, receive, send):
@@ -130,7 +186,7 @@ def test_only_a_read_is_ever_refused(method, refused):
                 sent[n] = message["status"]
             elif n == 0:
                 await go.wait()                                 # the first is not taken yet
-        await layer({"type": "http", "method": asked, "n": n, "headers": [(b"authorization", b"Bearer t")]}, None, send)
+        await layer({"type": "http", "method": asked, "n": n, "headers": [], "user": MEMBER}, None, send)
 
     async def both():
         layer = paced.PacedAnswers(app)

@@ -2345,7 +2345,11 @@ def create_app(
             if task is not None:
                 task.cancel()
 
-    # Added last so it runs first: the routes above read request.user.
+    # BEHIND authentication, because it counts by participant (review R10P-1),
+    # and in front of every route.
+    from .paced import PacedAnswers
+    app.add_middleware(PacedAnswers)
+    # Added after it so it runs before: the routes above read request.user.
     app.add_middleware(
         AuthenticationMiddleware,
         backend=BearerBackend(store),
@@ -2358,9 +2362,6 @@ def create_app(
     # counts a try.
     store.fence()
     app.add_middleware(AuthorityGate, store=store)
-    # OUTERMOST, so that every answer passes it, the ones above included.
-    from .paced import PacedAnswers
-    app.add_middleware(PacedAnswers)
     return app
 
 
