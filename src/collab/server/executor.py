@@ -76,16 +76,17 @@ class CollabAgentExecutor(AgentExecutor):
         self.hub = hub
 
     async def execute(self, context: RequestContext, event_queue: EventQueue) -> None:
-        sender = "anonymous"
-        sender_id = ""
-        is_host = False
         call_context = context.call_context
-        if call_context is not None and call_context.user.is_authenticated:
-            sender = call_context.user.user_name
-            # Starlette's adapter exposes the raw user, which carries the id.
-            raw = getattr(call_context.user, "_user", None)
-            sender_id = getattr(raw, "id", "") or ""
-            is_host = bool(getattr(raw, "is_host", False))
+        # Starlette's adapter exposes the raw user, which carries the id.
+        raw = getattr(call_context.user, "_user", None) if call_context is not None else None
+        sender_id = getattr(raw, "id", "") or ""
+        # NOBODY'S WORDS ARE NOT SAID. They were, as «anonymous». No request without
+        # a participant arrives here (`app.TokenGate`): one that does is a fault of
+        # ours, and not something to answer the caller about.
+        if not sender_id or not call_context.user.is_authenticated:
+            raise RuntimeError("an A2A message arrived with no participant behind it")
+        sender = call_context.user.user_name
+        is_host = bool(getattr(raw, "is_host", False))
 
         env = _envelope_from_message(context.message, sender)
         # The same rule the message route applies, with one exception the
