@@ -117,6 +117,11 @@ def _reasoner_model(value):
         return value
     return _model(value)
 
+def _refine(value):
+    if value not in ('off', 'first-pass'):
+        raise ValueError('expected off or first-pass')
+    return value
+
 def _orchestration_mode(value):
     if value not in ('shared', 'single'):
         raise ValueError('expected shared or single')
@@ -245,6 +250,17 @@ SPECS = (
  # so a longer answer is refused after it was paid for.
  ('orchestration_turn_input_tokens', 8000, _integer(1000, 8000), 'the most input one reasoning turn may be sized for, in tokens: 1000 through 8000; 4,500 are set aside for claude\'s own prompt, so a lower value fits fewer findings, and codex\'s own leaves no room at any value; next turn'),
  ('orchestration_turn_output_tokens', 1000, _integer(100, 1000), 'the most output one reasoning turn is asked to produce, in tokens: 100 through 1000; asked for in words, since no CLI takes a limit; next turn'),
+ # A FIRST PASS OVER A REQUEST ADDRESSED TO THIS PARTICIPANT (plan R3.13): one
+ # bounded turn that either settles a short, clear request into its goal or
+ # asks its one question, WITHOUT waking the handler's agent. Its own switch,
+ # because agreeing to have stalled goals judged is not agreeing to this:
+ # somebody's words become a goal that runs. It needs `orchestration_reasoner`
+ # on as well; with either off, a hundred requests leave the same lines and
+ # files byte for byte (held by a test). Only where the requester could have
+ # committed that goal themselves under the session's policy – so the turn
+ # grants nobody anything – and that rule is the owner's still to confirm.
+ # What no check catches: a model that misreads a clear request.
+ ('orchestration_refine', 'off', _refine, 'whether a request addressed to this participant gets a first pass by a model before its agent is woken: off, or first-pass (short requests only – about 1,800 bytes on Claude Code; one question at most; needs orchestration_reasoner on; the request\'s text goes to this participant\'s own provider); applied live'),
 )
 
 def get(name):

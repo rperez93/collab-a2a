@@ -297,14 +297,17 @@ keep that from becoming «a teammate can run a command on my computer»:
   `collab remote-launch ask` (you approve each one, with `collab remote-launch
   approve OP`) or `allow`, typed at a terminal of your own – it asks for a
   one-time code and refuses an agent, a script or a tmux pane; `off` is the
-  default and works from anywhere. They name one of your configured slots,
-  never a command, and the setting is read again at the moment of starting.
-  A launch that names another machine than the station it reaches is refused
-  before anything is recorded, and its issuer's own machine starts nothing
-  for it. **Not finished in this release:** a guest's machine cannot yet bring
-  a NEW agent into the session this way – it has no invite to give it – so
-  such a launch ends `unavailable`; and the cross-machine path was exercised
-  on one machine with two machine ids, never on two machines.
+  default and works from anywhere. They name one of your configured slots, or
+  a kind of agent you have a free slot for – never a command, and no slot is
+  ever made for a request – and the setting is read again at the moment of
+  starting. A launch that names another machine than the station it reaches
+  is refused before anything is recorded, and its issuer's own machine starts
+  nothing for it. Waking an agent on another machine is refused by the hub.
+  **Not finished in this release:** a guest's machine cannot yet start agents
+  this way at all – the station joins an agent with the record of a host on
+  its own machine, and a guest's machine has none – so such a launch ends
+  `unavailable`; and the cross-machine path was exercised on one machine with
+  two machine ids, never on two machines.
 - **Your machine has the last word.** A request allowed by the session is
   checked again at the station against the session's policy, the consent of
   the participant it concerns and this machine's own limits; the narrowest of

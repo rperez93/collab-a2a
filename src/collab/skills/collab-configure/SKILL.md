@@ -157,6 +157,7 @@ the project. A session belongs to a repository; a theme does not.
 | `orchestration_model` | the model a reasoning turn asks for; default empty, which uses the conversation worker's model for this participant's CLI | the user wants reasoning turns on a different model from the worker's |
 | `orchestration_turn_input_tokens` | the most input one reasoning turn is sized for; default `8000`, allowed 1000–8000; 4,500 are set aside for claude's own prompt, so a lower value fits fewer findings (codex's own prompt leaves no room at any value) | the user wants smaller turns |
 | `orchestration_turn_output_tokens` | the most output one reasoning turn is asked for; default `1000`, allowed 100–1000; asked for in words, since no CLI takes a limit | the user wants shorter answers |
+| `orchestration_refine` | whether a request addressed to this participant gets a first pass by a model before its agent is woken; default `off`, or `first-pass` (short requests only, one question at most, needs `orchestration_reasoner` on; the request's text goes to this participant's own provider, and a clear request then becomes a goal with nobody looking) | the user explicitly asks for requests to be settled without waking the agent and accepts that a model may misread one; never turn it on unasked |
 
 Settings are **agent** or **machine** scoped. Agent settings (`display_name`,
 `color`, `share_*`, reporting, reminders, every `worker_*`) are written to this
