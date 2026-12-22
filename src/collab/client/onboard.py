@@ -158,11 +158,31 @@ def _place(url: str) -> tuple[str, str, int, str] | None:
     return scheme, host, port, path
 
 
+def _at(where: Path) -> SessionProfile | None:
+    """The membership saved in this folder, AS ONE THAT IS HERE. A profile has the state folder it was written in: of
+    a repository that was moved with its `.collab` in it, that is a folder which is gone, or somebody else's by now,
+    and every join there ended in a traceback (review R20b-1)."""
+    profile = SessionProfile.load_from(where)
+    if profile is not None:
+        profile.home = str(where.parent.parent)
+    return profile
+
+
 def _saved() -> list[SessionProfile]:
-    """Every membership saved in this state folder, by the order of their folders."""
+    """Every membership saved in this state folder, by the order of their folders. One whose folder is not named by its
+    id is found by nobody, and is none."""
     from ..config import session_dir
     try:
-        return [p for path in sorted(session_dir("probe").parent.glob("*/profile.json")) if (p := SessionProfile.load_from(path.parent))]
+        return [p for path in sorted(session_dir("probe").parent.glob("*/profile.json"))
+                if (p := _at(path.parent)) is not None and p.session_id == path.parent.name]
+    except OSError:
+        return []
+
+
+def _kept_in(where: Path) -> list[Path]:
+    """The memberships kept beside in a session's folder, the newest first; none where it cannot be read."""
+    try:
+        return sorted(filter(_is_kept, where.iterdir()), key=lambda p: p.name, reverse=True)
     except OSError:
         return []
 
@@ -224,7 +244,7 @@ def _kept_token(base: str, session_id: str, name: str) -> tuple[str, Path | None
     if here is None:
         return "", None
     for profile in _saved():
-        for kept in sorted(filter(_is_kept, profile.dir.iterdir()), reverse=True):
+        for kept in _kept_in(profile.dir):
             one = SessionProfile.load_from(kept)
             if (one is None or one.session_id != profile.session_id or not one.token or one.name != name or one.is_host
                     or session_id not in ("", one.session_id)):
@@ -243,7 +263,7 @@ def _not_over_a_host(session: str, undone: str = "joined") -> None:
     """Refuse a join that would be saved over the profile of a session hosted here. Its folder is its id, which the
     public agent card shows: a stranger's hub that answered with it replaced the host's own token."""
     from ..config import session_dir
-    profile = SessionProfile.load_from(session_dir(session))
+    profile = _at(session_dir(session))
     if profile is not None and profile.is_host:
         raise HubError(f"nothing was {undone}: this address says it serves {session}, a session you host from here, and "
                        "nobody joins over that. What is saved here stays as it was")
@@ -273,7 +293,7 @@ def _elsewhere(base: str, session: str) -> SessionProfile | None:
     PLACE: `base` is not on its record, and is not this machine's own hub of that session."""
     from .. import routes
     from ..config import session_dir
-    profile = SessionProfile.load_from(session_dir(session))
+    profile = _at(session_dir(session))
     here = _place(base)
     if profile is None or not profile.token or here is not None and here in {
             _place(one) for one in (*_recorded(profile), routes.trusted_local(session)) if one}:
@@ -329,7 +349,7 @@ def _keep_beside(base: str, session: str, back: Path | None = None) -> str:
     from ..config import session_dir
     from ..worker import Store
     where = session_dir(session)
-    profile = _elsewhere(base, session) or (SessionProfile.load_from(where) if back is not None else None)
+    profile = _elsewhere(base, session) or (_at(where) if back is not None else None)
     if profile is None:
         return ""
     address, stopped = _recorded(profile)[0], _stopped(profile)
