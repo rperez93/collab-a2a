@@ -17,7 +17,7 @@ from typing import Any, Callable
 from .. import __version__
 from ..privacy import machine_label
 from ..batch import DONE_STATE, WITHDRAWN_STATE, pace, percent, tally
-from ..protocol import (DEFAULT_ROOM, Envelope, KIND_CHAT, KIND_HELLO,
+from ..protocol import (CLIENT_KINDS, DEFAULT_ROOM, Envelope, KIND_CHAT, KIND_HELLO,
                         KIND_OP, MessageRefused, RecipientChanged, RoomRefused,
                         message_refusal,
                         KIND_PRESENCE, bounded_meta, orchestration_marker,
@@ -151,9 +151,10 @@ class Hub:
             raise MessageRefused(reason)
         # A PRIVATE ROOM TAKES WORDS ONLY FROM ITS MEMBERS (S2.8), whichever
         # door they came through — REST and A2A both arrive here. The hub's own
-        # notices (no sender id) are the hub's to place.
-        if env.room and env.sender_id and not await asyncio.to_thread(
-                self.store.may_read_room, env.room, env.sender_id):
+        # notices (no sender id) are the hub's to place: what they are is known by
+        # their KIND. Known by the missing id, words from nobody passed as one.
+        if env.room and (env.sender_id or env.kind in CLIENT_KINDS) and not await asyncio.to_thread(
+                self.store.may_read_room, env.room, env.sender_id or ""):
             raise RoomRefused(f"you are not in #{env.room}")
         from ..remote_requests import OFFER_PREFIX, supports_remote_consent
         if env.kind == KIND_CHAT and (expected_id is not None or (env.text or '').startswith(OFFER_PREFIX)):

@@ -161,7 +161,9 @@ speak them.
 ### 3.2 The extension surface
 
 All of these require `Authorization: Bearer <participant token>` except
-`/join`, `/compatibility` and `/health`.
+`/join`, `/compatibility`, `/health` and `/identity`. So do the A2A bindings
+above; only the agent card and the framework's description of the routes are
+public.
 
 | Method | Path | Purpose |
 |---|---|---|

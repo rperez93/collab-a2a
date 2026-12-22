@@ -32,6 +32,7 @@ from a2a.utils.constants import AGENT_CARD_WELL_KNOWN_PATH
 from fastapi import FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, Response
 from starlette.middleware.authentication import AuthenticationMiddleware
+from starlette.routing import Match
 
 from ..file_retention import durable_source, keep_document
 
@@ -200,6 +201,46 @@ def _require(request: Request):
             headers={"WWW-Authenticate": 'Bearer realm="collab"'},
         )
     return user
+
+
+#: What answers a caller without a token: how a client finds the hub, comes in and
+#: learns whose it is, and the framework's own description of its routes.
+_PUBLIC = frozenset({AGENT_CARD_WELL_KNOWN_PATH, "/openapi.json", "/docs", "/docs/oauth2-redirect", "/redoc",
+                     *(EXT_PREFIX + p for p in ("/join", "/health", "/compatibility", "/identity"))})
+
+
+class TokenGate:
+    """Nothing but `_PUBLIC` answers a caller without a token.
+
+    THE ROUTES THE SDK ADDS ASK FOR NONE – JSON-RPC, REST, and REST again under any
+    first segment – and authentication leaves it to the routes. So whoever had a
+    hub's address, and no invite, could write into the session: into the open
+    room, a private one, or to a participant by name, as «anonymous». The card and
+    SPEC.md both said a bearer was needed. REFUSED BY DEFAULT, so that a route a
+    later SDK brings is refused too.
+
+    The extension's routes ask for themselves (`_require`), but only once the
+    framework has read their arguments: a stranger's whole upload was taken in
+    before it was refused. A path the extension does not have goes on to its 404,
+    which is how a newer client tells an older hub."""
+
+    def __init__(self, app, routes) -> None:
+        self.app, self.routes = app, routes
+
+    async def __call__(self, scope, receive, send) -> None:
+        if (scope["type"] == "http" and not scope["user"].is_authenticated
+                and scope["path"] not in _PUBLIC and self._asks(scope)):
+            await JSONResponse({"error": "unauthorized", "detail": "a participant token is required"},
+                               status_code=401, headers={"WWW-Authenticate": 'Bearer realm="collab"'},
+                               )(scope, receive, send)
+            return
+        await self.app(scope, receive, send)
+
+    def _asks(self, scope) -> bool:
+        if not scope["path"].startswith(EXT_PREFIX + "/"):
+            return True
+        return any(route.matches(scope)[0] is not Match.NONE for route in self.routes
+                   if getattr(route, "path", "").startswith(EXT_PREFIX + "/"))
 
 
 def _permit(store, user, action: str, subject: dict[str, Any] | None = None) -> None:
@@ -2440,7 +2481,8 @@ def create_app(
     # and in front of every route.
     from .paced import PacedAnswers
     app.add_middleware(PacedAnswers)
-    # Added after it so it runs before: the routes above read request.user.
+    app.add_middleware(TokenGate, routes=app.routes)       # behind the next one, which says who is asking
+    # Added last so it runs first: the routes above read request.user.
     app.add_middleware(
         AuthenticationMiddleware,
         backend=BearerBackend(store),
