@@ -32,6 +32,7 @@ Generated from the command parser by `scripts/gen-cli-reference.py`. Existing co
 - [unpause](#unpause)
 - [ask](#ask)
 - [who-can](#who-can)
+- [standby](#standby)
 - [intake](#intake)
 - [feedback](#feedback)
 - [issue](#issue)
@@ -854,6 +855,86 @@ options:
   --repo NAME        the repository's directory name; it never rules anybody
                      out
   --json             everybody, with each reason's code and detail
+  --session SESSION  act on this session id instead of the current one
+```
+
+## standby
+
+```text
+usage: collab standby [-h] [--session SESSION]
+                      {status,offer,approve,sync,remove} ...
+
+positional arguments:
+  {status,offer,approve,sync,remove}
+    status              who keeps a copy, and how far behind it is
+    offer               offer this machine to keep the copy; the host's human
+                        decides
+    approve             the host's human: let a member's machine keep the
+                        copy, in the approval window
+    sync                the standby: bring its copy up to date now
+    remove              the host or the standby: end it; what was copied stays
+                        where it is
+
+options:
+  -h, --help            show this help message and exit
+  --session SESSION     act on this session id instead of the current one
+```
+
+## standby status
+
+```text
+usage: collab standby status [-h] [--json] [--session SESSION]
+
+options:
+  -h, --help         show this help message and exit
+  --json             print the answer as JSON
+  --session SESSION  act on this session id instead of the current one
+```
+
+## standby offer
+
+```text
+usage: collab standby offer [-h] [--json] [--session SESSION]
+
+options:
+  -h, --help         show this help message and exit
+  --json             print the answer as JSON
+  --session SESSION  act on this session id instead of the current one
+```
+
+## standby approve
+
+```text
+usage: collab standby approve [-h] [--json] [--session SESSION] NAME
+
+positional arguments:
+  NAME               the member whose machine it is
+
+options:
+  -h, --help         show this help message and exit
+  --json             print the answer as JSON
+  --session SESSION  act on this session id instead of the current one
+```
+
+## standby sync
+
+```text
+usage: collab standby sync [-h] [--json] [--session SESSION]
+
+options:
+  -h, --help         show this help message and exit
+  --json             print the answer as JSON
+  --session SESSION  act on this session id instead of the current one
+```
+
+## standby remove
+
+```text
+usage: collab standby remove [-h] [--json] [--session SESSION]
+
+options:
+  -h, --help         show this help message and exit
+  --json             print the answer as JSON
   --session SESSION  act on this session id instead of the current one
 ```
 

@@ -8184,6 +8184,15 @@ def cmd_ask(args: argparse.Namespace) -> int:
     return memory_cli.run(args, _require_own_profile(args))
 
 
+def cmd_standby(args: argparse.Namespace) -> int:
+    """Offer this machine as the session's standby, approve one as its host,
+    bring a copy up to date, see its state, or end it (H6.2). A standby holds
+    a copy; it cannot take the session over – nothing here moves authority."""
+    from . import standby_cli
+
+    return standby_cli.run(args, _require_own_profile(args))
+
+
 def cmd_who_can(args: argparse.Namespace) -> int:
     """Show who could take a piece of work, and why each other participant
     could not: read-only, assigns nothing, calls no model."""
@@ -9979,6 +9988,12 @@ def build_parser() -> argparse.ArgumentParser:
     # (`client/scheduler.py`).
     from .client.who_can import add_parser as add_who_can_parser
     add_who_can_parser(sub, add_session_flag, cmd_who_can)
+
+    # A STANDBY'S COPY (H6.2): one machine, enrolled by the host's human with
+    # the strong gesture, keeps a copy of the session's file. The whole
+    # session is told before anything leaves the host.
+    from .standby_cli import add_parser as add_standby_parser
+    add_standby_parser(sub, add_session_flag, cmd_standby)
 
     # THE REQUEST THAT A GOAL COMES FROM. Called `intake` and not `request`:
     # `--request <id>` already means an operation's id on `start` and `bring`,

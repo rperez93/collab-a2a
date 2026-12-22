@@ -40,6 +40,11 @@ AGENT_PAGES = (sorted((ROOT / "src" / "collab" / "skills").rglob("*.md"))
 #: the point of the table. A form that is in this table AND on an agent page
 #: fails too: the reason has stopped being true, and one of the two should go.
 OPERATOR_ONLY: dict[str, str] = {
+    "standby": "a machine's OWNER offers it and the host's HUMAN approves it with "
+               "the strong gesture; whoever runs a standby can read the whole "
+               "session, private rooms included. An agent must never offer, "
+               "approve or end one by itself, so no agent page teaches the verb – "
+               "docs/state-storage.md describes it for the person",
     "lock show": "the lock is collab's own record; `lock clear` is documented "
                  "for the one case an agent meets, a stale lock",
     "rooms": "no agent page introduces rooms as a concept; a verb without its "
