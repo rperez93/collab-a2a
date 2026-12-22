@@ -21,9 +21,11 @@ context at all.
 """
 from __future__ import annotations
 
+import functools
 import http.client
 import io
 import json
+import socket
 import time
 import urllib.error
 import urllib.parse
@@ -104,69 +106,95 @@ class _Clocked(io.RawIOBase):
 LATE = "no whole answer before the deadline"
 
 
-def _connections(until: float, timeout: float, maximum: int) -> tuple[Any, Any]:
-    """http.client's two connection classes, reading through `_Clocked`.
+def _connect(until: float, timeout: float, address: Any, _timeout: Any = None, source: Any = None) -> Any:
+    """`socket.create_connection` with the exchange's clock.
 
     Name resolution is the one step no clock here covers: `getaddrinfo` blocks
     as long as the system's resolver does. Connecting tries each address in turn
     with what is left, where the library gives EVERY address the whole timeout."""
-    import socket
-
-    class Response(http.client.HTTPResponse):
-        def __init__(self, sock: Any, *args: Any, **kw: Any) -> None:
-            super().__init__(sock, *args, **kw)
-            self.clocked = _Clocked(self.fp.detach(), sock, until, timeout, maximum)
-            self.fp = io.BufferedReader(self.clocked)
-
-        def begin(self) -> None:
-            super().begin()
-            self.clocked.in_head = False
-
-    def connect(address: Any, _timeout: Any = None, source: Any = None) -> Any:
-        failed: Exception | None = None
-        for family, kind, proto, _, place in socket.getaddrinfo(*address, 0, socket.SOCK_STREAM):
-            left = until - time.monotonic()
-            if left <= 0:
-                raise LightError(LATE)
-            sock = socket.socket(family, kind, proto)
-            try:
-                sock.settimeout(min(timeout, left))
-                sock.connect(place)
-                return sock
-            except OSError as exc:
-                failed = exc
-                sock.close()
-        raise failed or OSError("no address")
-
-    class Plain(http.client.HTTPConnection):
-        response_class = Response
-
-        def __init__(self, *args: Any, **kw: Any) -> None:
-            super().__init__(*args, **kw)
-            self._create_connection = connect
-
-    class Secure(http.client.HTTPSConnection):
-        response_class = Response
-
-        def __init__(self, *args: Any, **kw: Any) -> None:
-            super().__init__(*args, **kw)
-            self._create_connection = connect
-
-    return Plain, Secure
+    failed: Exception | None = None
+    for family, kind, proto, _, place in socket.getaddrinfo(*address, 0, socket.SOCK_STREAM):
+        left = until - time.monotonic()
+        if left <= 0:
+            raise LightError(LATE)
+        sock = socket.socket(family, kind, proto)
+        try:
+            sock.settimeout(min(timeout, left))
+            sock.connect(place)
+            return sock
+        except OSError as exc:
+            failed = exc
+            sock.close()
+    raise failed or OSError("no address")
 
 
-def _handlers(plain: Any, secure: Any, context: Any) -> list[Any]:
-    class Http(urllib.request.HTTPHandler):
-        def http_open(self, req: Any) -> Any:
-            return self.do_open(plain, req)
+class _Response(http.client.HTTPResponse):
+    def __init__(self, bounds: tuple[float, float, int], sock: Any, *args: Any, **kw: Any) -> None:
+        super().__init__(sock, *args, **kw)
+        self.clocked = _Clocked(self.fp.detach(), sock, *bounds)
+        self.fp = io.BufferedReader(self.clocked)
 
-    found: list[Any] = [_NoRedirect(), Http()]
+    def begin(self) -> None:
+        super().begin()
+        self.clocked.in_head = False
+
+
+def _bounded(connection: Any, bounds: tuple[float, float, int], *args: Any, **kw: Any) -> Any:
+    """One of http.client's connections, connecting and reading under `bounds`:
+    (until, timeout, maximum), as `_Clocked` takes them."""
+    made = connection(*args, **kw)
+    made.response_class = functools.partial(_Response, bounds)
+    made._create_connection = functools.partial(_connect, *bounds[:2])
+    return made
+
+
+class _Http(urllib.request.HTTPHandler):
+    def __init__(self, bounds: tuple[float, float, int]) -> None:
+        super().__init__()
+        self.bounds = bounds
+
+    def http_open(self, req: Any) -> Any:
+        return self.do_open(functools.partial(_bounded, http.client.HTTPConnection, self.bounds), req)
+
+
+class _Https(urllib.request.HTTPSHandler):
+    def __init__(self, bounds: tuple[float, float, int], context: Any) -> None:
+        super().__init__(context=context)
+        self.bounds, self.trusted = bounds, context
+
+    def https_open(self, req: Any) -> Any:
+        return self.do_open(functools.partial(_bounded, http.client.HTTPSConnection, self.bounds), req,
+                            context=self.trusted)
+
+
+def _opener(bounds: tuple[float, float, int], context: Any) -> urllib.request.OpenerDirector:
+    """An opener of only the handlers a hub needs.
+
+    NOT `build_opener`: it adds an `HTTPSHandler` whatever the address, and that
+    builds a TLS context with the system's whole CA bundle – about 0.25 MiB, in
+    a reference cycle, so nothing frees it until a full collection. An idle
+    viewer polling a plain `http://` hub went from 28 to 54-59 MiB in ten
+    minutes of polls, past the plan's 45 (2026-12-21)."""
+    opener = urllib.request.OpenerDirector()
+    wanted = [urllib.request.ProxyHandler(), _Http(bounds), _NoRedirect(),
+              urllib.request.HTTPDefaultErrorHandler(), urllib.request.HTTPErrorProcessor()]
     if context is not None:
-        class Https(urllib.request.HTTPSHandler):
-            def https_open(self, req: Any) -> Any:
-                return self.do_open(secure, req, context=context)
-        found.append(Https(context=context))
-    return found
+        wanted.append(_Https(bounds, context))
+    for handler in wanted:
+        opener.add_handler(handler)
+    return opener
+
+
+#: The system's trust, loaded once: the same 0.25 MiB, for a hub on a public
+#: `https://` address, was built again by every request.
+_SYSTEM_TRUST: list[Any] = []
+
+
+def _system_trust() -> Any:
+    if not _SYSTEM_TRUST:
+        import ssl
+        _SYSTEM_TRUST.append(ssl.create_default_context())
+    return _SYSTEM_TRUST[0]
 
 
 def get_json(profile: Any, path: str, *, params: dict[str, Any] | None = None, maximum: int,
@@ -246,9 +274,8 @@ def _get(profile: Any, path: str, *, params: dict[str, Any] | None = None, maxim
         except Exception:  # noqa: BLE001 – no route record: the default context below
             context = None
         if not isinstance(context, ssl.SSLContext):
-            context = ssl.create_default_context()
-    opener = urllib.request.build_opener(
-        *_handlers(*_connections(until, timeout, maximum), context))
+            context = _system_trust()
+    opener = _opener((until, timeout, maximum), context)
     request = urllib.request.Request(url, headers=request_headers(
         token, extra={"Accept": "application/json",
                                                       "Accept-Encoding": "identity"}))

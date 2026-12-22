@@ -269,3 +269,52 @@ def test_a_head_and_chunks_an_honest_proxy_sends_are_read():
     head = HEAD + b"".join(b"X-%d: " % i + b"v" * 200 + b"\r\n" for i in range(30))
     url = _serve(head + b"Transfer-Encoding: chunked\r\n\r\n" + chunks)
     assert len(L.get_json(_profile(url), "/x", maximum=len(body))["rows"]) == 301
+
+
+POLLS = """
+import sys, threading
+from types import SimpleNamespace
+from collab.client import light_http as L
+rss = lambda: next(int(r.split()[1]) for r in open('/proc/self/status') if r.startswith('VmRSS')) / 1024
+import ssl
+made, real = [], ssl.SSLContext.__new__
+ssl.SSLContext.__new__ = lambda cls, *a, **k: made.append(cls) or real(cls, *a, **k)
+hub = SimpleNamespace(url=sys.argv[1], token='', dir=None)
+def poll():
+    thread = threading.Thread(target=L.get_json, args=(hub, '/x'), kwargs={'maximum': 4096})
+    thread.start(); thread.join()
+for _ in range(10): poll()
+before = rss()
+for _ in range(200): poll()
+print(rss() - before, len(made))
+"""
+
+
+@pytest.mark.skipif(not Path("/proc/self/status").exists(), reason="no /proc to read a size from")
+def test_polling_a_plain_hub_builds_no_tls_context_and_does_not_grow_the_viewer():
+    """`urllib`'s `build_opener` adds an HTTPS handler whatever the address, and with it a TLS
+    context holding the system's CA bundle, in a reference cycle: 20-25 MiB more after a
+    hundred polls of an `http://` hub, until a full collection. The idle viewer went past the
+    plan's 45 MiB on that alone. Measured after (2026-12-21): 0.1-0.4 MiB in 200 polls."""
+    server = socket.create_server(("127.0.0.1", 0))
+
+    def serve():
+        while True:
+            try:
+                conn, _ = server.accept()
+            except OSError:
+                return
+            with conn:
+                conn.recv(65536)
+                conn.sendall(HEAD + b"Content-Length: 2\r\n\r\n{}")
+    threading.Thread(target=serve, daemon=True).start()
+    try:
+        done = subprocess.run([sys.executable, "-c", POLLS, f"http://127.0.0.1:{server.getsockname()[1]}"],
+                              capture_output=True, text=True, timeout=60,
+                              env={"PYTHONPATH": str(SRC), "PATH": "/usr/bin:/bin"})
+    finally:
+        server.close()
+    assert done.returncode == 0, done.stderr
+    grew, contexts = done.stdout.split()
+    print(f"\n200 polls: {float(grew):+.2f} MiB, {contexts} TLS contexts")
+    assert int(contexts) == 0 and float(grew) < 4, done.stdout
