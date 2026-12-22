@@ -230,12 +230,12 @@ def test_the_record_says_which_goal_is_the_active_one_and_in_what_order_the_othe
     assert order(b) == [None]
 
 
-def brought_in(goals, who, by, own=False):
-    """`who` came in by a launch that `by`'s machine carried out, as the hub records it."""
+def brought_in(goals, who, by, own=False, asked=""):
+    """`who` came in by a launch that `by`'s machine carried out, for `asked` or for itself, as the hub records it."""
     store, table = goals.team["store"], "launched_by_host" if own else "launched"
     with store._lock:
         columns = [c[1] for c in store._db.execute(f"PRAGMA table_info({table})")]
-        values = {"participant_id": goals.team[who]["id"], "op_id": "op_x", "asked_by": goals.team[by]["id"],
+        values = {"participant_id": goals.team[who]["id"], "op_id": "op_x", "asked_by": goals.team[asked or by]["id"],
                   "executor_id": goals.team[by]["id"], "machine_id": "m", "at": 1.0}
         store._db.execute(f"INSERT INTO {table} ({', '.join(columns)}) VALUES ({', '.join('?' * len(columns))})", [values[c] for c in columns])
         store._db.commit()
@@ -265,6 +265,31 @@ def test_strangers_goals_never_keep_an_agent_from_its_own_partys_and_one_goes_pa
     goals.report(theirs[0], "cal")
     # ANN'S OWN FILL THE NUMBER where it is one; else her second is now the one past it. Never the stranger's.
     assert goals.waits(second) == ([("holder_busy", first)] if limit == 1 else []) and goals.waits(stranger) != []
+
+
+def test_whose_goal_goes_ahead_is_by_who_asked_for_an_agent_and_not_by_whose_machine_it_runs_on(goals):
+    """ann had an agent, bob, started on cal's machine: what it set for cal went past everybody's as cal's own (R25-8)."""
+    brought_in(goals, "bob", "cal", asked="ann")
+
+    def give(who, to):
+        return goals.send(who, "goal.set", {"objective": "x"}, target={"participant": goals.team[to]["id"]})["goal_id"]
+    first = give("ann", "cal")
+    assert goals.waits(give("bob", "cal")) == [("holder_busy", first)], "went ahead as cal's own"
+    assert goals.waits(give("cal", "cal")) == [], "cal's own"
+    # AND ON THE AGENT ITSELF: whoever asked for it is its user, and cal only lends the machine.
+    first = give("cal", "bob")
+    assert goals.waits(give("ann", "bob")) == [] and goals.waits(give("cal", "bob")) == [("holder_busy", first)]
+
+
+def test_a_part_is_whose_the_whole_is_and_not_whose_who_cut_it(goals):
+    """A stranger's goal that its holder cut into parts for itself went ahead of others' as the holder's own."""
+    brought_in(goals, "cal", "ann")
+    first = goals.send("bob", "goal.set", {"objective": "x"}, target={"participant": goals.team["cal"]["id"]})["goal_id"]
+    goals.begun(first, "cal")
+    whole = goals.send("bob", "goal.set", {"objective": "y"}, target={"participant": goals.team["cal"]["id"]})["goal_id"]
+    parts = goals.send("cal", "goal.split", {"goal_id": whole, "parts": [
+        {"part": p, "objective": p, "acceptance": ["ok"], "to": goals.team["cal"]["id"]} for p in "ab"]}, expected_revision=1)["parts"]
+    assert all([w["goal"] for w in p["waits_for"]] == [first] for p in parts), parts
 
 
 def test_a_number_that_went_down_keeps_the_partys_goal_from_nobody(goals):

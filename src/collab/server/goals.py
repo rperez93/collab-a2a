@@ -621,14 +621,16 @@ PUT_DOWN = ("blocked", "stopped", "finished_anyway", "uncertain")
 
 
 def _own_party(db: sqlite3.Connection, who: str) -> Callable[[str], bool]:
-    """Is a member of one party with `who`: itself, whoever's machine brought it in, and all that came in so? BY WHAT
-    THE HUB RECORDED of launches, the host's own among them, and never by what anybody says of itself. An agent its
-    person joined by hand is a party of its own, though it sit beside another of the same person's."""
-    from ..parties import party
+    """Do a member and `who` work for one and the same: whoever ASKED for them, or themselves where nobody did? NOT
+    WHOSE MACHINE they run on: an agent that a stranger had put on cal's machine set goals that went ahead of
+    everybody's there, as cal's own (review R25-8); its askings are counted to the stranger too. BY WHAT THE HUB
+    RECORDED of launches, the host's own among them, and never by what anybody says of itself. An agent its person
+    joined by hand stands for itself, though it sit beside another of the same person's."""
+    from ..parties import behind
     from .launch_invites import host_marks, marks
     launched = {**host_marks(db), **marks(db)}
-    mine = party(launched, who)
-    return lambda other: party(launched, other) == mine
+    mine = behind(launched, who)
+    return lambda other: behind(launched, other) == mine
 
 
 def _turns(db: sqlite3.Connection, who: str, kept: dict[str, Any] | None = None
@@ -647,7 +649,9 @@ def _turns(db: sqlite3.Connection, who: str, kept: dict[str, Any] | None = None
     limit, in_parts, own = max(_limit(db, "concurrent_goals_per_agent"), 1), goal_parts.split(db), None
     begun, given, held_back, setter = [], [], [], {}
     for row in db.execute(
-        "SELECT g.goal_id, g.stage, g.record, g.author_id, a.updated_at, (SELECT MIN(b.at) FROM goal_begun b"
+        # A PART IS WHOSE THE WHOLE IS: whoever cut it wrote the parts, and that is as a rule the holder itself.
+        "SELECT g.goal_id, g.stage, g.record, COALESCE((SELECT w.author_id FROM goal_parts p JOIN goals w ON"
+        " w.goal_id=p.parent WHERE p.goal_id=g.goal_id), g.author_id) AS author_id, a.updated_at, (SELECT MIN(b.at) FROM goal_begun b"
         " WHERE b.goal_id=g.goal_id AND b.generation=a.generation) AS begun_at"
         " FROM goal_assignments a JOIN goals g ON g.goal_id=a.goal_id"
             " WHERE a.assignee_id=? AND a.state='active' AND g.state='active' ORDER BY a.updated_at, g.goal_id", (who,)):
