@@ -191,8 +191,13 @@ def run(args: Any, profile: Any) -> int:
                 # goal into the same thread a second time (review R7C-5). The
                 # daemon's own guard is the real protection; this is the door
                 # that should not have been open.
-                from .client.checkpoints import held
-                if held(goal) and goal.get("holder") == target["participant"]:
+                # «Holds» is an ACTIVE ASSIGNMENT, nothing less. A goal set for
+                # nobody names its author as `holder` and has no assignment:
+                # giving it to that author is its first assignment, which the
+                # hub makes – and this refused it (review R8C-6).
+                given = goal.get("assignment")
+                if (isinstance(given, dict) and given.get("state") == "active"
+                        and given.get("assignee") == target["participant"]):
                     raise _Said(f"{args.to} already holds {goal['id']}; nothing was sent")
                 notes.append(note)
                 # ONLY the holder and, at most, a reason: that is the shape

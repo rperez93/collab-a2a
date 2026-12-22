@@ -166,3 +166,15 @@ def test_giving_a_goal_to_whoever_already_holds_it_sends_nothing(shared, capsys)
     _said(capsys)
     assert shared.run("ann", "give", g, "--to", "bob") == 0, _said(capsys)
     assert shared.seen(g)["revision"] == 2
+
+
+def test_a_goal_set_for_nobody_can_be_given_to_its_own_author(shared, capsys):
+    """Review R8C-6: a goal with no target names its author as `holder` and has
+    no assignment. Giving it to that author is its first assignment – which
+    the hub makes – and the command refused it as «already holds»."""
+    made = shared.op("ann", "goal.set", {"objective": "ship the report"})
+    g = made["goal_id"]
+    assert shared.seen(g).get("assignment") in (None, {}) or \
+        shared.seen(g)["assignment"].get("state") != "active"
+    assert shared.run("ann", "give", g, "--to", "ann") == 0, _said(capsys)
+    assert shared.seen(g)["assignment"]["assignee"] == shared.people["ann"].id

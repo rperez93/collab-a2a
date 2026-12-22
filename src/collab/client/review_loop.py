@@ -146,7 +146,7 @@ def one_pass(view: View, *, now: float, every: float = DEFAULT_INTERVAL,
     found: list[Finding] = []
     unkeyed = 0
     reviewers = sorted(m.id for m in view.members if m.reviews)
-    for goal in view.goals or ():
+    for goal in (view.goals if isinstance(view.goals, (list, tuple)) else ()):
         if not isinstance(goal, dict):
             continue
         holder = goal.get("holder")
@@ -161,7 +161,13 @@ def one_pass(view: View, *, now: float, every: float = DEFAULT_INTERVAL,
             # hash – not to the former holder's reviewer, who is watching a
             # participant and not this goal any more (review R7C-7).
             subject = goal.get("id")
-            if not isinstance(subject, str) or lowest(reviewers, subject) != view.me:
+            # An id that is not an id cannot be keyed or hashed (a lone
+            # surrogate is valid JSON and raises when encoded): counted, not
+            # raised, and never the end of the pass (review R8C-9).
+            if not isinstance(subject, str) or not _IDENT.match(subject):
+                unkeyed += 1
+                continue
+            if lowest(reviewers, subject) != view.me:
                 continue
             holder, coverage = "", "unheld"
         progress = checkpoints.classify(goal, now=now, reachable=view.reachable.get(holder),
@@ -183,8 +189,9 @@ def one_pass(view: View, *, now: float, every: float = DEFAULT_INTERVAL,
     # outside the two parties where there is one (nobody judges its own
     # argument), by the same lowest hash. The hub coalesces duplicates anyway;
     # this is so they are not sent.
-    for label in sorted(view.threads or {}):
-        for stall in debate.scan(label, view.threads[label], now=now):
+    threads = view.threads if isinstance(view.threads, dict) else {}
+    for label in sorted(key for key in threads if isinstance(key, str)):
+        for stall in debate.scan(label, threads[label], now=now):
             outside = [r for r in reviewers if r not in stall.parties]
             if lowest(outside or reviewers, thread_subject(label)) != view.me:
                 continue

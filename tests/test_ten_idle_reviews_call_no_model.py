@@ -260,3 +260,27 @@ def test_a_record_no_hub_should_send_does_not_end_the_pass(goals):
     result = one_pass(view, now=50_000.0)
     if goals:
         assert "g_good" in {f.subject for f in result.findings}
+
+
+def test_an_id_that_is_not_an_id_and_lists_that_are_not_lists_end_no_pass():
+    """Review R8C-9: a goal nobody holds whose id is a lone surrogate (valid
+    JSON) raised when it was hashed; `goals` or a thread's messages that are
+    not lists raised when iterated. Counted, skipped, and the rest goes on."""
+    now = 50_000.0
+    team = (Member("me", "m1", True), Member("ann", "m1", False))
+    good = _goal("g_good", "ann", now=now, quiet_for=3600, seq=9)
+    orphan = _goal("\ud800", None, now=now, quiet_for=3600, seq=4)
+    result = one_pass(View(me="me", members=team, goals=[orphan, good], reachable={"ann": True},
+                           threads={"t": "not a list", 7: [], "\ud800": [
+                               {"fromId": "a" if n % 2 else "b", "seq": n + 1, "ts": now - 60,
+                                "text": f"my position number {n} stands exactly as stated"}
+                               for n in range(8)]}), now=now)
+    assert [f.subject for f in result.findings if f.coverage != "thread"] == ["g_good"]
+    assert result.unkeyed == 1
+    assert one_pass(View(me="me", members=team, goals="nope", threads=None), now=now).findings == ()
+
+
+def test_the_setting_refuses_a_number_too_large_to_be_one():
+    from collab import runtime_settings
+    with pytest.raises(ValueError):
+        runtime_settings._review_interval(10 ** 400)

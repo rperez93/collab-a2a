@@ -68,6 +68,12 @@ TEXT_MAX = 2000
 #: message (R7C-8). Past this many messages a caller that wants a steady key
 #: passes `first_seq`.
 REMEMBER = 2000
+#: How much of each OLDER message is searched for pointers. The newest
+#: `WINDOW` are read to `TEXT_MAX`; the 1,800 before them only this far –
+#: a pointer is cited near the start of a message far more often than after
+#: two thousand characters, and reading them all in full cost 0.49 s of CPU
+#: a scan on a flooded thread, for every such thread at every pass (R8C-9).
+OLDER_TEXT_MAX = 256
 
 POINTERS = (
     re.compile(r"\b(?=[0-9a-f]*[0-9])(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}\b"),   # a commit id
@@ -105,12 +111,12 @@ class Stall:
     evidence_seq: int = 0
 
 
-def pointers(message: dict[str, Any]) -> frozenset[str]:
+def pointers(message: dict[str, Any], *, limit: int = TEXT_MAX) -> frozenset[str]:
     """The evidence pointers one message carries, by shape."""
     found: set[str] = set()
     text = message.get("text")
     if isinstance(text, str):
-        head = text[:TEXT_MAX]
+        head = text[:limit]
         for shape in POINTERS:
             found.update(match.group(0).lower() for match in shape.finditer(head))
     body = message.get("body")
@@ -155,6 +161,8 @@ def scan(thread: str, messages: Iterable[dict[str, Any]], *, now: float,
     message from an identified participant is skipped. Reads the newest
     `WINDOW` of them.
     """
+    if not isinstance(messages, (list, tuple)):
+        return []                               # a hub that sent something else: no thread
     usable = [m for m in messages
               if isinstance(m, dict) and isinstance(m.get("fromId"), str) and m["fromId"]
               and isinstance(m.get("seq"), int) and not isinstance(m.get("seq"), bool)]
@@ -170,8 +178,9 @@ def scan(thread: str, messages: Iterable[dict[str, Any]], *, now: float,
     # What each message ADDED: pointers the thread had not seen before it.
     seen: set[str] = set()
     added: list[frozenset[str]] = []
-    for message in usable:
-        new = pointers(message) - seen
+    older = len(usable) - WINDOW
+    for index, message in enumerate(usable):
+        new = pointers(message, limit=OLDER_TEXT_MAX if index < older else TEXT_MAX) - seen
         seen |= new
         added.append(frozenset(new))
     moved = next((m["seq"] for m, new in zip(reversed(usable), reversed(added)) if new), floor)
@@ -199,9 +208,10 @@ def scan(thread: str, messages: Iterable[dict[str, Any]], *, now: float,
     # ONLY SOMETHING THAT ASKS. «done, merged» / «thanks!» is the end of a
     # thread, not a message waiting for its answer: without this every closed
     # conversation between two people was raised ten minutes later (R7C-8).
-    # A question mark, in any script that has one, or a message its sender
-    # addressed to somebody by name.
-    asks = bool(last.get("toId")) or any(mark in _said(last) for mark in ("?", "？", "؟", "¿"))
+    # A question mark, in any script that has one.
+    # NOT «it was addressed to somebody»: a direct message always is, so a
+    # closing «thanks!» sent by name was still waiting for its answer (R8C-9).
+    asks = any(mark in _said(last) for mark in ("?", "？", "؟", "¿"))
     if (owed and owed != last["fromId"] and asks and at is not None
             and now - at >= unanswered_after):
         found.append(Stall(thread, UNANSWERED, tuple(sorted({last["fromId"], owed})),
@@ -230,5 +240,5 @@ def scan(thread: str, messages: Iterable[dict[str, Any]], *, now: float,
 
 
 __all__ = ["ACK_LOOP", "ACK_LOOPING", "ACK_MAX", "CONDITIONS", "EXCHANGES", "EXCHANGE_LIMIT",
-           "POINTERS", "REMEMBER", "REPEATED", "Stall", "TEXT_MAX", "UNANSWERED", "UNANSWERED_AFTER",
+           "OLDER_TEXT_MAX", "POINTERS", "REMEMBER", "REPEATED", "Stall", "TEXT_MAX", "UNANSWERED", "UNANSWERED_AFTER",
            "WINDOW", "pointers", "scan"]

@@ -86,7 +86,7 @@ def _review_interval(value):
         raise ValueError('expected 0 (off) or a number of seconds from 15 through 900')
     try:
         number = float(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):      # a 400-digit integer overflows
         raise ValueError('expected 0 (off) or a number of seconds from 15 through 900') from None
     if not math.isfinite(number) or not (number == 0 or 15 <= number <= 900):
         raise ValueError('expected 0 (off) or a number of seconds from 15 through 900')

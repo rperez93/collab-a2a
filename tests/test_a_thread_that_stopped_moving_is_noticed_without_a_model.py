@@ -84,6 +84,10 @@ def test_a_question_left_waiting_is_noticed_only_after_the_time_and_only_for_one
     # …unless the message itself says whom it is for.
     crowd[-1]["toId"] = "c"
     assert _conditions(crowd, now=99999.0)[debate.UNANSWERED].waiting_for == "c"
+    # Being addressed is not asking: a direct message always names somebody,
+    # and a closing «thanks!» sent by name waits for nothing (review R8C-9).
+    crowd[-1]["text"] = "thanks, that settles it"
+    assert debate.UNANSWERED not in _conditions(crowd, now=99999.0)
 
 
 def test_an_acknowledgement_loop_is_four_short_replies_and_not_two():
@@ -143,6 +147,19 @@ def test_a_flooded_thread_costs_a_bounded_scan():
     spent = time.process_time() - began
     assert {stall.condition for stall in found} == {debate.EXCHANGES}
     assert spent < 0.3, f"{spent * 1000:.0f} ms"
+
+
+def test_a_flood_of_long_messages_with_pointers_stays_cheap():
+    """Review R8C-9: 6,000 messages of 2,000 characters, 2,000 of them read in
+    full for pointers, cost 0.49 s of CPU a scan – each such thread, at every
+    pass. Only the newest 200 are read to their bound; the older ones to 256
+    characters. Measured after: see the assertion's figure."""
+    flood = [{"fromId": "a" if n % 2 else "b", "seq": n + 1, "ts": 1000.0 + n,
+              "text": ("word " * 380) + f"see tr_{n % 7}"} for n in range(6000)]
+    began = time.process_time()
+    debate.scan("t1", flood, now=1000.0 + 6000 + 10)
+    spent = time.process_time() - began
+    assert spent < 0.15, f"{spent * 1000:.0f} ms"
 
 
 def test_a_thread_that_simply_ended_is_not_waiting_for_anybody():
