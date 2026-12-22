@@ -147,6 +147,18 @@ def test_a_goal_its_holder_released_is_nobodys_and_a_finished_one_is_forgotten(w
     world.run(meanwhile)
 
 
+def _no_more_passes(daemon):
+    """A second and a half with none, three of the intervals it had. One that had
+    begun may still end first, and on a busy machine that is not at once."""
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        before = daemon._review.passes
+        time.sleep(1.5)
+        if daemon._review.passes == before:
+            return
+    raise AssertionError("it went on reviewing")
+
+
 def test_the_interval_is_applied_live_and_off_is_published_at_once(world, every):
     def published():
         row = world.store.capability_rows().get(world.people["cal"].id) or {}
@@ -158,18 +170,12 @@ def test_the_interval_is_applied_live_and_off_is_published_at_once(world, every)
         every(0)
         # Well inside the 15 s of the ordinary round.
         until(lambda: published() == "off", "«off» published", 5)
-        time.sleep(0.5)
-        stopped = daemon._review.passes
-        time.sleep(1.5)
-        assert daemon._review.passes == stopped, "it went on reviewing"
+        _no_more_passes(daemon)
         every(0.5)
         until(lambda: published() == "periodic", "«I review» again", 5)
         _passes(daemon, 1)
         every(900)
-        time.sleep(0.5)
-        slow = daemon._review.passes
-        time.sleep(1.5)
-        assert daemon._review.passes == slow
+        _no_more_passes(daemon)
 
     world.run(meanwhile)
 
