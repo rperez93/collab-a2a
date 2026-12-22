@@ -188,7 +188,10 @@ def _with_status(error: HubError, response: Any) -> HubError:
 #: Without it four pages read side by side were a failure for a person to repeat
 #: (review R10P-4). A longer wait, or none named, is a limit on how often one may
 #: ask, and nobody is kept waiting for that.
-ASKED_AGAIN, SHORT_WAIT = 2, 5
+#: And only while the whole of it, from the first question, is within `ASKING`
+#: seconds: a hub that took 4 s to say «in 5 s» each time held a command for 22
+#: (review R10Q-5).
+ASKED_AGAIN, SHORT_WAIT, ASKING = 2, 5, 8.0
 
 
 def _ask_again_in(method: str, response: Any, tried: int) -> int:
@@ -376,7 +379,7 @@ class HubClient:
     def _request(self, method: str, path: str, **kw: Any) -> Any:
         import httpx
 
-        headers, tried = kw.pop("headers", None), 0
+        headers, tried, began = kw.pop("headers", None), 0, time.monotonic()
         while True:
             try:
                 r = self._client.request(
@@ -384,7 +387,8 @@ class HubClient:
                 )
             except httpx.HTTPError as exc:
                 raise HubError(f"cannot reach the hub at {self.base_url}: {exc}") from exc
-            if not (wait := _ask_again_in(method, r, tried)):
+            wait = _ask_again_in(method, r, tried)
+            if not wait or time.monotonic() - began + wait > ASKING:
                 break
             tried += 1
             time.sleep(wait)

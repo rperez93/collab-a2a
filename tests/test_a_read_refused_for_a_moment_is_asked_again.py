@@ -33,7 +33,7 @@ def hub(monkeypatch):
             clock[0] += seconds
     monkeypatch.setattr(hub_client, "time", Clock)
 
-    def made(*answers):
+    def made(*answers, takes=0.0):
         asked = []
 
         def says(request):
@@ -41,6 +41,7 @@ def hub(monkeypatch):
                 return httpx.Response(200, stream=httpx.ByteStream(json.dumps(advertisement()).encode()))
             status, headers = answers[min(len(asked), len(answers) - 1)]
             asked.append(request.method)
+            clock[0] += takes
             return httpx.Response(status, headers=headers, stream=httpx.ByteStream(b'{"detail": "not now"}'))
         client = HubClient("http://127.0.0.1:40404", "t")
         client._client = httpx.Client(transport=httpx.MockTransport(says))
@@ -78,6 +79,15 @@ def test_nobody_is_kept_waiting_for_anything_else(hub, read, answer):
     with pytest.raises(HubError):
         read(client)
     assert len(asked) == 1 and hub.waited == []
+
+
+@pytest.mark.parametrize("read", READS.values(), ids=READS)
+def test_a_hub_slow_to_say_not_now_does_not_hold_a_command(hub, read):
+    """Review R10Q-5: 4 s to answer «in 5 s», three times, was 22 s."""
+    client, asked = hub((429, {"Retry-After": "5"}), takes=4.0)
+    with pytest.raises(HubError, match="not now"):
+        read(client)
+    assert sum(hub.waited) + 4 * len(asked) <= 15, (hub.waited, asked)
 
 
 def test_a_write_is_never_sent_again(hub):
