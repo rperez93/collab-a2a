@@ -179,6 +179,39 @@ def _saved() -> list[SessionProfile]:
         return []
 
 
+def _folders() -> list[Path]:
+    from ..config import session_dir
+    try:
+        return sorted(p for p in session_dir("probe").parent.iterdir() if p.is_dir() and not p.is_symlink())
+    except OSError:
+        return []
+
+
+def _make_whole(where: Path) -> None:
+    """Finish what a join that was killed left half done: one membership in two folders, its history and its queue in
+    the one that has no profile (R20b-6). THE PROFILE IS MOVED LAST, both ways, so the folder without one holds the
+    beginning of what belongs to the other.
+
+    ONLY WHERE NO NAME IS IN BOTH. Every membership has a `working-path.json` from its first save, so two that share
+    nothing are halves of one, and two that share anything are two, which are left as they are."""
+    def names(folder: Path) -> set[str]:
+        return {p.name for p in folder.iterdir() if not _is_kept(p)}
+    with contextlib.suppress(OSError):
+        here = names(where)
+        for kept in _kept_in(where):
+            if not (there := names(kept)) and not any(kept.iterdir()):
+                kept.rmdir()                                    # killed before the first of them
+                continue
+            if here & there or "profile.json" not in here | there or not here or not there:
+                continue
+            if "profile.json" in here:                          # killed on the way out: put back what had gone
+                _move_all(kept, where)
+                kept.rmdir()
+            else:                                               # killed on the way back in
+                _move_all(where, kept)
+            return
+
+
 def _kept_in(where: Path) -> list[Path]:
     """The memberships kept beside in a session's folder, the newest first; none where it cannot be read."""
     try:
@@ -243,10 +276,10 @@ def _kept_token(base: str, session_id: str, name: str) -> tuple[str, Path | None
     here = _place(base)
     if here is None:
         return "", None
-    for profile in _saved():
-        for kept in _kept_in(profile.dir):
+    for where in _folders():                    # with or without a present membership: it may be gone, by hand or half way
+        for kept in _kept_in(where):
             one = SessionProfile.load_from(kept)
-            if (one is None or one.session_id != profile.session_id or not one.token or one.name != name or one.is_host
+            if (one is None or one.session_id != where.name or not one.token or one.name != name or one.is_host
                     or session_id not in ("", one.session_id)):
                 continue
             place = SimpleNamespace(dir=kept, session_id=one.session_id, url=one.url)      # its record is in there
@@ -384,6 +417,10 @@ def _keep_beside(base: str, session: str, back: Path | None = None, seq: Any = N
     from .daemon_files import watchers
     where = session_dir(session)
     profile = _elsewhere(base, session) or (_at(where) if back is not None else None)
+    if profile is None and back is not None:
+        # NO PRESENT MEMBERSHIP to keep: its profile is gone. What is left of it goes aside all the same, or its
+        # history would be in the way of the one put back.
+        profile = SessionProfile(session, "an address that is not on record any more", "", "", "", home=str(where.parent.parent))
     if profile is None:
         return ""
     address, stopped = _recorded(profile)[0], _stopped(profile)
@@ -430,8 +467,11 @@ def _keep_beside(base: str, session: str, back: Path | None = None, seq: Any = N
         if not _still_to_send(old):
             shutil.rmtree(old, ignore_errors=True)
     if back is not None:
-        return (f"The membership kept in {back.name} was put back, with its history and what was not yet sent. The one saved "
-                f"from {address} was kept in {kept}" + ("; its listener was stopped" if stopped else "") + "." + woken)
+        put_back = f"The membership kept in {back.name} was put back, with its history and what was not yet sent."
+        if not any(kept.iterdir()):
+            kept.rmdir()                                    # there was none in its place
+            return put_back
+        return (f"{put_back} The one saved from {address} was kept in {kept}" + ("; its listener was stopped" if stopped else "") + "." + woken)
     waiting = f"{unsent} message{'' if unsent == 1 else 's'} not yet sent, " if unsent else ""
     return (f"The membership you had in this session, saved from {address}, was kept in {kept} (the newest {KEPT} are, and any with unsent messages), with {waiting}its history "
             "and its worker's settings" + ("; its listener was stopped" if stopped else "")
@@ -499,6 +539,8 @@ def join_session(
     wanted = resolve_name(name)
 
     claimed, back = (hinted or {}).get("session_id", ""), None
+    for folder in _folders():
+        _make_whole(folder)
     if not (resume := _resume_token(base, claimed, wanted)):
         resume, back = _kept_token(base, claimed, wanted)
         if back is not None and (present := _at(back.parent)) is not None:

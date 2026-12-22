@@ -591,3 +591,50 @@ def test_a_kept_membership_with_a_message_still_to_send_is_not_pruned(home, stra
     tokens = {json.loads((p / "profile.json").read_text())["token"] for p in old.dir.glob("before-*")}
     assert tokens == {"tok-0", *(f"tok-{n}" for n in range(3, onboard.KEPT + 3))}
     assert f"the newest {onboard.KEPT} are, and any with unsent messages" in said
+
+
+def test_a_kept_membership_is_found_when_the_present_ones_profile_is_gone(home, stranger):
+    """Deleted by hand, as anybody would the mistaken one: its own link was then refused its name (R20b-5)."""
+    present, kept = _kept_one(home, stranger.url, history="of ann")
+    (present.dir / "profile.json").unlink()
+    (present.dir / "history").write_text("of the mistaken one")
+    stranger.health = stranger.join = MINE
+    _, _, status = _join(stranger)
+    assert "was put back" in status["join_notice"] and (present.dir / "history").read_text() == "of ann"
+    (aside,) = present.dir.glob("before-*")
+    assert (aside / "history").read_text() == "of the mistaken one"
+
+
+FILES = ("inbox.db", "routes.json", "worker.db", "working-path.json", "profile.json")
+
+
+@pytest.mark.parametrize("moved", range(len(FILES) + 1))
+@pytest.mark.parametrize("way", ["out", "back"])
+def test_a_join_killed_half_way_leaves_one_membership_and_not_two_halves(home, stranger, way, moved):
+    """Its own link brought it back without its history and its queue, which lay in a folder without a profile
+    (R20b-6). At each file of the way: the profile is the last to go."""
+    old = _member(stranger.url)
+    (old.dir / "inbox.db").write_text("history")
+    from collab.worker import Store as Worker
+    Worker(old.dir).stay_off()
+    kept = old.dir / "before-20261222-120000"
+    kept.mkdir()
+    source, to = (old.dir, kept) if way == "out" else (kept, old.dir)
+    if way == "back":
+        for one in FILES:
+            (old.dir / one).replace(kept / one)
+    for one in FILES[:moved]:
+        (source / one).replace(to / one)
+    stranger.health = stranger.join = MINE
+    _join(stranger)
+    assert (old.dir / "inbox.db").read_text() == "history" and SessionProfile.load(MINE).token == "theirs"
+    assert not list(old.dir.glob("before-*"))
+
+
+def test_two_memberships_are_not_taken_for_halves_of_one(home, stranger):
+    present, kept = _kept_one(home, "https://old.example", history="of ann")
+    (kept / "working-path.json").write_text('""')
+    (kept / "profile.json").unlink()
+    before = _tree(present.dir)
+    onboard._make_whole(present.dir)
+    assert _tree(present.dir) == before
