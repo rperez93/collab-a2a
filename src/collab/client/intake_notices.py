@@ -159,6 +159,17 @@ def _voice(profile: Any, requester: Any, intake_id: str) -> tuple[Any, str]:
     return speaker, who_speaks.voice(speaker.name) if who_speaks.request(speaker, intake_id, profile) else ""
 
 
+def _unsent(profile: Any, op_id: Any) -> bool:
+    """May this operation still be on its way to the hub, as this machine's outbox has it?"""
+    import sqlite3
+    from .operations import Outbox
+    try:
+        row = Outbox(profile.dir).get(str(op_id or ""))
+    except (OSError, sqlite3.Error):
+        return True                         # busy: asked again at the next pass
+    return row is not None and row["state"] not in ("recorded", "refused", "expired", "withdrawn")
+
+
 def pass_once(profile: Any, hub: Any, names: dict[str, str], *,
               deadline: float | None = None) -> list[tuple[str, str, str]]:
     """(intake_id, key, line) for everything due now. Blocking: run on a
@@ -201,9 +212,14 @@ def pass_once(profile: Any, hub: Any, names: dict[str, str], *,
         if state == "committed" and (f"ready:{local.get('revision')}" in notified
                                      or "requester" not in set(local.get("roles") or [])):
             continue                        # nothing left to show from it
+        # OURS AND NOT YET THERE. Asked BEFORE the hub is: recorded in between, it would be taken for one that is gone, and
+        # the same command typed again after a lost answer would make a second request of it.
+        on_its_way = state == "queued" and _unsent(profile, local.get("op_id"))
         try:
             row = hub.intake(intake_id)
         except HubError as exc:
+            if on_its_way:
+                continue
             if isinstance(exc, OpRefused) and exc.status == 404 and exc.code == "unknown_intake":
                 # NO LONGER OURS TO READ: the net stops asking (review C6). On
                 # the hub's status AND its code, never the error's text: that

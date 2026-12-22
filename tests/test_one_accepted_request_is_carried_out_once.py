@@ -87,6 +87,44 @@ def test_with_every_answer_of_the_hub_lost_once_and_every_command_typed_again(te
     assert executions(team) == {("hal", goal, "1"): 1} and len(team.rows("SELECT id FROM intakes")) == 1
 
 
+def test_a_request_on_its_way_is_not_called_gone_by_the_listener_that_looks_for_it(team, monkeypatch):  # noqa: F811
+    """Written down here before it is at the hub. The listener's pass asked for it in between, heard «unknown» and put it
+    down as gone; the answer was lost, and the same command typed again made a second request."""
+    from collab.client import intake_notices
+    ann, real, passes = team.profiles["ann"], HubClient.submit_op, []
+
+    def submit(self, op):
+        if op["kind"] == "intake.create" and not passes:
+            passes.append(intake_notices.pass_once(ann, self, {}))
+            real(self, op)
+            raise HubError("the answer is lost")
+        return real(self, op)
+    monkeypatch.setattr(HubClient, "submit_op", submit)
+    with pytest.raises(intake.IntakeError) as told:
+        intake.create(ann, "the q3 report", to=team.people["hal"].id)
+    team.clock.ahead += 70
+    again = intake.create(ann, "the q3 report", to=team.people["hal"].id)
+    assert passes and again["id"] in str(told.value)
+    assert team.rows("SELECT id FROM intakes") == [(again["id"],)]
+
+
+@pytest.mark.parametrize("ended", ["refused", "expired", "withdrawn"])
+def test_a_request_that_never_got_there_is_not_asked_for_for_ever(team, monkeypatch, ended):  # noqa: F811
+    from collab.client import intake_notices, operations
+    ann = team.profiles["ann"]
+    monkeypatch.setattr(HubClient, "submit_op", lambda self, op: (_ for _ in ()).throw(HubError("no answer")))
+    with pytest.raises(intake.IntakeError):
+        intake.create(ann, "the q3 report")
+    [(made, row)] = intake.known(ann).items()
+    found = operations.Outbox.get
+    with HubClient(ann.url, ann.token) as hub:
+        intake_notices.pass_once(ann, hub, {})
+        assert intake.known(ann)[made]["state"] == "queued"
+        monkeypatch.setattr(operations.Outbox, "get", lambda self, op_id: {**found(self, op_id), "state": ended} if op_id == row["op_id"] else found(self, op_id))
+        intake_notices.pass_once(ann, hub, {})
+    assert intake.known(ann)[made]["state"] == "gone"
+
+
 def test_offered_to_two_orchestrators_who_both_go_for_it(team):  # noqa: F811
     """A request to the team. Both claim it, both settle it, both commit it for themselves, at once."""
     def life(daemons):
