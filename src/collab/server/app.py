@@ -243,6 +243,9 @@ async def _join_body(request: Request) -> dict[str, Any]:
         if size > JOIN_BYTES:
             raise too_large
         body = json.loads(raw)
+        # HALF A CHARACTER, written as an escape, is JSON and no text: it was a 500
+        # wherever it was first looked up (review R11b-2). It fails here, as a ValueError.
+        json.dumps(body, ensure_ascii=False).encode()
     except TimeoutError:
         raise HTTPException(status_code=408, detail="the join did not arrive in time", headers=over) from None
     except ClientDisconnect:
