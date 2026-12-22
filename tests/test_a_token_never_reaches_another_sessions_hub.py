@@ -519,17 +519,52 @@ def test_a_strangers_hub_that_claims_our_sessions_id_is_not_given_its_token(tmp_
 
 
 def test_the_address_is_compared_as_what_is_connected_to():
-    from collab.client.onboard import _origin
-    assert _origin("HTTP://Example.TEST/") == _origin("http://example.test:80/a/x?y#z")
-    assert _origin("https://example.test") == _origin("https://example.test:443/")
-    assert _origin("http://example.test") != _origin("https://example.test")
-    assert _origin("http://127.0.0.1:8001") != _origin("http://127.0.0.1:8002")
-    assert _origin("http://a.test:notaport/") == ("http", "a.test", 80, "")
-    assert _origin("") != _origin("http://127.0.0.1:1")
-    # Behind one shared proxy, two sessions are two places.
-    assert _origin("https://h.test/s/s_one") != _origin("https://h.test/s/s_two")
-    assert _origin("https://h.test/s/s_one/ext/collab/v1/join") == _origin("https://h.test/s/s_one")
-    assert _origin("https://h.test/other/path") == _origin("https://h.test")
+    from collab.client.onboard import _place
+    assert _place("HTTP://Example.TEST/") == _place("http://example.test:80") == ("http", "example.test", 80, "")
+    assert _place("https://example.test/a/") == _place("https://example.test:443/a")
+    assert _place("http://[::1]:80/a") == ("http", "::1", 80, "/a")
+    # Every one of these is a place of its own: behind one name, each path may be somebody else's (R15-1).
+    apart = ["http://example.test", "https://example.test", "https://example.test:8443", "http://127.0.0.1:8001",
+             "http://127.0.0.1:8002", "https://h.test", "https://h.test/evil", "https://h.test/teamA", "https://h.test/teama",
+             "https://h.test/hubs/a", "https://h.test/hubs/b", "https://h.test/s/s_one", "https://h.test/s/s_two",
+             "https://h.test/s/s_one/a", "https://h.test/s/s_one/b"]
+    assert len({_place(one) for one in apart}) == len(apart)
+
+
+@pytest.mark.parametrize("url", [
+    "", "//h.test", "h.test", "ftp://h.test", "http://a.test:notaport/", "https://h.test:8443 ", " https://h.test", "https://h.test\t",
+    "https://me@h.test", "https://h.test?x", "https://h.test/a?b", "https://h.test/a#b", "https://h.test\\evil",
+    "https://h.test/s/real/../evil", "https://h.test/s/real/..", "https://h.test/x/../s/evil", "https://h.test/../s/evil",
+    "https://h.test/s/./evil", "https://h.test//s/evil", "https://h.test/%73/evil", "https://h.test/s/real/%2e%2e/evil",
+    "https://h.test/a;b", "https://h.test/\u00e4", None])
+def test_an_address_that_is_not_plainly_one_place_is_none(url):
+    """Two that read it would not agree where it leads. None is equal to no recorded address, nor to another None."""
+    from collab.client.onboard import _place
+    assert _place(url) is None
+
+
+@pytest.mark.parametrize("recorded, link", [("https://h.test/teamA", "https://h.test/teamB"), ("https://h.test", "https://h.test/evil"),
+                                            ("https://h.test/s/a/../b", "https://h.test/s/a/../b")])
+def test_a_neighbour_behind_one_name_is_not_the_address_we_had(tmp_path, monkeypatch, recorded, link):
+    """By the addresses on record the token went there without even a proof being asked for."""
+    from collab.client import onboard
+    _guest(tmp_path, monkeypatch, recorded)
+
+    class Client:
+        base_url = link
+
+        def check_host(self):
+            pass
+
+        def _ask_host(self):
+            return type("Nothing", (), {"named": "", "term": None})
+
+        def host_session(self, known):
+            return MINE
+    assert onboard._resume_proof(Client(), "ann") == ""
+    if ".." not in recorded:
+        Client.base_url = recorded
+        assert onboard._resume_proof(Client(), "ann") != ""
 
 
 def test_a_guest_comes_back_by_its_own_link_after_its_address_was_rewritten(tmp_path, old_port, monkeypatch):

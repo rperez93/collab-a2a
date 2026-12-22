@@ -229,6 +229,13 @@ def test_an_older_member_reads_the_answer_as_before():
 @pytest.mark.parametrize("ours, signed, same", [
     ("https://New.Example/", "https://new.example", True), ("https://new.example:443", "https://new.example", True),
     ("https://new.example/s/s_one", "https://new.example/s/s_two", False),
+    ("https://new.example/teamA/", "https://new.example/teamA", True), ("https://new.example/teamB", "https://new.example/teamA", False),
+    ("https://new.example/hubs/b", "https://new.example/hubs/a", False), ("https://new.example/evil", "https://new.example", False),
+    ("https://new.example", "https://new.example/teamA", False),
+    ("https://new.example/s/real/b", "https://new.example/s/real/a", False),
+    ("https://new.example/s/real/../evil", "https://new.example/s/real", False),
+    ("https://new.example/x/../s/evil", "https://new.example", False), ("https://new.example/%73/evil", "https://new.example", False),
+    ("https://new.example:8443 ", "https://new.example", False),
     ("https://new.example:8443", "https://new.example", False), ("https://new.example.evil.test", "https://new.example", False),
     ("https://new.example@evil.test", "https://new.example", False)])
 def test_the_address_is_compared_and_not_its_spelling(monkeypatch, tmp_path, ours, signed, same):

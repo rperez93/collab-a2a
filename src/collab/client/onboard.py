@@ -130,23 +130,32 @@ def ensure_daemon(profile: SessionProfile, *, wait: bool = True,
     return wait_until_live(profile) if wait else read_status(profile)
 
 
-def _origin(url: str) -> tuple[str, str, int | None, str]:
-    """An address as the place a connection is made to: scheme, host, port –
-    and, behind a shared proxy, WHICH session's path. `https://h/s/a` and
-    `https://h/s/b` are two hubs on one host; compared without the path, the
-    hub of another session there that claimed our id would have been «the
-    same address» (review R8C-1)."""
-    from urllib.parse import urlsplit
-    parts = urlsplit(url if "://" in url else "//" + url)
+def _place(url: str) -> tuple[str, str, int, str] | None:
+    """An address as the place a request is sent to: scheme, host, port and THE WHOLE PATH; None for one that is not
+    plainly one place.
+
+    A host may serve many hubs, one under each path, and which paths those are is not ours to know. Only `/s/ID` was
+    told apart, so behind one name another tenant's address was «the same», and a member's token went to it with a
+    signature made for its neighbour (review R15-1; before that R8C-1). READ BY THE CLIENT THAT SENDS IT, `httpx`,
+    because two readers differ: a port with a space after it was none to `urlsplit`, and so 443. And a path that is
+    not sent as it is written, or that a proxy may read otherwise – `..`, `//`, a percent sign, `;` – is no place,
+    whichever side has it: nobody's own link needs one, and then the token is only not sent."""
+    import re
+
+    import httpx
     try:
-        port = parts.port
-    except ValueError:
-        port = None
-    if port is None:
-        port = {"http": 80, "https": 443}.get(parts.scheme.lower())
-    pieces = [piece for piece in parts.path.split("/") if piece]
-    behind = "/".join(pieces[:2]) if len(pieces) >= 2 and pieces[0] == "s" else ""
-    return parts.scheme.lower(), (parts.hostname or "").lower(), port, behind
+        read = httpx.URL(url)
+        scheme, host, path = read.scheme, read.raw_host.decode("ascii").lower(), read.raw_path.decode("ascii")
+        port = read.port or {"http": 80, "https": 443}[scheme]
+    except (httpx.InvalidURL, KeyError, TypeError, ValueError):
+        return None
+    path = path.rstrip("/")
+    if (read.userinfo or read.query or read.fragment or not re.fullmatch(r"[a-z0-9._:-]+", host)
+            or not re.fullmatch(r"(/[A-Za-z0-9._~-]+)*", path)):
+        return None
+    if re.search(r"[\x00-\x20\x7f]|/\.{1,2}(/|$)", url):
+        return None                             # asked of what was WRITTEN: httpx has already taken `..` away
+    return scheme, host, port, path
 
 
 def _resume_tokens(name: str) -> dict[str, tuple[str, tuple[str, ...]]]:
@@ -214,10 +223,10 @@ def _resume_proof(client: HubClient, name: str) -> str:
     """
     from . import host_term
     from ..config import session_dir
-    here = _origin(getattr(client, "base_url", "") or "")
+    here = _place(getattr(client, "base_url", "") or "")
     mine = _resume_tokens(name)
     saved = {session: token for session, (token, addresses) in mine.items()
-             if any(_origin(address) == here for address in addresses)}
+             if here is not None and any(_place(address) == here for address in addresses)}
     if not saved:
         return _proof_elsewhere(client, {session: token for session, (token, _) in mine.items()})
     client.check_host()
@@ -254,7 +263,8 @@ def _proof_elsewhere(client: HubClient, mine: dict[str, str]) -> str:
     from .. import succession
     from ..config import session_dir
     here = getattr(client, "base_url", "") or ""
-    if not mine or not succession.nameable(here):
+    place = _place(here)
+    if not mine or place is None or not succession.nameable(here):
         return ""
     client.check_host()
     proof = client._ask_host()
@@ -262,7 +272,7 @@ def _proof_elsewhere(client: HubClient, mine: dict[str, str]) -> str:
         return ""
     known = host_term.known(session_dir(proof.named))
     at = proof.question.addresses(proof.said, proof.named, proof.term, known)
-    return mine[proof.named] if any(_origin(address) == _origin(here) for address in at) else ""
+    return mine[proof.named] if any(_place(address) == place for address in at) else ""
 
 
 def receive_connection_goal(profile, result):
