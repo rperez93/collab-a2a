@@ -5,6 +5,7 @@ figure nobody reported is «?», never 0; a quota carries its age.
 """
 from __future__ import annotations
 
+from ... import parties
 from . import Context, Line
 
 
@@ -103,7 +104,9 @@ def _rows(ctx: Context, roster: list[dict], height: int) -> list[Line]:
     if not roster:
         return [("no roster yet – the daemon has not written a snapshot", "dim")]
     compact = height < len(roster) * 2
-    reviews = {id(p): reviewed(p, ctx) for p in roster}
+    names = {p["id"]: str(p.get("name") or "?") for p in roster if isinstance(p.get("id"), str)}
+    #: Beside who reviews it, whose machine an agent came in from (S2.6): it is that member's.
+    reviews = {id(p): " · ".join(filter(None, (parties.tag(p.get("launched"), names), reviewed(p, ctx)))) for p in roster}
     #: A row of its own for the reviewer where there is height for one each;
     #: at the end of the figures it is cut off at the panel's usual widths.
     apart = any(reviews.values()) and height >= len(roster) * 2 + sum(map(bool, reviews.values()))

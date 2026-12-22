@@ -2057,10 +2057,13 @@ def roster_rows(model: Model, width: int, *,
     me = model.profile.name
     known = model.roster_is_current()
     stale_for = model.snapshot_age()
-    names = {p["id"]: str(p.get("name") or "?") for p in model.participants() if isinstance(p.get("id"), str)}
+    from ..terminal_text import display_line
+    # A NAME IS CLEANED HERE. A hub refuses one with control or hidden characters on joining, but a
+    # row is drawn from whatever an older one, or a hostile one, sent: a line break in it broke the row.
+    names = {p["id"]: display_line(str(p.get("name") or "?")) for p in model.participants() if isinstance(p.get("id"), str)}
     for person in model.participants():
         online = person.get("connected") and known
-        name = person.get("name", "?")
+        name = display_line(str(person.get("name") or "?"))
         doing = person.get("activity") or {}
         # FILLED MEANS AT WORK, HOLLOW MEANS FREE — in the person's own colour
         # either way, because the dot's job in this pane is to say who, and its
@@ -2078,7 +2081,7 @@ def roster_rows(model: Model, width: int, *,
         tags = []
         if person.get("is_host"):
             tags.append("host")
-        if name == me:
+        if name == display_line(me):
             tags.append("you")
         elif peers.same_machine(person):
             tags.append("same machine")
