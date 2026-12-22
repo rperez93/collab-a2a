@@ -282,7 +282,12 @@ def cancel(profile: Any, intake_id: str, reason: str = "") -> dict[str, Any]:
     if reason:
         body["reason"] = reason
     outcome = _submitted(profile, build(profile, "intake.cancel", body))
-    remember(profile, intake_id, revision=ref["revision"], state="cancelled")
+    # WHO CANCELLED IT KNOWS. The line «was cancelled» is for the other party; kept as
+    # shown here, or this agent is woken for its own act at the next pass there is – after
+    # a restart, that may be a day later.
+    row = known(profile).get(intake_id, {})
+    remember(profile, intake_id, revision=ref["revision"], state="cancelled",
+             notified=sorted(set(row.get("notified") or []) | {"cancelled"}))
     return {**ref, "result": outcome.get("result")}
 
 
