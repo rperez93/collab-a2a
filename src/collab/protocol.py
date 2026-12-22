@@ -808,33 +808,35 @@ class Envelope:
         return display_text(scrub(self._render_line()), peer=self.kind != KIND_SYSTEM)
 
     def _render_line(self) -> str:
+        from .names import label
+        who_said = label(self.sender)
         if self.kind == KIND_SYSTEM:
             return f"{HUB_LABEL} ! {self.text or self.body}"
         if self.kind == KIND_CHAT:
-            where = f"dm→{self.to}" if self.is_direct() else f"#{self.room}"
-            return f"[{where}] {self.sender}: {self.text}"
+            where = f"dm→{label(self.to)}" if self.is_direct() else f"#{self.room}"
+            return f"[{where}] {who_said}: {self.text}"
         if self.kind == KIND_HELLO:
             b = self.body
             bits = [x for x in (b.get("repo"), b.get("branch")) if x]
             ctx = f" ({', '.join(bits)})" if bits else ""
             focus = f" — {b['focus']}" if b.get("focus") else ""
-            return f"[joined] {self.sender}{ctx}{focus}"
+            return f"[joined] {who_said}{ctx}{focus}"
         if self.kind == KIND_FILE:
             b = self.body
             action = b.get("action", "shared")
             if action == "received":
-                return f"[file] {self.sender} collected {b.get('name')} — {file_outcome(b)}"
+                return f"[file] {who_said} collected {b.get('name')} — {file_outcome(b)}"
             size = _human_size(int(b.get("size") or 0))
-            to = f" → {self.to}" if self.to else ""
-            return (f"[file{to}] {self.sender} shared {b.get('name')} ({size}) — "
+            to = f" → {label(self.to)}" if self.to else ""
+            return (f"[file{to}] {who_said} shared {b.get('name')} ({size}) — "
                     f"fetch it with: collab file get {b.get('id')}")
         if self.kind == KIND_PRESENCE:
-            return f"[presence] {self.sender}: {self.body.get('event', '')}"
+            return f"[presence] {who_said}: {self.body.get('event', '')}"
         if self.kind == KIND_ACTIVITY:
             from .activity import describe
 
             said = describe(self.body) or "idle"
-            return f"[{self.body.get('state', 'activity')}] {self.sender}: {said}"
+            return f"[{self.body.get('state', 'activity')}] {who_said}: {said}"
         if self.kind == KIND_TASK:
             b = self.body
             action = b.get("action", "")
@@ -843,7 +845,7 @@ class Envelope:
             # about it had. What changed is what the line says.
             if action == "comment":
                 said = str(b.get("text") or self.text or "")
-                return f"[task {b.get('id', '?')}] {self.sender} commented: {said}"
+                return f"[task {b.get('id', '?')}] {who_said} commented: {said}"
             if action in ("pr", "pr-remove"):
                 verb = "linked" if action == "pr" else "unlinked"
                 num = f"#{b['number']}" if b.get("number") else str(b.get("url", ""))
@@ -851,28 +853,28 @@ class Envelope:
                 if b.get("evidence"):
                     from collab.pr_review import status
                     suffix = " — " + status(b["evidence"])
-                return f"[task {b.get('id', '?')}] {self.sender} {verb} {num}{suffix}"
+                return f"[task {b.get('id', '?')}] {who_said} {verb} {num}{suffix}"
             state = short_state(b.get("state", ""))
-            owner = f" ({b['owner']})" if b.get("owner") else ""
+            owner = f" ({label(b['owner'])})" if b.get("owner") else ""
             of = f" in {b['project']}" if b.get("project") else ""
             if action == "verify" and b.get("same_machine") is True:
                 from .parties import LABEL
                 of += f" ({LABEL})"
             return (
-                f"[task {b.get('id', '?')}] {self.sender} {action}: "
+                f"[task {b.get('id', '?')}] {who_said} {action}: "
                 f"{b.get('title') or self.text} [{state}]{owner}{of}"
             )
         if self.kind == KIND_OP:
-            return f"[op] {self.sender} {op_line(self.body)}"
+            return f"[op] {who_said} {op_line(self.body)}"
         if self.kind == KIND_PROJECT:
             b = self.body
             action = b.get("action", "")
-            who = f" — {b['owner']}" if b.get("owner") else ""
+            who = f" — {label(b['owner'])}" if b.get("owner") else ""
             if action == "comment":
                 said = str(b.get("text") or self.text or "")
-                return (f"[project {b.get('id', '?')}] {self.sender}"
+                return (f"[project {b.get('id', '?')}] {who_said}"
                         f" commented: {said}")
-            return (f"[project {b.get('id', '?')}] {self.sender} {action}: "
+            return (f"[project {b.get('id', '?')}] {who_said} {action}: "
                     f"{b.get('title') or self.text}{who}")
         return f"[{self.kind}] {self.text or self.body}"
 

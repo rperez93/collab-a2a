@@ -52,9 +52,8 @@ def _quoted(text: Any) -> str:
 
 
 def _name(names: dict[str, str], participant_id: Any) -> str:
-    from ..protocol import scrub
-    name = names.get(str(participant_id or ""), "") or "somebody"
-    return " ".join(scrub(name).split())[:64] or "somebody"
+    from ..names import quoted
+    return quoted(names.get(str(participant_id or ""), ""))
 
 
 def due(row: dict[str, Any], me: str, notified: set[str],

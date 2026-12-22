@@ -1280,7 +1280,8 @@ def brief_line(row: dict[str, Any], issuer_name: str, voice: str = "", asked: st
     from .intake_notices import safe_id
     brief = json.loads(row["brief"])
     checks = "; ".join(quoted(c, CHECK_MAX) for c in brief.get("acceptance") or []) or "none given"
-    who = " ".join(scrub(issuer_name or "somebody").split())[:64] or "somebody"
+    from ..names import quoted as named
+    who = named(issuer_name)
     intake = safe_id(json.loads(row["intake"]).get("id", ""))
     # ITS HOLDER MAY BE AT WORK ON THE LAST ONE, and nothing else says that this is the same
     # goal, changed. Given on as it was, it is no change.

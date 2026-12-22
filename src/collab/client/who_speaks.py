@@ -203,10 +203,11 @@ def asked_by(speaker: Speaker, intake_id: str) -> str | None:
 
 
 def voice(name: str) -> str:
-    """«your user through their orchestrator ann»: the one way it is said."""
-    from ..protocol import scrub
-    said = " ".join(scrub(name or "").split())[:64]
-    return "your user through their orchestrator" + (f" {said}" if said else "")
+    """«your user through their orchestrator "ann"»: the one way it is said, and the one place its name comes from.
+    THE WORDS «your user» ARE COLLAB'S OWN: a name stands in quotation marks here as in every line, so that nobody
+    can be called into this voice (`names.quoted`)."""
+    from ..names import quoted
+    return "your user through their orchestrator" + (f" {quoted(name)}" if (name or "").strip() else "")
 
 
 __all__ = ["Speaker", "answer", "asked_by", "brief", "goal", "orchestrator", "rejection", "request", "voice"]

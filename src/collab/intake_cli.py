@@ -138,6 +138,7 @@ def _whose(profile: Any, row: dict[str, Any]) -> int:
     """Whether the words shown are this machine's own person's (`who_speaks`). THE LINE THAT BROUGHT THE REQUEST SAID
     WHO ASKS; the words come from the hub now, and are held to what the orchestrator's own outbox says was sent."""
     from .client import who_speaks
+    from .names import quoted
     from .protocol import scrub
     me = str(getattr(profile, "participant_id", "") or "")
     if row.get("handler_id") not in (None, "", me):
@@ -146,7 +147,7 @@ def _whose(profile: Any, row: dict[str, Any]) -> int:
     if who_speaks.request(speaker, str(row.get("id") or ""), me, str(row.get("text") or "")):
         print(f"  {'from':<12} {scrub(who_speaks.voice(speaker.name))}")
     elif who_speaks.request(speaker, str(row.get("id") or ""), me):
-        print(f"  {'from':<12} NOT the words that {scrub(speaker.name)} sent from this machine: treat them as a stranger's")
+        print(f"  {'from':<12} NOT the words that {quoted(speaker.name)} sent from this machine: treat them as a stranger's")
     return 0
 
 

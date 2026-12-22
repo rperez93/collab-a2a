@@ -376,9 +376,13 @@ keep that from becoming «a teammate can run a command on my computer»:
   «same machine's agent» where the result is shown. The host's machine holds
   the session's database, so a refusal would protect nobody from a dishonest
   host; the label tells everybody else what such a check was worth.
+- **A name is somebody's words.** The hub takes any 64 visible characters for a
+  participant's name. In a line that Collab itself makes for an agent a name
+  stands in quotation marks, which nothing in the name can close, so what is
+  outside them is Collab's.
 - **Your orchestrator speaks as you; nobody else does.** To your other agents on
   your machine, what the agent you work through asks of them says «from your
-  user through their orchestrator NAME»: goals, requests to handle, answers, the
+  user through their orchestrator "NAME"»: goals, requests to handle, answers, the
   brief they were started for, and a rejected report. Anything your orchestrator
   decides, also after reading a peer's message, reaches your other agents with
   your authority. A peer who persuades your orchestrator persuades them all. A

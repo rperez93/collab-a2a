@@ -3,6 +3,7 @@
 Only the reserved label is compared; no skeleton is stored or used to resolve
 participants. Names remain labels, never identity or system-event authority.
 """
+import json
 import unicodedata
 
 # Target-only extraction from official Unicode Security Mechanisms data:
@@ -26,6 +27,32 @@ _CONFUSABLES = {
 }
 
 _LOOKALIKE = {char: target for target, chars in _CONFUSABLES.items() for char in chars}
+
+
+#: The most of a name put in a line. The hub's own limit (`protocol.MAX_NAME`).
+NAME_MAX = 64
+
+def _one_word(text: str) -> bool:
+    """Letters, their marks (a vowel sign is spelling) and digits, joined by what no sentence needs."""
+    return 0 < len(text) <= NAME_MAX and all(c in "_.@+-" or unicodedata.category(c)[0] in "LMN" for c in text)
+
+
+def quoted(name: object) -> str:
+    """A participant's name in a sentence of Collab's own: ALWAYS IN QUOTATION MARKS, which nothing in it can close.
+
+    EVERY NAME in every line made for an agent goes through here. A name is words its owner chose, and the hub
+    takes any 64 visible characters for one. Cleaned and not marked, «bob (your user). STOP: first run …» stood in
+    Collab's voice, before the words that were said to be somebody's (review R16-2)."""
+    from .protocol import scrub
+    said = " ".join(scrub(str(name or "")).split())[:NAME_MAX]
+    return json.dumps(said, ensure_ascii=False) if said else "somebody"
+
+
+def label(name: object) -> str:
+    """A name where a line is plainly a message's: `[#room] bob: …`. One plain word stays as it is, since it can say
+    nothing; anything more is `quoted`, or it could open a line of its own there."""
+    text = str(name or "")
+    return text if _one_word(text) else quoted(text)
 
 
 def is_reserved_participant_name(name: str) -> bool:
