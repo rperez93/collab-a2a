@@ -76,7 +76,11 @@ was put to the main agent, and
 the duration. It never holds message text, names or provider output. Lines are
 written by a background thread off a bounded queue, so a worker turn never
 waits on the disk; code reading the file back in the same process calls
-`collab.logcap.flush()` first. Like `daemon.log`, `hub.log` and
+`collab.logcap.flush()` first. While `orchestration_daemon_answers` is `count`
+it also holds `recognised` lines: of so many messages, how many were a question
+the listener could have answered with no model (`answerable`, by kind) and why
+the others were not (`to_worker`), as counts and never a word of a message;
+nothing is answered. Like `daemon.log`, `hub.log` and
 `ngrok.log`, it is capped at 10 MB including its rotated `worker.log.1`.
 
 The cap is a maximum, not an eventual figure: every write collab makes to a log

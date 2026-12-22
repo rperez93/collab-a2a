@@ -18,6 +18,7 @@ from .. import activity, logcap, worker, worker_runtime
 from ..runtime_settings import get as setting
 from ..protocol import EXT_PREFIX
 from ..compatibility import request_headers
+from . import responder
 
 # A busy room can feed a worker forever. Keep turns separate from daemon beats
 # and cap model invocation frequency; a slow model never blocks SSE or health.
@@ -224,7 +225,27 @@ def provider_backoff(kind: str, said: float, base: float) -> float:
     return base
 
 
+def daemon_answers() -> str:
+    """`orchestration_daemon_answers`: off, count or on. A build whose registry
+    has no such setting is off."""
+    try:
+        mode = setting("orchestration_daemon_answers")
+    except KeyError:
+        return "off"
+    return mode if mode in ("count", "on") else "off"
+
+
+#: Read back for our last message to whoever sent an acknowledgement. A
+#: conversation is some tens of messages; past it, whether we had asked
+#: something is not known, and that is what the count then says.
+LOOK_BACK = 200
+
+
 class Conversation:
+    #: Class level: half the suite builds one with `__new__`.
+    #: sender id → when it was last answered, or would have been.
+    _answered: dict[str, list[float]] | None = None
+
     def __init__(self, daemon):
         self.daemon = daemon
         self.root = daemon.profile.dir
@@ -302,6 +323,7 @@ class Conversation:
             self.next_at = state.get("retry_at", 0.0)
             if not cfg or not cfg.get("enabled"):
                 return
+        self._recognise(store, state)
         if self.task is not None:
             if not self.task.done():
                 if self.delivery is not None and self.delivery.done():
@@ -350,6 +372,107 @@ class Conversation:
             self.task = asyncio.create_task(self._coalesced_turn(generation))
         else:
             self.task = asyncio.create_task(self.turn())
+
+    def _recognise(self, store, state) -> None:
+        """Count the messages a daemon could have answered with no model (R3.9).
+
+        NOTHING IS ANSWERED, HELD BACK OR CHANGED for the turn. How often such
+        questions come is not known, and answering them is switched on only by
+        what this writes: one `recognised` line in `worker.log` for each round
+        that found messages, with counts under the closed words of `responder` and nothing
+        anybody said. Until answering exists, `on` counts too.
+
+        BEFORE the wait and before a running turn is looked at, so a message is
+        judged as it arrives. By a marker of its own and not by the worker's
+        cursor: a turn reads its page later than this does, and takes messages
+        past the cursor that this has not seen.
+
+        ONCE EACH: the marker is stored before the line is written, so a crash
+        between the two loses a count and never repeats one. Never raises: a
+        count is not worth a turn.
+        """
+        try:
+            marker = state.get("recognised_to")
+            if daemon_answers() == "off":
+                if marker is not None:
+                    self._mark(store, state["generation"], marker, None)
+                return
+            last = self.daemon.inbox.last_seq()
+            if marker is None:
+                # FROM NOW ON. What waits already came before anybody counted.
+                self._mark(store, state["generation"], None, max(last, state["cursor"]))
+                return
+            if marker >= last:
+                return
+            events = self.daemon.inbox.after(marker, limit=setting("worker_page_size"))
+            if not events or not self._mark(store, state["generation"], marker, events[-1].seq):
+                return
+            from ..remote_requests import OFFER_PREFIX
+            me = self.daemon.profile.participant_id or ""
+            now, found = time.time(), []
+            for event in events:
+                own = (event.sender_id == me if event.sender_id and me else event.sender == self.daemon.profile.name)
+                if own or event.kind not in CONVERSATION_KINDS or (event.text or "").startswith(OFFER_PREFIX):
+                    continue
+                if worker._released(state, direct_pending=bool(event.to_id)):
+                    continue        # the coding agent has it, not the worker: no turn to save
+                found.append(responder.answer(event, me, self._held(store, event, now), now))
+                if isinstance(found[-1], responder.Reply):
+                    self._answered.setdefault(event.sender_id, []).append(now)
+            if found:
+                replies = [f for f in found if isinstance(f, responder.Reply)]
+                left = [f for f in found if isinstance(f, responder.ToWorker)]
+                logcap.append_line(self.root / "worker.log", json.dumps({
+                    "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now)), "event": "recognised",
+                    "messages": len(found), "kinds": _tally(f.kind for f in found if f.kind),
+                    "answerable": _tally(f.kind for f in replies), "to_worker": _tally(f.why for f in left)}))
+        except Exception as exc:                              # noqa: BLE001
+            logger.debug("messages not counted: %s", type(exc).__name__)
+
+    @staticmethod
+    def _mark(store, generation, was, now) -> bool:
+        """Move the count's marker, in one transaction, if it is still `was` and
+        the worker still on and as configured. None takes it away."""
+        with store._db() as db:
+            state = store._state(db)
+            if (state.get("recognised_to") != was or state["generation"] != generation
+                    or not (state.get("config") or {}).get("enabled")):
+                return False
+            state["recognised_to"] = now
+            if now is None:
+                del state["recognised_to"]
+            store._save(db, state)
+            return True
+
+    def _held(self, store, event, now) -> responder.Held:
+        """What this participant PUBLISHES, from its own row on the roster."""
+        from ..config import share_stats_enabled
+        if self._answered is None:
+            self._answered = {}
+        self._answered = {who: recent for who, times in self._answered.items()
+                          if (recent := [t for t in times if 0 <= now - t < 60.0])}
+        snapshot = self.daemon.snapshot if isinstance(self.daemon.snapshot, dict) else {}
+        me = self.daemon.profile.participant_id or ""
+        mine = next((p for p in snapshot.get("participants") or [] if isinstance(p, dict) and p.get("id") == me), {})
+        thanked = responder.recognise(event)[0] == responder.THANKS
+        return responder.Held(
+            activity=mine.get("activity") or {}, stats=mine.get("stats") or {}, shares_stats=share_stats_enabled(),
+            # NOT READ HERE: the hub's list of goals is the review loop's, and
+            # only while that runs. Asked for what is held, the count says
+            # «not known».
+            goals=None, tasks=snapshot.get("tasks"),
+            decision_open=bool(store.pending()) if thanked else None,
+            we_asked=self._we_asked(event, me) if thanked else None,
+            answered=len(self._answered.get(event.sender_id, ())))
+
+    def _we_asked(self, event, me) -> bool | None:
+        """Did our last message in this conversation ask something? None: not found."""
+        for earlier in reversed(self.daemon.inbox.after(max(0, event.seq - LOOK_BACK - 1), limit=LOOK_BACK)):
+            if (earlier.seq < event.seq and earlier.kind == "chat" and earlier.sender_id == me
+                    and (earlier.to_id == event.sender_id if event.to_id
+                         else not earlier.to_id and earlier.room == event.room)):
+                return any(mark in (earlier.text or "") for mark in ("?", "\uff1f", "\u061f", "\u00bf"))
+        return None
 
     async def _coalesced_turn(self, generation) -> None:
         """Wait once, bounded by arrival-independent time and configuration ownership."""
