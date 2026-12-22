@@ -945,12 +945,11 @@ class Daemon:
                                 "since; held here, typed when its holder says `collab goal "
                                 "retype`")
                 else:
-                    goal_trace.held(row.get("op_id") or "")
-                    await asyncio.to_thread(
-                        box.move, row["goal_id"], row["revision"], frm="typing", to="uncertain",
-                        reason=("a send was attempted and not confirmed, or the turn was cut "
-                                     "off; held — `collab goal retype` or `collab goal received` "
-                                     "decides"))
+                    if await asyncio.to_thread(
+                            box.unconfirmed, row["goal_id"], row["revision"],
+                            "a send was attempted and not confirmed, or the turn was cut off; held "
+                            "— `collab goal retype` or `collab goal received` decides"):
+                        goal_trace.held(row.get("op_id") or "")
 
         self._waking_batch = None
         self._waking = asyncio.create_task(deliver())

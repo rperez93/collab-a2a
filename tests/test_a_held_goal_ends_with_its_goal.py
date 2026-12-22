@@ -114,3 +114,23 @@ def test_one_start_clears_a_bounded_number_and_the_next_one_goes_on(box, monkeyp
         box.recover()
         left.append(len(_asked(box)))
     assert left == [1, 0]
+
+
+@pytest.mark.parametrize("how", ["a cancel", "a newer revision", "a release"])
+def test_a_goal_ended_during_a_send_that_was_not_confirmed_is_not_asked_about(box, how):
+    """R7C-11: held `uncertain` after its own cancellation until the daemon next
+    started, with a `collab goal retype` offered that then refused."""
+    _note(box)
+    assert box.begin_typing("g_1", 1) == ""
+    END[how](box)
+    assert box.unconfirmed("g_1", 1, "cut off") is False
+    row = box.get("g_1", 1)
+    assert row["state"] == "cancelled" and "may have arrived" in row["reason"]
+    assert goal_delivery.figures(SimpleNamespace(dir=box.path.parent))["uncertain"] == []
+
+
+def test_a_send_that_was_not_confirmed_is_held_for_its_holder(box):
+    _note(box)
+    box.begin_typing("g_1", 1)
+    assert box.unconfirmed("g_1", 1, "cut off") is True
+    assert box.get("g_1", 1)["state"] == "uncertain" and box.get("g_1", 1)["reason"] == "cut off"

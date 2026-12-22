@@ -521,6 +521,24 @@ class Deliveries:
                               ("held" if hold else "pending", reason, now, goal_id, revision))
             return hold and done.rowcount == 1
 
+    def unconfirmed(self, goal_id: str, revision: int, reason: str) -> bool:
+        """A send was attempted and may have landed: `uncertain`, its holder's to
+        say – unless the goal ended meanwhile, when there is nothing left to
+        ask (R7C-11). A cancel does not touch a row that is `typing`, so it was
+        held after its own cancellation, and `collab goal retype`, which NEEDS
+        YOU named, refused it. True when it is held. The try stays on record
+        either way: what may be in the thread may be there (`_already_there`).
+        """
+        now = time.time()
+        with self._db() as db:
+            ended = self._ended(db, goal_id, revision)
+            done = db.execute("UPDATE goals SET state=?, reason=?, updated_at=? WHERE goal_id=? AND"
+                              " revision=? AND state='typing'",
+                              ("cancelled" if ended else "uncertain",
+                               f"{ended}; a copy may have arrived" if ended else reason[:200],
+                               now, goal_id, revision))
+            return not ended and done.rowcount == 1
+
     def prune(self, *, now: float | None = None) -> int:
         """Delete finished deliveries past their time (`KEEP_ENDED`, `KEEP_HELD`,
         `KEEP_ROWS`), at most `PRUNE_BATCH`; how many went. What is kept beside

@@ -349,6 +349,20 @@ async def test_only_a_delivery_that_provably_typed_nothing_is_tried_again(
 
 
 @pytest.mark.asyncio
+async def test_a_goal_cancelled_during_a_send_that_is_cut_off_is_over(daemon):
+    """R7C-11, through the daemon: the cancel is noted while the keystrokes go."""
+    async def cut_off(batch, reminder):
+        goal_delivery.Deliveries(daemon.profile.dir).cancel("g_1")
+        daemon._wake_outcome = "uncertain"
+
+    daemon._wake = cut_off
+    await _noted(daemon, _goal(daemon))
+    assert await _turn(daemon)
+    assert goal_delivery.figures(daemon.profile)["uncertain"] == []
+    assert goal_delivery.Deliveries(daemon.profile.dir).get("g_1", 1)["state"] == "cancelled"
+
+
+@pytest.mark.asyncio
 async def test_an_uncertain_goal_waits_for_its_holder_and_is_never_retyped_on_its_own(daemon):
     async def fails(batch, reminder):
         daemon.typed.append(reminder)
