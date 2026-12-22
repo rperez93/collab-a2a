@@ -3351,7 +3351,8 @@ coding agent. [Worker guide](docs/conversation-worker.md) · [Telemetry](docs/te
 **v2.0 requires stable Collab 2.x on both ends.** Upgrade guests and restart the
 host before reconnecting. Older or unversioned peers are refused before an
 invite is consumed. Existing external state remains usable; explicitly select
-legacy state you own. See [v2 migration and changes](docs/v2.md).
+legacy state you own. See [v2 migration and changes](docs/v2.md), and [older
+clients at a newer hub](docs/compatibility.md).
 
 The coding agent works while a scoped conversation worker keeps coordination
 moving. Expand participant details with a click or Enter to inspect coding
