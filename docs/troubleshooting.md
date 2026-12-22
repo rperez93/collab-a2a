@@ -142,6 +142,11 @@ A guest on another machine cannot follow a local move.
 
 - The host shares the current link with `collab url`, and the guest rejoins.
 
+A hub that is brought back while something else has its port takes another one
+and stays there. `collab status` and `collab url` then say on the host «the hub
+is on port N now; it was M». A tunnel of your own or a firewall's rule to the
+old port has to be changed to the new one.
+
 ## collab will not start on Windows
 
 collab reports that this platform has no POSIX file locking and stops.

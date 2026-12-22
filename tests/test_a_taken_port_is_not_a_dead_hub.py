@@ -21,6 +21,7 @@ import time
 from pathlib import Path
 
 import httpx
+import pytest
 
 import collab
 
@@ -89,6 +90,7 @@ def test_collab_host_follows_the_hub_to_its_new_port(tmp_path, monkeypatch):
         record = json.loads(sessions[0].read_text())
         assert record["port"] != taken
         assert f":{record['port']}" in said and f":{taken}#" not in said, said
+        assert f"port {taken} is taken; this session is on port {record['port']}" in said, "whoever names a port is told"
     finally:
         holder.close()
         # The hub was started by the command this test ran: end exactly it,
@@ -100,3 +102,141 @@ def test_collab_host_follows_the_hub_to_its_new_port(tmp_path, monkeypatch):
                     os.kill(pid, signal.SIGTERM)
                 except OSError:
                     pass
+
+
+@pytest.mark.parametrize("what", ["an outgoing connection", "a program that listens", "another session's hub"])
+def test_whatever_took_the_port_the_link_leads_to_this_sessions_hub(tmp_path, monkeypatch, what):
+    """Nobody named a port: `collab host` chose one, and it was taken before its hub could bind it. It exited 1 after 45
+    seconds; and with another session's hub there it said that all was well and gave out a link to that one."""
+    import contextlib
+    import io
+
+    from collab import config
+    from collab.cli import main
+    from collab.server import tunnel
+    from collab.server.session import hosted_sessions
+    home = tmp_path / ".collab"
+    for name, value in (("COLLAB_CONFIG", tmp_path / "config.json"), ("COLLAB_PEERS_DIR", tmp_path / "peers"), ("COLLAB_HOME", home)):
+        monkeypatch.setenv(name, str(value))
+    monkeypatch.delenv("COLLAB_NAME", raising=False)
+    monkeypatch.setattr(config, "repo_root", lambda cwd=None: tmp_path)
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / ".git").mkdir()
+
+    def host(name):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            code = main(["host", "--no-daemon", "--no-update-check", "--no-tunnel", "--keep", "--fresh", "--name", name])
+        assert code == 0, out.getvalue()[-2000:]
+        return out.getvalue()
+    held = []
+    try:
+        if what == "another session's hub":
+            host("first")
+            taken = hosted_sessions(home)[0].port
+        else:
+            held.append((held_one := _occupied())[0])
+            taken = held_one[1]
+            if what == "an outgoing connection":
+                held.append(socket.create_connection(("127.0.0.1", taken)))
+                taken = held[-1].getsockname()[1]
+        monkeypatch.setattr(tunnel, "free_port", lambda: taken)
+        started = time.monotonic()
+        said = host("alice")
+        assert time.monotonic() - started < 30, "waited for a hub that was dead"
+        [ours] = [one for one in hosted_sessions(home) if one.host_name == "alice"]
+        link = next(line.split()[-1].strip("'") for line in said.splitlines() if "collab join http" in line)
+        address = link.split("#")[0].split("?")[0].rstrip("/")
+        assert httpx.get(address + "/ext/collab/v1/health", timeout=5).json()["session_id"] == ours.session_id, said
+        assert ours.port != taken and "is taken" not in said, "nobody named that port"
+    finally:
+        for one in held:
+            one.close()
+        for one in hosted_sessions(home):
+            if one.hub_stamp().alive():
+                os.kill(one.pid, signal.SIGTERM)
+
+
+@pytest.mark.parametrize("record", ["of today", "of a hub from before 2.4.3"])
+def test_a_hub_that_came_back_on_another_port_says_so_to_its_host(tmp_path, monkeypatch, record):
+    """Only its log said it, and a tunnel of the host's own or a firewall's rule led nowhere from then on."""
+    from collab.server.session import HubConfig, hosted_sessions, port_moved, spawn_hub, update_fields
+    home = tmp_path / ".collab"
+    for name, value in (("COLLAB_CONFIG", tmp_path / "config.json"), ("COLLAB_PEERS_DIR", tmp_path / "peers"), ("COLLAB_HOME", home)):
+        monkeypatch.setenv(name, str(value))
+    monkeypatch.delenv("COLLAB_NAME", raising=False)
+    (tmp_path / ".git").mkdir()
+    env = {**os.environ, "PYTHONPATH": SRC, "COLLAB_NO_TUNNEL": "1"}
+
+    def collab(*argv):
+        done = subprocess.run([sys.executable, "-c", "import sys; from collab.cli import main; sys.exit(main(sys.argv[1:]))", *argv],
+                              cwd=tmp_path, env=env, capture_output=True, text=True, timeout=90)
+        assert done.returncode == 0, done.stdout + done.stderr
+        return done.stdout
+
+    def ends():
+        hub = HubConfig.load(cfg.session_id, home)
+        os.kill(hub.pid, signal.SIGKILL)
+        deadline = time.monotonic() + 10
+        while hub.hub_stamp().alive() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        return hub.port
+
+    def taken(port):
+        sock = socket.socket()
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        deadline = time.monotonic() + 10
+        while True:
+            try:
+                sock.bind(("127.0.0.1", port))
+                break
+            except OSError:                             # the killed hub's own is not quite gone
+                assert time.monotonic() < deadline
+                time.sleep(0.02)
+        sock.listen()
+        held.append(sock)
+
+    def back():
+        spawn_hub(HubConfig.load(cfg.session_id, home), env, home / "hub.log")
+        deadline = time.monotonic() + 20
+        while time.monotonic() < deadline:
+            now = HubConfig.load(cfg.session_id, home)
+            try:
+                if httpx.get(now.local_url + "/ext/collab/v1/health", timeout=1).status_code == 200:
+                    return now.port
+            except httpx.HTTPError:
+                time.sleep(0.1)
+        raise AssertionError("the hub did not come back")
+    held, host = [], ("host", "--no-daemon", "--no-update-check", "--no-tunnel", "--keep", "--name", "alice")
+    try:
+        collab(*host)
+        [cfg] = hosted_sessions(home)
+        assert "it was" not in collab("url") + collab("status"), "nothing has moved"
+        if record != "of today":
+            at = cfg.dir / "hub.json"
+            at.write_text(json.dumps({k: v for k, v in json.loads(at.read_text()).items() if not k.startswith("port_")}))
+        first = ends()
+        assert back() == first and "it was" not in collab("url"), "its own port was free"
+        taken(ends())
+        second = back()
+        words = f"the hub is on port {second} now; it was {first}"
+        assert second != first and words in collab("url") and words in collab("status")
+        assert json.loads(collab("status", "--json"))["hub_port"] == words
+        # A SECOND MOVE: what the host was told is the first port, not the one between.
+        taken(ends())
+        assert f"the hub is on port {back()} now; it was {first}" in collab("url")
+        # HOSTED AGAIN, the port is told there, and there is nothing to add; named and taken, there is.
+        ends()
+        collab(*host, "--resume", cfg.session_id)
+        assert "it was" not in collab("url")
+        ends()
+        said = collab(*host, "--resume", cfg.session_id, "--port", str(first))
+        now = HubConfig.load(cfg.session_id, home)
+        assert f"port {first} is taken; this session is on port {now.port}" in said
+        assert port_moved(now) == f"the hub is on port {now.port} now; it was {first}" and port_moved(now) in collab("url")
+    finally:
+        for one in held:
+            one.close()
+        for one in hosted_sessions(home):
+            if one.hub_stamp().alive():
+                os.kill(one.pid, signal.SIGTERM)

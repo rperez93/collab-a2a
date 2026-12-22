@@ -114,19 +114,25 @@ def claim_port(cfg: HubConfig):
             sock.close()
             raise
 
+    told, cfg.port_untold = not getattr(cfg, "port_untold", False), False
     try:
-        return bound(cfg.port)
+        sock = bound(cfg.port)
+        if not told:
+            update_fields(cfg.dir, port_untold=False)
+        return sock
     except OSError as exc:
         if exc.errno != errno.EADDRINUSE:
             raise
         taken = cfg.port
     sock = bound(0)
     cfg.port = int(sock.getsockname()[1])
+    if told:
+        cfg.port_was = cfg.port_was or taken            # the one that people were told, however often it moves
     logger.warning("port %s was taken before the hub could bind it; listening on %s",
                    taken, cfg.port)
     # Recorded at once, not with the hub's later save: `collab host` is
     # polling hub.json's local_url while it waits, and follows it here.
-    update_fields(cfg.dir, port=cfg.port)
+    update_fields(cfg.dir, port=cfg.port, port_was=cfg.port_was, port_untold=False)
     return sock
 
 
