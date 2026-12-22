@@ -36,7 +36,8 @@ was at 989 MiB again (review R10P-1). Without a participant, its address – and
 then nothing is let through beyond the total: addresses cost nothing.
 
 EVERYTHING ELSE, small answers, the event feed and file downloads, goes out as it
-is made and waits for its peer – but no longer than `STALLED` for any one part.
+is made and waits for its peer – no longer than `STALLED` for one that takes none
+of it, which `connections.Crowd.timed` sees to, for what never comes this far too.
 Without that, 300 small answers asked for on one connection and never read kept
 it busy for as long as their peer liked, with no token (review R10Q-3).
 """
@@ -48,7 +49,7 @@ import json
 import time
 from typing import Any
 
-from .connections import CONNECTION
+from .connections import CONNECTION, STALLED
 
 #: A body up to this is passed on as it is. It is also what one write leaves
 #: waiting in a connection at most.
@@ -73,9 +74,9 @@ OPEN = 64
 #: `/join` had one: the framework reads a body before the route asks who is calling.
 STRANGER = 10.0
 
-#: Seconds in which a peer must take something, and the slowest rate at which an
-#: answer is still sent, in bytes a second, after a minute's grace.
-STALLED, SLOWEST, GRACE = 20.0, 32 * 1024, 60.0
+#: The slowest rate at which a large answer is still sent, in bytes a second, after
+#: a minute's grace.
+SLOWEST, GRACE = 32 * 1024, 60.0
 
 
 class PacedAnswers:
@@ -91,7 +92,6 @@ class PacedAnswers:
         if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
-        send = _timed(scope, send)
         member = getattr(scope.get("user"), "id", "")
         crowd = _crowd(scope)
         if crowd is not None and not crowd.admit(scope.get(CONNECTION), member, getattr(scope.get("user"), "is_host", False)):
@@ -234,35 +234,6 @@ async def _pieces(scope: Any, send: Any, message: dict[str, Any], body: bytes) -
         # ABORTED, not closed: a closed connection keeps its unsent bytes for as
         # long as the peer keeps it open. Only the server can (`connections`).
         _drop(scope, scope.get(CONNECTION))
-
-
-def _timed(scope: Any, send: Any) -> Any:
-    """`send`, whose connection ends when its peer takes NOTHING for `STALLED` seconds.
-    A timer and no `wait_for`: this is every event of every feed.
-
-    ASKED OF THE SOCKET when the time is up. That there is no room yet for the next
-    part does not say it: Linux says «room» when a third of what it holds is gone,
-    it held 3.6 MB, and a file read without a pause at 45 KB/s was cut off (R10R-1)."""
-    crowd, connection = _crowd(scope), scope.get(CONNECTION)
-    if crowd is None:
-        return send                             # nobody could end it
-
-    async def sent(message: dict[str, Any]) -> None:
-        loop, left = asyncio.get_running_loop(), None
-
-        def look() -> None:
-            nonlocal timer, left
-            now = crowd.unsent(connection)
-            if now is None or (left is not None and now >= left):
-                crowd.drop(connection)
-                return
-            left, timer = now, loop.call_later(STALLED, look)
-        timer = loop.call_later(1.0, look)      # how much there is to begin with
-        try:
-            await send(message)
-        finally:
-            timer.cancel()
-    return sent
 
 
 def _crowd(scope: Any) -> Any:

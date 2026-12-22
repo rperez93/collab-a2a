@@ -31,6 +31,7 @@ left answers nobody. So:
 
 from __future__ import annotations
 
+import asyncio
 import os
 import struct
 from typing import Any
@@ -45,6 +46,9 @@ CONNECTION = "collab.connection"
 #: Seconds from an open connection to the end of a request's head, the next one's
 #: on a connection kept open included. A tunnel sends a head whole.
 HEAD = 20.0
+
+#: Seconds in which a peer must take something of what is sent to it.
+STALLED = 20.0
 
 #: Seconds in which one just accepted is expected to begin its request.
 NEW = 1.0
@@ -161,6 +165,30 @@ class Crowd:
             pass                                # a system that does not say: ours alone
         return left
 
+    def timed(self, connection: object, send: Any) -> Any:
+        """`send`, whose connection ends when its peer takes NOTHING for `STALLED` seconds.
+        A timer and no `wait_for`: this is every event of every feed.
+
+        ASKED OF THE SOCKET when the time is up. That there is no room yet for the next
+        part does not say it: Linux says «room» when a third of what it holds is gone,
+        it held 3.6 MB, and a file read without a pause at 45 KB/s was cut off (R10R-1)."""
+        async def sent(message: dict[str, Any]) -> None:
+            loop, left = asyncio.get_running_loop(), None
+
+            def look() -> None:
+                nonlocal timer, left
+                now = self.unsent(connection)
+                if now is None or (left is not None and now >= left):
+                    self.drop(connection)
+                    return
+                left, timer = now, loop.call_later(STALLED, look)
+            timer = loop.call_later(1.0, look)  # how much there is to begin with
+            try:
+                await send(message)
+            finally:
+                timer.cancel()
+        return sent
+
     def make_room(self, new: Any) -> None:
         """End one that is nobody's, where there are too many: the longest without a
         request, else the oldest whose request is nobody's.
@@ -205,17 +233,21 @@ class Crowd:
         return busy < self.most + bool(member) or self.share(one)
 
 
-def behind_a_proxy(app: Any) -> Any:
+def behind_a_proxy(app: Any, crowd: Crowd) -> Any:
     """`app` with the forwarded address as its client, as uvicorn's `proxy_headers`
-    gives it, and the connection beside it. Serve it with `proxy_headers=False`."""
+    gives it, and the connection beside it. Serve it with `proxy_headers=False`.
+
+    THE TIME FOR AN ANSWER TO BE TAKEN is kept here, in front of everything: a wrong
+    token's 401 and a former host's 503 never reach the layer that paces (R10R-2)."""
     from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
     inner = ProxyHeadersMiddleware(app, trusted_hosts=os.environ.get("FORWARDED_ALLOW_IPS", "127.0.0.1"))
 
     async def served(scope: Any, receive: Any, send: Any) -> None:
         if scope["type"] != "lifespan":
             scope[CONNECTION] = scope.get("client")
+            send = crowd.timed(scope[CONNECTION], send)
         await inner(scope, receive, send)
     return served
 
 
-__all__ = ["CONNECTION", "Crowd", "behind_a_proxy", "limit"]
+__all__ = ["CONNECTION", "Crowd", "STALLED", "behind_a_proxy", "limit"]

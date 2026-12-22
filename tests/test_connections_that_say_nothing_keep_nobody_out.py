@@ -276,8 +276,9 @@ def test_strangers_with_unfinished_requests_keep_nobody_out(small, path, kind):
         time.sleep(0.5)
 
 
-@pytest.mark.parametrize("who, path, asked", [("", "/openapi.json", 300), ("Bearer bob-token", f"{V1}/snapshot", 300)],
-                         ids=["a stranger", "a participant"])
+@pytest.mark.parametrize("who, path, asked", [("", "/openapi.json", 300), ("Bearer bob-token", f"{V1}/snapshot", 300),
+                                              ("Bearer nobody", f"{V1}/rooms", 60_000)],
+                         ids=["a stranger", "a participant", "a wrong token, answered before the pacing"])
 def test_small_answers_nobody_reads_end_too(hub, who, path, asked):  # noqa: F811
     """Review R10Q-3, run: asked for many times on one connection, 5 of 5 were there after a minute."""
     head = "".join(f"{k}: {v}\r\n" for k, v in {**HEADERS, "Host": "x", **({"Authorization": who} if who else {})}.items())

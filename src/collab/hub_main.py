@@ -509,7 +509,7 @@ def main() -> int:
         # which is behind the queue and the capped handler.
         from .server.connections import Crowd, behind_a_proxy, limit
         crowd = Crowd(limit())
-        server = uvicorn.Server(uvicorn.Config(behind_a_proxy(app), host=cfg.bind, port=cfg.port,
+        server = uvicorn.Server(uvicorn.Config(behind_a_proxy(app, crowd), host=cfg.bind, port=cfg.port,
                                                interface="asgi3", proxy_headers=False,
                                                http=crowd.protocol,
                                                log_level="warning", access_log=False,
