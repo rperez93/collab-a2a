@@ -297,10 +297,13 @@ def asked_by(speaker: Speaker, intake_id: str) -> str | None:
     row = intake.known(speaker.profile).get(intake_id)
     if not isinstance(row, dict):
         return None
-    if "requester" in (row.get("roles") or []):
-        return ""
     who = row.get("requester_id")
-    return who if isinstance(who, str) and who else None
+    who = who if isinstance(who, str) else ""
+    # THE NAME BEFORE THE ROLE: `intake.answer` writes «requester» for whoever answers, and a hub can show this machine's
+    # agent somebody else's request as its own, with a question. Answered, that request was the user's (review R26-8).
+    if who and who != str(getattr(speaker.profile, "participant_id", "") or ""):
+        return who
+    return "" if "requester" in (row.get("roles") or []) else who or None
 
 
 def voice(name: str) -> str:

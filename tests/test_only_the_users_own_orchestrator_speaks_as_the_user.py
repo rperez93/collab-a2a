@@ -365,3 +365,18 @@ def test_reading_another_participants_outbox_changes_nothing_in_it(me, ann):
     before = {p.name: (p.stat().st_mtime_ns, p.read_bytes()) for p in ann.dir.iterdir() if p.name == "operations.db"}
     assert VOICE in _line(me, _row(op))
     assert {p.name: (p.stat().st_mtime_ns, p.read_bytes()) for p in ann.dir.iterdir() if p.name == "operations.db"} == before
+
+
+def test_answering_a_question_about_somebody_elses_request_does_not_make_it_ones_own(tmp_path):
+    """The hub names the requester when the request comes, and could then show it to the same agent as its own, with a
+    question. The answer was written down as «requester», and the goal went out in the user's voice (review R26-8)."""
+    ann = SessionProfile(session_id="s_test", url="http://127.0.0.1:1", name="ann", host_name="h", token="t",
+                         home=str(tmp_path / "ann"), participant_id=ANN)
+    ann.save(make_current=False)
+    speaker = who_speaks.Speaker("ann", ann)
+    intake.remember(ann, "in_1", role="handler", requester_id=BOB)
+    intake.remember(ann, "in_1", role="requester", revision=1)
+    assert who_speaks.asked_by(speaker, "in_1") == BOB
+    intake.remember(ann, "in_2", role="requester", requester_id=ANN)
+    intake.remember(ann, "in_3", role="requester")
+    assert who_speaks.asked_by(speaker, "in_2") == who_speaks.asked_by(speaker, "in_3") == ""
