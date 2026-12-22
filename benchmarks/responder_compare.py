@@ -154,13 +154,16 @@ def _real_model(seen, ledger):
 
 
 class _Inbox:
-    """The inbox as a turn sees it: without what the daemon has answered."""
+    """The inbox as a turn sees it: without what the daemon has answered, AND WITHOUT WHAT IT HAS
+    NOT LOOKED AT. A turn reads its page 150 ms and a delivery after the look that began it: what came
+    in between was answered by the model and, at the next look, by the daemon (in a full suite,
+    2026-12-22; 22 of 75 bursts with the look made late). It is there at the next turn."""
 
     def __init__(self, inner, answered):
-        self._inner, self._answered = inner, answered
+        self._inner, self._answered, self._looked_to = inner, answered, 0
 
     def after(self, seq, *args, **kw):
-        return [e for e in self._inner.after(seq, *args, **kw) if e.seq not in self._answered]
+        return [e for e in self._inner.after(seq, *args, **kw) if e.seq <= self._looked_to and e.seq not in self._answered]
 
     def __getattr__(self, name):
         return getattr(self._inner, name)
@@ -192,7 +195,9 @@ def _answering(daemon):
                         self._answered.setdefault(event.sender_id, []).append(now)
                     state["looked_to"] = event.seq
                     store._save(db, state)
-            self.daemon.inbox._answered.update(store.snapshot().get("answered_here", []))
+            state = store.snapshot()
+            self.daemon.inbox._answered.update(state.get("answered_here", []))
+            self.daemon.inbox._looked_to = state.get("looked_to", 0)
             # SENT BEFORE THE LOOK, not left for it. A reply that waits in the outbox makes
             # the look «urgent»: it skips the 150 ms that gather a burst, the first call
             # then takes the one message that is there, and every other waits for the gap.
@@ -372,8 +377,10 @@ class Bench:
             rows = self.store._db.execute("SELECT payload FROM events WHERE seq>? AND sender_id=? AND kind='chat' ORDER BY seq",
                                           (after, from_id)).fetchall()
         found = []
+        self.raw = []                                       # what the hub holds, for a run that is not as it should be
         for (payload,) in rows:
             event = json.loads(payload)
+            self.raw.append((event.get("seq"), str((event.get("body") or {}).get("collab_worker_delivery", "")), event.get("text", "")))
             key = str((event.get("body") or {}).get("collab_worker_delivery", ""))
             if key.startswith("answer:"):
                 found.append((int(key.split(":")[1]), "daemon"))
@@ -410,12 +417,16 @@ class Bench:
             child.wait()
         times = {by: [seen[s][0] - at for s, (at, _, _) in asked.items() if s in seen and seen[s][1] == by]
                  for by in ("daemon", "worker")}
-        every = [seq for seq, _ in self.answers(me, start)]
+        held = self.answers(me, start)
+        every = [seq for seq, _ in held]
+        twice = [{"message": s, "text": asked[s][1] if s in asked else "?", "by": [by for seq, by in held if seq == s],
+                  "events": [r for r in self.raw if r[1].startswith(f"answer:{s}:") or str(s) in r[2][3:].split(" ")[0].split(",")]}
+                 for s in sorted(set(every)) if every.count(s) > 1]
         return {"arm": arm, "shape": shape, "messages": len(asked), "model_calls": told["calls"],
                 "bytes_to_the_model": told["bytes"], "messages_put_to_the_model": len(told["asked"]),
                 "answered_by_daemon": len(times["daemon"]), "answered_by_worker": len(times["worker"]),
                 "unanswered": sum(what == "answer" and s not in seen for s, (_, _, what) in asked.items()),
-                "answered_twice": sum(every.count(s) > 1 for s in set(every)), "put_to_the_main_agent": told["to_main"],
+                "answered_twice": len(twice), "twice": twice, "put_to_the_main_agent": told["to_main"],
                 "median_wait_daemon_s": round(statistics.median(times["daemon"]), 3) if times["daemon"] else None,
                 "median_wait_worker_s": round(statistics.median(times["worker"]), 3) if times["worker"] else None,
                 "longest_wait_s": round(max(times["daemon"] + times["worker"]), 3) if every else None,

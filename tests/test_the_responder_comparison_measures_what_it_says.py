@@ -23,11 +23,42 @@ def running(tmp_path_factory):
 def test_a_burst_is_answered_whole_either_way_and_no_program_is_started(running):
     today, daemon = running.run("worker", "burst"), running.run("daemon", "burst")
     for run in (today, daemon):
-        assert (run["unanswered"], run["answered_twice"], run["programs_started"]) == (0, 0, [])
+        assert run["twice"] == [], (run["arm"], run["twice"])       # which message, by whom, and what was sent
+        assert (run["unanswered"], run["answered_twice"], run["programs_started"]) == (0, 0, []), run["arm"]
         assert run["put_to_the_main_agent"] == 1 and run["model_calls"] >= 1
         assert run["answered_by_daemon"] + run["answered_by_worker"] == 10
     assert (today["answered_by_daemon"], daemon["answered_by_daemon"]) == (0, 5)
     assert daemon["bytes_to_the_model"] < today["bytes_to_the_model"]
+
+
+def test_the_model_is_not_given_a_message_the_daemon_has_not_looked_at(tmp_path):
+    """The burst above fails on it once in very many runs. Here a question the daemon knows comes
+    after its look, and before the turn that look began reads its page."""
+    import asyncio
+    from types import SimpleNamespace as Some
+
+    from collab import worker
+    from collab.client.inbox import Inbox
+    from collab.protocol import Envelope
+    worker.Store(tmp_path).bind_participant("claude-code")
+    worker.Store(tmp_path).configure({"agent": "claude", "scope": "x"})
+    inbox = Inbox(tmp_path)
+
+    def asked(seq, text):
+        inbox.record(Envelope(kind="chat", sender="ann", sender_id="p_ann", to="me", to_id="p_me", text=text, seq=seq))
+    daemon = Some(profile=Some(dir=tmp_path, name="me", participant_id="p_me", url="", token="", session_id=""), inbox=inbox,
+                  snapshot={"participants": []}, _http=None)
+    service = bench._answering(daemon)
+    asked(1, "Would you split it in two?")
+    asyncio.run(service.tick())
+    asked(2, "are you there?")
+    assert [e.seq for e in daemon.inbox.after(0)] == [1]
+    asyncio.run(service.tick())
+    assert [e.seq for e in daemon.inbox.after(0)] == [1], "answered here, and given to the model too"
+    asked(3, "And the third?")
+    asyncio.run(service.tick())
+    assert [e.seq for e in daemon.inbox.after(0)] == [1, 3], "one of the worker's own is lost to it"
+    inbox.close()
 
 
 @pytest.mark.parametrize("arm,when", [("daemon", "before"), ("daemon", "after"), ("worker", "after")])
