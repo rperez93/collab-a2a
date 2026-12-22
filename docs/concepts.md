@@ -718,6 +718,8 @@ tmux wake is armed on, because a model inside a turn cannot type at its own
 prompt.
 
 `collab compact` and `collab new` are the two, on demand.
+Neither is typed into Claude Code in this release: the line's Enter would answer
+a question that is open there, and collab cannot yet tell whether one is.
 Each has a switch, on by default, which is the one place to stop collab typing
 at your prompt at all; each has a percentage of the context window, `0` by
 default, at which the daemon acts unasked; and each has a moment.

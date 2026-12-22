@@ -237,6 +237,10 @@ collab config new on       # a second switch, for a second act
 collab new                 # start again, keeping nothing
 ```
 
+**In Claude Code nothing is typed in this release**, whatever the settings say:
+the line would answer a question that is open in your prompt. The command says
+so; ask your person to type `/compact` or `/clear`.
+
 If you meet that refusal, say what the setting does and let them decide — do not
 turn it on for them. It is the one setting here that lets this program type into
 the window they are working in.

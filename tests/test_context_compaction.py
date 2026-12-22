@@ -79,7 +79,7 @@ def _tmux_answering(current_command, sent=None, *, pane_exists=True, pid="900",
     return runner
 
 
-def _armed(root, program="claude", target="%3", pid="900"):
+def _armed(root, program="agy", target="%3", pid="900"):
     """A wake armed with the tmux recipe, as `collab wake set --agent tmux` writes it."""
     recipe = wake.recipe("tmux")
     wake.write_config(root, wake.WakeConfig(
@@ -122,7 +122,7 @@ def test_the_tmux_recipe_is_recognised_however_collab_was_spelled(tmp_path):
     _armed(tmp_path, target="%7", pid="41")
     pane, why = compaction.armed_pane(wake.read_config(tmp_path).command)
     assert why == ""
-    assert (pane.target, pane.pid, pane.command) == ("%7", "41", "claude")
+    assert (pane.target, pane.pid, pane.command) == ("%7", "41", "agy")
 
 
 def test_a_codex_thread_is_refused_and_says_it_is_a_thread(tmp_path):
@@ -162,8 +162,8 @@ def test_no_wake_at_all_says_how_to_arm_one(tmp_path):
 # --- what gets typed ----------------------------------------------------------
 
 @pytest.mark.parametrize("program,action,expected", [
-    ("claude", "compact", "/compact"),
-    ("claude", "clear", "/clear"),
+    ("agy", "compact", "/compact"),
+    ("agy", "clear", "/clear"),
     ("codex", "compact", "/compact"),
     # Codex's `/clear` empties the TERMINAL and keeps the conversation; `/new`
     # is the one that starts again. The obvious spelling is the wrong one.
@@ -189,7 +189,7 @@ def test_a_program_collab_does_not_know_is_refused_by_name(tmp_path):
     code, why = compaction.apply(tmp_path, "compact",
                                  runner=_tmux_answering("vim", sent))
     assert code != 0
-    assert "vim" in why and "claude" in why, "say what it knows, not just no"
+    assert "vim" in why and "agy" in why, "say what it knows, not just no"
     assert _typed(sent) is None
 
 
@@ -207,7 +207,7 @@ def test_a_recycled_pane_is_refused_by_the_wakes_own_check(tmp_path):
     sent = []
     _armed(tmp_path, pid="900")
     code, why = compaction.apply(tmp_path, "compact",
-                                 runner=_tmux_answering("claude", sent, pid="4242"))
+                                 runner=_tmux_answering("agy", sent, pid="4242"))
     assert code != 0 and "different terminal" in why
     assert _typed(sent) is None
 
@@ -217,7 +217,7 @@ def test_a_pane_in_copy_mode_is_not_typed_into(tmp_path):
     sent = []
     _armed(tmp_path)
     code, why = compaction.apply(tmp_path, "compact",
-                                 runner=_tmux_answering("claude", sent, in_mode="1"))
+                                 runner=_tmux_answering("agy", sent, in_mode="1"))
     assert code != 0 and "copy mode" in why
     assert _typed(sent) is None
 
@@ -225,10 +225,10 @@ def test_a_pane_in_copy_mode_is_not_typed_into(tmp_path):
 def test_a_pane_whose_agent_has_exited_is_not_typed_into(tmp_path):
     """`/compact` typed at a shell is a command that does not exist — at best."""
     sent = []
-    _armed(tmp_path, program="claude")
+    _armed(tmp_path, program="agy")
     code, why = compaction.apply(tmp_path, "compact",
                                  runner=_tmux_answering("bash", sent))
-    assert code != 0 and "not the claude" in why
+    assert code != 0 and "not the agy" in why
     assert _typed(sent) is None
 
 
@@ -263,8 +263,8 @@ def test_each_command_types_its_own_line_and_says_where(command, expected,
                                                         profile, monkeypatch):
     """«done» is not checkable by a person; «/compact into %5» is."""
     sent = []
-    _armed(d.DaemonPaths(profile.dir).root, program="claude", target="%5")
-    monkeypatch.setattr(wake, "_tmux", _fake_tmux("claude", sent))
+    _armed(d.DaemonPaths(profile.dir).root, program="agy", target="%5")
+    monkeypatch.setattr(wake, "_tmux", _fake_tmux("agy", sent))
 
     code, out = _run(profile, monkeypatch, command)
 
@@ -319,8 +319,8 @@ def test_each_command_refuses_once_its_switch_is_off(command, what, profile,
     """One line, and nothing typed at anybody's prompt."""
     _switched(command, False)
     sent = []
-    _armed(d.DaemonPaths(profile.dir).root, program="claude")
-    monkeypatch.setattr(wake, "_tmux", _fake_tmux("claude", sent))
+    _armed(d.DaemonPaths(profile.dir).root, program="agy")
+    monkeypatch.setattr(wake, "_tmux", _fake_tmux("agy", sent))
 
     code, out = _run(profile, monkeypatch, command)
 
@@ -334,8 +334,8 @@ def test_turning_one_off_leaves_the_other_alone(profile, monkeypatch):
     """The whole reason there are two switches."""
     _switched("new", False)
     sent = []
-    _armed(d.DaemonPaths(profile.dir).root, program="claude")
-    monkeypatch.setattr(wake, "_tmux", _fake_tmux("claude", sent))
+    _armed(d.DaemonPaths(profile.dir).root, program="agy")
+    monkeypatch.setattr(wake, "_tmux", _fake_tmux("agy", sent))
 
     assert _run(profile, monkeypatch, "compact")[0] == 0
     code, out = _run(profile, monkeypatch, "new")
@@ -1101,3 +1101,51 @@ def test_a_finished_turn_is_no_obstacle(acting):
     _beat(daemon, 1000.0)
 
     assert daemon.applied == ["compact"]
+
+
+# --- a program these are not typed into ---------------------------------------------------------
+
+@pytest.mark.parametrize("command", ["compact", "new"])
+def test_into_claude_code_neither_is_typed_and_the_command_says_why(profile, monkeypatch, command):
+    """A question whether a command may run was open there, and the line's Enter allowed it: 18 times in 18."""
+    _armed(d.DaemonPaths(profile.dir).root, program="claude")
+    sent = []
+    monkeypatch.setattr(wake, "_tmux", _fake_tmux("claude", sent))
+    code, said = _run(profile, monkeypatch, command)
+    assert code == 1 and "nothing was typed" in said and "showing a question" in said and "type it yourself" in said
+    assert not [args for args in sent if "send-keys" in args]
+
+
+def test_of_its_own_the_daemon_types_neither_and_says_so_once(profile, tmp_path, monkeypatch, caplog):
+    cfg.setting("compact_when").write("always")
+    cfg.setting("new_when").write("always")
+    cfg.setting("compact_at").write("80")
+    cfg.setting("new_at").write("90")
+    sent = []
+    monkeypatch.setattr(wake, "_tmux", _fake_tmux("claude", sent))
+    share = {"pct": 85.0}
+    monkeypatch.setattr(d, "read_stats", lambda p: {"context_pct": share["pct"]})
+    daemon = _Daemon(profile, share)
+    _armed(daemon.paths.root, program="claude")
+    with caplog.at_level("INFO"):
+        for now in range(5):
+            _beat(daemon, 1000.0 + now * 700)
+            asyncio.run(daemon._compact_before_the_turn())
+        share["pct"] = 95.0
+        _beat(daemon, 9000.0)
+    assert sent == [] and "nothing was typed" in daemon._withheld
+    assert len([r for r in caplog.records if "nothing was typed" in r.getMessage()]) == 1
+    assert not [r for r in caplog.records if r.levelname == "WARNING"]
+
+
+def test_the_status_says_why_the_percentage_did_nothing(profile, monkeypatch):
+    """Quiet in the log is only fair where somebody who looks is told."""
+    real = d.Daemon.write_status
+    assert '"context_withheld"' in __import__("inspect").getsource(real)
+    monkeypatch.setattr(cli.SessionProfile, "current", classmethod(lambda c: profile))
+    monkeypatch.setattr(cli, "read_status", lambda p: {"context_withheld": compaction.withheld(
+        _armed(d.DaemonPaths(profile.dir).root, program="claude"))})
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+        cli.main(["status"])
+    assert "nothing was typed: collab cannot yet tell whether Claude Code is showing a question" in " ".join(out.getvalue().split())

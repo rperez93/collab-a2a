@@ -5695,6 +5695,8 @@ def cmd_status(args: argparse.Namespace) -> int:
     # happens while nobody is watching.
     print(f"  {'wake':<16} {payload['wake']}")
     print(f"  {'reminder':<16} {payload['reminder']}")
+    if status.get("context_withheld"):
+        print(f"  {'context':<16} {said(str(status['context_withheld']))}")
     if figures := payload.get("learnings"):
         said_parts = []
         if held := int(figures.get("pending") or 0):
