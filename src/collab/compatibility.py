@@ -83,9 +83,12 @@ class HostProof:
     `take` each answer in order until it returns True, then read `fault`:
     `''` (send), `'wrong'` (another session), `'stale'` (this session under a
     lower term than `known`, the one remembered) or `'unproven'` (no answer).
-    A hub that names no term is older than terms and goes on as before – unless
-    a term above 1 is remembered and `/identity`, which would have named it,
-    did not answer: then which host this is was not said.
+    A hub that names no term, or no session, is older than either and goes on as
+    before – UNTIL A TERM ABOVE 1 IS REMEMBERED. The session has then been
+    handed over, which only hosts that speak terms can do, so a host that names
+    none is a former one, restarted perhaps on an older build, and was sent
+    the bearer (review R7C-3). Where `/identity` did not answer it is not
+    known to be that either, only unproven.
     """
 
     def __init__(self, session: str, known: int = 0) -> None:
@@ -107,10 +110,10 @@ class HostProof:
     def fault(self) -> str:
         if self.named and self.named != self.session:
             return 'wrong'
-        if not self.named:
-            return 'unproven' if self.silent else ''
+        if self.silent and (not self.named or (self.term is None and self.known > 1)):
+            return 'unproven'
         if self.term is None:
-            return 'unproven' if self.silent and self.known > 1 else ''
+            return 'stale' if self.known > 1 else ''
         return 'stale' if self.term < self.known else ''
 
 

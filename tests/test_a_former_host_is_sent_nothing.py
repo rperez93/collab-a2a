@@ -126,7 +126,7 @@ def test_the_approval_transport_remembers_too(tmp_path, host):
     assert host_term.known(profile.dir) == 6
 
 
-def test_a_hub_that_names_no_term_goes_on_as_before_unless_it_did_not_answer():
+def test_a_hub_that_names_no_term_goes_on_as_before_until_the_session_has_moved():
     def fault(known, *answers):
         proof = HostProof(MINE, known)
         for status, answer in answers:
@@ -134,7 +134,14 @@ def test_a_hub_that_names_no_term_goes_on_as_before_unless_it_did_not_answer():
                 break
         return proof.fault
     named, other = {"session_id": MINE}, {"session_id": OTHER, "term": 9}
-    assert fault(3, (200, named)) == "" == fault(3, (404, None), (200, named))      # an older build
+    for known in (0, 1):                                                             # an older build
+        assert fault(known, (200, named)) == "" == fault(known, (404, None), (200, named))
+        assert fault(known, (404, None), (404, None)) == ""
+    # Handed over once, the session is held by a host that speaks terms (R7C-3): neither an
+    # old build nor one that names no session at all is it.
+    assert fault(3, (200, named)) == "stale" == fault(3, (404, None), (200, named))
+    assert fault(3, (404, None), (404, None)) == "stale"
+    assert fault(3, (404, None), (503, None)) == "unproven"
     assert fault(0, (200, {**named, "term": 1})) == "" == fault(3, (200, {**named, "term": 3}))
     assert fault(3, (200, {**named, "term": 2})) == "stale" and fault(1, (200, other)) == "wrong"
     # /identity over its rate bound: /health proves the session and says nothing of the term.
@@ -214,3 +221,55 @@ def test_a_real_hub_that_is_frozen_keeps_the_op_and_takes_it_once_thawed(tmp_pat
         client.snapshot()                                   # a frozen session can still be read
         store.move_authority("thaw")
         client._coded("POST", "/ext/collab/v1/messages", {"text": "hi", "room": "general"})
+
+
+def test_a_host_that_names_no_term_is_sent_nothing_once_the_session_has_moved(tmp_path, host):
+    """An old machine restarted on a build from before terms: with term 5 on file it was sent the
+    bearer, though a host at term 1 was not. Before any handoff it is served, as ever."""
+    old = host(term=None)
+    profile = _profile(tmp_path, old.url)
+    with _client(profile) as client:
+        client.snapshot()
+    assert len(old.leaked()) == 1 and host_term.known(profile.dir) == 0
+    host_term.remember(profile.dir, 5)
+    with _client(profile) as client, pytest.raises(H.StaleHost):
+        client.snapshot()
+    with pytest.raises(light_http.LightError, match="former host"):
+        light_http.get_json(profile, "/ext/collab/v1/intakes", maximum=4096)
+    assert len(old.leaked()) == 1, old.leaked()
+
+
+@pytest.mark.parametrize("term", [1, None])
+def test_a_former_host_is_not_given_the_proof_of_a_returning_guest(tmp_path, host, monkeypatch, term):
+    """Joining looked at the session a host names and not at its term, so a former host at the
+    saved address was sent the resume token in the /join body (R7C-2). The current one still is."""
+    from collab.client import onboard
+    monkeypatch.setenv("COLLAB_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("COLLAB_CONFIG", str(tmp_path / "config.json"))
+    former = host(term=term, answer=(401, {"detail": "no"}))
+    profile = _profile(tmp_path, former.url)
+    profile.save()
+    host_term.remember(profile.dir, 5)
+    with pytest.raises(H.HubError, match="former host.*nothing was joined"):
+        onboard.join_session(f"{former.url}/#inv_{'k' * 24}", name="ann", start_daemon=False)
+    assert former.leaked() == [] and not any(b"/join " in r for r in former.raw), former.raw
+    former.identity_body["term"] = 5
+    with pytest.raises(H.HubError):                         # this stand-in refuses every join
+        onboard.join_session(f"{former.url}/#inv_{'k' * 24}", name="ann", start_daemon=False)
+    assert len(former.leaked()) == 1 and b"/join " in former.leaked()[0], former.leaked()
+
+
+def test_a_session_id_that_is_a_path_is_never_looked_up(tmp_path, host, monkeypatch):
+    """The id is the host's own word: with a token saved for this address, one that answers
+    `../../elsewhere` must not have a file read for it."""
+    from collab.client import onboard
+    monkeypatch.setenv("COLLAB_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("COLLAB_CONFIG", str(tmp_path / "config.json"))
+    liar = host(answer=(401, {"detail": "no"}))
+    _profile(tmp_path, liar.url).save()
+    liar.identity_body["session_id"] = "../../elsewhere"
+    asked = []
+    monkeypatch.setattr(host_term, "known", lambda directory: asked.append(directory) or 0)
+    with pytest.raises(H.HubError):
+        onboard.join_session(f"{liar.url}/#inv_{'k' * 24}", name="ann", start_daemon=False)
+    assert asked == [] and liar.leaked() == [], (asked, liar.leaked())

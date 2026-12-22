@@ -11,7 +11,7 @@ from __future__ import annotations
 import hashlib
 import re
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 from urllib.parse import quote
 
 from ..protocol import EXT_PREFIX, Envelope, RPC_PATH, new_id
@@ -310,17 +310,25 @@ class HubClient:
             host_term.remember(self.state_dir, self._term_offered)
             self._term_offered = None
 
-    def host_session(self) -> str:
+    def host_session(self, known: Callable[[str], int] | None = None) -> str:
         """The session this host says it answers for; `""` from an older hub
         shown to name none. Raises `SessionUnproven` when it did not answer.
 
         `/identity` first (hubs since M5.5). Where that is a 404 (an older
         hub), a 429 (its bound of 60 a minute per address) or no answer,
         `/health`: unauthenticated on every hub and carrying `session_id`
-        since 1.x – what `cmd_resume` reads for the same question."""
+        since 1.x – what `cmd_resume` reads for the same question.
+
+        `known(session)` gives the term remembered for the session it named, for
+        a caller about to send that session's credential and no `session` of
+        its own to be checked against: a former host raises `StaleHost`."""
         proof = self._ask_host()
         if not proof.named and proof.silent:
             raise SessionUnproven()
+        if proof.named and known is not None:
+            proof.session, proof.known = proof.named, known(proof.named)
+            if proof.fault:
+                raise StaleHost() if proof.fault == "stale" else SessionUnproven()
         return proof.named
 
     def _ask_host(self, known: int = 0) -> Any:

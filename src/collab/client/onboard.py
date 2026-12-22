@@ -25,7 +25,7 @@ from . import context as ctx
 from . import exclusive
 from .daemon_files import (DaemonPaths, effective_state, is_running,
                            open_log, read_status)
-from .hub_client import HubClient, HubError, WrongSession
+from .hub_client import HubClient, HubError, StaleHost, WrongSession
 
 DAEMON_READY_TIMEOUT = 20.0
 
@@ -188,8 +188,12 @@ def _resume_proof(client: HubClient, name: str, *addresses: str) -> str:
     human can free the name, or the guest joins under another.
 
     Asked only when there is a token to send, so a first join costs nothing
-    more. A host that did not answer stops the join.
+    more. A host that did not answer stops the join. So does a FORMER host of
+    that session, by the term remembered beside the saved profile: it was sent
+    the token (review R7C-2), and there is nothing to join there.
     """
+    from . import host_term
+    from ..config import session_dir
     saved = _resume_tokens(name)
     here = {_origin(address) for address in (*addresses, getattr(client, "base_url", "") or "")
             if address}
@@ -199,7 +203,12 @@ def _resume_proof(client: HubClient, name: str, *addresses: str) -> str:
         return ""
     client.check_host()
     try:
-        return saved.get(client.host_session(), "")
+        # Only a session we hold a token for is looked up: the id is the
+        # host's word, and `session_dir` would make a path of whatever it said.
+        return saved.get(client.host_session(
+            lambda session: host_term.known(session_dir(session)) if session in saved else 0), "")
+    except StaleHost as exc:
+        raise HubError(f"{exc}; nothing was joined – ask for a fresh link") from exc
     except WrongSession as exc:
         raise HubError("the host did not say which session it answers for, so the saved proof "
                        f"that you are {name!r} was not sent; nothing was joined – try again") from exc
