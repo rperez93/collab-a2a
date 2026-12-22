@@ -39,10 +39,10 @@ from __future__ import annotations
 import hashlib
 import re
 from dataclasses import dataclass, field
-from typing import Any, Iterable, Mapping, Sequence
+from typing import Any, Callable, Iterable, Mapping, Sequence
 
 from .. import review_rule
-from ..rendezvous import lowest
+from ..rendezvous import lowest_by_party
 from . import checkpoints, debate
 
 #: Plan 4.4: `orchestration_review_interval_seconds`, default 60, enabled
@@ -68,6 +68,12 @@ def interval(value: Any) -> float:
     if value <= 0:
         return 0.0
     return float(min(MAX_INTERVAL, max(MIN_INTERVAL, value)))
+
+
+def party_of(members: Iterable[review_rule.Member]) -> Callable[[str], str]:
+    """Whose party each member is of; its own where nobody brought it in."""
+    of = {m.id: m.party for m in members}
+    return lambda pid: of.get(pid) or pid
 
 
 def thread_subject(label: str) -> str:
@@ -221,7 +227,7 @@ def one_pass(view: View, *, now: float, every: float = DEFAULT_INTERVAL,
     found: list[Finding] = []
     unkeyed = 0
     reviewers = sorted(m.id for m in view.members if m.reviews)
-    roster = {m.id for m in view.members}
+    roster, whose = {m.id for m in view.members}, party_of(view.members)
     for goal in (view.goals if isinstance(view.goals, (list, tuple)) else ()):
         if not isinstance(goal, dict):
             continue
@@ -249,7 +255,7 @@ def one_pass(view: View, *, now: float, every: float = DEFAULT_INTERVAL,
             if not isinstance(subject, str) or not _IDENT.match(subject):
                 unkeyed += 1
                 continue
-            if lowest(reviewers, subject) != view.me:
+            if lowest_by_party(reviewers, whose, subject) != view.me:
                 continue
             coverage = "unheld"
             if not gone:
@@ -287,7 +293,7 @@ def one_pass(view: View, *, now: float, every: float = DEFAULT_INTERVAL,
         for stall in debate.scan(label, threads[label], now=now, first_seq=firsts.get(label),
                                  cited_before=cited.get(label) or (), moved_before=moved.get(label)):
             outside = [r for r in reviewers if r not in stall.parties]
-            if lowest(outside or reviewers, thread_subject(label)) != view.me:
+            if lowest_by_party(outside or reviewers, whose, thread_subject(label)) != view.me:
                 continue
             if stall.evidence_seq <= 0:
                 unkeyed += 1

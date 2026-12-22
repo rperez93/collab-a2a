@@ -462,6 +462,80 @@ def test_a_tie_is_not_broken_by_the_agent_of_one_side(session_, sides, decides):
     assert {names.get(c) for c in chosen} == ({"cal", "builder"} if sides == ("ann", "dee") else {decides})
 
 
+@pytest.mark.parametrize("whose", ["a guest's", "the host's"])
+def test_a_party_has_one_ticket_when_others_ties_are_broken(session_, client, session, whose):
+    """Review R14-1: with sixteen agents one party decided 400 of 400 disputes between two others. There was no
+    third party then, and there it still does; with one, it had 17 tickets in 18."""
+    from collab.server import decisions
+    from collab.server.permissions import Policy
+    eve = _join(client, session, "eve", machine="m_00000000000000ee")["id"]
+    host = session_.store.participant_for_token(session_.host).id
+    party = {session_.people["cal"]["id"] if whose == "a guest's" else host}
+    with session_.store._lock:
+        db = session_.store._db
+        for n in range(16):
+            db.execute("INSERT INTO participants (id,name,token_hash,is_host,joined_at,last_seen,meta) VALUES (?,?,?,0,1,1,?)",
+                       (f"p_{n}", f"a{n}", f"h{n}", json.dumps({"orchestration": 1})))
+            if whose == "a guest's":
+                db.execute("INSERT INTO launched VALUES (?,?,?,?,'m',1)", (f"p_{n}", f"op_{n}", *party, *party))
+            else:
+                db.execute("INSERT INTO launched_by_host VALUES (?,?,?,?,1)", (f"p_{n}", f"op_{n}", *party, *party))
+
+        mine = {f"p_{n}" for n in range(16)} | party
+        sides = sorted(session_.people[s]["id"] for s in ("ann", "dee"))
+        here = mine | {eve}
+        chosen = [decisions.tie_breaker(db, f"d{n}", {"parties": sides, "revision": 1}, Policy(mode="shared", revision=1),
+                                        time.time(), presence=lambda p: p in here) for n in range(400)]
+    of_the_party = sum(c in mine for c in chosen)
+    print(f"\n{of_the_party} of 400 by the party of seventeen, {chosen.count(eve)} by the one alone")
+    assert 140 < of_the_party < 260 and of_the_party + chosen.count(eve) == 400
+    assert len({c for c in chosen if c in mine}) > 5, "and within the party it falls on each"
+
+
+def test_one_ticket_a_party_changes_nothing_where_nobody_was_brought_in():
+    from collab.rendezvous import lowest, lowest_by_party
+    people = [f"p_{n}" for n in range(9)]
+    assert all(lowest_by_party(people, lambda p: "", key) == lowest(people, key) for key in range(200))
+    assert lowest_by_party([], lambda p: "", "k") is None
+
+
+def test_a_reviewer_is_drawn_by_party_too():
+    """On one machine, and where another machine's reviewer takes somebody over."""
+    from collab.review_rule import Member, assignments
+    many = [Member(f"p_{n}", "m1", True, "p_cal", ()) for n in range(16)]
+    for machine in ("m1", "m2"):
+        subjects = [Member(f"s_{n}", machine) for n in range(300)]
+        by = [a.reviewer for k, a in assignments([*many, Member("p_eve", "m1", True), *subjects]).items() if k.startswith("s_")]
+        assert 100 < by.count("p_eve") < 200, (machine, by.count("p_eve"))
+
+
+def test_whoever_is_asked_to_verify_is_drawn_by_party_and_may():
+    from collab.client.followup import Person, _whom
+    from collab.client.review_loop import About, Finding
+    people = {"p_cal": Person(True, reviews=True), "p_eve": Person(True, reviews=True), "p_ann": Person(True, reviews=True),
+              **{f"p_{n}": Person(True, reviews=True, party="p_cal", asked=("p_ann",)) for n in range(16)}}
+
+    def asked(holder):
+        return [_whom(Finding("review.finding", f"g_{n}", "goal", "report_unverified", 1, "local", About(holder=holder)), people)
+                for n in range(300)]
+    assert set(asked("p_cal")) == {"p_eve", "p_ann"}, "none of its own"
+    mine = [w for w in asked("p_eve") if w == "p_cal" or w[2:].isdigit()]
+    assert 100 < len(mine) < 200, "half, of two parties"
+    assert set(asked("p_ann")) == {"p_cal", "p_eve"}, "not those that were asked for by the holder"
+
+
+def test_who_can_names_one_of_each_party_before_a_second_of_any():
+    from collab.client.scheduler import Candidate, Need, Policy, choose
+    now = 1_000_000.0
+    fit = dict(present=True, cli="codex", context_pct=10.0, context_at=now, quota_scope="independent", quotas={
+        w: {"used_pct": 10.0, "observed_at": now, "resets_at": now + 3600} for w in ("5h", "7d")})
+    people = [Candidate(f"p_{n}", party="p_cal", **fit) for n in range(16)] + [Candidate(p, **fit) for p in ("p_eve", "p_ann")]
+    made = choose(Need(key="g_1", cost_pct=1.0), people, Policy(), now)
+    ranked = [r.id for r in made.ranked]
+    assert len(ranked) == 18, made.others[:1]
+    assert {"p_eve", "p_ann"} < set(ranked[:3])
+
+
 def test_in_a_private_room_the_agent_of_one_side_breaks_no_tie_either(private_room):
     """There the choice is among the members who can read the debate from its beginning; dan can, and ann's machine
     brought it in."""

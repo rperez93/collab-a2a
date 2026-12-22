@@ -30,7 +30,7 @@ from typing import Any, Callable, Iterable
 
 from .. import review_rule
 from ..protocol import KIND_CHAT, KIND_OP
-from ..rendezvous import lowest
+from ..rendezvous import lowest_by_party
 from . import capabilities, checkpoints, debate, review_loop
 from .followup import Person
 
@@ -262,7 +262,8 @@ class ReviewWiring:
         falls on us? Where the two differed, a goal the pass gives us could move
         without holding the pass up, and be judged by its old record."""
         holder = self._holder(goal)
-        return holder in mine if holder else lowest(reviewers, str(goal.get("id") or "")) == self.me
+        return holder in mine if holder else lowest_by_party(
+            reviewers, review_loop.party_of(self._members[0] if self._members else ()), str(goal.get("id") or "")) == self.me
 
     def _holder(self, goal: dict[str, Any]) -> str:
         """Who holds this goal and is still in the session; "" for nobody."""
@@ -390,7 +391,7 @@ class ReviewWiring:
         self._removed = frozenset(pid for pid, entry in cache["participants"].items()
                                   if isinstance(entry, dict) and entry.get("state") == "withdrawn")
         self.people = {**{pid: Person(False, removed=True) for pid in self._removed},
-                       **{p["id"]: Person(_present(p), p["id"] in self._removed, m.reviews)
+                       **{p["id"]: Person(_present(p), p["id"] in self._removed, m.reviews, m.party, m.asked)
                           for p, m in zip(people, members)}}
         mine, reviewers = self._ours()
         self.mine, self.generation = frozenset(mine), cache["roster_rev"]

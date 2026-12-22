@@ -17,7 +17,7 @@ so joining on it made ("a:b", "c") and ("a", "b:c") the same input.
 from __future__ import annotations
 
 import hashlib
-from typing import Iterable
+from typing import Callable, Iterable
 
 
 def lowest(candidates: Iterable[str], *key: object) -> str | None:
@@ -30,4 +30,18 @@ def lowest(candidates: Iterable[str], *key: object) -> str | None:
     return min(candidates, key=weight, default=None)
 
 
-__all__ = ["lowest"]
+def lowest_by_party(candidates: Iterable[str], party_of: Callable[[str], str], *key: object) -> str | None:
+    """As `lowest`, with ONE TICKET A PARTY: first which party, then who of it.
+
+    Drawn among members, whoever brings agents in draws as often as it brought in:
+    with sixteen, one machine broke 400 of 400 ties between two other members
+    (review R14-1). A member nobody brought in is a party of its own, so where there
+    are only such ones the choice is the one `lowest` makes."""
+    of: dict[str, list[str]] = {}
+    for one in candidates:
+        of.setdefault(party_of(one) or one, []).append(one)
+    chosen = lowest(of, *key)
+    return lowest(of[chosen], *key) if chosen is not None else None
+
+
+__all__ = ["lowest", "lowest_by_party"]

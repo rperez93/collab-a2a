@@ -55,7 +55,7 @@ from dataclasses import dataclass, field
 from typing import Any, Iterable, Mapping
 
 from ..capacity import estimate_capacity
-from ..rendezvous import lowest
+from ..rendezvous import lowest_by_party
 
 CANNOT, NOT_KNOWN, WITHHELD = "cannot", "not_known", "withheld"
 
@@ -138,6 +138,7 @@ class Candidate:
     account: str = ""               # the label its owner sets (`capabilities.account`)
     quota_scope: str = "unknown"    # shared_account, independent or unknown
     automatic: bool = True          # False: its machine's owner wants nothing given to it by a daemon's choice
+    party: str = ""                 # whose agents it is one of (`parties`); "" is its own
 
 
 @dataclass(frozen=True)
@@ -357,17 +358,21 @@ def _others(person: Candidate, need: Need, policy: Policy, now: float) -> list[R
     return [reason for reason in found if reason is not None]
 
 
-def _ranked(rows: list[Row], need: Need, machines: Mapping[str, str]) -> list[Row]:
+def _ranked(rows: list[Row], need: Need, machines: Mapping[str, str], parties: Mapping[str, str]) -> list[Row]:
     """Nothing to warn about, then fewest open goals, then local, then most quota left, then lowest context; between equals the one
     rendezvous hash everybody computes alike, so two askers never both prefer
     a different one."""
     def weight(row: Row) -> tuple:
         local = bool(need.machine) and machines[row.id] == need.machine
         return (bool(row.warnings), row.open_goals, not local, -round(row.quota_left or 0.0, 6), row.context_pct or 0.0)
-    left, out = sorted(rows, key=weight), []
+    left, out, had = sorted(rows, key=weight), [], {}
     while left:
         equals = [row.id for row in left if weight(row) == weight(left[0])]
-        first = lowest(equals, need.key)
+        # A PARTY'S SECOND COMES AFTER EVERYBODY'S FIRST (review R14-1): sixteen agents
+        # of one machine were the first sixteen, or most of them, for whoever chooses.
+        fewest = min(had.get(parties[one], 0) for one in equals)
+        first = lowest_by_party([one for one in equals if had.get(parties[one], 0) == fewest], parties.__getitem__, need.key)
+        had[parties[first]] = had.get(parties[first], 0) + 1
         out.append(next(row for row in left if row.id == first))
         left = [row for row in left if row.id != first]
     return out
@@ -401,8 +406,10 @@ def choose(need: Need, people: Iterable[Candidate], policy: Policy, now: float) 
     # Those nothing known rules out come first: a fresh reading may bring them back.
     others.sort(key=lambda row: (any(REASONS[reason.code] == CANNOT for reason in row.reasons), row.id))
     machines = {p.id: p.machine for p in roster.values()}
+    parties = {p.id: p.party or p.id for p in roster.values()}
     unsure = [row for row in others if all(reason.code in UNSURE for reason in row.reasons)]
-    return Choice(tuple(_ranked(ranked, need, machines)), tuple(others), tuple(_ranked(unsure, need, machines)))
+    return Choice(tuple(_ranked(ranked, need, machines, parties)), tuple(others),
+                  tuple(_ranked(unsure, need, machines, parties)))
 
 
 __all__ = ["CANNOT", "CONTEXT_LIMIT", "CONTEXT_SECONDS", "Candidate", "Choice", "NOT_KNOWN", "Need", "Policy",

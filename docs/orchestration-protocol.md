@@ -422,7 +422,7 @@ A revision that puts back an earlier version without new evidence opens a disput
 - If the session has no member outside the dispute: one of the two parties, by the lowest hash of (dispute, revision, participant).
 - If there are members outside it but none is present: nobody. The decision is refused `no_tie_breaker` and the dispute stays open.
 
-Only members that read operations count. The hash is `collab.rendezvous.lowest`, for clients and the hub alike.
+Only members that read operations count. **One ticket a party**: a member and the agents its machine brought in are drawn as one, and then one of them is drawn, so that whoever brings in sixteen agents does not decide everybody's ties. The host's own agents are its party here too. The hash is `collab.rendezvous.lowest_by_party`, for clients and the hub alike, and the same for who reviews whom, who is asked to verify a report, and the order of `collab who-can`.
 
 **When the tie-breaker disconnects**, the next lowest hash is selected. The replacement should confirm itself with `review.assign`, naming the dispute as `subject`. It then stays the tie-breaker while it is present, even if the former one returns. On a dispute, `review.assign` accepts only the participant selected by the rule above; anyone else is refused `not_selected`. An unconfirmed replacement loses its place if the former one returns before it has decided.
 

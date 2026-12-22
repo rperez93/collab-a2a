@@ -16,6 +16,8 @@ WHO DECIDES, computed inside the commit (`tie_breaker`):
   With only such ones there, NOBODY decides and the dispute stays open: a
   party would otherwise win by the agents it brings in, and the election below
   would be won by bringing in one;
+* ONE TICKET A PARTY in that draw (`rendezvous.lowest_by_party`), and not one a
+  member: whoever brings in sixteen agents does not decide everybody's ties;
 * no member outside the dispute at all: one of the two parties, by the lowest
   hash of (dispute, revision, participant) — «the eligible peer elected for
   this revision». Presence does not count here: if it did, a party could win
@@ -67,7 +69,7 @@ import json
 import sqlite3
 from typing import Any, Callable
 
-from ..rendezvous import lowest
+from ..rendezvous import lowest_by_party
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS disputes (
@@ -213,23 +215,29 @@ def tie_breaker(db: sqlite3.Connection, dispute: str, found: dict[str, Any], pol
                (seats(db, now, presence) if roster is None else roster).items()
                if seat.reads and (able is None or pid in able)}
     others = [pid for pid in members if pid not in found["parties"]]
+    from ..parties import apart, party, standing
+    from .launch_invites import host_marks, marks
+    # From the record and not the roster: a party that has left has no seat.
+    launched = marks(db)
+    # THE HOST'S OWN AGENTS ARE ITS PARTY HERE. Nothing is refused them: they may be
+    # chosen as anybody, only not sixteen times as often.
+    everybody = {**host_marks(db), **launched}
+
+    def whose(pid: str) -> str:
+        return party(everybody, pid)
     if others:
-        from ..parties import apart, standing
-        from .launch_invites import marks
-        # From the record and not the roster: a party that has left has no seat.
-        launched = marks(db)
         sides = [(pid, standing(launched, pid)) for pid in found["parties"]]
         neutral = [pid for pid in others
                    if all(apart(pid, standing(launched, pid), side, its) for side, its in sides)]
     else:
-        return lowest((pid for pid in members if pid in found["parties"]),
-                      dispute, found["revision"])
+        return lowest_by_party((pid for pid in members if pid in found["parties"]), whose,
+                               dispute, found["revision"])
     present = [pid for pid in neutral if members[pid].present]
     confirmed = db.execute("SELECT reviewer_id FROM review_assignments WHERE subject=?",
                            (dispute,)).fetchone()
     if confirmed is not None and confirmed["reviewer_id"] in present:
         return confirmed["reviewer_id"]
-    return lowest(present, dispute)
+    return lowest_by_party(present, whose, dispute)
 
 
 def weigh(db: sqlite3.Connection, dispute: str, revision: int, evidence: list[dict]) -> int:

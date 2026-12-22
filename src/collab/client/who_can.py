@@ -90,7 +90,8 @@ def candidates(roster: Any, capabilities: Any, skills: Any, goals: Iterable[Mapp
             open_goals=held.get(pid, 0),
             context_pct=stats.get("context_pct"), context_at=_stamp(stats.get("context_observed_at")),
             quotas=windows, account=_text(doc.get("account")),
-            quota_scope=_text(stats.get("quota_scope")) or "unknown", automatic=doc.get("assign") != "off"))
+            quota_scope=_text(stats.get("quota_scope")) or "unknown", automatic=doc.get("assign") != "off",
+            party=_text(_dict(person.get("launched")).get("party"))))
     return out
 
 

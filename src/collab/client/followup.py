@@ -34,7 +34,8 @@ import re
 from dataclasses import dataclass
 from typing import Any, Iterable, Mapping
 
-from ..rendezvous import lowest
+from ..parties import apart
+from ..rendezvous import lowest_by_party
 from . import checkpoints, debate
 from .review_loop import REMOVED, Finding
 from .scheduler import Choice, Row
@@ -128,6 +129,10 @@ class Person:
     present: bool | None = None         # None: cannot tell
     removed: bool = False               # removed from the session, known and not guessed
     reviews: bool = False
+    #: Its `parties.standing`: whose party, and who asked for it; "" and () for
+    #: one that nobody brought in.
+    party: str = ""
+    asked: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -303,9 +308,12 @@ def _whom(finding: Finding, people: Mapping[str, Person]) -> str:
     about = finding.about
     if finding.condition == "report_unverified":
         # Somebody else than its holder, the same one whichever reviewer asks.
+        # AND SOMEBODY WHO MAY: one of the holder's own party would be refused.
+        held = people.get(about.holder, Person())
         others = [pid for pid, one in people.items()
-                  if pid != about.holder and one.present is True and one.reviews and not one.removed]
-        return lowest(others, finding.subject) or ""
+                  if pid != about.holder and one.present is True and one.reviews and not one.removed
+                  and apart(pid, (one.party or pid, one.asked), about.holder, (held.party or about.holder, held.asked))]
+        return lowest_by_party(others, lambda pid: people[pid].party, finding.subject) or ""
     to = about.waiting_for if finding.subject_kind == "thread" else about.holder
     one = people.get(to, Person())
     return "" if one.removed or one.present is False else to

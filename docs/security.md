@@ -338,7 +338,8 @@ keep that from becoming «a teammate can run a command on my computer»:
   - all that a machine brought in, and all that those bring in, count together
     against the limit, those removed again included;
   - it is nobody independent of the member that brought it in: it may not verify
-    or review that member's work or break its ties;
+    or review that member's work or break its ties, and in everybody else's ties
+    and reviews its whole party is drawn as one;
   - `collab kick NAME` names the agents a member brought in, and
     `collab kick NAME --with-brought` removes them with it.
 

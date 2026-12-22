@@ -60,7 +60,7 @@ from dataclasses import dataclass
 from typing import Iterable
 
 from .parties import apart
-from .rendezvous import lowest
+from .rendezvous import lowest_by_party
 
 LOCAL, SELF_REVIEW, CROSS_MACHINE, UNCOVERED = "local", "self-review", "cross-machine", "uncovered"
 
@@ -132,18 +132,21 @@ def assignments(members: Iterable[Member], *, mode: str = "shared",
 
     def may(candidates: list[str], member: Member) -> list[str]:
         return [rid for rid in candidates if _apart(roster[rid], member)]
+
+    def drawn(candidates: list[str], member: Member) -> str | None:
+        return lowest_by_party(candidates, lambda rid: roster[rid].party, member.id)
     for machine, people in by_machine.items():
         after = bisect_right(staffed, machine)
         for member in people:
             if others := may(reviewers[machine], member):
-                out[member.id] = Assignment(member.id, lowest(others, member.id) or "", LOCAL)
+                out[member.id] = Assignment(member.id, drawn(others, member) or "", LOCAL)
             elif member.reviews:
                 out[member.id] = Assignment(member.id, member.id, SELF_REVIEW)
             else:
                 # The next machine, going round, with somebody who may.
                 adopter = next((found for there in staffed[after:] + staffed[:after]
                                 if there != machine and (found := may(reviewers[there], member))), [])
-                out[member.id] = (Assignment(member.id, lowest(adopter, member.id) or "", CROSS_MACHINE) if adopter
+                out[member.id] = (Assignment(member.id, drawn(adopter, member) or "", CROSS_MACHINE) if adopter
                                   else Assignment(member.id, "", UNCOVERED))
     return out
 
