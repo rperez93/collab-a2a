@@ -72,9 +72,9 @@ class Context:
     #: Remote requests waiting on this machine for this person's approval:
     #: `{"waiting": [{id, sender_id, kind, expires_at}], "more": n}`, no words.
     offers: dict[str, Any] = field(default_factory=dict)
-    #: `ReviewState.view()`: `{"assigned": {participant: {reviewer, coverage}},
-    #: "issues": [...], "open": n}`, as heard on this machine; `{"none_yet":
-    #: True}` once the record was read and no review was ever in it.
+    #: What the hub lists of reviews (`dashboard._listed_reviews`): `{"assigned":
+    #: {participant: {reviewer, coverage, counts}}, "issues": [...], "open": n}`,
+    #: `none` when there are neither, and `more_…` where a list was cut.
     reviews: dict[str, Any] = field(default_factory=dict)
     #: `{"rows": [{id, yours, about, goal, tie_breaker, parties}], "open": n}`:
     #: only the disputes the hub lets this participant read.

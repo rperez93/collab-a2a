@@ -45,9 +45,9 @@ but stored outside the checkout under `$XDG_STATE_HOME/collab`, defaulting to
 A bare `collab` in a person's terminal opens the dashboard. NEEDS YOU lists what
 waits for that person – a question about a request they made, a remote offer to
 approve, a goal that may not have arrived – each with the command that answers
-it. TEAM shows who reviews whom, and HEALTH the open issues. «No reviewer known»
-and «reviews: none yet» mean that nothing was heard, not that all is well: say it
-that way if you are asked.
+it. TEAM shows who reviews whom, and HEALTH the open issues. «Nobody reviews» and
+«reviews: nobody is assigned any» mean that nobody is looking, not that all is
+well: say it that way if you are asked.
 
 ## If the user is in tmux — give them a pane
 

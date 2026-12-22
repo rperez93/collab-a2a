@@ -102,11 +102,9 @@ class State:
         #: Remote requests waiting for this person's approval, by id and kind;
         #: read by the same poll as the goals held here (`waiting_offers`).
         self.offers: dict[str, Any] = {}
-        #: Who reviews whom and the open issues, from the events in this
-        #: machine's inbox (client/review_state.py), read by the same poll; and
-        #: the open disputes the hub lets this participant read, by the poll
-        #: that asks it for private intake.
-        self.review_state: Any = None
+        #: Who reviews whom, the open issues and the open disputes, as the hub
+        #: lists them to this participant; read by the poll that asks it for
+        #: private intake.
         self.reviews: dict[str, Any] = {}
         self.disputes: dict[str, Any] = {}
         self.goals_at = float("-inf")
@@ -126,6 +124,9 @@ STATION_EVERY = 10.0
 #: who answers in minutes; ten seconds is prompt enough and costs one small
 #: GET per intake of theirs.
 INTAKE_EVERY = 10.0
+
+#: Issues kept of those the hub lists, newest first; the panel draws two.
+ISSUES_KEEP = 4
 
 #: Disputes kept of those the hub lists, the reader's own to decide first (the
 #: hub's order); the count of all of them is said.
@@ -180,6 +181,34 @@ def _drawn(old: dict[str, Any], new: dict[str, Any]) -> dict[str, Any]:
     """
     kept = {k: v for k, v in new.items() if v}
     return old if kept == old else kept
+
+
+def _listed_reviews(profile: Any) -> dict[str, Any]:
+    """Who reviews whom now, and the open issues (GET /review), as far as this
+    participant may see them.
+
+    FROM THE HUB'S LIST, not from the events in this machine's inbox, which it
+    was until the list existed: those begin where this participant's record
+    does, cannot say whom an assignment naming a goal came down to, and never
+    say that a reviewer has stopped reviewing (`counts`)."""
+    from .light_http import get_json
+    answer = get_json(profile, "/ext/collab/v1/review", maximum=512 * 1024, checked=True)
+    answer = answer if isinstance(answer, dict) else {}
+
+    def rows(name: str) -> list[dict[str, Any]]:
+        found = answer.get(name)
+        return [r for r in found if isinstance(r, dict) and isinstance(r.get("subject"), str)] \
+            if isinstance(found, list) else []
+    assigned = {r["subject"]: {"reviewer": r.get("reviewer"), "coverage": r.get("coverage"),
+                               "counts": r.get("counts") is True} for r in rows("assignments")}
+    issues, more = rows("issues"), answer.get("more") if isinstance(answer.get("more"), dict) else {}
+    return {"assigned": assigned, "open": len(issues),
+            "issues": [{k: r.get(k) for k in ("issue", "subject", "condition", "state")}
+                       for r in issues[:ISSUES_KEEP]],
+            # SAID, not left blank: no reviewer and no issue drawn reads as «all is
+            # well» where nobody is looking.
+            "none": not assigned and not issues,
+            "more_assigned": more.get("assignments") is True, "more_open": more.get("issues") is True}
 
 
 def _readable_disputes(profile: Any) -> dict[str, Any]:
@@ -242,11 +271,14 @@ def poll_intakes(tui) -> None:
                 if isinstance(one, dict) and isinstance(one.get("intake"), dict):
                     found["mine"].append(one["intake"])
             dash.intakes = _drawn(dash.intakes, found)
-            try:
-                dash.disputes = _drawn(dash.disputes, _readable_disputes(profile))
-            except LightError as exc:
-                if exc.status == 404:                   # a hub from before disputes had a list
-                    dash.disputes = _drawn(dash.disputes, {})
+            for name, read in (("reviews", _listed_reviews), ("disputes", _readable_disputes)):
+                try:
+                    found = read(profile)
+                except LightError as exc:
+                    if exc.status != 404:
+                        continue                        # no answer: what was last listed stays
+                    found = {}                          # a hub from before it had the list
+                setattr(dash, name, _drawn(getattr(dash, name), found))
         except Exception:  # noqa: BLE001 – a hub that cannot be asked draws nothing new
             pass
         finally:
@@ -332,20 +364,6 @@ def poll_goals(tui) -> None:
                 dash.held_goals = _drawn(dash.held_goals, {
                     k: found[k][:GOALS_KEEP] for k in GOALS_DRAWN if isinstance(found.get(k), list)})
         except Exception:  # noqa: BLE001 – a store that cannot be read draws nothing new
-            pass
-        try:
-            from .review_state import ReviewState
-            if dash.review_state is None:
-                dash.review_state = ReviewState()
-            dash.review_state.read(tui.model.inbox)
-            # «None yet» is a line of its own, so only where it is drawn: not for a
-            # hub too old to take reviews, whose viewers would lay out one
-            # frame more for nothing.
-            snapshot = tui.model.snapshot if isinstance(tui.model.snapshot, dict) else {}
-            dash.reviews = _drawn(dash.reviews, {
-                **dash.review_state.view(),
-                "none_yet": not dash.review_state.heard and "paused" in snapshot})
-        except Exception:  # noqa: BLE001 – read again from where it stopped
             pass
         try:
             dash.offers = _drawn(dash.offers, waiting_offers(profile))

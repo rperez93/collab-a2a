@@ -422,7 +422,7 @@ session is being handed to another host» is the same while a handoff runs.
 Nothing was recorded and the request waits. See
 [Which host may write a session](state-storage.md#which-host-may-write-a-session).
 
-## The dashboard says «no reviewer known» or «reviews: none yet»
+## The dashboard says «nobody reviews» or «reviews: nobody is assigned any»
 
 Each daemon can look over the participants assigned to it, once a minute by
 default (`collab config orchestration_review_interval_seconds`; `0` turns it

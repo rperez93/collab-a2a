@@ -53,11 +53,11 @@ COVERAGE = {"self-review": "watches itself, nobody else does", "cross-machine": 
 
 
 def reviewed(person: dict, ctx: Context) -> str:
-    """Who reviews this participant, as confirmed by the hub and heard here, or "".
+    """Who reviews this participant, as the hub has confirmed it, or "".
 
-    A reviewer that has left the session reviews nobody, and one that is
-    offline is said to be: the assignment stands until the hub confirms the
-    next, and until then nobody is looking."""
+    A reviewer that has left the session reviews nobody. One that is offline, or
+    has its review loop off, is said to be: the assignment stands until the hub
+    confirms the next, and until then nobody is looking."""
     assigned = (ctx.reviews or {}).get("assigned")
     row = assigned.get(person.get("id")) if isinstance(assigned, dict) else None
     if not isinstance(row, dict):
@@ -68,18 +68,23 @@ def reviewed(person: dict, ctx: Context) -> str:
     if row.get("coverage") == "self-review":
         return COVERAGE["self-review"]
     bits = [b for b in (COVERAGE.get(str(row.get("coverage")), ""),
-                        "" if reviewer.get("connected") else "OFFLINE") if b]
+                        "" if row.get("counts") else "OFFLINE" if not reviewer.get("connected") else "not reviewing now") if b]
     return f"reviewed by {reviewer.get('name') or '?'}" + (f" ({', '.join(bits)})" if bits else "")
 
 
 def uncovered(ctx: Context) -> list[str]:
-    """Names of the connected participants no reviewer has been heard of for.
+    """Names of the connected participants nobody is looking at: with no reviewer
+    assigned, or one that does not count now.
 
-    Empty while NO assignment at all has been heard: a session that does not
-    review is not one with eight gaps in it."""
-    if not (ctx.reviews or {}).get("assigned"):
+    Empty while NOBODY is assigned – a session that does not review is not one
+    with eight gaps in it, and HEALTH says it – and where the hub's list was cut,
+    because who is missing from it cannot then be told."""
+    found = ctx.reviews or {}
+    assigned = found.get("assigned")
+    if not assigned or found.get("more_assigned"):
         return []
-    return [str(p.get("name") or "?") for p in people(ctx) if p.get("connected") and not reviewed(p, ctx)]
+    return [str(p.get("name") or "?") for p in people(ctx) if p.get("connected")
+            and not (reviewed(p, ctx) and assigned[p["id"]].get("counts"))]
 
 
 def render(ctx: Context, width: int, height: int) -> list[Line]:
@@ -87,9 +92,8 @@ def render(ctx: Context, width: int, height: int) -> list[Line]:
     gaps = uncovered(ctx)
     if gaps and height > 2:
         more = f" +{len(gaps) - 6}" if len(gaps) > 6 else ""
-        # SHORT, because this panel is 24 columns wide at 80×24 and 38 at
-        # 120×40. «Known», not «nobody reviews»: see client/review_state.py.
-        return [("no reviewer known: " + ", ".join(gaps[:6]) + more, "warn"),
+        # SHORT, because this panel is 24 columns wide at 80×24 and 38 at 120×40.
+        return [("nobody reviews: " + ", ".join(gaps[:6]) + more, "warn"),
                 *_rows(ctx, roster, height - 1)]
     return _rows(ctx, roster, height)
 

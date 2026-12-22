@@ -65,21 +65,19 @@ def _station(ctx: Context) -> list[Line]:
 
 
 def _reviews(ctx: Context) -> list[Line]:
-    """The open issues heard of here, the newest two on rows of their own – the panel
+    """The open issues, the newest two on rows of their own – the panel
     is narrow – and the disputes this reader may see."""
     from .needs_you import _name, whole
     out: list[Line] = []
     found = ctx.reviews if isinstance(ctx.reviews, dict) else {}
-    if found.get("none_yet"):
-        # SAID, not left blank: no reviewer under TEAM and no issue here would
-        # read as «all is well» where in truth nobody has looked.
-        out.append(("reviews: none yet, no daemon sent one", "dim"))
+    if found.get("none"):
+        out.append(("reviews: nobody is assigned any", "dim"))
     count = whole(found.get("open"))
     if count:
-        out.append((f"open issues: {count}" + (", the newest:" if count > 2 else ""), "warn"))
+        out.append((f"open issues: {count}" + ("+" if found.get("more_open") else "") + (", the newest:" if count > 2 else ""), "warn"))
         for row in (found.get("issues") or [])[:2]:
             if isinstance(row, dict):
-                state = "unreachable" if row.get("family") == "recovery" else "asked" if row.get("asked") else "not asked"
+                state = "unreachable" if row.get("issue") == "recovery" else "asked" if row.get("state") == "asked" else "not asked"
                 out.append((f"  {_name(ctx, row.get('subject'))} {str(row.get('condition') or '?')[:40]} ({state})", "text"))
     count = whole((ctx.disputes or {}).get("open"))
     if count:

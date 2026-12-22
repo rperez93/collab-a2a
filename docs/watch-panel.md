@@ -135,9 +135,9 @@ nobody reports:
   address, not proof that a guest elsewhere can reach it;
 - «assignments: running», or «PAUSED – see NEEDS YOU», or «not reported by
   this hub» for a hub from before the pause existed;
-- «reviews: none yet, no daemon sent one» – nobody has reviewed anybody as far as
-  this machine has heard, so an empty list of issues says nothing about how the
-  work is going. Not shown for a hub too old to take reviews;
+- «reviews: nobody is assigned any» – nobody is looking at anybody's work, so an
+  empty list of issues says nothing about how it is going. Not shown for a hub
+  too old to take reviews;
 - «open issues: N», with the newest two by participant or goal and condition:
   «asked», «not asked», or «unreachable» for a holder nobody could reach;
 - «disputes: N you may see», or «N yours to decide» – only those you are a party
@@ -158,13 +158,12 @@ background every ten seconds; a hub too old to hold private requests is asked
 once and then left alone.
 
 **Who reviews whom** is on each participant's row under TEAM: «reviewed by hal»,
-«(from another machine)» when nobody nearer could, «(OFFLINE)» when the reviewer
-is not here – until the hub confirms another, nobody is looking – and «watches
-itself, nobody else does» for a participant that is its machine's only reviewer.
-A first line, «no reviewer known: ann, bob», names those who are here and have
-none. It says «known» on purpose: the hub publishes assignments and issues as
-events, the dashboard works the present out from those in this machine's own
-record, and what happened before that record begins is not in it.
+«(from another machine)» when nobody nearer could, «(OFFLINE)» or «(not reviewing
+now)» when the reviewer is away or has its reviews off – until the hub confirms
+another, nobody is looking – and «watches itself, nobody else does» for a
+participant that is its machine's only reviewer. A first line, «nobody reviews:
+ann, bob», names those who are here with nobody looking. It is the hub's own
+list, read every ten seconds; while the hub does not answer, the last one stays.
 
 **When the agent follows with `collab listen`** (how a Claude Code agent
 hears the session), it is told of waiting messages by a notice – «Collab: N new
