@@ -502,21 +502,51 @@ def test_a_strangers_hub_that_claims_our_sessions_id_is_not_given_its_token(tmp_
     proof, and no question is even asked of a hub we hold nothing for."""
     hub = old_port(identity=MINE, health=MINE)              # a stranger, claiming to be MINE
     _guest(tmp_path, monkeypatch, "https://where-mine-really-is.example")
-    with pytest.raises(H.HubError):
+    with pytest.raises(H.HubError) as refused:
         _join(hub.url)
-    assert len(_joins(hub)) == 1, "the join itself must still go"
+    assert len(_joins(hub)) == 1, f"the join itself must still go: {refused.value} | {hub.raw}"
     assert hub.leaked() == [], hub.leaked()
     assert not any(b"/identity" in r.split(b"\r\n")[0] for r in hub.raw)
 
 
 def test_the_address_is_compared_as_what_is_connected_to():
     from collab.client.onboard import _origin
-    assert _origin("HTTP://Example.TEST/") == _origin("http://example.test:80/s/x?y#z")
+    assert _origin("HTTP://Example.TEST/") == _origin("http://example.test:80/a/x?y#z")
     assert _origin("https://example.test") == _origin("https://example.test:443/")
     assert _origin("http://example.test") != _origin("https://example.test")
     assert _origin("http://127.0.0.1:8001") != _origin("http://127.0.0.1:8002")
-    assert _origin("http://a.test:notaport/") == ("http", "a.test", 80)
+    assert _origin("http://a.test:notaport/") == ("http", "a.test", 80, "")
     assert _origin("") != _origin("http://127.0.0.1:1")
+    # Behind one shared proxy, two sessions are two places.
+    assert _origin("https://h.test/s/s_one") != _origin("https://h.test/s/s_two")
+    assert _origin("https://h.test/s/s_one/ext/collab/v1/join") == _origin("https://h.test/s/s_one")
+    assert _origin("https://h.test/other/path") == _origin("https://h.test")
+
+
+def test_a_guest_comes_back_by_its_own_link_after_its_address_was_rewritten(tmp_path, old_port, monkeypatch):
+    """Review R8C-1, a regression of the R7C-1 fix. A join – and the daemon after it – rewrite
+    the profile's address to the hub's local TLS route. Matched against that address alone,
+    the very link the guest first joined by was «another address», the proof stayed home and
+    the hub answered that the name belongs to somebody offline. Every address this profile
+    recorded for the session's hub counts; the one the person first joined by is in its route
+    record."""
+    import json
+    hub = old_port(identity=MINE, health=MINE)
+    _guest(tmp_path, monkeypatch, "https://127.0.0.1:1")           # the rewritten address
+    profile = _profile(tmp_path, "https://127.0.0.1:1")
+    (profile.dir / "routes.json").write_text(json.dumps({
+        "session_id": MINE, "original_user_url": hub.url, "public_url": "", "local_url": "",
+        "secure_local_url": "", "local_certificate": ""}))
+    with pytest.raises(H.HubError):
+        _join(hub.url)
+    assert len(_joins(hub)) == 1 and hub.leaked() == _joins(hub)
+    # A route record that belongs to ANOTHER session vouches for nothing.
+    (profile.dir / "routes.json").write_text(json.dumps({
+        "session_id": OTHER, "original_user_url": hub.url}))
+    hub.raw.clear()
+    with pytest.raises(H.HubError):
+        _join(hub.url)
+    assert hub.leaked() == []
 
 
 def test_a_guest_who_comes_back_to_a_real_hub_is_the_same_participant(tmp_path, live_server, monkeypatch):
