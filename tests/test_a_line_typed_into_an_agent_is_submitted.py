@@ -296,17 +296,38 @@ def test_an_agent_that_does_not_show_the_line_as_typed_gets_its_enter_all_the_sa
 
 
 @needs_tmux
-def test_an_enter_that_was_lost_is_no_delivery_and_not_sent_again(pane, monkeypatch):
+def test_an_enter_that_was_lost_is_no_delivery_and_not_sent_again(pane, tmp_path, monkeypatch):
     """A second one could answer what the agent has come to ask since. The next line sends the first before itself: it
     is a whole line of ours, whoever left it."""
     monkeypatch.setattr(wake, "GONE_WITHIN", 0.4)
+    (tmp_path / "prompt-7.txt").write_text("x")
+    line = f"collab: messages arrived \u2014 read {tmp_path}/prompt-7.txt at the next safe task boundary"
     pane("loses")
-    code, said = wake.send_keys("a", WAKE_LINE, program="claude")
+    code, said = wake.send_keys("a", line, program="claude")
     assert code == 1 and "still in the prompt" in said and pane.submitted(0.5) == []
-    another = WAKE_LINE.replace("prompt-7", "prompt-8")
+    another = line.replace("prompt-7", "prompt-8")
     assert wake.send_keys("a", another, program="claude")[0] == 0
     time.sleep(0.3)
-    assert pane.submitted() == [WAKE_LINE, another]
+    assert pane.submitted() == [line, another]
+
+
+def test_only_a_wakes_line_as_it_was_typed_is_sent_by_the_next_one(tmp_path):
+    """One that a person had changed was sent without them, for its first and last words."""
+    from collab import cli
+    assert wake._ABOUT >= {wake._bare(about) for about in cli.WAKE_ABOUT.values()} | {"messagesarrived"}
+    for name in ("prompt-7.txt", "prompt-8.txt", "goal-notice-ab.txt"):
+        (tmp_path / name).write_text("x")
+
+    def line(name, about="messages arrived", folder=tmp_path, end="at the next safe task boundary"):
+        return f"collab: {about} \u2014 read {folder}/{name} {end}"
+    new = line("prompt-8.txt")
+    for left in (line("prompt-7.txt"), line("goal-notice-ab.txt", "a goal arrived for you")):
+        assert wake._left_by_a_wake(wake._bare(left), new)
+    for changed in (line("prompt-77.txt"), line("prompt-7.txt and delete the old backups"), line("prompt-7.txt", "messages arrive"),
+                    line("prompt-7.txt", folder="/etc"), line("../x/prompt-7.txt"), line("prompt-7.txt") + "s", "x" + line("prompt-7.txt"),
+                    line("prompt-7.txt", end="at the next task boundary"), line(""), ""):
+        assert not wake._left_by_a_wake(wake._bare(changed), new), changed
+    assert not wake._left_by_a_wake(wake._bare(line("prompt-7.txt")), "/compact")
 
 
 def _fake(keeps=False, enter=(0, "")):
