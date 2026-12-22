@@ -8345,6 +8345,13 @@ def cmd_inquire(args: argparse.Namespace) -> int:
     return inquire_cli.run(args, _require_own_profile(args))
 
 
+def cmd_reasoning(args: argparse.Namespace) -> int:
+    """Show this machine's reasoning turns, or let them go on after a stop."""
+    from . import reasoning_cli
+
+    return reasoning_cli.run(args, _require_own_profile(args))
+
+
 def cmd_who_can(args: argparse.Namespace) -> int:
     """Show who could take a piece of work, and why each other participant
     could not: read-only, assigns nothing, calls no model."""
@@ -10145,6 +10152,11 @@ def build_parser() -> argparse.ArgumentParser:
     # that may answer without a model can tell it without reading meaning.
     from .inquire_cli import add_parser as add_inquire_parser
     add_inquire_parser(sub, add_session_flag, cmd_inquire)
+    # WHAT THE REASONING TURNS DO AND COST (R3.6, R3.7), and the one way a
+    # person lets them go on after a turn went over its cap – at a terminal
+    # they opened themselves, never from an agent or a script.
+    from .reasoning_cli import add_parser as add_reasoning_parser
+    add_reasoning_parser(sub, add_session_flag, cmd_reasoning)
 
     # A DEBATE THAT HAS STOPPED MOVING IS PUT TO SOMEBODY (R3.5): `dispute`
     # opens, lists and reopens one; `decide` records the decision of whoever

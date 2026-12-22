@@ -228,18 +228,22 @@ SPECS = (
  # fixed question. OFF by default, and off it starts no program and reserves
  # nothing at the hub (held by a test over 100 passes). `cli` runs THIS
  # participant's own CLI – never another provider's – with the worker's
- # isolation flags and no tools. What the flags are worth with a real CLI,
- # and whether 5,000 tokens covers that CLI's own prompt, no test here can
- # show: both wait for one paid turn per CLI by the owner.
- ('orchestration_reasoner', 'off', _reasoner, 'whether this daemon may ask a model about a stalled goal that a fixed question did not settle: off, or cli (this participant\'s own CLI, no tools, one bounded turn at a time, paid from the session\'s reasoning budget); next turn'),
+ # isolation flags and no tools. MEASURED with one paid turn per CLI on
+ # 2026-12-22 (docs/settings.md has the table): claude's own prompt took
+ # 2,400–3,900 tokens, codex's 6,800–8,300, agy's about 32,000 – so under the
+ # 8,000 cap a turn fits on Claude Code only, codex is told «no room» before
+ # anything is reserved, and agy is not run at all (it offers the model 60
+ # tools and keeps a transcript outside the scratch folder).
+ ('orchestration_reasoner', 'off', _reasoner, 'whether this daemon may ask a model about a stalled goal that a fixed question did not settle: off, or cli (this participant\'s own CLI, no tools, one bounded turn at a time, paid from the session\'s reasoning budget); Claude Code participants only today – codex\'s own prompt leaves no room under the cap and agy is not run; next turn'),
  ('orchestration_model', '', _reasoner_model, 'the model a reasoning turn asks for; empty uses the conversation worker\'s model for this participant\'s CLI; next turn'),
  # The plan's caps for one turn (8,000 in, 1,000 out) are the contract's
  # ceilings: a higher value is refused here and held there. A LOWER input
- # cap leaves room for fewer findings – about 5,000 are set aside for the
- # CLI's own prompt before our text is counted, a byte to a token. The
+ # cap leaves room for fewer findings – 4,500 are set aside for claude's
+ # own prompt (a seventh over the highest reading) before our text is
+ # counted, a byte to a token; codex's own takes 9,500 and leaves none. The
  # output cap is only asked for in words: no CLI here takes an output limit,
  # so a longer answer is refused after it was paid for.
- ('orchestration_turn_input_tokens', 8000, _integer(1000, 8000), 'the most input one reasoning turn may be sized for, in tokens: 1000 through 8000; about 5,000 are set aside for the CLI\'s own prompt, so a lower value fits fewer findings; next turn'),
+ ('orchestration_turn_input_tokens', 8000, _integer(1000, 8000), 'the most input one reasoning turn may be sized for, in tokens: 1000 through 8000; 4,500 are set aside for claude\'s own prompt, so a lower value fits fewer findings, and codex\'s own leaves no room at any value; next turn'),
  ('orchestration_turn_output_tokens', 1000, _integer(100, 1000), 'the most output one reasoning turn is asked to produce, in tokens: 100 through 1000; asked for in words, since no CLI takes a limit; next turn'),
 )
 

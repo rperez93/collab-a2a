@@ -33,6 +33,7 @@ Generated from the command parser by `scripts/gen-cli-reference.py`. Existing co
 - [ask](#ask)
 - [who-can](#who-can)
 - [inquire](#inquire)
+- [reasoning](#reasoning)
 - [dispute](#dispute)
 - [decide](#decide)
 - [standby](#standby)
@@ -880,6 +881,21 @@ options:
   --room ROOM           everybody in a room; each may answer
   --json                print what was sent as JSON
   --session SESSION     act on this session id instead of the current one
+```
+
+## reasoning
+
+```text
+usage: collab reasoning [-h] [--json] [--session SESSION] [{resume}]
+
+positional arguments:
+  {resume}           go on after a turn went over its input cap: asks at your
+                     own terminal, with its figures
+
+options:
+  -h, --help         show this help message and exit
+  --json             print it as JSON
+  --session SESSION  act on this session id instead of the current one
 ```
 
 ## dispute
