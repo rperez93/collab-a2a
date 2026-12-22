@@ -628,35 +628,14 @@ def test_the_log_of_it_is_shown_by_collab_reasoning(world):
     assert found["turns"] == turns and WORDS not in json.dumps(found)
 
 
-# --- in the daemon, wired as it is proposed -----------------------------------------------------
+# --- in the daemon ------------------------------------------------------------------------------
 
 def wire(monkeypatch, made):
-    """THE CALL, for the daemon lane: one object, one scheduled pass, one filter, one stop."""
-    write, notice = d.Daemon.write_status, d.Daemon._maybe_intake_notice
-
-    def of(daemon):
-        if getattr(daemon, "_refining", None) is None:
-            daemon._refining = made(daemon)
-        return daemon._refining
-
-    async def refine_pass(daemon):                          # a method of the daemon's
-        found = await d.asyncio.to_thread(of(daemon).tick)
-        if found.did in ("asked", "handed"):
-            daemon._check_intakes()
-
-    def beat(daemon):                                       # in the heartbeat
-        if of(daemon).wanted():
-            daemon._schedule_refresh("refine", lambda: refine_pass(daemon))
-        write(daemon)
-
-    async def intake_notice(daemon):                        # at the top of `_maybe_intake_notice`
-        held = [x for x in daemon._intake_due if of(daemon).holds(x[0])]
-        daemon._intake_due = [x for x in daemon._intake_due if x not in held]
-        begun = await notice(daemon)
-        daemon._intake_due = [*daemon._intake_due, *held]
-        return begun
-    monkeypatch.setattr(d.Daemon, "write_status", beat)
-    monkeypatch.setattr(d.Daemon, "_maybe_intake_notice", intake_notice)
+    """The daemon's own wiring; `made(daemon)` is the pass it is given, or None for the one it makes itself."""
+    real = d.Daemon._make_refining
+    monkeypatch.setattr(d.Daemon, "_make_refining", lambda daemon: made(daemon) or real(daemon))
+    monkeypatch.setattr(d.Daemon, "_refine_on", lambda daemon: True)
+    monkeypatch.setattr(d.Daemon, "REFINE_EVERY", 0.0)      # the clock of these tests is moved, the scheduler's is not
 
 
 @here_only
@@ -667,7 +646,7 @@ def test_in_whole_daemons_the_agent_is_handed_the_goal_and_nothing_before_it(tea
 
     def refining(daemon):
         if daemon.profile.name != "hal":
-            return SimpleNamespace(wanted=lambda: False, holds=lambda made: False)
+            return None                                     # as it comes, with both settings off
         return F.Refining(daemon.profile, hub=lambda: HubClient(team.live["base"], "hal-token"), reasoner=lambda c: model,
                           read=lambda: Settings(on=True), first=lambda: True, clock=team.clock.time, lock=team.home / "lock")
     wire(monkeypatch, refining)
@@ -695,3 +674,81 @@ def test_in_whole_daemons_the_agent_is_handed_the_goal_and_nothing_before_it(tea
     team.live_with(life, 200)
     assert [kind for kind, _ in team.typed("hal")] == ["goal", "goal"] and len(model.turns) == 3
     assert len(team.lines("ann", QUESTION)) == 1 and team.typed("bob") == []
+
+
+async def test_a_request_that_the_pass_has_holds_up_no_line_behind_it(world):
+    daemon = d.Daemon.__new__(d.Daemon)
+    daemon.profile, daemon._waking, put = world.profiles["hal"], None, []
+    asked = SimpleNamespace(last_attempt=0.0, failed_at=0.0, last_delivery=0.0, config=lambda: SimpleNamespace(enabled=True))
+    daemon.waker = asked
+
+    async def wake(batch, line):
+        put.append(line)
+        asked.last_delivery += 1
+    daemon._wake = wake
+    held = {"in_held"}
+    daemon._refining = SimpleNamespace(holds=lambda made: made in held)
+    daemon._intake_due = [("in_held", "new:1", "held"), ("in_next", "new:1", "next")]
+    assert await daemon._maybe_intake_notice()
+    await daemon._waking
+    assert put == ["next"] and not await daemon._maybe_intake_notice() and len(daemon._intake_due) == 1
+    held.clear()                                            # given up, or `HOLD` went by
+    assert await daemon._maybe_intake_notice()
+    await daemon._waking
+    assert put == ["next", "held"] and not daemon._intake_due
+
+
+async def test_off_it_is_not_made_nor_what_a_model_is_called_through_loaded(world, monkeypatch):
+    """Every daemon loaded the reasoner at its start, for a pass that is off."""
+    import sys
+    from collab import runtime_settings
+    real, chosen = runtime_settings.get, {}
+    monkeypatch.setattr(runtime_settings, "get", lambda name: chosen.get(name, real(name)))
+    monkeypatch.delitem(sys.modules, "collab.client.reasoner")
+    daemon = d.Daemon.__new__(d.Daemon)
+    daemon.profile, daemon._hub_client = world.profiles["hal"], world.hub
+    chosen["orchestration_refine"] = "first-pass"
+    assert await daemon._the_refining() is None and "collab.client.reasoner" not in sys.modules, "both settings, or none"
+    (daemon.profile.dir / F.Refining.FILE).write_text("{}")
+    assert await daemon._the_refining() is not None, "an earlier run left something"
+    (daemon.profile.dir / F.Refining.FILE).unlink()
+    daemon._refining = None
+    chosen["orchestration_reasoner"] = "cli"
+    assert (await daemon._the_refining()).wanted()
+
+
+def test_with_a_monitor_armed_the_agent_has_every_request_and_the_pass_none(world, monkeypatch):
+    """`collab listen` shows each request itself: the agent and the pass would settle the same one."""
+    from collab.client import refine
+    armed = []
+    monkeypatch.setattr(d, "watchers", lambda profile: armed)
+    monkeypatch.setattr(refine, "first_pass", lambda: True)
+    daemon = d.Daemon.__new__(d.Daemon)
+    daemon.profile = world.profiles["hal"]
+    daemon._hub_client = world.hub
+    refining, model = daemon._make_refining(), Scripted(clarify())
+    refining._read, refining._reasoner, refining._lock_at = lambda: world.on, lambda chosen: model, world.tmp / "lock"
+    first = world.request("before it was armed")
+    assert refining.holds(first) and refining.tick().status == "intake.clarify"
+    armed.append(4242)
+    assert not refining.holds(first) and refining.wanted() and refining.tick().did == "off"
+    assert refining._record["requests"][first]["with"] == "agent"
+    second = world.request("and after")
+    assert not refining.holds(second) and not refining.wanted() and len(model.turns) == 1
+
+
+async def test_a_stop_ends_the_turn_that_runs_and_waits_for_it(world):
+    """A daemon that left at once would leave the CLI running, and paid for."""
+    import asyncio
+    import threading
+    daemon, ended = d.Daemon.__new__(d.Daemon), threading.Event()
+    daemon.profile, daemon._check_intakes = world.profiles["hal"], lambda: None
+    daemon._make_refining = lambda: SimpleNamespace(tick=lambda: (ended.wait(20), PT.Result("asked"))[1], stop=ended.set)
+    daemon._refine_on = lambda: True
+    assert await daemon._the_refining() is daemon._refining is not None
+    running = asyncio.create_task(daemon._refine_pass())
+    while daemon._refine_at_rest.is_set():
+        await asyncio.sleep(0.01)
+    daemon._refining.stop()
+    assert await asyncio.to_thread(daemon._refine_at_rest.wait, 3.0)
+    await running

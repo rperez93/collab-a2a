@@ -471,15 +471,19 @@ class Daemon:
         # marked, and a `collab listen` monitor may have printed and marked it
         # since. The record of what was shown decides, read now.
         from .intake import known as known_intakes
-        while self._intake_due:
-            intake_id, key, line = self._intake_due[0]
+        refining, at = await self._the_refining(), 0
+        while at < len(self._intake_due):
+            intake_id, key, line = self._intake_due[at]
             shown = set((known_intakes(self.profile).get(intake_id) or {}).get("notified") or [])
-            if key not in shown:
+            if key in shown:
+                self._intake_due.pop(at)
+            elif refining is not None and refining.holds(intake_id):
+                at += 1                     # the first pass has it (`refine`); the lines behind it wait for nothing
+            else:
                 break
-            self._intake_due.pop(0)
-        if not self._intake_due:
+        if at == len(self._intake_due):
             return False
-        intake_id, key, line = self._intake_due.pop(0)
+        intake_id, key, line = self._intake_due.pop(at)
 
         async def deliver() -> None:
             from .intake_notices import mark
@@ -4180,6 +4184,8 @@ class Daemon:
                     self._retry_goal_notes()
                     self._account_for_goals()
                     self._beat_review()
+                    if (refining := await self._the_refining()) is not None and refining.wanted():
+                        self._schedule_refresh("refine", self._refine_pass, interval=self.REFINE_EVERY)
                     self._beat_standby()
                     self._schedule_refresh("questions", self._question_pass, interval=INTAKE_EVERY)
                     self._schedule_refresh("remote-launch", self._remote_launch_pass,
@@ -4460,6 +4466,59 @@ class Daemon:
     #: Rounds of what the review has to say, at least this far apart: a round may
     #: find that the hub has not answered yet, and is then to be asked later.
     REVIEW_SENDS_EVERY = 6.0
+
+    #: The first pass over a request to this agent (R3.13, `refine`); off unless two settings are on, and made only
+    #: then (`_the_refining`); class-level for `__new__` tests.
+    _refining: Any = None
+    #: Set while no step of it runs: what a stop waits for, shortly.
+    _refine_at_rest: Any = None
+    #: Its steps, at least this far apart: one asks the hub with some three clients of its own (`REVIEW_READS_EVERY`).
+    REFINE_EVERY = 10.0
+
+    def _make_refining(self) -> Any:
+        from .refine import Refining, first_pass
+        # NOT BESIDE AN ARMED MONITOR. `collab listen` is a process of its own and shows the agent every request at
+        # once: the agent and the pass would each settle the same one. With one armed the pass is off, and whatever
+        # it had under way goes to the agent.
+        return Refining(self.profile, hub=self._hub_client, first=lambda: first_pass() and not watchers(self.profile))
+
+    def _refine_on(self) -> bool:
+        """Is there any use for it? ASKED WITHOUT LOADING IT: off, no daemon loads what a model is called through.
+        Its file is there after a run that had it on, and what that left under way goes to the agent."""
+        from ..runtime_settings import get
+        try:
+            on = get("orchestration_reasoner") == "cli" and get("orchestration_refine") == "first-pass"
+        except KeyError:
+            on = False
+        return on or (Path(self.profile.dir) / "turns-refine.json").exists()
+
+    async def _the_refining(self) -> Any:
+        """The one object, made when there is first a use for it, or None."""
+        if self._refining is None and self._refine_on():
+            self._refine_at_rest = threading.Event()
+            self._refine_at_rest.set()
+            try:
+                self._refining = await asyncio.to_thread(self._make_refining)
+            except (OSError, ValueError, sqlite3.Error) as exc:
+                self._say_once("refine", f"no first pass over requests ({type(exc).__name__})")
+        return self._refining
+
+    async def _refine_pass(self) -> None:
+        from .hub_client import HubError
+
+        def step() -> Any:
+            self._refine_at_rest.clear()
+            try:
+                return self._refining.tick()
+            finally:
+                self._refine_at_rest.set()
+        try:
+            found = await _on_its_own_thread(step)
+        except (HubError, OSError, ValueError, sqlite3.Error) as exc:
+            logger.info("the first pass over a request waits (%s)", type(exc).__name__)
+            return
+        if found.did in ("asked", "handed"):
+            self._check_intakes()           # there is a goal, a question or a line for the agent now
 
     async def _send_review(self) -> None:
         def both() -> tuple[bool, list[str]]:
@@ -4927,6 +4986,9 @@ class Daemon:
                 # process that left at once would leave it running, and paid for.
                 turns.stop()
                 await asyncio.to_thread(turns.at_rest.wait, 3.0)
+            if (refining := self._refining) is not None:
+                refining.stop()             # as above
+                await asyncio.to_thread(self._refine_at_rest.wait, 3.0)
             service = getattr(self, "_conversation", None)
             if service is not None:
                 await service.stop()

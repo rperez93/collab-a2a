@@ -249,6 +249,8 @@ status, codes and figures.
 - **Short requests only**: about 1,800 bytes at the default cap, for a Claude Code participant. A longer
   one goes to your agent whole; it is never cut. Codex has no room for it.
 - A request to the team is left alone, as is one your agent has already been told of.
+- **Not while `collab listen` follows the session** for your agent: that shows it every request at once.
+  What the first pass had under way then goes to the agent.
 - With the budget spent, turns stopped or new work paused your agent has the request at once;
   with the hub away or another turn running, within three minutes.
 
