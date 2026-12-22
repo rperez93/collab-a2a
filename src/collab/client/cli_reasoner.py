@@ -166,19 +166,22 @@ class CliReasoner:
         self._lock = threading.Lock()
         self._running: tuple[asyncio.AbstractEventLoop, asyncio.Task] | None = None
 
-    def cli(self) -> tuple[str, str]:
+    def cli(self, *, look: bool = False) -> tuple[str, str]:
         """(provider, "") for this participant's own CLI, or ("", why there is none to use).
 
         Asked before EVERY turn, as the worker asks: a participant may have been
-        enrolled again from another CLI since the last."""
-        if worker.no_worker():
+        enrolled again from another CLI since the last. `look`: for somebody who only
+        asks which it would be. A real check may record this process's own CLI and
+        raise a hold, and its environment is not the listener's."""
+        if not look and worker.no_worker():
             return "", "this listener is told to run no model"
         store = worker.Store(self.root)
         if not store.path.exists():
             return "", "this participant's CLI is not known"
-        if store.check_hold():
-            return "", "the worker is held: it is configured for another CLI"
+        held = "" if look else store.check_hold()
         state = store.snapshot()
+        if held or (look and state.get("held")):
+            return "", "the worker is held: it is configured for another CLI"
         if state.get("participant_cli_contradicted"):
             return "", "this participant declares one CLI and runs on another"
         agent = worker.HOST_PROVIDERS.get(state.get("participant_cli") or "", "")
@@ -186,7 +189,7 @@ class CliReasoner:
             return "", f"no headless call for {agent or 'this CLI'}"
         return agent, ""
 
-    def _model(self, agent: str) -> str:
+    def model_for(self, agent: str) -> str:
         if self.model:
             return self.model
         config = worker.Store(self.root).configuration() or {}
@@ -216,7 +219,7 @@ class CliReasoner:
         agent, why = self.cli()
         if not agent:
             return not_sent(UNAVAILABLE, why)
-        model = self._model(agent)
+        model = self.model_for(agent)
         if not isinstance(model, str) or not worker_runtime._MODEL.fullmatch(model):
             return not_sent(UNAVAILABLE, "no valid model is set for this CLI")
         seen: dict[str, Any] = {"usage": "unknown", "size": 0}

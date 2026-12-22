@@ -204,8 +204,42 @@ def test_a_turn_over_its_cap_stops_every_other_until_somebody_has_seen_it(world)
         again.offer([case(2)])
         assert again.tick().did == "halted"
     assert len(reasoner.turns) == 1 and len(world.said) == 1
-    again.resume()
-    assert again.tick().did == "asked"
+    # A PERSON TAKES THE STOP AWAY, and both agree at their next tick with no restart.
+    seen = TR.stopped(world.tmp / "ann")
+    assert (seen["input"], seen["cap"]) == (8001, 8000)
+    assert not TR.resume(world.tmp / "ann", {**seen, "input": 1}), "a stop that was not the one seen"
+    assert TR.resume(world.tmp / "ann", seen) and again.tick().did == "asked"
+    assert runner.halted is None
+
+
+def test_a_stop_holds_whatever_becomes_of_its_file(world, monkeypatch):
+    reasoner = fake(R.answer(usage={"input": 8001}), R.answer())
+    runner = world.runner(reasoner)
+    runner.offer([case()])
+    real = TR._write
+    monkeypatch.setattr(TR, "_write", lambda path, found: path.name != TR.STOPPED and real(path, found))
+    assert runner.tick().did == "asked" and TR.stopped(world.tmp / "ann") is None
+    runner.offer([case(2)])
+    assert runner.tick().did == "halted", "the disk was full, and the next turn ran"
+    monkeypatch.setattr(TR, "_write", real)
+    assert runner.tick().did == "halted" and TR.stopped(world.tmp / "ann")["input"] == 8001
+    (world.tmp / "ann" / TR.STOPPED).write_text("{")
+    assert runner.tick().did == "halted" and len(reasoner.turns) == 1
+
+
+def test_what_waits_is_on_disk_for_whoever_asks(world):
+    world.turns(1)
+    runner = world.runner(fake(R.answer()))
+
+    def shown():
+        return [tuple(w[:3]) for w in json.loads((world.tmp / "ann" / TR.FILE).read_text())["waiting"]]
+    runner.offer([case(1), case(2)])
+    assert shown() == [("g_1", "holder_blocked", 7), ("g_2", "holder_blocked", 7)]
+    assert runner.tick().did == "asked" and shown() == []
+    runner.offer([case(3)])
+    before = (world.tmp / "ann" / TR.FILE).stat().st_mtime_ns
+    runner.offer([case(3)])
+    assert (world.tmp / "ann" / TR.FILE).stat().st_mtime_ns == before, "written again with nothing new"
 
 
 # --- the budget is spent ----------------------------------------------------------------------

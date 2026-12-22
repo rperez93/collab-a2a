@@ -21,7 +21,10 @@ settlement then waits in the outbox like any operation.
 
 STOPPED BY ITS OWN MISTAKE. A turn that took more input than its cap shows that the
 preflight's allowance for the CLI is wrong (`turn.CLI_TOKENS`), and every later one
-would be over it too. No other turn runs until a person has seen it: `resume`.
+would be over it too. No other turn runs until a person has seen it (`collab
+reasoning resume`). THE STOP IS A FILE OF ITS OWN, and its being there is the stop:
+this looks for it at every tick, the command takes it away, and neither ever writes
+what the other keeps. One that cannot be read is still a stop.
 
 ON A THREAD: a tick may take the turn's whole deadline. `offer` may be called from
 another; `stop` ends the turn that runs.
@@ -47,6 +50,7 @@ from .reasoner import AUTH, REFUSED, UNAVAILABLE, Reasoner
 from .turn import Batch, Case, Queue, State, batch, over_cap, revalidate
 
 FILE = "turns.json"
+STOPPED = "turns-stopped.json"
 
 #: Before a budget that was spent, or a CLI that could not be used, is tried again. The
 #: hub knows to the second when there is room, but its refusal reaches us as a code.
@@ -62,6 +66,42 @@ START_WITHIN = 600.0
 
 #: Findings remembered as asked, and as told: more than one pass can raise twice over.
 REMEMBERED = 256
+
+
+def _write(path: Path, found: Mapping[str, Any]) -> bool:
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.{os.urandom(4).hex()}.tmp")
+    try:
+        tmp.write_text(json.dumps(found))
+        os.replace(tmp, path)
+        return True
+    except OSError:
+        return False
+    finally:
+        with contextlib.suppress(OSError):
+            tmp.unlink()
+
+
+def stopped(directory: Path | str) -> dict[str, Any] | None:
+    """Why no turn runs – when, and the figures of the turn that did it – or None."""
+    try:
+        with (Path(directory) / STOPPED).open("rb") as fh:
+            found = json.loads(fh.read(4096))
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError, RecursionError):
+        return {}
+    return found if isinstance(found, dict) else {}
+
+
+def resume(directory: Path | str, seen: Mapping[str, Any]) -> bool:
+    """Take the stop away, if it is still the one whose figures were `seen`."""
+    if stopped(directory) != seen:
+        return False
+    try:
+        (Path(directory) / STOPPED).unlink()
+        return True
+    except OSError:
+        return False
 
 
 @dataclass(frozen=True)
@@ -130,7 +170,9 @@ class TurnRunner:
         self._reasoner = reasoner or (lambda chosen: CliReasoner(profile.dir, chosen.model))
         self._running: Reasoner | None = None
         self._stop = threading.Event()
-        self._one, self._guard = threading.Lock(), threading.Lock()     # one tick; the queue
+        # One tick; the queue; the record, which `offer` and a tick may both write.
+        self._one, self._guard, self._writing = threading.Lock(), threading.Lock(), threading.RLock()
+        self._unsaved: dict[str, Any] | None = None         # a stop the disk did not take
         self._record = self._load()
         self.queue = Queue(tuple(k) for k in self._record["told"])
         self._not_before, self._swept = 0.0, False
@@ -153,32 +195,30 @@ class TurnRunner:
         if not (isinstance(current, dict) and isinstance(current.get("request_id"), str)
                 and current.get("state") in ("reserving", "reserved", "started", "ended")):
             current = None
-        halted = found.get("halted")
-        return {"current": current, "halted": halted if isinstance(halted, dict) else None, "asked": keys("asked"),
-                "told": keys("told")}
+        return {"current": current, "asked": keys("asked"), "told": keys("told"), "waiting": []}
 
     def _keep(self, **changed: Any) -> bool:
         """Write the record with these changes, and only then hold them to be so."""
-        record = {**self._record, **changed}
-        tmp = self.path.with_name(f"{FILE}.{os.getpid()}.{os.urandom(4).hex()}.tmp")
-        try:
-            tmp.write_text(json.dumps(record))
-            os.replace(tmp, self.path)
-        except OSError:
-            return False
-        finally:
-            with contextlib.suppress(OSError):
-                tmp.unlink()
-        self._record = record
-        return True
+        with self._writing:
+            record = {**self._record, **changed}
+            if not _write(self.path, record):
+                return False
+            self._record = record
+            return True
+
+    def _show_waiting(self) -> None:
+        """What waits, for `collab reasoning`: written when it changed, read back by nothing here."""
+        with self._guard:
+            waits = [[*c.key, c.since] for c in self.queue.cases]
+        if waits != self._record["waiting"]:
+            self._keep(waiting=waits)
 
     @property
     def halted(self) -> dict[str, Any] | None:
-        return self._record["halted"]
-
-    def resume(self) -> None:
-        """A person has seen why it halted."""
-        self._keep(halted=None)
+        """The stop on disk, asked each time: a person may have taken it away meanwhile."""
+        if self._unsaved is not None and _write(self.path.with_name(STOPPED), self._unsaved):
+            self._unsaved = None
+        return self._unsaved if self._unsaved is not None else stopped(self.path.parent)
 
     # -- what is offered ---------------------------------------------------------------
 
@@ -197,6 +237,7 @@ class TurnRunner:
                 # and the same question a minute later would be paid for again.
                 if case.key not in asked:
                     self.queue.offer(case, now)
+        self._show_waiting()
 
     def stop(self) -> None:
         """No new turn, and an end to the one that runs."""
@@ -211,7 +252,11 @@ class TurnRunner:
         if not self._one.acquire(blocking=False):
             return Result("busy")
         try:
-            return self._step(self._read())
+            chosen = self._read()
+            found = self._step(chosen)
+            if chosen.on:
+                self._show_waiting()
+            return found
         finally:
             self._one.release()
 
@@ -227,7 +272,7 @@ class TurnRunner:
             return Result("off")
         if self._stop.is_set():
             return Result("idle")
-        if self.halted:
+        if self.halted is not None:
             return self._release(current) if current is not None else Result("halted")
         if not self._swept:
             self._sweep(chosen)
@@ -395,7 +440,9 @@ class TurnRunner:
             end = self._op("budget.settle", request_id=current["request_id"], **{
                 f"{k}_tokens": int(used[k]) for k in ("input", "output") if type(used.get(k)) in (int, float) and used[k] >= 0})
         if over_cap(outcome, chosen.input_tokens):
-            self._keep(halted={"at": self._clock(), "input": int(used["input"]), "cap": chosen.input_tokens})
+            # BEFORE the end is sent, and held here if the disk will not take it.
+            self._unsaved = {"at": self._clock(), "input": int(used["input"]), "cap": chosen.input_tokens}
+            _ = self.halted                                 # writes it
         self._end(end)
         if outcome.sent:
             with self._guard:
@@ -410,9 +457,9 @@ class TurnRunner:
         self._log("asked", status=outcome.status, findings=len(made.cases), seconds=round(outcome.wall, 1),
                   **{k: int(v) for k, v in used.items() if k in ("input", "output")}, usage_known=bool(used),
                   actions=[{"kind": a["kind"], "code": code} for a, code in judged])
-        if self.halted:
-            self._say(f"reasoning turns are stopped: one took {self.halted['input']} input tokens and its cap is "
-                      f"{self.halted['cap']}; the allowance for the CLI's own prompt is too low")
+        if (stop := self.halted) is not None:
+            self._say(f"reasoning turns are stopped: one took {stop.get('input', 'more')} input tokens and its cap is "
+                      f"{stop.get('cap', 'lower')} · collab reasoning")
         return Result("asked", outcome.status, judged, made.cases)
 
     def _judge(self, actions: Iterable[dict[str, Any]], cases: tuple[Case, ...]) -> tuple[tuple[dict[str, Any], str], ...]:
@@ -433,4 +480,4 @@ class TurnRunner:
             "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(self._clock())), "event": "reasoning", "did": did, **said}))
 
 
-__all__ = ["FILE", "Result", "Settings", "TurnRunner", "read_state", "settings"]
+__all__ = ["FILE", "Result", "STOPPED", "Settings", "TurnRunner", "read_state", "resume", "settings", "stopped"]

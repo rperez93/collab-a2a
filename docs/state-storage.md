@@ -86,7 +86,15 @@ nothing is answered. While `orchestration_reasoner` is on it holds `reasoning`
 lines too: what a turn came to, its figures, and the kinds of the actions it
 proposed with what each was still worth – never a reason or a text. What a
 restart has to know of a turn is in `turns.json` beside it: its reservation,
-which findings were asked and which a person was told of, by id. Like `daemon.log`, `hub.log` and
+which findings were asked and which a person was told of, by id.
+
+`collab reasoning` shows all of that, with the budget the hub has left for the
+hour. A turn that took more input than its cap stops every later one, because the
+allowance for the CLI's own prompt was wrong and the next turn would be sized by
+the same one. The stop is a file, `turns-stopped.json`, and lasts across restarts.
+`collab reasoning resume` takes it away: it shows that turn's figures and asks for
+a one-time code, at a terminal you opened yourself, outside your coding agent and
+outside tmux. The listener sees it at its next look, with no restart. Like `daemon.log`, `hub.log` and
 `ngrok.log`, it is capped at 10 MB including its rotated `worker.log.1`.
 
 The cap is a maximum, not an eventual figure: every write collab makes to a log
