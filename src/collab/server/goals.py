@@ -450,6 +450,22 @@ def apply(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float
             for field in (*BRIEF_FIELDS, "batch"):
                 if field not in body:
                     new.pop(field, None)
+        if wanted and held is not None and held["state"] == "active" \
+                and held["assignee_id"] == wanted and "intake" not in op:
+            # GIVEN TO WHOEVER ALREADY HOLDS IT, and nothing else changed: not
+            # a handover (review R7C-5). Committed, it was a new revision, and
+            # the holder's daemon could type the same goal into the same thread
+            # again. Another thread, or another generation of it, IS a change:
+            # the goal goes somewhere else. One left out is not another.
+            was = record.get("target") or {}
+            elsewhere = any(k in op["target"] and op["target"][k] != was.get(k)
+                            for k in ("thread", "generation", "machine"))
+
+            def words(content: dict[str, Any]) -> dict[str, Any]:
+                return {k: v for k, v in _content(content).items() if k != "target"}
+            if not elsewhere and words(new) == words(record):
+                raise Refused(409, "already_holder",
+                              f"{goal_id} is already held by {wanted}, and this changes nothing else")
         digest = _digest(_content(new))
         # ONE INDEXED LOOKUP, not every earlier revision re-read and re-hashed
         # (review G4: 8.9 ms a revise at 1,000 revisions). The digest is

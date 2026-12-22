@@ -306,3 +306,34 @@ def test_the_holder_is_the_assignment_not_the_record(client, team):
     _ok(_move(client, team, goal, 1, "cal"))
     seen = client.get(f"/ext/collab/v1/goals/{goal}", headers=_headers(team["ann"]["token"])).json()
     assert seen["goal"]["holder"] == team["cal"]["id"]
+
+
+def test_a_goal_given_to_whoever_already_holds_it_is_no_handover(client, team):
+    """The hub committed it as a new revision, and a daemon that had missed one
+    event typed the goal into the same thread a second time (R7C-5)."""
+    thread = {"participant": team["bob"]["id"], "thread": "th_1", "generation": 1}
+    goal = _ok(_send(client, team["ann"], _op("goal.set", {"objective": "ship it"}, target=thread)))["goal_id"]
+
+    def revise(revision, target, **body):
+        return _send(client, team["ann"], _op("goal.revise", {"goal_id": goal, **body},
+                                              expected_revision=revision, target=target))
+
+    def events():
+        with team["store"]._lock:
+            return team["store"]._db.execute("SELECT COUNT(*) FROM events").fetchone()[0]
+    before = events()
+    _refused(_move(client, team, goal, 1, "bob"), 409, "already_holder")
+    _refused(revise(1, thread), 409, "already_holder")
+    _refused(revise(1, thread, objective="ship it", reason="again"), 409, "already_holder")
+    assert events() == before and len(_assignments(team, goal)) == 1
+    # Where it goes, and what it says, are changes.
+    assert _ok(revise(1, {**thread, "generation": 2}))["revision"] == 2
+    assert _ok(revise(2, {**thread, "thread": "th_2"}))["revision"] == 3
+    assert _ok(revise(3, thread, objective="ship it today"))["revision"] == 4
+    assert [a[2] for a in _assignments(team, goal)] == ["active"], "one holder throughout"
+
+
+def test_a_goal_its_holder_released_may_still_be_given_back(client, team):
+    goal = _assign(client, team)
+    _ok(_send(client, team["bob"], _op("goal.release", {"goal_id": goal, "revision": 1})))
+    assert _ok(_move(client, team, goal, 1, "bob"))["result"] == "committed"
