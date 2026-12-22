@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import re
 import secrets
 import threading
 from pathlib import Path
@@ -51,6 +52,27 @@ def new_question_id() -> str:
     return "q_" + secrets.token_hex(6)
 
 
+#: What each field of an operation is to whoever typed it.
+_CALLED = {"text": "the text", "objective": "the objective", "acceptance": "a check", "question": "the question",
+           "reason": "the reason", "known": "what is known", "recommended": "what is recommended", "answer": "the answer"}
+
+
+def _said_plainly(exc: Any) -> str:
+    """The schema's refusal for a person. «not sent: body.text» named a field nobody had typed, and not
+    what was wrong with it; the refusals that are sentences already stay as they are."""
+    where, _, more = str(exc.detail or "").partition(" ")
+    field = re.sub(r"\[\d+\]", "", where).rpartition(".")[2]
+    named = _CALLED.get(field, f"`{field}`" if field else "it")
+    if exc.code == "empty":
+        return f"{named} is empty"
+    if exc.code == "too_long" and more:
+        return f"{named} {more}"
+    if exc.code == "control_character":
+        return (f"{named} has a character that cannot be seen or would act on a terminal{f' {more}' if more else ''}: "
+                "type it again without it")
+    return exc.detail or exc.code
+
+
 def build(profile: Any, kind: str, body: dict[str, Any], *, target: str = "",
           intake: dict[str, Any] | None = None) -> dict[str, Any]:
     """One validated operation. Raises `IntakeError` with the schema's reason."""
@@ -64,7 +86,7 @@ def build(profile: Any, kind: str, body: dict[str, Any], *, target: str = "",
     try:
         return schema.validate(op, enabled_only=True)
     except schema.Invalid as exc:
-        raise IntakeError(f"not sent: {exc.detail or exc.code}") from None
+        raise IntakeError(f"not sent: {_said_plainly(exc)}") from None
 
 
 # --- the local record -------------------------------------------------------------
