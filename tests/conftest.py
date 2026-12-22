@@ -96,6 +96,31 @@ def pytest_runtest_teardown(item, nextitem):
 _THREADS_BEFORE = pytest.StashKey[set]()
 
 
+# AND THE TEST FILES' OWN THREADS – stand-in servers, mostly – gone when their
+# FILE ends: a file may keep one for all its tests. The check above looks at
+# collab's threads alone, and a hundred of these, waiting for ever in the
+# `accept()` of a socket that had been closed (`stand_in.hang_up`), failed a
+# test of the station eight thousand tests later. The grace is one for the whole
+# file, and spent only where something is left.
+
+
+def _threads_of_tests():
+    return {t for t in threading.enumerate()
+            if (getattr(getattr(t, "_target", None), "__module__", "") or "").startswith("test_")}
+
+
+@pytest.fixture(autouse=True, scope="module")
+def _no_thread_outlives_its_file(request):
+    before = _threads_of_tests()
+    yield
+    deadline = time.monotonic() + LEFT_THREAD_DEADLINE
+    left = _threads_of_tests() - before
+    for thread in left:
+        thread.join(max(0.0, deadline - time.monotonic()))
+    if left := sorted(f"{t.name} {t._target.__qualname__}" for t in left if t.is_alive()):
+        pytest.fail(f"{request.path.name} left thread(s) of its own running: {', '.join(left)}", pytrace=False)
+
+
 @pytest.fixture(autouse=True)
 def _never_the_machines_own_config(tmp_path, monkeypatch):
     """Every test gets a global config of its own. None of them gets the user's.
