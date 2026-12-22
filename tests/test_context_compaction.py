@@ -1138,6 +1138,28 @@ def test_of_its_own_the_daemon_types_neither_and_says_so_once(profile, tmp_path,
     assert not [r for r in caplog.records if r.levelname == "WARNING"]
 
 
+@pytest.mark.parametrize("ends", ["the context was cleared", "the wake is off", "the percentage is off"])
+def test_and_it_stops_saying_so_when_that_is_over(profile, monkeypatch, ends):
+    """The status went on with «nothing was typed» until something was next due."""
+    cfg.setting("compact_at").write("80")
+    share = {"pct": 90.0}
+    monkeypatch.setattr(d, "read_stats", lambda p: {"context_pct": share["pct"]})
+    daemon = _Daemon(profile, share)
+    _armed(daemon.paths.root, program="claude")
+    asyncio.run(daemon._compact_before_the_turn())
+    assert daemon._withheld
+    _beat(daemon, 1000.0)
+    assert daemon._withheld, "still over the line, though this is not the moment for it"
+    if ends == "the context was cleared":
+        share["pct"] = 4.0
+    elif ends == "the wake is off":
+        wake.write_config(daemon.paths.root, wake.WakeConfig())
+    else:
+        cfg.setting("compact_at").write("0")
+    _beat(daemon, 1003.0)
+    assert daemon._withheld == ""
+
+
 def test_the_status_says_why_the_percentage_did_nothing(profile, monkeypatch):
     """Quiet in the log is only fair where somebody who looks is told."""
     real = d.Daemon.write_status
