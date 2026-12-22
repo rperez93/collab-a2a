@@ -200,13 +200,18 @@ def goal(speaker: Speaker | None, row: dict[str, Any], me: Any) -> bool:
     """The goal about to be typed, THE WORDS INCLUDED. A goal revised in part has its objective from the hub's
     record and not from the operation: matching the operation would vouch for words it does not hold.
 
+    AND WHAT THE LINE SAYS IN COLLAB'S OWN WORDS because the hub's record has it: that the agent may use sub-agents of
+    its own, and that the goal is a part of another. The first was in the user's voice though the user's operation did
+    not say it (review R23-4); the second is of a goal cut into parts, which no operation of this kind makes.
+
     A revision that names nobody is for whoever holds the goal, and who that is the hub says: it speaks here only if
     an operation about the same request named this agent."""
     try:
         brief = json.loads(row["brief"])
         words = (str(brief.get("objective") or ""), [str(c) for c in brief.get("acceptance") or []])
         request_id = json.loads(row["intake"]).get("id")
-    except (KeyError, TypeError, ValueError):
+        delegates, part = brief.get("subagents") is True, brief.get("part")
+    except (AttributeError, KeyError, TypeError, ValueError):
         return False
     kinds, op_id = ("goal.set", "goal.revise"), str(row.get("op_id") or "")
 
@@ -216,6 +221,7 @@ def goal(speaker: Speaker | None, row: dict[str, Any], me: Any) -> bool:
     def same(op: dict[str, Any]) -> bool:
         body = op["body"]
         return (bool(words[0]) and (body.get("objective"), body.get("acceptance")) == words and about(op)
+                and (body.get("subagents") is True) == delegates and not part
                 and body.get("goal_id") in (None, row.get("goal_id"))
                 and (_whom(op) == me.participant_id or (_whom(op) is None and op["kind"] == "goal.revise" and _found(
                     speaker, kinds, lambda other: about(other) and _whom(other) == me.participant_id))))

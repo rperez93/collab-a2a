@@ -92,6 +92,26 @@ def test_what_a_peer_asked_for_says_so_always(me, ann, known, said):
     assert f"from {VOICE}, settled from {said}." in line
 
 
+@pytest.mark.parametrize("sent, shown, speaks", [(True, True, True), (False, False, True), (False, True, False), (True, False, False)])
+def test_the_leave_to_use_sub_agents_is_the_users_only_where_their_operation_gives_it(me, ann, sent, shown, speaks):
+    """The hub's record gave it, the operation in the outbox did not, and the line said so in the user's voice."""
+    intake.remember(ann, "in_1", role="requester")
+    op = _sent(ann, "goal.set", {"objective": "ship it", "acceptance": ["tests pass"], **({"subagents": True} if sent else {})},
+               intake={"id": "in_1", "revision": 1}, target={"participant": ME})
+    row = _row(op)
+    row["brief"] = json.dumps({**json.loads(row["brief"]), **({"subagents": True} if shown else {})})
+    line = _line(me, row)
+    assert (VOICE in line) is speaks and (goal_delivery.MAY_DELEGATE.strip() in line) is shown
+
+
+def test_a_goal_that_the_hub_calls_a_part_does_not_speak_as_the_user(me, ann):
+    intake.remember(ann, "in_1", role="requester")
+    row = _row(_goal(ann))
+    row["brief"] = json.dumps({**json.loads(row["brief"]), "part": {"of": "g_9", "did": "made"}})
+    line = _line(me, row)
+    assert VOICE not in line and "a part of goal g_9" in line
+
+
 def _not_ours(me, ann, tmp_path, case):
     """The hub says ann issued this goal. What is on this machine says otherwise."""
     if case == "no such participant here":
