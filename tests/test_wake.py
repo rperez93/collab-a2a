@@ -31,6 +31,7 @@ from collab import cli, config as cfg, owner, wake
 from collab.client import daemon as d
 from collab.config import SessionProfile
 from collab.protocol import Envelope
+from drawn_pane import DrawnPane
 
 
 @pytest.fixture(autouse=True)
@@ -793,9 +794,13 @@ class _Answer:
 def _tmux_answering(current_command, sent=None, *, pane_exists=True, pid="900",
                     in_mode="0"):
     """A fake tmux: says what is in the pane, records what was typed."""
+    pane = DrawnPane()
+
     def runner(argv, **_kwargs):
         if sent is not None:
             sent.append(argv)
+        if (drawn := pane(argv)) is not None:
+            return _Answer(0, drawn)
         if "display-message" in argv:
             if not pane_exists:
                 return _Answer(0, "")     # observed: blank line, exit 0

@@ -44,6 +44,7 @@ import pytest
 from collab import activity, cli, compaction, config as cfg, wake
 from collab.client import daemon as d
 from collab.protocol import KIND_TASK, Envelope, now_iso
+from drawn_pane import DrawnPane
 
 
 @pytest.fixture(autouse=True)
@@ -68,9 +69,13 @@ def _tmux_answering(current_command, sent=None, *, pane_exists=True, pid="900",
     the same function, and a fake that behaved differently would be testing a
     tmux that does not exist.
     """
+    pane = DrawnPane()
+
     def runner(argv, **_kwargs):
         if sent is not None:
             sent.append(argv)
+        if (drawn := pane(argv)) is not None:
+            return _Answer(0, drawn)
         if "display-message" in argv:
             if not pane_exists:
                 return _Answer(0, "")
@@ -249,8 +254,12 @@ def _run(profile, monkeypatch, command, **kwargs):
 
 def _fake_tmux(current_command, sent, *, pid="900", in_mode="0"):
     """`wake._tmux` itself, so a CLI test needs no subprocess of any kind."""
+    pane = DrawnPane()
+
     def fake(args, runner=None):
         sent.append(args)
+        if (drawn := pane(args)) is not None:
+            return 0, drawn
         if "display-message" in args:
             return 0, f"{pid} {in_mode} {current_command}"
         return 0, ""

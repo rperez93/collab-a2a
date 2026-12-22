@@ -37,6 +37,7 @@ from collab import cli, config, wake
 from collab.client import daemon as d
 from collab.config import SessionProfile
 from collab.protocol import Envelope
+from drawn_pane import DrawnPane
 
 
 @pytest.fixture(autouse=True)
@@ -759,10 +760,12 @@ def test_the_line_typed_into_a_pane_does_not_claim_messages_arrived(monkeypatch,
         def __init__(self, code=0, out=""):
             self.returncode, self.stdout, self.stderr = code, out, ""
 
-    typed = []
+    typed, pane = [], DrawnPane()
 
     def fake_tmux(argv, **_kwargs):
         typed.append(argv)
+        if (drawn := pane(argv)) is not None:
+            return _Answer(0, drawn)
         if "display-message" in argv:
             return _Answer(0, "900 0 codex")
         return _Answer(0)

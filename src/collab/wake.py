@@ -47,6 +47,7 @@ import stat
 import sqlite3
 import subprocess
 import time
+import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Iterable, Sequence
@@ -488,17 +489,73 @@ def deliver_to_tmux(target: str, prompt_path: str, *, runner=None,
     line = (f"collab: {about} — read {prompt_path} at the next safe task boundary")
     code, said = send_keys(target, line, runner=runner)
     if code != 0:
-        return 1, said
+        return code, said
     return 0, f"typed into {target} (running {what})"
 
 
-#: Between a line and its Enter (`send_keys`): any pause at all did, in an agent
-#: that was idle; this is for one too busy to have read the text yet.
-ENTER_AFTER = 0.15
+#: How long a typed line is looked for in the pane before its Enter (`send_keys`).
+#: A pause of 0.15 s stood here, and an agent that did not read for 0.25 s left
+#: the line in its prompt as before (Claude Code 2.1.355, 2026-12-22). Seconds,
+#: since a loaded machine is where it happens; far under a wake's own timeout.
+SEEN_WITHIN = 5.0
+
+#: And how long it may still be in the prompt after its Enter.
+GONE_WITHIN = 2.0
+
+#: Between two looks. One is a call of tmux, some 2 ms.
+LOOK_EVERY = 0.05
+
+#: Characters at the line's end that are looked for: the end of a long line is
+#: on screen where its beginning may not be.
+TAIL = 24
+
+
+def _bare(text: str) -> str:
+    """Without what a prompt box puts between two halves of a line it wraps:
+    blanks, line ends and the characters boxes are drawn with."""
+    return "".join(c for c in text if not c.isspace() and not "\u2500" <= c <= "\u259f")
+
+
+@dataclass(frozen=True)
+class _Look:
+    """A pane at one moment."""
+
+    before: str                 # all that stands before the cursor, `_bare`
+    everything: str             # the whole pane, `_bare`
+    at: tuple[int, int]         # the cursor: column, row
+    empty: bool                 # nothing before it in its own row
+
+
+def _look(target: str, runner=None) -> _Look | None:
+    """The pane and its cursor, in ONE call of tmux so that they belong together; None if it cannot be seen."""
+    code, said = _tmux(["display-message", "-p", "-t", target, "#{cursor_x} #{cursor_y}", ";",
+                        "capture-pane", "-p", "-t", target], runner)
+    first, _, screen = said.partition("\n")
+    where = first.split()
+    if code != 0 or len(where) != 2 or not all(n.isdecimal() for n in where):
+        return None
+    column, row = map(int, where)
+    rows = screen.split("\n")
+    here, taken = "", 0
+    for c in rows[row] if row < len(rows) else "":
+        # COLUMNS AS tmux COUNTS THEM. `columns.width` calls «❯» two, for screens
+        # that draw it so, and would cut the last character off every line.
+        taken += 0 if unicodedata.combining(c) else 2 if unicodedata.east_asian_width(c) in "WF" else 1
+        if taken > column:
+            break
+        here += c
+    return _Look(_bare("".join(rows[:row]) + here), _bare(screen), (column, row), not _bare(here))
+
+
+def _until(ready: Callable[[], Any], seconds: float) -> Any:
+    end = time.monotonic() + seconds
+    while not (found := ready()) and time.monotonic() < end:
+        time.sleep(LOOK_EVERY)
+    return found
 
 
 def send_keys(target: str, line: str, *, runner=None) -> tuple[int, str]:
-    """Type one line into a pane and submit it. NOTHING IS CHECKED HERE.
+    """Type one line into a pane and submit it. WHAT IS IN THE PANE IS NOT CHECKED HERE.
 
     Split out of `deliver_to_tmux` when a second caller appeared — compacting
     an agent's context types a slash command into the same pane — so that the
@@ -507,23 +564,71 @@ def send_keys(target: str, line: str, *, runner=None) -> tuple[int, str]:
     `pane_holds_an_agent` first, and this deliberately does not: a function
     that sometimes checks and sometimes does not is worse than one that never
     claims to.
+
+    ENTER BY ITSELF, AND ONLY ONCE THE LINE IS SEEN. Read together with its
+    Enter, a text of 64 characters or more is a paste to Claude Code (2.1.355):
+    the Enter became part of it, the line stayed in the prompt, and it was
+    recorded as delivered. A line that is on the screen has been read.
+
+    0 ONLY FOR A LINE THAT LEFT THE PROMPT, where the prompt can be told: the
+    line stood at the cursor, and no longer does. An agent that keeps its cursor
+    elsewhere shows only that the line was drawn, and then Enter is trusted.
+    (A person who types right behind the line in those two seconds moves the
+    cursor too: were the Enter lost as well, this would say 0 all the same.)
+
+    NOT EVERY AGENT SHOWS A LINE AS IT WAS TYPED: a long one can stand there as
+    «[Pasted text]», or scrolled in a box of one row. So past the limit it is the
+    PANE THAT CHANGED that counts: whoever drew something since has read its
+    keys, and gets its Enter as it always did. Held back is only the Enter for a
+    pane in which nothing at all moved: a program that does not read.
+
+    THAT LINE IS NOT TAKEN AWAY: keys sent to clear it would wait unread behind
+    it, and could clear what a person typed instead. The same line again (a
+    compaction) finds it at the cursor and only gives it its Enter; another one is
+    typed behind it, and both go in as one message.
+
+    AND NO SECOND ENTER, whatever is seen after the first: it could answer a
+    question that the agent has come to since.
     """
-    # ENTER BY ITSELF, AND A MOMENT LATER. Sent in one call, a program reads the
-    # text and the Enter at once, and Claude Code (2.1.355) takes that for a
-    # paste: the Enter became part of the text, the line stayed in the agent's
-    # prompt, and it was recorded as delivered. Measured against the real CLI:
-    # at 94 characters and more never submitted, and Collab's lines are longer;
-    # with an Enter of its own, thirty times in thirty.
-    # AND A «;» AT THE END IS tmux'S, not the line's, unless it is escaped.
-    text = line[:-1] + "\\;" if line.endswith(";") else line
-    code, said = _tmux(["send-keys", "-t", target, "-l", "--", text], runner)
-    if code != 0:
-        return 1, f"send-keys failed — {said}"
-    time.sleep(ENTER_AFTER)
+    was = _look(target, runner)
+    if was is None:
+        return NOT_SENT, "nothing typed: the pane cannot be seen"
+    whole = _bare(line)
+    looked_for = whole[-TAIL:]
+    if was.before.endswith(looked_for):
+        # ANOTHER LINE WITH THE SAME END stands there: ours is seen when it follows that.
+        looked_for = was.before[-8:] + whole
+
+    def at_the_cursor(look: _Look | None) -> bool:
+        return look is not None and look.before.endswith(looked_for)
+
+    def seen() -> _Look | None:
+        now = _look(target, runner)
+        drawn = now is not None and (at_the_cursor(now)
+                                     or now.everything.count(looked_for) > was.everything.count(looked_for))
+        return now if drawn else None
+    if was.before.endswith(whole):
+        looked_for, found = whole[-TAIL:], was
+    else:
+        # A «;» AT THE END IS tmux'S, not the line's, unless it is escaped.
+        text = line[:-1] + "\\;" if line.endswith(";") else line
+        code, said = _tmux(["send-keys", "-t", target, "-l", "--", text], runner)
+        if code != 0:
+            return 1, f"send-keys failed — {said}"
+        found = _until(seen, SEEN_WITHIN) or _look(target, runner)
+        if found is None or (found.everything, found.at) == (was.everything, was.at):
+            return 1, f"typed and not seen in {SEEN_WITHIN:g} s: not submitted"
+
+    def gone() -> bool:
+        now = _look(target, runner)
+        # A PROGRAM WITH NO PROMPT OF ITS OWN leaves the line above an empty row.
+        return not at_the_cursor(now) or (now.empty and now.at != found.at)
     code, said = _tmux(["send-keys", "-t", target, "Enter"], runner)
     if code != 0:
         return 1, f"typed and not submitted: send-keys failed for Enter — {said}"
-    return 0, f"typed into {target}"
+    if not at_the_cursor(found) or _until(gone, GONE_WITHIN):
+        return 0, f"typed into {target}"
+    return 1, "typed, and still in the prompt after its Enter: not known to be submitted"
 
 
 def deliver_to_codex(target: str, prompt: str, *, runner=None) -> tuple[int, str]:
