@@ -23,7 +23,10 @@ from older import Older, Refused
 from test_a_planned_handoff_loses_nothing import _freeze, _port, _until, no_real_prompt, world  # noqa: F401
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSIONS = ("v2.0.0", "v2.1.2", "v2.2.0", "v2.3.0", "v2.3.3", "v2.4.0", "v2.4.1")
+VERSIONS = ("v2.0.0", "v2.1.2", "v2.2.0", "v2.3.0", "v2.3.3", "v2.4.0", "v2.4.1", "v2.4.2")
+#: Those that cannot come back as who they were at an address they never had: the first two have no proof to send, and
+#: 2.4.2 sends it to no such address, whatever session the link names. From 2.2.0 to 2.4.1 that word was enough.
+NEWCOMERS = ("v2.0.0", "v2.1.2", "v2.4.2")
 
 
 @pytest.fixture(scope="session")
@@ -198,6 +201,8 @@ def test_a_handoff_loses_it_nothing_and_it_follows_only_an_address_that_moves(wo
     time.sleep(2)
     assert old("'at the new host' in L.heard()") is False
 
+    old("__import__('shutil').copytree('state', 'unseen')")                  # as it is before it hears from the new host
+
     # THE SAME ADDRESS AT THE NEW HOST – a reserved domain – and it is there by itself, with its token and its log.
     old.door.moves(world.new)
     assert old("until(lambda: 'at the new host' in L.heard(), 60)")
@@ -206,15 +211,22 @@ def test_a_handoff_loses_it_nothing_and_it_follows_only_an_address_that_moves(wo
     assert "to the former host" not in old("L.heard()") and "unauthorized" not in old("L.states")
     assert old("L.stop()")
 
-    # BY THE NEW HOST'S LINK otherwise. It names the session, by which 2.2.0 and later come back as who they were,
-    # at an address they never saw. 2.0.0 and 2.1.2 cannot prove that, and have to come under another name.
+    # From here a member that was away all that time. One that followed was told the new host's own address by it, and
+    # would be who it was there for that reason.
+    old("__import__('shutil').rmtree('state')")
+    old("Path('unseen').rename('state') and None")
+
+    # BY THE NEW HOST'S LINK otherwise. It names the session, by which 2.2.0 to 2.4.1 come back as who they were, at
+    # an address they never saw. The others are not given their name there, and come under another (`NEWCOMERS`).
     link = shlex.split(join_line(HubConfig.load("s_test", world.bob.home)))[-1]
     assert link.startswith(world.new) and "collab_session=s_test" in link
     name, own = "older", old.command("join", link, "--no-daemon", "--no-update-check", "--name", "older")
-    if request.node.callspec.params["member"] in ("v2.0.0", "v2.1.2"):
+    if (version := request.node.callspec.params["member"]) in NEWCOMERS:
         assert own.returncode == 1 and "Join with a different name" in own.stderr, own.stdout + own.stderr
+        assert ("collab kick older" in own.stderr) is (version == "v2.4.2"), "and the last of them is told the other way"
         name, own = "older-2", old.command("join", link, "--no-daemon", "--no-update-check", "--name", "older-2")
     assert own.returncode == 0, own.stdout + own.stderr
+    assert ("was kept in" in own.stdout + own.stderr) is (version == "v2.4.2"), "and keeps what it was"
     said = old.command("send", "by the command")
     assert said.returncode == 0, said.stdout + said.stderr
     last = world.ask("bob", "GET", "/history", base=world.new, limit=5).json()["events"][-1]

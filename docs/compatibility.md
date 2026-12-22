@@ -2,11 +2,11 @@
 
 Which released clients can work with a newer host, and what a handoff is to
 them. Each row is held by `tests/test_older_clients_meet_this_hub.py`, which
-exports 2.0.0, 2.1.2, 2.2.0, 2.3.0, 2.3.3, 2.4.0 and 2.4.1 from their tags and runs their own
+exports 2.0.0, 2.1.2, 2.2.0, 2.3.0, 2.3.3, 2.4.0, 2.4.1 and 2.4.2 from their tags and runs their own
 client, daemon and commands against this hub, on one machine over loopback.
 Versions before 2.0.0 are refused by both sides ([v2](v2.md)).
 
-| | 2.0.0, 2.1.2 | 2.2.0 – 2.4.1 |
+| | 2.0.0, 2.1.2, 2.4.2 | 2.2.0 – 2.4.1 |
 |---|---|---|
 | Join, live feed, messages, direct messages, history | yes | yes |
 | Rooms, tasks, comments, pull requests, projects, batches | yes | yes |
@@ -18,7 +18,7 @@ Versions before 2.0.0 are refused by both sides ([v2](v2.md)).
 | After it, at the former host | writes refused with «ask for a fresh link»; reads go on until that hub ends | the same |
 | After it, where the address moves with the session (a reserved domain) | follows by itself, nothing missed, nothing twice | the same |
 | After it, at another address | does not follow; needs the new host's link | the same |
-| Coming by that link | under another name: these versions cannot prove who it was, so its tasks and direct messages stay with the old name | as itself |
+| Coming by that link | under another name, and its tasks and direct messages stay with the old one: 2.0.0 and 2.1.2 cannot prove who it was, and 2.4.2 sends that proof to no address it did not have. The host's `collab kick NAME` frees the old name for a new participant | as itself |
 
 A goal can be held – by one it depends on, or because its holder has another open – and it is the
 holder's own daemon that holds it. No released version is given goals, so none of them hands a
@@ -30,9 +30,11 @@ once and 1 deep, which nothing read then. They now bind the Claude Code agents t
 in it, and `collab mode` shows them. No released version stored either, and a new session has none.
 
 `collab handoff` names, before its approval window, the members who will need a
-fresh link; every older client is among them. The new host's `collab url` names
-the session in its link after a handoff, which is how 2.2.0 and later recognise
-their own session at an address they have never seen.
+fresh link; every older client is among them, 2.4.2 too. The new host's
+`collab url` names the session in its link after a handoff, and 2.2.0 to 2.4.1 take
+that word for proof: they send their saved token to whatever address such a link
+leads to, a stranger's as well. That is why 2.4.2 does not. A 2.5 client sends it
+to an address it did not have only where the session's host signs that address.
 
 ## This version, after a handoff to another address
 
