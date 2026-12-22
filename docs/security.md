@@ -345,10 +345,14 @@ keep that from becoming «a teammate can run a command on my computer»:
   returns the same grant. The private halves of both hosts' signing keys stay in
   files on their own machines and are in no copy.
 - **Answers nobody reads.** A member that asks for large answers and never reads
-  them could fill the hub's memory. An answer over 64 KiB is now sent as it is
-  taken, and a peer that takes nothing for 20 seconds loses its connection. One
-  member has at most 32 MiB under way and four requests worked on at a time;
-  beyond the first the hub answers `429` (`server/paced.py`).
+  them could fill the hub's memory. An answer over 64 KiB is sent as it is
+  taken, and its connection is ended when the peer takes nothing for 20 seconds,
+  or when the whole takes longer than a minute plus its size at 32 KiB a second:
+  an 11.8 MB page has about seven minutes. One participant has at most 32 MiB
+  under way and four reads worked on at a time; all together have 128 MiB, beyond
+  which a participant with nothing under way is still given one answer. A read
+  past these is answered `429` with `Retry-After`, and `collab` asks again; a
+  write is never refused for them (`server/paced.py`).
 - **Goals and requests.** A goal is committed only from a request refined in
   private and settled, word for word. A requester may refine its own request,
   so the gate guarantees a settled brief, not a second person's agreement. A
