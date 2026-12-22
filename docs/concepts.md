@@ -66,6 +66,17 @@ saved identity. A stopped host restarts with its history; a guest reconnects
 only while its host is reachable. Use `--home <state-folder>` to select your
 own saved state from a new workspace or coding-agent thread.
 
+After a host's `collab resume`, the command waits up to 15 seconds for the hub to
+reach the session's public address from outside, and says at once that it does.
+It ends with «verified from the host», or «Session resumed locally – remote
+access unavailable» with the reason and the time of the next try, or that the
+address answers for another session. The session is resumed before the waiting
+starts, and Ctrl-C stops only the waiting. «From the host» is all it proves: a
+member's own machine may still not reach it. `collab status` on the host shows
+the same check later, with its age. A member whose saved address has stopped
+answering is told by its listener and by `collab status` to ask the host for a
+fresh link.
+
 Invites do not survive a resume.
 Every invite issued in an earlier run is retired and a new one is minted, so a
 link shared days ago cannot quietly admit someone later.
