@@ -1,0 +1,185 @@
+"""Who has a goal next when nobody holds it, chosen by a daemon and decided by the hub (R3.12 E).
+
+The ladder had a step «hand it on», and a line in a log that nothing carried one. Several daemons can
+each believe they are the one to choose: what makes it one choice is the hub's commit, and not them.
+"""
+from __future__ import annotations
+
+import threading
+from dataclasses import replace
+
+import pytest
+
+from collab import orchestration_schema as schema
+from collab.server import goals as G
+from test_a_goal_says_what_it_waits_for import Goals
+from test_a_promise_says_when_a_goal_is_overdue import _op, _seen, _send, team  # noqa: F401 – fixture
+
+
+def with_chosen(monkeypatch):
+    """THE FIELD FOR orchestration_schema.py, until it is in it."""
+    spec = schema.KINDS["goal.revise"]
+    try:
+        spec.body({"goal_id": "g", "chosen": {"generation": 1, "why": "released"}}, "body")
+        return
+    except schema.Invalid:
+        pass
+    chosen = schema.record({"generation": schema.integer(1, 1_000_000), "why": schema.choice("released", "holder_removed"),
+                            "among": schema.integer(1, 10_000), "open_goals": schema.integer(0, 10_000),
+                            "quota_left_pct": schema.integer(0, 100), "context_pct": schema.integer(0, 100),
+                            "not_known": schema.many(schema.choice("quota", "context", "account"), 3)}, ("generation", "why"))
+
+    def body(value, where):
+        if type(value) is dict and "chosen" in value:
+            return {**spec.body({k: v for k, v in value.items() if k != "chosen"}, where),
+                    "chosen": chosen(value["chosen"], f"{where}.chosen")}
+        return spec.body(value, where)
+    monkeypatch.setitem(schema.KINDS, "goal.revise", replace(spec, body=body))
+
+
+@pytest.fixture
+def goals(client, team, monkeypatch):  # noqa: F811
+    with_chosen(monkeypatch)
+    return Choosing(client, team)
+
+
+class Choosing(Goals):
+    def released(self, minutes=5.0):
+        """A goal bob had and let go of so long ago."""
+        goal = self.set("bob")["goal_id"]
+        self.send("bob", "goal.release", {"goal_id": goal, "revision": 1})
+        self.earlier(goal, minutes * 60)
+        return goal
+
+    def earlier(self, goal, seconds):
+        with self.team["store"]._lock:
+            self.team["store"]._db.execute("UPDATE goal_assignments SET updated_at=updated_at-? WHERE goal_id=?", (seconds, goal))
+            self.team["store"]._db.commit()
+
+    def choose(self, goal, to="cal", want=200, by="ann", revision=1, generation=1, **more):
+        body = {"goal_id": goal, "chosen": {"generation": generation, "why": "released", "among": 2, "open_goals": 0,
+                                            "not_known": ["quota"]}}
+        return self.send(by, "goal.revise", {**body, **more}, want, expected_revision=revision,
+                         target={"participant": self.team[to]["id"]})
+
+    def seen(self, goal):
+        return _seen(self.client, self.team, goal)
+
+
+def test_a_released_goal_is_given_to_whom_a_daemon_chose_and_the_record_says_so(goals):
+    goal = goals.released()
+    before = goals.seen(goal)
+    assert (before["unheld"]["why"], before["held_before"], before["chosen"]) == ("released", [goals.team["bob"]["id"]], None)
+    assert goals.choose(goal, by="bob")["result"] == "committed"
+    seen = goals.seen(goal)
+    assert (seen["assignment"]["assignee"], seen["assignment"]["generation"]) == (goals.team["cal"]["id"], 2)
+    assert {k: seen["chosen"][k] for k in ("by", "why", "among", "not_known")} == {
+        "by": goals.team["bob"]["id"], "why": "released", "among": 2, "not_known": ["quota"]}
+    assert seen["unheld"] is None and seen["author"] == goals.team["ann"]["id"], "whoever's daemon chose became its author"
+    assert seen["objective"] == before["objective"] and seen["stage"] == ""
+
+
+def test_of_many_choices_at_once_one_is_made_and_no_edit_is_kept_aside(goals):
+    """Each daemon believed itself the one to choose. `conflict` kept the losers' edits for a person to read."""
+    goal, answers, start = goals.released(), [], threading.Barrier(8)
+
+    def choose(n):
+        to = goals.team[("ann", "cal")[n % 2]]["id"]
+        op = _op("goal.revise", {"goal_id": goal, "chosen": {"generation": 1, "why": "released"}}, expected_revision=1,
+                 target={"participant": to})
+        start.wait()
+        r = _send(goals.client, goals.team[("ann", "bob", "cal")[n % 3]], op)
+        answers.append(r.json()["operation"]["result"] if r.status_code == 200 else r.json()["detail"]["code"])
+    threads = [threading.Thread(target=choose, args=(n,)) for n in range(8)]
+    [t.start() for t in threads]
+    [t.join() for t in threads]
+    assert sorted(answers) == ["already_chosen"] * 7 + ["committed"]
+    assert goals.seen(goal)["revision"] == 2
+    assert goals.team["store"]._db.execute("SELECT COUNT(*) FROM proposals").fetchone()[0] == 0
+
+
+def test_it_takes_a_goal_from_nobody_who_holds_it(goals):
+    goal = goals.set("bob")["goal_id"]
+    goals.earlier(goal, 7 * 24 * 3600)              # silent for a week is not released
+    assert goals.seen(goal)["unheld"] is None
+    assert goals.choose(goal, want=409)["code"] == "already_chosen"
+    nobodys = goals.send("ann", "goal.set", {"objective": "for whoever"})["goal_id"]
+    assert goals.seen(nobodys)["unheld"] is None
+    assert goals.choose(nobodys, want=409)["code"] == "already_chosen"
+
+
+def test_a_goal_whose_holder_was_removed_is_nobodys(goals):
+    goal = goals.set("bob")["goal_id"]
+    goals.team["store"].revoke(goals.team["bob"]["id"])
+    assert goals.seen(goal)["unheld"]["why"] == "holder_removed"
+    assert goals.choose(goal)["result"] == "committed"
+
+
+def test_a_person_has_two_minutes_and_their_own_word_needs_none(goals):
+    goal = goals.released(minutes=1)
+    refused = goals.choose(goal, want=409)
+    assert refused["code"] == "left_to_a_person" and 50 <= refused["retry_after"] <= 62
+    assert goals.revise(goal, 1, to="cal")["result"] == "committed"
+    assert goals.seen(goal)["chosen"] is None, "a person's own giving was put down to a daemon"
+    assert goals.choose(goal, "ann", 409)["code"] == "already_chosen"
+
+
+def test_whoever_let_it_go_is_not_chosen_for_it_again(goals):
+    goal = goals.released()
+    assert goals.choose(goal, "bob", 409)["code"] == "held_before"
+    goals.choose(goal)
+    goals.send("cal", "goal.release", {"goal_id": goal, "revision": 2})
+    goals.earlier(goal, 600)
+    assert goals.seen(goal)["held_before"] == [goals.team["cal"]["id"], goals.team["bob"]["id"]]
+    assert goals.choose(goal, "bob", 409, revision=2, generation=2)["code"] == "held_before"
+    assert goals.choose(goal, "ann", revision=2, generation=2)["result"] == "committed"
+
+
+def test_the_policy_and_a_pause_stop_it_and_a_person_is_not_stopped_by_the_first(goals):
+    goal = goals.released()
+    goals.stands(assign="off")
+    assert goals.choose(goal, want=403)["code"] == "assigning_off"
+    goals.stands(paused=True)
+    assert goals.choose(goal, want=409)["code"] == "paused"
+    goals.stands(escalate={"after_failed_reassignments": 0})
+    assert goals.choose(goal, want=409)["code"] == "reassigned_enough"
+    goals.stands(assign="off")
+    assert goals.revise(goal, 1, to="cal")["result"] == "committed"
+
+
+def test_it_gives_a_goal_on_and_changes_nothing_of_it(goals):
+    goal = goals.released()
+    for more in ({"objective": "mine now"}, {"reason": "because"}, {"depends_on": []}):
+        assert goals.choose(goal, want=None, **more)["code"] in ("bad_choice", "no_ready_intake"), more
+    nobody = goals.send("ann", "goal.revise", {"goal_id": goal, "chosen": {"generation": 1, "why": "released"}}, None,
+                        expected_revision=1)
+    assert nobody["code"] in ("bad_choice", "no_ready_intake")
+    assert goals.seen(goal)["revision"] == 1
+
+
+def test_a_goal_reported_or_ended_is_given_to_nobody(goals):
+    goal = goals.set("bob")["goal_id"]
+    goals.report(goal)
+    goals.team["store"].revoke(goals.team["bob"]["id"])
+    assert goals.choose(goal, want=409)["code"] == "not_open"
+    goals.send("ann", "goal.cancel", {"goal_id": goal}, expected_revision=1)
+    assert goals.choose(goal, want=409, revision=2)["code"] == "goal_cancelled"
+
+
+def test_a_goal_chosen_for_somebody_with_three_waits_for_them_like_any_other(goals):
+    for _ in range(3):
+        goals.set("cal")
+    assert len(goals.choose(goals.released())["waits_for"]) == 3
+
+
+def test_a_choice_that_comes_late_is_refused_and_not_kept_aside(goals):
+    """Made on a goal that has been said anew since, or given on and let go again."""
+    goal = goals.released()
+    goals.revise(goal, 1, objective="other words")
+    assert goals.choose(goal, want=409)["code"] == "already_chosen", "chosen for words that are gone"
+    assert goals.choose(goal, want=409, revision=2, generation=3)["code"] == "already_chosen"
+    goals.choose(goal, revision=2)
+    goals.send("cal", "goal.release", {"goal_id": goal, "revision": 3})
+    goals.earlier(goal, 600)
+    assert goals.choose(goal, "ann", 409, revision=2)["code"] == "already_chosen"
+    assert goals.team["store"]._db.execute("SELECT COUNT(*) FROM proposals").fetchone()[0] == 0

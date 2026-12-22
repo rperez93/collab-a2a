@@ -143,6 +143,16 @@ CREATE TABLE IF NOT EXISTS goal_sent_back (
     at         REAL NOT NULL,
     PRIMARY KEY (goal_id, revision, generation)
 ) WITHOUT ROWID;
+-- WHO WAS CHOSEN BY A DAEMON and not by a person (R3.12 E), by the generation it made: what
+-- the choice was made on, for whoever wants to know why this agent has this goal.
+CREATE TABLE IF NOT EXISTS goal_chosen (
+    goal_id    TEXT NOT NULL,
+    generation INTEGER NOT NULL,
+    by_id      TEXT NOT NULL,
+    said       TEXT NOT NULL,
+    at         REAL NOT NULL,
+    PRIMARY KEY (goal_id, generation)
+) WITHOUT ROWID;
 -- WHEN a revision was first put before its holder's agent. A goal that was held
 -- begins then, and not when it was set (`waits_for`).
 CREATE TABLE IF NOT EXISTS goal_begun (
@@ -394,15 +404,77 @@ IN_FLIGHT = ("started", "working", "blocked")
 STARTED = ("submitted", "started", "working", "blocked", "stopped", "finished_anyway", "uncertain")
 
 
-def _limit(db: sqlite3.Connection, name: str) -> int:
-    """A limit of the session's policy as it stands inside this commit."""
-    from .policy import DEFAULT_SESSION_POLICY
+def _policy(db: sqlite3.Connection) -> dict[str, Any]:
+    """The session's policy as it stands inside this commit; {} for one that says nothing."""
     row = db.execute("SELECT body FROM session_policy ORDER BY revision DESC LIMIT 1").fetchone()
     body = json.loads(row["body"] or "{}") if row is not None else {}
     doc = body.get("policy") if isinstance(body, dict) else None
-    limits = doc.get("limits") if isinstance(doc, dict) else None
+    return doc if isinstance(doc, dict) else {}
+
+
+def _limit(db: sqlite3.Connection, name: str) -> int:
+    """A limit of the session's policy as it stands inside this commit."""
+    from .policy import DEFAULT_SESSION_POLICY
+    limits = _policy(db).get("limits")
     found = limits.get(name) if isinstance(limits, dict) else None
     return found if type(found) is int else DEFAULT_SESSION_POLICY["limits"][name]
+
+
+#: How long a released goal is left to a person before a daemon may choose who has it next. Whoever
+#: released it to give it to somebody by hand types a second command, and reads a name first.
+CHOICE_WAIT = 120.0
+
+
+def unheld(db: sqlite3.Connection, goal_id: str) -> dict[str, Any] | None:
+    """Why nobody holds a goal that somebody held, and since when; None while it is held, or never was.
+
+    TWO WAYS AND NO THIRD: its holder released it, or was removed from the session. An agent that is
+    silent, stalled or away still holds it, and may still be writing."""
+    held = _assignment(db, goal_id)
+    if held is None:
+        return None
+    if held["state"] == "released":
+        return {"why": "released", "since": held["updated_at"], "generation": int(held["generation"])}
+    gone = db.execute("SELECT revoked FROM participants WHERE id=?", (held["assignee_id"],)).fetchone()
+    if held["state"] == "active" and (gone is None or gone["revoked"]):
+        return {"why": "holder_removed", "since": None, "generation": int(held["generation"])}
+    return None
+
+
+def held_before(db: sqlite3.Connection, goal_id: str) -> list[str]:
+    """Everybody who held it and does not now, the last first: each let it go, or was removed."""
+    return list(dict.fromkeys(row["assignee_id"] for row in db.execute(
+        "SELECT a.assignee_id FROM goal_assignments a WHERE a.goal_id=? AND NOT (a.state='active' AND a.generation="
+        "(SELECT MAX(generation) FROM goal_assignments WHERE goal_id=a.goal_id)) ORDER BY a.generation DESC", (goal_id,))))
+
+
+def _may_be_chosen(db: sqlite3.Connection, op: dict[str, Any], row: sqlite3.Row, now: float) -> None:
+    """A DAEMON'S CHOICE of who has a goal next, or a refusal (R3.12 E).
+
+    DECIDED HERE, INSIDE THE COMMIT, AND ONCE. Two daemons can each believe they are the one to choose:
+    after the first of them the goal is held at another generation, and the second is refused
+    `already_chosen`. Not `conflict`, which would keep its edit aside for a person to read. And what
+    limits the automation is asked here again, whatever the daemon that sent this had read."""
+    goal_id, body, chosen = row["goal_id"], op["body"], op["body"]["chosen"]
+    wanted = (op.get("target") or {}).get("participant")
+    if not wanted or "intake" in op or set(body) - {"goal_id", "chosen"}:
+        raise Refused(400, "bad_choice", "a choice names who has the goal next, and changes nothing else of it")
+    if _policy(db).get("assign") == "off":
+        raise Refused(403, "assigning_off", "this session's policy leaves a goal nobody holds to a person")
+    free = unheld(db, goal_id)
+    if row["state"] != "active":
+        raise Refused(409, "not_open", f"{goal_id} is {row['state']}: there is nothing to give anybody")
+    if free is None or free["generation"] != chosen["generation"] or op["expected_revision"] != int(row["revision"]):
+        raise Refused(409, "already_chosen", f"{goal_id} is not the goal nobody held that this choice was made for")
+    if free["why"] == "released" and now - free["since"] < CHOICE_WAIT:
+        raise Refused(409, "left_to_a_person", f"{goal_id} was released a moment ago, and a person may be giving it on",
+                      retry_after=int(CHOICE_WAIT - (now - free["since"])) + 1)
+    if wanted in held_before(db, goal_id):
+        raise Refused(409, "held_before", f"{wanted} held {goal_id} and let it go")
+    escalate = _policy(db).get("escalate")
+    most = escalate.get("after_failed_reassignments") if isinstance(escalate, dict) else None
+    if free["generation"] > (most if type(most) is int else 2):
+        raise Refused(409, "reassigned_enough", f"{goal_id} changed hands as often as the policy lets it by itself")
 
 
 def check_dependencies(db: sqlite3.Connection, goal_id: str, wanted: Any) -> None:
@@ -610,6 +682,8 @@ def apply(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float
         if row["state"] in ("cancelled", "verified"):
             raise Refused(409, f"goal_{row['state']}",
                           f"{goal_id} is {row['state']}; set a new goal instead")
+        if "chosen" in body:
+            _may_be_chosen(db, op, row, now)
         if op["expected_revision"] != current:
             # THE SECOND OF TWO EDITS: kept, not applied, not lost.
             proposal = _propose(db, subject=goal_id, based_on=op["expected_revision"],
@@ -723,7 +797,9 @@ def apply(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float
             committed_goal(db, op["intake"], new, goal_id, issuer_id, revising=True)
         if (new.get("depends_on") or []) != (record.get("depends_on") or []):
             check_dependencies(db, goal_id, new.get("depends_on"))
-        _commit(db, goal_id, current + 1, "active", new, author_id=issuer_id,
+        # WHOEVER SET THE GOAL REMAINS ITS AUTHOR where a daemon only chose who has it next: what
+        # its author is told, they are told, and not the daemon's owner.
+        _commit(db, goal_id, current + 1, "active", new, author_id=row["author_id"] if "chosen" in body else issuer_id,
                 op_id=op["op_id"], now=now, reported_by="")
         if wanted and (held is None or held["assignee_id"] != wanted
                        or held["state"] != "active"):
@@ -731,6 +807,9 @@ def apply(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float
             if again > allowed:
                 # IT GOES THROUGH, and a person is told: refusing would leave the goal with nobody.
                 past = {"reassigned": {"times": again, "allowed": allowed}}
+            if "chosen" in body:
+                db.execute("INSERT INTO goal_chosen (goal_id, generation, by_id, said, at) VALUES (?,?,?,?,?)",
+                           (goal_id, again + 1, issuer_id, json.dumps({k: v for k, v in body["chosen"].items() if k != "generation"}), now))
         for eid in dict.fromkeys(cited):
             db.execute("INSERT OR IGNORE INTO goal_evidence (goal_id, evidence_id, revision)"
                        " VALUES (?,?,?)", (goal_id, eid, current + 1))
@@ -992,6 +1071,9 @@ def read(store, goal_id: str, viewer_id: str, *, caught_up: bool = False,
             "SELECT times, at FROM goal_sent_back WHERE goal_id=? AND revision=? AND generation=?",
             (goal_id, int(row["revision"]), int(held["generation"]) if held is not None else 0)).fetchone()
         waits, stands = waits_for(store._db, goal_id), place(store._db, goal_id, orders)
+        free, earlier = unheld(store._db, goal_id), held_before(store._db, goal_id)
+        chosen = store._db.execute("SELECT by_id, said, at FROM goal_chosen WHERE goal_id=? AND generation=?",
+                                   (goal_id, int(held["generation"]) if held is not None else 0)).fetchone()
         begun = store._db.execute(
             "SELECT at FROM goal_begun WHERE goal_id=? AND revision=? AND generation=?",
             (goal_id, int(row["revision"]), int(held["generation"]) if held is not None else 0)).fetchone()
@@ -1035,6 +1117,9 @@ def read(store, goal_id: str, viewer_id: str, *, caught_up: bool = False,
             "waits_for": waits, "begun_at": begun["at"] if begun is not None else None,
             # AND WHERE IT STANDS among its holder's open goals (`place`): the active one, or which comes when.
             "place": stands,
+            # WHY NOBODY HOLDS IT, who did before, and whether a daemon chose the holder it has (R3.12 E).
+            "unheld": free, "held_before": earlier,
+            "chosen": {**json.loads(chosen["said"]), "by": chosen["by_id"], "at": chosen["at"]} if chosen is not None else None,
             "late_results": int(late),
             # WHO REPORTS ON IT, as `apply` decides: the target, or for a goal
             # with none (the session's) whoever set it. And the generations

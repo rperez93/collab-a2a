@@ -82,6 +82,9 @@ INTAKE_REQUIRED_FOR_COMMITTED_GOALS = True
 #: committed ready intake it came from.
 GOAL_KINDS = frozenset({"goal.set", "goal.revise"})
 
+#: What the daemons may do about a goal nobody holds, the narrowest first.
+ASSIGN = ("off", "running", "start")
+
 _LAYER = record({
     "permissions_profile": choice("shared-v1", "single-v1"),
     "scope": record({"repositories": many(text(200), 64), "paths_excluded": many(text(300), 128)}),
@@ -91,6 +94,9 @@ _LAYER = record({
     "escalate": record({"after_failed_reassignments": integer(0, 99),
                         "on_unknown_capacity": choice("ask_human", "small_budget")}),
     "stop": many(choice(*STOP_CONDITIONS), len(STOP_CONDITIONS)),
+    # What the daemons do about a goal nobody holds (R3.12 E): leave it to a person, choose among the
+    # agents here, or start one too. A layer that says nothing restricts nothing.
+    "assign": choice(*ASSIGN),
     "paused": flag,
     # May a standby's copy hold this session's private rooms (H6.2)? It cannot
     # hold the rest without them, so «no» means no copy is sent at all.
@@ -152,7 +158,7 @@ def narrowest(*layers: Layer) -> dict[str, Any]:
                            "repositories": None, "kinds": None, "paused": False,
                            "replicate_private_rooms": True,
                            "agents_from_other_machines": True,
-                           "sources": {}}
+                           "assign": ASSIGN[-1], "sources": {}}
     for layer in layers:
         doc = layer.doc
         for name, value in (doc.get("limits") or {}).items():
@@ -189,6 +195,9 @@ def narrowest(*layers: Layer) -> dict[str, Any]:
         if doc.get("agents_from_other_machines") is False:
             out["agents_from_other_machines"] = False
             out["sources"].setdefault("agents_from_other_machines", layer.name)
+        if doc.get("assign") in ASSIGN and ASSIGN.index(doc["assign"]) < ASSIGN.index(out["assign"]):
+            out["assign"] = doc["assign"]
+            out["sources"]["assign"] = layer.name
     return out
 
 
@@ -238,7 +247,7 @@ def check(op: Any, layers: list[Layer], *, counts: dict[str, int] | None = None,
     # `goals.apply`. Without it a goal whose holder was released or removed
     # could never be given to anybody.
     reassigning = (kind == "goal.revise" and "target" in clean
-                   and set((clean.get("body") or {})) <= {"goal_id", "reason"})
+                   and set((clean.get("body") or {})) <= {"goal_id", "reason", "chosen"})
     if kind in GOAL_KINDS and "intake" not in clean and not reassigning \
             and (not committed or INTAKE_REQUIRED_FOR_COMMITTED_GOALS):
         # WHAT TO DO, not only what is wrong: after the flip a session that

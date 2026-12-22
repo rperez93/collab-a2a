@@ -29,7 +29,7 @@ class Goals:
 
     def send(self, who, kind, body, want=200, **extra):
         r = _send(self.client, self.team[who], _op(kind, body, **extra))
-        assert r.status_code == want, r.text
+        assert r.status_code == want or want is None and r.status_code != 200, r.text
         return r.json()["operation"] if want == 200 else r.json()["detail"]
 
     def set(self, to="bob", *deps, want=200, **body):
@@ -52,9 +52,11 @@ class Goals:
     def waits(self, goal):
         return [(w["why"], w["goal"]) for w in _seen(self.client, self.team, goal)["waits_for"]]
 
+    def stands(self, **fields):
+        self.team["store"].set_policy("shared", set_by="test", body={"policy": {**DEFAULT_SESSION_POLICY, **fields}})
+
     def policy(self, **limits):
-        self.team["store"].set_policy("shared", set_by="test", body={"policy": {
-            **DEFAULT_SESSION_POLICY, "limits": {**DEFAULT_SESSION_POLICY["limits"], **limits}}})
+        self.stands(limits={**DEFAULT_SESSION_POLICY["limits"], **limits})
 
 
 # --- a dependency -------------------------------------------------------------------------------
