@@ -93,6 +93,7 @@ def void(db: sqlite3.Connection, now: float) -> None:
       command line and folder in a remote one's review are cleared with it;
     * the pairing of a request with such an approval, so that the same request
       can be put to its receiver again;
+    * invites for one launch's agent (S2.6), as the link is retired;
     * reasoning turns reserved and not settled. COUNTED AS SPENT, at what was
       reserved: the turn may be running now, and its account pays for it.
     """
@@ -105,6 +106,8 @@ def void(db: sqlite3.Connection, now: float) -> None:
     for table in ("approval_remote_bindings", "approval_skill_bindings"):
         if table in have:
             db.execute(f"DELETE FROM {table} WHERE state='prepared'")
+    from .launch_invites import close
+    close(db)
     if "turn_reservations" in have:
         db.execute("UPDATE turn_reservations SET state='settled' WHERE state='reserved'")
 

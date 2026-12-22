@@ -1239,6 +1239,41 @@ def test_a_standby_of_the_host_before_can_be_the_new_hosts(world):
     assert keys.hosts(theirs, new[1], signed(new), "s_test") == theirs
 
 
+@pytest.mark.parametrize("allowed", [True, False, None], ids=["let in", "denied", "never said"])
+def test_the_new_host_lets_no_agent_in_that_its_own_human_never_allowed(world, allowed):
+    """The switch went over still on, and an invite given before still admitted its agent (R12-3)."""
+    from collab.server.launch_invites import found
+    from collab.server.policy import DEFAULT_SESSION_POLICY
+    from collab.server.store import token_hash
+    said = {} if allowed is None else {"agents_from_other_machines": allowed}
+    world.store.set_policy("shared", set_by=world.ids["alice"], body={
+        "policy": {**DEFAULT_SESSION_POLICY, "stop": ["human_pause"], **said}, "approved": {"request_id": "ar_1"}})
+    before = world.store.policy()
+    world.standby()
+    with world.store._lock:
+        world.store._db.execute("INSERT INTO launch_invites (op_id, code_hash, executor_id, machine_id, agent_kind, name,"
+                                " expires_at, asks) VALUES ('op_1',?,?,'m','codex','late',?,1)",
+                                (token_hash("LATE"), world.ids["cal"], time.time() + 900))
+        world.store._db.commit()
+    assert world.run("alice", "handoff", "bob") == 0
+    assert found(world.store, "LATE")["expires_at"] == 0, "void where it was given as well"
+    db = sqlite3.connect(world.bob.dir / "hub.db")
+    db.row_factory = sqlite3.Row
+    assert db.execute("SELECT expires_at FROM launch_invites").fetchone()[0] == 0
+    row = db.execute("SELECT * FROM session_policy ORDER BY revision DESC LIMIT 1").fetchone()
+    db.close()
+    policy = json.loads(row["body"])["policy"]
+    assert policy.get("agents_from_other_machines") is not True and policy["stop"] == ["human_pause"]
+    assert (row["mode"], row["set_by"]) == (before.mode, before.set_by)
+    assert row["revision"] == before.revision + (allowed is True), "a new policy only where something changed"
+    _until(lambda: _try(lambda: world.ask("cal", "GET", "/health", base=world.new).status_code) == 200)
+    served = world.ask("cal", "GET", "/policy", base=world.new).json()
+    assert served["revision"] == row["revision"]
+    done = next(body for event, body in world.told(world.bob.dir / "hub.db") if event == "handoff-done")
+    texts = " ".join(e["text"] for e in world.ask("cal", "GET", "/history", base=world.new).json()["events"] if e.get("text"))
+    assert ("no longer let in" in texts) == (allowed is True) == (done.get("agents_from_other_machines") is False)
+
+
 def test_nothing_of_an_ended_approval_reaches_the_new_host(world):
     """Asked of the new host and of the bytes of its file: the command line and the folder that a member's
     machine would have run something with, which its person never approved."""

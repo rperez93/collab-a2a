@@ -228,6 +228,34 @@ class Entry:
                     self.invite["machine_id"], time.time()))
 
 
+def close(db: sqlite3.Connection) -> None:
+    """No launch's invite given before now admits anybody: where the session's own link is retired too. The row
+    stays, and with it how often its launch has asked. A file from an earlier build has no such table."""
+    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='launch_invites'").fetchone():
+        db.execute("UPDATE launch_invites SET expires_at=0 WHERE used=0")
+
+
+def shut(db: sqlite3.Connection, now: float) -> bool:
+    """For a session that has another host now: agents enter from other machines no longer; True if they did.
+
+    THE PERMISSION WAS THE FORMER HOST'S HUMAN'S, and this one's was never asked. A new revision of the policy,
+    without the field, by whoever had set the one before: nothing else in it is this step's to change."""
+    row = db.execute("SELECT * FROM session_policy ORDER BY revision DESC LIMIT 1").fetchone() if db.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='session_policy'").fetchone() else None
+    if row is None:
+        return False
+    names = [c[1] for c in db.execute("PRAGMA table_info(session_policy)")]
+    old = dict(zip(names, row))
+    body = json.loads(old["body"] or "{}")
+    if not isinstance(body.get("policy"), dict) or body["policy"].pop("agents_from_other_machines", None) is not True:
+        return False
+    body.pop("approved", None)              # it was approved for the policy before
+    old.update(revision=old["revision"] + 1, set_at=now, body=json.dumps(body))
+    db.execute(f"INSERT INTO session_policy ({','.join(names)}) VALUES ({','.join('?' * len(names))})",
+               [old[name] for name in names])
+    return True
+
+
 def brought(store) -> dict[str, dict[str, Any]]:
     with store._lock:
         return marks(store._db)
@@ -265,4 +293,4 @@ def install(app, store, require) -> None:
                                        str(raw.get("agent_kind") or ""))
 
 
-__all__ = ["ASKS", "Entry", "LIVES", "SCHEMA", "brought", "found", "install", "issue", "marks"]
+__all__ = ["ASKS", "Entry", "LIVES", "SCHEMA", "brought", "close", "found", "install", "issue", "marks", "shut"]

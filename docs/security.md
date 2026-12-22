@@ -321,8 +321,10 @@ keep that from becoming «a teammate can run a command on my computer»:
   one use, two minutes, for one name, kind of agent and machine. It is void
   when the launch ends, when that machine's owner turns `remote-launch` off,
   when the switch is turned off, when the session is paused, when either
-  participant is removed and when the invite is rotated. The session is told
-  before the agent enters, and the roster says whose machine it came from.
+  participant is removed, when the invite is rotated and when the session is
+  handed to another host. A handoff also turns the switch off and says so: the
+  new host's human was never asked. The session is told before the agent
+  enters, and the roster says whose machine it came from.
   **What this gives away:** the name and the kind are what the joining program
   says of itself, so an allowed member can bring in any program it likes,
   under a mark that is the hub's and cannot be shed. Such an agent is a full
