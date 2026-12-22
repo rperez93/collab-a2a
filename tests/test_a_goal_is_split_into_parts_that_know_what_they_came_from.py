@@ -98,6 +98,8 @@ def test_no_revision_makes_a_whole_and_its_parts_wait_for_each_other(goals):
     # WHAT CAN BE MET IS NOT REFUSED: something outside, and a part that is verified, which nothing waits for any more.
     outside = goals.set("cal")["goal_id"]
     goals.revise(whole, 1, depends_on=[outside])
+    # A PART WAITS FOR WHAT ITS WHOLE WAITS FOR, though neither says it: outside would wait for b, and b for outside.
+    assert goals.revise(outside, 1, 409, depends_on=[b])["code"] == "dependency_circle"
     goals.done(a, "ann", "cal")
     goals.revise(whole, 2, depends_on=[outside, a])
     assert goals.seen(whole)["revision"] == 3
@@ -242,17 +244,11 @@ def asked(goals, handler="bob", to="cal"):
 def test_nobody_empties_another_agents_places_by_cutting_what_it_holds(goals, typed_first):
     """bob gave cal twelve goals one after another and cut each for himself: none was held, none was finished, and cal
     had no place taken (review R25-3). Cut before it was typed it is typed all the same, so that is no way round."""
-    wholes = []
-    for _ in range(6):
-        whole = asked(goals)
-        wholes.append(whole)
-        if goals.waits(whole):
-            continue
-        if typed_first:
+    wholes = [asked(goals) for _ in range(6)]
+    for whole in wholes:
+        if typed_first and not goals.waits(whole):
             goals.begun(whole, "cal")
         goals.split(whole, part("a", to="bob"), part("b", to="bob"))
-        if not typed_first and not goals.waits(whole):
-            goals.begun(whole, "cal")
     assert [bool(goals.waits(g)) for g in wholes] == [False] * 3 + [True] * 3
     goals.send("cal", "goal.release", {"goal_id": wholes[0], "revision": 1})
     assert goals.waits(wholes[3]) == [], "its holder may always let one go"

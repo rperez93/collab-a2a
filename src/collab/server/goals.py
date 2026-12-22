@@ -758,7 +758,7 @@ def _turns(db: sqlite3.Connection, who: str, kept: dict[str, Any] | None = None
         placed.append(goal_id)
     held_back.sort(key=lambda r: (r["updated_at"], r["goal_id"]))
     found = [*((g, "put down" if stage in PUT_DOWN else "ready") for _, g, stage in begun),
-             *((g, "ready") for g in placed), *((r["goal_id"], "held") for r in held_back)], waits
+             *((g, "put down" if g in cut else "ready") for g in placed), *((r["goal_id"], "held") for r in held_back)], waits
     if kept is not None:
         kept[who] = found
     return found
