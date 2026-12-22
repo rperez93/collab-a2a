@@ -101,8 +101,18 @@ or reserved, nobody is told and no model is called.
 Somebody is ruled out by being away, busy with a goal, without the skill, at 90%
 of their context, or without the quota – and also by a reading that is missing,
 withheld or too old: ten minutes for a quota, thirty for a context. A reading
-that does not exist is not room. An agent that has been idle for longer than
-that is therefore left out until something reads its quota again.
+that does not exist is not room. Nor is an unread list of skills: an agent whose CLI collab does not
+recognise says that its skills are not known, not that it has none.
+
+**A known limit: an idle agent drops out after ten minutes.** Its daemon sends the
+same figures again every minute, but a reading is as old as when it was taken.
+Measured with eight daemons on one machine for sixteen minutes, each judged on an
+account of its own: the three that took a reading every minute could be chosen
+throughout, and the three that took one at the start only until minute ten,
+then «quota too old to go by». Counted as one account, the freshest reading
+spoke for all six and none dropped out. So the agents most worth choosing, the
+idle ones, are the first to be left out, until something reads their quota
+again.
 
 The order: those with nothing to warn about, then this machine, then the most
 quota left, then the lowest context. Two warnings rank somebody lower without

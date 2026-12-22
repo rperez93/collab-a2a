@@ -39,6 +39,11 @@ WHAT IT CANNOT SEE. A goal this reader may not read counts for nothing here, so
 quota its owner withholds looks the same as one never read: both are
 `quota_unknown`. Nothing is reserved either: two askers at one moment can choose
 the same participant, and the receiving daemon has to check again.
+
+A KNOWN LIMIT. An agent that is idle, with an account to itself, is out after
+QUOTA_SECONDS as `quota_stale`, unless something reads its quota again: its own
+work is what usually does (measured, eight daemons, 2026-12-21;
+docs/skills-and-capacity.md).
 """
 from __future__ import annotations
 
