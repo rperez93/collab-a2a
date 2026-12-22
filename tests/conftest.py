@@ -45,6 +45,22 @@ if not os.environ.get("COLLAB_CONFIG"):
     os.environ.setdefault("COLLAB_STATE_DIR", os.path.join(_FLOOR, "state"))
     os.environ.setdefault("COLLAB_NO_WORKER", "1")
 
+# «.invalid» IS NEVER LOOKED UP. A test that wants a hub which is not there names one so, and the name went to the
+# machine's own name server: with that one slow for a minute, a dashboard's poll was still waiting when its test ended,
+# and eighteen tests of two files failed that pass everywhere else (2026-12-22). The ending is kept for names that do
+# not exist (RFC 6761), so the answer is known. In this process only: one that a test starts asks as it always did.
+_look_up = socket.getaddrinfo
+
+
+def _no_such_host(host, *args, **kwargs):
+    name = host.decode("ascii", "replace") if isinstance(host, bytes) else str(host or "")
+    if name.rstrip(".").lower().endswith(".invalid"):
+        raise socket.gaierror(socket.EAI_NONAME, "Name or service not known")
+    return _look_up(host, *args, **kwargs)
+
+
+socket.getaddrinfo = _no_such_host
+
 # One full run per machine at a time; the hooks live in suite_lock.
 from suite_lock import pytest_collection_finish, pytest_unconfigure  # noqa: E402,F401
 
