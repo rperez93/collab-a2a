@@ -507,6 +507,7 @@ QUESTION_OPEN = "nothing typed: a question is open"
 
 #: And where it is not a question, but not an empty prompt either.
 NOT_FREE = "nothing typed: the agent's prompt is not free"
+DRAFT_THERE = f"{NOT_FREE}; something is written in it already"
 
 _RULE = re.compile("\u2500{10}")
 _ASKS = re.compile(r"\b(?:esc to (?:cancel|close|clear|go back)|enter to (?:confirm|submit|select))\b", re.I)
@@ -673,7 +674,7 @@ def send_keys(target: str, line: str, *, program: str = "", runner=None) -> tupl
         was = _look(target, runner) if code == 0 else was
     if was is None or was.shows != EMPTY and not (was.shows == DRAFT and was.text == whole):
         why = {ASKING: f"{QUESTION_OPEN} in {target}, or it takes a shell's command",
-               DRAFT: f"{NOT_FREE}; something is written in it already, or a suggestion stands there without its colour"}.get(
+               DRAFT: f"{DRAFT_THERE}, or a suggestion stands there without its colour"}.get(
             was.shows if was else UNKNOWN, f"{NOT_FREE}, or Claude Code shows it in a way collab does not know")
         return TRY_AGAIN, why
     if was.shows == EMPTY:

@@ -763,6 +763,39 @@ def test_the_room_is_told_when_nothing_is_reaching_the_agent(profile):
     assert "unread" in said[0]
 
 
+@pytest.mark.parametrize("says, told", [
+    (wake.QUESTION_OPEN + " in %3, or", "a question is open there that only its person can answer"),
+    (wake.DRAFT_THERE + ", or", "something is written in its prompt"),
+    (wake.NOT_FREE + ", or", "collab does not know what its pane shows"),
+    ("pane %3 is in copy mode SECRET WORDS", "copy mode")])
+def test_the_room_is_told_after_an_hour_of_not_now_and_why(profile, says, told):
+    """The hour was counted (`Waker.broken`), and nothing ever asked: with a draft forgotten in its prompt an agent got
+    no message for good, and nobody was told, though the page said that the room would be."""
+    daemon = a_daemon(profile)
+    said = []
+
+    class Http:
+        async def post(self, url, **kwargs):
+            if url.endswith("/messages"):
+                said.append(kwargs.get("json", {}).get("text", ""))
+
+    daemon._http = Http()
+    wake.write_config(daemon.paths.root, wake.WakeConfig(
+        command=[sys.executable, "-c", f"import sys; print({says!r}); sys.exit({wake.TRY_AGAIN})"],
+        settle=0, min_gap=0, timeout=10))
+
+    async def not_now(times, back):
+        for _ in range(times):
+            daemon.waker.note(chat())
+            await _wake_once(daemon)
+            daemon.waker._set(failed_at=0.0, deferred_since=daemon.waker._state["deferred_since"] - back)
+    asyncio.run(not_now(2, 0))
+    assert said == [], "a pager for a moment is nobody's business"
+    asyncio.run(not_now(3, wake.DEFERRED_TOO_LONG))
+    assert len(said) == 1 and "not being reached" in said[0] and "for over an hour" in said[0] and told in said[0]
+    assert "SECRET" not in said[0] and "failed 0 times" not in said[0] + daemon._wake_note
+
+
 def test_the_check_fails_on_a_wake_that_reaches_nobody(profile, monkeypatch):
     """Every other check is happy in this state, which is the whole problem."""
     (profile.dir / "status.json").write_text(json.dumps({
