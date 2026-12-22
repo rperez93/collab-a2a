@@ -413,6 +413,9 @@ def create_app(
     # An agent from another member's machine (S2.6), if the policy allows any.
     from .launch_invites import install as install_launch_invites
     install_launch_invites(app, store, _require)
+    # And that a machine's owner let others start agents there, by an enrolled key.
+    from .remote_launch_grants import install as install_launch_grants
+    install_launch_grants(app, store, session_id, _require)
     from .handoff import install as install_handoff
     install_handoff(app, hub, store, session_id, _require)
     from .approval_alarms import install as install_approval_alarms

@@ -18,6 +18,11 @@ THE EXECUTOR, decided inside the commit:
 * the participant's capability document carries `station.remote_launch`
   equal to `ask` or `allow` — published only when that machine's owner turned
   remote launches on; absent, or anything else, is deny;
+* the hub itself has the owner's yes on record, by the enrolled key, for that
+  machine and that mode (`remote_launch_grants`). The document is what a
+  program on that machine says; the record is not. A daemon can be fooled
+  there – by a setting and a profile written for it, and a server that plays
+  the hub – and then publishes what nobody approved;
 * it is not revoked, its `machine_id` is the target machine, and its
   capabilities are fresh — its feed is open, or it re-sent them within
   `capabilities.FRESH_SECONDS`;
@@ -70,8 +75,9 @@ def executor(db: sqlite3.Connection, machine: str, now: float,
     from .operations import Refused
     found = []
     for row in db.execute(
-            "SELECT p.id, p.meta, c.doc, c.updated_at FROM participants p"
-            " JOIN capabilities c ON c.participant_id = p.id WHERE p.revoked = 0"):
+            "SELECT p.id, p.meta, c.doc, c.updated_at, g.machine_id AS granted, g.mode FROM participants p"
+            " JOIN capabilities c ON c.participant_id = p.id"
+            " LEFT JOIN remote_launch_grants g ON g.participant_id = p.id WHERE p.revoked = 0"):
         try:
             meta = json.loads(row["meta"] or "{}")
             doc = json.loads(row["doc"] or "{}")
@@ -81,6 +87,8 @@ def executor(db: sqlite3.Connection, machine: str, now: float,
             continue
         station = doc.get("station") if isinstance(doc, dict) else None
         if not isinstance(station, dict) or station.get("remote_launch") not in OPEN:
+            continue
+        if (row["granted"], row["mode"]) != (machine, station["remote_launch"]):
             continue
         fresh = (connected is not None and connected(row["id"])) or \
             now - float(row["updated_at"] or 0) <= FRESH_SECONDS

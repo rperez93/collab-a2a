@@ -120,7 +120,10 @@ def _stands(db: sqlite3.Connection, op_id: str, caller: str, policy: Any, may_as
     if row["issuer_id"] != caller:
         doc = json.loads(here[caller]["doc"] or "{}")
         station = doc.get("station") if isinstance(doc, dict) else None
-        if not isinstance(station, dict) or station.get("remote_launch") not in OPEN:
+        granted = db.execute("SELECT mode FROM remote_launch_grants WHERE participant_id=? AND machine_id=?",
+                             (caller, row["machine_id"])).fetchone()
+        if (not isinstance(station, dict) or station.get("remote_launch") not in OPEN or granted is None
+                or granted["mode"] != station["remote_launch"]):
             raise _refused(403, "remote_not_enabled", "that machine's owner no longer lets others start agents there")
     if an_hour is not None and _entered(db, caller, now - 3600) >= an_hour:
         raise _refused(429, "limit_reached", f"that member's machine, with every agent it brought in, has brought in "

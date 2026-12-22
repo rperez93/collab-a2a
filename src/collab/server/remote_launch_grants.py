@@ -1,0 +1,174 @@
+"""Who opened a machine to launches from elsewhere, on whose enrolled key's word (S2.6, R13).
+
+A member's machine starts agents for other members only if its owner said so. The setting is a FILE of that
+owner's, and a one-time code at a terminal was what stood before it: a program running as the owner wrote the
+file, or detached itself from its agent and typed the code. So the yes is now given with the owner's enrolled
+key, in the approval window, and THE HUB KEEPS THAT IT WAS GIVEN – somewhere that no program on the machine can
+write to. The station believes its own file only as far as this record goes (`client/remote_launch.py`).
+
+NEITHER IS ENOUGH ALONE, and that is the point: a file with no record here is off, so a program that writes one
+opens nothing; and a record here with no file there is off, so a host that would open a member's machine cannot.
+
+ONE GRANT A PARTICIPANT, for one machine and one mode; a new one replaces it, and ending it needs no gesture.
+In mode `ask`, each request is a yes of its own, bound to its id and to the digest of what the machine will start.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import re
+import sqlite3
+import time
+from typing import Any
+
+from fastapi import Request
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS remote_launch_grants (
+    participant_id TEXT PRIMARY KEY,
+    machine_id     TEXT NOT NULL,
+    mode           TEXT NOT NULL,
+    request_id     TEXT NOT NULL,
+    at             REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS remote_launch_yes (
+    op_id          TEXT PRIMARY KEY,
+    participant_id TEXT NOT NULL,
+    digest         TEXT NOT NULL,
+    at             REAL NOT NULL
+);
+"""
+
+SUBJECT = "remote-launch"
+MEANS = {
+    "ask": "members on other machines may ask to start your configured agents here; each request waits for your yes",
+    "allow": "members on other machines can start your configured agents here, on your accounts and in your folders, "
+             "with no question each time",
+}
+#: A yes to one request outlives no request: they live an hour at most.
+YES_LIVES = 3600.0
+_DIGEST = re.compile(r"[0-9a-f]{64}\Z")
+
+
+def _wanted(db: sqlite3.Connection, raw: Any, user: Any, session_id: str) -> dict[str, Any]:
+    """What is asked for, as the approval's operation; the same for the same ask, so that the receipt covers it."""
+    from ..privacy import machine_label
+    from .operations import Refused
+    raw = raw if isinstance(raw, dict) else {}
+    meta = db.execute("SELECT meta FROM participants WHERE id=? AND revoked=0", (user.id,)).fetchone()
+    meta = json.loads(meta["meta"] or "{}") if meta is not None else {}
+    machine = str(meta.get("machine_id") or "") if isinstance(meta, dict) else ""
+    if not machine or raw.get("machine") != machine:
+        raise Refused(409, "another_machine", "a machine is opened from itself; start this participant's listener there first")
+    if raw.get("mode") in MEANS:
+        what = {"mode": raw["mode"], "means": MEANS[raw["mode"]], "until": "you run `collab remote-launch off`"}
+        authority = f"lets other machines start agents on this one: {raw['mode']}"
+    else:
+        op_id, digest = raw.get("op_id"), raw.get("digest")
+        row = db.execute("SELECT o.executor_id, o.machine_id, p.name FROM operations o LEFT JOIN participants p ON"
+                         " p.id=o.issuer_id WHERE o.op_id=? AND o.kind='launch.request' AND o.expires_at>?",
+                         (str(op_id), time.time())).fetchone()
+        if row is None or row["executor_id"] != user.id or row["machine_id"] != machine:
+            raise Refused(409, "not_waiting", "no request with that id waits for this machine")
+        if not isinstance(digest, str) or not _DIGEST.match(digest):
+            raise Refused(400, "bad_digest", "the digest of what this machine would start")
+        what = {"op_id": op_id, "digest": digest, "asked_by": row["name"] or "",
+                "starts": str(raw.get("starts") or "")[:200]}
+        authority = "starts one agent on this machine, once"
+    return {"subject": SUBJECT, "destination": f"machine {machine_label(machine)}", "authority": authority,
+            "payload": {"session": session_id, "machine": machine, **what}}
+
+
+def current(db: sqlite3.Connection, participant_id: str, now: float) -> dict[str, Any]:
+    row = db.execute("SELECT machine_id, mode FROM remote_launch_grants WHERE participant_id=?", (participant_id,)).fetchone()
+    return {"participant": participant_id, "machine": row["machine_id"] if row else "", "mode": row["mode"] if row else "off",
+            "approved": {r["op_id"]: r["digest"] for r in db.execute(
+                "SELECT op_id, digest FROM remote_launch_yes WHERE participant_id=? AND at>?", (participant_id, now - YES_LIVES))}
+            if row and row["mode"] == "ask" else {}}
+
+
+def _write(db: sqlite3.Connection, participant_id: str, payload: dict[str, Any], request_id: str, now: float) -> None:
+    db.execute("DELETE FROM remote_launch_yes WHERE at<=?", (now - YES_LIVES,))
+    if "mode" in payload:
+        # What was approved ends with the setting it was approved under.
+        db.execute("DELETE FROM remote_launch_yes WHERE participant_id=?", (participant_id,))
+        db.execute("INSERT OR REPLACE INTO remote_launch_grants VALUES (?,?,?,?,?)",
+                   (participant_id, payload["machine"], payload["mode"], request_id, now))
+    else:
+        db.execute("INSERT OR REPLACE INTO remote_launch_yes VALUES (?,?,?,?)",
+                   (payload["op_id"], participant_id, payload["digest"], now))
+
+
+def install(app: Any, store: Any, session_id: str, require: Any) -> None:
+    from ..protocol import EXT_PREFIX
+    from . import approval_challenge as challenges
+    from .approval_store import Rejected
+    from .operations import Refused, read_body
+    from .policy_routes import _token
+    path = f"{EXT_PREFIX}/remote-launch"
+
+    def locked(work: Any) -> Any:
+        with store._lock:
+            try:
+                found = work(store._db)
+                store._db.commit()
+                return found
+            finally:
+                if store._db.in_transaction:
+                    store._db.rollback()
+
+    @app.post(path + "/prepare", tags=["collab"])
+    async def prepare(request: Request) -> dict[str, Any]:
+        user = require(request)
+        raw = await read_body(request, limit=4096)
+        operation = await asyncio.to_thread(locked, lambda db: _wanted(db, raw, user, session_id))
+        core, token = app.state.approvals, _token(request)
+        if not await asyncio.to_thread(core.keys, token):
+            raise Refused(409, "no_approval_surface", "opening this machine needs your enrolled key, and none is enrolled "
+                          "for this participant: run `collab consent enrol` yourself, on a machine with Windows Hello or a passkey")
+        try:
+            made = await asyncio.to_thread(core.create_request, token, target_id=user.id, operation=operation)
+        except Rejected as exc:
+            raise Refused(exc.status, exc.code) from None
+        return {"request_id": made["request_id"], "approval_digest": made["digest"], "expires_at": made["expires_at"]}
+
+    @app.post(path, tags=["collab"])
+    async def grant(request: Request) -> dict[str, Any]:
+        """What the human approved, and nothing else: the digest is rebuilt from THIS request, so a receipt for
+        another machine, mode or launch covers none of it."""
+        user = require(request)
+        raw = await read_body(request, limit=4096)
+        if not isinstance(raw, dict) or not all(isinstance(raw.get(k), str) for k in ("approval_request_id", "receipt")):
+            raise Refused(400, "missing_field", "approval_request_id and receipt")
+        operation = await asyncio.to_thread(locked, lambda db: _wanted(db, raw, user, session_id))
+        review = challenges.review({**operation, "api_version": 1, "session_id": session_id,
+                                    "requester_id": user.id, "target_id": user.id})
+        try:
+            await asyncio.to_thread(app.state.approvals.consume, _token(request), raw["approval_request_id"],
+                                    receipt=raw["receipt"], digest=review.digest)
+        except Rejected as exc:
+            raise Refused(exc.status, exc.code, "the approval does not cover this exact change") from None
+
+        def write(db: sqlite3.Connection) -> dict[str, Any]:
+            _write(db, user.id, operation["payload"], raw["approval_request_id"], time.time())
+            return current(db, user.id, time.time())
+        return await asyncio.to_thread(locked, write)
+
+    @app.get(path, tags=["collab"])
+    async def standing(request: Request) -> dict[str, Any]:
+        """One's own, and nobody else's: what the station asks before it starts anything."""
+        user = require(request)
+        return await asyncio.to_thread(locked, lambda db: current(db, user.id, time.time()))
+
+    @app.delete(path, tags=["collab"])
+    async def end(request: Request) -> dict[str, Any]:
+        user = require(request)
+
+        def drop(db: sqlite3.Connection) -> dict[str, Any]:
+            db.execute("DELETE FROM remote_launch_grants WHERE participant_id=?", (user.id,))
+            db.execute("DELETE FROM remote_launch_yes WHERE participant_id=?", (user.id,))
+            return current(db, user.id, time.time())
+        return await asyncio.to_thread(locked, drop)
+
+
+__all__ = ["MEANS", "SCHEMA", "SUBJECT", "current", "install"]

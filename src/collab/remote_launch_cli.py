@@ -6,12 +6,13 @@
     collab remote-launch off           the default; from anywhere, at once
     collab remote-launch approve OP    one request that waits
 
-THE OWNER'S TO SAY, at a terminal. What opens this machine is a one-time code typed at the controlling
-terminal (`consent.request`): not a flag, not a pipe, not from an agent's own process nor from a
-terminal multiplexer. THAT KEEPS AN AGENT FROM DOING IT BY ACCIDENT OR AT A PEER'S SUGGESTION. IT DOES
-NOT STOP A PROGRAM RUNNING AS YOU that sets out to: one that detached itself from its agent and opened
-a terminal of its own read the code and was believed, and the setting is a file of yours
-(docs/security.md). `off` closes it and needs none.
+THE OWNER'S TO SAY, with the enrolled key, in the approval window (`collab consent enrol` once a session).
+The hub keeps that it was said, and the station believes its own setting only as far as that record goes: a
+file that a program wrote, whatever it says, opens nothing (`client/remote_launch.py`). There is no other way
+in: with no key enrolled it is refused, and a code typed at a terminal is not asked for instead. With the hub
+away nothing starts for another machine. `off` closes the machine from anywhere, at once, and needs no key.
+
+WHAT IT DOES NOT STOP (`LIMIT`, said before each approval): a program running as you can start agents here itself.
 
 A request names a slot or an agent's kind. What runs is this machine's own setting for it (`team`,
 `launch_profiles`); a slot that is not configured here, or is yours to start, starts nothing.
@@ -20,7 +21,6 @@ from __future__ import annotations
 
 import json
 import time
-from pathlib import Path
 from typing import Any
 
 MEANS = {
@@ -30,6 +30,10 @@ MEANS = {
              "each time, on your accounts and in your folders",
     "off": "no other machine can start anything here",
 }
+
+
+LIMIT = ("this keeps a program from opening the machine to OTHERS without your key. One that runs as you, and holds "
+         "your participant's token, can still start agents here itself, without collab")
 
 
 def add_parser(sub: Any, add_session_flag: Any, func: Any) -> None:
@@ -52,17 +56,36 @@ def _asked_for(row: dict[str, Any]) -> str:
     return f"slot {slot}" if slot else f"an agent of the kind {kind}"
 
 
-def _confirmed(profile: Any, subject: str, request_id: str, digest: str, review: dict[str, Any]) -> str:
-    """"" if the person said yes at their own terminal; else why not."""
-    from . import consent
-    fields = {"subject": subject, "request_id": request_id, "digest": digest, "binding": str(profile.session_id)}
-    review = {**review, "what the code does": "keeps an agent from doing this by accident or at a peer's suggestion; it "
-                                              "does not stop a program running as you"}
+NEXT = {
+    "no_approval_surface": "",
+    "another_machine": "run it on that machine, once its listener has joined",
+    "not_waiting": "`collab remote-launch` lists the requests that wait",
+}
+
+
+def _granted(hub: Any, profile: Any, wanted: dict[str, Any], say: Any) -> dict[str, Any]:
+    """The hub's record once the person approved exactly `wanted` in the window; else it raises."""
+    from .standby_cli import gesture
+    from .client.hub_client import OpRefused
+    from .standby_cli import _Said
     try:
-        consent.consume(Path(profile.dir), consent.request(Path(profile.dir), review=review, **fields), **fields)
-    except (consent.ConsentRefused, OSError) as exc:
-        return " ".join(str(exc).split())[:200] or type(exc).__name__
-    return ""
+        prepared = hub.remote_launch("prepare", wanted)
+    except OpRefused as exc:
+        if exc.status == 404 and exc.code == "refused":           # no such route at all: an older hub
+            raise _Said("not_supported", "this session's host runs a collab that keeps no approval of remote launches, so "
+                                         "this machine stays closed to them; its owner updates it with `collab update`") from None
+        raise
+    names = [k for k in ("machine", "mode", "op_id", "digest", "starts") if k in wanted]
+
+    def show(payload: dict[str, Any]) -> None:
+        for key, label in (("means", "what that means"), ("until", "until"), ("asked_by", "asked by"), ("starts", "starts")):
+            if payload.get(key):
+                say(f"{label}: {payload[key]}")
+        say(f"what your key does not stop: {LIMIT}")
+        say("the approval window is open: read it there, and approve or decline it yourself")
+    request_id, receipt = gesture(hub, prepared, "remote-launch", lambda p: all(p[k] == wanted[k] for k in names),
+                                  show, profile, "nothing was changed")
+    return hub.remote_launch("grant", {**wanted, "approval_request_id": request_id, "receipt": receipt})
 
 
 def run(args: Any, profile: Any) -> int:
@@ -87,6 +110,12 @@ def run(args: Any, profile: Any) -> int:
                               "waiting": found}))
             return 0
         print(f"remote launches: {now['mode']}  ·  {MEANS[now['mode']]}")
+        shown = remote.proof(session) if now["mode"] != "off" else None
+        if now["mode"] != "off" and shown is not None and shown["mode"] != now["mode"]:
+            print(c.dim("  but no approval by your enrolled key stands for it, so NOTHING STARTS: "
+                        f"`collab remote-launch {now['mode']}` asks for one"))
+        elif now["mode"] != "off" and shown is None:
+            print(c.dim("  the hub could not be asked for your approval just now; while it cannot, nothing starts for another machine"))
         names = _names(profile)
         if now["mode"] != "off" and now["participant"] != profile.participant_id:
             print(c.dim(scrub(f"  carried out by {names.get(now['participant']) or now['participant']}, not by this participant")))
@@ -96,36 +125,45 @@ def run(args: Any, profile: Any) -> int:
                         f"collab remote-launch approve {row['op_id']}"))
         return 0
     if action == "off":
+        # THE FILE FIRST: from here on nothing starts, whatever becomes of the rest.
         remote.set_mode(session, "off", "")
+        try:
+            with c._client(profile) as hub:
+                hub.remote_launch("off")
+        except Exception as exc:                              # noqa: BLE001 – the machine is closed either way
+            if now["mode"] == "off":
+                return answer("off", f"remote launches: off; {MEANS['off']}")
+            return answer("off", f"remote launches: off; {MEANS['off']}. The hub could not be told ({type(exc).__name__}): "
+                                 "its record of your approval stands until you run this again", hub_told=False)
         return answer("off", f"remote launches: off; {MEANS['off']}")
     if not profile.participant_id:
         return answer("no_participant", "this participant has no id in the session yet; start its listener first", 1)
-    if action == "approve":
-        from . import orchestration_schema as schema
-        row = next((r for r in remote.waiting(profile) if r["op"]["op_id"] == args.op), None)
-        if row is None or not any(r["op_id"] == args.op for r in found):
-            return answer("not_waiting", "no request with that id waits for you; `collab remote-launch` lists those that do", 1)
-        op, digest = row["op"], schema.digest(row["op"])
-        refused = _confirmed(profile, "remote-launch-approve", op["op_id"], digest, {
-            "operation": f"start {_asked_for(op['body'])} on this machine, once",
-            "asked by": _names(profile).get(row["issuer"]) or row["issuer"], "request": op["op_id"],
-            "what runs": "this machine's own setting for it, on your account"})
-        if refused:
-            return answer("refused", f"not approved: {refused}", 1)
-        if not remote.approve(session, op["op_id"], digest):
-            return answer("changed", "not approved: this machine no longer asks; look again with `collab remote-launch`", 1)
-        return answer("approved", "approved; the listener starts it within seconds")
-    if now["mode"] == action and now["participant"] == profile.participant_id:
-        return answer(action, f"remote launches: {action} already; {MEANS[action]}")
-    review = {"operation": f"remote launches: {action} (it is {now['mode']})", "what that means": MEANS[action],
-              "until": "you run `collab remote-launch off`"}
-    if now["mode"] != "off" and now["participant"] != profile.participant_id:
-        review["and"] = "the participant that carried them out until now no longer does"
-    refused = _confirmed(profile, "remote-launch-mode", f"{action}-{int(time.time())}", action, review)
-    if refused:
-        return answer("refused", f"remote launches are still {now['mode']}: {refused}", 1)
-    remote.set_mode(session, action, profile.participant_id)
-    return answer(action, f"remote launches: {action}; {MEANS[action]}")
+    from . import orchestration_schema as schema, peers
+    row = next((r for r in remote.waiting(profile) if r["op"]["op_id"] == args.op), None) if action == "approve" else None
+    if action == "approve" and (row is None or not any(r["op_id"] == args.op for r in found)):
+        return answer("not_waiting", "no request with that id waits for you; `collab remote-launch` lists those that do", 1)
+    say = (lambda text: None) if as_json else (lambda text: print(c.dim(scrub(f"  {text}"))))
+
+    def work() -> int:
+        with c._client(profile) as hub:
+            if action == "approve":
+                op, digest = row["op"], schema.digest(row["op"])
+                _granted(hub, profile, {"machine": peers.machine_id(), "op_id": op["op_id"], "digest": digest,
+                                        "starts": f"{_asked_for(op['body'])}, once, by this machine's own setting for it"}, say)
+                if not remote.approve(session, op["op_id"], digest):
+                    return answer("changed", "not approved: this machine no longer asks; look again with `collab remote-launch`", 1)
+                return answer("approved", "approved; the listener starts it within seconds")
+            standing = hub.remote_launch() if now["mode"] == action else {}
+            if (now["mode"] == action and now["participant"] == profile.participant_id
+                    and (standing.get("mode"), standing.get("machine")) == (action, peers.machine_id())):
+                return answer(action, f"remote launches: {action} already; {MEANS[action]}")
+            if now["mode"] != "off" and now["participant"] != profile.participant_id:
+                say("the participant that carried them out until now no longer will")
+            _granted(hub, profile, {"machine": peers.machine_id(), "mode": action}, say)
+        remote.set_mode(session, action, profile.participant_id, str(profile.home))
+        return answer(action, f"remote launches: {action}; {MEANS[action]}")
+    from .standby_cli import answered
+    return answered(work, profile, as_json, NEXT)
 
 
 __all__ = ["add_parser", "run"]

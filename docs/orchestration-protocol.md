@@ -498,7 +498,7 @@ A `launch.request` aimed at another machine names that machine (`target.machine`
 
 If nobody qualifies, the request is refused `no_executor`. If two qualify, it is refused `ambiguous_executor`: the hub never guesses. The executor is recorded on the request's ledger row and in its outcome (`executor`), so every reader sees who was picked.
 
-The choice is routing only. The executing station reads its owner's setting again at the moment of starting, then its own policy and limits, and reports a refusal as `needs_local_action` or `unavailable`. The setting is one for the machine, off by default, and opened with a one-time code at a terminal, which an agent's own process cannot use and a program running as the same user can get round (`docs/security.md`); with `ask`, each request waits for that person's yes and ends `needs_local_action` if none comes in its lifetime.
+The choice is routing only. The executing station reads its owner's setting again at the moment of starting, then its own policy and limits, and reports a refusal as `needs_local_action` or `unavailable`. The setting is one for the machine, off by default, and opened with the owner's enrolled key: the hub records that approval (`/ext/collab/v1/remote-launch`), and the station asks for the record before each start and takes no record, another one or no answer as off; with `ask`, each request waits for that person's yes and ends `needs_local_action` if none comes in its lifetime.
 
 **What starts.** Only a slot the machine's owner has configured, with that slot's own program. A slot that does not exist there, one that is the owner's to start, or a kind with no free slot ends `needs_local_action`; nothing is started in its place.
 

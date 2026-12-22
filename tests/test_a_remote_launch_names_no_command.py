@@ -24,6 +24,16 @@ def _station(client, who, value="allow"):
     doc = {"rev": 1, "cli": "codex"} | ({"station": {"remote_launch": value}} if value else {})
     r = client.put("/ext/collab/v1/capabilities", headers=_headers(who["token"]), json=doc)
     assert r.status_code == 200, r.text
+    _approved(client.app.state.hub.store, who, value)
+
+
+def _approved(store, who, mode, machine="m_there"):
+    """The hub's record that the machine's owner said so with the enrolled key; none for no mode."""
+    with store._lock:
+        store._db.execute("DELETE FROM remote_launch_grants WHERE participant_id=?", (who["id"],))
+        if mode:
+            store._db.execute("INSERT INTO remote_launch_grants VALUES (?,?,?,'ar_test',0)", (who["id"], machine, mode))
+        store._db.commit()
 
 
 def _launch(machine="m_there", **target):
@@ -64,6 +74,16 @@ def test_the_one_open_station_is_chosen_and_recorded(client, world):
     feed = client.get("/ext/collab/v1/ops/feed?after=0", headers=_headers(world["zed"]["token"])).json()
     shown = [o for o in feed["operations"] if op["op_id"] in json.dumps(o)]
     assert shown and world["sam"]["id"] in json.dumps(shown[0]), "every reader sees who was picked"
+
+
+@pytest.mark.parametrize("record", [(None,), ("ask",), ("allow", "m_here")], ids=["none", "another mode", "another machine"])
+def test_a_station_that_says_so_without_its_owners_key_is_no_executor(client, world, record):
+    """What it publishes is any program's on that machine to say (R13)."""
+    _approved(world["store"], world["sam"], *record)
+    r = _post(client, world["ann"]["token"], _launch())
+    assert r.status_code == 409 and _code(r) == "no_executor"
+    _approved(world["store"], world["sam"], "allow")
+    assert _post(client, world["ann"]["token"], _launch()).status_code == 200
 
 
 def test_no_open_station_and_a_stale_one_are_no_executor(client, world):

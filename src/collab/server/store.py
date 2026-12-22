@@ -530,6 +530,7 @@ class Store:
             from .memory import SCHEMA as MEMORY_SCHEMA
             from .remote_launch import SCHEMA as REMOTE_LAUNCH_SCHEMA
             from .launch_invites import SCHEMA as LAUNCH_INVITES_SCHEMA
+            from .remote_launch_grants import SCHEMA as LAUNCH_GRANTS_SCHEMA
             from .review import SCHEMA as REVIEW_SCHEMA
             from .budget import SCHEMA as BUDGET_SCHEMA
             from .decisions import SCHEMA as DECISIONS_SCHEMA
@@ -542,7 +543,7 @@ class Store:
                 self._db.execute("ALTER TABLE goal_revisions ADD COLUMN digest TEXT NOT NULL DEFAULT ''")
             self._db.executescript(SCHEMA + skill_approval_policy.SCHEMA + GOALS_SCHEMA
                                    + INTAKE_SCHEMA + REPORT_BUDGET_SCHEMA
-                                   + MEMORY_SCHEMA + REMOTE_LAUNCH_SCHEMA + LAUNCH_INVITES_SCHEMA + REVIEW_SCHEMA
+                                   + MEMORY_SCHEMA + REMOTE_LAUNCH_SCHEMA + LAUNCH_INVITES_SCHEMA + LAUNCH_GRANTS_SCHEMA + REVIEW_SCHEMA
                                    + DECISIONS_SCHEMA + BUDGET_SCHEMA
                                    + THREADS_SCHEMA)
             # WHO CARRIES A REQUEST OUT (S2.6), on its ledger row: a ledger

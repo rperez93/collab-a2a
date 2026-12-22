@@ -37,7 +37,13 @@ class Session:
     def policy(self, **fields):
         self.store.set_policy("shared", set_by="test", body={"policy": {**DEFAULT_SESSION_POLICY, **fields}})
 
-    def station(self, mode):
+    def station(self, mode, record=True):
+        with self.store._lock:                      # the owner's yes, as its key's approval leaves it
+            self.store._db.execute("DELETE FROM remote_launch_grants")
+            if mode and record:
+                self.store._db.execute("INSERT INTO remote_launch_grants VALUES (?,?,?,'ar_test',0)",
+                                       (self.people["cal"]["id"], THERE, mode))
+            self.store._db.commit()
         doc = {"rev": int(time.time() * 1000) % 10**9, "cli": "codex", **({"station": {"remote_launch": mode}} if mode else {})}
         r = self.client.put(f"{V1}/capabilities", headers=_headers(self.people["cal"]["token"]), json=doc)
         assert r.status_code == 200, r.text
@@ -261,6 +267,7 @@ def _rotated(s):
 CLOSED = {
     "the launch ended": lambda s, op: s.status(op, "failed"),
     "the owner turned remote-launch off": lambda s, op: s.station(None),
+    "its approval ended, and it says allow still": lambda s, op: s.station("allow", record=False),
     "the switch was turned off": lambda s, op: s.policy(),
     "the session was paused": lambda s, op: s.policy(agents_from_other_machines=True, paused=True),
     "the executor was removed": lambda s, op: _executor_gone(s),
@@ -449,7 +456,7 @@ def test_a_tie_is_not_broken_by_the_agent_of_one_side(session_, sides, decides):
     with session_.store._lock:
         chosen = [decisions.tie_breaker(session_.store._db, f"d{n}", {"parties": sorted(ids[s] for s in sides), "revision": 1},
                                         Policy(mode="shared", revision=1), time.time(), presence=lambda p: p in here)
-                  for n in range(12)]
+                  for n in range(64)]           # with 12, ids that all fell one way failed this once
     names = {v: k for k, v in ids.items()}
     assert {names.get(c) for c in chosen} == ({"cal", "builder"} if sides == ("ann", "dee") else {decides})
 

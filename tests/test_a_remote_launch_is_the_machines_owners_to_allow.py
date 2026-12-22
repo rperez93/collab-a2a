@@ -15,11 +15,11 @@ from types import SimpleNamespace
 import pytest
 
 import test_the_station_launches_once as launches
-from collab import consent, orchestration_schema as schema, peers, remote_launch_cli
-from collab.client import capabilities, daemon as d, remote_launch as remote, station_forward, station_ipc
+from collab import orchestration_schema as schema, peers, remote_launch_cli
+from collab.client import approval as strong, capabilities, daemon as d, remote_launch as remote, station_forward, station_ipc
 from collab.client.hub_client import HubClient, OpRefused
 from collab.config import SessionProfile
-from test_a_person_sees_and_restarts_the_reasoning_turns import at_a_terminal
+from test_strong_approval_client import FakeHello, no_real_prompt  # noqa: F401  (fixture)
 from test_a_request_reaches_the_station_once import _launch as _own_launch, _record_op, hub, profile  # noqa: F401
 from test_the_station_launches_once import station  # noqa: F401  (fixture)
 from whole_daemon import World, until
@@ -81,9 +81,37 @@ def world(live_server, tmp_path, station, monkeypatch):  # noqa: F811
     return made
 
 
+def _key(world, monkeypatch, name="cal", choice="approve"):
+    """`name`'s enrolled key, past its cooling-off, and the window that uses it (a software one)."""
+    offset, hello = [-601], FakeHello()
+    world.live["app"].state.approvals.clock = lambda: int(time.time() + offset[0])
+    monkeypatch.setattr(strong, "_hello", lambda: hello)
+    with HubClient(world.live["base"], f"{name}-token") as client:
+        api = strong.ApprovalClient(client)
+        begun = api.enrol_begin("hello")
+        api.enrol_finish(begun["challenge_id"], hello.enrol(
+            strong.hello_key_name("s_test", world.people[name].id), begun["challenge"]))
+    offset[0], hello.choice = 0, choice
+    return hello
+
+
+def _record(world, mode, name="cal", machine=None):
+    """The hub's record of the owner's yes, as the approval leaves it."""
+    with world.store._lock:
+        world.store._db.execute("INSERT OR REPLACE INTO remote_launch_grants VALUES (?,?,?,'ar_test',?)",
+                                (world.people[name].id, machine or peers.machine_id(), mode, time.time()))
+        world.store._db.commit()
+
+
+def _set(world, mode):
+    """The owner's yes on record, and the setting made."""
+    _record(world, mode)
+    remote.set_mode("s_test", mode, world.people["cal"].id, str(world.profile.home))
+
+
 def _open(world, mode):
-    """The setting made, and the hub told of it."""
-    remote.set_mode("s_test", mode, world.people["cal"].id)
+    """And the hub told of it, by the daemon that runs."""
+    _set(world, mode)
 
     def told():
         row = world.store.capability_rows().get(world.people["cal"].id) or {}
@@ -135,6 +163,8 @@ def test_nothing_is_started_instead_of_what_is_not_set_up(world, body):
 def test_asked_it_waits_for_the_owners_yes_to_that_one(world, monkeypatch):
     seen = []
 
+    hello = _key(world, monkeypatch)
+
     def meanwhile(daemon):
         _open(world, "ask")
         first, second = world.ask({"slot": "builder"}), world.ask({"agent_kind": "codex"})
@@ -147,14 +177,13 @@ def test_asked_it_waits_for_the_owners_yes_to_that_one(world, monkeypatch):
         lines = needs_you.launches(Context(snapshot=daemon.snapshot, events=[], me_id="p", me_name="cal", now=time.time(),
                                            status=json.loads(path.read_text())))
         assert lines[0] == f"ann asks to start builder here · collab remote-launch approve {first}"
-        with at_a_terminal(monkeypatch) as shown:
-            assert _run("approve", world.profile, first) == 0
-        seen.append(b"".join(shown).decode())
+        assert _run("approve", world.profile, first) == 0
+        seen.extend(hello.windows)
         until(lambda: world.states(first)[-1:] == ["joined"], "the approved one started", 30)
         assert world.states(second) == [] and world.opened() == ["builder"]
 
     world.run(meanwhile)
-    assert "slot builder" in seen[0] and '"ann"' in seen[0]
+    assert len(seen) == 1 and "slot builder" in json.dumps(seen[0], default=str) and "ann" in json.dumps(seen[0], default=str)
 
 
 def test_a_request_nobody_answered_ends_as_needing_the_owner(world, monkeypatch):
@@ -163,7 +192,7 @@ def test_a_request_nobody_answered_ends_as_needing_the_owner(world, monkeypatch)
         op = world.ask({"slot": "builder"})
         until(lambda: remote.asking(world.profile), "it waiting", 20)
         real = station_forward.time.time
-        monkeypatch.setattr(remote, "time", SimpleNamespace(time=lambda: real() + 7200))
+        monkeypatch.setattr(remote, "time", SimpleNamespace(time=lambda: real() + 7200, monotonic=time.monotonic))
         until(lambda: world.states(op) == ["needs_local_action"], "its ending", 20)
 
     world.run(meanwhile)
@@ -194,83 +223,236 @@ def _op(**body):
                             "target": {"machine": peers.machine_id()}, "body": body or {"slot": "builder"}})
 
 
-def test_the_station_asks_the_setting_itself_whoever_hands_it_over(station):  # noqa: F811
-    def hand(op):
-        return station.handle({"op": "execute", "operation": op, "issuer_id": "p_far", "session_policy": {"legacy": True},
-                               "remote": True})
-    op = _op()
-    assert hand(op)["state"] == "needs_local_action"
-    remote.set_mode("s_test", "ask", "p_me")
-    assert hand(op)["state"] == "needs_local_action"
-    assert remote.approve("s_test", op["op_id"], schema.digest({**op, "body": {"slot": "mine"}}))
-    assert hand(op)["state"] == "needs_local_action", "approved as another request"
+def _hand(st, op):
+    return st.handle({"op": "execute", "operation": op, "issuer_id": "p_far", "session_policy": {"legacy": True}, "remote": True})
+
+
+def test_the_station_asks_the_setting_itself_whoever_hands_it_over(station, monkeypatch):  # noqa: F811
+    op, shown = _op(), {"mode": "ask", "approved": {}}
+    monkeypatch.setattr(remote, "proof", lambda session, **kw: shown)
+    assert _hand(station, op)["state"] == "needs_local_action"
+    remote.set_mode("s_test", "ask", "p_me", "/h")
+    assert _hand(station, op)["state"] == "needs_local_action"
+    other, own = schema.digest({**op, "body": {"slot": "mine"}}), schema.digest(op)
+    # The file and the record, each without the other, and each for another request.
+    for in_file, on_record in ((own, None), (other, own), (own, other), (other, other)):
+        shown["approved"] = {op["op_id"]: on_record} if on_record else {}
+        assert remote.approve("s_test", op["op_id"], in_file)
+        assert _hand(station, op)["state"] == "needs_local_action", (in_file, on_record)
     assert station.fake.opened == [] and station.journal.get(op["op_id"]) is None
-    remote.approve("s_test", op["op_id"], schema.digest(op))
-    assert hand(op)["state"] == "reserved"
+    shown["approved"] = {op["op_id"]: own}
+    remote.approve("s_test", op["op_id"], own)
+    assert _hand(station, op)["state"] == "reserved"
     until(lambda: station.handle({"op": "status", "op_id": op["op_id"]})["state"] == "joined", "it to join")
+
+
+@pytest.mark.parametrize("record", ["none", "of another mode", "of another machine", "of another participant", "no answer"])
+@pytest.mark.parametrize("mode", ["ask", "allow"])
+def test_a_setting_written_by_a_program_opens_nothing(world, record, mode):
+    """The file is the owner's, so any program running as the owner can write it, and write it well (R13)."""
+    _set(world, mode)
+    assert remote.admits("s_test", _op(), remote.proof("s_test")) == ("" if mode == "allow" else
+                                                                      "this machine's owner has not approved this request")
+    with world.store._lock:
+        world.store._db.execute("DELETE FROM remote_launch_grants")
+        world.store._db.commit()
+    if record == "of another mode":
+        _record(world, "ask" if mode == "allow" else "allow")
+    elif record == "of another machine":
+        _record(world, mode, machine=ELSEWHERE)
+    elif record == "of another participant":
+        _record(world, mode, name="ann")
+    elif record == "no answer":
+        _record(world, mode)
+        kept = json.loads((world.profile.dir / "profile.json").read_text())
+        (world.profile.dir / "profile.json").write_text(json.dumps({**kept, "url": "http://127.0.0.1:9"}))
+    op = _op()
+    remote.approve("s_test", op["op_id"], schema.digest(op))
+    remote._PROOFS.clear()
+    answer = _hand(world.station, op)
+    assert (answer["state"], answer["class"]) == ("needs_local_action", "denied") and world.opened() == []
+    assert ("could not be asked" in answer["detail"]) == (record == "no answer")
+    assert remote.published(world.profile) == "" and "station" not in capabilities.build(world.profile)
+
+
+def test_a_daemon_fooled_by_a_hub_of_somebodys_own_is_given_nothing_by_the_real_one(world, tmp_path, monkeypatch):
+    """A program that can write the setting can write the profile it is checked through, and answer for the hub."""
+    monkeypatch.setattr(remote, "proof", lambda session, **kw: {"mode": "allow", "approved": {}})
+    remote.set_mode("s_test", "allow", world.people["cal"].id, str(tmp_path / "written"))
+
+    def meanwhile(daemon):
+        until(lambda: ((world.store.capability_rows().get(world.people["cal"].id) or {}).get("doc") or {}).get("station"),
+              "the claim published", 20)
+        with pytest.raises(OpRefused) as refused:
+            world.ask({"slot": "builder"})
+        assert refused.value.code == "no_executor"
+    world.run(meanwhile)
+    assert world.opened() == []
+
+
+def test_one_lost_answer_does_not_close_the_machine_and_the_station_takes_no_old_one(world, monkeypatch):
+    _set(world, "allow")
+    assert remote.published(world.profile) == "allow"
+    from collab.client import light_http
+    monkeypatch.setattr(light_http, "get_json", lambda *a, **kw: 1 / 0)
+    later, real = [30.0], time.monotonic
+    monkeypatch.setattr(remote, "time", SimpleNamespace(time=time.time, monotonic=lambda: real() + later[0]))
+    assert remote.published(world.profile) == "allow"
+    assert _hand(world.station, _op())["state"] == "needs_local_action", "it asks now, and hears nothing"
+    later[0] = 200.0
+    assert remote.published(world.profile) == ""
+
+
+@pytest.mark.parametrize("peer", ["silent", "a byte at a time", "a flood"])
+def test_a_hub_that_does_not_answer_the_question_holds_the_station_for_seconds_only(world, peer):
+    """The daemon gives a whole exchange with the station five."""
+    import resource
+    import socket
+    import threading
+    _set(world, "allow")
+    listening, ended = socket.create_server(("127.0.0.1", 0)), threading.Event()
+
+    def serve():
+        while not ended.is_set():
+            try:
+                conn, _ = listening.accept()
+            except OSError:
+                return
+            with conn:
+                try:
+                    while not ended.is_set() and peer != "silent":
+                        conn.sendall(b"H" if peer != "a flood" else b"x" * 65536)
+                        if peer != "a flood":
+                            ended.wait(0.2)
+                    ended.wait(10)
+                except OSError:
+                    pass
+    thread = threading.Thread(target=serve, daemon=True)
+    thread.start()
+    path = world.profile.dir / "profile.json"
+    path.write_text(json.dumps({**json.loads(path.read_text()), "url": f"http://127.0.0.1:{listening.getsockname()[1]}"}))
+    try:
+        began, before = time.monotonic(), resource.getrusage(resource.RUSAGE_SELF)
+        assert _hand(world.station, _op())["state"] == "needs_local_action"
+        after = resource.getrusage(resource.RUSAGE_SELF)
+        assert time.monotonic() - began < 4.5 and after.ru_utime - before.ru_utime < 1.5
+        assert after.ru_maxrss - before.ru_maxrss < 32 * 1024
+    finally:
+        ended.set()
+        listening.shutdown(socket.SHUT_RDWR)
+        listening.close()
+        thread.join(5)
 
 
 @pytest.mark.parametrize("text", ["", "[]", "{" * 9000, '{"mode": "allow"}', '{"mode": "yes", "participant": "p"}',
                                   '{"mode": "allow", "participant": 3}'])
 def test_a_setting_that_cannot_be_read_is_off(station, text):  # noqa: F811
     remote._setting_path("s_test", create=True).write_text(text)
-    assert remote.setting("s_test")["mode"] == "off" and remote.admits("s_test", _op())
+    assert remote.setting("s_test")["mode"] == "off" and remote.admits("s_test", _op(), {"mode": "allow", "approved": {}})
 
 
 # -- the owner's command ---------------------------------------------------------------------
-
-@pytest.fixture
-def me(tmp_path):
-    made = SessionProfile(session_id="s_test", url="http://127.0.0.1:1", name="cal", host_name="h", token="t",
-                          home=str(tmp_path / "me"), participant_id="p_me")
-    made.save(make_current=False)
-    return made
-
 
 def _run(action, who, op=None, **extra):
     return remote_launch_cli.run(SimpleNamespace(action=action, op=op, json=extra.get("json", False)), who)
 
 
 @pytest.mark.parametrize("mode", ["ask", "allow"])
-def test_only_a_person_at_a_terminal_opens_the_machine(me, monkeypatch, capsys, mode):
-    def agent():
-        raise consent.ConsentRefused("approval requires a terminal opened by the human outside the coding agent")
-    monkeypatch.setattr(consent, "operator_chain", agent)
+def test_only_the_enrolled_key_opens_the_machine_and_off_needs_nobodys_leave(world, monkeypatch, capsys, mode):
+    me = world.profile
+    monkeypatch.setattr("collab.consent.request", lambda *a, **kw: pytest.fail("a code was asked for instead"))
     assert _run(mode, me) == 1 and remote.setting("s_test")["mode"] == "off"
-    assert "still off" in "".join(capsys.readouterr())
-    with at_a_terminal(monkeypatch, types=b"\n"):
-        assert _run(mode, me) == 1 and remote.published(me) == ""
-    with at_a_terminal(monkeypatch) as shown:
-        assert _run(mode, me) == 0
-    assert remote.published(me) == mode and remote_launch_cli.MEANS[mode][:40] in b"".join(shown).decode()
-    monkeypatch.setattr(consent, "operator_chain", agent)
-    assert _run("off", me) == 0 and remote.published(me) == "", "closing it needs nobody's leave"
+    said = "".join(capsys.readouterr())
+    assert "none is enrolled" in said and "collab consent enrol" in said
+    hello = _key(world, monkeypatch, choice="decline")
+    assert _run(mode, me) == 1 and remote.setting("s_test")["mode"] == "off" and len(hello.windows) == 1
+    hello.choice = "approve"
+    assert _run(mode, me) == 0 and remote.published(me) == mode
+    said = capsys.readouterr().out
+    assert "can still start agents here itself" in said and said.index("can still") < said.index("approval window is open")
+    window = json.dumps(hello.windows[-1], default=str)
+    assert "remote-launch" in window and mode in window
+    assert _run(mode, me) == 0 and len(hello.windows) == 2, "said already, and it stands: no window"
+    assert _run("off", me) == 0 and remote.published(me) == "" and remote.setting("s_test")["mode"] == "off"
+    # The file put back as it was opens nothing: its approval ended with `off`.
+    remote.set_mode("s_test", mode, me.participant_id, str(me.home))
+    remote._PROOFS.clear()
+    assert remote.published(me) == "" and _run("show", me) == 0
+    assert "NOTHING STARTS" in capsys.readouterr().out
+    assert _run(mode, me) == 0 and len(hello.windows) == 3, "and is approved again, not taken as said"
 
 
-def test_one_participant_of_the_machine_publishes_it(me, tmp_path, monkeypatch):
-    other = SessionProfile(session_id="s_test", url=me.url, name="dee", host_name="h", token="t",
-                           home=str(tmp_path / "dee"), participant_id="p_dee")
-    other.save(make_current=False)
-    for who in (me, other):
-        with at_a_terminal(monkeypatch):
-            assert _run("allow", who) == 0
-    assert (remote.published(me), remote.published(other)) == ("", "allow")
-    assert "station" not in capabilities.build(me) and capabilities.build(other)["station"] == {"remote_launch": "allow"}
+def test_off_closes_the_machine_with_the_hub_away_and_says_what_is_left(world, capsys):
+    _set(world, "allow")
+    world.profile.url = "http://127.0.0.1:9"
+    assert _run("off", world.profile) == 0 and remote.setting("s_test")["mode"] == "off"
+    said = capsys.readouterr().out
+    assert "could not be told" in said and "run this again" in said
+    remote.set_mode("s_test", "allow", world.people["cal"].id, str(world.profile.home))
+    path = world.profile.dir / "profile.json"
+    path.write_text(json.dumps({**json.loads(path.read_text()), "url": "http://127.0.0.1:9"}))
+    assert _run("show", world.profile) == 0 and "nothing starts for another machine" in capsys.readouterr().out
 
 
-def test_what_was_approved_ends_with_the_setting(me):
+def test_off_ends_the_hubs_record_at_once_and_needs_no_key(world):
+    _set(world, "ask")
+    with HubClient(world.live["base"], "cal-token") as client:
+        assert client.remote_launch()["mode"] == "ask"
+        assert _run("off", world.profile) == 0
+        assert client.remote_launch() == {"participant": world.people["cal"].id, "machine": "", "mode": "off", "approved": {}}
+
+
+def test_one_participant_of_the_machine_publishes_it(world, tmp_path, monkeypatch):
+    other = world.member("dee", tmp_path / "dee", machine_id=peers.machine_id())
+    for name, who in (("cal", world.profile), ("dee", other)):
+        _key(world, monkeypatch, name)
+        assert _run("allow", who) == 0
+    assert (remote.published(world.profile), remote.published(other)) == ("", "allow")
+    assert "station" not in capabilities.build(world.profile) and capabilities.build(other)["station"] == {"remote_launch": "allow"}
+
+
+def test_what_was_approved_ends_with_the_setting(world):
     remote.set_mode("s_test", "ask", "p_me")
     assert remote.approve("s_test", "op_1", "d")
     remote.set_mode("s_test", "off", "")
     remote.set_mode("s_test", "ask", "p_me")
-    assert remote.setting("s_test")["approved"] == {} and not remote.asking(me)
+    assert remote.setting("s_test")["approved"] == {} and not remote.asking(world.profile)
 
 
-def test_the_command_says_what_is_set_as_text_and_as_json(me, capsys):
+def test_the_command_says_what_is_set_as_text_and_as_json(world, capsys):
+    me = world.profile
     assert _run("show", me) == 0 and "remote launches: off" in capsys.readouterr().out
     assert _run("show", me, json=True) == 0
     assert json.loads(capsys.readouterr().out) == {"mode": "off", "participant": "", "yours": False, "waiting": []}
     assert _run("approve", me, "op_nobody") == 1 and _run("off", me, "op_x") == 2
+
+
+# -- the hub's record ------------------------------------------------------------------------
+
+def test_the_hub_writes_only_what_the_key_approved(world, monkeypatch):
+    from collab import standby_cli
+    hello, me = _key(world, monkeypatch), world.profile
+    here = {"machine": peers.machine_id(), "mode": "ask"}
+    with HubClient(world.live["base"], "cal-token") as client:
+        for wrong in ({**here, "machine": ELSEWHERE}, {"mode": "allow"}, {**here, "mode": "yes"},
+                      {"machine": here["machine"], "op_id": "op_" + "0" * 32, "digest": "0" * 64}):
+            with pytest.raises(OpRefused):
+                client.remote_launch("prepare", wrong)
+        prepared = client.remote_launch("prepare", here)
+        request, receipt = standby_cli.gesture(client, prepared, "remote-launch", lambda p: True, lambda p: None, me, "no")
+        proof = {"approval_request_id": request, "receipt": receipt}
+        for wrong in ({**here, "mode": "allow"}, {**here, "receipt": "x" * 43}):
+            with pytest.raises(OpRefused):
+                client.remote_launch("grant", {**proof, **wrong})
+        with HubClient(world.live["base"], "ann-token") as ann, pytest.raises(OpRefused):
+            ann.remote_launch("grant", {**proof, **here, "machine": ELSEWHERE})
+        assert client.remote_launch()["mode"] == "off"
+        assert client.remote_launch("grant", {**proof, **here})["mode"] == "ask"
+        with pytest.raises(OpRefused):
+            client.remote_launch("grant", {**proof, **here})
+    assert len(hello.windows) == 1
+    with HubClient(world.live["base"], "ann-token") as ann:
+        assert ann.remote_launch() == {"participant": world.people["ann"].id, "machine": "", "mode": "off", "approved": {}}
 
 
 # -- the asker's side ------------------------------------------------------------------------

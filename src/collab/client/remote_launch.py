@@ -5,11 +5,16 @@ The hub routes such a request to ONE participant here: the one whose daemon publ
 decided on this machine, at the moment of starting:
 
 * THE SETTING (`remote-launch.json`, in the station's own directory): off, ask or allow, off until
-  the owner says otherwise at a terminal (`remote_launch_cli`). It names the participant it was
-  given to, so that of the several on a machine exactly one publishes it. One for the machine.
+  the owner says otherwise (`remote_launch_cli`). It names the participant it was given to, so that
+  of the several on a machine exactly one publishes it. One for the machine.
+* A FILE IS NOT A PERSON'S WORD: any program running as the owner can write one. What the owner
+  approved with the enrolled key is on record at the hub (`server/remote_launch_grants`), and the
+  setting is believed ONLY AS FAR AS THAT RECORD GOES (`proof`): this participant, this machine, this
+  mode, this request. No record, another one, or no answer from the hub: off. And a record with no
+  setting here is off too, so that no hub opens a machine whose owner did not.
 * `ask`: each request waits until the owner approves THAT ONE (`approve`: its id and its digest).
-* THE STATION has the last word (`admits`), and reads the setting again then: what was published,
-  or was true when the request was queued, permits nothing.
+* THE STATION has the last word (`admits`), and asks both again then: what was published, or was
+  true when the request was queued, permits nothing.
 
 WHAT IS TAKEN FROM THE REQUEST is a slot or an agent's kind. Never a command, and never its brief:
 those are the asker's words, and its own daemon sends them once the agent has joined.
@@ -75,25 +80,31 @@ def _setting_path(session_id: str, *, create: bool = False) -> Path:
 
 
 def setting(session_id: str) -> dict[str, Any]:
-    """`{"mode", "participant", "approved": {op_id: digest}}`; off for no file or a damaged one."""
+    """`{"mode", "participant", "home", "approved": {op_id: digest}}`, as the FILE has it; off for no file or a
+    damaged one. What may start is `admits`' to say, which asks for the proof as well."""
     try:
         data = _read(_setting_path(session_id))
     except (OSError, ValueError, RuntimeError):
         data = {}
     mode, who, approved = data.get("mode"), data.get("participant"), data.get("approved")
     known = mode in ("ask", "allow") and isinstance(who, str) and bool(who)
+    home = data.get("home")
     return {"mode": mode if known else "off", "participant": who if known else "",
+            "home": home if known and isinstance(home, str) else "",
             "approved": {k: v for k, v in approved.items() if isinstance(v, str)} if isinstance(approved, dict) else {}}
 
 
-def set_mode(session_id: str, mode: str, participant: str) -> None:
-    """For `remote_launch_cli`, which has asked a person. What was approved ends with the setting it
-    was approved under."""
+def set_mode(session_id: str, mode: str, participant: str, home: str = "") -> None:
+    """For `remote_launch_cli`, once the hub has the person's yes on record. `home`: where that participant's
+    profile is, by which the station asks for the record. What was approved ends with the setting it was
+    approved under."""
     if mode not in MODES:
         raise ValueError(f"not a mode: {mode!r}")
     with _file(_setting_path(session_id, create=True)) as data:
         data.clear()
-        data.update({"mode": mode, "participant": participant if mode != "off" else "", "approved": {}})
+        data.update({"mode": mode, "participant": participant if mode != "off" else "",
+                     "home": home if mode != "off" else "", "approved": {}})
+    _PROOFS.pop(session_id, None)
 
 
 def approve(session_id: str, op_id: str, digest: str) -> bool:
@@ -103,24 +114,81 @@ def approve(session_id: str, op_id: str, digest: str) -> bool:
             return False
         kept = data["approved"] if isinstance(data.get("approved"), dict) else {}
         data["approved"] = dict([*list(kept.items())[-KEPT + 1:], (op_id, digest)])
+    _PROOFS.pop(session_id, None)
     return True
 
 
+#: The whole of asking the hub for the record: under the station's five seconds for an exchange.
+PROOF_SECONDS = 3.0
+#: How long one answer serves the daemon, which looks at every beat. The station never uses an old one.
+PROOF_KEPT = 20.0
+#: And how long it stands in for a hub that did not answer: one lost read must not close the machine and open it again.
+PROOF_STANDS = 120.0
+_PROOFS: dict[str, tuple[float, str, dict[str, Any]]] = {}
+
+
+def proof(session_id: str, *, kept: float = 0.0) -> dict[str, Any] | None:
+    """What the hub has on record of the owner's yes, for the participant the setting names: `{"mode",
+    "approved"}`, mode off where it has none for this machine; None for no answer. Blocking. `kept`: an answer
+    this old will do, unless it is of another mode than the setting's."""
+    from .. import peers
+    from ..config import SessionProfile
+    from ..protocol import EXT_PREFIX
+    from .light_http import get_json
+    found = setting(session_id)
+    if found["mode"] == "off" or not found["home"]:
+        return None
+    at, who, last = _PROOFS.get(session_id, (0.0, "", {}))
+    usable = bool(kept) and who == found["participant"] and last.get("mode") == found["mode"]
+    if usable and time.monotonic() - at < kept:
+        return last
+    try:
+        profile = SessionProfile.load_from(Path(found["home"]) / "sessions" / session_id)
+        if profile is None or profile.participant_id != found["participant"]:
+            return None
+        answer = get_json(profile, f"{EXT_PREFIX}/remote-launch", maximum=64 * 1024, timeout=2.0, deadline=PROOF_SECONDS)
+        if (not isinstance(answer, dict) or answer.get("participant") != found["participant"]
+                or not isinstance(answer.get("approved"), dict)):
+            return None
+        if answer.get("machine") != peers.machine_id():
+            answer = {**answer, "mode": "off", "approved": {}}
+    except Exception:                                         # noqa: BLE001 – whatever kept it from us, there is no proof
+        return last if usable and time.monotonic() - at < PROOF_STANDS else None
+    _PROOFS[session_id] = (time.monotonic(), found["participant"], answer)
+    return answer
+
+
+def _believed(found: dict[str, Any], shown: dict[str, Any] | None) -> str:
+    """The mode that both the file and the record say; "off" for anything less."""
+    return found["mode"] if shown is not None and shown.get("mode") == found["mode"] else "off"
+
+
 def published(profile: Any) -> str:
-    """What this participant's capability document says: "" for all but the one it was given to."""
-    found = setting(str(profile.session_id))
-    return found["mode"] if found["mode"] != "off" and found["participant"] == profile.participant_id else ""
+    """What this participant's capability document says: "" for all but the one it was given to. Blocking."""
+    session_id = str(profile.session_id)
+    found = setting(session_id)
+    if found["mode"] == "off" or found["participant"] != profile.participant_id:
+        return ""
+    believed = _believed(found, proof(session_id, kept=PROOF_KEPT))
+    return believed if believed != "off" else ""
 
 
-def admits(session_id: str, op: dict[str, Any]) -> str:
-    """The station's own question, asked as it starts: "" if it may, else why not."""
+def admits(session_id: str, op: dict[str, Any], shown: dict[str, Any] | None) -> str:
+    """The station's own question, asked as it starts: "" if it may, else why not. `shown`: `proof`, asked just now."""
     from .. import orchestration_schema as schema
     found = setting(session_id)
-    if found["mode"] == "allow":
-        return ""
     if found["mode"] == "off":
         return "this machine's owner has not let other machines start agents here"
-    return "" if found["approved"].get(op["op_id"]) == schema.digest(op) else "this machine's owner has not approved this request"
+    if shown is None:
+        return "the hub could not be asked whether this machine's owner approved it, so nothing starts"
+    if _believed(found, shown) == "off":
+        return ("this machine's setting says so, but no approval by its owner's enrolled key stands for it: "
+                "`collab remote-launch ask` or `allow` asks for one")
+    if found["mode"] == "allow":
+        return ""
+    digest = schema.digest(op)
+    return "" if found["approved"].get(op["op_id"]) == digest == shown["approved"].get(op["op_id"]) else (
+        "this machine's owner has not approved this request")
 
 
 # -- the queue -------------------------------------------------------------------------------
@@ -187,14 +255,17 @@ def waiting(profile: Any) -> list[dict[str, Any]]:
 
 
 def asking(profile: Any, *, now: float | None = None) -> list[dict[str, Any]]:
-    """Those that wait for the owner: ids, kinds and times, for NEEDS YOU and the command."""
+    """Those that wait for the owner: ids, kinds and times, for NEEDS YOU and the command. From the files alone:
+    it is asked where nothing may block, and permits nothing."""
+    from .. import orchestration_schema as schema
     now = time.time() if now is None else now
     found = setting(str(profile.session_id))
     if found["mode"] != "ask" or found["participant"] != profile.participant_id:
         return []
     return [{"op_id": r["op"]["op_id"], "issuer": r["issuer"], "slot": r["op"]["body"].get("slot", ""),
              "agent_kind": r["op"]["body"].get("agent_kind", ""), "expires_at": r["until"]}
-            for r in waiting(profile) if r["until"] > now and admits(str(profile.session_id), r["op"])]
+            for r in waiting(profile) if r["until"] > now
+            and found["approved"].get(r["op"]["op_id"]) != schema.digest(r["op"])]
 
 
 def pass_once(profile: Any, *, offset: float = 0.0) -> None:
@@ -203,10 +274,15 @@ def pass_once(profile: Any, *, offset: float = 0.0) -> None:
 
     A row leaves the queue only once the station has the request, or the hub has its ending."""
     from . import station_forward as forward
+    session_id = str(profile.session_id)
+    found = setting(session_id)
+    if (ours := found["mode"] != "off" and found["participant"] == profile.participant_id):
+        if (shown := proof(session_id)) is None and not all(r["until"] <= time.time() + offset for r in waiting(profile)):
+            return                                          # the hub does not say now: nothing starts, and nothing ends
     for row in waiting(profile):
         op, over = row["op"], row["until"] <= time.time() + offset
-        why = admits(str(profile.session_id), op) if published(profile) else "off"
-        if why and not over and setting(str(profile.session_id))["mode"] == "ask" and published(profile):
+        why = admits(session_id, op, shown) if ours else "off"
+        if why and not over and ours and _believed(setting(session_id), shown) == "ask":
             continue                                        # the owner may yet say yes
         if why or over:
             # NOBODY SAID YES, or not in time; or there was no station to start it.
@@ -222,5 +298,5 @@ def pass_once(profile: Any, *, offset: float = 0.0) -> None:
             data["rows"] = rows
 
 
-__all__ = ["MODES", "admits", "approve", "asking", "begin", "for_us", "note", "pass_once", "published", "set_mode",
+__all__ = ["MODES", "admits", "approve", "asking", "begin", "for_us", "note", "pass_once", "proof", "published", "set_mode",
            "setting", "waiting"]

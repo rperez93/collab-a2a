@@ -663,6 +663,11 @@ def execute(station: Station, operation: Any, issuer_id: str, *,
     progress: dict[str, Any] = {"slot": ""}
     from . import op_trace
     op_trace.received(op, hub_seq=hub_seq)
+    if remote:
+        # BEFORE THE LOCK, since it asks the hub: is the owner's yes on record?
+        # The setting itself is read again inside.
+        from .remote_launch import proof
+        shown = proof(station.session_id)
     # ONE CRITICAL SECTION from the policy check to the slot's reservation
     # (review F2). Run apart, four requests at once could each count 15 of 16
     # launches used, each pass, and make 19. Everything here is fast — no
@@ -701,7 +706,7 @@ def execute(station: Station, operation: Any, issuer_id: str, *,
                 # THE OWNER'S SETTING, READ NOW (S2.6): turned off since the hub
                 # routed this here, or since the daemon queued it, is off.
                 from .remote_launch import admits
-                if why := admits(station.session_id, op):
+                if why := admits(station.session_id, op, shown):
                     emit(op_trace.refused, op, "needs_local_action", "denied")
                     return {"op_id": op_id, "state": "needs_local_action", "class": "denied", "detail": why}
             # S2.9: every layer, narrowest winning, NOW — not as it was when the

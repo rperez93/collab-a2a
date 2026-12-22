@@ -295,18 +295,27 @@ keep that from becoming «a teammate can run a command on my computer»:
 - **Another machine starts nothing on yours unless you let it.** Other
   machines of a session cannot start agents on yours unless you say so:
   `collab remote-launch ask` (you approve each one, with `collab remote-launch
-  approve OP`) or `allow`, typed at a terminal of your own – it asks for a
-  one-time code and refuses an agent's own process, a script, a pipe or a tmux
-  pane; `off` is the default and works from anywhere. **What that code is and
-  is not:** it keeps an agent from opening your machine by accident or because
-  a peer's message suggested it. It does NOT stop a program running as you
-  that sets out to: in review, a process that detached itself from its agent
-  and opened a terminal of its own read the code and was accepted, and the
-  setting is a file of yours. `collab reasoning resume` uses the same code and
-  has the same limit. Remote launch is to move to the enrolled-key approval
-  that `collab mode agents allow` already needs. They name one of your configured slots, or
-  a kind of agent you have a free slot for – never a command, and no slot is
-  ever made for a request – and the setting is read again at the moment of
+  approve OP`) or `allow`. Each of these needs your enrolled key, in the
+  approval window; with no key enrolled it is refused, and nothing else is
+  asked for instead. `off` is the default and works from anywhere. **What the
+  key is for:** the setting is a file of yours, and any program running as you
+  can write it. So the hub keeps what your key approved; it sends your machine
+  no launch without that record, and your station asks for it again before it
+  starts anything. A setting with no such record starts nothing,
+  nor does one put back after `off`, nor one when the hub does not answer. A
+  record with no setting on your machine starts nothing either, so no host can
+  open it for you. **What it does not stop:** a program running as you
+  that also holds your participant's token cannot make such a record while you
+  have a key enrolled, but it can start agents on your machine itself, without
+  collab. And if you have enrolled no key, it could enrol one of its own: the
+  session is told of every enrolment, and a new key works only after ten
+  minutes. `collab reasoning resume` still uses a
+  one-time code at a terminal, which keeps an agent from doing it by accident
+  or because a peer's message suggested it, and does not stop a program running
+  as you that sets out to: in review, one that detached itself from its agent
+  and opened a terminal of its own was accepted. A launch from elsewhere names
+  one of your configured slots, or a kind of agent you have a free slot for –
+  never a command, and no slot is ever made for a request – and the setting is read again at the moment of
   starting. A launch that names another machine than the station it reaches
   is refused before anything is recorded, and its issuer's own machine starts
   nothing for it. Waking an agent on another machine is refused by the hub.

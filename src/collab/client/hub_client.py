@@ -709,6 +709,16 @@ class HubClient:
     #: operation's answer does not fit it. 256 KiB does, with room.
     MAX_RECORD = 256 * 1024
 
+    def remote_launch(self, step: str = "", body: dict[str, Any] | None = None) -> dict[str, Any]:
+        """What this participant's enrolled key has opened on its machine (`server/remote_launch_grants`):
+        read it, `prepare` a change, `grant` it with the approval's receipt, or `off`."""
+        path = f"{EXT_PREFIX}/remote-launch"
+        if step == "off":
+            return self._coded("DELETE", path)
+        if step:
+            return self._coded("POST", path + ("/prepare" if step == "prepare" else ""), body or {})
+        return self._coded("GET", path)
+
     def launch_invite(self, op_id: str, name: str, agent_kind: str) -> str:
         """The invite for the one agent that launch brings in, to the participant the hub chose to carry
         it out (POST /launches/{id}/invite). Raises `OpRefused` with the hub's code."""
