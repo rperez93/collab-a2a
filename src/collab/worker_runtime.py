@@ -281,8 +281,13 @@ def _encode_payload(payload: dict) -> bytes:
     return encoded
 
 
-def _prepare(agent: str, model: str, scratch: Path, env: dict[str, str]) -> tuple[list[str], Path | None]:
+def _prepare(agent: str, model: str, scratch: Path, env: dict[str, str],
+             schema: dict = OUTPUT_SCHEMA) -> tuple[list[str], Path | None]:
     """Build native adapters without loading the repository's customizations.
+
+    ONE SET OF FLAGS for the worker and for the reasoner (`client/cli_reasoner.py`),
+    which asks for an answer of another `schema`: isolation kept in two places
+    is isolation fixed in one of them.
 
     Controls verified against installed Codex/Claude help and official references:
     https://developers.openai.com/codex/config-reference/
@@ -293,12 +298,12 @@ def _prepare(agent: str, model: str, scratch: Path, env: dict[str, str]) -> tupl
     their absence or rejected flags is a visible runtime failure.
     """
     if agent == "codex":
-        schema = scratch / "response-schema.json"
-        schema.write_text(json.dumps(OUTPUT_SCHEMA))
+        schema_file = scratch / "response-schema.json"
+        schema_file.write_text(json.dumps(schema))
         output = scratch / "response.json"
         args = ["codex", "exec", "--ignore-user-config", "--ignore-rules", "--ephemeral",
                 "--json", "--skip-git-repo-check", "--sandbox", "read-only", "--model", model,
-                "--output-schema", str(schema), "--output-last-message", str(output),
+                "--output-schema", str(schema_file), "--output-last-message", str(output),
                 "-c", 'approval_policy="never"', "-c", 'web_search="disabled"',
                 "-c", "project_doc_max_bytes=0", "-c", "agents.enabled=false"]
         # shell_tool also gates unified exec. Explicitly disable both because
@@ -316,7 +321,7 @@ def _prepare(agent: str, model: str, scratch: Path, env: dict[str, str]) -> tupl
         return ["claude", "--print", "--model", model, "--safe-mode", "--restricted",
                 "--tools", "", "--strict-mcp-config", "--no-session-persistence",
                 "--setting-sources", "", "--permission-mode", "dontAsk",
-                "--output-format", "stream-json", "--verbose", "--json-schema", json.dumps(OUTPUT_SCHEMA)], None
+                "--output-format", "stream-json", "--verbose", "--json-schema", json.dumps(schema)], None
     if agent == "agy":
         # Verified against agy 1.5.27 on 2026-12-09: `--settings` overrides user
         # tool settings for this process only (`agentMode: plan` +
@@ -336,8 +341,8 @@ def _prepare(agent: str, model: str, scratch: Path, env: dict[str, str]) -> tupl
                     "ANTIGRAVITY_LS_ADDRESS", "ANTIGRAVITY_CSRF_TOKEN",
                     "ANTIGRAVITY_PROJECT_ID"):
             env.pop(key, None)
-        schema = scratch / "response-schema.json"
-        schema.write_text(json.dumps(OUTPUT_SCHEMA))
+        schema_file = scratch / "response-schema.json"
+        schema_file.write_text(json.dumps(schema))
         settings = scratch / "agy-settings.json"
         settings.write_text(json.dumps({
             "agentMode": "plan",
@@ -357,7 +362,7 @@ def _prepare(agent: str, model: str, scratch: Path, env: dict[str, str]) -> tupl
                 "--settings", str(settings),
                 "--disable-slash-commands", "--sandbox",
                 "--input-format", "stream-json", "--output-format", "stream-json",
-                "--json-schema", str(schema)], None
+                "--json-schema", str(schema_file)], None
     if agent == "opencode":
         if "/" not in model:
             raise WorkerRuntimeError("OpenCode requires an explicit provider/model")
@@ -398,7 +403,20 @@ def _prepare(agent: str, model: str, scratch: Path, env: dict[str, str]) -> tupl
     raise WorkerRuntimeError(f"Unsupported worker provider: {agent}; configure a custom command")
 
 
+def _stdin(agent: str, prompt: str) -> bytes:
+    """The prompt as this provider reads it from its input."""
+    if agent == "agy":
+        return (json.dumps({"event": "user", "message": {"content": prompt}}, ensure_ascii=False) + "\n").encode()
+    return prompt.encode()
+
+
 def _decode(agent: str, output: bytes, result_path: Path | None) -> dict:
+    return validate_result(_answer(agent, output, result_path))
+
+
+def _answer(agent: str, output: bytes, result_path: Path | None) -> object:
+    """What the model answered, out of its provider's envelope and NOT YET CHECKED:
+    the worker holds it to `validate_result`, the reasoner to its own contract."""
     if result_path is not None:
         try:
             with result_path.open("rb") as source:
@@ -479,7 +497,7 @@ def _decode(agent: str, output: bytes, result_path: Path | None) -> dict:
                 value = value["structured_output"]
             elif isinstance(value.get("result"), str):
                 value = _json(value["result"])
-    return validate_result(value)
+    return value
 
 
 async def run_turn(agent: str, model: str, payload: dict, directory: Path, *,
@@ -524,13 +542,10 @@ async def run_turn(agent: str, model: str, payload: dict, directory: Path, *,
             decoder = agent
             prompt = (INSTRUCTIONS + "\nResponse schema:\n" + json.dumps(OUTPUT_SCHEMA)
                       + "\nConversation input:\n" + encoded.decode())
+            data = _stdin(agent, prompt)
             if agent == "agy":
-                data = (json.dumps({"event": "user", "message": {"content": prompt}},
-                                   ensure_ascii=False) + "\n").encode()
                 if len(data) > MAX_INPUT_BYTES * 2 + 32768:
                     raise WorkerRuntimeError("Worker input exceeds the byte limit")
-            else:
-                data = prompt.encode()
         def observe(output):
             if on_usage is not None and decoder != "custom":
                 from .worker_usage import extract
