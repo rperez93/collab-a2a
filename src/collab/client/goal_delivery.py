@@ -968,8 +968,9 @@ def _apply_event(profile: Any, env: Any, outcome: Any = None) -> bool | str:
     # was dropped here, and a goal given to somebody new reached nobody. The
     # request it was settled from is on the hub's record, and `resolve_brief`
     # types nothing until it has read it there.
+    from ..server.policy import CHANGES_HANDS
     reassigned = (revise and "intake" not in op and bool(op.get("target"))
-                  and set(goal) <= {"goal_id", "reason"})
+                  and set(goal) <= CHANGES_HANDS)
     if reassigned:
         intake = {}
     if not isinstance(intake, dict):

@@ -7,6 +7,7 @@ by test_a_stall_is_followed_up_one_step_at_a_time; this is what it sends.
 from __future__ import annotations
 
 import ast
+import contextlib
 import json
 from pathlib import Path
 
@@ -332,3 +333,17 @@ def test_the_follow_ups_have_no_path_to_a_model():
         elif isinstance(node, ast.ImportFrom):
             imported |= {(node.module or "").split(".")[-1]} | {alias.name for alias in node.names}
     assert not imported & {"reasoner", "subprocess", "worker_runtime", "worker", "asyncio"}, imported
+
+
+def test_a_machine_that_said_off_and_an_agent_that_reads_no_goals_are_not_chosen_for(ladder, monkeypatch):
+    """What each machine publishes of itself (`capabilities.assign`): its owner wants nothing given to it."""
+    from collab.client import hub_client, who_can
+    monkeypatch.undo()
+    says = {"on": {"assign": "running"}, "silent": {}, "off": {"assign": "off"}, "old": {"orchestration": 0}}
+    roster = [{"id": pid, "present": True} for pid in says]
+    documents = [{"id": pid, "capabilities": {"orchestration": 1, **doc}} for pid, doc in says.items()]
+    monkeypatch.setattr(who_can, "read", lambda hub: (roster, documents, [], [], []))
+    monkeypatch.setattr(hub_client, "HubClient", lambda *a, **k: contextlib.nullcontext())
+    choice = ladder._choice(_stall(), ladder._candidates(), ladder.at, {})
+    refused = {row.id for row in choice.others if "not_allowed" in {r.code for r in row.reasons}}
+    assert refused == {"off", "old"} and {row.id for row in choice.unsure} == {"on", "silent"}

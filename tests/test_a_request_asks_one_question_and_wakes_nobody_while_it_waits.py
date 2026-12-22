@@ -121,6 +121,11 @@ class Team(World):
     def lines(self, name, needle):
         return [text for _, text in self.typed(name) if needle in text]
 
+    def handed(self, name, needle):
+        """The GOALS this participant's agent was handed, by the kind of the line and not by its words: the
+        objective stands in other lines too, and «your request is settled» was counted for a goal."""
+        return [text for kind, text in self.typed(name) if kind == "goal" and needle in text]
+
     def until(self, ready, what, seconds=60):
         """Time passes while it is waited for: two wakes are fifteen seconds apart."""
         def look():

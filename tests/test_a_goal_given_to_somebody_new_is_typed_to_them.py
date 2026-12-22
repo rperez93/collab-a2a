@@ -171,3 +171,22 @@ def test_a_released_goal_reaches_its_new_holder_through_a_real_hub(live_server, 
     assert "fix the q3 report" in line and "q3 totals unchanged" in line and ref["id"] in line
     assert box.get(goal, 2)["intake"] == row["intake"], "a restart would have lost the request"
     assert thread_binding.load(holder)["generation"] == row["generation"]
+
+
+@pytest.mark.asyncio
+async def test_a_goal_given_on_by_a_daemons_choice_is_typed_like_any_other(daemon, record, monkeypatch):
+    """It says why it was chosen, and for that one word more it was dropped: held by somebody never told."""
+    from test_a_goal_nobody_holds_is_given_on_once import with_chosen
+    with_chosen(monkeypatch)
+    await _noted(daemon, _given(daemon, thread=False, body={"chosen": {"generation": 1, "why": "released", "among": 2}}))
+    assert daemon.stored == [("g_1", 2)] and await _turn(daemon)
+    assert len(daemon.typed) == 1 and daemon.typed[0].startswith("Collab goal g_1 (revision 2) for you")
+
+
+def test_what_only_changes_hands_is_the_same_for_the_hub_and_for_the_daemon():
+    from pathlib import Path
+
+    from collab.server import policy
+    assert policy.CHANGES_HANDS == {"goal_id", "reason", "chosen"}
+    for module in (policy.__file__, goal_delivery.__file__):
+        assert '<= {"goal_id"' not in Path(module).read_text(), "a second list of its own"

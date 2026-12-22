@@ -78,26 +78,26 @@ def test_a_goal_that_depends_on_another_is_handed_over_when_that_is_verified_and
         assert f"held until {a} is verified" in said(capsys)
         goal_cli.run(SimpleNamespace(goal_action="show", goal_id=b), team.profiles["ann"])
         assert f"held until {a} is verified" in said(capsys)
-        team.until(lambda: team.lines("bob", "do A"), "the first goal before its holder")
+        team.until(lambda: team.handed("bob", "do A"), "the first goal before its holder")
         report(team, "bob", a)
         team.pass_time(daemons, 7_200, 60)
-        assert team.lines("hal", "do B") == [], "handed over while held"
+        assert team.handed("hal", "do B") == [], "handed over while held"
         assert not any(team.lines(n, f"Collab question about goal {b}") for n in ("ann", "hal", "bob")), "asked about while held"
         [row] = goal_delivery.figures(team.profiles["hal"])["waiting"]
         assert (row["goal_id"], row["for"]) == (b, [{"goal": a, "why": "dependency"}])
 
     def after_a_restart(daemons):
         team.pass_time(daemons, 600, 30)
-        assert team.lines("hal", "do B") == []
+        assert team.handed("hal", "do B") == []
         team.op("hal", "goal.verify", {"goal_id": kept["a"], "revision": 1, "result": "verified"})
         before = team.clock.time()
-        team.until(lambda: team.lines("hal", "do B"), "the goal that waited")
+        team.until(lambda: team.handed("hal", "do B"), "the goal that waited")
         assert team.clock.time() - before < goal_delivery.Waits.AGAIN + 30, "not at the moment, but at the next look"
         team.pass_time(daemons, 600, 30)
 
     team.live_with(first, 200)
     team.live_with(after_a_restart, 200)
-    assert len(team.lines("hal", "do B")) == 1 and goal_delivery.figures(team.profiles["hal"])["waiting"] == []
+    assert len(team.handed("hal", "do B")) == 1 and goal_delivery.figures(team.profiles["hal"])["waiting"] == []
 
 
 @here_only
@@ -110,17 +110,17 @@ def test_an_agents_second_goal_comes_when_it_has_reported_the_first(team, capsys
         capsys.readouterr()
         goal(team, "bob", "do B")
         assert f"held: bob has {a} open" in said(capsys)
-        goal(team, "ann", "do C")
+        third = goal(team, "ann", "do C")
         assert "held" not in said(capsys)
-        team.until(lambda: team.lines("bob", "do A") and team.lines("ann", "do C"), "both first goals")
+        team.until(lambda: team.handed("bob", "do A") and team.handed("ann", f"Collab goal {third}"), "both first goals")
         team.pass_time(daemons, 900, 30)
-        assert team.lines("bob", "do B") == []
+        assert team.handed("bob", "do B") == []
         report(team, "bob", a)
-        team.until(lambda: team.lines("bob", "do B"), "the second, on the report of the first")
+        team.until(lambda: team.handed("bob", "do B"), "the second, on the report of the first")
         # REJECTED NOW, it has two for a while, and neither is typed again.
         team.op("hal", "goal.verify", {"goal_id": a, "revision": 1, "result": "rejected"})
         team.pass_time(daemons, 600, 30)
-        assert len(team.lines("bob", "do A")) == len(team.lines("bob", "do B")) == 1
+        assert len(team.handed("bob", "do A")) == len(team.handed("bob", "do B")) == 1
 
     team.live_with(life, 300)
 
@@ -135,7 +135,7 @@ def test_whoever_set_it_is_told_once_that_what_it_waits_for_was_cancelled(team):
         team.op("bob", "goal.cancel", {"goal_id": a}, expected_revision=1)
         team.until(lambda: team.lines("hal", "Collab check: "), "the news before who set the goal")
         team.pass_time(daemons, 7_200, 60)
-        assert team.lines("ann", f"Collab goal {kept['b']}") == [], "let go though what it needed was not done"
+        assert team.handed("ann", f"Collab goal {kept['b']}") == [], "let go though what it needed was not done"
 
     team.live_with(life, 300)
     team.live_with(team.quiet)
@@ -225,13 +225,13 @@ def test_goal_show_says_which_of_several_is_the_one_to_work_on():
 def test_a_goal_given_back_is_handed_over_once_more_and_no_more(team, capsys):  # noqa: F811
     def life(daemons):
         made = goal(team, "bob", "do A")
-        team.until(lambda: team.lines("bob", "do A"), "the first time")
+        team.until(lambda: team.handed("bob", "do A"), "the first time")
         for revision, (holder, to) in enumerate((("bob", "ann"), ("ann", "bob")), 1):
             team.op(holder, "goal.release", {"goal_id": made, "revision": revision})
             assert goal_cli.run(SimpleNamespace(goal_action="give", goal_id=made, to=to, reason="", json=False),
                                 team.profiles["hal"]) == 0, said(capsys)
-            team.until(lambda: len(team.lines(to, "do A")) == revision, f"{to}, given it")
+            team.until(lambda: len(team.handed(to, f"Collab goal {made}")) == revision, f"{to}, given it")
         team.pass_time(daemons, 600, 30)
-        assert (len(team.lines("bob", "do A")), len(team.lines("ann", "do A"))) == (2, 1)
+        assert [len(team.lines(who, f"Collab goal {made}")) for who in ("bob", "ann")] == [2, 1]
 
     team.live_with(life, 300)

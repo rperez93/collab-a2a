@@ -82,6 +82,11 @@ INTAKE_REQUIRED_FOR_COMMITTED_GOALS = True
 #: committed ready intake it came from.
 GOAL_KINDS = frozenset({"goal.set", "goal.revise"})
 
+#: What a `goal.revise` may carry that ONLY gives a goal to somebody else, and so needs no request. ONE LIST, for
+#: the hub that takes it and the daemon that hands it over (`goal_delivery.from_event`): with two, a goal given
+#: on by a daemon's choice was committed here, and dropped there as one that no request had settled.
+CHANGES_HANDS = frozenset({"goal_id", "reason", "chosen"})
+
 #: What the daemons may do about a goal nobody holds, the narrowest first.
 ASSIGN = ("off", "running", "start")
 
@@ -247,7 +252,7 @@ def check(op: Any, layers: list[Layer], *, counts: dict[str, int] | None = None,
     # `goals.apply`. Without it a goal whose holder was released or removed
     # could never be given to anybody.
     reassigning = (kind == "goal.revise" and "target" in clean
-                   and set((clean.get("body") or {})) <= {"goal_id", "reason", "chosen"})
+                   and set((clean.get("body") or {})) <= CHANGES_HANDS)
     if kind in GOAL_KINDS and "intake" not in clean and not reassigning \
             and (not committed or INTAKE_REQUIRED_FOR_COMMITTED_GOALS):
         # WHAT TO DO, not only what is wrong: after the flip a session that

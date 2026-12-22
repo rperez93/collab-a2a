@@ -675,7 +675,7 @@ def test_in_whole_daemons_the_agent_is_handed_the_goal_and_nothing_before_it(tea
     def life(daemons):
         ann, hal = team.profiles["ann"], team.people["hal"].id
         intake.create(ann, "tidy the changelog", to=hal)
-        team.until(lambda: team.lines("hal", OBJECTIVE), "the goal before its holder")
+        team.until(lambda: team.handed("hal", OBJECTIVE), "the goal before its holder")
         assert [kind for kind, _ in team.typed("hal")] == ["goal"]
         # Done and verified: left quiet, its reviewer would rightly ask about it.
         first = team.op("hal", "goal.complete", {"goal_id": team.rows("SELECT goal_id FROM goals")[0][0], "revision": 1, "evidence": [

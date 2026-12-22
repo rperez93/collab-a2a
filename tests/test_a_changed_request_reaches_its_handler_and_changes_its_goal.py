@@ -101,7 +101,7 @@ def test_a_goal_being_worked_on_is_changed_and_its_holder_told_once(team, to, ca
         kept["made"] = made = team.ask_for()
         team.settle(made)
         assert commit(team, made, "bob") == 0
-        team.until(lambda: team.lines("bob", OBJECTIVE), "the goal before its holder")
+        team.until(lambda: team.handed("bob", OBJECTIVE), "the goal before its holder")
         kept["goal"] = goal = team.goals(made)[0][0]
         team.until(lambda: goal_of(team, goal)["stage"] == "submitted", "its daemon's word that he has it")
         team.op("bob", "goal.progress", {"goal_id": goal, "revision": 1, "stage": "working"})
@@ -118,7 +118,7 @@ def test_a_goal_being_worked_on_is_changed_and_its_holder_told_once(team, to, ca
         team.settle(made, "the Q3 and the Q4 report", ["both pass"])
         assert commit(team, made, to) == 0
         assert f"{goal}: changed to what its request settled, as revision 2" in " ".join(capsys.readouterr().out.split())
-        team.until(lambda: team.lines("bob", "the Q3 and the Q4 report"), "the changed goal before its holder")
+        team.until(lambda: team.handed("bob", "the Q3 and the Q4 report"), "the changed goal before its holder")
         assert commit(team, made, to) != 0, "a revision settled once was committed twice"
         team.quiet(daemons)
         now = goal_of(team, goal)

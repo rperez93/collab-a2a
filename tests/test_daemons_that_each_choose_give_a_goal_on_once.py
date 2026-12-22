@@ -52,7 +52,7 @@ def choosing(team, monkeypatch):  # noqa: F811
 
 def released(team, objective):  # noqa: F811
     made = goal(team, "bob", objective)
-    team.until(lambda: team.lines("bob", objective), "the goal before bob")
+    team.until(lambda: team.handed("bob", objective), "the goal before bob")
     team.op("bob", "goal.release", {"goal_id": made, "revision": 1})
     return made
 
@@ -101,7 +101,11 @@ def test_three_daemons_that_each_think_themselves_the_one_to_choose_give_it_on_o
     first, second = holders(team, kept["made"])
     assert first == (team.people["bob"].id, "released") and second[1] == "active"
     assert second[0] in (team.people["ann"].id, team.people["hal"].id), "given back to whoever let it go"
-    assert len(team.lines("ann", "do A") + team.lines("hal", "do A")) == 1 and len(team.lines("bob", "do A")) == 1
+    # TYPED TO WHOEVER WAS CHOSEN, and counted by the goal's own line. By its words it was counted once too when
+    # nobody had been typed it: ann reads them in the line that says her request is settled.
+    new = next(n for n, person in team.people.items() if person.id == second[0])
+    assert {n: len(team.handed(n, f"Collab goal {kept['made']}")) for n in ("ann", "hal", "bob")} == {
+        "ann": 0, "hal": 0, "bob": 1, new: 1}
     codes = [code for _, code in team.sent]
     assert codes.count("recorded") == 1 and set(codes) == {"recorded", "already_chosen"}, team.sent
     assert len({who for who, _ in team.sent}) > 1, "only one of them tried: this proves nothing of a race"
@@ -115,7 +119,7 @@ def test_nobody_is_chosen_where_it_is_not_to_be(choosing, why):
     def life(daemons):
         if why == "still held":
             kept["made"] = made = goal(team, "bob", "do A")
-            team.until(lambda: team.lines("bob", "do A"), "the goal before bob")
+            team.until(lambda: team.handed("bob", "do A"), "the goal before bob")
         else:
             kept["made"] = made = released(team, "do A")
         if why in ("off here", "switched on by nobody"):
