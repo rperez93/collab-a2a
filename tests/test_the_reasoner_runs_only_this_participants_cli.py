@@ -39,8 +39,11 @@ else:
 pathlib.Path({seen!r}).write_text(json.dumps({{"args": args, "cwd": os.getcwd(), "stdin": raw, "pid": os.getpid(),
     "files": {{p.name: p.read_text() for p in pathlib.Path(".").iterdir() if p.is_file()}}, "env": dict(os.environ)}}))
 if step.get("grandchild") and os.fork() == 0:
+    if step.get("leaves"):
+        os.setsid()
     pathlib.Path({seen!r} + ".child").write_text(str(os.getpid()))
-    time.sleep(600)
+    time.sleep(12 if step.get("leaves") else 600)
+    os._exit(0)
 if step.get("flood"):
     while True:
         sys.stdout.write("x" * 65536)
@@ -293,6 +296,15 @@ def test_a_flood_a_silence_and_one_that_never_reads_cost_little_and_leave_nothin
         assert _gone(stubs.seen["pid"])
     assert _gone(int(Path(str(stubs.seen_at) + ".child").read_text()))
     assert resource.getrusage(resource.RUSAGE_SELF).ru_maxrss - before < 32 * 1024      # KiB
+
+
+def test_a_child_that_left_the_group_neither_holds_a_turn_nor_loses_its_answer(stubs):
+    """Both took the 12 s that child lived: a deadline of 1.5 s, and an answer given at once (R10C-7)."""
+    reasoner = stubs.on("claude")
+    for step, status in (({"sleep": 600}, R.LATE), ({"said": {"reason": "fine", "actions": []}}, R.OK)):
+        stubs.plays(grandchild=True, leaves=True, **step)
+        found = reasoner.run(_turn(deadline_ms=1500 if status == R.LATE else 20_000))
+        assert found.status == status and found.wall < 8, found
 
 
 def test_a_turn_is_ended_from_another_thread_with_its_processes(stubs):

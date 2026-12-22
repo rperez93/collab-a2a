@@ -12,6 +12,7 @@ records the class, and the worker reads some of the messages.
 from __future__ import annotations
 
 import asyncio
+import logging
 import os
 from pathlib import Path
 import re
@@ -20,6 +21,14 @@ import signal
 #: The worker's own: everything both pipes carry, and the result file.
 MAX_OUTPUT_BYTES = 256 * 1024
 MAX_RESULT_BYTES = 64 * 1024
+
+#: How long the pipes of a program that has ended may stay open. What it wrote is in them
+#: and is read in milliseconds; what is waited for longer is somebody else who holds them:
+#: a child that made a session of its own, which ending the group does not reach. Without
+#: a limit a run lasted as long as that child did, whatever its deadline (review R10C-7).
+DRAIN_SECONDS = 2.0
+
+logger = logging.getLogger(__name__)
 
 
 class WorkerRuntimeError(RuntimeError):
@@ -61,6 +70,15 @@ def _signal_group(proc: asyncio.subprocess.Process) -> None:
         pass
 
 
+def _let_go(proc: asyncio.subprocess.Process) -> None:
+    """Close our ends of its output. A reader then ends with what it has."""
+    logger.warning("a provider's program left something running that still holds its output; it was not waited for")
+    for fd in (1, 2):
+        pipe = proc._transport.get_pipe_transport(fd)
+        if pipe is not None:
+            pipe.close()
+
+
 async def _reap(proc: asyncio.subprocess.Process) -> None:
     async def discard(stream: asyncio.StreamReader) -> None:
         # Killing the writer does not empty asyncio's paused read buffer.
@@ -69,7 +87,16 @@ async def _reap(proc: asyncio.subprocess.Process) -> None:
         while await stream.read(8192):
             pass
 
-    await asyncio.gather(discard(proc.stdout), discard(proc.stderr), proc.wait())
+    ending = [asyncio.ensure_future(one) for one in (discard(proc.stdout), discard(proc.stderr), proc.wait())]
+    try:
+        _, waits = await asyncio.wait(ending, timeout=DRAIN_SECONDS)
+        if waits:
+            _let_go(proc)
+            await asyncio.wait(waits, timeout=DRAIN_SECONDS)
+    finally:
+        for one in ending:
+            one.cancel()
+        await asyncio.gather(*ending, return_exceptions=True)
 
 
 async def _exchange(args: list[str], data: bytes, scratch: Path, env: dict[str, str],
@@ -130,10 +157,13 @@ async def _exchange(args: list[str], data: bytes, scratch: Path, env: dict[str, 
         # A CLI can exit while its descendants retain the pipes. Ending only
         # the direct child would leave the daemon waiting forever for EOF.
         _signal_group(proc)
+        # AND ONE THAT LEFT THE GROUP is not ended by that. What the program
+        # itself wrote was an answer all the same, and is not lost to it.
+        if (await asyncio.wait(readers, timeout=DRAIN_SECONDS))[1]:
+            _let_go(proc)
 
-    tasks = [asyncio.create_task(read(proc.stdout, True)),
-             asyncio.create_task(read(proc.stderr, False)),
-             asyncio.create_task(write()), asyncio.create_task(watch())]
+    readers = [asyncio.create_task(read(proc.stdout, True)), asyncio.create_task(read(proc.stderr, False))]
+    tasks = [*readers, asyncio.create_task(write()), asyncio.create_task(watch())]
     try:
         values = await asyncio.wait_for(asyncio.gather(*tasks), timeout)
         await _reap(proc)
