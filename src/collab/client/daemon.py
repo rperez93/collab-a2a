@@ -3825,6 +3825,7 @@ class Daemon:
                         self._forward_operations()
                     self._retry_goal_notes()
                     self._account_for_goals()
+                    self._beat_review()
                     self._schedule_refresh("goal-prune", self._prune_goals,
                                            interval=self.PRUNE_GOALS_EVERY)
                     if time.monotonic() - self._outbox_at >= OUTBOX_EVERY:
@@ -3945,6 +3946,11 @@ class Daemon:
                 self._snapshot_error = ""
                 if r.status_code == 200:
                     self.snapshot = r.json()
+                review = getattr(self, "_review", None)
+                if review is not None:
+                    review.note_clock(r.headers, self.snapshot if r.status_code == 200 else None,
+                                      time.time())
+                if r.status_code == 200:
                     self._snapshot_target = target
                     self._snapshot_etag = r.headers.get("etag")
                     metadata = self.snapshot.get("routes")
@@ -3990,6 +3996,91 @@ class Daemon:
             await asyncio.to_thread(capabilities.publish, self.profile, force=force)
         except (HubError, OSError, ValueError) as exc:
             logger.warning("publishing capabilities failed (%s)", type(exc).__name__)
+
+    #: The review loop (R3.1, `review_wiring`), or None before `run` has made it.
+    #: Class-level for `__new__` tests.
+    _review: Any = None
+    #: Rounds of goal reads for it, at least this far apart. Each round is a client
+    #: of its own, which asks the hub who it is first, and the hub answers that 60
+    #: times a minute for one address: eight daemons on one machine reading at
+    #: every beat, as goals change hands, would be 160.
+    REVIEW_READS_EVERY = 10.0
+
+    async def _start_review(self) -> None:
+        from .review_wiring import ReviewWiring
+        from ..runtime_settings import get
+        review = ReviewWiring(str(self.profile.participant_id or ""), self.profile.dir)
+        try:
+            await asyncio.to_thread(review.load, self.inbox)
+        except (sqlite3.Error, OSError, ValueError) as exc:
+            logger.warning("the review loop starts without what the inbox knows (%s)",
+                           type(exc).__name__)
+        review.tune(get("orchestration_review_interval_seconds"), time.monotonic())
+        self._review = review
+
+    def _beat_review(self) -> None:
+        """On the beat: the setting as it is now, the records to read, the pass."""
+        review = self._review
+        if review is None or not review.me:
+            return
+        from ..runtime_settings import get
+        now = time.monotonic()
+        if review.tune(get("orchestration_review_interval_seconds"), now):
+            # SAID AT ONCE. A daemon that stopped reviewing holds its subjects
+            # for as long as its document says it does not.
+            self._schedule_refresh("capabilities-review", self._publish_capabilities)
+        if not review.schedule.every:
+            return                          # off: `_schedule_refresh` at 0 is every beat
+        if self._http is not None and (review.list_due(now) or review.to_read(now)):
+            self._schedule_refresh("review-goals", self._read_review_goals,
+                                   interval=self.REVIEW_READS_EVERY)
+        if review.schedule.due(now):
+            self._schedule_refresh("review", self._review_pass)
+
+    #: The most of the goal list that is read: the hub cuts it at 1 MiB of goals.
+    REVIEW_LIST_MAX = 2 * 1024 * 1024
+
+    async def _read_review_goals(self) -> None:
+        from ..routes import options
+        from .hub_client import AnswerTooLarge, HubClient, HubError, MalformedAnswer, OpRefused
+
+        class NotNow(HubError):
+            pass
+
+        def read() -> None:
+            with HubClient(self.profile.url, self.profile.token,
+                           session=getattr(self.profile, "session_id", ""),
+                           state_dir=getattr(self.profile, "dir", None),
+                           **options(self.profile)) as hub:
+                def fetch(goal_id: str) -> dict[str, Any]:
+                    try:
+                        return hub.goal(goal_id)
+                    except OpRefused as refused:
+                        if refused.status == 404:
+                            raise
+                        raise NotNow(refused.code) from None      # rate_limited, a policy
+                review = self._review
+                if review.list_due(time.monotonic()):
+                    review.read_list(lambda: hub._bounded_get(
+                        f"{EXT_PREFIX}/goals", params={}, maximum=self.REVIEW_LIST_MAX, label="goals"),
+                        time.monotonic, time.time)
+                review.read(review.to_read(time.monotonic()), fetch, time.monotonic,
+                            (OpRefused, AnswerTooLarge, MalformedAnswer))
+
+        try:
+            await asyncio.to_thread(read)
+        except (HubError, OSError, ValueError, KeyError, TypeError) as exc:
+            logger.info("the review's goal records wait (%s)", type(exc).__name__)
+
+    async def _review_pass(self) -> None:
+        """One pass, and its trace: how long, how late, whether it saw it all."""
+        review, began = self._review, time.monotonic()
+        found = await asyncio.to_thread(review.run, self.snapshot, live=self.state == "live")
+        from ..orchestration_schema import new_op_id
+        diagnostics.trace("review.pass", op=new_op_id(), stage="review",
+                          dur_ms=int((time.monotonic() - began) * 1000),
+                          late_ms=int(review.late * 1000),
+                          outcome="uncertain" if found.incomplete else "ok")
 
     #: The wake command and binding the capability document last carried,
     #: or None before the first publish. Class-level for `__new__` tests.
@@ -4280,6 +4371,7 @@ class Daemon:
             from .goal_delivery import Deliveries
             await asyncio.to_thread(Deliveries(self.profile.dir).recover)
         await self._resume_goal_notes()
+        await self._start_review()
 
         loop = asyncio.get_running_loop()
         for sig in (signal.SIGTERM, signal.SIGINT):
@@ -4523,6 +4615,8 @@ class Daemon:
                     self._note_operation(env)
                     self._note_intake(env)
                     self._note_goal(env)
+                    if self._review is not None:
+                        self._review.note(env)
                     if env.kind == KIND_CHAT and env.sender_id:
                         # G7.2 `first_reply.seen`: one dict lookup per chat on
                         # the loop; the file write, on a hit, in a thread.

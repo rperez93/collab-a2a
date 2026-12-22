@@ -605,15 +605,18 @@ class Inbox:
             ).fetchall()
         return [Envelope.from_dict(json.loads(r["payload"])) for r in reversed(rows)]
 
-    def before(self, seq: int, limit: int = 200, *,
-               exclude: tuple[str, ...] = ()) -> list[Envelope]:
-        """The ``limit`` events immediately before ``seq``, oldest first.
+    def before(self, seq: int, limit: int = 200, *, exclude: tuple[str, ...] = (),
+               only: str = "") -> list[Envelope]:
+        """The ``limit`` events immediately before ``seq``, oldest first; of the
+        one kind ``only``, if given (see `after`).
 
         What the viewer reaches for when somebody scrolls off the top of what
         it opened with: the log is complete on disk, so running out of screen
         is not the same as running out of conversation.
         """
         clause, extra = _without(exclude)
+        if only:
+            clause, extra = clause + " AND kind = ?", [*extra, only]
         with self._lock:
             rows = self._db.execute(
                 f"SELECT payload FROM inbox WHERE seq < ?{clause} "

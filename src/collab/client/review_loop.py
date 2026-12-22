@@ -93,6 +93,9 @@ class View:
     reachable: Mapping[str, bool | None] = field(default_factory=dict)
     #: thread label → its authorised chat events (the caller bounds how many).
     threads: Mapping[str, Sequence[dict[str, Any]]] = field(default_factory=dict)
+    #: thread label → the seq of its first message, where the caller holds only
+    #: the tail: what a finding is keyed by must not move as the tail does.
+    first_seqs: Mapping[str, int] = field(default_factory=dict)
     #: False when the daemon knows its local view has a gap.
     complete: bool = True
 
@@ -195,8 +198,9 @@ def one_pass(view: View, *, now: float, every: float = DEFAULT_INTERVAL,
     # argument), by the same lowest hash. The hub coalesces duplicates anyway;
     # this is so they are not sent.
     threads = view.threads if isinstance(view.threads, dict) else {}
+    firsts = view.first_seqs if isinstance(view.first_seqs, dict) else {}
     for label in sorted(key for key in threads if isinstance(key, str)):
-        for stall in debate.scan(label, threads[label], now=now):
+        for stall in debate.scan(label, threads[label], now=now, first_seq=firsts.get(label)):
             outside = [r for r in reviewers if r not in stall.parties]
             if lowest(outside or reviewers, thread_subject(label)) != view.me:
                 continue

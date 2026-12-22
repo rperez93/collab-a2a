@@ -30,14 +30,27 @@ def _last_seq(world):
 
 def _stopped_with_notes_waiting(world):
     """Three goals recorded while another writer holds the store, the daemon
-    stopped, and the store let go a second later: the first note finishes."""
+    stopped, and the store let go once the stop has given the notes up: the first,
+    already waiting for it, finishes. The pass over the hub's operation feed is
+    kept out of it: it notes goals too, all in one thread that a stop waits for,
+    and when it happened to be waiting on the same lock all three were noted."""
     goals, lock = [], world.store_locked()
     lock.__enter__()
 
     def meanwhile(daemon):
+        def no_feed():
+            raise OSError("not this time")
+
+        daemon._feed_pass = no_feed
         goals.extend(world.goal(text) for text in ("one", "two", "three"))
         until(lambda: daemon.inbox.last_seq() >= _last_seq(world), "the goals in the inbox")
-        threading.Timer(1.0 + daemon.GOAL_DRAIN_SECONDS, lock.__exit__, (None, None, None)).start()
+        drain = daemon._finish_goal_notes
+
+        async def given_up():
+            await drain()
+            threading.Timer(1.0, lock.__exit__, (None, None, None)).start()
+
+        daemon._finish_goal_notes = given_up
 
     world.run(meanwhile)
     return goals

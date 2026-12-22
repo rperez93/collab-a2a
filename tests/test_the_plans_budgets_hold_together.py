@@ -283,9 +283,9 @@ def test_the_dashboard_holds_at_most_45_mib(session8):
 
 
 def test_each_guests_daemon_holds_at_most_60_mb(session8):
-    """Plan: at most 60 MB WITH the review loop. The daemon does not run that
-    loop yet, so this holds the daemon as it is, a minute old. Measured: 52.7-53.1 MB; 55.8-57.5
-    before its clients shared one set of CA roots."""
+    """Plan: at most 60 MB WITH the review loop, which every daemon here runs, at
+    its default interval. Measured, a minute old: 53.1-53.4 MB; 55.8-57.5 before
+    its clients shared one set of CA roots, and without the loop."""
     assert max(session8.rss["daemon"][1:]) <= 60_000_000, [r / 1e6 for r in session8.rss["daemon"]]
 
 
@@ -498,11 +498,14 @@ BUDGETS: dict[str, tuple[str, ...] | None] = {
     "dashboard RSS, at most 45 MiB": (f"{HERE}::test_the_dashboard_holds_at_most_45_mib",),
     "dashboard growth, under 1 MiB an hour (an hour's work, done at once)": (
         f"{HERE}::test_an_hour_of_the_dashboards_work_grows_it_by_under_a_mebibyte",),
-    "daemon RSS, at most 60 MB (as it runs today)": (
+    "daemon RSS, at most 60 MB, the review loop on": (
         f"{HERE}::test_each_guests_daemon_holds_at_most_60_mb",
         f"{HERE}::test_the_hosts_own_daemon_holds_at_most_60_mb"),
-    "review pass, under 20 ms and no model call (the pass alone)": (
-        "test_ten_idle_reviews_call_no_model::test_ten_idle_passes_call_no_model_and_fit_the_plans_budget",),
+    "review pass, under 20 ms and no model call": (
+        "test_ten_idle_reviews_call_no_model::test_ten_idle_passes_call_no_model_and_fit_the_plans_budget",
+        "test_the_daemon_reviews_without_a_model::test_ten_idle_passes_ask_nobody_and_find_nothing",
+        "test_the_daemon_reviews_without_a_model::"
+        "test_a_busy_session_of_eight_is_looked_over_in_a_few_milliseconds"),
     "station, under 0.2% and 40 MB": (
         f"{HERE}::test_the_station_takes_under_a_fifth_of_a_percent_and_40_mb",),
     "redraw only what changed": (
@@ -525,7 +528,6 @@ BUDGETS: dict[str, tuple[str, ...] | None] = {
         "test_a_reasoner_reply_is_never_executed::test_a_silent_reasoner_costs_the_deadline_and_nothing_else",),
     "dashboard CPU with scenes at 2 frames a second": None,
     "eight agents for eight hours": None,
-    "daemon RSS and review pass with the loop running in the daemon": None,
     "24 h soak": None,
     "orchestration, 12 turns an hour per account": None,
     "no-action share of model turns": None,
@@ -540,9 +542,6 @@ NOT_MEASURED = {
     "eight agents for eight hours":
         "no test may run for hours; the hour's worth of work above finds a leak per frame, refresh or "
         "poll, and not one that needs time, a terminal or agents to show",
-    "daemon RSS and review pass with the loop running in the daemon":
-        "the daemon does not run the review loop yet; what is measured is the pass on its own and the "
-        "daemon without it",
     "24 h soak": "a day; it needs a machine left alone and belongs before a release, not in a suite",
     "orchestration, 12 turns an hour per account":
         "nothing calls a model yet, so there is no turn to count; the hub's ledger of reservations is "

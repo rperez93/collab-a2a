@@ -91,6 +91,10 @@ def build(profile: Any, *, skills_count: int | None = None, wake_armed: bool | N
             except Exception:                                 # noqa: BLE001
                 skills_count = 0
         doc["skills"] = {"count": max(0, min(int(skills_count), 10_000)), "rev": 0, "page_size": 50}
+    # WHETHER THIS DAEMON REVIEWS (R3.1), from the setting its schedule keeps to:
+    # what makes the participant a reviewer in the rule everybody computes.
+    from .review_loop import interval
+    doc["review"] = "periodic" if interval(get("orchestration_review_interval_seconds")) else "off"
     if wake_armed is None:
         try:
             from .. import wake

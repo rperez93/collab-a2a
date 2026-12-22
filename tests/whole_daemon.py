@@ -70,6 +70,46 @@ class World:
             db.execute("ROLLBACK")
             db.close()
 
+    def member(self, name, home, **meta):
+        """Another participant with a home of its own; its profile."""
+        self.people[name] = self.store.add_participant(name, f"{name}-token",
+                                                       meta={"orchestration": 1, **meta})
+        return self.profile_of(name, home)
+
+    def profile_of(self, name, home):
+        profile = SessionProfile(
+            session_id="s_test", url=self.live["base"], name=name, host_name="alice",
+            token=f"{name}-token", home=str(home), participant_id=self.people[name].id)
+        profile.save(make_current=False)
+        return profile
+
+    def run_all(self, profiles, meanwhile, seconds=60):
+        """Several daemons in one loop. `meanwhile(daemons)` gets them by name,
+        once every feed is open; `leave(daemon)` there is one's SIGTERM."""
+        failed = []
+
+        async def life():
+            daemons = {p.name: Daemon(p) for p in profiles}
+            loop = asyncio.get_running_loop()
+            self.leave = lambda daemon: loop.call_soon_threadsafe(daemon._stop.set)
+
+            def drive():
+                try:
+                    until(lambda: all(dm.state == "live" for dm in daemons.values()), "every feed", seconds)
+                    meanwhile(daemons)
+                except BaseException as exc:              # noqa: BLE001
+                    failed.append(exc)
+                finally:
+                    for dm in daemons.values():
+                        self.leave(dm)
+
+            threading.Thread(target=drive, daemon=True).start()
+            await asyncio.gather(*(dm.run() for dm in daemons.values()))
+
+        asyncio.run(life())
+        if failed:
+            raise failed[0]
+
     def run(self, meanwhile, seconds=60):
         """One life of the daemon: `meanwhile(daemon)` runs on a thread once the
         feed is open, and its return is the SIGTERM. `asyncio.run`, as the

@@ -188,7 +188,9 @@ def test_2_the_handlers_question_reaches_the_requester_once_and_as_data(world):
 def ready_request(world, text: str, objective: str, checks=("c",)) -> str:
     """A request the person makes and the builder claims and settles: its id."""
     made = run(world, "intake", "new", text, "--to", "builder")
-    intake = re.search(r"request (\S+) recorded", made.stdout).group(1)
+    recorded = re.search(r"request (\S+) recorded", made.stdout)
+    assert recorded, (made.returncode, made.stdout, made.stderr)     # once in ten runs it was not
+    intake = recorded.group(1)
     world.wait(lambda: told(world, f"Collab intake {intake}:"), f"{text!r}, read by the builder", 120)
     assert builder_runs(world, f"collab intake claim {intake}").startswith("0")
     flags = " ".join(f'--check "{c}"' for c in checks)
