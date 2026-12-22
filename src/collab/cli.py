@@ -6196,6 +6196,16 @@ def cmd_status(args: argparse.Namespace) -> int:
         figures = {k: v for k, v in status["learnings"].items() if v}
         if figures:
             payload["learnings"] = figures
+    # WHOM THIS MACHINE REVIEWS, AND WHEN IT LAST LOOKED (R3.1). The review
+    # loop runs in the listener and said nothing anywhere a person looks, so
+    # «is anybody watching bob's goal» had no answer short of the log. Read
+    # from the status file the listener writes: nobody is asked. Absent when
+    # the listener is stopped – nobody is being reviewed then, however recent
+    # the file – and for a listener from before it said so.
+    with contextlib.suppress(Exception):
+        from .client import review_status
+        if review := review_status.figures(status, running=pid is not None):
+            payload["review"] = review
     # WHOSE LISTENER THIS IS. A daemon follows the agent that started it and
     # stops once that agent has gone — so «why did my listener stop» has an
     # answer here, and so does «will it». A daemon following NOBODY says so
@@ -6301,6 +6311,11 @@ def cmd_status(args: argparse.Namespace) -> int:
         # Ids come from a file the hub's events filled: scrubbed like every
         # value printed from one.
         print(f"  {'goals':<16} {scrub(' · '.join(parts))}")
+    if review := payload.get("review"):
+        from .client import review_status
+        # Names are peers' words: scrubbed like every value printed from one.
+        print(f"  {'review':<16} "
+              f"{scrub(review_status.line(review, time.time(), _roster_names(profile)))}")
     if waiting := payload.get("operations"):
         from .client.operations import _duration
         op_line = (f"{int(waiting['queued'])} waiting to reach the hub, oldest "

@@ -86,3 +86,44 @@ def test_the_line_for_a_person(found, line):
 def test_a_daemon_that_is_not_running_reviews_nobody_however_fresh_its_file(tmp_path):
     assert review_status.figures({"review": _figures()}, running=False) is None
     assert review_status.figures({}, running=True) is None
+
+
+def test_collab_status_says_whom_this_machine_reviews_and_nothing_when_it_is_stopped(
+        tmp_path, monkeypatch, capsys):
+    """The figures were in a file and the line in a function, and the command a
+    person reads printed neither. Run through `collab status` itself: the line
+    with the roster's name, the same figures under `--json`, and with the
+    listener stopped no `review` at all – nobody is reviewed then, however
+    fresh the file."""
+    import os
+
+    from collab import cli
+    from collab.config import SessionProfile
+
+    monkeypatch.setenv("COLLAB_HOME", str(tmp_path / "home"))
+    monkeypatch.chdir(tmp_path)
+    profile = SessionProfile(session_id="s_rev", url="http://127.0.0.1:1", name="ann", host_name="h",
+                             token="t", home=str(tmp_path / "home"), participant_id="p_ann")
+    profile.save(make_current=True)
+    root = DaemonPaths(profile.dir).root
+    root.mkdir(parents=True, exist_ok=True)
+    now = time.time()
+    (root / "status.json").write_text(json.dumps({"review": _figures(
+        began_at=now - 20, reviewed_at=now - 20, due_at=now + 40, waiting=1)}))
+    (root / "snapshot.json").write_text(json.dumps(
+        {"participants": [{"id": "p_bob", "name": "bob\x1b[2J"}]}))
+
+    monkeypatch.setattr(cli, "is_running", lambda p: os.getpid())
+    assert cli.main(["status", "--json"]) == 0
+    review = json.loads(capsys.readouterr().out)["review"]
+    assert review["reviewing"] == {"p_bob": "local"} and review["to_send"] == 1
+    assert cli.main(["status"]) == 0
+    line = next(row for row in capsys.readouterr().out.splitlines() if row.strip().startswith("review "))
+    assert "reviews bob" in line and "(same machine)" in line and "1 finding not at the hub yet" in line
+    assert "\x1b[2J" not in line, "a peer's name is printed clean"
+
+    monkeypatch.setattr(cli, "is_running", lambda p: None)
+    assert cli.main(["status", "--json"]) == 0
+    assert "review" not in json.loads(capsys.readouterr().out)
+    assert cli.main(["status"]) == 0
+    assert not [row for row in capsys.readouterr().out.splitlines() if row.strip().startswith("review ")]
