@@ -68,6 +68,15 @@ def _served(most, monkeypatch, head=1.0):
         thread.join(20)
 
 
+def _come_to(hub, count, seconds=5):  # noqa: F811
+    """Whether the hub comes to have just so many: letting go of forty takes it 0.2 s, and more on a busy machine."""
+    until = time.monotonic() + seconds
+    while (seen := _connections(hub)) != count:
+        assert time.monotonic() < until, f"{seen} connections and not {count}"
+        time.sleep(0.1)
+    return True
+
+
 def _get(server, path="/", who=""):
     return httpx.get(f"http://127.0.0.1:{server.port}{path}", timeout=10, headers={"X-Who": who}).status_code
 
@@ -221,7 +230,7 @@ def test_a_participant_has_so_many_open_and_its_newest_are_the_ones_kept(hub, ex
     """After a broken line the old ones are dead feeds: its daemon must get in, and nobody else notices."""
     _ask_and_read_nothing(hub, paced.OPEN + 40, path="/events", extra=extra)
     time.sleep(2)
-    assert _connections(hub) == paced.OPEN
+    assert _come_to(hub, paced.OPEN)
     hub.sockets[0].settimeout(5)
     with contextlib.suppress(ConnectionResetError):
         while hub.sockets[0].recv(65536):
@@ -229,7 +238,7 @@ def test_a_participant_has_so_many_open_and_its_newest_are_the_ones_kept(hub, ex
     for _ in range(paced.OPEN + 40):                      # uploads that never arrive are requests like any other
         _send(hub, "/messages", "application/json", 1000, b"{")
     time.sleep(2)
-    assert _connections(hub) == paced.OPEN
+    assert _come_to(hub, paced.OPEN)
     assert hub.ask("GET", "/rooms").status_code == 200
     assert hub.ask("GET", "/rooms", token=hub.cfg.host_token).status_code == 200
 
@@ -281,7 +290,7 @@ def test_small_answers_nobody_reads_end_too(hub, who, path, asked):  # noqa: F81
             s.sendall(f"GET {path} HTTP/1.1\r\n{head}\r\n".encode() * asked)
         hub.sockets.append(s)
     time.sleep(1)
-    assert _connections(hub) == 5
+    assert _come_to(hub, 5)
     until = time.monotonic() + paced.STALLED + 15
     while _connections(hub):
         assert time.monotonic() < until, f"{_connections(hub)} of 5 are still there"
@@ -320,7 +329,7 @@ def test_a_real_hub_lets_go_of_whoever_says_nothing(hub):  # noqa: F811
                                                "Content-Type": "application/json"}.items())
     s.sendall(f"POST {V1}/join HTTP/1.1\r\n{head}\r\n{{".encode())
     hub.sockets.append(s)
-    assert _connections(hub) == 201 and hub.ask("GET", "/rooms").status_code == 200
+    assert _come_to(hub, 201) and hub.ask("GET", "/rooms").status_code == 200
     assert s.recv(12) == b"HTTP/1.1 408"
     until = time.monotonic() + connections.HEAD + 5
     while _connections(hub):

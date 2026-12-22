@@ -122,7 +122,9 @@ def _connections(hub):
     port = f":{hub.cfg.port:04X}"
     ours = {f"0100007F:{s.getsockname()[1]:04X}" for s in hub.sockets}
     rows = [line.split() for line in Path("/proc/net/tcp").read_text().splitlines()[1:]]
-    return sum(1 for r in rows if r[1].endswith(port) and r[2] in ours and r[3] == "01")
+    # ADDRESSES, NOT ROWS: read while other programs open and close theirs, the file
+    # lists some twice – 65 to 68 for 64, for a moment, with nobody opening any.
+    return len({r[2] for r in rows if r[1].endswith(port) and r[2] in ours and r[3] == "01"})
 
 
 #: What `collab proxy` and a tunnel add: uvicorn then reports this address and port 0 as
