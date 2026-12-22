@@ -16,10 +16,23 @@ from test_a_promise_says_when_a_goal_is_overdue import _h, _op, _seen, _send, te
 
 @pytest.fixture
 def goals(client, team):  # noqa: F811
-    return Choosing(client, team)
+    made = Choosing(client, team)
+    made.stands()
+    return made
 
 
 class Choosing(Goals):
+    def stands(self, **fields):
+        """The policy, with the choosing switched on unless a test says otherwise."""
+        super().stands(**{"assign": "running", **fields})
+
+    def says(self, who, **more):
+        """What this one's machine publishes."""
+        self.rev = getattr(self, "rev", 10) + 1
+        r = self.client.put("/ext/collab/v1/capabilities", headers=_h(self.team[who]["token"]),
+                            json={"rev": self.rev, "cli": "codex", **more})
+        assert r.status_code == 200, r.text
+
     def released(self, minutes=5.0):
         """A goal bob had and let go of so long ago."""
         goal = self.set("bob")["goal_id"]
@@ -121,6 +134,27 @@ def test_the_policy_and_a_pause_stop_it_and_a_person_is_not_stopped_by_the_first
     assert goals.choose(goal, want=409)["code"] == "reassigned_enough"
     goals.stands(assign="off")
     assert goals.revise(goal, 1, to="cal")["result"] == "committed"
+
+
+@pytest.mark.parametrize("policy, chooser, target, taken", [
+    (None, None, None, False), (None, "off", None, False), (None, "running", None, True), (None, "start", None, True),
+    ("running", None, None, True), ("start", None, None, True), ("running", "off", None, False), ("start", "start", None, True),
+    ("off", "running", None, False), ("off", None, None, False), (None, None, "running", False), (None, "running", "off", False),
+    ("running", None, "off", False)])
+def test_a_choice_is_taken_only_where_somebody_switched_it_on(goals, policy, chooser, target, taken):
+    """By the choosing daemon's own rule. Where nobody had said anything any member could send one, and the record read
+    «given by a daemon» with whatever figures it liked (R23-6). Whom it is given to switches nothing on."""
+    from collab.client.review_followup import assigning
+    goals.stands(assign=policy) if policy else Goals.stands(goals)
+    for who, word in (("ann", chooser), ("cal", target)):
+        goals.says(who, **({"assign": word} if word else {}))
+    assert (assigning(policy, chooser or "session") != "off" and target != "off") is taken, "the two rules are one"
+    goal = goals.released()
+    answer = goals.choose(goal, want=200 if taken else 403)
+    assert answer.get("result") == "committed" if taken else answer["code"] == "assigning_off"
+    assert (goals.seen(goal)["chosen"] is not None) is taken
+    if not taken:
+        assert goals.revise(goal, 1, to="cal")["result"] == "committed", "a person gives it on all the same"
 
 
 def test_a_machine_that_said_off_is_given_nothing_whichever_daemon_chose(goals):

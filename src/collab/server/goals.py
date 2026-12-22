@@ -488,19 +488,34 @@ def _name(db: sqlite3.Connection, participant: str) -> str:
     return row["name"] if row is not None else ""
 
 
-def _may_be_chosen(db: sqlite3.Connection, op: dict[str, Any], row: sqlite3.Row, now: float) -> None:
+def _own_word(db: sqlite3.Connection, participant: str) -> str:
+    """What this participant's own machine says of goals nobody holds; "" where its owner said nothing."""
+    row = db.execute("SELECT doc FROM capabilities WHERE participant_id=?", (participant,)).fetchone()
+    doc = json.loads(row["doc"] or "{}") if row is not None else {}
+    said = doc.get("assign") if isinstance(doc, dict) else None
+    return said if isinstance(said, str) else ""
+
+
+def _may_be_chosen(db: sqlite3.Connection, op: dict[str, Any], row: sqlite3.Row, issuer_id: str, now: float) -> None:
     """A DAEMON'S CHOICE of who has a goal next, or a refusal (R3.12 E).
 
     DECIDED HERE, INSIDE THE COMMIT, AND ONCE. Two daemons can each believe they are the one to choose:
     after the first of them the goal is held at another generation, and the second is refused
     `already_chosen`. Not `conflict`, which would keep its edit aside for a person to read. And what
-    limits the automation is asked here again, whatever the daemon that sent this had read."""
+    limits the automation is asked here again, whatever the daemon that sent this had read.
+
+    OFF UNTIL SOMEBODY SWITCHES IT ON, by the rule of the daemon that chooses (`review_followup.assigning`): the
+    session's policy for everybody, or the CHOOSER's machine for what its own daemon does; an `off` that was said is
+    stronger. With only an `off` refused, any member could send one where nobody had switched it on, and the record
+    said «given by a daemon» with figures that member made up (review R23-6)."""
     goal_id, body, chosen = row["goal_id"], op["body"], op["body"]["chosen"]
     wanted = (op.get("target") or {}).get("participant")
     if not wanted or "intake" in op or set(body) - {"goal_id", "chosen"} or set(op["target"]) != {"participant"}:
         raise Refused(400, "bad_choice", "a choice names who has the goal next, and changes nothing else of it")
-    if _policy(db).get("assign") == "off":
-        raise Refused(403, "assigning_off", "this session's policy leaves a goal nobody holds to a person")
+    words = (_policy(db).get("assign"), _own_word(db, issuer_id))
+    if "off" in words or not {"running", "start"} & set(words):
+        raise Refused(403, "assigning_off", "a goal nobody holds is left to a person here: neither this session's policy nor "
+                                            "the machine that chose has switched that on, or one of them has it off")
     free = unheld(db, goal_id)
     if row["state"] != "active":
         raise Refused(409, "not_open", f"{goal_id} is {row['state']}: there is nothing to give anybody")
@@ -513,9 +528,7 @@ def _may_be_chosen(db: sqlite3.Connection, op: dict[str, Any], row: sqlite3.Row,
                       retry_after=int(CHOICE_WAIT - (now - free["since"])) + 1)
     if wanted in held_before(db, goal_id):
         raise Refused(409, "held_before", f"{wanted} held {goal_id} before, and a person decides whether they have it again")
-    said = db.execute("SELECT doc FROM capabilities WHERE participant_id=?", (wanted,)).fetchone()
-    doc = json.loads(said["doc"] or "{}") if said is not None else {}
-    if isinstance(doc, dict) and doc.get("assign") == "off":
+    if _own_word(db, wanted) == "off":
         # ITS OWNER'S WORD, and not left to the daemon that chooses: an older one does not read it.
         raise Refused(403, "assigning_off", f"{wanted}'s own machine takes no goal by a daemon's choice")
     escalate = _policy(db).get("escalate")
@@ -799,7 +812,7 @@ def apply(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float
             raise Refused(409, f"goal_{row['state']}",
                           f"{goal_id} is {row['state']}; set a new goal instead")
         if "chosen" in body:
-            _may_be_chosen(db, op, row, now)
+            _may_be_chosen(db, op, row, issuer_id, now)
         if op["expected_revision"] != current:
             # THE SECOND OF TWO EDITS: kept, not applied, not lost.
             proposal = _propose(db, subject=goal_id, based_on=op["expected_revision"],

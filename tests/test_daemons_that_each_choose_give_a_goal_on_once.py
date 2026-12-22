@@ -11,6 +11,7 @@ import threading
 
 import pytest
 
+from collab import runtime_settings
 from collab.client import operations, review_followup, review_loop
 from collab.server.policy import DEFAULT_SESSION_POLICY
 from test_a_goal_is_held_until_what_it_waits_for_is_done import goal
@@ -31,8 +32,9 @@ class Everybody:
 
 @pytest.fixture
 def choosing(team, monkeypatch):  # noqa: F811
-    monkeypatch.setattr(review_followup, "assign_here", lambda: team.here)
-    team.here, team.sent = "running", []
+    # The machine's own setting, which each daemon both keeps to and PUBLISHES: the hub asks for the published one.
+    team.here, team.sent, get = "running", [], runtime_settings.get
+    monkeypatch.setattr(runtime_settings, "get", lambda name, *a, **kw: team.here if name == "orchestration_assign" else get(name, *a, **kw))
     real = operations.submit
 
     def submit(profile, op):
@@ -141,7 +143,8 @@ def test_when_a_person_overrules_a_choice_the_agent_that_read_the_goal_is_told_t
     from collab.client import goal_delivery
     from collab.client.hub_client import HubClient, HubError
     team, kept = choosing, {}  # noqa: F811
-    team.here = "off"
+    # Switched on as the hub knows it, and no daemon here chooses: the choice is sent by the test.
+    monkeypatch.setattr(review_followup, "assign_here", lambda: "off")
     real = HubClient.submit_op
 
     def submit(self, op):
