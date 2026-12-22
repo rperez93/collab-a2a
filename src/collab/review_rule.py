@@ -32,6 +32,11 @@ THE RULE, for one roster:
     participant whose loop is off is not a reviewer, whatever else it is.)
   - No machine with a reviewer anywhere: the subject is UNCOVERED, and that is
     an answer (`reviewer` is ""), never an error. It is shown, not hidden.
+  - NOBODY REVIEWS ITS OWN PARTY, nor whoever it was brought in for
+    (`collab.parties`, S2.6). An agent that a member's machine carried in is no
+    somebody else to that member, so for that subject it is no reviewer at all:
+    a subject left with none here but itself reviews itself, and one that does
+    not review is adopted, by the next machine with somebody who may.
 
 WHAT MOVES WHEN THE ROSTER MOVES. The hash takes the subject and the
 candidate and nothing else – not the roster's generation – so a reviewer that
@@ -46,9 +51,11 @@ names who asks the question; nothing here lets anybody answer it for another.
 
 from __future__ import annotations
 
+from bisect import bisect_right
 from dataclasses import dataclass
 from typing import Iterable
 
+from .parties import apart
 from .rendezvous import lowest
 
 LOCAL, SELF_REVIEW, CROSS_MACHINE, UNCOVERED = "local", "self-review", "cross-machine", "uncovered"
@@ -70,6 +77,15 @@ class Member:
     id: str
     machine: str = ""
     reviews: bool = False
+    #: Its `parties.standing`, from the hub's mark on its roster row; "" and ()
+    #: for a member that nobody brought in, which is a party of its own.
+    party: str = ""
+    asked: tuple[str, ...] = ()
+
+
+def _apart(reviewer: Member, subject: Member) -> bool:
+    return apart(reviewer.id, (reviewer.party or reviewer.id, reviewer.asked),
+                 subject.id, (subject.party or subject.id, subject.asked))
 
 
 @dataclass(frozen=True)
@@ -105,29 +121,26 @@ def assignments(members: Iterable[Member], *, mode: str = "shared",
                  for machine, people in by_machine.items()}
     order = sorted(by_machine)
     out: dict[str, Assignment] = {}
+    # THE MACHINES THAT HAVE A REVIEWER, in the fixed order, so that two daemons
+    # never both conclude «it is mine» – and so that a roster of many machines
+    # with none costs no more than those that have one.
+    staffed = [machine for machine in order if reviewers[machine]]
+
+    def may(candidates: list[str], member: Member) -> list[str]:
+        return [rid for rid in candidates if _apart(roster[rid], member)]
     for machine, people in by_machine.items():
-        local = reviewers[machine]
-        adopter: list[str] = []
-        if not local:
-            # THE NEXT machine in the fixed order that has a reviewer, going
-            # round. Fixed, so two daemons never both conclude «it is mine».
-            start = order.index(machine)
-            for step in range(1, len(order)):
-                candidate = reviewers[order[(start + step) % len(order)]]
-                if candidate:
-                    adopter = candidate
-                    break
+        after = bisect_right(staffed, machine)
         for member in people:
-            if local:
-                others = [rid for rid in local if rid != member.id]
-                if others:
-                    out[member.id] = Assignment(member.id, lowest(others, member.id) or "", LOCAL)
-                else:
-                    out[member.id] = Assignment(member.id, member.id, SELF_REVIEW)
-            elif adopter:
-                out[member.id] = Assignment(member.id, lowest(adopter, member.id) or "", CROSS_MACHINE)
+            if others := may(reviewers[machine], member):
+                out[member.id] = Assignment(member.id, lowest(others, member.id) or "", LOCAL)
+            elif member.reviews:
+                out[member.id] = Assignment(member.id, member.id, SELF_REVIEW)
             else:
-                out[member.id] = Assignment(member.id, "", UNCOVERED)
+                # The next machine, going round, with somebody who may.
+                adopter = next((found for there in staffed[after:] + staffed[:after]
+                                if there != machine and (found := may(reviewers[there], member))), [])
+                out[member.id] = (Assignment(member.id, lowest(adopter, member.id) or "", CROSS_MACHINE) if adopter
+                                  else Assignment(member.id, "", UNCOVERED))
     return out
 
 

@@ -378,7 +378,7 @@ class ReviewWiring:
         members = tuple(review_rule.Member(
             p["id"], str(p.get("machine_id") or ""),
             bool(published.get(p["id"], {}).get("orchestration"))
-            and published[p["id"]].get("review") == "periodic" and _present(p) is True)
+            and published[p["id"]].get("review") == "periodic" and _present(p) is True, *_standing(p))
             for p in people)
         mode = "single" if snapshot.get("mode") == "single" else "shared"
         orchestrator = str(snapshot.get("orchestrator_id") or "")
@@ -496,6 +496,15 @@ FIGURES_NAME = 50
 #: the daemon's memory for text nothing here looks at.
 _READ_OF_A_GOAL = ("id", "state", "stage", "holder", "assignment", "revision", "updated_at",
                    "evidence_at", "revision_at", "evidence_seq")
+
+
+def _standing(person: dict[str, Any]) -> tuple[str, tuple[str, ...]]:
+    """Whose party the hub's mark on this row says it is of (`parties.standing`)."""
+    mark = person.get("launched")
+    mark = mark if isinstance(mark, dict) else {}
+    party, asked = mark.get("party"), mark.get("asked")
+    return (party if isinstance(party, str) else "",
+            tuple(a for a in asked if isinstance(a, str)) if isinstance(asked, list) else ())
 
 
 def _present(person: dict[str, Any]) -> bool | None:

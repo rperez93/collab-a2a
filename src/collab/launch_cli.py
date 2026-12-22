@@ -958,9 +958,10 @@ def request(profile: Any, op: dict[str, Any], *, station: Any = None, terminal: 
         # request was re-checked against this machine's limits alone: a limit
         # the session had narrowed since the hub recorded the request was not
         # applied on exactly the path a person uses most.
-        result = station.execute(op, issuer_id=profile.participant_id,
-                                 session_policy=_session_policy(profile),
-                                 **({"hub_seq": hub_seq} if hub_seq is not None else {}))
+        from .client import station_forward
+        result = station_forward.execute(profile, station, op, issuer_id=profile.participant_id,
+                                         session_policy=_session_policy(profile),
+                                         **({"hub_seq": hub_seq} if hub_seq is not None else {}))
     except StationRefused as no:
         # AN ANSWER OF NO IS NOT SILENCE. `StationRefused` is a `StationError`,
         # so a station that answered — journal full, digest mismatch, a

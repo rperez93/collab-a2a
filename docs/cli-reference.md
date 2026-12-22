@@ -584,12 +584,14 @@ options:
 ## mode
 
 ```text
-usage: collab mode [-h] [--session SESSION] {set} ...
+usage: collab mode [-h] [--session SESSION] {set,agents} ...
 
 positional arguments:
-  {set}
+  {set,agents}
     set              change the mode: your human approves it in collab's
                      approval window; nothing else can
+    agents           whether agents may enter from other members' machines:
+                     the host's human approves it in collab's approval window
 
 options:
   -h, --help         show this help message and exit
@@ -608,6 +610,19 @@ positional arguments:
 options:
   -h, --help           show this help message and exit
   --orchestrator NAME  single mode only: who orchestrates (default: you)
+```
+
+## mode agents
+
+```text
+usage: collab mode agents [-h] {allow,deny}
+
+positional arguments:
+  {allow,deny}  allow: one agent for each launch a member's machine carries
+                out; deny (as it is at first): none
+
+options:
+  -h, --help    show this help message and exit
 ```
 
 ## goal
@@ -1595,13 +1610,15 @@ options:
 ## kick
 
 ```text
-usage: collab kick [-h] [--session SESSION] name
+usage: collab kick [-h] [--with-brought] [--session SESSION] name
 
 positional arguments:
   name
 
 options:
   -h, --help         show this help message and exit
+  --with-brought     also remove the agents that were brought in from their
+                     machine; without it they are named and stay
   --session SESSION  act on this session id instead of the current one
 ```
 

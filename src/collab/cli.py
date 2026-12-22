@@ -482,7 +482,10 @@ def cmd_rules(args: argparse.Namespace) -> int:
 
 
 def _print_snapshot(snapshot: dict[str, Any], me: str) -> None:
+    from .parties import said as brought
+
     people = snapshot.get("participants", [])
+    names = {p["id"]: scrub(str(p.get("name") or "")) for p in people if isinstance(p.get("id"), str)}
     others = [p for p in people if p.get("name") != me]
     heading("Who's here")
     if not others:
@@ -505,6 +508,8 @@ def _print_snapshot(snapshot: dict[str, Any], me: str) -> None:
             # However they connected, they are on this box with this user.
             here = c(" ⌂ same machine", "36")
         print(f" {mark} {name}{role}  {state}{repo}{focus}{here}")
+        if origin := brought(p.get("launched"), names):
+            print(dim(f"      {origin}"))           # whose agent it is (S2.6)
         # What they are doing now, under their line: the focus is what they
         # said on arrival, and by lunchtime the two are different questions.
         #
@@ -6566,11 +6571,18 @@ def cmd_kick(args: argparse.Namespace) -> int:
     profile = _require_own_profile(args)
     try:
         with _client(profile) as client:
-            removed = client.revoke(args.name)
+            done = client.kick(args.name, with_brought=args.with_brought)
     except HubError as exc:
         fail(str(exc))
         return 1
-    ok(f"removed {removed} — their token no longer works")
+    ok(f"removed {done['removed']} — their token no longer works")
+    # THE AGENTS IT BROUGHT IN have tokens of their own (S2.6): one that is not
+    # named here goes on in the session after whoever answers for it has gone.
+    if also := done.get("also_removed"):
+        ok(f"removed with them: {scrub(', '.join(map(str, also)))}")
+    if left := done.get("brought_and_still_here"):
+        warn(f"still here, brought in from their machine: {scrub(', '.join(map(str, left)))}"
+             " — remove each with `collab kick NAME`")
     return 0
 
 
@@ -10210,6 +10222,12 @@ def build_parser() -> argparse.ArgumentParser:
                              " and the others propose")
     md_set.add_argument("--orchestrator", metavar="NAME",
                         help="single mode only: who orchestrates (default: you)")
+    md_agents = md_sub.add_parser("agents",
+                                  help="whether agents may enter from other members' machines:"
+                                       " the host's human approves it in collab's approval window")
+    md_agents.add_argument("admit", choices=["allow", "deny"],
+                           help="allow: one agent for each launch a member's machine carries out;"
+                                " deny (as it is at first): none")
     add_session_flag(md)
     md.set_defaults(func=cmd_mode)
 
@@ -10537,6 +10555,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     k = sub.add_parser("kick", help="remove a participant (host only)")
     k.add_argument("name")
+    k.add_argument("--with-brought", action="store_true",
+                   help="also remove the agents that were brought in from their machine;"
+                        " without it they are named and stay")
     add_session_flag(k)
     k.set_defaults(func=cmd_kick)
 

@@ -54,6 +54,42 @@ def test_a_machine_without_a_reviewer_is_adopted_by_the_next_in_a_fixed_order():
     assert {found["a1"].reviewer, found["b1"].reviewer} <= {"c1", "c2"}
 
 
+def test_nobody_reviews_its_own_party_nor_whom_it_was_brought_in_for():
+    """S2.6: cal's machine carried b1 and b2 in, for ann. They review, they are local, and they are not
+    somebody else to cal, to each other or to ann."""
+    def said(*members):
+        return {s: (a.reviewer, a.kind) for s, a in rule.assignments(members).items()}
+    b1, b2 = (Member(n, "m1", True, "cal", ("ann",)) for n in ("b1", "b2"))
+    cal, ann, dee = Member("cal", "m1"), Member("ann", "m1"), Member("dee", "m2", True)
+    # The subject's own review where it runs one, another machine where it runs none.
+    assert said(cal, ann, b1, b2, dee) == {
+        "cal": ("dee", rule.CROSS_MACHINE), "ann": ("dee", rule.CROSS_MACHINE), "dee": ("dee", rule.SELF_REVIEW),
+        "b1": ("b1", rule.SELF_REVIEW), "b2": ("b2", rule.SELF_REVIEW)}
+    assert said(cal, b1)["cal"] == ("", rule.UNCOVERED), "shown as nobody's, not as looked after"
+    eve = Member("eve", "m1", True)
+    assert {said(cal, ann, b1, b2, eve)[s] for s in ("cal", "ann", "b1", "b2")} == {("eve", rule.LOCAL)}
+    assert said(cal, ann, b1, b2, eve)["eve"][1] == rule.LOCAL, "and they may look after somebody who is"
+
+
+def test_a_roster_with_nobody_brought_in_is_divided_as_it_was():
+    """The rule before S2.6, written out again, over rosters of every shape."""
+    from collab.rendezvous import lowest
+
+    def before(roster):
+        of = lambda m: m.machine or f"\0{m.id}"
+        order = sorted({of(m) for m in roster})
+        staff = {k: sorted(m.id for m in roster if of(m) == k and m.reviews) for k in order}
+        for m in roster:
+            here, at = staff[of(m)], order.index(of(m))
+            others = [r for r in here if r != m.id]
+            round_ = next((staff[k] for k in order[at + 1:] + order[:at] if staff[k]), [])
+            yield m.id, (lowest(others, m.id) if others else m.id if here else lowest(round_, m.id) if round_ else "")
+    rng = random.Random(7)
+    for _ in range(400):
+        roster = [Member(f"p{n}", rng.choice(["", "a", "b", "c"]), rng.random() < 0.4) for n in range(rng.randint(1, 9))]
+        assert {s: a.reviewer for s, a in rule.assignments(roster).items()} == dict(before(roster))
+
+
 def test_nobody_reviewing_anywhere_is_an_answer_not_an_error():
     found = rule.assignments(_team({"a": ("m1", False), "b": ("m2", False)}))
     assert found == {"a": rule.Assignment("a", "", rule.UNCOVERED),

@@ -365,3 +365,34 @@ def test_a_kick_names_those_it_brought_in_and_removes_them_only_if_told_to(sessi
     assert sorted(r["also_removed"]) == (both if with_them else [])
     assert sorted(r["brought_and_still_here"]) == ([] if with_them else both)
     assert session_.entered() == ([] if with_them else both)
+
+
+def test_the_hub_and_every_daemon_leave_the_same_ones_out_of_a_review(session_):
+    """Each works the rule out for itself; a mark that one reads and the other does not is two reviewers."""
+    from collab import review_rule
+    from collab.client.review_wiring import _standing
+    from collab.server.permissions import Policy
+    from collab.server.review import rule_for, seats
+    builder = session_.join(session_.invited(session_.launch())).json()
+    session_.people["builder"] = builder
+    ids = {name: person["id"] for name, person in session_.people.items()}
+    for name in ("builder", "dee"):
+        r = session_.client.put(f"{V1}/capabilities", headers=_headers(session_.people[name]["token"]),
+                                json={"rev": 5, "cli": "codex", "review": "periodic"})
+        assert r.status_code == 200, r.text
+    with session_.store._lock:
+        hub = seats(session_.store._db, time.time(), lambda pid: True)
+    rows = session_.client.get(f"{V1}/participants", headers=_headers(session_.people["dee"]["token"])).json()["participants"]
+    members = [review_rule.Member(p["id"], p["machine_id"], p["id"] in (ids["builder"], ids["dee"]), *_standing(p)) for p in rows]
+    daemon = review_rule.assignments(members)
+    for name in ("ann", "cal", "builder"):
+        said = rule_for(hub, ids[name], Policy(mode="shared", revision=1))
+        assert said == daemon[ids[name]], name
+    assert daemon[ids["builder"]].kind == review_rule.SELF_REVIEW
+    assert daemon[ids["cal"]].reviewer == ids["dee"], "though builder reviews, and is on cal's own machine"
+
+
+@pytest.mark.parametrize("mark", [None, 3, {"party": 3, "asked": "ann"}, {"asked": [1, {}]}])
+def test_a_mark_that_is_no_mark_is_a_party_of_ones_own(mark):
+    from collab.client.review_wiring import _standing
+    assert _standing({"launched": mark}) == ("", ())
