@@ -318,7 +318,7 @@ GOALS_DRAWN = ("uncertain", "unsupported", "held")
 STATION_DRAWN = ("journal_error", "listener_left")
 
 
-def waiting_offers(profile: Any) -> dict[str, Any]:
+def waiting_offers(profile: Any, *, keep: int = OFFERS_KEEP) -> dict[str, Any]:
     """Remote requests waiting HERE for the person: `{"waiting": [...], "more": n}`.
 
     Ids, kinds and times – `remote_requests.Inbox.waiting`, which leaves the
@@ -336,7 +336,7 @@ def waiting_offers(profile: Any) -> dict[str, Any]:
     rows = [{k: row.get(k) for k in ("id", "sender_id", "kind", "expires_at")}
             for row in waiting() if isinstance(row, dict)]
     rows.sort(key=lambda row: (row["expires_at"] if type(row["expires_at"]) in (int, float) else 0, str(row["id"])))
-    return {"waiting": rows[:OFFERS_KEEP], "more": max(len(rows) - OFFERS_KEEP, 0)}
+    return {"waiting": rows[:keep], "more": max(len(rows) - keep, 0)}
 
 
 def poll_goals(tui) -> None:
