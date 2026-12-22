@@ -154,3 +154,54 @@ def test_a_joined_profile_keeps_what_the_hub_negotiated(live_server, tmp_path, m
     assert saved.orchestration == ORCHESTRATION_VERSION
     assert "launch.request" in saved.orchestration_kinds
     assert set(saved.orchestration_kinds) == set(schema.ENABLED)
+
+
+# --- a list nobody could read is not an empty one ---------------------------------------------
+
+@pytest.mark.parametrize("marker, skill, state, code", [
+    (None, True, "unknown", "skills_unknown"),              # nobody recognised: whatever it has, unread
+    ("CODEX_THREAD_ID", False, "shared", "no_skill"),       # recognised, and it has none
+    ("CODEX_THREAD_ID", True, "shared", None),
+], ids=["CLI not recognised", "recognised, no skills", "recognised, has it"])
+def test_an_agent_whose_cli_is_not_recognised_says_its_skills_are_not_known(
+        live_server, tmp_path, monkeypatch, marker, skill, state, code):
+    """It published «0 skills, shared», the same words as an agent that has none, and whoever
+    looked for somebody to do the work was told firmly that it does not have the skill."""
+    from collab import hosttool, skills
+    from collab.client import who_can
+    for name, *_ in hosttool.MARKERS:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("COLLAB_AGENT_HOME", str(tmp_path / "agent"))
+    if marker:
+        monkeypatch.setenv(marker, "t1")
+    if skill:
+        own = tmp_path / "agent" / ".codex" / "skills" / "review"
+        own.mkdir(parents=True)
+        (own / "SKILL.md").write_text("---\nname: review\ndescription: reads a change\n---\nx\n")
+    assert skills.can_be_listed() is bool(marker)
+    base = live_server["base"]
+    profile = _profile(tmp_path, base, _join(base, live_server["invite"], "worker"), "worker")
+    capabilities.publish(profile, force=True)
+    httpx.post(f"{base}/ext/collab/v1/stats", timeout=10, headers={
+        "Collab-Protocol-Major": "2", "Collab-Version": "2.0.0", "Authorization": f"Bearer {profile.token}"},
+        json={"skills": skills.installed_list()}).raise_for_status()
+    from collab.client.hub_client import HubClient
+    with HubClient(base, profile.token) as hub:
+        entry = next(e for e in hub.participant_skills()["participants"] if e["id"] == profile.participant_id)
+        choice, _, _ = who_can.ask(hub, skill="review")
+    assert entry["state"] == state, entry
+    row = next(r for r in (*choice.ranked, *choice.others) if r.id == profile.participant_id)
+    assert [r.code for r in row.reasons if "skill" in r.code] == ([code] if code else []), row
+
+
+def test_a_scan_that_fails_is_not_known_either_and_an_older_hub_can_still_read_the_document(tmp_path, monkeypatch):
+    """The entry stays, without a count: a hub from before this looks only for the entry, and an
+    entry left out would have told it the list is private, which nobody said."""
+    from collab import orchestration_schema as schema
+    from collab import skills
+    monkeypatch.setattr(skills, "can_be_listed", lambda env=None: True)
+    monkeypatch.setattr(skills, "installed_list", lambda env=None: (_ for _ in ()).throw(OSError("unreadable")))
+    doc = capabilities.build(SessionProfile(session_id="s", url="http://x", name="n", host_name="h", token="t",
+                                            home=str(tmp_path / "h")))
+    assert "skills" in doc and "count" not in doc["skills"], doc
+    schema.CAPABILITIES({"rev": 1, **doc}, "capabilities")

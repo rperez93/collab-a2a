@@ -86,11 +86,19 @@ def build(profile: Any, *, skills_count: int | None = None, wake_armed: bool | N
     if get("share_skill_list"):
         if skills_count is None:
             try:
-                from ..skills import installed_list
-                skills_count = len(installed_list())
+                from ..skills import can_be_listed, installed_list
+                skills_count = len(installed_list()) if can_be_listed() else None
             except Exception:                                 # noqa: BLE001
-                skills_count = 0
-        doc["skills"] = {"count": max(0, min(int(skills_count), 10_000)), "rev": 0, "page_size": 50}
+                skills_count = None
+        # WITHOUT A COUNT when the list could not be read: the entry says it is
+        # shared, and no number that nothing was found to back. An agent whose
+        # CLI was not recognised published «0», the same as one that has none, and
+        # was told apart from neither: «does not have the skill», firmly, of
+        # somebody nobody had asked. The hub reads it as `unknown`; one from
+        # before this reads `shared`, as it did.
+        doc["skills"] = {"rev": 0, "page_size": 50}
+        if skills_count is not None:
+            doc["skills"]["count"] = max(0, min(int(skills_count), 10_000))
     # WHETHER THIS DAEMON REVIEWS (R3.1), from the setting its schedule keeps to:
     # what makes the participant a reviewer in the rule everybody computes.
     from .review_loop import interval

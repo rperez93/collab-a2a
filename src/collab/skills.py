@@ -158,16 +158,29 @@ def catalog() -> list[dict[str, str]]:
     return entries
 
 
+def _own_target(env: dict[str, str] | None = None) -> Target | None:
+    """Where the coding agent running collab keeps its skills; None if which
+    agent that is cannot be told, or it is one collab knows no place for."""
+    from .hosttool import detect
+    key = detect(env)
+    return next((t for t in known_targets() if t.key == key and t.kind == "skills"), None)
+
+
+def can_be_listed(env: dict[str, str] | None = None) -> bool:
+    """Whether `installed_list` can answer at all: an empty list from an agent
+    nobody recognised is «not known», and from one that was, «none»."""
+    return _own_target(env) is not None
+
+
 def installed_list(env: dict[str, str] | None = None) -> list[dict[str, str]]:
     """The skills the coding agent running collab has installed: name and summary.
 
     Only the detected host's own skills directory, and only each SKILL.md's
     front matter: what a peer may ask this agent to run, not how it is written.
+    Empty also when the host is not detected; `can_be_listed` tells the two apart.
     """
-    from .hosttool import detect
     from .skill_sharing import read_selected, sanitise_list
-    key = detect(env)
-    target = next((t for t in known_targets() if t.key == key and t.kind == "skills"), None)
+    target = _own_target(env)
     if target is None or not target.path.is_dir():
         return []
     found = []

@@ -18,7 +18,9 @@ is seen to have left.
 WHAT A READER IS TOLD about a participant's skills is one of four states,
 never inferred from silence:
 
-* `unknown` — it has published nothing (an older client, or not yet);
+* `unknown` — it has published nothing (an older client, or not yet), or a
+  `skills` entry with no `count`, which is a client that shares its list and
+  could not read it: the CLI running it was not recognised;
 * `private` — it published capabilities without a `skills` entry, which is what
   `share_skill_list` off looks like; its list is not shown even if an older
   post left one behind;
@@ -89,6 +91,8 @@ def skills_state(row: dict[str, Any] | None, meta: dict[str, Any], *, revoked: b
     # reappeared. What it said last about sharing holds however old it is.
     if "skills" not in doc:
         return "private"
+    if not isinstance(doc["skills"], dict) or "count" not in doc["skills"]:
+        return "unknown"
     if not connected and now - float(row["updated_at"]) > FRESH_SECONDS:
         return "stale"
     return "shared"
