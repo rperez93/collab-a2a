@@ -42,6 +42,13 @@ def _lines(service):
     return [r for r in rows if r["event"] == "recognised"]
 
 
+async def _tick(service):
+    """One look, and the round of counting it began."""
+    await service.tick()
+    if service._counting is not None:
+        await service._counting
+
+
 def _look(service, state):
     service._recognise(state, state.snapshot())
 
@@ -75,7 +82,7 @@ async def test_the_worker_is_given_every_message_as_before_and_nothing_is_sent(c
         for seq, text in enumerate(("what are you working on?", "thanks", SECRET), first):
             _say(service, seq, text)
         service.next_at = 0.0
-        await service.tick()
+        await _tick(service)
         await service.task
         given.append([m["text"] for m in calls[-1]["events"]])
         assert state.outbox() == [] and state.snapshot()["cursor"] == first + 2
@@ -132,18 +139,18 @@ async def test_what_arrives_while_a_turn_runs_or_the_model_is_out_is_counted(con
     """The turn's cursor may pass a message before the next tick sees it."""
     service, state = conversation
     _publishes(service)
-    await service.tick()
+    await _tick(service)
     service.task = asyncio.create_task(asyncio.sleep(30))
     _say(service, 1, "are you there?")
     snapshot = state.snapshot()
     assert state.commit_turn(expected_cursor=0, cursor=1, summary="", replies=[], escalations=[],
                              expected_generation=snapshot["generation"], expected_turn=snapshot["turn"])
-    await service.tick()
+    await _tick(service)
     assert _total(service, "answerable") == {"presence": 1}
     service.task.cancel()
     service.task, service.next_at = None, time.time() + 3600
     _say(service, 2, "are you there?")
-    await service.tick()
+    await _tick(service)
     assert _total(service, "answerable") == {"presence": 2}
 
 
@@ -168,10 +175,10 @@ async def test_nothing_is_counted_while_the_worker_is_off_held_or_forbidden(conv
     _say(service, 1, "are you there?")
     with monkeypatch.context() as m:
         m.setenv("COLLAB_NO_WORKER", "1")
-        await service.tick()
+        await _tick(service)
     with monkeypatch.context() as m:
         m.setattr(worker.Store, "check_hold", lambda self, env=None: "held")
-        await service.tick()
+        await _tick(service)
     assert state.snapshot()["recognised_to"] == marker and not _lines(service)
 
 
@@ -211,7 +218,7 @@ async def test_a_count_that_fails_does_not_cost_the_turn(conversation, mode, mon
     monkeypatch.setattr(W.responder, "answer", lambda *a: 1 / 0)
     _look(service, state)
     _say(service, 1, "are you there?")
-    await service.tick()
+    await _tick(service)
     await service.task
     assert len(calls) == 1 and state.snapshot()["cursor"] == 1
 
@@ -283,7 +290,7 @@ async def test_a_round_of_thanks_costs_what_the_messages_themselves_cost(convers
     longest, before = 0.0, resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
     service.next_at = time.time() + 3600                    # no turn: the count alone
     began = time.perf_counter()
-    await service.tick()
+    await _tick(service)
     took = time.perf_counter() - began
     await asyncio.sleep(0.01)
     stop.set()

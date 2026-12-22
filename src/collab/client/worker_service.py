@@ -245,6 +245,8 @@ class Conversation:
     _answered: dict[str, list[float]] | None = None
     #: (the other's id, "") or ("", room) → did our last message there ask something?
     _our_last: dict[tuple[str, str], bool] | None = None
+    #: The round of counting that runs, if one does. It never raises (`_recognise`).
+    _counting: asyncio.Task | None = None
 
     def __init__(self, daemon):
         self.daemon = daemon
@@ -273,6 +275,10 @@ class Conversation:
             with contextlib.suppress(asyncio.CancelledError, Exception):
                 await self.task
             self.task = None
+        if self._counting is not None:                      # a thread is not cancelled; it is short
+            with contextlib.suppress(Exception):
+                await self._counting
+            self._counting = None
         if self.configured():
             store = worker.Store(self.root)
             prior = store.status()
@@ -323,9 +329,12 @@ class Conversation:
             self.next_at = state.get("retry_at", 0.0)
             if not cfg or not cfg.get("enabled"):
                 return
-        if state.get("recognised_to") is not None or daemon_answers() != "off":
-            # OFF THE LOOP: a round reads a page of whole messages, whatever they weigh.
-            await asyncio.to_thread(self._recognise, store, state)
+        if ((self._counting is None or self._counting.done())
+                and (state.get("recognised_to") is not None or daemon_answers() != "off")):
+            # OFF THE LOOP: a round reads a page of whole messages, whatever they weigh. And
+            # NOT WAITED FOR: a look that waited let the turn that runs get ahead of it, and
+            # what the main agent had queued then went out by another way.
+            self._counting = asyncio.create_task(asyncio.to_thread(self._recognise, store, state))
         if self.task is not None:
             if not self.task.done():
                 if self.delivery is not None and self.delivery.done():
