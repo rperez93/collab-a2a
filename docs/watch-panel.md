@@ -82,7 +82,7 @@ to run a skill is listed by `collab skills requests`. It can show:
   until it is resumed, while reports, cancellations and verification go on.
   A pause that came from an approved policy change has no reason and says
   only who;
-- «N worker decisions pending · collab worker decisions» – your conversation
+- «N worker decisions pending · collab worker pending» – your conversation
   worker has questions only you or your agent can answer;
 - «hal asks: which repository? · collab intake answer in_… q_… "…"» –
   somebody who took up a request YOU made is asking about it, and only you can

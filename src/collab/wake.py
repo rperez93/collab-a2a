@@ -2020,7 +2020,7 @@ class Waker:
         """When a delivery was last tried — success or not, carrying anything.
 
         The honest answer to «has this route done anything lately», which is
-        what `collab wake status` prints and what somebody reads to find out
+        what `collab wake show` prints and what somebody reads to find out
         whether the wake works at all. It no longer drives `min_gap`; see
         `last_message_attempt` for the counter that does, and why.
         """

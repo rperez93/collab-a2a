@@ -25,6 +25,7 @@ DOCS = ([ROOT / "README.md", ROOT / "AGENT_INSTALL.md"]
         # same standard: a flag written here that the parser does not accept is
         # a promise an agent would try to keep and the user would watch fail.
         + sorted((ROOT / "docs").glob("*.md"))
+        + [ROOT / "SPEC.md", ROOT / "CONTRIBUTING.md"]
         # And the knowledge bundle, which is the case this test was written for
         # in its strongest form: it is built to be consumed by an agent that
         # will not open the source to check, so a flag invented there is one
@@ -92,6 +93,125 @@ def test_the_check_would_catch_a_made_up_flag(tmp_path, monkeypatch):
     known = _subcommands()
     bad = [(c, f) for _, c, f in _cited() if c in known and f not in known[c]]
     assert bad == [("recv", "--drain")]
+
+
+# --- and what follows the command -------------------------------------------------------------
+#
+# The checks above look at a command only where a FLAG follows it, on one line,
+# outside tables. `collab skills pending`, which never existed, was written into
+# the dashboard's page and passed; so did any command with nothing after it.
+
+#: A command in backticks, which prose wraps over two lines, or on a line of a
+#: fenced block. Everything up to the end of either is taken.
+SPAN = re.compile(r"`(?:[\w./-]*/)?collab\s+([^`]+)`")
+FENCED = re.compile(r"^\s*(?:\$\s+)?(?:[A-Z_]+=\S+\s+)*(?:[\w./-]*/)?collab\s+(.+)$")
+WORD = re.compile(r"[a-z][a-z0-9_-]*\Z")
+
+#: And a command as the dashboard writes it at the end of a line, quoted on its
+#: page in «guillemets» and not in backticks.
+ON_SCREEN = re.compile(r"·\s+collab\s+([a-z][^»·`\n]*)")
+
+#: What `collab discover` prints, shown in fenced blocks: «collab on HOST (user)».
+OUTPUT = re.compile(r"on \S+ \(")
+
+
+def _written(text: str) -> list[str]:
+    """What follows `collab` wherever a command is written, tables included."""
+    out, fenced, prose = [], False, []
+    for line in text.splitlines():
+        if line.lstrip().startswith("```"):
+            fenced = not fenced
+            prose.append("")
+        elif fenced:
+            if (found := FENCED.match(line)) and not OUTPUT.match(found.group(1)):
+                out.append(found.group(1))
+        else:
+            prose.append(line)
+    # By paragraph: an unclosed backtick must not pair with one pages below.
+    for block in re.split(r"\n\s*\n", "\n".join(prose)):
+        out += [" ".join(m.split()) for m in SPAN.findall(block)]
+        out += [" ".join(m.split()) for m in ON_SCREEN.findall(" ".join(block.split()))]
+    return out
+
+
+def _refused(parser, words: list[str]) -> str:
+    """The first word the parser has no place for, or "".
+
+    Follows subcommands and positionals with fixed choices as far as they go, and
+    stops at a flag, at a placeholder (`ID`, `<name>`, `"…"`) and at a positional
+    that takes anything. `shared|single` is each of the two."""
+    import argparse
+    for action in parser._actions:
+        if action.option_strings:
+            continue
+        if not words or not action.choices:
+            return ""
+        said = words[0].rstrip(".,;:)").split("|")
+        if not all(WORD.match(word) for word in said):
+            return ""
+        for word in said:
+            if word not in action.choices:
+                return word
+        if isinstance(action, argparse._SubParsersAction):
+            return _refused(action.choices[said[0]], words[1:])
+        words = words[1:]
+    return ""
+
+
+def _not_accepted(docs=None) -> list[tuple[str, str, str]]:
+    parser, bad = build_parser(), []
+    for doc in DOCS if docs is None else docs:
+        name = doc.relative_to(ROOT).as_posix() if doc.is_relative_to(ROOT) else doc.name
+        for said in _written(doc.read_text()):
+            if word := _refused(parser, said.split()):
+                bad.append((name, said, word))
+    return bad
+
+
+def test_the_docs_cite_real_subcommands():
+    bad = sorted(set(_not_accepted()))
+    assert not bad, "documented but not accepted:\n" + "\n".join(
+        f"  {doc}: collab {said}   («{word}»)" for doc, said, word in bad)
+
+
+def _printed() -> list[tuple[str, int, str]]:
+    """Commands named in what the code itself says: every string but the docstrings."""
+    import ast
+    out = []
+    for path in sorted((ROOT / "src" / "collab").rglob("*.py")):
+        tree = ast.parse(path.read_text())
+        docs = {id(node.body[0].value) for node in ast.walk(tree)
+                if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef))
+                and node.body and isinstance(node.body[0], ast.Expr)}
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in docs:
+                out += [(path.relative_to(ROOT).as_posix(), node.lineno, " ".join(said.split()))
+                        for said in SPAN.findall(node.value) + ON_SCREEN.findall(node.value)]
+    return out
+
+
+def test_the_messages_name_real_commands():
+    """What a person is told to type, by the program itself. NEEDS YOU sent whoever had a
+    worker decision waiting to `collab worker decisions`; the command is `pending`."""
+    parser, said = build_parser(), _printed()
+    bad = [(where, line, text) for where, line, text in said if _refused(parser, text.split())]
+    assert len(said) > 200, "the messages are no longer being found"
+    assert not bad, "printed but not accepted:\n" + "\n".join(f"  {w}:{n}: collab {t}" for w, n, t in bad)
+
+
+def test_the_check_reads_every_way_a_command_is_written_and_refuses_what_is_not_one(tmp_path):
+    """It is worthless if it cannot fail – and where it cannot see. Tables, a command wrapped
+    over two lines, a fenced one with a variable before it, one quoted from the screen."""
+    page = tmp_path / "PAGE.md"
+    page.write_text("| `collab skills pending` | x |\n\nrun `collab goal\nsett ID` now, or `collab nonsense`\n\n"
+                    "«2 waiting · collab worker\ndecisions»\n\n```bash\nCOLLAB_HOME=/x collab task claimm --id T\n"
+                    "collab on HOST (someone)\n```\nan open ` tick\n\n`collab mode set shared|singel`\n")
+    assert [word for _, _, word in _not_accepted([page])] == [
+        "claimm", "pending", "sett", "nonsense", "decisions", "singel"]
+    page.write_text("`collab goal show ID` `collab mode set shared|single` `collab \"a brief\"` `collab recv --json`\n"
+                    "`collab config any_key` `.venv/bin/collab goal set --intake ID` `collab <cmd> <sub>`\n")
+    assert _not_accepted([page]) == []
+    assert len({doc for doc in DOCS if _written(doc.read_text())}) > 40, "the pages are no longer being read"
 
 
 @pytest.mark.parametrize("doc", DOCS, ids=lambda p: p.parent.name + "/" + p.name)

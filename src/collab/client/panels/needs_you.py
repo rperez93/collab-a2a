@@ -216,7 +216,7 @@ def items(ctx: Context) -> list[str]:
         stats = (me.get("stats") or {}).get("worker") if isinstance(me, dict) else None
     pending = whole(stats.get("pending")) if isinstance(stats, dict) else None
     if pending:
-        found.append(f"{_plural(pending, 'worker decision')} pending · collab worker decisions")
+        found.append(f"{_plural(pending, 'worker decision')} pending · collab worker pending")
     found += intakes(ctx)
     found += held(ctx)
     found += offers(ctx)
