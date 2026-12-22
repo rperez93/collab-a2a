@@ -2402,18 +2402,24 @@ def create_app(
     app.state.route_check = Watcher()
 
     @app.get(f"{EXT_PREFIX}/health", tags=["collab"])
-    async def health() -> dict[str, Any]:
+    async def health(request: Request) -> dict[str, Any]:
+        """Whether this hub is there, and for which session: to anybody.
+
+        WHO IS CONNECTED AND THE PUBLIC ADDRESS only to a participant. A stranger
+        was told the names of everybody here (review R11-3); no client we released
+        reads either (each caller in 2.0.0 to 2.4.0 looked up): they take the
+        session's id, or only that it answers."""
+        known = {"url": live_url(), "connected": sorted(hub.connected())} if request.user.is_authenticated else {}
         return {
             "status": "ok",
             "session_id": session_id,
             # Whether this host still holds it (`authority.py`).
             "authority": store.authority()["state"],
             "host": host_name,
-            "url": live_url(),
             "tunnel_restarts": getattr(supervisor, "restarts", 0),
-            "connected": sorted(hub.connected()),
             "seq": store.max_seq(),
             "uptime_seconds": round(time.time() - app.state.started_at, 1),
+            **known,
         }
 
     from ..skill_sharing import register_routes as register_skill_routes
