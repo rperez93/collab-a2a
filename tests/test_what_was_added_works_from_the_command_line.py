@@ -133,6 +133,19 @@ def test_1_a_private_room_is_read_by_its_members_and_by_nobody_else(world):
     repaired = run(world, "recv", "--repair", "--peek", "--json", who="bob")
     assert secret not in repaired.stdout, "the hub's history handed bob a private line"
     assert title in json.dumps(tasks(world, "ann")) and title not in json.dumps(tasks(world, "bob"))
+    # A ROOM THAT IS NOT THERE: the hub stores a line for a room nobody made,
+    # so a typo used to answer «sent to #desing» and reach no one. Refused at
+    # the prompt, and nothing of it arrives anywhere. To bob a private room he
+    # is not in is the same as no room: its name is not his to learn.
+    lost = "to-nobody-" + secrets.token_hex(4)
+    typo = run(world, "send", "--room", "desing", lost, ok=False)
+    assert typo.returncode == 1 and "no room called 'desing'" in typo.stdout + typo.stderr
+    hidden = run(world, "send", "--room", "design", lost, who="bob", ok=False)
+    assert hidden.returncode == 1 and "no room called 'design'" in hidden.stdout + hidden.stderr
+    after = "after-" + secrets.token_hex(4)
+    run(world, "send", "--room", "general", after)
+    world.wait(lambda: after in inbox(world, "ann"), "the later line in ann's inbox", 30)
+    assert lost not in inbox(world, "ann") and lost not in inbox(world, "bob")
     assert title not in run(world, "task", "list", who="bob").stdout
     assert "design" in run(world, "rooms").stdout and "design" in run(world, "rooms", who="ann").stdout
     assert "design" not in run(world, "rooms", who="bob").stdout

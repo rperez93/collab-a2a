@@ -1712,6 +1712,22 @@ def cmd_send(args: argparse.Namespace) -> int:
     if reason := message_refusal(text):
         fail(reason)
         return 1
+    # A ROOM THAT IS NOT THERE. The hub takes a message for a room nobody
+    # made and stores it where nobody listens, so a typed `--room desing`
+    # used to answer «sent to #desing» and reach no one. Asked only for a
+    # room NAMED on this command line; a hub that does not answer the list
+    # decides nothing here – the send below says what is wrong with it, and
+    # a worker's queue still takes the message while the hub is away.
+    if args.room and not args.to:
+        try:
+            with _client(profile) as client:
+                known = client.rooms()
+        except HubError:
+            known = None
+        if known is not None and args.room not in known:
+            fail(f"no room called {args.room!r} that you are in; nothing was sent")
+            print(dim("  `collab rooms` names them"))
+            return 1
     # While a worker is enabled it is this participant's only voice in the
     # session: a direct post would race its replies and say things it does not
     # know. Queue the exact text on its durable outbox instead of refusing.
