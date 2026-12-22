@@ -637,7 +637,7 @@ Measured by hand on 2026-12-22 with `benchmarks/thread_addressing.py`, on Linux:
 | | id known from outside | goes on after its process ended | an unknown id is refused | reaches the process that has it open | the CLI's own goal operation |
 |---|---|---|---|---|---|
 | claude | works (`--session-id`) | works (`--print --resume ID`) | works | unsupported | works, typed into its open pane (`/goal TEXT`); see below |
-| codex | works (the event `"type":"thread.started"` under `--json`) | works (`exec resume ID`) | works | not measured: neither the open CLI nor `codex queue` can leave the owner's settings out | not measured, for the same reason; its documentation and its app server's schema name one (set, read, pause, clear) |
+| codex | works (the event `"type":"thread.started"` under `--json`) | works (`exec resume ID`) | works | not measured: neither the open CLI nor `codex queue` can leave the owner's settings out | unsupported when typed into its open pane; see below. Its app server's schema names one (set, read, pause, clear): not measured |
 | agy | not measured | not measured | not measured | not measured | not measured: withheld on 2026-12-22 until its owner decides about the agy worker |
 
 **Resuming a claude session that is still open is not reaching it.** The resumed process answered as it should, and the open one was never told: asked for the marker, it answered `NONE`. The two then went on beside each other in one record.
@@ -652,5 +652,15 @@ Measured by hand on 2026-12-22 with `benchmarks/thread_addressing.py`, on Linux:
 | `/goal clear`, busy | the goal was cleared at once; **the queued text stayed queued** and the running turn went on |
 
 The session's own record holds a `goal_status` entry when a goal is set and when it is met, so an idle session's goal can be read without typing. While the agent was busy, neither the replacement nor the clearing was in that record. Not measured: a goal set while busy with work that has no goal, a goal judged impossible, a goal given up after several turns, and whether a cleared goal's queued text is then worked on.
+
+**Codex's own goal**, measured the same day with one turn, in an open pane of its own with its owner's configuration and hooks loaded (codex-cli 0.179.0; the owner's leave was for this one session):
+
+| what was typed | what happened |
+|---|---|
+| `/goal`, on `gpt-5.6-luna` | «Select a Model for Persistent Mode», with one choice. **The Enter of the next line typed chose it**: the session moved to `gpt-6.3-astra`, for that session only |
+| `/goal`, after that, with no goal and after one | nothing was shown |
+| `/goal TEXT`, after that, agent idle | the whole line, `/goal` included, went to the model as an ordinary message. It did what the text said, and **Codex's goal store had no goal for the session** |
+
+So a goal typed there is not a goal, and typing it can change the agent's model. Its documentation describes `/goal` as setting, showing, pausing and clearing one; this build with these models did not. Not measured: `/goal TEXT` before that mode is chosen, other models, a busy agent, and the app server.
 
 Nothing in Collab uses these yet. A goal is typed into a bound tmux pane or Codex thread as before, and everything else is `unsupported`.
