@@ -226,6 +226,17 @@ def test_a_private_task_is_reviewed_by_somebody_in_the_room(world):
     world.refused(409, "not_reviewer", "ann", "followup.sent", open_one, **world.ask("bob"))
 
 
+def test_whoever_was_taken_out_of_the_room_holds_nothing_there(world):
+    """Review R13b-6: dan had found it, was taken out, and nobody left could ask about it."""
+    world.letin("dan")
+    found = world.send("dan", "review.finding", world.finding())
+    asked = {k: v for k, v in world.finding().items() if k != "note"}
+    world.refused(409, "issue_held", "ann", "followup.sent", asked, **world.ask("bob"))
+    world.out("dan")
+    got = world.send("ann", "followup.sent", asked, **world.ask("bob"))
+    assert (got["result"], got["handler"], got["generation"]) == ("asked", world.ids["ann"], found["generation"] + 1)
+
+
 def test_an_assignment_names_whoever_holds_the_task(world):
     world.reviewing("ann")
     text = world.refused(409, "room_private", "ann", "review.assign", {

@@ -627,11 +627,13 @@ def apply(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float
         handler = issuer_id
     elif issuer_id != handler:
         holder = db.execute("SELECT revoked FROM participants WHERE id=?", (handler,)).fetchone()
-        if holder is not None and not holder["revoked"] and not own:
+        if (holder is not None and not holder["revoked"] and not own
+                and not private_subjects.hidden(db, kind, subject, handler)):
             raise Refused(409, "issue_held",
                           f"{subject}/{condition} is in another reviewer's hands")
-        # THE HANDLER WAS REMOVED, or is whom it is about: the claim passes to
-        # the asker, versioned.
+        # THE HANDLER WAS REMOVED, from the session or from the private room, where
+        # it cannot even see what it held (review R13b-6), or is whom it is about:
+        # the claim passes to the asker, versioned.
         generation += 1
         handler = issuer_id
     db.execute("UPDATE review_issues SET asked=1, asked_at=?, handler_id=?, generation=? WHERE " + _KEY,
