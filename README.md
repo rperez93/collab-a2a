@@ -135,8 +135,11 @@ you: another participant of your session is enough.
   participant was enough, with every setting as it comes. Now an agent is
   started fresh only if it agreed itself or made the proposal; a majority
   (`new_consensus majority`) decides for the room and never for an agent that
-  did not agree, and a proposal that had expired before it arrived is ignored.
-  In every release since 1.34.0; shown on 2.4.1.
+  did not agree. Who is asked is counted from a roster read after the
+  proposal came; a «no» ends it though whoever said it has left; a proposal's
+  ten minutes run from when it was sent, not from when it reached a listener;
+  and nothing says that the room agreed unless somebody else was asked and
+  did. In every release since 1.34.0; shown on 2.0.0, 2.3.0 and 2.4.1.
 - **Collab types no `/compact` and no fresh-session command into Claude Code in
   this release.** So short a line and its Enter are read by Claude Code as keys,
   and where it is showing a question – whether a command may run – the Enter
