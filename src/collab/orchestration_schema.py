@@ -549,7 +549,11 @@ KINDS: dict[str, Spec] = {
     # THE ASSIGNEE LETS GO. A goal changes hands only after whoever holds it
     # has released it, or has been removed; without a way to say «released»,
     # the only way to move one was to take it from somebody still working.
-    "goal.release": Spec(_body({"goal_id": ident, "revision": REVISION, "reason": text(300)},
+    # `leave` (E): released, and LEFT FOR A PERSON – no daemon chooses who has it
+    # next. A flag and not a reason: nothing a holder writes decides what the
+    # daemons do.
+    "goal.release": Spec(_body({"goal_id": ident, "revision": REVISION, "reason": text(300),
+                                "leave": flag},
                                ("goal_id", "revision")), actor="target"),
     "goal.verify": Spec(_body({"goal_id": ident, "revision": REVISION,
                                "result": choice("verified", "rejected"),
