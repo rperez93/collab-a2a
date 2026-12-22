@@ -144,6 +144,36 @@ def test_a_goal_nobody_holds_is_told_by_one_of_two_reviewers(world, tmp_path):
     world.run_all(profiles, meanwhile)
 
 
+def test_the_goal_of_a_removed_holder_is_told_by_one_of_three_reviewers(world, tmp_path, monkeypatch):
+    """Its assignment stands, and nobody reviews somebody who is not there: each
+    reviewer left the goal to another. The finding waits for no confirmation
+    either, since nobody can be confirmed for the holder."""
+    real = runtime_settings.get
+    monkeypatch.setattr(runtime_settings, "get",
+                        lambda name: 0.3 if name == "participant_refresh_interval" else real(name))
+    here = {"machine_id": peers.machine_id()}
+    profiles = [world.member(name, tmp_path / name, **here) for name in ("dee", "eve", "fay")]
+    goal, cal = world.goal("one"), world.people["cal"].id
+
+    def meanwhile(daemons):
+        until(lambda: all(goal in dm._review.holders for dm in daemons.values()), "the goal read as held")
+        for daemon in daemons.values():
+            _passes(daemon, 2)
+        assert _ops(world, "review.finding") == [], "held a moment ago, and nothing wrong with it"
+        assert world.store.revoke(cal)
+        until(lambda: _ops(world, "review.finding", "recovery.attempt"), "the finding told", 30)
+        until(lambda: all(cal in dm._review._removed for dm in daemons.values()), "its removal known to all")
+        for daemon in daemons.values():
+            _passes(daemon, 5)
+        assert [(b["subject"], b["condition"], o["result"])
+                for _, b, o in _ops(world, "review.finding", "recovery.attempt")] == [
+                    (goal, "goal_unheld", "recorded")]
+        told = [name for name, dm in daemons.items() if dm._review_sender._answers]
+        assert len(told) == 1, "the hub coalesces the others' word and writes no event of it"
+
+    world.run_all(profiles, meanwhile, 90)
+
+
 def test_a_finding_the_hub_did_not_answer_is_the_same_operation_later(world, monkeypatch):
     """Recorded with the answer lost, then sent again: one id, one event."""
     ids, real, lost = [], HubClient.submit_op, []

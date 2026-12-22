@@ -325,6 +325,33 @@ def test_a_goal_of_somebody_elses_that_moved_does_not_hold_up_the_pass(tmp_path)
     assert wiring.run(snapshot, live=True, now=60.0, wall=5000.0).incomplete
 
 
+@pytest.mark.parametrize("holder", ["there", "released", "removed", "removed, still on the roster",
+                                    "not on the roster"])
+def test_the_goals_that_hold_a_pass_up_are_the_ones_it_would_raise(tmp_path, holder):
+    """Asked in two places, and one of them did not know of a holder who is gone."""
+    people = (*((f"p_{n}", True, "periodic") for n in ("ann", "cal", "dee")), ("p_bob", True, "off"))
+    goals = [_record(f"g_{n}", state="active", **({"holder": None} if holder == "released" else {}))
+             for n in range(12)]
+    raised = []
+    for me in people[:3]:
+        home = tmp_path / me[0]
+        home.mkdir()
+        wiring, snapshot = _wiring(home, me, *(p for p in people if p != me))
+        if holder.startswith("removed"):
+            cache = capabilities.cached(home)
+            cache["participants"]["p_bob"] = {"id": "p_bob", "state": "withdrawn", "capabilities": None}
+            capabilities._write(home / capabilities.CACHE, cache)
+        if holder in ("removed", "not on the roster"):
+            snapshot["participants"] = [p for p in snapshot["participants"] if p["id"] != "p_bob"]
+        _list(wiring, *goals, at=59.0)
+        found = {f.subject for f in wiring.run(snapshot, live=True, now=60.0, wall=5000.0).findings}
+        mine, reviewers = wiring._ours()
+        assert found == {g["id"] for g in goals if wiring._concerns_us(g, mine, reviewers)}
+        assert bool(wiring.holders) is (holder == "there"), "a finding waits for a holder's reviewer"
+        raised += sorted(found)
+    assert sorted(raised) == sorted(g["id"] for g in goals), "each of them by exactly one"
+
+
 def test_the_hubs_clock_decides_how_old_a_goal_is(tmp_path):
     """Ten minutes out, a machine would call every goal stalled, or none."""
     wiring, snapshot = _wiring(tmp_path, *TWO)

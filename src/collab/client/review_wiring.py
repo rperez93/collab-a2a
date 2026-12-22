@@ -94,10 +94,14 @@ class ReviewWiring:
         self._left = 0
         self._reads: deque = deque(maxlen=READS_PER_MINUTE)
         self._members: tuple = ()
+        #: Participants the hub said were removed, as the last view had them.
+        self._removed: frozenset = frozenset()
         #: The hub's wall clock less ours, from the last answer that named it.
         self.offset = 0.0
         #: For whoever sends the findings (`review_sender`): the participants we
-        #: review, goal → holder, and the roster generation both rest on.
+        #: review, goal → holder, and the roster generation both rest on. A
+        #: holder who is gone is not in it: nobody can be confirmed for them,
+        #: and a finding that waited for it would never be told.
         self.mine: frozenset = frozenset()
         self.holders: dict[str, str] = {}
         self.generation = 0
@@ -199,12 +203,19 @@ class ReviewWiring:
     # -- the goals' records, outside the pass ------------------------------------------
 
     def _concerns_us(self, goal: dict[str, Any], mine: Iterable[str], reviewers: list[str]) -> bool:
-        """Is this goal ours to watch, as `one_pass` will ask it: its holder is
-        one we review, or nobody holds it and the hash falls on us?"""
-        holder = goal.get("holder")
-        if isinstance(holder, str) and holder and checkpoints.held(goal):
-            return holder in mine
-        return lowest(reviewers, str(goal.get("id") or "")) == self.me
+        """Is this goal ours to watch, AS `one_pass` WILL ASK IT: its holder is
+        one we review; or nobody holds it, or whoever did is gone, and the hash
+        falls on us? Where the two differed, a goal the pass gives us could move
+        without holding the pass up, and be judged by its old record."""
+        holder = self._holder(goal)
+        return holder in mine if holder else lowest(reviewers, str(goal.get("id") or "")) == self.me
+
+    def _holder(self, goal: dict[str, Any]) -> str:
+        """Who holds this goal and is still in the session; "" for nobody."""
+        holder, members = goal.get("holder"), self._members[0] if self._members else ()
+        there = (isinstance(holder, str) and holder and checkpoints.held(goal)
+                 and holder not in self._removed and any(m.id == holder for m in members))
+        return holder if there else ""
 
     def _ours(self) -> tuple[set[str], list[str]]:
         members, mode, orchestrator = self._members or ((), "shared", "")
@@ -303,14 +314,15 @@ class ReviewWiring:
                         and cache["roster_rev"] >= roster_rev)
         moved = (members, mode, orchestrator) != self._members
         self._members = (members, mode, orchestrator)
+        self._removed = frozenset(pid for pid, entry in cache["participants"].items()
+                                  if isinstance(entry, dict) and entry.get("state") == "withdrawn")
         mine, reviewers = self._ours()
         self.mine, self.generation = frozenset(mine), cache["roster_rev"]
         if self._listed_at is None or now - self._listed_at > STALE_AFTER * self.schedule.every:
             complete = False
         with self._lock:
             goals = list(self._goals.values())
-            self.holders = {str(g.get("id")): g["holder"] for g in goals
-                            if isinstance(g.get("holder"), str) and g["holder"] and checkpoints.held(g)}
+            self.holders = {str(g.get("id")): holder for g in goals if (holder := self._holder(g))}
             # A GOAL OF OURS THAT MOVED AND HAS NOT BEEN READ SINCE: its report may
             # be what we have not seen. One we know nothing of may be ours.
             if any(goal_id not in self._goals or self._concerns_us(self._goals[goal_id], mine, reviewers)
@@ -336,7 +348,8 @@ class ReviewWiring:
         return review_loop.View(
             me=self.me, members=members, mode=mode, orchestrator=orchestrator, goals=goals,
             reachable={p["id"]: _present(p) for p in people},
-            threads=threads, first_seqs=first, complete=complete), due
+            threads=threads, first_seqs=first, removed=self._removed,
+            complete=complete), due
 
     def run(self, snapshot: dict[str, Any], *, live: bool, now: float | None = None,
             wall: float | None = None) -> review_loop.Findings:
