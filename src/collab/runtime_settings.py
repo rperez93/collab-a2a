@@ -239,7 +239,7 @@ SPECS = (
  # 8,000 cap a turn fits on Claude Code only, codex is told «no room» before
  # anything is reserved, and agy is not run at all (it offers the model 60
  # tools and keeps a transcript outside the scratch folder).
- ('orchestration_reasoner', 'off', _reasoner, 'whether this daemon may ask a model about a stalled goal that a fixed question did not settle: off, or cli (this participant\'s own CLI, no tools, one bounded turn at a time, paid from the session\'s reasoning budget); Claude Code participants only today – codex\'s own prompt leaves no room under the cap and agy is not run; next turn'),
+ ('orchestration_reasoner', 'off', _reasoner, 'whether this daemon may ask a model about a stalled goal that a fixed question did not settle: off, or cli (this participant\'s own CLI, no tools, one bounded turn at a time, paid from the session\'s reasoning budget); Claude Code participants only today – codex\'s own prompt leaves no room under the cap and agy is not run; next turn; off unless switched on; any program running as you can switch it on, and what it can then spend is bounded by the session\'s reasoning turns an hour'),
  ('orchestration_model', '', _reasoner_model, 'the model a reasoning turn asks for; empty uses the conversation worker\'s model for this participant\'s CLI; next turn'),
  # The plan's caps for one turn (8,000 in, 1,000 out) are the contract's
  # ceilings: a higher value is refused here and held there. A LOWER input
@@ -260,7 +260,7 @@ SPECS = (
  # committed that goal themselves under the session's policy – so the turn
  # grants nobody anything – and that rule is the owner's still to confirm.
  # What no check catches: a model that misreads a clear request.
- ('orchestration_refine', 'off', _refine, 'whether a request addressed to this participant gets a first pass by a model before its agent is woken: off, or first-pass (short requests only – about 1,800 bytes on Claude Code; one question at most; needs orchestration_reasoner on; the request\'s text goes to this participant\'s own provider); applied live'),
+ ('orchestration_refine', 'off', _refine, 'whether a request addressed to this participant gets a first pass by a model before its agent is woken: off, or first-pass (short requests only – about 1,800 bytes on Claude Code; one question at most; needs orchestration_reasoner on; the request\'s text goes to this participant\'s own provider); applied live; off unless switched on; any program running as you can switch it on, and what it can then spend is bounded by the session\'s reasoning turns an hour'),
 )
 
 def get(name):
