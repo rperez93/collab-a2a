@@ -1097,6 +1097,11 @@ def test_a_failure_the_journal_holds_is_traced(station, monkeypatch, tmp_path):
         station.fake.fail_with = RuntimeError("the window would not open")
         op = _launch({"slot": "builder"})
         _execute(station, op)
+        # THE JOURNAL FIRST, then the trace, on the launch's own thread: with
+        # every core busy the request read as ended before it was written.
+        deadline = time.monotonic() + 5
+        while not _failures(where) and time.monotonic() < deadline:
+            time.sleep(0.02)
         (row,) = _failures(where)
         assert row["op"] == op["op_id"] and station.journal.get(op["op_id"]).state in ("failed", "uncertain")
     finally:
