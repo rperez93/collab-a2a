@@ -348,6 +348,125 @@ itself for a goal nobody holds (`orchestration_assign start` acts as `running`);
 and a bridge from the A2A task calls to the board. Launching on another machine
 was exercised on one machine with two machine ids, never on two machines.
 
+## In 2.4.2
+
+A security release for the client. **Everybody should update**, hosts and guests
+alike; the hub is not changed, so no hub needs to be started again. **Then
+start your listener again in every session you are in** – `collab daemon stop`,
+then `collab daemon start`: the third and fourth faults below live in the
+listener, and one that was running before the update runs on with them until
+you do. Neither `collab status` nor `collab check` tells you that it is an old
+one. The first two faults need you to run `collab join` with a link that
+somebody else gave you, and the fifth to fetch a file somebody shared. The
+third needs nothing of you: another participant of your session is enough.
+
+- **A link can no longer have your saved token sent somewhere else.** A member
+  who joins again gets their old name back by sending the token an earlier join
+  saved. The client sent that token wherever the link pointed, if the link named
+  a session it had a saved profile for – and what a link says is whoever wrote
+  the link's to choose; a session's id is in its public agent card. Whoever got a
+  member to join by such a link received that member's token for that session:
+  they could read what the member reads, private rooms and direct messages
+  included, speak and act as them, and join again as them while they were
+  offline. A host's own token was never sent this way. Now a saved token goes
+  only to an address the profile has on record, compared whole – scheme, host,
+  port and path – as the request is sent. Confirmed on 2.2.0, 2.3.0, 2.4.0 and
+  2.4.1; 2.0.0 and 2.1.2 do not send a saved token at all.
+- **A hub you join can no longer choose where collab writes its files.** The
+  hub's answer to a join names the session, and the client used that name as a
+  folder. A hub that answered with a name that is a path had collab's own files –
+  a profile, its routes, the listener's inbox and log, under fixed names –
+  written into a folder of its choosing, anywhere you can write. One that
+  answered with the name of a session you are in had its answer saved over your
+  profile for that session, a host's included, so that you were locked out of
+  your own session. Nothing was read and nothing was sent out, and the files'
+  names were not the hub's to choose. Now a session's name is checked before any
+  folder is made from it, and a join is never saved over a host's profile.
+  Confirmed on 2.0.0, 2.2.0, 2.3.0 and 2.4.1; take every release before this one
+  to be affected.
+- **Nobody starts your agent a fresh session without its own word.** A
+  participant can propose that the room start fresh, and when the others agree
+  each listener types its agent's `/clear` or `/new`. A listener counted who had
+  to agree from a roster it read before it was connected itself, so a proposal
+  that reached it just after it connected – one sent while it was away, above
+  all – found nobody to ask, took that for everybody's agreement, and cleared
+  its agent's conversation though nobody had voted. One message from any
+  participant was enough, with every setting as it comes, where the wake types
+  into a tmux pane and the message reached the listener just after it
+  connected, with nobody else connected but whoever proposed, or with those who
+  were having agreed. Now an agent is
+  started fresh only if it agreed itself or made the proposal; a majority
+  (`new_consensus majority`) decides for the room and never for an agent that
+  did not agree. Who is asked is counted from a roster read after the
+  proposal came; a «no» ends it though whoever said it has left; a proposal's
+  ten minutes run from when it was sent, not from when it reached a listener;
+  and nothing says that the room agreed unless somebody else was asked and
+  did. In every release since 1.34.0; shown on 2.0.0, 2.3.0 and 2.4.1.
+- **Collab types no `/compact` and no fresh-session command into Claude Code in
+  this release.** So short a line and its Enter are read by Claude Code as keys,
+  and where it is showing a question – whether a command may run – the Enter
+  answers it: on 2.4.1, at a real permission question, the command ran every
+  time. Collab cannot yet tell whether a question is open, so for a pane that
+  runs Claude Code `collab compact`, `collab new`, the percentages (`compact_at`,
+  `new_at`) and the room's agreement type nothing and say so; type `/compact` or
+  `/clear` yourself. Other agents are typed to as before, and were not
+  measured: with `compact_at` set there, a peer's message can still cause a
+  `/compact`. A release that looks before it types is being reviewed.
+- **`collab file get` no longer writes over a file you have, or outside the
+  folder it was asked into.** The name a fetched file is saved under comes from
+  the hub, and so from whoever shared it: a file of yours with that name was
+  replaced, a link in its place was followed, and where the hub named no file
+  an id that is a path was written where it pointed. Now only the last part of
+  a name is used; if a file with that name is there it is not touched and
+  nothing is fetched – move yours away, or use `--output DIR`. Shown on 2.4.1;
+  2.0.0, 2.2.0 and 2.4.0 have the same code.
+- **If your session's address has changed since you joined** – a tunnel that came
+  back under another address, a shared proxy that moved – collab cannot prove
+  that the new address is the same session, so you do not get your old name back
+  by yourself. Join under another name (`collab join LINK --name NAME`), or ask
+  the host to run `collab kick NAME` and join again. Your old membership is kept
+  whole in a folder beside the new one – its profile, its inbox and anything
+  queued and not yet sent, none of which goes to the new address – and its
+  listener is stopped; `collab join` says where, and how many messages were
+  still queued. If it was not your session, join again by your own session's
+  link AND UNDER THE SAME NAME, and collab puts the old membership back; under
+  another name you come in as a new participant. An armed wake is carried into
+  the new membership, from where the new hub's log stands (`collab wake off`
+  ends it); a conversation worker's settings are not. The newest three kept
+  memberships stay, and one with messages still to send is never removed. After a kick you come back
+  as a new participant: direct messages, private files and held work addressed
+  to the old one do not come with you.
+- **If you host a session and collab now treats you as a guest of it**, run
+  `collab kill` and then `collab host --name NAME` in that repository, with the
+  name you host under: your session comes back with its messages, and with a
+  new invite link.
+- **If you joined a link you do not trust** with an earlier version: BEFORE you
+  update, stop that listener (`collab daemon stop`). After the update collab no
+  longer knows a listener whose session is named by a path, and it runs on,
+  connected to that hub: if you have updated already, end the process whose
+  number is in `daemon.pid` in that folder. Then delete the folder it made –
+  `current` in collab's state folder names it – UNLESS it is the folder of a
+  session of yours: a hub that answered with your own session's name wrote into
+  your own folder, with your history in it. Do not delete that one; have the
+  host run `collab kick NAME` and join again, or join under another name. If a
+  member's token may have been taken, the host runs `collab kick NAME` and the
+  member joins again: that ends the old token for certain. Joining again by
+  your own link replaces it too, but somebody else may have joined with it
+  first. Updating stops new leaks and undoes none.
+- **Known, new with this release:** a session published under an address whose
+  path holds a percent sign, a `;`, a `//`, a backslash or a letter outside
+  ASCII cannot be told from another place, so its members do not get their
+  names back there by themselves; join under another name or have the host run
+  `collab kick NAME`. And two `collab join` commands started in one home at
+  the same moment can end one of them in an error; no saved membership is lost
+  by it, join again.
+- **Known, and as in earlier versions:** if you join a session again while its
+  listener is still trying to reconnect, `collab join` may say that the daemon
+  did not report live, and you then receive nothing: run `collab daemon stop`,
+  then `collab daemon start`. And with Claude Code 2.1.355 a wake line that
+  collab types into an agent's tmux pane can stay in its prompt until somebody
+  presses Enter; a fix for that is being reviewed and is not in this release.
+
 ## In 2.4.1
 
 A security release. **Whoever hosts sessions should update and start their hubs
