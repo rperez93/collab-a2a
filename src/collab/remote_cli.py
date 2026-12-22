@@ -4,7 +4,8 @@ from __future__ import annotations
 import json
 
 from . import wake
-from .remote_requests import Inbox, make_offer, wire_text, digest, supports_remote_consent
+from .remote_requests import (Inbox, RECEIVER_TARGET, make_offer, wire_text, digest,
+                              supports_remote_consent)
 from .remote_delivery import working_directory, destination
 
 
@@ -37,9 +38,14 @@ def run(args, profile):
         person = matches[0]
         if not supports_remote_consent(person):
             raise ValueError('recipient has not advertised supported remote consent; update and reconnect it first')
+        # STAMPED WITH THE HUB'S CLOCK (S2.7, A8): the hub judges it, and the
+        # receiver by the hub's stamp. By ours, half a minute fast, the receiver
+        # dropped it and nobody was told.
+        stamp = snapshot.get('server_time')
         offer = make_offer(session_id=profile.session_id, sender_id=profile.participant_id,
                            recipient_id=person['id'], target=args.target,
-                           kind=args.kind, text=args.text)
+                           kind=args.kind, text=args.text,
+                           now=stamp if type(stamp) in (int, float) and stamp > 0 else None)
         inbox.remember_sent(offer)
         queued = store.send(wire_text(offer), to=person['name'], recipient_id=person['id'])
         print(json.dumps({'request_id': offer['id'], 'sha256': digest(offer),
@@ -126,6 +132,11 @@ def run(args, profile):
         print('Declined locally.')
         return 0
     target = inbox.bound_target(command, cwd)
+    if row['target'] != target and not (row['kind'] == 'goal' and row['target'] == RECEIVER_TARGET):
+        # The hub refuses it too, as `remote_target_mismatch`, which told the
+        # one person who can put it right nothing (S2.7, A6).
+        raise ValueError(f'the sender aimed this request at {row["target"]}, and this machine delivers to '
+                         f'{target}; ask them to offer it again with --target {target}')
     try:
         actual = destination(command)
         if actual['session_id'] != target:
@@ -148,7 +159,12 @@ def run(args, profile):
             raise ValueError('local delivery configuration changed during review; review again')
     try:
         with _client(profile) as client:
-            accepted = remote_approval.accept(client, profile, inbox, row, binding, ensure_current)
+            # SAID BEFORE IT BLOCKS, for up to ten minutes (S2.7, A9): the
+            # window can open behind the terminal, which then looked hung.
+            accepted = remote_approval.accept(
+                client, profile, inbox, row, binding, ensure_current,
+                opening=lambda: print('The approval window is open: read the request there, and approve or '
+                                      'decline. This command waits for your choice.', flush=True))
     except (strong.ApprovalRefused, strong.Mismatch, strong.Uncertain) as exc:
         raise ValueError(str(exc)) from None
     if accepted:

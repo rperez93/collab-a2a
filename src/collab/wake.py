@@ -44,6 +44,7 @@ import os
 import re
 import shlex
 import stat
+import sqlite3
 import subprocess
 import time
 from dataclasses import dataclass, field
@@ -997,7 +998,9 @@ class Waker:
         """
         from .remote_requests import OFFER_PREFIX
         if env.text.startswith(OFFER_PREFIX):
-            return False  # only the receiver-consent dispatcher may deliver offers
+            # Only the receiver-consent dispatcher may deliver an OFFER. What
+            # is kept here is that one is waiting: its id, none of its words.
+            return self._note_offer(env, own_name)
         if not attention.relevant(env.kind, env.body):
             return False
         if own_name and env.sender == own_name and env.kind in WAKE_KINDS:
@@ -1036,6 +1039,40 @@ class Waker:
             # whole messages, against the argument-length limit.
             "text": text,
         }, ensure_ascii=False)
+        try:
+            with self.pending.open("a", encoding="utf-8") as fh:
+                fh.write(line + "\n")
+        except OSError:
+            return False
+        self._cap_pending()
+        return True
+
+    def _note_offer(self, env: Envelope, own_name: str) -> bool:
+        """A remote request waits for this person, and the main agent is to
+        say so (S2.7, A4). It used to be dropped here, and the worker skips it,
+        so an offer that lives fifteen minutes arrived in silence.
+
+        THE ID ALONE, checked against the local store: nothing the sender wrote
+        reaches the agent before the person has approved it. Not kept, one
+        that is not held and pending: refused at intake, or already settled."""
+        from .remote_requests import OFFER_PREFIX, Inbox
+        if own_name and env.sender == own_name:
+            return False
+        config = self.config()
+        if not config.enabled or _is_history(env, config.since_seq):
+            return False
+        try:
+            offer = json.loads(env.text[len(OFFER_PREFIX):]).get("id")
+            held = Inbox(self.root)
+            if (not isinstance(offer, str) or not attention.OFFER_ID.fullmatch(offer)
+                    or not held.path.exists() or offer not in {r["id"] for r in held.waiting()}):
+                return False
+        except (ValueError, TypeError, AttributeError, KeyError, RecursionError, OSError, sqlite3.Error):
+            return False
+        self.ensure()
+        line = json.dumps({"seq": getattr(env, "seq", None), "at": self.now(), "kind": "system",
+                           "body": {"event": "remote-offer", "offer_id": offer}, "from": "collab",
+                           "text": attention.offer_line([offer])}, ensure_ascii=False)
         try:
             with self.pending.open("a", encoding="utf-8") as fh:
                 fh.write(line + "\n")
@@ -1617,15 +1654,23 @@ class Waker:
             # recv`, and recv returns every unread row — thousands, for an
             # agent whose session is followed by a worker that never marks
             # rows read.
-            if outcomes and all(attention.remote_outcome(e.get("kind"), e.get("body")) for e in events):
-                return attention.outcome_notice(outcomes)
+            offers = attention.offer_ids(events)
+            if (outcomes or offers) and all(attention.remote_outcome(e.get("kind"), e.get("body"))
+                                            or attention.remote_offer(e.get("kind"), e.get("body"))
+                                            for e in events):
+                return "\n\n".join(([attention.offer_line(offers)] if offers else [])
+                                   + ([attention.outcome_notice(outcomes)] if outcomes else []))
             text = attention.notice(self.session_id, len(events),
                                     max((e.get("seq") or 0 for e in events), default=0))
-            return text + (" " + attention.outcome_line(outcomes) if outcomes else "")
+            return (text + (" " + attention.outcome_line(outcomes) if outcomes else "")
+                    + (" " + attention.offer_line(offers) if offers else ""))
         head = WAKE_PROMPT.format(session=self.session_id, file=batch.name)
         outcomes = attention.outcome_ids(batch.events())
         if outcomes:
             head = attention.outcome_line(outcomes) + "\n\n" + head
+        offers = attention.offer_ids(batch.events())
+        if offers:
+            head = attention.offer_line(offers) + "\n\n" + head
         body = batch.read()
         room = MAX_PROMPT_BYTES - len(head.encode()) - 200
         if len(body.encode()) > room:

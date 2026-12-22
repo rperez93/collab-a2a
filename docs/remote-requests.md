@@ -64,11 +64,23 @@ never automatically retried. Only a matching consumption answer containing the
 exact reviewed canonical bytes can make it accepted. The hub never sends the
 receiver's private argv or cwd back to the requester.
 
-**The requester is told nothing about the outcome.** There is no delivery
-status yet: neither the hub nor the receiver reports back whether an offer was
-reviewed, approved, declined, delivered or left uncertain. A sender that needs
-to know must ask in an ordinary message, and the receiver's answer is only its
-own word.
+**The requester is told the outcome**: approved, delivered, failed, uncertain,
+answered or declined. See [The answer comes back
+automatically](#the-answer-comes-back-automatically). It is never told that the
+offer was seen or is being reviewed.
+
+**The receiver's agent is told that a request waits**, when its wake is armed,
+and asked to tell its person. The notice carries the request's id and nothing
+the sender wrote; the person reads the request with `collab remote show`.
+
+**If an accept is interrupted** after the approval but before the hand-over,
+accept the request again. It asks for a new gesture: the first approval is
+void. For ten seconds after an approval a second accept is refused, so that it
+cannot void one still in use.
+
+**A new approval key cools off for ten minutes**, and an offer lives fifteen. A
+key enrolled for an offer that is already several minutes old will not be ready
+in time; the refusal says so, and the sender has to offer it again.
 
 **Remote delivery is on by default; the hub's host can turn it off:**
 `collab config remote_delivery off`, on the machine that hosts the session.
@@ -207,6 +219,8 @@ requester:
 | `failed` | It was approved but never reached the agent, and nothing ran. |
 | `uncertain` | The hand-off may or may not have happened. |
 | `answered` | The receiving agent's answer arrived. |
+| `declined` | The receiver declined it, and nothing ran. It cannot be approved afterwards. |
+| `expired` | Nobody decided before the offer expired. This is computed locally; the hub no longer accepts a review of it. |
 | `reply-timeout` | No answer arrived within the window. This is computed locally and does not mean the task failed. |
 
 Nothing is ever executed again to resolve `failed` or `uncertain`.
@@ -220,7 +234,8 @@ it cannot impersonate the hub's own label.
 
 On the requester's side:
 
-- `collab remote sent` lists the offers sent from here and their states;
+- `collab remote sent` lists the offers sent from here and their states, the
+  host's connection goals among them;
 - `collab remote result <request id>` prints the answer as escaped JSON, and
   marks only that request's outcome events read. An outcome's wake names this
   command and never tells the agent to run `collab recv`, which returns every
