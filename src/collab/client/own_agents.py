@@ -92,14 +92,18 @@ def forget(home: Any) -> None:
 def alive(profile: Any) -> bool | None:
     """Does this participant's agent still run, by the station's own record of its process; None for one the station
     has no record of: a person may have started it anywhere."""
-    from .station import SlotBook
+    from .station import SlotBook, _station_home
     from .station_ipc import station_dir
     try:
         rows = SlotBook(station_dir(str(profile.session_id), create=False) / "slots.json").all().values()
     except (OSError, ValueError):
         return None
     mine = next((row for row in rows if row.get("participant_id") == profile.participant_id and row.get("stamp")), None)
-    return None if mine is None else SlotBook.alive(mine)
+    if mine is None:
+        # A STOP OF THE STATION forgets the slot of an agent that it has ended, and that agent's home is still one the
+        # station made: «of its own» was said of the sub-agents of an agent that was gone.
+        return False if _station_home(str(getattr(profile, "home", "") or "")) else None
+    return SlotBook.alive(mine)
 
 
 def said(profile: Any) -> dict[str, Any]:

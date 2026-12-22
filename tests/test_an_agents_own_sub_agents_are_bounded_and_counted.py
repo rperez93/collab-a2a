@@ -12,7 +12,7 @@ from types import SimpleNamespace
 import pytest
 
 from collab.client import dashboard as D, own_agents as O, panels as P
-from test_the_station_launches_once import _launch, station  # noqa: F401 – fixture
+from test_the_station_launches_once import _execute, _launch, station  # noqa: F401 – fixture
 
 
 def event(kind, one="a1", **more):
@@ -88,16 +88,26 @@ def test_a_launched_agent_is_bounded_by_the_narrowest_limit_and_its_person_has_t
     assert launched_with(station, monkeypatch, {"limits": limits}, here=1) == ("1", "1")
 
 
-@pytest.mark.parametrize("lives,panel,words", [
-    (True, "health", "2 sub-agents of its own"), (None, "health", "2 sub-agents of its own"), (False, "needs_you", "were still running when it ended")])
-def test_its_person_sees_the_count_and_is_told_of_those_that_were_left(tmp_path, monkeypatch, lives, panel, words):
+@pytest.mark.parametrize("agent,panel,words", [
+    ("runs", "health", "2 sub-agents of its own"), ("started by hand", "health", "2 sub-agents of its own"),
+    ("died", "needs_you", "were still running when it ended"), ("stopped with its station", "needs_you", "were still running when it ended")])
+def test_its_person_sees_the_count_and_is_told_of_those_that_were_left(tmp_path, station, agent, panel, words):  # noqa: F811
+    """By the station's own record of the agent that it started. A stop forgets that record, and what it had left
+    running was then called «of its own», as if it still ran."""
+    from collab.client import station as S
     from test_the_dashboard_survives_a_hostile_session import T, World
     viewer = T.Tui(World(tmp_path), view="dashboard")
-    home = viewer.model.profile.home = str(tmp_path)
-    viewer.model.profile.session_id = "s_test"
+    home = str(tmp_path)
+    if agent != "started by hand":
+        assert _execute(station, _launch({"slot": "builder"}))["state"] == "joined"
+        home = station.slots.get("builder")["home"]
+    viewer.model.profile.home, viewer.model.profile.session_id, viewer.model.profile.participant_id = home, station.session_id, "p_builder"
     for one in ("a1", "a2"):
         O.take(home, event("SubagentStart", one))
-    monkeypatch.setattr(O, "alive", lambda profile: lives)
+    if agent == "died":
+        station.fake.stop_children()
+    elif agent.startswith("stopped"):
+        assert S.reap_owned(station) == (["builder"], [])
     D.poll_goals(viewer)
     until = time.monotonic() + 10
     while viewer.dash.goals_busy and time.monotonic() < until:
