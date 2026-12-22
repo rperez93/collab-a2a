@@ -213,10 +213,17 @@ def _row(db: sqlite3.Connection, goal_id: str) -> sqlite3.Row:
 
 
 def _content(record: dict[str, Any]) -> dict[str, Any]:
-    """What a REVERSAL compares: the goal's own content. Not the request it
-    came from (review H11): putting back an earlier objective through a new
-    request is still putting it back."""
+    """The goal's own content, kept with each revision. Not the request it came
+    from (review H11): putting back an earlier objective through a new request
+    is still putting it back."""
     return {k: record[k] for k in CONTENT if k in record and k != "intake"}
+
+
+def _words(record: dict[str, Any]) -> dict[str, Any]:
+    """What a REVERSAL compares: what is to be done, and not who does it. With the holder in it, an earlier
+    objective put back after one change of hands was no reversal, so two agents could flip it for ever;
+    and a goal given back to a former holder, its words untouched, was one."""
+    return {k: v for k, v in _content(record).items() if k != "target"}
 
 
 def _propose(db, *, subject: str, based_on: int, current: int, kind: str,
@@ -251,7 +258,7 @@ def _commit(db, goal_id: str, revision: int, state: str, record: dict[str, Any],
                (revision, state, json.dumps(record), author_id, now, *extra.values(), goal_id))
     db.execute("INSERT INTO goal_revisions (goal_id, revision, content, digest, op_id,"
                " author_id, created_at, seq) VALUES (?,?,?,?,?,?,?,?)",
-               (goal_id, revision, json.dumps(_content(record)), _digest(_content(record)),
+               (goal_id, revision, json.dumps(_content(record)), _digest(_words(record)),
                 op_id, author_id, now, last_seq(db)))
 
 
@@ -579,7 +586,7 @@ def apply(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float
                                               issuer_id, now))
         db.execute("INSERT INTO goal_revisions (goal_id, revision, content, digest, op_id,"
                    " author_id, created_at, seq) VALUES (?,?,?,?,?,?,?,?)",
-                   (goal_id, 1, json.dumps(_content(record)), _digest(_content(record)),
+                   (goal_id, 1, json.dumps(_content(record)), _digest(_words(record)),
                     op["op_id"], issuer_id, now, last_seq(db)))
         if assignee:
             _assign(db, goal_id, assignee, 1, now)
@@ -661,9 +668,6 @@ def apply(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float
         stays = not wanted or (held is not None and held["state"] == "active"
                                and held["assignee_id"] == wanted)
         past: dict[str, Any] = {}
-
-        def words(content: dict[str, Any]) -> dict[str, Any]:
-            return {k: v for k, v in _content(content).items() if k != "target"}
         if stays and "intake" not in op:
             # A REVISION CHANGES SOMETHING: what the goal says, who holds it,
             # where it goes, the evidence on its record, or the request it
@@ -677,30 +681,26 @@ def apply(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float
             was, target = record.get("target") or {}, op.get("target") or {}
             elsewhere = any(k in target and target[k] != was.get(k)
                             for k in ("thread", "generation", "machine"))
-            if not elsewhere and words(new) == words(record) and not (body.get("evidence") or []):
+            if not elsewhere and _words(new) == _words(record) and not (body.get("evidence") or []):
                 if wanted:
                     raise Refused(409, "already_holder",
                                   f"{goal_id} is already held by {wanted}, and this changes nothing else")
                 raise Refused(409, "nothing_changed", f"this would leave {goal_id} as it is")
-        digest = _digest(_content(new))
+        # A REVISION THAT LEAVES THE WORDS ALONE puts nothing back: the goal is given on, to whoever it is.
         # ONE INDEXED LOOKUP, not every earlier revision re-read and re-hashed
         # (review G4: 8.9 ms a revise at 1,000 revisions). The digest is
         # stored with each revision when it is written.
-        restores = db.execute(
-            "SELECT 1 FROM goal_revisions WHERE goal_id=? AND revision<? AND digest=? LIMIT 1",
-            (goal_id, current, digest)).fetchone() is not None
+        # Under both digests: a revision written by an earlier build has the one with its holder in it.
+        restores = _words(new) != _words(record) and db.execute(
+            "SELECT 1 FROM goal_revisions WHERE goal_id=? AND revision<? AND digest IN (?,?) LIMIT 1",
+            (goal_id, current, _digest(_words(new)), _digest(_content(new)))).fetchone() is not None
         # NEW evidence only (review G5): an item any earlier revision of this
         # goal already cited has been weighed, and cannot excuse a second flip.
         cited = [e["id"] for e in body.get("evidence") or []]
         fresh = [eid for eid in cited if not db.execute(
             "SELECT 1 FROM goal_evidence WHERE goal_id=? AND evidence_id=?",
             (goal_id, eid)).fetchone()]
-        # GIVING IT BACK is not putting an earlier version back: from bob to cal and to bob again, the third
-        # revision reads as the first one did, and was a dispute – which `collab goal give` can bring no
-        # evidence to. Each such change needs its holder's release, so nobody flips it alone; and only the
-        # holder is excused: with an earlier objective beside it, it is still a reversal.
-        only_the_holder = not stays and words(new) == words(record)
-        if restores and not fresh and not only_the_holder:
+        if restores and not fresh:
             # A REVERSAL WITHOUT NEW EVIDENCE: the third revision that puts
             # back what the second replaced. Committing it would let two
             # agents flip a goal between two versions for ever; a dispute

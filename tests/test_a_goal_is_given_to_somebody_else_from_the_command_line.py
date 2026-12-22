@@ -196,3 +196,18 @@ def test_a_goal_can_be_given_back_to_somebody_who_held_it_and_its_old_words_cann
     back = shared.op("ann", "goal.revise", {"goal_id": goal_id, "objective": was}, expected_revision=5,
                      target={"participant": shared.people["bob"].id})
     assert back["result"] == "dispute" and shared.seen(goal_id)["objective"] == "other words"
+
+
+def test_old_words_put_back_while_somebody_else_holds_the_goal_are_a_reversal_too(shared):
+    """The comparison took in who held it: after one change of hands two agents could flip the words for ever."""
+    goal_id = shared.goal("bob")
+    was = shared.seen(goal_id)["objective"]
+    shared.op("ann", "goal.revise", {"goal_id": goal_id, "objective": "other words"}, expected_revision=1)
+    shared.op("bob", "goal.release", {"goal_id": goal_id, "revision": 2})
+    assert shared.run("ann", "give", goal_id, "--to", "cal") == 0
+    assert shared.op("ann", "goal.revise", {"goal_id": goal_id, "objective": was}, expected_revision=3)["result"] == "dispute"
+    assert shared.op("ann", "goal.revise", {"goal_id": goal_id, "objective": "a third"}, expected_revision=3)["result"] == "committed"
+    # THE EVIDENCE A DISPUTE ASKS FOR still decides it.
+    back = shared.op("ann", "goal.revise", {"goal_id": goal_id, "objective": was, "evidence": [
+        {"id": "e9", "kind": "commit", "sha": "abc1234"}]}, expected_revision=4)
+    assert back["result"] == "committed"

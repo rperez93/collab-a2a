@@ -409,7 +409,7 @@ The review loop and the wording of questions are not the hub's.
 
 ### Decisions
 
-A revision that puts back an earlier version without new evidence opens a dispute. Its id is the `proposal_id` in the answer to that revision. One participant, the tie-breaker, decides it.
+A revision that puts back an earlier version without new evidence opens a dispute, whoever holds the goal now and held it then; one that only gives it to somebody else, a former holder included, does not. Its id is the `proposal_id` in the answer to that revision. One participant, the tie-breaker, decides it.
 
 **Who sees it.** `GET /ext/collab/v1/disputes` lists the open disputes the reader is a party to, opened, or is the one to decide at that moment (`yours: true`): the id and revision, the parties, who opened it (`opened_by`), the tie-breaker, and what it is `about`. For a goal that is the change kept aside and the goal as it stands; for a thread, the question and its options. Nobody else sees them, and a tie-breaker that has been replaced no longer does. There is no notice: a tie-breaker finds out by reading the list.
 
