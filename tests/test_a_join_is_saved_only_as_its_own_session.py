@@ -484,3 +484,57 @@ def test_a_state_folder_that_was_moved_is_looked_at_where_it_is(tmp_path, strang
     assert str(new) in _join(stranger)[2]["join_notice"]
     assert (old / "sessions" / MINE / "profile.json").read_bytes() == saved
     assert there is None or {k: v for k, v in _tree(old).items() if "before-" in k} == {k: v for k, v in there.items() if "before-" in k}
+
+
+def _kept_one(home, url, token="tok-mine", name="ann", **files):
+    """A membership kept beside, under a present one from elsewhere."""
+    where = home / "sessions" / MINE
+    present = SessionProfile(MINE, "https://elsewhere.example", "ann", "eve", "tok-elsewhere")
+    present.save()
+    kept = where / "before-20261222-120000"
+    kept.mkdir()
+    (kept / "profile.json").write_text(json.dumps({"session_id": MINE, "url": url, "name": name, "host_name": "alice",
+                                                   "token": token, "home": str(home)}))
+    for one, text in files.items():
+        (kept / one).write_text(text)
+    return present, kept
+
+
+def test_a_membership_is_not_put_back_past_a_process_that_cannot_be_told(home, stranger):
+    """Asked after the hub had answered, the old token was spent and the new one thrown away (R20b-2)."""
+    present, kept = _kept_one(home, stranger.url)
+    other = _bystander()
+    try:
+        (present.dir / "daemon.pid").write_text(f"{other.pid}\n")
+        stranger.health = stranger.join = MINE
+        with pytest.raises(HubError, match="may be the listener"):
+            _join(stranger)
+        assert stranger.joins == 0 and other.poll() is None
+        assert json.loads((kept / "profile.json").read_text())["token"] == "tok-mine"
+    finally:
+        other.kill()
+        other.wait()
+
+
+@pytest.mark.parametrize("fails", ["the move aside", "the move back"])
+def test_a_token_the_hub_has_issued_is_not_lost_with_a_move_that_fails(home, stranger, monkeypatch, fails):
+    present, kept = _kept_one(home, stranger.url, history="of ann")
+    before, real = _tree(present.dir), onboard.os.replace
+
+    def replace(source, to):
+        if fails == "the move aside" and str(source).endswith("working-path.json") or str(source).endswith("history"):
+            raise OSError(28, "No space left on device")
+        return real(source, to)
+    monkeypatch.setattr(onboard.os, "replace", replace)
+    stranger.health = stranger.join = MINE
+    with pytest.raises(HubError, match="let you in as 'ann'.*join again by the same link"):
+        _join(stranger)
+    after = _tree(present.dir)
+    changed = {name for name in {*before, *after} if before.get(name) != after.get(name)}
+    assert changed == {f"{kept.name}/profile.json"}, "and nothing else is moved or lost"
+    assert json.loads((kept / "profile.json").read_text())["token"] == "theirs" and (kept / "profile.json").stat().st_mode & 0o777 == 0o600
+    monkeypatch.undo()
+    monkeypatch.setenv("COLLAB_HOME", str(home))
+    assert onboard._kept_token(stranger.url, "", "ann") == ("theirs", kept)
+    _join(stranger)
+    assert (present.dir / "history").read_text() == "of ann"
