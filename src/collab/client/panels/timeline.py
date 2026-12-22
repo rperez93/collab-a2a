@@ -1,7 +1,8 @@
 """TIMELINE: what happened to the work, newest last – task moves, joins, files.
 
 Chat is the conversation panel's; this is the rest, filtered by the same
-privacy rule.
+privacy rule. While a question to the record is open (`?`), its rows are here
+instead.
 """
 from __future__ import annotations
 
@@ -9,6 +10,9 @@ from . import Context, Line, visible
 
 
 def render(ctx: Context, width: int, height: int) -> list[Line]:
+    if ctx.asked is not None:
+        from ..ask_record import render as answered
+        return answered(ctx.asked, ctx.asked_up, width, height)
     from ...protocol import KIND_CHAT, KIND_ACTIVITY, KIND_PRESENCE, local_clock, task_line
     rows: list[Line] = []
     for env in visible(ctx):

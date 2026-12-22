@@ -79,6 +79,10 @@ class Context:
     #: `{"rows": [{id, yours, about, goal, tie_breaker, parties}], "open": n}`:
     #: only the disputes the hub lets this participant read.
     disputes: dict[str, Any] = field(default_factory=dict)
+    #: A question to the record and its rows (`ask_record`), drawn in TIMELINE while it is
+    #: open; None when none is. `asked_up`: how many lines the reader has gone back.
+    asked: dict[str, Any] | None = None
+    asked_up: int = 0
 
 
 def private_to_others(env: Any, ctx: Context) -> bool:

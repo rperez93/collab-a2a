@@ -14,8 +14,9 @@ Keys (outside text entry): Tab / Shift-Tab cycle the focused panel; ``1``
 team, ``2`` conversation, ``3`` tasks, ``4`` timeline, ``5`` health; ``z``
 zooms the focused panel and back; ``b`` shows only blocked tasks; ↑/↓ pick a
 participant in the team panel; ``c`` goes to that agent's window through
-the station; ``p`` names the pause command; ``m`` writes; ``q``
-quits.
+the station; ``p`` names the pause command; ``m`` writes; ``?`` asks the
+session's record (client/ask_record.py), whose rows then take the body until
+Esc; ``q`` quits.
 """
 from __future__ import annotations
 
@@ -47,8 +48,8 @@ HEAD_ROWS = 3
 FOOT_ROWS = 1
 FOCUS_KEYS = {ord("1"): "team", ord("2"): "conversation", ord("3"): "tasks",
               ord("4"): "timeline", ord("5"): "health"}
-KEYS = "Tab panel · 1-5 focus · m message · : layout · ! feedback · b blocked · z zoom · c agent · q quit"
-KEYS_SHORT = "m msg · : layout · b blocked · z zoom · Tab panel · q quit"
+KEYS = "Tab panel · 1-5 focus · m message · ? ask · : layout · ! feedback · b blocked · z zoom · c agent · q quit"
+KEYS_SHORT = "m msg · ? ask · : layout · b blocked · z zoom · Tab panel · q quit"
 TONES = {"accent": "C_ACCENT", "dim": "C_DIM", "good": "C_GOOD", "bad": "C_BAD",
          "warn": "C_WARN", "text": "C_TEXT"}
 
@@ -75,11 +76,16 @@ class State:
         #: The `:` line while it is open (text), else None; and the layout
         #: commands behind it, made on first use (client/layout_commands.py).
         self.prompt: str | None = None
-        #: Which line is open: ":" for layout commands, "!" for feedback.
+        #: Which line is open: ":" for layout commands, "!" for feedback, "?" for a question.
         self.prompt_kind = ":"
         #: The event `!` marks: the newest visible one when the line opened.
         self.feedback_seq: int | None = None
         self.commands: Any = None
+        #: The question to the record that is open, with its rows; None when none is. Replaced
+        #: whole, so its identity stands for it in the frame key; `asked_up` scrolls it.
+        self.asked: dict[str, Any] | None = None
+        self.asked_up = 0
+        self.asking = False
         #: A layout applied but not (yet) saved: a session-only change, or
         #: the moment between redraw and write. Drawn in place of the stored one.
         self.override: layout.LayoutRecord | None = None
@@ -483,7 +489,8 @@ def context(tui, *, now: float | None = None) -> panels.Context:
         tick=frame_tick(time.monotonic(), 2, dash.started), reduced_motion=reduced,
         selected=dash.selected, scene_cache=dash.scene_cache, diagnostics=diag,
         station=dict(dash.station), intakes=dash.intakes, held_goals=dash.held_goals,
-        offers=dash.offers, reviews=dash.reviews, disputes=dash.disputes)
+        offers=dash.offers, reviews=dash.reviews, disputes=dash.disputes,
+        asked=dash.asked, asked_up=dash.asked_up)
 
 
 def frame(tui, width: int, height: int, *, now: float | None = None) -> list[tuple[int, int, str, str]]:
@@ -529,7 +536,11 @@ def frame(tui, width: int, height: int, *, now: float | None = None) -> list[tup
     dash.placed = layout.panels_in(current)
     if dash.focus not in dash.placed and dash.placed:
         dash.focus = dash.placed[0]
-    if dash.zoom and dash.focus in dash.placed:
+    if dash.asked is not None:
+        # THE WHOLE BODY, whatever the layout: TIMELINE is not in the default one, and an
+        # answer in a panel that is not there would be no answer.
+        placements = (layout.Placement("timeline", 0, 0, width, body_h),)
+    elif dash.zoom and dash.focus in dash.placed:
         placements = (layout.Placement(dash.focus, 0, 0, width, body_h),)
     else:
         placements = layout.arrange(current, width, body_h).placements
@@ -538,7 +549,7 @@ def frame(tui, width: int, height: int, *, now: float | None = None) -> list[tup
             continue
         name = place.panel
         heading = tasks_panel.title(ctx) if name == "tasks" else panels.TITLES.get(name, name.upper())
-        marker = "▶ " if name == dash.focus else "─ "
+        marker = "▶ " if name == dash.focus or dash.asked is not None else "─ "
         rule = clip(marker + heading + " ", place.width - 1)
         rule += "─" * max(place.width - 1 - len(rule), 0)
         cells.append((body_top + place.y, place.x, rule, "accent" if name == dash.focus else "dim"))
@@ -548,8 +559,12 @@ def frame(tui, width: int, height: int, *, now: float | None = None) -> list[tup
     if dash.prompt is not None and dash.prompt_kind == "!":
         foot = (f"!{dash.prompt}▏   feedback on seq {dash.feedback_seq}: "
                 "helpful|slow|incorrect|redundant|missed [note] · Esc cancels")
+    elif dash.prompt is not None and dash.prompt_kind == "?":
+        foot = f"?{dash.prompt}▏   a question to the session's record, no model · Esc cancels"
     elif dash.prompt is not None:
         foot = f":{dash.prompt}▏"
+    elif dash.asked is not None:
+        foot = dash.notice or "↑/↓ scroll · ? ask another · Esc back to the panels · q quit"
     else:
         foot = dash.notice or keys
     cells.append((height - 1, 0, clip(display_line(" " + foot), width - 1), "warn" if dash.notice else "dim"))
@@ -634,6 +649,7 @@ def _frame_key(tui, width: int, height: int, now: float | None) -> tuple:
             _Same(dash.disputes), _moving_key(getattr(model, "status", None), now),
             events[-1].seq if events else None, len(events),
             repr(load_config().get("dashboard_layout")), _Same(dash.override), dash.prompt, dash.prompt_kind,
+            _Same(dash.asked), dash.asked_up,
             model.state() if hasattr(model, "state") else "", int(now // 30),
             frame_tick(time.monotonic(), 2, dash.started) if scene else 0)
 
@@ -670,6 +686,9 @@ def handle_prompt(tui, key: int) -> None:
         text, dash.prompt = dash.prompt or "", None
         if text.strip() and dash.prompt_kind == "!":
             dash.notice = feedback(tui, text)
+        elif text.strip() and dash.prompt_kind == "?":
+            from . import ask_record
+            dash.notice = ask_record.ask(tui, text)
         elif text.strip():
             dash.notice = commands(dash).run(text)
     elif key in (8, 127, curses.KEY_BACKSPACE):
@@ -700,6 +719,13 @@ def handle(tui, key: int) -> bool:
         handle_prompt(tui, key)
         return True
     dash.notice = ""
+    if key == ord("?"):
+        dash.prompt, dash.prompt_kind = "", "?"
+        return True
+    if dash.asked is not None:
+        from . import ask_record
+        if ask_record.handle(dash, key):
+            return True
     if key == ord(":"):
         dash.prompt, dash.prompt_kind = "", ":"
         return True

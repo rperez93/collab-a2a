@@ -453,6 +453,65 @@ def test_an_hour_of_the_dashboards_work_grows_it_by_under_a_mebibyte(session8):
     assert after - before < 1.0, (before, after)
 
 
+ASKS = """
+import gc, sys, threading, time
+from types import SimpleNamespace
+from collab.client import ask_record, dashboard, light_http, tui
+def status(name): return next(int(l.split()[1]) for l in open('/proc/self/status') if l.startswith(name)) / 1024
+base, home = sys.argv[1:3]
+profile = SimpleNamespace(url=base, token='budget-token', session_id='s_test', name='ann', participant_id='', dir=home)
+light_http.get_json(profile, '/ext/collab/v1/rooms', maximum=65536)       # as its polls have, long since
+dash = dashboard.State()
+viewer = SimpleNamespace(dash=dash, model=SimpleNamespace(profile=profile))
+def ask(text):
+    assert ask_record.ask(viewer, text) == '', dash.notice
+    while dash.asking: time.sleep(.005)
+    return ask_record.render(dash.asked, 0, 118, 34)
+gc.collect(); before = status('VmRSS')
+began = time.process_time(); rows = ask('what is unfinished?'); took = time.process_time() - began
+gc.collect(); shown = status('VmRSS'); most = status('VmHWM')
+kept = len(dash.asked['lines']), any('stopped reading' in n for n in dash.asked['notes'])
+for _ in range(9): ask('what is unfinished?')
+ask_record.handle(dash, 27); gc.collect()
+print(before, most, shown, status('VmRSS'), took, kept[0], int(kept[1]), int('httpx' in sys.modules))
+"""
+
+
+def test_a_question_to_the_record_fits_in_what_the_dashboard_may_hold(live_server, monkeypatch, tmp_path):
+    """The dashboard has 45 MiB, and weighs some 35.3: a question may take what is left. It
+    reads ten pages of a record longer than that, the most it ever reads, and picks from
+    them. Measured in a bare process, 2026-12-22: from 29.1 MiB to 34.7 while it is shown
+    and 35.3 when ten have been asked and closed – kept by the allocator, not growing:
+    36.2 after ten, thirty and sixty in one run."""
+    from collab import orchestration_schema as schema
+    from collab.client.hub_client import HubClient
+    from collab.server import memory, policy
+    monkeypatch.setattr(policy, "INTAKE_REQUIRED_FOR_COMMITTED_GOALS", False)
+    store = live_server["store"]
+    store.set_policy("shared", set_by="test")
+    store.add_participant("budget", "budget-token", meta={"orchestration": 1})
+    with HubClient(live_server["base"], "budget-token") as hub:
+        hub.submit_op({"op_id": schema.new_op_id(), "kind": "goal.set", "session": "s_test",
+                       "body": {"objective": "an objective of a usual length " * 4}})
+    memory.catch_up(store)
+    with store._lock:
+        db = store._db
+        columns = [r[1] for r in db.execute("PRAGMA table_info(events)") if r[1] != "seq"]
+        source = db.execute(f"SELECT {','.join(columns)} FROM events WHERE seq IN (SELECT seq FROM timeline)").fetchall()
+        top = db.execute("SELECT MAX(seq) FROM events").fetchone()[0]
+        db.executemany(f"INSERT INTO events (seq,{','.join(columns)}) VALUES ({','.join('?' * (len(columns) + 1))})",
+                       [(top + 1 + n, *source[n % len(source)]) for n in range(8_000)])
+        db.commit()
+    memory.catch_up(store)
+    done = subprocess.run([sys.executable, "-c", ASKS, live_server["base"], str(tmp_path)], capture_output=True, text=True, timeout=120)
+    assert done.returncode == 0, done.stderr
+    before, most, shown, after, took, lines, stopped, httpx = (float(x) for x in done.stdout.split())
+    print(f"\na question: {before:.1f} MiB before, {most:.1f} at most, {shown:.1f} while it is shown, {after:.1f} after ten; "
+          f"{took:.2f} s CPU, {lines:.0f} lines kept")
+    assert stopped and lines > 50 and not httpx, "not the longest there is: the case tests less"
+    assert max(most, after) - before < 45 - 35.3, (before, most, shown, after)
+
+
 def test_a_timeline_row_costs_about_300_bytes(client, session, team, story, tmp_path):  # noqa: F811
     """Plan: a timeline of about 300 B a row. The decisions of one real story
     (goals set, revised and disputed, a handoff, a pause), repeated to 20,000

@@ -111,16 +111,17 @@ def mark_visit(profile: Any, seq: int) -> None:
 
 # --- reading -------------------------------------------------------------------
 
-def read_rows(hub, *, after: int = 0) -> dict[str, Any]:
+def read_rows(hub, *, after: int = 0, pages: int | None = None) -> dict[str, Any]:
     """Every timeline row this reader may read after `after`, within the bounds.
     `{rows, names, complete_to_seq, full, stopped_at}` — `stopped_at` is the
-    last seq read when a bound stopped the read early, else None."""
+    last seq read when a bound stopped the read early, else None. `pages`: fewer
+    than `MAX_PAGES`, for a reader that cannot hold so many."""
     began = time.monotonic()
     rows: list[dict[str, Any]] = []
     names: dict[str, str] = {}
     cursor, complete, full, stopped = after, after, False, None
     strange = 0
-    for _ in range(MAX_PAGES):
+    for _ in range(MAX_PAGES if pages is None else pages):
         page = hub.memory_timeline(after=cursor, limit=PAGE)
         for r in page.get("rows") or [] if isinstance(page.get("rows"), list) else []:
             if _understood(r):
@@ -255,6 +256,22 @@ def answer(question: str, read: dict[str, Any], goal: str | None = None) -> dict
             "full": read["full"], "stopped_at": read["stopped_at"]}
 
 
+def notes(read: dict[str, Any], found: dict[str, Any]) -> list[str]:
+    """What an answer has to say about itself: what it left out and how far it read."""
+    said = []
+    if found["left_out"]:
+        said.append(f"  … {found['left_out']} earlier row(s) left out to keep the answer short")
+    if read["not_understood"]:
+        said.append(f"  {read['not_understood']} row(s) not understood, left out")
+    if found["stopped_at"] is not None:
+        said.append(f"stopped reading at seq {found['stopped_at']}: the record is longer than one "
+                    "question reads")
+    if found["full"]:
+        said.append(f"the record ends at seq {found['complete_to_seq']}: the timeline is full")
+    said.append(f"Coverage through seq {found['complete_to_seq']} for events available to you; {CANNOT}.")
+    return said
+
+
 def a_person() -> bool:
     """Is this typed by a person at a terminal, and not run by a coding agent?
 
@@ -323,15 +340,6 @@ def run(args: Any, profile: Any) -> int:
         print(dim(f"  {scrub(why_not)}"))
     for said in found["lines"] or ["nothing in the record answers that"]:
         print(f"  {said}")
-    if found["left_out"]:
-        print(dim(f"  … {found['left_out']} earlier row(s) left out to keep the answer short"))
-    if read["not_understood"]:
-        print(dim(f"  {read['not_understood']} row(s) not understood, left out"))
-    if found["stopped_at"] is not None:
-        print(dim(f"stopped reading at seq {found['stopped_at']}: the record is longer than one "
-                  "question reads"))
-    if found["full"]:
-        print(dim(f"the record ends at seq {found['complete_to_seq']}: the timeline is full"))
-    print(dim(f"Coverage through seq {found['complete_to_seq']} for events available to you; "
-              f"{CANNOT}."))
+    for said in notes(read, found):
+        print(dim(said))
     return 0
