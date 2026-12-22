@@ -3,8 +3,8 @@
 The text and its Enter went in one `send-keys`, so the program read both at once and took them for a paste. A pause
 between them left it so for an agent that did not read for longer than the pause. Every test there was checked the
 arguments tmux was given, which were as intended. HERE A PROGRAM READS THEM in a real tmux, by the rule the real CLI
-showed (2.1.355, 2026-12-22): an Enter that arrives together with a long text is text. It draws a prompt box as
-that CLI does – the line wrapped in it, the cursor at the line's end – and what it was given above.
+showed (2.1.355, 2026-12-22): an Enter that arrives together with a long text is text. It draws a prompt as
+that CLI does – between two rules, the line wrapped, the cursor at its end – and what it was given above.
 """
 from __future__ import annotations
 
@@ -24,7 +24,8 @@ WAKE_LINE = ("collab: messages arrived — read /home/user/.local/state/collab/r
              "prompt-7.txt at the next safe task boundary")
 
 #: argv: the log, and how it behaves. `deaf`: once there is something to read, it does not read for half a
-#: second. `blind`: it draws nothing of what it is given, and nothing else. `hides`: it shows how much it was given, as
+#: second. `asks`: a question is open; `asks-later`: one opens as the line arrives. `shell`: the box runs what it is given.
+#: `other`: another agent's prompt. `blind`: it draws nothing of what it is given, and nothing else. `hides`: it shows how much it was given, as
 #: «[Pasted text]», and not what. `loses`: the first Enter after a text is not heard.
 PROMPT = r'''
 import json, os, select, sys, time, tty, unicodedata
@@ -33,16 +34,20 @@ tty.setraw(0)
 held, given, lost = "", [], False
 def draw():
     wide, _ = os.get_terminal_size()
+    if "other" in how:
+        sys.stdout.write(f"\x1b[H\x1b[2J> {held[-60:]}\r\n  ready\x1b[1;{3 + len(held[-60:])}H"); sys.stdout.flush(); return
+    if "asks" in how or "asks-later" in how and held:
+        sys.stdout.write("\x1b[H\x1b[2J Do you want to proceed?\r\n   1. Yes\r\n \u276f 2. Yes, and always\r\n   3. No\r\n ready \u00b7 esc to cancel\x1b[2;2H"); sys.stdout.flush(); return
     rows, row, taken = [], "", 0
     for c in "" if "blind" in how else f"[Pasted text, {len(held)}]" if "hides" in how and held else held:
         w = 2 if unicodedata.east_asian_width(c) in "WF" else 1
-        if taken + w > wide - 6:
+        if taken + w > wide - 3:
             rows, row, taken = [*rows, (row, taken)], "", 0
         row, taken = row + c, taken + w
     rows.append((row, taken))
-    out = ["\x1b[H\x1b[2J", *(f"> {g[-60:]}\r\n" for g in given[-3:]), "\u256d" + "\u2500" * (wide - 2) + "\u256e\r\n"]
-    out += [f"\u2502 {'>' if n == 0 else ' '} {r}{' ' * (wide - 6 - t)} \u2502\r\n" for n, (r, t) in enumerate(rows)]
-    out += ["\u2570" + "\u2500" * (wide - 2) + "\u256f\r\n  ready", f"\x1b[{len(given[-3:]) + 1 + len(rows)};{5 + rows[-1][1]}H"]
+    out = ["\x1b[H\x1b[2J", *(f"> {g[-30:]}\r\n" for g in given[-3:]), "\u2500" * wide + "\r\n"]
+    out += [f"{('!' if 'shell' in how else '\u276f') + chr(160) if n == 0 else '  '}{r}\r\n" for n, (r, _) in enumerate(rows)]
+    out += ["\u2500" * wide + "\r\n  ready", f"\x1b[{len(given[-3:]) + 1 + len(rows)};{3 + rows[-1][1]}H"]
     sys.stdout.write("".join(out)); sys.stdout.flush()
 draw()
 while True:
@@ -144,9 +149,60 @@ def test_the_same_line_again_is_seen_by_itself_and_not_by_the_last_ones_trace(pa
 
 
 @needs_tmux
-def test_an_agent_that_does_not_show_the_line_as_typed_gets_its_enter_as_it_always_did(pane, monkeypatch):
-    """Other agents are typed to than the one this was measured with. Held back for all that do not show the line,
-    each wake would have left one more line in the prompt of an agent that was reached before."""
+@pytest.mark.parametrize("how", ["asks", "shell"])
+def test_nothing_is_typed_while_a_question_is_open(pane, how):
+    """The line was typed at a permission question of the real CLI, «Yes, and always allow» marked; its Enter, by itself,
+    ran the command and allowed it for good."""
+    pane(how)
+    assert wake.send_keys("a", WAKE_LINE)[0] == wake.TRY_AGAIN
+    assert pane.held(0.5) == [] and pane.submitted(0) == []
+
+
+@needs_tmux
+def test_a_question_that_opens_behind_the_line_gets_no_enter(pane, monkeypatch):
+    monkeypatch.setattr(wake, "SEEN_WITHIN", 0.6)
+    pane("asks-later")
+    code, said = wake.send_keys("a", WAKE_LINE)
+    assert code == 1 and "a question opened" in said
+    assert pane.held() == [WAKE_LINE] and pane.submitted(0.5) == []
+
+
+@needs_tmux
+def test_another_agents_pane_is_typed_into_in_one_call_as_it_always_was(pane, monkeypatch):
+    pane("other")
+    calls, real = [], wake._tmux
+    monkeypatch.setattr(wake, "_tmux", lambda args, runner=None: calls.append(args) or real(args))
+    assert wake.send_keys("a", "/compact")[0] == 0
+    assert pane.submitted() == ["/compact"] and [c for c in calls if c[0] == "send-keys"] == [["send-keys", "-t", "a", "--", "/compact", "Enter"]]
+
+
+#: As the real CLI drew them (2.1.355), the cursor's row marked «@».
+SCREENS = {
+    "at rest": (wake.READY, "text\n\n{rule}\n@\u276f\xa0\n{rule}\n  manual mode on"),
+    "a draft in three rows": (wake.READY, "{rule}\n\u276f\xa0one\n@  two\n  three\n{rule}\n  manual mode on"),
+    "a list of commands over it": (wake.READY, "    /branch   Create\n{rule}\n@\u276f\xa0/\n{rule}\n  manual mode on"),
+    "the words of a question in what was said": (wake.READY, "\u276f esc to cancel\n{rule}\n@\u276f\xa0\n{rule}\n  esc to interrupt"),
+    "a shell's line": (wake.ASKING, "{rule}\n@!\xa0\n{rule}\n  ! for shell mode"),
+    "a permission": (wake.ASKING, "{rule}\n Bash command\n Do you want to proceed?\n \u276f 1. Yes\n@   2. Yes, and always allow\n   4. No\n tab to amend \u00b7 esc to cancel"),
+    "a folder to trust": (wake.ASKING, "{rule}\n \u276f No, exit\n@   Yes, I trust this folder\n enter to confirm \u00b7 esc to cancel"),
+    "the dialog of a goal": (wake.ASKING, "{over}\n  Goal\n  No goal set\n@  esc to close"),
+    "a question with a field": (wake.ASKING, "{rule}\nWhich?\n  1. red\n@\u276f 4. Type something\n{rule}\n  5. Chat\n\u2191/\u2193 to navigate \u00b7 enter to submit \u00b7 esc to cancel"),
+    "another agent at work": (wake.UNKNOWN, "\u280f Thinking (esc to cancel, 3s)\n@> \n"),
+    "a shell": (wake.UNKNOWN, "~/work\n@\u276f "),
+    "nothing": (wake.UNKNOWN, "@")}
+
+
+@pytest.mark.parametrize("name", SCREENS)
+def test_what_a_pane_shows_is_told_by_its_shape(name):
+    shows, drawn = SCREENS[name]
+    rows = drawn.format(rule="\u2500" * 60, over="\u2594" * 60).split("\n")
+    row = next(n for n, r in enumerate(rows) if r.startswith("@"))
+    assert wake._shown([r.removeprefix("@") for r in rows], row) == shows
+
+
+@needs_tmux
+def test_an_agent_that_does_not_show_the_line_as_typed_gets_its_enter_all_the_same(pane, monkeypatch):
+    """A line of 800 characters and more stands in Claude Code's prompt as «[Pasted text]»."""
     monkeypatch.setattr(wake, "SEEN_WITHIN", 0.6)
     pane("hides")
     for _ in range(2):

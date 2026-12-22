@@ -509,11 +509,37 @@ LOOK_EVERY = 0.05
 #: on screen where its beginning may not be.
 TAIL = 24
 
+#: What `_shown` can say of a pane.
+READY, ASKING, UNKNOWN = "ready", "asking", "unknown"
+
+_RULE = re.compile("\u2500{10}")
+_ASKS = re.compile(r"\b(?:esc to (?:cancel|close)|enter to (?:confirm|submit))\b", re.I)
+_CHOICE = re.compile("^ *\u276f|^\u2594{10}")
+
+
+def _shown(rows: list[str], row: int) -> str:
+    """Claude Code's prompt, ready to be typed into; a question of its, open; or neither, as for every other program.
+
+    THE PROMPT is a rule across the pane, «\u276f» in the first column under it, rows indented by two, and a rule
+    again, with the cursor in one of its rows: so at rest, at work, with a draft in it and in a narrow pane (2.1.355).
+    No question looks so: a permission, a list, a folder to trust, the dialog of `/goal`. Those have a hint at their
+    foot that names a key, under a choice marked «\u276f» or a line of «\u2594».
+
+    THE SAME BOX WITH ANOTHER MARK is no prompt: «!» there means that what is typed is run by a shell.
+    """
+    top = row
+    while 0 < top < len(rows) and rows[top].startswith("  "):
+        top -= 1
+    if (0 < top < len(rows) and _RULE.match(rows[top - 1]) and rows[top][1:2] in ("\xa0", " ")
+            and any(_RULE.match(r) for r in rows[row + 1:])):
+        return READY if rows[top][0] == "\u276f" else ASKING
+    foot = [r for r in rows if r.strip()]
+    return ASKING if any(map(_ASKS.search, foot[-4:])) and any(map(_CHOICE.match, foot)) else UNKNOWN
+
 
 def _bare(text: str) -> str:
-    """Without what a prompt box puts between two halves of a line it wraps:
-    blanks, line ends and the characters boxes are drawn with."""
-    return "".join(c for c in text if not c.isspace() and not "\u2500" <= c <= "\u259f")
+    """Without what a prompt puts between two halves of a line it wraps: blanks and line ends."""
+    return "".join(text.split())
 
 
 @dataclass(frozen=True)
@@ -523,7 +549,7 @@ class _Look:
     before: str                 # all that stands before the cursor, `_bare`
     everything: str             # the whole pane, `_bare`
     at: tuple[int, int]         # the cursor: column, row
-    empty: bool                 # nothing before it in its own row
+    shows: str                  # `_shown`
 
 
 def _look(target: str, runner=None) -> _Look | None:
@@ -538,13 +564,13 @@ def _look(target: str, runner=None) -> _Look | None:
     rows = screen.split("\n")
     here, taken = "", 0
     for c in rows[row] if row < len(rows) else "":
-        # COLUMNS AS tmux COUNTS THEM. `columns.width` calls «❯» two, for screens
+        # COLUMNS AS tmux COUNTS THEM. `columns.width` calls «\u276f» two, for screens
         # that draw it so, and would cut the last character off every line.
         taken += 0 if unicodedata.combining(c) else 2 if unicodedata.east_asian_width(c) in "WF" else 1
         if taken > column:
             break
         here += c
-    return _Look(_bare("".join(rows[:row]) + here), _bare(screen), (column, row), not _bare(here))
+    return _Look(_bare("".join(rows[:row]) + here), _bare(screen), (column, row), _shown(rows, row))
 
 
 def _until(ready: Callable[[], Any], seconds: float) -> Any:
@@ -555,7 +581,7 @@ def _until(ready: Callable[[], Any], seconds: float) -> Any:
 
 
 def send_keys(target: str, line: str, *, runner=None) -> tuple[int, str]:
-    """Type one line into a pane and submit it. WHAT IS IN THE PANE IS NOT CHECKED HERE.
+    """Type one line into a pane and submit it. WHICH PROGRAM IS IN IT IS NOT CHECKED HERE.
 
     Split out of `deliver_to_tmux` when a second caller appeared — compacting
     an agent's context types a slash command into the same pane — so that the
@@ -565,68 +591,70 @@ def send_keys(target: str, line: str, *, runner=None) -> tuple[int, str]:
     that sometimes checks and sometimes does not is worse than one that never
     claims to.
 
-    ENTER BY ITSELF, AND ONLY ONCE THE LINE IS SEEN. Read together with its
-    Enter, a text of 64 characters or more is a paste to Claude Code (2.1.355):
-    the Enter became part of it, the line stayed in the prompt, and it was
-    recorded as delivered. A line that is on the screen has been read.
+    WHAT THE PANE SHOWS decides how it is typed (`_shown`). All of it was
+    measured with Claude Code 2.1.355:
 
-    0 ONLY FOR A LINE THAT LEFT THE PROMPT, where the prompt can be told: the
-    line stood at the cursor, and no longer does. An agent that keeps its cursor
-    elsewhere shows only that the line was drawn, and then Enter is trusted.
-    (A person who types right behind the line in those two seconds moves the
-    cursor too: were the Enter lost as well, this would say 0 all the same.)
+    * ITS PROMPT: the line, and Enter by itself once the line is seen there.
+      Read together with its Enter, a text of 64 characters or more is a paste:
+      the Enter became part of it, the line stayed in the prompt, and it was
+      recorded as delivered. A line that is on the screen has been read.
+    * A QUESTION OF ITS: nothing, and «not now». An Enter of its own answers what
+      stands marked there. One was sent, with the mark on «Yes, and always allow»:
+      the command ran and was allowed for good.
+    * ANYTHING ELSE, another agent's prompt first of all: the line and its Enter in
+      one call, as it always was. That never answered a question here, being a
+      paste; what it does in other agents was not measured.
 
-    NOT EVERY AGENT SHOWS A LINE AS IT WAS TYPED: a long one can stand there as
-    «[Pasted text]», or scrolled in a box of one row. So past the limit it is the
-    PANE THAT CHANGED that counts: whoever drew something since has read its
-    keys, and gets its Enter as it always did. Held back is only the Enter for a
-    pane in which nothing at all moved: a program that does not read.
-
-    THAT LINE IS NOT TAKEN AWAY: keys sent to clear it would wait unread behind
+    LOOKED AT AGAIN BEFORE THE ENTER, since a question can open in between. A line
+    not submitted is NOT TAKEN AWAY: keys sent to clear it would wait unread behind
     it, and could clear what a person typed instead. The same line again (a
     compaction) finds it at the cursor and only gives it its Enter; another one is
-    typed behind it, and both go in as one message.
+    typed behind it, and both go in as one message. And NO SECOND ENTER, whatever
+    is seen after the first.
 
-    AND NO SECOND ENTER, whatever is seen after the first: it could answer a
-    question that the agent has come to since.
+    0 for a line in the prompt says that it left it. (A person who types right
+    behind it in those two seconds moves the cursor too: were the Enter lost as
+    well, this would say 0 all the same.)
     """
     was = _look(target, runner)
     if was is None:
         return NOT_SENT, "nothing typed: the pane cannot be seen"
+    if was.shows == ASKING:
+        return TRY_AGAIN, f"nothing typed: a question is open in {target}, or it takes a shell's command"
+    # A «;» AT THE END IS tmux'S, not the line's, unless it is escaped.
+    text = line[:-1] + "\\;" if line.endswith(";") else line
+    if was.shows == UNKNOWN:
+        code, said = _tmux(["send-keys", "-t", target, "--", text, "Enter"], runner)
+        return (1, f"send-keys failed — {said}") if code != 0 else (0, f"typed into {target}")
     whole = _bare(line)
     looked_for = whole[-TAIL:]
-    if was.before.endswith(looked_for):
-        # ANOTHER LINE WITH THE SAME END stands there: ours is seen when it follows that.
-        looked_for = was.before[-8:] + whole
-
-    def at_the_cursor(look: _Look | None) -> bool:
-        return look is not None and look.before.endswith(looked_for)
-
-    def seen() -> _Look | None:
-        now = _look(target, runner)
-        drawn = now is not None and (at_the_cursor(now)
-                                     or now.everything.count(looked_for) > was.everything.count(looked_for))
-        return now if drawn else None
     if was.before.endswith(whole):
-        looked_for, found = whole[-TAIL:], was
+        found = was
     else:
-        # A «;» AT THE END IS tmux'S, not the line's, unless it is escaped.
-        text = line[:-1] + "\\;" if line.endswith(";") else line
+        if was.before.endswith(looked_for):
+            # ANOTHER LINE WITH THE SAME END stands there: ours is seen when it follows that.
+            looked_for = was.before[-8:] + whole
+
+        def seen() -> _Look | None:
+            now = _look(target, runner)
+            return now if now is not None and now.before.endswith(looked_for) else None
         code, said = _tmux(["send-keys", "-t", target, "-l", "--", text], runner)
         if code != 0:
             return 1, f"send-keys failed — {said}"
         found = _until(seen, SEEN_WITHIN) or _look(target, runner)
+        # NOT SHOWN AS TYPED: a long line stands there as «[Pasted text]». What counts then is that the prompt changed.
         if found is None or (found.everything, found.at) == (was.everything, was.at):
             return 1, f"typed and not seen in {SEEN_WITHIN:g} s: not submitted"
-
-    def gone() -> bool:
-        now = _look(target, runner)
-        # A PROGRAM WITH NO PROMPT OF ITS OWN leaves the line above an empty row.
-        return not at_the_cursor(now) or (now.empty and now.at != found.at)
+    if found.shows != READY:
+        return 1, "typed and not submitted: a question opened before its Enter"
     code, said = _tmux(["send-keys", "-t", target, "Enter"], runner)
     if code != 0:
         return 1, f"typed and not submitted: send-keys failed for Enter — {said}"
-    if not at_the_cursor(found) or _until(gone, GONE_WITHIN):
+
+    def gone() -> bool:
+        now = _look(target, runner)
+        return now is None or not now.before.endswith(looked_for)
+    if _until(gone, GONE_WITHIN):
         return 0, f"typed into {target}"
     return 1, "typed, and still in the prompt after its Enter: not known to be submitted"
 

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 
 class DrawnPane:
-    """A prompt that draws what it is typed at once, and is empty after an Enter; `keeps`: and never is."""
+    """Claude Code's prompt, drawing what it is typed at once, and empty after an Enter; `keeps`: and never is."""
 
     def __init__(self, keeps=False):
         self.box, self.keeps = "", keeps
@@ -15,4 +15,5 @@ class DrawnPane:
                 self.box += argv[-1]
             elif not self.keeps:
                 self.box = ""
-        return f"{2 + len(self.box)} 1\nabove\n> {self.box}" if "capture-pane" in argv else None
+        rule = "\u2500" * 40
+        return f"{2 + len(self.box)} 1\n{rule}\n\u276f\xa0{self.box}\n{rule}" if "capture-pane" in argv else None
