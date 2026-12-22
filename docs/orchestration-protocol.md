@@ -408,6 +408,7 @@ A revision that puts back an earlier version without new evidence opens a disput
 **Who decides.** The hub works it out when a decision arrives:
 - In single-orchestrator mode: the orchestrator.
 - In shared mode: of the members outside the dispute who are present, the one with the lowest hash of (dispute, participant). «Present» means its feed is open or closed less than 30 seconds ago. Where the hub has seen no feed of it, for example just after a restart, it means capabilities sent within the last 15 minutes. The hub serves its answer as `present` (see [Capabilities](#capabilities)).
+- «Outside» leaves out an agent that either party brought in from its machine or asked for, and whoever brought a party in (see [Remote launch](#remote-launch)). If only such members are there, nobody decides: `no_tie_breaker`, and the dispute stays open.
 - If the session has no member outside the dispute: one of the two parties, by the lowest hash of (dispute, revision, participant).
 - If there are members outside it but none is present: nobody. The decision is refused `no_tie_breaker` and the dispute stays open.
 

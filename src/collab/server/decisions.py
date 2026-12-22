@@ -11,6 +11,11 @@ WHO DECIDES, computed inside the commit (`tie_breaker`):
 * shared mode: among members that read operations, are OUTSIDE the dispute and
   are PRESENT, the lowest hash of (dispute, participant). Local and remote are
   equal;
+* OUTSIDE is outside both parties' own machines too (S2.6): an agent that one
+  of them brought in, or asked for, is no somebody else (`collab.parties`).
+  With only such ones there, NOBODY decides and the dispute stays open: a
+  party would otherwise win by the agents it brings in, and the election below
+  would be won by bringing in one;
 * no member outside the dispute at all: one of the two parties, by the lowest
   hash of (dispute, revision, participant) — «the eligible peer elected for
   this revision». Presence does not count here: if it did, a party could win
@@ -207,8 +212,16 @@ def tie_breaker(db: sqlite3.Connection, dispute: str, found: dict[str, Any], pol
     members = {pid: seat for pid, seat in
                (seats(db, now, presence) if roster is None else roster).items()
                if seat.reads and (able is None or pid in able)}
-    neutral = [pid for pid in members if pid not in found["parties"]]
-    if not neutral:
+    others = [pid for pid in members if pid not in found["parties"]]
+    if others:
+        from ..parties import apart, standing
+        from .launch_invites import marks
+        # From the record and not the roster: a party that has left has no seat.
+        launched = marks(db)
+        sides = [(pid, standing(launched, pid)) for pid in found["parties"]]
+        neutral = [pid for pid in others
+                   if all(apart(pid, standing(launched, pid), side, its) for side, its in sides)]
+    else:
         return lowest((pid for pid in members if pid in found["parties"]),
                       dispute, found["revision"])
     present = [pid for pid in neutral if members[pid].present]
@@ -264,7 +277,9 @@ def apply(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float
     choice = tie_breaker(db, dispute, found, policy, now, presence)
     if choice is None:
         raise Refused(409, "no_tie_breaker",
-                      f"nobody who may decide {dispute} is here; it stays open")
+                      f"nobody independent of both sides is here to decide {dispute}; it stays open"
+                      if policy.mode != "single" else
+                      f"the orchestrator, who decides {dispute}, cannot read it; it stays open")
     verdict = allowed(OPERATION_ACTIONS[op["kind"]], Actor(issuer_id), policy,
                       {"selected_id": choice})
     if not verdict:

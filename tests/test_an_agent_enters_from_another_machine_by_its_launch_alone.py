@@ -15,6 +15,7 @@ import pytest
 from collab import orchestration_schema as schema, parties
 from collab.server import launch_invites as L
 from collab.server.policy import DEFAULT_SESSION_POLICY, validate_layer
+from test_a_private_rooms_work_is_reviewed_and_decided_among_its_members import world as private_room  # noqa: F401
 from test_an_operation_repeated_is_one_operation import _code, _headers, _join, _post
 
 V1 = "/ext/collab/v1"
@@ -372,6 +373,52 @@ def test_a_goal_is_not_verified_by_the_agent_its_holder_brought_in(session_):
     verify = {"goal_id": goal, "revision": 1, "result": "verified"}
     assert _code(send("builder", "goal.verify", verify)) == "not_independent"
     assert send("dee", "goal.verify", verify).status_code == 200
+
+
+@pytest.mark.parametrize("sides, decides", [
+    (("cal", "ann"), None), (("cal", "dee"), "ann"), (("ann", "dee"), "cal"), (("builder", "dee"), "ann"),
+    (("builder", "ann"), None), (("cal", "gone"), "ann")])
+def test_a_tie_is_not_broken_by_the_agent_of_one_side(session_, sides, decides):
+    """cal's own agent was the third member present, and it was chosen for cal against ann (R12-2)."""
+    from collab.server import decisions
+    from collab.server.permissions import Policy
+    builder = session_.join(session_.invited(session_.launch(who="cal"))).json()
+    ids = {**{k: v["id"] for k, v in session_.people.items()}, "builder": builder["id"], "gone": "p_gone"}
+    here = {ids["cal"], ids["builder"], ids["ann"]}                 # dee and the host are away
+    with session_.store._lock:
+        chosen = [decisions.tie_breaker(session_.store._db, f"d{n}", {"parties": sorted(ids[s] for s in sides), "revision": 1},
+                                        Policy(mode="shared", revision=1), time.time(), presence=lambda p: p in here)
+                  for n in range(12)]
+    names = {v: k for k, v in ids.items()}
+    assert {names.get(c) for c in chosen} == ({"cal", "builder"} if sides == ("ann", "dee") else {decides})
+
+
+def test_in_a_private_room_the_agent_of_one_side_breaks_no_tie_either(private_room):
+    """There the choice is among the members who can read the debate from its beginning; dan can, and ann's machine
+    brought it in."""
+    room = private_room
+    with room.store._lock:
+        room.store._db.execute("INSERT INTO launched VALUES (?,'op_1',?,?,'m',0)", (room.ids["dan"], room.ids["ann"], room.ids["ann"]))
+        room.store._db.commit()
+    room.letin("dan")
+
+    def debate(thread):
+        room.say("ann", "one", thread=thread, room="secret")
+        seq = room.say("bob", "two", thread=thread, room="secret")
+        return room.send("bob", "dispute.open", room.dispute(thread=thread, seq=seq))["dispute"]
+
+    def chosen(dispute):
+        return next(d["tie_breaker"] for d in room.get("ann", "/disputes")["disputes"] if d["id"] == dispute)
+    first = debate("first")
+    record = {"revision": 1, "chosen": "friday", "rationale": "x"}
+    assert chosen(first) is None and not [d for d in room.get("dan", "/disputes")["disputes"]]
+    assert "nobody independent of both sides" in room.refused(409, "no_tie_breaker", "dan", "decision.record", {"dispute": first, **record})
+    room.letin("cal")                                       # independent, but not there when it began
+    assert chosen(first) is None
+    second = debate("second")
+    assert chosen(second) == room.ids["cal"]
+    room.refused(403, "not_selected", "dan", "decision.record", {"dispute": second, **record})
+    room.send("cal", "decision.record", {"dispute": second, **record})
 
 
 # -- a removal ---------------------------------------------------------------------------------
