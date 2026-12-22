@@ -540,6 +540,17 @@ KINDS: dict[str, Spec] = {
                                                  "not_known": many(choice("quota", "context", "account"), 3)},
                                                 ("generation", "why"))}, ("goal_id",)),
                         target="optional", revisioned=True),
+    # ONE OPERATION FOR ALL THE PARTS (D), so that a goal is cut into every part
+    # or into none, and of several splits of one revision at one moment one is
+    # taken. A part is an ordinary goal afterwards, with its own holder, checks
+    # and verification; `part` names it inside this list only. Sixteen a split
+    # (`server/goal_parts.py` also holds a goal to 64 over its life): one split
+    # of sixteen with 32 dependencies each, beside a thousand goals, measured
+    # 19 ms and 0.6 MiB at the hub.
+    "goal.split": Spec(_body({"goal_id": ident, "parts": many(record({
+        "part": ident, "objective": text(2000), "acceptance": many(text(300), 16), "after": many(ident, 32),
+        "to": ident, "subagents": flag}, ("part", "objective", "acceptance")), 16)}, ("goal_id", "parts")),
+                       revisioned=True),
     "goal.cancel": Spec(_body({"goal_id": ident, "reason": text(300)}, ("goal_id",)),
                         revisioned=True),
     "goal.ack": Spec(_body({"goal_id": ident, "revision": REVISION,
@@ -692,7 +703,7 @@ KINDS: dict[str, Spec] = {
 ENABLED: frozenset[str] = frozenset({"launch.request", "launch.status",
                                      "wake.request", "wake.status",
                                      # S2.3: versioned goals (server/goals.py).
-                                     "goal.set", "goal.revise", "goal.cancel",
+                                     "goal.set", "goal.revise", "goal.cancel", "goal.split",
                                      "goal.ack", "goal.progress", "goal.complete",
                                      "goal.verify",
                                      # S2.11: a goal changes hands only when
