@@ -402,3 +402,40 @@ def test_a_hub_that_is_away_is_asked_less_and_less(daemon, monkeypatch):
         daemon._account_later()
         waits.append(daemon._goals_account_at - clock[0])
     assert waits == [3, 6, 12, 24, 48, 60, 60, 60]
+
+
+@pytest.mark.parametrize("second", ["reads", "does not read", "will not move"])
+def test_a_second_damage_does_not_wipe_out_what_the_first_left_owing(
+        daemon, profile, monkeypatch, second):
+    """R8C-5: the first store's goals waiting for a hub that is away, the fresh
+    one is damaged in a page that leaves its goals readable. They were
+    reported, and the debt cleared: the first ones' too."""
+    from collab.client import operations
+    monkeypatch.setattr(operations, "_first_attempt", lambda *a: {"state": "queued"})
+    monkeypatch.setattr(goal_delivery, "provably_corrupt", lambda exc, path: True)
+    fault, outbox = sqlite3.DatabaseError("malformed"), operations.Outbox(profile.dir)
+
+    def owed():
+        import json
+        return json.loads(outbox.meta(d.Daemon.ACCOUNT_KEY) or "null")
+
+    box = _store(profile, ("g_1", "pending"))
+    box.path.write_bytes(b"this is not a database" * 100)
+    daemon._goal_seen = 5
+    daemon._set_aside_goal_store(fault)
+    first = daemon._goals_to_account
+    assert first[2] == 5 and owed() == list(first)
+
+    box = _store(profile, ("g_2", "pending"))
+    daemon._goal_seen = 9
+    if second == "does not read":
+        box.path.write_bytes(b"this is not a database" * 100)
+    elif second == "will not move":
+        def stuck(root):
+            raise PermissionError("no")
+        monkeypatch.setattr(goal_delivery, "set_aside", stuck)
+    daemon._set_aside_goal_store(fault)
+    # Reaching to where the second was found takes in all that came before it.
+    assert daemon._goals_to_account[2] == (9 if second == "does not read" else 5)
+    assert owed() == list(daemon._goals_to_account)
+    assert outbox.figures()["queued"] == (1 if second == "reads" else 0)

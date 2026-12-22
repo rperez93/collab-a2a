@@ -1219,12 +1219,17 @@ class Daemon:
         damaged = "this machine's goal-delivery record was damaged and set aside{}; the goal will not " \
                   "be typed from it"
         upto = int(self._goal_seen or 0)
+        # AN EARLIER DAMAGE NOT YET PAID FOR (R8C-5): its goals are in neither of
+        # the stores since. What this one leaves owing covers them, reaching
+        # further; if it leaves nothing, they are still owed.
+        before = self._goals_to_account
+        owed = before if before is not None and before[0] == STORE_DAMAGED else None
         try:
             if path.exists() and provably_corrupt(exc, path):
                 self._keep_to_account((STORE_DAMAGED, damaged.format(""), upto))
                 aside = set_aside(self.profile.dir)
         except OSError as stuck:
-            self._keep_to_account(None)     # the store is where it was
+            self._keep_to_account(owed)     # the store is where it was
             exc = stuck                     # damaged, and it would not move: shut
         if aside is not None:
             name, held, readable = aside
@@ -1235,7 +1240,7 @@ class Daemon:
             # ONE BAD PAGE ENDS THE READ, and with it every goal the store held
             # went unreported (r4 C4). The inbox and the hub say which.
             # So they are asked about what the outbox did not take, too.
-            self._keep_to_account(None if readable and all(taken) else
+            self._keep_to_account(owed if readable and all(taken) else
                                   (STORE_DAMAGED, damaged.format(f" as {name}"), upto))
             told = (f"{sum(taken)} of {len(held)} held goal(s) reported stopped" if readable else
                     "the goals it held could not be read; the hub is asked which still wait")
