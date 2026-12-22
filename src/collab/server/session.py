@@ -153,6 +153,9 @@ class HubConfig:
     #: proxy, say – and that members were told (`collab standby serve`). The
     #: hub publishes it when it runs no tunnel. An older collab ignores the key.
     fixed_url: str = ""
+    #: This machine took the session over in a handoff (H6.3): its link names the
+    #: session (`join_line`). An older collab ignores the key.
+    taken_over: bool = False
     #: Optional pinned-certificate entrance; HTTP/tunnel routes remain usable
     #: when local TLS setup is unavailable. Written only by the serving hub.
     secure_port: int = 0
@@ -961,10 +964,10 @@ def _daemon_pid(cfg: HubConfig) -> Stamp:
 def join_line(cfg: HubConfig) -> str:
     """The single line a host hands to someone else."""
     base = cfg.public_url or cfg.local_url
-    if base == cfg.local_url:
+    if base == cfg.local_url and not cfg.taken_over:
         # Preserve the exact legacy local-only line, including its fragment.
         return f"collab join {base}#{cfg.invite}"
-    if base != cfg.local_url:
+    if base != cfg.local_url or cfg.taken_over:
         from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
         parsed = urlsplit(base)
         query = [(key, value) for key, value in parse_qsl(parsed.query)
@@ -972,7 +975,11 @@ def join_line(cfg: HubConfig) -> str:
         # Ordinary links keep their short legacy spelling. Routed public
         # paths carry only the expected session id for pre-credential health
         # checking; local destinations/certificates arrive after the join.
-        if parsed.path.rstrip("/").endswith("/s/" + cfg.session_id):
+        # AND A SESSION THAT WAS HANDED OVER, whose link goes to members too: by
+        # it 2.2.0 to 2.4.0 know their own session at an address they never saw,
+        # and come back as themselves. Without it the hub refused them their own
+        # name, and with another one their tasks and direct messages were not theirs.
+        if cfg.taken_over or parsed.path.rstrip("/").endswith("/s/" + cfg.session_id):
             query.append(("collab_session", cfg.session_id))
         base = urlunsplit((parsed.scheme, parsed.netloc, parsed.path,
                           urlencode(query), ""))

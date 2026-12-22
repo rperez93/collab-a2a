@@ -303,7 +303,7 @@ def _settle(profile: Any, doc: dict[str, Any]) -> None:
             # THE ADDRESS MEMBERS WERE TOLD, by the means it was served by.
             domain=str(serve.get("domain") or ""), domain_from="flag" if serve.get("domain") else "",
             tunnel_mode="own" if serve.get("domain") else "", no_tunnel=not serve.get("domain"),
-            fixed_url=str(serve.get("url") or ""))
+            fixed_url=str(serve.get("url") or ""), taken_over=True)
         cfg.save()
         # ON THE DISK BEFORE «settled» IS: a power cut that took this back and left
         # that would start the hub on whatever `hub.json` was here before.
