@@ -20,7 +20,7 @@ from typing import Any
 from urllib.parse import urlparse, urlunparse
 
 from .. import owner as ownership
-from ..config import SessionProfile, resolve_name, repo_for_home
+from ..config import SessionProfile, check_session_id, resolve_name, repo_for_home
 from ..protocol import DEFAULT_ROOM
 from . import context as ctx
 from . import exclusive
@@ -267,6 +267,13 @@ def _proof_elsewhere(client: HubClient, mine: dict[str, str]) -> str:
     return mine.get(named, "") if signed else ""
 
 
+def _is_id(session: Any) -> bool:
+    try:
+        return bool(check_session_id(session))
+    except ValueError:
+        return False
+
+
 def _who_answers(client: HubClient) -> tuple[str, bool]:
     """(the session this host says it serves, does that session's own host sign THIS address – all of
     `_proof_elsewhere`). The first is anybody's word."""
@@ -275,16 +282,11 @@ def _who_answers(client: HubClient) -> tuple[str, bool]:
     place = _place(getattr(client, "base_url", "") or "")
     client.check_host()
     proof = client._ask_host()
-    if place is None or proof.term is None or not _SESSION.fullmatch(proof.named):
+    if place is None or proof.term is None or not _is_id(proof.named):
         return proof.named, False
     known = host_term.known(session_dir(proof.named))
     at = proof.question.addresses(proof.said, proof.named, proof.term, known)
     return proof.named, any(_place(address) == place for address in at)
-
-
-#: What a session's id may be made of. It is a folder's name here, and in a join it is the host's word: `../..` would
-#: have put the profile anywhere this user can write.
-_SESSION = re.compile(r"[A-Za-z0-9_-]{1,80}")
 
 
 def _keep_what_is_saved(client: HubClient, session: str = "") -> None:
@@ -308,7 +310,7 @@ def _keep_what_is_saved(client: HubClient, session: str = "") -> None:
         if not saved or here is not None and any(_place(one) == here for p in saved for one in _recorded(p)):
             return                      # nothing to lose, or a place we know: what it answers is looked at all the same
         session, signed = _who_answers(client)
-    if not _SESSION.fullmatch(session):
+    if not _is_id(session):
         if asked:
             return
         raise HubError("the host named its session in a way that is no session's id; nothing was saved")

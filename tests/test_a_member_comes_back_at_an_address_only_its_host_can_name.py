@@ -218,6 +218,16 @@ def test_a_session_is_not_saved_where_its_hosts_word_leads(world, tmp_path, name
     assert tree() == before
 
 
+def test_every_path_made_of_a_sessions_id_asks_whether_it_is_one(world):
+    """The registry's record went outside its folder as the profile did."""
+    from collab import peers
+    from collab.config import session_dir
+    for make in (session_dir, peers._record_path, peers.withdraw, lambda sid: SessionProfile(sid, "https://x.test", "a", "b", "t").save()):
+        with pytest.raises(ValueError):
+            make("../x")
+    assert SessionProfile.load("../x") is None
+
+
 def test_a_session_that_moved_is_joined_again_under_another_name(world, monkeypatch):
     """Its host signs the new address. One that cannot is refused before anything is joined, and is a person's to allow."""
     link = f"{world.hub}/#{world.invite}"

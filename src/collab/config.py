@@ -2990,8 +2990,17 @@ def sessions_dir(cwd: Path | None = None) -> Path:
     return collab_home(cwd) / "sessions"
 
 
+def check_session_id(session_id: Any) -> str:
+    """A session's id that may name a folder or a file, or ValueError. IN A JOIN IT IS THE HOST'S WORD: a hub that
+    answered `../../elsewhere` had a member's profile written there, anywhere this user can write. Every path made of
+    one asks here (the station's own check is narrower, for its socket's name)."""
+    if not isinstance(session_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", session_id):
+        raise ValueError("the session is named in a way that is no session's id")
+    return session_id
+
+
 def session_dir(session_id: str, cwd: Path | None = None) -> Path:
-    return sessions_dir(cwd) / session_id
+    return sessions_dir(cwd) / check_session_id(session_id)
 
 
 def owner_ids(profile: Any) -> tuple[str, ...]:
@@ -3081,7 +3090,7 @@ class SessionProfile:
 
     @property
     def dir(self) -> Path:
-        return Path(self.home) / "sessions" / self.session_id
+        return Path(self.home) / "sessions" / check_session_id(self.session_id)
 
     def save(self, *, make_current: bool = True) -> None:
         """Write the profile, and by default point this home at this session.
@@ -3091,6 +3100,7 @@ class SessionProfile:
         pointer is not: it would silently switch which session the CLI answers
         about while somebody is working in another one.
         """
+        check_session_id(self.session_id)               # before any folder is made
         Path(self.home).mkdir(parents=True, exist_ok=True)
         # Detached writers may run from another repository. A legacy/custom
         # home without a binding retains its historical parent; only a new
@@ -3135,7 +3145,10 @@ class SessionProfile:
 
     @classmethod
     def load(cls, session_id: str, cwd: Path | None = None) -> SessionProfile | None:
-        p = session_dir(session_id, cwd) / "profile.json"
+        try:
+            p = session_dir(session_id, cwd) / "profile.json"
+        except ValueError:
+            return None                                 # no session has such an id
         if not p.exists():
             return None
         try:
