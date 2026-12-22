@@ -4201,7 +4201,10 @@ class Daemon:
             return roster, [*goals, *self._review_followups.round(time.monotonic)]
 
         try:
-            roster, goals = await asyncio.to_thread(both)
+            # NOT WAITED FOR BY A STOP: the hub dripping its list held one up for
+            # 16 s, and `collab kill` ends the process after five (R10C-12). What
+            # was not sent is in the outbox, or found again by the next pass.
+            roster, goals = await _on_its_own_thread(both)
         except (sqlite3.Error, OSError, ValueError) as exc:
             logger.info("the review's findings wait (%s)", type(exc).__name__)
             return
@@ -4245,7 +4248,7 @@ class Daemon:
                             (OpRefused, AnswerTooLarge, MalformedAnswer))
 
         try:
-            await asyncio.to_thread(read)
+            await _on_its_own_thread(read)      # as `_send_review`
         except (HubError, OSError, ValueError, KeyError, TypeError) as exc:
             logger.info("the review's goal records wait (%s)", type(exc).__name__)
 

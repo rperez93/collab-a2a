@@ -11,6 +11,7 @@ from __future__ import annotations
 import ast
 import sqlite3
 import sys
+import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -197,6 +198,35 @@ def test_the_interval_is_applied_live_and_off_is_published_at_once(world, every)
         _no_more_passes(daemon)
 
     world.run(meanwhile)
+
+
+@pytest.mark.parametrize("read", ["the goals", "who reviews whom"])
+def test_a_stop_does_not_wait_for_what_the_review_asks_the_hub(world, monkeypatch, read):
+    """It was 16.1 s with a hub that dripped, and `collab kill` waits for five."""
+    from collab.client import light_http
+    asked, answers, at = [], threading.Event(), []
+
+    def slow(real):
+        def ask(*args, **kwargs):
+            if any(isinstance(a, str) and a.endswith("/goals" if read == "the goals" else "/review") for a in args):
+                asked.append(1)
+                answers.wait(20)
+            return real(*args, **kwargs)
+        return ask
+
+    monkeypatch.setattr(HubClient, "_bounded_get", slow(HubClient._bounded_get))
+    monkeypatch.setattr(light_http, "get_json", slow(light_http.get_json))
+
+    def meanwhile(daemon):
+        until(lambda: asked, "the hub asked", 20)
+        at.append(time.monotonic())
+
+    def ended():
+        at.append(time.monotonic())
+        answers.set()
+
+    world.run(meanwhile, ended=ended)
+    assert at[1] - at[0] < 4, f"the stop took {at[1] - at[0]:.1f} s"
 
 
 def test_a_hub_that_stops_answering_leaves_the_view_incomplete_and_nothing_raised(
