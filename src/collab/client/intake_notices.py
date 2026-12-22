@@ -154,7 +154,18 @@ def pass_once(profile: Any, hub: Any, names: dict[str, str], *,
             break
         notified = set(local.get("notified") or [])
         roles = set(local.get("roles") or [])
-        if roles == {"candidate"}:
+        claimed = None
+        if roles == {"candidate"} and local.get("handed"):
+            # A FIRST PASS MEANT TO CLAIM IT and died (`refine`): only the hub knows whether it is
+            # ours. «Take it with claim» for one that is already ours cannot be followed.
+            try:
+                claimed = hub.intake(intake_id)
+            except OpRefused as exc:
+                if exc.status != 404 or exc.code != "unknown_intake":
+                    continue                # not now: asked again at the next pass
+            except HubError:
+                continue
+        if roles == {"candidate"} and not (claimed and claimed.get("handler_id") == me):
             # Addressed to us and not claimed yet: the hub shows its words
             # only to its parties, so the line names who asked and how to
             # take it — from the event that addressed it, not the words.

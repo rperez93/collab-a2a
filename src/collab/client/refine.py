@@ -172,6 +172,20 @@ class Refining(Paid):
             f"a:{revision}:{q.get('question_id')}" for q in (row or {}).get("questions") or [] if q.get("answer")}
         intake.remember(self.profile, intake_id, notified=sorted(set(kept.get("notified") or []) | keys | set(more)), **fields)
 
+    def _handles(self, hub: Any, intake_id: str) -> bool:
+        """Is it this participant's, by the hub? Then it is so here too."""
+        from .hub_client import OpRefused
+        try:
+            row = hub.intake(intake_id)
+        except OpRefused as exc:
+            if _gone(exc):                                  # not claimed, or not open to us
+                return False
+            raise
+        if row.get("handler_id") != self._me:
+            return False
+        intake.remember(self.profile, intake_id, role="handler", revision=int(row["revision"]), state=str(row["state"]))
+        return True
+
     def _hand(self, intake_id: str, why: str, row: Mapping[str, Any] | None = None) -> Result:
         """It is the agent's. Claimed here, the agent has never heard of it: it gets a line of its own
         (`intake_notices`). Not claimed, it gets the line that every request has."""
@@ -180,6 +194,10 @@ class Refining(Paid):
             # THE LINE FIRST: a crash between the two tells the agent twice, and not never.
             revision = int((row or {}).get("revision") or kept["revision"])
             self._shown(intake_id, row, handed=revision)
+        elif kept:
+            # MEANT TO BE CLAIMED, and nobody knows here whether it was. The line of its own is
+            # given only where the hub says that it is ours; where it is not, the one for every request.
+            intake.remember(self.profile, intake_id, handed=int(kept["revision"]))
         self._put(intake_id, **{"with": "agent"})
         self._log("handed", code=why)
         return Result("handed", why)
@@ -268,12 +286,16 @@ class Refining(Paid):
                 if not settled and snapshot.get("paused"):
                     return self._hand(intake_id, "paused")
                 if not (kept and kept.get("claimed")):
-                    if not self._put(intake_id):
+                    # WRITTEN DOWN FIRST, and with that there the HUB is asked whose it is: a run that
+                    # died after its claim landed left it claimed and nobody told.
+                    if kept is None and not self._put(intake_id):
                         return Result("unwritten")
-                    try:
-                        intake.claim(self.profile, intake_id)
-                    except intake.IntakeError:
-                        return self._hand(intake_id, "not_claimed")
+                    if kept is None or not self._handles(hub, intake_id):
+                        try:
+                            intake.claim(self.profile, intake_id)
+                        except intake.IntakeError:
+                            if not self._handles(hub, intake_id):       # nor was it only the answer that was lost
+                                return self._hand(intake_id, "not_claimed")
                     if not self._put(intake_id, claimed=True):
                         return Result("unwritten")
                 row = hub.intake(intake_id)

@@ -409,6 +409,45 @@ def test_a_read_refused_for_good_puts_the_request_to_the_agent(world, monkeypatc
     assert [k for _, k, _ in world.show(refining)] == ["yours:1"]
 
 
+@pytest.mark.parametrize("then", ["on", "off", "stopped"])
+@pytest.mark.parametrize("dies", ["before it is known here", "before it is written down", "never: the answer is lost"])
+def test_a_claim_that_landed_is_ours_whatever_died_after_it(world, monkeypatch, dies, then):
+    """The claim was recorded at the hub and not yet here. The next run was told that the request is
+    not open, took that for somebody else's, and the agent never heard of a request it handles."""
+    made, real, written = world.request(), intake.claim, intake.remember
+
+    def claim(profile, intake_id, revision=None):
+        if dies == "before it is known here":
+            monkeypatch.setattr(intake, "remember", lambda *a, **kw: (_ for _ in ()).throw(Died()))
+        real(profile, intake_id, revision)
+        if dies.startswith("never"):
+            raise intake.IntakeError("no answer from the hub yet")
+        raise Died
+    monkeypatch.setattr(intake, "claim", claim)
+    if dies.startswith("never"):
+        assert world.refining(Scripted()).tick().status == "goal.set"
+        return
+    with pytest.raises(Died):
+        world.refining(Scripted()).tick()
+    monkeypatch.setattr(intake, "claim", real)
+    monkeypatch.setattr(intake, "remember", written)
+    assert world.row(made)["handler_id"] == world.people["hal"].id
+    model = Scripted()
+    refining = world.refining(model)
+    if then == "on":
+        assert refining.tick().status == "goal.set" and len(world.goals()) == 1 and world.show(refining) == []
+        return
+    if then == "off":
+        world.first = False
+        assert refining.tick().did == "off"
+    else:
+        (world.profiles["hal"].dir / PT.STOPPED).write_text("{}")
+        assert refining.tick() == PT.Result("handed", "stopped")
+    [(_, key, line)] = world.show(refining)
+    assert made in line and key in ("yours:1", "new:1") and model.turns == []
+    assert intake.claim(world.profiles["hal"], made) and world.show(refining) == [], "told again of what it has taken"
+
+
 def test_a_run_that_dies_in_its_turn_pays_once_and_the_agent_has_the_request(world):
     made, model = world.request(), Scripted()
 

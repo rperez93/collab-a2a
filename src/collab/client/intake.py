@@ -254,6 +254,16 @@ def _verified(profile: Any, goal_id: str) -> bool:
         return False                                        # not known: the hub decides
 
 
+def _held(hub: Any, intake_id: str, me: str) -> dict[str, Any] | None:
+    """The request, if `me` handles it and it is not over."""
+    from .hub_client import OpRefused
+    try:
+        row = hub.intake(intake_id)
+    except OpRefused:
+        return None
+    return row if me and row.get("handler_id") == me and row.get("state") not in FINAL else None
+
+
 def claim(profile: Any, intake_id: str, revision: int | None = None) -> dict[str, Any]:
     if revision is None:
         from ..routes import options
@@ -262,8 +272,14 @@ def claim(profile: Any, intake_id: str, revision: int | None = None) -> dict[str
             with HubClient(profile.url, profile.token, session=getattr(profile, "session_id", ""),
                            state_dir=getattr(profile, "dir", None), **options(profile)) as hub:
                 listed = {r.get("id"): r for r in hub.intakes()}
+                held = _held(hub, intake_id, getattr(profile, "participant_id", "")) if intake_id not in listed else None
         except HubError as exc:
             raise IntakeError(f"cannot list open requests ({exc})") from None
+        if held:
+            # ALREADY OURS: what was asked for is so. It read «not open to claim».
+            revision = int(held["revision"])
+            remember(profile, intake_id, role="handler", revision=revision, state=str(held["state"]), handed=0)
+            return {"id": intake_id, "revision": revision, "result": "already_claimed"}
         row = listed.get(intake_id)
         if row is None:
             raise IntakeError(f"{intake_id} is not open to claim (it is claimed, finished, "
@@ -271,7 +287,10 @@ def claim(profile: Any, intake_id: str, revision: int | None = None) -> dict[str
         revision = int(row.get("revision") or 1)
     op = build(profile, "intake.claim", {"intake": {"id": intake_id, "revision": revision}})
     outcome = _submitted(profile, op)
-    # Whoever takes it at this revision reads it as it is: no word that it changed.
+    # Whoever takes it at this revision reads it as it is: no word that it changed, nor – from
+    # a first pass that gave it up (`refine`) – that it was claimed for them.
+    if known(profile).get(intake_id, {}).get("handed"):
+        remember(profile, intake_id, handed=0)
     remember(profile, intake_id, role="handler", revision=revision, state="refining", notified=sorted(
         set(known(profile).get(intake_id, {}).get("notified") or []) | ({f"changed:{revision}"} if revision > 1 else set())))
     return {"id": intake_id, "revision": revision, "result": outcome.get("result")}
