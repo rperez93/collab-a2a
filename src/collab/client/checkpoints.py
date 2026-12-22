@@ -198,7 +198,11 @@ def classify(goal: dict[str, Any], *, now: float, reachable: bool | None,
     # does not serve them is read as before, by its latest report and
     # `updated_at`, which any stage change moves; less strict, and said.
     if "evidence_at" in goal:
-        marks = [t for t in (_number(goal.get("evidence_at")), _number(goal.get("revision_at")))
+        # AND FROM WHEN IT WAS SENT BACK. A report that waited two hours for its verifier and was
+        # then rejected left its holder a stall two hours old: asked why nothing moved 272 s after
+        # it heard of the rejection (measured, 2026-12-22).
+        back = goal.get("sent_back") if isinstance(goal.get("sent_back"), dict) else {}
+        marks = [t for t in (_number(goal.get("evidence_at")), _number(goal.get("revision_at")), _number(back.get("at")))
                  if t is not None and t > 0]
     else:
         report = goal.get("report") if isinstance(goal.get("report"), dict) else {}

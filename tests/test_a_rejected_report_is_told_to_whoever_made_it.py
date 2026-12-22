@@ -154,3 +154,21 @@ def test_a_rejection_that_could_not_be_shown_for_days_still_is(team, monkeypatch
         assert N.next_line(hal, box) is None and not N.note(hal, box)
     finally:
         box.close()
+
+
+def test_its_holder_has_its_time_again_from_the_rejection(team):  # noqa: F811
+    """A report that waited two hours for whoever verifies. The review loop asks a holder that brings
+    nothing for a quarter of an hour, and counted the two hours as the holder's."""
+    def life(daemons):
+        goal = _goal(team)
+        _report(team, goal)
+        team.pass_time(daemons, 7_200, 60)
+        _reject(team, goal)
+        team.until(lambda: team.lines("hal", "Collab check: "), "the rejection before whose work it is")
+        team.pass_time(daemons, 600, 30)
+        asked = "Collab question about goal"
+        assert team.lines("hal", asked) == [], "asked why nothing moves, ten minutes after it was sent back"
+        team.pass_time(daemons, 1_200, 30)
+        assert len(team.lines("hal", asked)) == 1, "never asked again after a rejection"
+
+    team.live_with(life, 300)

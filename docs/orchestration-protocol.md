@@ -344,6 +344,8 @@ The rules:
 - `overdue`: the due time passed and the promise is not kept.
 
 The same answer gives the two times a stall is counted from:
+- `sent_back`: how often reports on this revision by its present holder were rejected, and when
+  last (`{times, at}`), or null. The holder's time is counted from it too.
 - `evidence_at`: when new evidence last arrived on the current revision, or null if none has. The hub keeps one time per evidence kind and revision;
 - `revision_at`: when the current revision was committed.
 

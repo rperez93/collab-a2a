@@ -131,6 +131,17 @@ CREATE TABLE IF NOT EXISTS goal_evidence_arrivals (
     seq           INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (goal_id, revision, evidence_kind)
 ) WITHOUT ROWID;
+-- HOW OFTEN reports on a revision were REJECTED, and when last (R3.12): what a
+-- retry is counted by, and from when its holder has time again. Kept per
+-- generation of the holder: whoever is given the goal starts with none.
+CREATE TABLE IF NOT EXISTS goal_sent_back (
+    goal_id    TEXT NOT NULL,
+    revision   INTEGER NOT NULL,
+    generation INTEGER NOT NULL,
+    times      INTEGER NOT NULL,
+    at         REAL NOT NULL,
+    PRIMARY KEY (goal_id, revision, generation)
+) WITHOUT ROWID;
 -- WHICH items the current revision has been shown, so that none arrives
 -- twice: a digest of each one's kind and id. A new revision starts afresh and
 -- an ended goal needs none, so the older ones go (`_forget_items`).
@@ -648,6 +659,10 @@ def apply(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float
         if verified:
             end_subject(db, "goal", goal_id, now)
             _forget_items(db, goal_id)
+        else:
+            db.execute("INSERT INTO goal_sent_back (goal_id, revision, generation, times, at) VALUES (?,?,?,1,?)"
+                       " ON CONFLICT(goal_id, revision, generation) DO UPDATE SET times=times+1, at=excluded.at",
+                       (goal_id, current, int(held["generation"]) if held is not None else 0, now))
         return {"goal_id": goal_id, "revision": current,
                 "result": "verified" if verified else "rejected"}
 
@@ -781,6 +796,9 @@ def read(store, goal_id: str, viewer_id: str, *, caught_up: bool = False,
         revision_at = store._db.execute(
             "SELECT created_at FROM goal_revisions WHERE goal_id=? AND revision=?",
             (goal_id, int(row["revision"]))).fetchone()[0]
+        sent_back = store._db.execute(
+            "SELECT times, at FROM goal_sent_back WHERE goal_id=? AND revision=? AND generation=?",
+            (goal_id, int(row["revision"]), int(held["generation"]) if held is not None else 0)).fetchone()
         keyed_by = evidence_seq(store._db, goal_id)
         mine = [int(r[0]) for r in store._db.execute(
             "SELECT generation FROM goal_assignments WHERE goal_id=? AND assignee_id=?"
@@ -801,6 +819,9 @@ def read(store, goal_id: str, viewer_id: str, *, caught_up: bool = False,
             # bare «working» moves: when evidence last arrived on this
             # revision (null: none yet), and when the revision was committed.
             "evidence_at": evidence_at, "revision_at": revision_at,
+            # AND WHEN ITS WORK WAS LAST SENT BACK to this holder: the time the
+            # report waited for its verifier was not the holder's.
+            "sent_back": {"times": int(sent_back["times"]), "at": sent_back["at"]} if sent_back is not None else None,
             # WHAT A FINDING ABOUT THIS GOAL IS KEYED BY (`evidence_revision`):
             # the event that last brought it evidence or a revision. A
             # reviewer's own feed position moves with every event, and each
