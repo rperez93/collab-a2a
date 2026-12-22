@@ -150,6 +150,7 @@ the project. A session belongs to a repository; a theme does not.
 | `launch_on_bare_command` | whether a bare `collab` on a terminal offers to start the team; default on | the user wants the bare command to keep printing the overview |
 | `orchestration_mode` | how a session this machine CREATES is orchestrated: `shared` (default; every participant, local or remote, has equal rights to plan, assign and revise) or `single` (the creator is the orchestrator and others propose); read once at creation | the user wants one designated orchestrator for new sessions; it does not change a session that already exists, and a joining machine follows the session's own mode |
 | `diagnostics_trace` | linked operation traces (ids, durations, classes; never content); default off | the user wants to diagnose a slow or duplicated operation, or to attach a trace to an issue draft |
+| `orchestration_review_interval_seconds` | how often this machine's daemon looks over the participants it reviews (promises overdue, goals with no evidence, threads that stopped moving); default `60`, allowed 15–900, `0` turns the periodic review off and the daemon then stops counting as a reviewer; the pass itself calls no model | the user wants faster detection (15) or less background work (300), or wants this machine to review nobody (0) |
 
 Settings are **agent** or **machine** scoped. Agent settings (`display_name`,
 `color`, `share_*`, reporting, reminders, every `worker_*`) are written to this

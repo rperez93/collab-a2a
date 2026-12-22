@@ -74,6 +74,24 @@ def _dashboard_layout(value):
     except LayoutError as error:
         raise ValueError(str(error)) from None
 
+def _review_interval(value):
+    """0 turns the periodic review off; otherwise 15 to 900 seconds (plan 4.4).
+
+    A value in between is refused here, where the person typing it is told,
+    and not clamped: `collab config set … 5` answering «set» while the daemon
+    quietly ran at 15 would be a setting that does not do what it shows. (The
+    review loop clamps what it is handed all the same – `review_loop.interval`
+    – so a config file edited by hand cannot make it spin.)"""
+    if isinstance(value, bool):
+        raise ValueError('expected 0 (off) or a number of seconds from 15 through 900')
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        raise ValueError('expected 0 (off) or a number of seconds from 15 through 900') from None
+    if not math.isfinite(number) or not (number == 0 or 15 <= number <= 900):
+        raise ValueError('expected 0 (off) or a number of seconds from 15 through 900')
+    return int(number) if number == int(number) else number
+
 def _orchestration_mode(value):
     if value not in ('shared', 'single'):
         raise ValueError('expected shared or single')
@@ -165,6 +183,10 @@ SPECS = (
  # change a running session, and a machine that joins adopts the session's.
  ('orchestration_mode', 'shared', _orchestration_mode, 'how a session you create is orchestrated: shared (every participant has equal planning rights) or single (you are the orchestrator); read when the session is created'),
  ('diagnostics_trace', False, _bool, 'record linked operation traces: ids, durations and classes, never content'),
+ # How often THIS machine's daemon looks over the participants it reviews
+ # (plan 4.4). Applied live. Zero turns the periodic pass off – and then the
+ # daemon says so in its capabilities, so nobody counts it as a reviewer.
+ ('orchestration_review_interval_seconds', 60, _review_interval, 'how often this daemon reviews the participants assigned to it, in seconds: 15 to 900, or 0 to turn the periodic review off; no model is called by the pass itself'),
 )
 
 def get(name):
