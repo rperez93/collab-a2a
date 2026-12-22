@@ -38,6 +38,7 @@ Generated from the command parser by `scripts/gen-cli-reference.py`. Existing co
 - [decide](#decide)
 - [standby](#standby)
 - [handoff](#handoff)
+- [remote-launch](#remote-launch)
 - [intake](#intake)
 - [feedback](#feedback)
 - [issue](#issue)
@@ -833,7 +834,8 @@ options:
 ## ask
 
 ```text
-usage: collab ask [-h] [--goal ID] [--since-last] [--json] [--session SESSION]
+usage: collab ask [-h] [--goal ID] [--since-last] [--explain] [--json]
+                  [--session SESSION]
                   question [question ...]
 
 positional arguments:
@@ -843,6 +845,10 @@ options:
   -h, --help         show this help message and exit
   --goal ID          only this goal's record
   --since-last       only what happened since you last asked with --since-last
+  --explain          for a person at their own terminal: also have this
+                     participant's own CLI answer in a few sentences from
+                     those rows; it costs a reasoning turn, and is off unless
+                     orchestration_reasoner is on
   --json             print the rows used and the coverage
   --session SESSION  act on this session id instead of the current one
 ```
@@ -1117,6 +1123,22 @@ options:
   -h, --help         show this help message and exit
   --json             print the answer as JSON
   --session SESSION  act on this session id instead of the current one
+```
+
+## remote-launch
+
+```text
+usage: collab remote-launch [-h] [--json] [--session SESSION]
+                            [{show,ask,allow,off,approve}] [OP]
+
+positional arguments:
+  {show,ask,allow,off,approve}
+  OP                    with approve: the request's id
+
+options:
+  -h, --help            show this help message and exit
+  --json                print the answer as JSON
+  --session SESSION     act on this session id instead of the current one
 ```
 
 ## intake

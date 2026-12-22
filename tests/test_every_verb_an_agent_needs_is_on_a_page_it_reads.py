@@ -49,6 +49,12 @@ OPERATOR_ONLY: dict[str, str] = {
                "session, private rooms included. An agent must never offer, "
                "approve or end one by itself, so no agent page teaches the verb – "
                "docs/state-storage.md describes it for the person",
+    **{f"remote-launch {form}":
+       "this machine's OWNER decides whether other machines of the session may "
+       "start agents here, at a terminal of their own with a one-time code; an "
+       "agent that was taught it would only be refused, and must never open a "
+       "machine – docs/security.md describes it for the person"
+       for form in ("show", "ask", "allow", "off", "approve")},
     "handoff": "the HOST'S HUMAN moves the session to its standby's machine, with "
                "the strong gesture; it gives the whole session, and the authority "
                "to write it, to another machine. An agent must never start one, so "

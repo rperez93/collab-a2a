@@ -292,9 +292,19 @@ keep that from becoming «a teammate can run a command on my computer»:
   for the slot. A request carries a slot name and a brief – there is no field
   in any operation that can hold a command, an argument, a path to run or a
   credential, and unknown fields are refused, not ignored.
-- **A request is for this machine or it is refused.** The hub refuses a launch
-  or wake that names another machine than the one its issuer is on. Starting
-  or waking an agent on a different machine is not part of this release.
+- **Another machine starts nothing on yours unless you let it.** Other
+  machines of a session cannot start agents on yours unless you say so:
+  `collab remote-launch ask` (you approve each one, with `collab remote-launch
+  approve OP`) or `allow`, typed at a terminal of your own – it asks for a
+  one-time code and refuses an agent, a script or a tmux pane; `off` is the
+  default and works from anywhere. They name one of your configured slots,
+  never a command, and the setting is read again at the moment of starting.
+  A launch that names another machine than the station it reaches is refused
+  before anything is recorded, and its issuer's own machine starts nothing
+  for it. **Not finished in this release:** a guest's machine cannot yet bring
+  a NEW agent into the session this way – it has no invite to give it – so
+  such a launch ends `unavailable`; and the cross-machine path was exercised
+  on one machine with two machine ids, never on two machines.
 - **Your machine has the last word.** A request allowed by the session is
   checked again at the station against the session's policy, the consent of
   the participant it concerns and this machine's own limits; the narrowest of

@@ -8389,6 +8389,14 @@ def cmd_ask(args: argparse.Namespace) -> int:
     return memory_cli.run(args, _require_own_profile(args))
 
 
+def cmd_remote_launch(args: argparse.Namespace) -> int:
+    """This machine's owner: let other machines of the session start agents
+    here, each time asked or always – or not (the default)."""
+    from . import remote_launch_cli
+
+    return remote_launch_cli.run(args, _require_own_profile(args))
+
+
 def cmd_handoff(args: argparse.Namespace) -> int:
     """The host's human: move this session to its standby's machine (H6.3)."""
     from . import handoff_cli
@@ -10248,6 +10256,11 @@ def build_parser() -> argparse.ArgumentParser:
     # built and stays off (docs/proxy-hosting.md says why, with the figures).
     from .handoff_cli import add_parser as add_handoff_parser
     add_handoff_parser(sub, add_session_flag, cmd_handoff)
+    # WHETHER ANOTHER MACHINE MAY START AN AGENT HERE (S2.6). Off unless this
+    # machine's owner opens it at a terminal of their own; a request names a
+    # configured slot and never a command.
+    from .remote_launch_cli import add_parser as add_remote_launch_parser
+    add_remote_launch_parser(sub, add_session_flag, cmd_remote_launch)
 
     # THE REQUEST THAT A GOAL COMES FROM. Called `intake` and not `request`:
     # `--request <id>` already means an operation's id on `start` and `bring`,
