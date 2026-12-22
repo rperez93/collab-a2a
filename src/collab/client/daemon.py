@@ -829,9 +829,19 @@ class Daemon:
             await asyncio.wait_for(self._goal_notes_drained(), self.GOAL_DRAIN_SECONDS)
 
     async def _goal_notes_drained(self) -> None:
-        """Wait until every goal event handed to `_note_goal` is noted and told."""
+        """Wait until every goal event handed to `_note_goal` is noted and told.
+
+        WHAT HAS ENDED IS TAKEN OUT HERE, and the loop gets its turn each time
+        round. A note leaves the set by its done-callback, which runs on the
+        loop's NEXT turn, and `gather` over tasks that have all ended returns
+        without giving it one: a stop in the same turn as a note's end went
+        round here for ever, one core at full, and the `wait_for` around it
+        could not end it, since a deadline is a turn of the loop too."""
         while self._goal_notes:
-            await asyncio.gather(*list(self._goal_notes), return_exceptions=True)
+            over = list(self._goal_notes)
+            await asyncio.gather(*over, return_exceptions=True)
+            self._goal_notes.difference_update(over)
+            await asyncio.sleep(0)
 
     def _note_goal_in_store(self, env: Envelope, outcome: Any = None):
         """Note one goal event; answer what to tell the hub, or None. A thread."""
