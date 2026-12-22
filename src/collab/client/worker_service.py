@@ -380,6 +380,27 @@ class Conversation:
         async with self.flushing:
             await self._flush_locked(store, generation)
 
+    async def _reject(self, store, message, status: int) -> None:
+        """Give a send up for good – once the host that refused it has shown that
+        it is this session's hub.
+
+        A REFUSAL IS ONLY AN ANSWER FROM THE RIGHT HUB (R7C-4, as the outbox has
+        it: `HubClient.recheck_session`). A program that has taken the hub's
+        port says 404 to a route it does not have, and the message was dropped
+        and reported as refused, though its hub never saw it. Asked without the
+        token. One that does not vouch for itself raises, and the message is
+        kept and sent later. A profile with no session to ask about settles as
+        before.
+        """
+        session = getattr(self.daemon.profile, "session_id", "") or ""
+        if session:
+            from ..compatibility import check_host
+            from . import host_term
+            where = getattr(self.daemon.profile, "dir", None)
+            await check_host(self.daemon._http, self.daemon.profile.url, session,
+                             host_term.known(where), stale_said=host_term.said(where))
+        store.reject(message["id"], reason=f"hub answered {status}")
+
     async def _flush_locked(self, store, generation, *, require_enabled: bool = True) -> None:
         attempts = 0
         for message in store.outbox():
@@ -412,7 +433,7 @@ class Conversation:
                     status = await self._upload(message, timeout=setting("worker_delivery_timeout") * 8)
                     if (400 <= status < 500 and status not in (401, 408, 425, 429)
                             and not (status == 404 and message.get("to_id"))):
-                        store.reject(message["id"], reason=f"hub answered {status}")
+                        await self._reject(store, message, status)
                     elif status >= 400:
                         raise RuntimeError(f"upload answered {status}")
                     else:
@@ -444,7 +465,8 @@ class Conversation:
                         raise ValueError("remote offer cannot use file or comment delivery")
                     route = "remote-messages"
                     payload["body"]["collab_expected_recipient_id"] = message["recipient_id"]
-                async def acknowledge():
+                async def acknowledge() -> int:
+                    """0 once taken; a status when it was refused for good."""
                     async with self.daemon._http.stream(
                         "POST", f"{self.daemon.profile.url}{EXT_PREFIX}/{route}",
                         headers=request_headers(self.daemon.profile.token),
@@ -452,12 +474,15 @@ class Conversation:
                         if (400 <= response.status_code < 500
                                 and response.status_code not in (401, 408, 425, 429)
                                 and not (route in ("messages/by-id", "remote-messages") and response.status_code == 404)):
-                            store.reject(message["id"], reason=f"hub answered {response.status_code}")
-                            return
+                            return response.status_code
                         response.raise_for_status()
+                        return 0
                 # wait_for retains the total deadline on supported Python 3.10.
-                await asyncio.wait_for(acknowledge(), timeout=timeout)
-                store.acknowledge(message["id"])  # no-op after a reject
+                refused = await asyncio.wait_for(acknowledge(), timeout=timeout)
+                if refused:
+                    await self._reject(store, message, refused)
+                else:
+                    store.acknowledge(message["id"])
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
