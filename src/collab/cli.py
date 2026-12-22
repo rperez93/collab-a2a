@@ -912,7 +912,7 @@ def cmd_host(args: argparse.Namespace) -> int:
 
     # Wait for the hub to answer, and for the tunnel URL to be published.
     deadline = time.time() + 45
-    reachable = False
+    reachable = exited = False
     while time.time() < deadline:
         latest = HubConfig.load(cfg.session_id, cfg.home)
         if latest is not None:
@@ -927,10 +927,18 @@ def cmd_host(args: argparse.Namespace) -> int:
             reachable = True
             break
         except HubError:
+            # A HUB THAT HAS ENDED WILL NOT ANSWER LATER: `--port 80` cost the
+            # whole 45 seconds and then no reason. By the process on record, with
+            # its start time, so that a number used again is not taken for it.
+            if cfg.pid and not cfg.hub_stamp().alive():
+                exited = True
+                break
             time.sleep(0.4)
 
     if not reachable:
-        fail("the hub did not come up — see " + str(log))
+        fail(("the hub ended before it came up" if exited else "the hub did not come up") + " — see " + str(log))
+        for line in _tail(Path(log), 4) or []:
+            print(dim("    " + scrub(line)[:300]))
         return 1
 
     if args.port and cfg.port != args.port:
