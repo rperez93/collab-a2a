@@ -61,6 +61,27 @@ def split(db: sqlite3.Connection) -> set[str]:
                                                 " g.goal_id=p.goal_id WHERE g.state IN ('active','reported')")}
 
 
+def ties(db: sqlite3.Connection) -> tuple[dict[str, str], dict[str, list[str]]]:
+    """(each open part's whole, each whole's open parts), read once for a walk over many goals."""
+    parent_of, parts = {}, {}
+    for row in db.execute("SELECT p.goal_id, p.parent FROM goal_parts p JOIN goals g ON g.goal_id=p.goal_id WHERE"
+                          " g.state IN ('active','reported')"):
+        parent_of[row["goal_id"]] = row["parent"]
+        parts.setdefault(row["parent"], []).append(row["goal_id"])
+    return parent_of, parts
+
+
+def cancel_all(db: sqlite3.Connection, goal_id: str, issuer_id: str, op_id: str, now: float) -> list[dict[str, Any]]:
+    """The whole was cancelled, and its open parts with it: each as a split says it."""
+    from . import goals
+    said = []
+    for one in still_open(db, goal_id):
+        row = goals._row(db, one)
+        said.append(_said(db, of(db, one)["part"], one, int(row["revision"]) + 1, "cancelled"))
+        goals.cancel(db, row, issuer_id, op_id, now)
+    return said
+
+
 def still_open(db: sqlite3.Connection, goal_id: str) -> list[str]:
     return [row["goal_id"] for row in db.execute(
         "SELECT p.goal_id FROM goal_parts p JOIN goals g ON g.goal_id=p.goal_id WHERE p.parent=? AND g.state IN"
@@ -140,9 +161,6 @@ def apply(db: sqlite3.Connection, op: dict[str, Any], row: sqlite3.Row, issuer_i
     had = db.execute("SELECT COUNT(*) FROM goal_parts WHERE parent=?", (goal_id,)).fetchone()[0]
 
     ids = {p["part"]: before[p["part"]]["goal_id"] for p in parts if p["part"] in before}
-    outside = list(dict.fromkeys(a for p in parts for a in p.get("after") or [] if a not in {q["part"] for q in parts}))
-    # NOTHING OUTSIDE MAY WAIT FOR THE PARENT, which is done only after its parts: one look for all of them.
-    goals.check_dependencies(db, goal_id, outside)
     said = []
     for part in _ordered(parts):
         words = {k: part[k] for k in WORDS if part.get(k)}
@@ -150,14 +168,28 @@ def apply(db: sqlite3.Connection, op: dict[str, Any], row: sqlite3.Row, issuer_i
             # ITS OWN PARTS COME FIRST in this order, so each has its id by now.
             words["depends_on"] = [ids.get(a, a) for a in dict.fromkeys(part["after"])]
         old = before.pop(part["part"], None)
-        if old is not None and goals._words(json.loads(old["record"])) == words:
+        # WHOM IT IS GIVEN TO is not passed over: a part that nobody holds goes to them, one that is held changes hands
+        # only as every goal does (4.3), and saying nothing of it left both sides thinking that it was theirs.
+        has = goals._assignment(db, old["goal_id"]) if old is not None else None
+        holder = has["assignee_id"] if has is not None and has["state"] == "active" else ""
+        gone = holder and db.execute("SELECT revoked FROM participants WHERE id=?", (holder,)).fetchone()
+        given = bool(part.get("to")) and part["to"] != holder and old is not None and old["state"] != "verified"
+        if given and gone and not gone["revoked"]:
+            raise Refused(409, "not_released", f"part {part['part']} ({old['goal_id']}) is held by {holder}: it changes hands after they release it. "
+                          "Split without `to` for it, or with its holder")
+        if old is not None and not given and goals._words(json.loads(old["record"])) == words:
             db.execute("UPDATE goal_parts SET parent_revision=? WHERE goal_id=?", (current, old["goal_id"]))
             said.append(_said(db, part["part"], old["goal_id"], int(old["revision"]), "kept"))
             continue
         if old is not None and old["state"] != "verified":
             new = {k: v for k, v in json.loads(old["record"]).items() if k not in goals.CONTENT or k in ("target", "intake")}
-            new |= {**words, "revision": int(old["revision"]) + 1}
+            new |= {**words, "revision": int(old["revision"]) + 1, **({"target": {"participant": part["to"]}} if given else {})}
             goals._commit(db, old["goal_id"], new["revision"], "active", new, author_id=issuer_id, op_id=op["op_id"], now=now, reported_by="")
+            if given:
+                if holder:
+                    db.execute("UPDATE goal_assignments SET state='ended', updated_at=? WHERE goal_id=? AND generation=?",
+                               (now, old["goal_id"], has["generation"]))
+                goals._assign(db, old["goal_id"], part["to"], new["revision"], now + len(said) / 1e6)
             db.execute("UPDATE goal_parts SET parent_revision=? WHERE goal_id=?", (current, old["goal_id"]))
             said.append(_said(db, part["part"], old["goal_id"], new["revision"], "changed"))
             continue
@@ -174,15 +206,23 @@ def apply(db: sqlite3.Connection, op: dict[str, Any], row: sqlite3.Row, issuer_i
             goals._assign(db, made, part["to"], 1, now + len(said) / 1e6)
         db.execute("INSERT INTO goal_parts (goal_id, parent, part, parent_revision) VALUES (?,?,?,?)", (made, goal_id, part["part"], current))
         said.append(_said(db, part["part"], made, 1, "made"))
+    dropped = []
     for name, old in before.items():
         if old["state"] != "verified":
             goals.cancel(db, old, issuer_id, op["op_id"], now)
+            dropped.append(old["goal_id"])
             said.append(_said(db, name, old["goal_id"], int(old["revision"]) + 1, "cancelled"))
+    # NONE OF THEM MAY WAIT FOR WHAT WAITS FOR IT OR FOR THE WHOLE, for one just dropped, or for nothing there is: asked
+    # when all of them have their words, and refused then, nothing of the split is kept.
+    for one in said:
+        if one["did"] != "cancelled":
+            goals.check_dependencies(db, one["goal_id"], json.loads(goals._row(db, one["goal_id"])["record"]).get("depends_on"))
+    left = goals.left_waiting(db, *dropped)
     for one in said:
         if one["did"] != "cancelled" and (waits := goals.waits_for(db, one["goal_id"])):
             one["waits_for"] = waits
     # WHOSE THE WHOLE IS: whoever holds it is told, if it was somebody else who split it.
-    return {"goal_id": goal_id, "revision": current, "result": "split", "parts": said,
+    return {"goal_id": goal_id, "revision": current, "result": "split", "parts": said, **({"left_waiting": left} if left else {}),
             **({"holder": held["assignee_id"]} if held is not None and held["state"] == "active" else {})}
 
 

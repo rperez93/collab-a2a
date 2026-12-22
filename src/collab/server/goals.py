@@ -540,13 +540,20 @@ def _may_be_chosen(db: sqlite3.Connection, op: dict[str, Any], row: sqlite3.Row,
 def check_dependencies(db: sqlite3.Connection, goal_id: str, wanted: Any) -> None:
     """Refuse a dependency that NOTHING COULD EVER MEET (R3.12): a goal that does not exist, one
     that was cancelled, the goal itself, or a circle. Held for any of them it would wait for good,
-    and nobody would be told what for. Whatever can still be met is not refused: it is waited for."""
+    and nobody would be told what for. Whatever can still be met is not refused: it is waited for.
+
+    A GOAL IN PARTS WAITS FOR THEM, and each of them for whatever the whole waits for (`goal_parts`): a circle that
+    went by way of a part was seen by nobody, and the whole of it was held for good."""
+    parent_of, open_parts = goal_parts.ties(db)
     # EACH GOAL IS READ ONCE, when its turn comes, and its record is not kept. Read once for every goal that waits
     # for it, and all of them held together, 1,000 goals of 32 dependencies cost one commit 0.27 s and 248 MiB.
+    ours = {goal_id, *open_parts.get(goal_id, ())}
     left: dict[str, str] = {}                           # a goal to look at → the one asked for that led there
     for one in dict.fromkeys(wanted or []):
         if one == goal_id:
             raise Refused(409, "dependency_circle", f"{one} cannot wait for itself")
+        if one in ours:
+            raise Refused(409, "dependency_circle", f"{goal_id} cannot wait for {one}, which is a part of it")
         row = db.execute("SELECT state FROM goals WHERE goal_id=?", (one,)).fetchone()
         if row is None:
             raise Refused(409, "dependency_missing", f"no goal {one} to wait for")
@@ -556,10 +563,13 @@ def check_dependencies(db: sqlite3.Connection, goal_id: str, wanted: Any) -> Non
     seen = set(left)
     while left:
         one, through = left.popitem()
-        row = db.execute("SELECT record FROM goals WHERE goal_id=?", (one,)).fetchone()
-        for further in (json.loads(row["record"]).get("depends_on") or []) if row is not None else []:
-            if further == goal_id:
-                raise Refused(409, "dependency_circle", f"{through} already waits for {goal_id}")
+        after = list(open_parts.get(one, ()))
+        for each in filter(None, (one, parent_of.get(one))):
+            if (row := db.execute("SELECT record FROM goals WHERE goal_id=?", (each,)).fetchone()) is not None:
+                after += json.loads(row["record"]).get("depends_on") or []
+        for further in after:
+            if further in ours:
+                raise Refused(409, "dependency_circle", f"{through} already waits for {further}")
             if further not in seen:
                 seen.add(further)
                 left[further] = through
@@ -716,9 +726,9 @@ def place(db: sqlite3.Connection, goal_id: str, kept: dict[str, Any] | None = No
     return None
 
 
-def _left_waiting(db: sqlite3.Connection, goal_id: str) -> list[dict[str, str]]:
-    """The goals not begun that wait for one just cancelled, each with who set it last: to be told."""
-    return [{"goal": row["goal_id"], "setter": row["author_id"]} for row in db.execute(
+def left_waiting(db: sqlite3.Connection, *cancelled: str) -> list[dict[str, str]]:
+    """The goals not begun that wait for one just cancelled (`for`), each with who set it last: to be told."""
+    return [{"goal": row["goal_id"], "setter": row["author_id"], "for": goal_id} for goal_id in cancelled for row in db.execute(
         "SELECT goal_id, author_id, record, stage FROM goals WHERE state='active' AND instr(record, ?) > 0",
         (json.dumps(goal_id),)).fetchall()
         if row["stage"] not in STARTED and goal_id in (json.loads(row["record"]).get("depends_on") or [])][:32]
@@ -825,11 +835,12 @@ def apply(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float
             return {"goal_id": goal_id, "revision": current, "result": "conflict",
                     "proposal_id": proposal}
         if kind == "goal.cancel":
-            for part in goal_parts.still_open(db, goal_id):
-                cancel(db, _row(db, part), issuer_id, op["op_id"], now)     # they were cut from it, and are for nothing
+            parts = goal_parts.cancel_all(db, goal_id, issuer_id, op["op_id"], now)     # cut from it, and for nothing now
             cancel(db, row, issuer_id, op["op_id"], now)
-            left = _left_waiting(db, goal_id)
-            return {"goal_id": goal_id, "revision": current + 1, "result": "cancelled", **({"left_waiting": left} if left else {})}
+            left = left_waiting(db, goal_id, *(p["goal_id"] for p in parts))
+            # AND THE PARTS BY NAME: their holders know them by their own ids, and were told nothing.
+            return {"goal_id": goal_id, "revision": current + 1, "result": "cancelled", **({"parts": parts} if parts else {}),
+                    **({"left_waiting": left} if left else {})}
         _check_target(db, op)
         wanted = (op.get("target") or {}).get("participant")
         held = _assignment(db, goal_id)
@@ -1082,8 +1093,10 @@ def current_goal(store) -> dict[str, Any] | None:
     """The goal the dashboard shows: the most recently changed one that is not
     cancelled, in the shape its panel draws — id, revision, objective, checks."""
     with store._lock:
-        row = store._db.execute("SELECT * FROM goals WHERE state != 'cancelled'"
-                                " ORDER BY updated_at DESC LIMIT 1").fetchone()
+        # NOT A PART OF ONE THAT WAS CANCELLED: a verified part stays, and through it the panel showed the cancelled whole.
+        row = store._db.execute("SELECT g.* FROM goals g LEFT JOIN goal_parts p ON p.goal_id=g.goal_id LEFT JOIN goals w ON"
+                                " w.goal_id=p.parent WHERE g.state != 'cancelled' AND COALESCE(w.state, '') != 'cancelled'"
+                                " ORDER BY g.updated_at DESC LIMIT 1").fetchone()
         if row is not None and (part := goal_parts.of(store._db, row["goal_id"])) is not None:
             # THE WHOLE, not whichever of its parts moved last: the panel would show another goal at every step.
             row = store._db.execute("SELECT * FROM goals WHERE goal_id=?", (part["parent"],)).fetchone() or row

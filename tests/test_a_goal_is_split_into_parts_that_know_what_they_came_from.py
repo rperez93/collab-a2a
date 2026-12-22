@@ -230,3 +230,65 @@ def test_a_part_is_read_by_whoever_may_read_the_event_that_made_it_and_by_nobody
         store._db.commit()
     assert G.read(store, a, goals.team["ann"]["id"]) is None, "a member, but not since before it"
     assert G.read(store, a, cal) is None and G.read(store, whole, cal) is not None, "found by another way than the event that made it"
+
+
+@pytest.mark.parametrize("way", ["split again behind one that waits for it", "after its own id", "the whole behind its part",
+                                 "a part behind one that waits for the whole", "a part behind the whole"])
+def test_no_circle_is_closed_by_way_of_a_part(goals, way):
+    """Each was taken, and all of it held for good with nobody told: the whole was looked at alone."""
+    whole = goals.set("bob")["goal_id"]
+    a = goals.split(whole, part("a"), part("b"))["a"]["goal_id"]
+    if way.startswith("the whole"):
+        no = goals.revise(whole, 1, 409, depends_on=[a])
+    elif way == "a part behind the whole":
+        no = goals.send("bob", "goal.revise", {"goal_id": a, "depends_on": [whole]}, 409, expected_revision=1)
+    elif way.startswith("a part"):
+        other = goals.set("cal", whole)["goal_id"]
+        no = goals.send("bob", "goal.revise", {"goal_id": a, "depends_on": [other]}, 409, expected_revision=1)
+    else:
+        after = a if way == "after its own id" else goals.set("cal", a)["goal_id"]
+        goals.revise(whole, 1, objective="other words")
+        no = goals.split(whole, part("a", after), part("b"), revision=2, want=409)
+        # A NEW PART behind it is no circle.
+        assert goals.split(whole, part("a"), part("c", after), revision=2)["c"]["did"] == "made"
+    assert no["code"] == "dependency_circle", no
+
+
+def test_whom_a_cancel_or_a_split_concerns_is_named(goals):
+    """The holders of a cancelled goal's parts know them by their own ids, and were told of the whole alone; and whoever
+    set a goal that waits for a part was told nothing."""
+    ann, cal = goals.team["ann"]["id"], goals.team["cal"]["id"]
+    whole = goals.set("bob")["goal_id"]
+    parts = goals.split(whole, part("a", to="cal"), part("b"))
+    a, b = parts["a"]["goal_id"], parts["b"]["goal_id"]
+    on_a, on_b = goals.set("cal", a)["goal_id"], goals.set("cal", b)["goal_id"]
+    goals.revise(whole, 1, objective="other words")
+    done = goals.send("bob", "goal.split", {"goal_id": whole, "parts": [part("a"), part("c")]}, expected_revision=2)
+    assert done["left_waiting"] == [{"goal": on_b, "setter": ann, "for": b}]
+    done = goals.send("ann", "goal.cancel", {"goal_id": whole}, expected_revision=2)
+    assert {(p["part"], p["goal_id"], p["revision"], p["did"], p["to"]) for p in done["parts"] if p["part"] == "a"} == {("a", a, 2, "cancelled", cal)}
+    assert done["left_waiting"] == [{"goal": on_a, "setter": ann, "for": a}]
+
+
+def test_whom_a_part_that_is_there_already_is_given_to_is_not_passed_over(goals):
+    whole = goals.set("bob")["goal_id"]
+    parts = goals.split(whole, part("a", to="cal"), part("b"), part("c", to="cal"))
+    goals.revise(whole, 1, objective="other words")
+    again = part("a"), part("b", to="ann"), part("c", to="cal")
+    no = goals.split(whole, part("a", to="ann"), *again[1:], revision=2, want=409)
+    assert no["code"] == "not_released" and goals.seen(parts["b"]["goal_id"])["revision"] == 1, "all of it, or none"
+    done = goals.split(whole, *again, revision=2)
+    assert {n: (p["did"], p["to"]) for n, p in done.items()} == {
+        "a": ("kept", goals.team["cal"]["id"]), "b": ("changed", goals.team["ann"]["id"]), "c": ("kept", goals.team["cal"]["id"])}
+    assert goals.seen(parts["b"]["goal_id"])["assignment"]["assignee"] == goals.team["ann"]["id"]
+
+
+def test_the_panel_does_not_show_a_cancelled_goal_for_its_verified_part(goals):
+    from collab.server.goals import current_goal
+    other = goals.set("cal")["goal_id"]
+    whole = goals.set("bob")["goal_id"]
+    a = goals.split(whole, part("a", to="ann"), part("b"))["a"]["goal_id"]
+    goals.done(a, "ann", "cal")
+    assert current_goal(goals.team["store"])["id"] == whole
+    goals.send("ann", "goal.cancel", {"goal_id": whole}, expected_revision=1)
+    assert current_goal(goals.team["store"])["id"] == other

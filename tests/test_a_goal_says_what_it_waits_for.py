@@ -94,7 +94,7 @@ def test_one_cancelled_later_is_still_waited_for_and_its_setter_named(goals):
     a = goals.set("bob")["goal_id"]
     c = goals.set("cal", a)["goal_id"]
     done = goals.send("bob", "goal.cancel", {"goal_id": a}, expected_revision=1)
-    assert done["left_waiting"] == [{"goal": c, "setter": goals.team["ann"]["id"]}]
+    assert done["left_waiting"] == [{"goal": c, "setter": goals.team["ann"]["id"], "for": done["goal_id"]}]
     [waits] = _seen(goals.client, goals.team, c)["waits_for"]
     assert (waits["goal"], waits["state"]) == (a, "cancelled"), "let go though what it needed was not done"
     goals.revise(c, 1, objective="without it", depends_on=[])
@@ -353,7 +353,7 @@ def test_the_event_carries_what_the_daemons_and_dashboards_act_on(goals):
     said = {(e["body"]["op"]["kind"], e["body"]["outcome"]["goal_id"]): e["body"]["outcome"] for e in events if e["kind"] == "op"}
     assert said["goal.set", b]["waits_for"] == [{"goal": a, "why": "dependency", "state": "active"}]
     assert said["goal.verify", a]["sent_back"] == {"times": 1, "allowed": 1}
-    assert said["goal.cancel", a]["left_waiting"] == [{"goal": b, "setter": goals.team["ann"]["id"]}]
+    assert said["goal.cancel", a]["left_waiting"] == [{"goal": b, "setter": goals.team["ann"]["id"], "for": a}]
 
 
 # --- past the policy, a person ------------------------------------------------------------------
