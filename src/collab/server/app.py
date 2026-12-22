@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import hashlib
+import json
 import os
 import uuid
 import sqlite3
@@ -20,6 +21,7 @@ from typing import Any
 
 from ..names import validate_participant_name
 
+from anyio import fail_after
 from a2a.server.request_handlers import DefaultRequestHandler
 from a2a.server.routes import (
     add_a2a_routes_to_fastapi,
@@ -32,7 +34,8 @@ from a2a.utils.constants import AGENT_CARD_WELL_KNOWN_PATH
 from fastapi import FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, Response
 from starlette.middleware.authentication import AuthenticationMiddleware
-from starlette.routing import Match
+from starlette.authentication import AuthenticationError
+from starlette.requests import ClientDisconnect
 
 from ..file_retention import durable_source, keep_document
 
@@ -204,9 +207,51 @@ def _require(request: Request):
 
 
 #: What answers a caller without a token: how a client finds the hub, comes in and
-#: learns whose it is, and the framework's own description of its routes.
+#: learns whose it is, and the framework's own description of its routes. NOTHING
+#: ELSE, by the path alone.
 _PUBLIC = frozenset({AGENT_CARD_WELL_KNOWN_PATH, "/openapi.json", "/docs", "/docs/oauth2-redirect", "/redoc",
                      *(EXT_PREFIX + p for p in ("/join", "/health", "/compatibility", "/identity"))})
+
+#: The most a join may weigh, in bytes, and how long it may take to arrive. What
+#: the hub keeps of one is 24 values of 500 characters, 48 KB at the very most; an
+#: ordinary one is under 1 KB.
+JOIN_BYTES, JOIN_SECONDS = 64 * 1024, 10.0
+
+
+async def _join_body(request: Request) -> dict[str, Any]:
+    """What a stranger sends to come in, and never more of it than `JOIN_BYTES`.
+
+    IT WAS READ WHOLE before the invite was looked at: 100 MB from somebody with no
+    invite took the hub from 77 to 458 MiB, and the limit on tries counts no bytes."""
+    declared, raw, size = request.headers.get("content-length", ""), bytearray(), 0
+    # CLOSED, or the server goes on taking what is left. But one that is only somewhat
+    # too large is heard out, dropped as it comes: hung up on while it still sends, an
+    # honest client sees a broken connection and not the sentence that tells it why.
+    over = {"Connection": "close"}
+    too_large = HTTPException(status_code=413, headers=over, detail=(
+        f"a join is at most {JOIN_BYTES // 1024} KiB; shorten what it says of the work (--focus)"))
+    if declared.isdecimal() and (len(declared) > 10 or int(declared) > 16 * JOIN_BYTES):
+        raise too_large
+    try:
+        with fail_after(JOIN_SECONDS):
+            async for chunk in request.stream():
+                size += len(chunk)          # COUNTED: a chunked body declares no length
+                if size > 16 * JOIN_BYTES:
+                    raise too_large
+                if size <= JOIN_BYTES:
+                    raw.extend(chunk)
+        if size > JOIN_BYTES:
+            raise too_large
+        body = json.loads(raw)
+    except TimeoutError:
+        raise HTTPException(status_code=408, detail="the join did not arrive in time", headers=over) from None
+    except ClientDisconnect:
+        raise HTTPException(status_code=400, detail="the join did not arrive whole") from None
+    except (ValueError, RecursionError):
+        body = None
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=400, detail="a join is a JSON object")
+    return body
 
 
 class TokenGate:
@@ -219,28 +264,22 @@ class TokenGate:
     SPEC.md both said a bearer was needed. REFUSED BY DEFAULT, so that a route a
     later SDK brings is refused too.
 
-    The extension's routes ask for themselves (`_require`), but only once the
-    framework has read their arguments: a stranger's whole upload was taken in
-    before it was refused. A path the extension does not have goes on to its 404,
-    which is how a newer client tells an older hub."""
+    BY THE PATH, never by asking which routes there are: a router included whole
+    has no path of its own to be found by. The extension's routes ask for
+    themselves too (`_require`), but only once the framework has read their
+    arguments: a stranger's whole upload was taken in before it was refused."""
 
-    def __init__(self, app, routes) -> None:
-        self.app, self.routes = app, routes
+    def __init__(self, app) -> None:
+        self.app = app
 
     async def __call__(self, scope, receive, send) -> None:
-        if (scope["type"] == "http" and not scope["user"].is_authenticated
-                and scope["path"] not in _PUBLIC and self._asks(scope)):
-            await JSONResponse({"error": "unauthorized", "detail": "a participant token is required"},
-                               status_code=401, headers={"WWW-Authenticate": 'Bearer realm="collab"'},
-                               )(scope, receive, send)
+        if scope["type"] == "http" and not scope["user"].is_authenticated and scope["path"] not in _PUBLIC:
+            # In the words a wrong token gets, which for the approval routes have a
+            # shape of their own.
+            refused = _on_auth_error(Request(scope), AuthenticationError("a participant token is required"))
+            await refused(scope, receive, send)
             return
         await self.app(scope, receive, send)
-
-    def _asks(self, scope) -> bool:
-        if not scope["path"].startswith(EXT_PREFIX + "/"):
-            return True
-        return any(route.matches(scope)[0] is not Match.NONE for route in self.routes
-                   if getattr(route, "path", "").startswith(EXT_PREFIX + "/"))
 
 
 def _permit(store, user, action: str, subject: dict[str, Any] | None = None) -> None:
@@ -613,7 +652,7 @@ def create_app(
         if not join_limiter.allow(client):
             raise HTTPException(status_code=429, detail="too many join attempts, slow down")
 
-        body = await request.json()
+        body = await _join_body(request)
         from ..compatibility import incompatibility
         if reason := incompatibility(body, role="guest"):
             # Before consume_invite and before name lookup/rebinding. Refusing
@@ -2481,7 +2520,7 @@ def create_app(
     # and in front of every route.
     from .paced import PacedAnswers
     app.add_middleware(PacedAnswers)
-    app.add_middleware(TokenGate, routes=app.routes)       # behind the next one, which says who is asking
+    app.add_middleware(TokenGate)       # behind the next one, which says who is asking
     # Added last so it runs first: the routes above read request.user.
     app.add_middleware(
         AuthenticationMiddleware,
