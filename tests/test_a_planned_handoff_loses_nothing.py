@@ -1342,19 +1342,80 @@ def test_nothing_of_an_ended_approval_reaches_the_new_host(world):
     assert "rq_1" not in json.dumps(budget), "no open reservation of anybody's is left"
 
 
-def test_a_yes_to_one_launch_ends_with_the_host_and_the_machines_permission_does_not(world):
-    """The yes is an approval not used yet, and those are void with a change of host."""
-    from collab.server import remote_launch_grants
+def _opened(world, mode="allow"):
+    """cal's machine as its key left it, at the hub of alice and in the machine's own setting."""
+    from collab.client import remote_launch as remote
+    world.member_knows_the_way()
     with world.store._lock:
         db = world.store._db
-        db.execute("INSERT INTO remote_launch_grants VALUES (?,?,'ask','r',1)", (world.ids["cal"], NAMES["cal"]))
+        db.execute("INSERT INTO remote_launch_grants VALUES (?,?,?,'r',1)", (world.ids["cal"], NAMES["cal"], mode))
+        db.execute("INSERT INTO machine_owners VALUES (?,?,1)", (NAMES["cal"], world.ids["cal"]))
         db.execute("INSERT INTO remote_launch_yes VALUES ('op_1',?,?,?)", (world.ids["cal"], "d" * 64, time.time()))
         db.commit()
-        assert remote_launch_grants.current(db, world.ids["cal"], time.time())["approved"]
-        handoff.void(db, time.time())
-        db.commit()
-        left = remote_launch_grants.current(db, world.ids["cal"], time.time())
+    remote.set_mode("s_test", mode, world.ids["cal"], world.cal.home)
+    assert remote.setting("s_test")["mode"] == mode
+    return remote
+
+
+def test_a_handoff_that_is_given_up_ends_the_yes_to_one_launch_and_not_the_machines_permission(world, monkeypatch):
+    from collab.server import remote_launch_grants
+    world.standby()
+    remote = _opened(world, "ask")
+    _freeze(world, monkeypatch)
+    with world.store._lock:
+        left = remote_launch_grants.current(world.store._db, world.ids["cal"], time.time())
     assert (left["mode"], left["machine"], left["approved"]) == ("ask", NAMES["cal"], {})
+    assert remote.setting("s_test")["mode"] == "ask", "the same host goes on"
+
+
+@pytest.mark.parametrize("mode", ["allow", "ask"])
+def test_no_machine_is_open_to_a_new_host_that_was_opened_to_the_one_before(world, monkeypatch, mode):
+    """A host routes the launches and holds the records of who allowed them: whom the owner allowed was alice (R14-8)."""
+    from collab import peers
+    from collab.server import remote_launch_grants
+    world.standby()
+    remote = _opened(world, mode)
+    assert world.run("alice", "handoff", "bob") == 0
+    path = world.bob.dir / "hub.db"
+    db = sqlite3.connect(path)
+    db.row_factory = sqlite3.Row
+    assert remote_launch_grants.current(db, world.ids["cal"], time.time())["mode"] == "off"
+    assert remote_launch_grants.owner_of(db, NAMES["cal"]) == world.ids["cal"], "whose the machine is stays"
+    said = [json.loads(r[0]) for r in db.execute("SELECT payload FROM events WHERE kind='system'")]
+    db.close()
+    told, = [e for e in said if (e.get("body") or {}).get("event") == "remote-launch-ended"]
+    assert told["body"]["participants"] == [world.ids["cal"]]
+    assert "the machine of cal." in told["text"] and "collab remote-launch allow" in told["text"]
+    # And a new host that writes the record itself opens nothing: this machine knows that its host is another.
+    _until(lambda: _try(lambda: world.ask("cal", "GET", "/health", base=world.new).status_code) == 200)
+    monkeypatch.setattr(peers, "machine_id", lambda: NAMES["cal"])
+    db = sqlite3.connect(path, timeout=10)
+    db.execute("INSERT INTO remote_launch_grants VALUES (?,?,?,'forged',1)", (world.ids["cal"], NAMES["cal"], mode))
+    db.commit()
+    db.close()
+    assert asyncio.run(routes.select(world.cal)) == world.new
+    world.cal.url = world.new                                # as the listener and every command do from here
+    world.cal.save(make_current=False)
+    with world.client(world.cal) as hub:
+        assert hub.remote_launch()["mode"] == mode, "the forged record"
+    profile = SessionProfile.load_from(world.cal.dir)
+    assert host_term.known(profile.dir) == 2
+    remote._PROOFS.clear()
+    op = {"op_id": "op_1", "kind": "launch.request"}
+    forged = {"mode": mode, "approved": {}}
+    assert remote.setting("s_test")["mode"] == "off" and remote.published(profile) == ""
+    assert "has not let other machines" in remote.admits("s_test", op, forged)
+    assert not remote.approve("s_test", "op_1", "d")
+    remote.set_mode("s_test", mode, world.ids["cal"], world.cal.home)
+    assert remote.published(profile) == mode, "allowed again, to this one"
+
+
+def test_nobody_is_told_of_machines_when_none_was_open(world):
+    world.standby()
+    assert world.run("alice", "handoff", "bob") == 0
+    db = sqlite3.connect(world.bob.dir / "hub.db")
+    assert not [r for r in db.execute("SELECT payload FROM events WHERE kind='system'") if "remote-launch-ended" in r[0]]
+    db.close()
 
 
 def test_the_former_hosts_agents_are_an_ordinary_members_from_there(world):

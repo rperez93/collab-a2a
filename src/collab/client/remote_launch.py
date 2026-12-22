@@ -12,6 +12,9 @@ decided on this machine, at the moment of starting:
   setting is believed ONLY AS FAR AS THAT RECORD GOES (`proof`): this participant, this machine, this
   mode, this request. No record, another one, or no answer from the hub: off. And a record with no
   setting here is off too, so that no hub opens a machine whose owner did not.
+* AND IT WAS SAID TO ONE HOST. The setting keeps the host's term it was made under, and is off once this machine
+  has seen a later one proved: the new host's own hub drops the records, but a host holds them and could write
+  one. So a yes given to the host before is never one to the next, whatever that one's hub says (review R14-8).
 * `ask`: each request waits until the owner approves THAT ONE (`approve`: its id and its digest).
 * THE STATION has the last word (`admits`), and asks both again then: what was published, or was
   true when the request was queued, permits nothing.
@@ -87,11 +90,23 @@ def setting(session_id: str) -> dict[str, Any]:
     except (OSError, ValueError, RuntimeError):
         data = {}
     mode, who, approved = data.get("mode"), data.get("participant"), data.get("approved")
-    known = mode in ("ask", "allow") and isinstance(who, str) and bool(who)
     home = data.get("home")
+    known = (mode in ("ask", "allow") and isinstance(who, str) and bool(who)
+             and not _another_host(session_id, home, data.get("term")))
     return {"mode": mode if known else "off", "participant": who if known else "",
             "home": home if known and isinstance(home, str) else "",
             "approved": {k: v for k, v in approved.items() if isinstance(v, str)} if isinstance(approved, dict) else {}}
+
+
+def _term(session_id: str, home: Any) -> int:
+    """The highest host term proved to the participant whose profile is under `home`; 0 for none."""
+    from .host_term import known
+    return int(known(Path(home) / "sessions" / session_id)) if isinstance(home, str) and home else 0
+
+
+def _another_host(session_id: str, home: Any, term: Any) -> bool:
+    """Has the session moved since? A setting made under a hub that proved no term (0) is not held to one."""
+    return type(term) is int and 0 < term < _term(session_id, home)
 
 
 def set_mode(session_id: str, mode: str, participant: str, home: str = "") -> None:
@@ -103,14 +118,14 @@ def set_mode(session_id: str, mode: str, participant: str, home: str = "") -> No
     with _file(_setting_path(session_id, create=True)) as data:
         data.clear()
         data.update({"mode": mode, "participant": participant if mode != "off" else "",
-                     "home": home if mode != "off" else "", "approved": {}})
+                     "home": home if mode != "off" else "", "approved": {}, "term": _term(session_id, home)})
     _PROOFS.pop(session_id, None)
 
 
 def approve(session_id: str, op_id: str, digest: str) -> bool:
     """Let THIS request start. False when the machine no longer asks."""
     with _file(_setting_path(session_id, create=True)) as data:
-        if data.get("mode") != "ask":
+        if data.get("mode") != "ask" or _another_host(session_id, data.get("home"), data.get("term")):
             return False
         kept = data["approved"] if isinstance(data.get("approved"), dict) else {}
         data["approved"] = dict([*list(kept.items())[-KEPT + 1:], (op_id, digest)])

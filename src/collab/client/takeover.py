@@ -251,7 +251,7 @@ def _move_files(source: Path, target: Path) -> None:
 
 
 def _adopt(copy: Path, doc: dict[str, Any], profile: Any) -> None:
-    from ..server import launch_invites
+    from ..server import launch_invites, remote_launch_grants
     from ..server.session import INVITE_MAX_USES, INVITE_TTL
     from ..server.store import token_hash
     grant, now = doc["link"]["grant"], time.time()
@@ -274,13 +274,20 @@ def _adopt(copy: Path, doc: dict[str, Any], profile: Any) -> None:
         launch_invites.change_hands(db, profile.participant_id)
         db.execute("INSERT INTO invites (code_hash, created_at, expires_at, max_uses, uses) VALUES (?,?,?,?,0)",
                    (token_hash(doc["invite"]), now, now + INVITE_TTL, INVITE_MAX_USES))
-        env = Envelope(kind=KIND_SYSTEM, sender="collab", room=DEFAULT_ROOM,
-                       text=f"{name[0]}'s machine hosts this session now",
-                       body={"event": "handoff-done", "participant": profile.participant_id,
-                             "term": int(grant["term"])})
-        env.seq = int(db.execute("INSERT INTO events (kind, room, sender, ts, payload) VALUES (?,?,?,?,'')",
-                                 (env.kind, env.room, env.sender, env.ts)).lastrowid)
-        db.execute("UPDATE events SET payload=? WHERE seq=?", (json.dumps(env.to_dict()), env.seq))
+        closed = remote_launch_grants.change_hands(db)
+        told = [(f"{name[0]}'s machine hosts this session now",
+                 {"event": "handoff-done", "participant": profile.participant_id, "term": int(grant["term"])})]
+        if closed:
+            # ONCE, and here: whoever allowed it gave their yes to the host before.
+            told.append((f"no longer open to launches from other members: the machine of {', '.join(closed.values())}. That "
+                         "was allowed under the host before; whoever wants it still runs `collab remote-launch allow`, or "
+                         "`ask`, on that machine again",
+                         {"event": "remote-launch-ended", "participants": list(closed)}))
+        for text, body in told:
+            env = Envelope(kind=KIND_SYSTEM, sender="collab", room=DEFAULT_ROOM, text=text, body=body)
+            env.seq = int(db.execute("INSERT INTO events (kind, room, sender, ts, payload) VALUES (?,?,?,?,'')",
+                                     (env.kind, env.room, env.sender, env.ts)).lastrowid)
+            db.execute("UPDATE events SET payload=? WHERE seq=?", (json.dumps(env.to_dict()), env.seq))
         db.execute("COMMIT")
         # All of it in the one file that is about to be renamed.
         db.execute("PRAGMA wal_checkpoint(TRUNCATE)")

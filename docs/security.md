@@ -312,7 +312,12 @@ keep that from becoming «a teammate can run a command on my computer»:
   before you do, that notice is how you learn of it: have the host remove them.
   **The record is worth what your key is:** it ends when a key of yours is
   reported missing or changed, or is replaced, and you open the machine again
-  with the key you have then.
+  with the key you have then. **It is given to one host:** when the session is
+  handed to another, every machine that was open to launches from others is
+  closed, `allow` as well as `ask`, and the session is told once whose. The
+  setting on your machine ends too, as soon as your machine has seen the new
+  host proved, so that a new host cannot keep it open by its own records. Run
+  `collab remote-launch allow` or `ask` again if you wish.
   **What the host can still do** once you have opened it: the
   host holds these records and routes the launches. Under `allow` it can start
   your configured agents, within your own limits, in any member's name. Under

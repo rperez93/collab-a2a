@@ -174,6 +174,21 @@ def end(db: sqlite3.Connection, participant_id: str) -> None:
     db.execute("DELETE FROM remote_launch_yes WHERE participant_id=?", (participant_id,))
 
 
+def change_hands(db: sqlite3.Connection) -> dict[str, str]:
+    """The session has a new host, and no machine is open to it that was opened to the one before: a host routes the
+    launches and holds these records, so a yes is also a yes to that host (review R14-8). Who had one, id → name.
+    AT THE TAKEOVER, and not at the freeze: a handoff that is given up changes nobody's host. Whose a machine is
+    stays."""
+    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='remote_launch_grants'").fetchone() is None:
+        return {}                                            # a copy of a session from an earlier build
+    closed = {one: name for one, name in db.execute(
+        "SELECT p.id, p.name FROM remote_launch_grants g JOIN participants p ON p.id=g.participant_id AND p.revoked=0"
+        " ORDER BY p.joined_at, p.id")}
+    db.execute("DELETE FROM remote_launch_grants")
+    db.execute("DELETE FROM remote_launch_yes")
+    return closed
+
+
 def _key_stands(db: sqlite3.Connection, request_id: str) -> None:
     """The key was good when the approval was used; it may have been frozen since, in a transaction before this one."""
     from .operations import Refused
@@ -280,4 +295,4 @@ def install(app: Any, store: Any, session_id: str, require: Any) -> None:
         return await asyncio.to_thread(locked, drop)
 
 
-__all__ = ["MEANS", "SCHEMA", "SUBJECT", "current", "end", "install", "owner_of"]
+__all__ = ["MEANS", "SCHEMA", "SUBJECT", "change_hands", "current", "end", "install", "owner_of"]

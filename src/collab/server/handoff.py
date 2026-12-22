@@ -94,7 +94,8 @@ def void(db: sqlite3.Connection, now: float) -> None:
     * the pairing of a request with such an approval, so that the same request
       can be put to its receiver again;
     * a yes to ONE launch from another machine (S2.6). The machine's standing
-      permission stays: its owner gave that for the session, and it is in use;
+      permission ends too, but at the takeover (`remote_launch_grants
+      .change_hands`): a handoff that is given up has changed nobody's host;
     * invites for one launch's agent (S2.6), as the link is retired;
     * reasoning turns reserved and not settled. COUNTED AS SPENT, at what was
       reserved: the turn may be running now, and its account pays for it.
