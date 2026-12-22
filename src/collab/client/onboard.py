@@ -392,7 +392,22 @@ def _hold(kept: Path, result: dict[str, Any]) -> None:
         discard(temporary)
 
 
-def _keep_beside(base: str, session: str, back: Path | None = None, seq: Any = None) -> str:
+def _room(where: Path) -> Path:
+    """A new folder in a session's own, for the membership that is about to go aside; a HubError where none can be
+    made. Never one that is there: a file or a folder of that name is passed over."""
+    made, n = time.strftime("before-%Y%m%d-%H%M%S"), 1
+    while True:
+        kept = where / (made if n == 1 else f"{made}-{n}")
+        try:
+            kept.mkdir(mode=0o700)
+            return kept
+        except FileExistsError:
+            n += 1
+        except OSError as exc:
+            raise HubError(f"nothing was saved: the membership in {where} could not be kept beside the new one ({exc})") from exc
+
+
+def _keep_beside(base: str, session: str, back: Path | None = None, seq: Any = None, kept: Path | None = None) -> str:
     """Keep a member's saved membership when a join from ANOTHER ADDRESS is about to take its place; what to tell the
     person, "" where there is nothing to keep.
 
@@ -412,7 +427,8 @@ def _keep_beside(base: str, session: str, back: Path | None = None, seq: Any = N
     WHAT IS CARRIED into the new membership is the member's own word about its own agent, and nothing of the session:
     that no worker is to run, and the WAKE it armed. In a session that had only moved the agent was woken by nobody
     any more, and was told that nothing more was needed (R20b-3). `seq`, where the new hub's log stands: it wakes for
-    what is said from here on, and not for the whole log that is about to arrive."""
+    what is said from here on, and not for the whole log that is about to arrive. `kept`: the folder for the present
+    membership, where it was made before the join (`_room`)."""
     from ..config import session_dir
     from .. import wake
     from ..worker import Store
@@ -432,14 +448,7 @@ def _keep_beside(base: str, session: str, back: Path | None = None, seq: Any = N
             old = Store(where)
             unsent, silent = len(old.outbox()), old.said_off()
     armed, reading = wake.read_config(where), len(watchers(profile))
-    made, n = time.strftime("before-%Y%m%d-%H%M%S"), 1
-    while True:
-        kept = where / (made if n == 1 else f"{made}-{n}")
-        try:
-            kept.mkdir(mode=0o700)
-            break
-        except FileExistsError:
-            n += 1
+    kept = kept or _room(where)
     try:
         _move_all(where, kept)
         if back is not None:
@@ -498,6 +507,7 @@ def _before_joining(client: HubClient, base: str) -> None:
     _not_over_a_host(named)
     if profile := _elsewhere(base, named):
         _listener(profile)
+        _room(profile.dir).rmdir()              # can one be made at all? Refused after the answer, a name is left behind
 
 
 def receive_connection_goal(profile, result):
@@ -540,19 +550,25 @@ def join_session(
     hello = ctx.gather(focus, cwd=cwd)
     wanted = resolve_name(name)
 
-    claimed, back = (hinted or {}).get("session_id", ""), None
+    claimed, back, room_for_it = (hinted or {}).get("session_id", ""), None, None
     for folder in _folders():
         _make_whole(folder)
     if not (resume := _resume_token(base, claimed, wanted)):
         resume, back = _kept_token(base, claimed, wanted)
         if back is not None and (present := _at(back.parent)) is not None:
-            _listener(present)                  # what would stop it being put back is asked BEFORE its token is spent
+            # WHAT WOULD STOP IT BEING PUT BACK IS ASKED BEFORE ITS TOKEN IS SPENT: the hub retires that one as it
+            # answers. A folder that nothing can be made in lost the membership for good (R20c-1).
+            _listener(present)
+            room_for_it = _room(back.parent)
     try:
         with HubClient(base) as client:
             if not resume:
                 _before_joining(client, base)
             result = client.join(invite, wanted, hello, resume_token=resume)
     except HubError as exc:
+        if room_for_it is not None:
+            with contextlib.suppress(OSError):
+                room_for_it.rmdir()
         # The commonest way here is one's own name: a tunnel that came back under
         # another address is not on record, and the hub cannot know who asks.
         if resume or "belongs to a participant who is offline" not in str(exc):
@@ -560,6 +576,11 @@ def join_session(
         raise HubError(f"{exc}. If that participant is you: nothing saved here is for this address, so collab "
                        f"could not prove it. Ask the host to run `collab kick {shlex.quote(wanted)}` and join "
                        "again, or join under another name") from exc
+    if back is not None and result.get("session_id") != back.parent.name:
+        back = None                                             # another session answered: nothing is put back for it
+        with contextlib.suppress(OSError):
+            room_for_it.rmdir()
+        room_for_it = None
     if hinted and result.get("session_id") != hinted["session_id"]:
         raise HubError("the join response belongs to a different session")
     try:
@@ -567,13 +588,11 @@ def join_session(
     except ValueError as exc:
         raise HubError(f"{exc}; nothing was saved") from exc
     _not_over_a_host(session, "saved")
-    if back is not None and back.parent.name != session:
-        back = None
     try:
-        kept = _keep_beside(base, session, back, (result.get("snapshot") or {}).get("seq"))
-    except HubError as exc:
+        kept = _keep_beside(base, session, back, (result.get("snapshot") or {}).get("seq"), room_for_it)
+    except (HubError, OSError) as exc:
         if back is None:
-            raise
+            raise exc if isinstance(exc, HubError) else HubError(f"nothing was saved: {exc}") from exc
         _hold(back, result)
         raise HubError(f"{exc}. The hub has let you in as {result['name']!r}, and that is kept in {back}: join again by the same "
                        "link once this is put right") from exc
