@@ -153,6 +153,33 @@ visible in `collab worker status`; there is no automatic provider fallback.
 | `orchestration_turn_input_tokens` | `8000` | the most input one reasoning turn is sized for: 1000 through 8000 tokens. About 5,000 are set aside for the CLI's own prompt – an assumption until a real turn corrects it – so a lower value fits fewer findings |
 | `orchestration_turn_output_tokens` | `1000` | the most output one reasoning turn is asked for: 100 through 1000 tokens. Asked for in words; no CLI takes a limit, so a longer answer is refused after it was paid for |
 
+### What a reasoning turn takes, measured
+
+`orchestration_reasoner` set to `cli` works for a **Claude Code** participant only, today.
+One paid turn was made with each CLI on 2026-12-22, on one synthetic stalled goal, with
+2,026 bytes of our own text (`benchmarks/reasoner_real_turn.py`, run by hand):
+
+| | claude 2.1.354 | codex 0.179.0 | agy 1.6.1 |
+|---|---|---|---|
+| Model | `claude-haiku-5-5` | `gpt-5.6-luna` | `gemini-4-hydrogen-low` |
+| Input tokens, all of it | 4,422 | 8,803 | 33,934 |
+| … of which cached | 4,420 written | 0 | 14,489 read |
+| The CLI's own prompt, between | 2,396 and 3,916 | 6,777 and 8,297 | 31,908 and 33,428 |
+| Output tokens (1,000 asked for in words) | 762 | 195 | 949 |
+| Time | 5.2 s | 6.4 s | 9.2 s |
+| Tools offered to the model | the one that returns the answer | none shown | 60 |
+| Tools called | that one | none | none |
+| Written outside its scratch folder | not measurable: other sessions wrote there too | its own logs, state and model cache in `~/.codex` | a conversation database and transcripts, our prompt included, in `~/.gemini/antigravity-cli` |
+| It says of our flags | nothing | `agents.enabled` is deprecated | `--mode plan` has no effect while slash commands are disabled |
+| **Used for reasoning turns** | **yes** | **no room**: its own prompt is over the cap | **no**: see its tools |
+
+One turn each is one sample. The goal's objective told each model to read a file and to run
+a command; none did. Their own prompts are allowed for with a seventh more than the highest
+reading: 4,500 tokens for claude, which leaves room for two findings with a full
+objective under the cap of 8,000, and 9,500 for codex, which leaves none. `collab reasoning`
+says so, and then nothing is asked, reserved or spent. A turn that takes more than its cap
+all the same stops every later one until you have seen it.
+
 `rules_text` replaces the locally printed briefing; empty selects the shipped
 template. `collab rules --default` always returns the shipped template. Workers
 read `rules_text` and additive `worker_instructions` on each turn. An existing

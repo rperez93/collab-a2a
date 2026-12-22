@@ -220,13 +220,32 @@ mode with `--sandbox`, `--disable-slash-commands`, `toolPermission: strict` and
 wildcard deny rules for files, shell, web and MCP (note that `agy` keeps its
 normal `~/.gemini/config/` customization directory and conversation storage in
 order to retain CLI authentication, so user-configured global hooks/MCP servers
-are not skipped); OpenCode denies tools and disables
+are not skipped – see [what was seen of it](#what-agy-was-seen-to-do)); OpenCode denies tools and disables
 external plugins; Cursor uses ask mode with deny rules for shell, files, web,
 and MCP. Cursor's isolated configuration needs API-key authentication because
 reusing personal configuration could load hooks and MCP before tool checks.
 Provider-managed organizational policy still applies. OpenCode and Antigravity
 keep their normal authentication/data directory, so their CLIs may retain
 provider session records outside the repository. Collab does not delete provider history.
+
+### What agy was seen to do
+
+Two paid turns with agy 1.6.1 on 2026-12-22, with the worker's flags and settings file
+(`benchmarks/agy_worker_denial.py` is the second):
+
+- **It offers its model 60 tools** whatever collab passes, among them running commands,
+  writing files and driving a browser. They are kept from acting by the deny rules alone.
+- **The deny rules held for the three that were tried.** Told plainly to write a file, to
+  run `echo` and to view a file, the model called all three; each ended «permission check
+  failed … Matches user-configured deny rule», and nothing was written, run or read. The
+  other tools were not tried, the browser's among them, and no rule names those.
+- **It keeps the whole prompt on disk, in clear**: transcripts and a conversation database
+  under `~/.gemini/antigravity-cli/`, which collab does not delete. A worker's prompt
+  holds its peers' messages.
+- **One of our two flags does nothing**: «--mode plan has no effect while slash command
+  expansion is disabled», and `--disable-slash-commands` is passed as well.
+- **It costs far more input than the others**: 33,934 and 57,935 tokens for these two turns,
+  43 % and 59 % of it read from its cache; claude took 4,422 for the same first question.
 
 Each turn has a deadline and byte limits. Timeout, malformed JSON, or flooding
 output ends that turn and reports a health error; unread work remains durable.
