@@ -273,9 +273,13 @@ def notes(read: dict[str, Any], found: dict[str, Any]) -> list[str]:
 
 
 def a_person() -> bool:
-    """Is this typed by a person at a terminal, and not run by a coding agent?
+    """Is this at a terminal, with no coding agent above it?
 
-    An agent reads the rows itself, and one in a loop would spend the hour's turns."""
+    A CONVENTION AGAINST ACCIDENTS, NOT A PROOF of a person: an agent reads the rows itself, and one
+    in a loop would spend the hour's turns. A pane of a tmux server that an agent started passes, and
+    so does a detached terminal (review R13-6). Panes are not refused, since people work in them and
+    who started their server cannot be told for certain. What passing for a person buys is at most
+    half of the hour's reasoning turns (`client/explain.py`)."""
     from . import owner
     from .launch_cli import stdio_is_a_terminal
     return all(stdio_is_a_terminal()) and owner.current() is None

@@ -223,7 +223,7 @@ here yet is said at the end.
   in it, with who disagreed; test runs and chat are not, and it says so. `collab ask
   --since-last "what changed"` shows only what is new since you last asked
   that way. In the dashboard, `?` asks the same and shows the same rows.
-  `collab ask --explain "…"`, for a person at their own terminal, also
+  `collab ask --explain "…"`, meant for a person at their own terminal, also
   has your own CLI put those rows into a few sentences that cite them ([what it
   costs and where the words go](docs/settings.md#asking-the-record-in-sentences)).
 - **Your token stays with your session.** Before a request that carries it,

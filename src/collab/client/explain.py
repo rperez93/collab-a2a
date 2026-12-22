@@ -1,6 +1,7 @@
 """`collab ask --explain`: a person's question about the record, put into sentences by a model (M5.2).
 
-ONLY WHEN ASKED FOR, by a person at their own terminal. Plain `collab ask` calls no model.
+ONLY WHEN ASKED FOR, and meant for a person at their own terminal (`memory_cli.a_person` says how far
+that is checked). Plain `collab ask` calls no model.
 
 THE ROWS ARE THE ANSWER; the sentences are a reading of them. What the model gets is the
 question and the rows that `collab ask` had already chosen and shows below the sentences:
