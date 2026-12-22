@@ -20,6 +20,7 @@ measures – and why.
 from __future__ import annotations
 
 import ast
+import compileall
 import concurrent.futures
 import fcntl
 import json
@@ -43,7 +44,7 @@ import pytest
 
 from stand_in import hang_up
 from test_a_deleted_summary_is_rebuilt_the_same import story, team  # noqa: F401 – fixtures
-from test_an_agent_that_starts_collab_appears_once import World
+from test_an_agent_that_starts_collab_appears_once import SRC, World
 
 pytestmark = pytest.mark.skipif(not Path("/proc/self/stat").exists() or not shutil.which("git"),
                                 reason="reads /proc, and a session needs git")
@@ -183,6 +184,10 @@ class Running:
 
 @pytest.fixture(scope="module")
 def session8(tmp_path_factory):
+    # COMPILED FIRST. In a fresh checkout the first process to start compiles all
+    # it imports, and keeps 6 MiB of that: the host's daemon, 57.6 against 51.7,
+    # over its bound on every first run of a clean tree and on no second one.
+    compileall.compile_dir(SRC, quiet=2)
     world = World(tmp_path_factory.mktemp("budgets"))
     world.configure([])                             # no team, and no conversation worker
     world.guard_programs()
