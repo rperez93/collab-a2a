@@ -681,6 +681,8 @@ def _said(op: dict[str, Any], done: dict[str, Any]) -> str:
     if result == "split":
         return (f"{goal}: in {sum(p.get('did') != 'cancelled' for p in done.get('parts') or [] if isinstance(p, dict))} parts – each is "
                 "handed to its holder when its turn comes; you report the whole when every part is verified")
+    if result == "cancelled" and isinstance(done.get("parts"), list):
+        return f"{goal}: cancelled, and with it {len(done['parts'])} open part{'' if len(done['parts']) == 1 else 's'} of it"
     if result == "released":
         return (f"{goal}: released – it is no longer yours; whoever sets goals can give it to "
                 "somebody else")

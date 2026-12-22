@@ -231,6 +231,20 @@ def test_a_part_is_asked_about_before_it_is_typed_though_it_waited_for_nothing_w
     assert waits.why(box.get("g_1", 1)) == ""
 
 
+def test_the_cancel_of_a_whole_is_one_of_each_part_it_names_and_of_the_whole(tmp_path):
+    """A part waiting here goes with its whole, whatever this machine then hears of it (review R25-6)."""
+    box, common = G.Deliveries(tmp_path), dict(revision=1, handle="t", generation=1, seq=5, issuer="p", intake={"id": "in_1"}, objective="x", checks=["c"])
+    for one in ("g_w", "g_1", "g_2"):
+        box.note(goal_id=one, **common)
+    body = {"op": {"kind": "goal.cancel", "op_id": "op_1", "body": {"goal_id": "g_w"}}, "issuer": "p_hal", "outcome": {
+        "result": "cancelled", "goal_id": "g_w", "revision": 2, "parts": [{"goal_id": "g_1", "revision": 2, "did": "cancelled"},
+                                                                         {"goal_id": "g_2", "revision": 2, "did": "made", "to": "p_me"}]}}
+    env = Envelope(kind=KIND_OP, sender="hal", sender_id="p_hal", seq=9, body=body)
+    G.from_event(SimpleNamespace(dir=tmp_path, participant_id="p_me"), env)
+    assert [box.get(g, 1)["state"] for g in ("g_w", "g_1", "g_2")] == ["cancelled", "cancelled", "pending"]
+    assert "goal.cancel g_w r2 · cancelled, and with it its parts g_1, g_2" in op_line(body)
+
+
 def test_a_part_that_was_changed_says_that_it_replaces_what_was_there():
     def line(did):
         return G.brief_line({"goal_id": "g_1", "revision": 2, "intake": '{"id": "in_1"}', "brief": json.dumps(

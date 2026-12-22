@@ -207,7 +207,13 @@ def test_cancelled_it_takes_its_open_parts_with_it_and_leaves_what_was_done(goal
     goals.done(parts["a"]["goal_id"], "ann", "cal")
     goals.begun(parts["b"]["goal_id"], "cal")
     goals.send("cal", "goal.progress", {"goal_id": parts["b"]["goal_id"], "revision": 1, "stage": "working"})
-    goals.send("ann", "goal.cancel", {"goal_id": whole}, expected_revision=1)
+    ended = goals.send("ann", "goal.cancel", {"goal_id": whole}, expected_revision=1)
+    assert {(p["goal_id"], p["revision"], p["did"]) for p in ended["parts"]} == {(parts[k]["goal_id"], 2, "cancelled") for k in "bc"}
+    # IN THE STORED EVENT TOO, which is what the holders' daemons and everybody's feed are made of.
+    import json
+    from collab.protocol import op_line
+    [event] = [json.loads(r[0]) for r in goals.team["store"]._db.execute("SELECT payload FROM events WHERE kind='op'") if '"goal.cancel"' in r[0]]
+    assert all(parts[k]["goal_id"] in op_line(event["body"]) for k in "bc") and parts["a"]["goal_id"] not in op_line(event["body"])
     assert [goals.seen(parts[k]["goal_id"])["state"] for k in "abc"] == ["verified", "cancelled", "cancelled"]
     assert goals.seen(parts["b"]["goal_id"])["assignment"]["state"] == "unresolved", "work under way is not undone by a record"
 
