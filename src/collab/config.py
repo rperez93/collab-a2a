@@ -2776,8 +2776,9 @@ def settings() -> tuple[Setting, ...]:
                 lambda v: set_new(v)),
         Setting("new_at",
                 "start your agent a fresh session when its own reported share"
-                " of the window reaches this percent; 0 never does. Needs new"
-                " on, and the tool to report that share",
+                " of the window reaches this percent; 0 never does. In Claude"
+                " Code it tells the agent, which runs `collab new` itself, and"
+                " types nothing. Needs new on, and the tool to report that share",
                 COMPACT_OFF, _threshold_text,
                 new_at,
                 lambda v: set_new_at(v)),

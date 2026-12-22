@@ -557,7 +557,7 @@ _PASTED = re.compile(r"\[Pastedtext#\d+(?:\+\d+lines)?\]")
 SHORT = 64
 
 #: What a wake's line says it is about (`cli.WAKE_ABOUT`), `_bare`.
-_ABOUT = frozenset({"messagesarrived", "theroomagreedonafreshsession", "yourstandingreminder", "aconversationworkerneedsinput", "aprivaterequestneedsyou",
+_ABOUT = frozenset({"messagesarrived", "afreshsessionisdue", "yourstandingreminder", "aconversationworkerneedsinput", "aprivaterequestneedsyou",
                     "agoalarrivedforyou", "arequestofyourswasnotrun,ormaynothavebeen", "areviewerasksaboutworkofyours", "somethingaboutagoalofyoursneedsalook"})
 _POINTS = re.compile("collab: .+? \u2014 read (?P<folder>/.*)/[^/]+ at the next safe task boundary")
 

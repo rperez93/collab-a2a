@@ -623,7 +623,7 @@ def test_nothing_is_typed_into_claude_code_for_an_agreement_not_even_at_an_empty
     assert told.index("begun nothing new") < told.index("collab new") and "If you have, finish that first" in told
     path = claude.waker.write_prompt(None, told)
     from collab import wake
-    assert wake._bare("the room agreed on a fresh session") in wake._ABOUT, "left in the prompt, it is known for a line of ours"
+    assert wake._bare("a fresh session is due") in wake._ABOUT, "left in the prompt, it is known for a line of ours"
     assert path.name == "fresh-session.txt" and path.read_text() == told, "not framed as the standing reminder"
 
 

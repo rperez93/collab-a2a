@@ -452,6 +452,10 @@ class _Daemon:
     _wake_once = d.Daemon._wake_once
     _note_the_typing = d.Daemon._note_the_typing
     _put_off = frozenset()
+    _tell_of_a_fresh_session = d.Daemon._tell_of_a_fresh_session
+    _say_that_a_fresh_session_is_due = d.Daemon._say_that_a_fresh_session_is_due
+    _no_fresh_session_is_due = d.Daemon._no_fresh_session_is_due
+    _fresh_notice, _told_at, _fresh_due = "", 0.0, 0
 
     def __init__(self, profile, share):
         self.profile = profile
@@ -497,6 +501,8 @@ def acting(profile, tmp_path, monkeypatch):
         return 0, "typed into %3"
 
     monkeypatch.setattr(compaction, "apply", apply)
+    # ANOTHER PROGRAM THAN CLAUDE CODE, for the thresholds of both acts: there a fresh session is told and not typed.
+    monkeypatch.setattr(compaction, "is_claude_code", lambda root: False)
     return daemon, share
 
 
@@ -538,6 +544,60 @@ def test_a_percentage_that_cannot_be_typed_is_logged_when_it_begins_and_when_it_
     _beat(daemon, 20000.0)
     if ends == "the share fell":
         assert [r.levelname for r in caplog.records][-1] == "WARNING", "the next one is said again"
+
+
+@pytest.mark.parametrize("when", ["idle", "always"])
+def test_new_at_types_nothing_into_claude_code_and_tells_the_agent_once_for_each_crossing(acting, monkeypatch, when):
+    """The listener's «idle» is what the agent last published: `/clear` was typed behind a job its person had just given
+    it, and the job was gone. Measured with the real CLI, under both (2026-12-22)."""
+    daemon, share = acting
+    cfg.setting("new_at").write(50)
+    cfg.setting("new_when").write(when)
+    monkeypatch.setattr(compaction, "is_claude_code", lambda root: True)
+    share["pct"], told = 90.0, []
+
+    def beats(start):
+        for n in range(40):
+            _beat(daemon, start + 61 * n)
+            if daemon._fresh_notice:
+                told.append(daemon._fresh_notice)
+                daemon._fresh_notice = ""           # it arrived
+    beats(10_000.0)
+    assert daemon.applied == [] and daemon._fresh_due == 90 and daemon._acted_at["new"] == 0.0
+    [line] = told
+    assert "reached 90% of its window, and `new_at` is set to 50" in line
+    assert line.index("Finish what you are doing") < line.index("run `collab new`")
+    share["pct"] = 10.0
+    _beat(daemon, 20_000.0)
+    assert daemon._fresh_due == 0
+    share["pct"] = 95.0
+    beats(30_000.0)
+    assert len(told) == 2 and daemon.applied == []
+    cfg.setting("compact_at").write(50)
+    cfg.setting("new_at").write(0)
+    _beat(daemon, 50_000.0)
+    assert daemon.applied == ["compact"], "a summary is typed as it was"
+
+
+def test_the_status_says_that_a_fresh_session_waits_for_the_agent(profile, monkeypatch, capsys):
+    from collab import cli
+    monkeypatch.setattr(cli, "read_status", lambda p: {"context_new_due": 92})
+    monkeypatch.setattr(cli.SessionProfile, "current", classmethod(lambda c: profile))
+    cli.main(["status"])
+    assert "at 92%, so a fresh session is due" in capsys.readouterr().out
+    assert '"context_new_due": self._fresh_due' in __import__("inspect").getsource(d.Daemon.write_status)
+
+
+def test_word_that_was_not_delivered_is_dropped_once_the_share_has_fallen(acting, monkeypatch):
+    daemon, share = acting
+    cfg.setting("new_at").write(50)
+    monkeypatch.setattr(compaction, "is_claude_code", lambda root: True)
+    share["pct"] = 90.0
+    _beat(daemon, 10_000.0)
+    assert daemon._fresh_notice
+    share["pct"] = 10.0
+    _beat(daemon, 10_100.0)
+    assert daemon._fresh_notice == ""
 
 
 def test_nothing_happens_at_all_with_both_thresholds_off(acting):
