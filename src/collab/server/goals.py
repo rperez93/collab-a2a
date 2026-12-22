@@ -476,6 +476,11 @@ def _may_be_chosen(db: sqlite3.Connection, op: dict[str, Any], row: sqlite3.Row,
                       retry_after=int(CHOICE_WAIT - (now - free["since"])) + 1)
     if wanted in held_before(db, goal_id):
         raise Refused(409, "held_before", f"{wanted} held {goal_id} and let it go")
+    said = db.execute("SELECT doc FROM capabilities WHERE participant_id=?", (wanted,)).fetchone()
+    doc = json.loads(said["doc"] or "{}") if said is not None else {}
+    if isinstance(doc, dict) and doc.get("assign") == "off":
+        # ITS OWNER'S WORD, and not left to the daemon that chooses: an older one does not read it.
+        raise Refused(403, "assigning_off", f"{wanted}'s own machine takes no goal by a daemon's choice")
     escalate = _policy(db).get("escalate")
     most = escalate.get("after_failed_reassignments") if isinstance(escalate, dict) else None
     if free["generation"] > (most if type(most) is int else 2):

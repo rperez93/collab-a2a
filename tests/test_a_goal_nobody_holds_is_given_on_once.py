@@ -13,7 +13,7 @@ import pytest
 from collab import orchestration_schema as schema
 from collab.server import goals as G
 from test_a_goal_says_what_it_waits_for import Goals
-from test_a_promise_says_when_a_goal_is_overdue import _op, _seen, _send, team  # noqa: F401 – fixture
+from test_a_promise_says_when_a_goal_is_overdue import _h, _op, _seen, _send, team  # noqa: F401 – fixture
 
 
 def with_chosen(monkeypatch):
@@ -145,6 +145,24 @@ def test_the_policy_and_a_pause_stop_it_and_a_person_is_not_stopped_by_the_first
     assert goals.choose(goal, want=409)["code"] == "reassigned_enough"
     goals.stands(assign="off")
     assert goals.revise(goal, 1, to="cal")["result"] == "committed"
+
+
+def test_a_machine_that_said_off_is_given_nothing_whichever_daemon_chose(goals):
+    """Only the choosing daemon looked at that word, and one of another release does not know it."""
+    goal = goals.released()
+
+    def says(**more):
+        r = goals.client.put("/ext/collab/v1/capabilities", headers=_h(goals.team["cal"]["token"]),
+                             json={"rev": 10 + len(more), "cli": "codex", **more})
+        assert r.status_code == 200, r.text
+    says(assign="off")
+    refused = goals.choose(goal, want=403)
+    assert refused["code"] == "assigning_off" and "own machine" in refused["detail"]
+    assert goals.seen(goal)["revision"] == 1
+    assert goals.revise(goal, 1, to="cal")["result"] == "committed", "a person may"
+    goals.send("cal", "goal.release", {"goal_id": goal, "revision": 2})
+    goals.earlier(goal, 600)
+    assert goals.choose(goal, "ann", revision=2, generation=2)["result"] == "committed", "and the others are not kept from it"
 
 
 def test_it_gives_a_goal_on_and_changes_nothing_of_it(goals):
