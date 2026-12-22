@@ -521,6 +521,51 @@ def test_the_goal_is_not_set_when_its_requester_may_no_longer_set_one_or_the_bri
     assert key == "yours:1" and "has no goal yet" in line
 
 
+def test_a_request_changed_between_its_brief_and_its_goal_is_begun_anew(world, monkeypatch):
+    """It has no brief then, and that came out of the tick as a TypeError."""
+    made, commit, once = world.request(), F.Refining._commit, []
+
+    def then(self, *a):
+        if not once:
+            once.append(1)
+            world.op("ann", "intake.create", {"text": "the frontend", "supersedes": {"id": made, "revision": 1}})
+        return commit(self, *a)
+    monkeypatch.setattr(F.Refining, "_commit", then)
+    model = Scripted(ready(), ready(objective="the frontend"))
+    refining = world.refining(model)
+    assert refining.tick() == PT.Result("asked", "moved") and world.goals() == []
+    assert refining.tick().status == "goal.set" and [g["objective"] for g in world.goals()] == ["the frontend"]
+    assert model.turns[1].context["text"] == "the frontend"
+
+
+def test_a_request_that_waits_for_its_answer_is_not_forgotten_for_newer_ones(world):
+    """64 are kept, here and among this machine's requests. Its answer was then put to an agent
+    that had asked nothing, and the pass had let go of it."""
+    made, hal = world.request(), world.profiles["hal"]
+    refining = world.refining(Scripted(clarify(), ready()))
+    assert refining.tick().status == "intake.clarify"
+    for n in range(2 * intake.MAX_KEPT):
+        intake.remember(hal, f"in_{n:04d}", role="candidate", requester_id="p_ann", revision=1, state="received", notified=["new:1"])
+        refining._put(f"in_{n:04d}", **{"with": "agent"})
+    assert len(refining._record["requests"]) <= F.REMEMBERED and made not in intake.known(hal)
+    refining.tick()
+    assert refining._record["requests"][made]["with"] == "pass" and made in intake.known(hal)
+    world.op("ann", "intake.respond", {"intake": {"id": made, "revision": 1},
+                                       "question_id": world.row(made)["questions"][0]["question_id"], "answer": "both"})
+    assert [i for i, _, _ in world.show(refining) if i == made] == []
+    assert refining.tick().status == "goal.set"
+
+
+def test_it_has_a_bounded_number_of_requests_under_way_and_the_agent_the_others(world):
+    refining = world.refining(Scripted(*[clarify()] * F.UNDER_WAY))
+    for n in range(F.UNDER_WAY):
+        world.request(f"request {n}")
+        assert refining.tick().status == "intake.clarify"
+    made = world.request("one more")
+    assert refining.tick() == PT.Result("handed", "enough_under_way") and world.row(made)["handler_id"] == ""
+    assert [(i, k) for i, k, _ in world.show(refining)] == [(made, "new:1")]
+
+
 def test_a_request_cancelled_while_it_waits_is_no_news_to_an_agent_that_never_heard_of_it(world):
     made = world.request()
     refining = world.refining(Scripted(clarify()))

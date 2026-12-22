@@ -61,6 +61,16 @@ HOLD = 180.0
 
 TURNS, QUESTIONS = 2, 1
 REMEMBERED = 64
+#: Requests under way at a time, most of them waiting for somebody's answer. A quarter of what
+#: is kept of all requests on this machine (`intake.MAX_KEPT`), so that they have their place.
+UNDER_WAY = 16
+
+
+def _bounded(rows: dict[str, Any]) -> dict[str, Any]:
+    """The oldest of the agent's go first: one under way is not forgotten for a newer one."""
+    over = len(rows) - REMEMBERED
+    drop = set([k for k, r in rows.items() if r["with"] == "agent"][:max(over, 0)])
+    return {k: r for k, r in rows.items() if k not in drop}
 
 
 def first_pass() -> bool:
@@ -136,7 +146,7 @@ class Refining(Paid):
         rows = found.get("requests")
         good = {k: r for k, r in rows.items() if isinstance(k, str) and isinstance(r, dict) and r.get("with") in ("pass", "agent")
                 and all(type(r.get(n)) is int for n in ("revision", "turns", "questions", "settled"))} if isinstance(rows, dict) else {}
-        return {"requests": dict(list(good.items())[-REMEMBERED:])}
+        return {"requests": _bounded(good)}
 
     # -- whose a request is ------------------------------------------------------------
 
@@ -169,7 +179,7 @@ class Refining(Paid):
         rows = dict(self._record["requests"])
         row = {"with": "pass", "revision": 1, "turns": 0, "questions": 0, "settled": 0, "brief": "", "claimed": False, **rows.pop(intake_id, {}), **changed}
         rows[intake_id] = row
-        return self._keep(requests=dict(list(rows.items())[-REMEMBERED:]))
+        return self._keep(requests=_bounded(rows))
 
     def _shown(self, intake_id: str, row: Mapping[str, Any] | None, *more: str, **fields: Any) -> None:
         """What the agent need not be told any more: that it came, and what was answered."""
@@ -253,6 +263,12 @@ class Refining(Paid):
             return Result("idle")
         rows = intake.known(self.profile)
         for intake_id in ours:
+            if intake_id not in rows:
+                # PUSHED OUT THERE BY NEWER ONES, not over: put back, and its state asked for.
+                kept = ours[intake_id]
+                intake.remember(self.profile, intake_id, role="handler", revision=kept["revision"],
+                                state="awaiting_clarification" if kept["questions"] else "refining")
+                rows = intake.known(self.profile)
             state = (rows.get(intake_id) or {}).get("state")
             if state in ("refining", "ready", "received"):
                 return self._work(intake_id, chosen)
@@ -264,6 +280,8 @@ class Refining(Paid):
                 self._over(intake_id, None, "cancelled")
         for intake_id, row in rows.items():
             if intake_id not in self._record["requests"] and self._new(row):
+                if len(ours) >= UNDER_WAY:
+                    return self._hand(intake_id, "enough_under_way")
                 return self._work(intake_id, chosen)
         return Result("idle")
 
