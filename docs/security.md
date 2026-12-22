@@ -344,6 +344,11 @@ keep that from becoming «a teammate can run a command on my computer»:
   approved, and a host already frozen by that human's gesture; asked again it
   returns the same grant. The private halves of both hosts' signing keys stay in
   files on their own machines and are in no copy.
+- **Answers nobody reads.** A member that asks for large answers and never reads
+  them could fill the hub's memory. An answer over 64 KiB is now sent as it is
+  taken, and a peer that takes nothing for 20 seconds loses its connection. One
+  member has at most 32 MiB under way and four requests worked on at a time;
+  beyond the first the hub answers `429` (`server/paced.py`).
 - **Goals and requests.** A goal is committed only from a request refined in
   private and settled, word for word. A requester may refine its own request,
   so the gate guarantees a settled brief, not a second person's agreement. A

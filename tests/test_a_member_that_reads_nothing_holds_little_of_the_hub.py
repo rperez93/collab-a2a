@@ -1,0 +1,112 @@
+"""Answers nobody reads, asked for by an ordinary member (`server/paced.py`).
+
+A real hub process measured from outside, raw sockets for the member, and 500
+messages of the longest allowed text in the log: one `GET /history` is 11.8 MB.
+
+| unread answers | 0 | 20 | 40 | 60 |
+|---|---|---|---|---|
+| before: each given to its connection whole | 118 MiB | 561 | 761 | 1,054 |
+| now | 98 MiB | 257 | 289 | 232 |
+
+What is left is a few answers being made and sent, and what Python keeps of it.
+Measured 2026-12-22 (Linux, Python 3.13), one run each, with other test runs beside it.
+"""
+
+from __future__ import annotations
+
+import socket
+import threading
+import time
+
+import httpx
+import pytest
+
+from collab.server import paced
+from test_a_standby_that_reads_nothing_holds_little_of_the_hub import HEADERS, V1, Hub, hub, pytestmark  # noqa: F401
+
+
+def _ask_and_read_nothing(hub, count, path="/history?limit=500", token="bob-token"):  # noqa: F811
+    head = "".join(f"{k}: {v}\r\n" for k, v in {**HEADERS, "Authorization": f"Bearer {token}", "Host": "x"}.items())
+    for _ in range(count):
+        s = socket.socket()
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+        s.connect(("127.0.0.1", hub.cfg.port))
+        s.sendall(f"GET {V1}{path} HTTP/1.1\r\n{head}\r\n".encode())
+        hub.sockets.append(s)
+
+
+@pytest.fixture()
+def full(hub):  # noqa: F811
+    """With a log whose page is as large as one can be."""
+    with httpx.Client(timeout=30, headers={**HEADERS, "Authorization": "Bearer bob-token"}) as client:
+        for _ in range(500):
+            r = client.post(f"{hub.cfg.local_url}{V1}/messages", json={"text": "語" * 8000, "room": "general"})
+            assert r.status_code == 200, r.text
+    return hub
+
+
+def test_answers_a_member_never_reads_do_not_pile_up(full):
+    before, held = full.mib, []
+    for _ in range(3):
+        _ask_and_read_nothing(full, 20)
+        time.sleep(8)
+        held.append(full.mib)
+    print(f"\n0, 20, 40, 60 unread: {before}, {', '.join(map(str, held))} MiB")
+    assert max(held) - before < 300 and held[-1] - held[0] < 60, "and not more for more of them"
+    _ask_and_read_nothing(full, 6)
+    time.sleep(3)
+    # Somebody else is served meanwhile, and so is this one for small things.
+    assert full.ask("GET", "/history", token=full.cfg.host_token, limit=500).status_code == 200
+    assert full.ask("GET", "/rooms").status_code == 200
+    r = full.ask("GET", "/history", limit=500)
+    assert r.status_code == 429 and r.headers["Retry-After"] == "2" and "still under way" in r.json()["detail"]
+    began = time.monotonic()
+    while full.ask("GET", "/history", limit=500).status_code != 200:
+        assert time.monotonic() - began < paced.STALLED + 20, "those nobody takes are cut off"
+        time.sleep(0.5)
+
+
+def test_a_large_answer_arrives_whole_and_the_same(full):
+    pages = [full.ask("GET", "/history", limit=500) for _ in range(2)]
+    assert all(p.status_code == 200 and len(p.content) == int(p.headers["Content-Length"]) > 11 * 10 ** 6 for p in pages)
+    assert pages[0].json()["messages" if "messages" in pages[0].json() else "events"][0]
+    # Four at the same time, read at once: a member's own daemon and commands.
+    got = []
+    threads = [threading.Thread(target=lambda: got.append(full.ask("GET", "/history", limit=100).status_code))
+               for _ in range(8)]
+    [t.start() for t in threads]
+    [t.join(60) for t in threads]
+    assert got == [200] * 8
+
+
+def test_an_open_feed_takes_no_turn_and_starts_at_once(hub):  # noqa: F811
+    """More feeds than turns, each heard from at once, and the member's other requests beside them."""
+    clients = [httpx.Client(timeout=20, headers={**HEADERS, "Authorization": "Bearer bob-token"})
+               for _ in range(paced.WORKED_ON + 2)]
+    streams = []
+    try:
+        for c in clients:
+            began = time.monotonic()
+            stream = c.stream("GET", f"{hub.cfg.local_url}{V1}/events", headers={"Last-Event-ID": "999999"})
+            streams.append(stream)
+            assert stream.__enter__().status_code == 200 and time.monotonic() - began < 5
+        assert hub.ask("GET", "/rooms").status_code == 200
+    finally:
+        for s in streams:
+            s.__exit__(None, None, None)
+        [c.close() for c in clients]
+
+
+def test_a_member_that_goes_away_leaves_no_turn_and_no_count_behind(session):
+    """In this process, to look inside."""
+    from fastapi.testclient import TestClient
+    app = session["app"]
+    with TestClient(app) as client:
+        for _ in range(20):
+            assert client.get(f"{V1}/rooms", headers={
+                **HEADERS, "Authorization": f"Bearer {session['host_token']}"}).status_code == 200
+            assert client.get(f"{V1}/rooms", headers={**HEADERS, "Authorization": "Bearer nobody"}).status_code == 401
+        layer = app.middleware_stack
+        while not isinstance(layer, paced.PacedAnswers):
+            layer = layer.app
+        assert layer.turns == {} and layer.under_way == {}

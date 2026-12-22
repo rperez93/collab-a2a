@@ -2358,6 +2358,9 @@ def create_app(
     # counts a try.
     store.fence()
     app.add_middleware(AuthorityGate, store=store)
+    # OUTERMOST, so that every answer passes it, the ones above included.
+    from .paced import PacedAnswers
+    app.add_middleware(PacedAnswers)
     return app
 
 
