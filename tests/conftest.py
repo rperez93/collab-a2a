@@ -23,6 +23,28 @@ from collab.server.store import Store
 # probe itself choose their ports explicitly.
 os.environ["COLLAB_NGROK_API_PORTS"] = ""
 
+# WHOEVER IMPORTS THIS FILE IS KEPT OUT OF THE OWNER'S CONFIG, FIXTURE OR NO FIXTURE.
+# The guard below (`_never_the_machines_own_config`) is an autouse fixture, and
+# a probe file outside this folder that borrowed the suite's fixtures with
+# `from conftest import *` did not get it: a star import skips every name that
+# begins with «_». Its tests then ran against `~/.config/collab/`, and on
+# 2026-12-22 one wrote `stations/s_test/remote-launch.json` there, on a machine
+# with live sessions. So the floor is laid at import, where no spelling of the
+# import can miss it: a config and a state folder of this process's own, in
+# the environment, inherited by every process it starts. The fixture still
+# gives each test its own on top of this; a value already set is left alone.
+import atexit as _atexit  # noqa: E402
+import shutil as _shutil  # noqa: E402
+import tempfile as _tempfile  # noqa: E402
+
+if not os.environ.get("COLLAB_CONFIG"):
+    _FLOOR = _tempfile.mkdtemp(prefix="collab-suite-floor-")
+    _atexit.register(_shutil.rmtree, _FLOOR, ignore_errors=True)
+    os.environ["COLLAB_CONFIG"] = os.path.join(_FLOOR, "collab", "config.json")
+    os.environ.setdefault("COLLAB_AGENT_CONFIG", os.path.join(_FLOOR, "collab", "agent-settings.json"))
+    os.environ.setdefault("COLLAB_STATE_DIR", os.path.join(_FLOOR, "state"))
+    os.environ.setdefault("COLLAB_NO_WORKER", "1")
+
 # One full run per machine at a time; the hooks live in suite_lock.
 from suite_lock import pytest_collection_finish, pytest_unconfigure  # noqa: E402,F401
 
