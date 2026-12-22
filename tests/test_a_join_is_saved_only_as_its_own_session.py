@@ -267,6 +267,49 @@ def test_what_a_join_has_to_say_is_printed(home, stranger, monkeypatch, capsys):
     assert "was kept in" in said.out + said.err and "before-" in said.out + said.err
 
 
+def _bystander():
+    import subprocess
+    import sys
+    return subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
+
+
+@pytest.mark.parametrize("says, joins", [(MINE, 0), ("s_theirs", 1)])
+def test_a_join_ends_no_process_that_is_not_proved_to_be_the_listener(home, stranger, says, joins):
+    """A pid file of an old collab, no lock beside it, and the number used again: that process was ended, and the
+    person told that their listener was stopped."""
+    old, other = _member(), _bystander()
+    try:
+        (old.dir / "daemon.pid").write_text(f"{other.pid}\n")
+        before = _tree(old.dir)
+        stranger.health, stranger.join = says, MINE
+        with pytest.raises(HubError) as refused:
+            _join(stranger)
+        assert other.poll() is None and _tree(old.dir) == before and stranger.joins == joins
+        said = str(refused.value)
+        assert f"process {other.pid} may be" in said and "collab daemon stop --session s_mine" in said and "daemon.pid" in said
+        (old.dir / "daemon.pid").unlink()                       # as it says
+        assert "listener was stopped" not in _join(stranger)[2]["join_notice"]
+    finally:
+        other.kill()
+        other.wait()
+
+
+def test_a_listener_that_does_not_end_is_not_said_to_have_ended(home, stranger, monkeypatch):
+    from collab.client import daemon
+    old, other = _member(), _bystander()
+    try:
+        monkeypatch.setattr(daemon, "provably_ours", lambda profile: other.pid)
+        monkeypatch.setattr(daemon, "_terminate", lambda pid: True)
+        before = _tree(old.dir)
+        stranger.health = stranger.join = MINE
+        with pytest.raises(HubError, match=f"process {other.pid}, does not end"):
+            _join(stranger)
+        assert _tree(old.dir) == before
+    finally:
+        other.kill()
+        other.wait()
+
+
 class _Hub:
     """A real hub of a store of its own; every one of them says it is `s_test`."""
 
