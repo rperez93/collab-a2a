@@ -145,6 +145,7 @@ visible in `collab worker status`; there is no automatic provider fallback.
 | `launch_on_bare_command` | `True` | let a bare `collab` on a terminal offer to start the configured team |
 | `orchestration_mode` | `shared` | how a session you create is orchestrated: shared or single; read when the session is created |
 | `diagnostics_trace` | `False` | record linked operation traces: ids, durations and classes, never content |
+| `orchestration_account` | `` | a label of your choosing for the provider account this machine's agents use, published to the session so machines sharing one account are counted once; empty says nothing |
 | `orchestration_review_interval_seconds` | `60` | how often this daemon reviews the participants assigned to it: 15 to 900 seconds, or 0 to turn the periodic review off |
 
 `rules_text` replaces the locally printed briefing; empty selects the shipped

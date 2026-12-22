@@ -505,8 +505,14 @@ What a participant says about itself at join, resume and reconnect, at most
  "delegation": {"native": true, "max_children": 2},
  "limits": {"goal_bytes": 8000},
  "skills": {"count": 41, "rev": 12, "page_size": 20},
- "share_threads": "work", "review": "periodic"}
+ "share_threads": "work", "review": "periodic", "account": "team-a"}
 ```
+
+`account` is a label the participant's owner chose for the provider account its
+agents use. Participants that publish the same label share one reasoning
+allowance and one quota and are counted once; a document without it says
+nothing about the account. It is never derived from the provider's own account
+id.
 
 On `GET /ext/collab/v1/capabilities` each participant's row also carries `present`: whether the hub counts it as here, by the one rule that chooses reviewers and tie-breakers. It is not `connected`, which turns false the moment a feed drops. A daemon that computes a reviewer uses `present`.
 

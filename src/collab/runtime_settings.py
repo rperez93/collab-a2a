@@ -92,6 +92,15 @@ def _review_interval(value):
         raise ValueError('expected 0 (off) or a number of seconds from 15 through 900')
     return int(number) if number == int(number) else number
 
+def _account_label(value):
+    """Empty (not said), or an id: a letter or digit, then letters, digits and
+    `_ . : -`, at most 64 characters – what the hub and the roster carry."""
+    import re
+    if not isinstance(value, str) or (value and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}", value)):
+        raise ValueError('expected empty, or a label of letters, digits and _ . : - (at most 64, '
+                         'starting with a letter or digit)')
+    return value
+
 def _orchestration_mode(value):
     if value not in ('shared', 'single'):
         raise ValueError('expected shared or single')
@@ -186,6 +195,11 @@ SPECS = (
  # How often THIS machine's daemon looks over the participants it reviews
  # (plan 4.4). Applied live. Zero turns the periodic pass off – and then the
  # daemon says so in its capabilities, so nobody counts it as a reviewer.
+ # A LABEL, chosen here, for the provider account this machine's agents use.
+ # Two machines that set the same one are counted as one account by the
+ # reasoning budget and by anybody choosing who can take work. Never the
+ # account's real name: it is published to the session.
+ ('orchestration_account', '', _account_label, 'a label of your choosing for the provider account this machine\'s agents use, published to the session so that machines sharing one account are counted once; empty says nothing'),
  ('orchestration_review_interval_seconds', 60, _review_interval, 'how often this daemon reviews the participants assigned to it, in seconds: 15 to 900, or 0 to turn the periodic review off; no model is called by the pass itself'),
 )
 

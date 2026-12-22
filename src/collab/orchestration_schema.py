@@ -795,6 +795,13 @@ CAPABILITIES = record({
     # the hub and in every other daemon alike. Absent is «off»: a timer that
     # is disabled, or a build without the loop, never counts as coverage.
     "review": choice("periodic", "off"),
+    # R3.7 / R3.11: WHICH ACCOUNT this participant's reasoning and quota are
+    # charged to – a label its owner chose (`orchestration_account`), opaque
+    # to everybody else. Two participants that publish the same label share
+    # one allowance and one quota, and a scheduler counts them once. Absent
+    # is «not said»: never derived from a provider's account id or an e-mail
+    # address, whose hash a member could test guesses against.
+    "account": ident,
 }, ("rev", "cli"))
 
 #: The fields a version-2 diagnostic record may carry (plan 4.12). Anything
