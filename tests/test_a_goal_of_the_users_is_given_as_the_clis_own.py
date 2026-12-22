@@ -595,6 +595,23 @@ def test_the_status_line_says_whether_anything_was_asked_of_a_model(me, tmp_path
     assert json.loads((me.dir / native_goal.SESSION).read_text())["new"] is new, "written at once, not some seconds later"
 
 
+def test_a_goal_cancelled_while_its_agent_was_in_another_session_is_cleared_when_it_comes_back(me, record, tmp_path):
+    """`/clear`, the cancel, `/resume`: looked for in the new session it was forgotten, and stood in the old one as if
+    the person had set it (review R26-9)."""
+    _noted(me)
+    text = native_goal.text(ROW, VOICE)
+    native_goal.note(me, "g_1", 1, "native", said=text)
+    record(goal(text), END)
+    file, other = me.dir / native_goal.SESSION, tmp_path / "bbbb.jsonl"
+    other.write_text(json.dumps(END) + "\n")
+    old = json.loads(file.read_text())
+    native_goal._write(file, {**old, "session": "bbbb", "path": str(other)})
+    Deliveries(me.dir).cancel("g_1")
+    assert native_goal.over(me) == ""
+    native_goal._write(file, old)
+    assert native_goal.over(me) == text
+
+
 async def test_typed_and_not_seen_is_held_as_uncertain_and_never_typed_again(daemon, me, pane, monkeypatch):
     pane(mode="deaf")
     monkeypatch.setattr(native_goal.give, "__kwdefaults__", {"runner": None, "within": 0.5})

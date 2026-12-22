@@ -324,10 +324,11 @@ def _replaces(profile: Any, standing: str, goal_id: str, revision: int) -> bool:
     return bool(goal) and goal == goal_id and was.isdigit() and int(was) < revision
 
 
-def _ours(profile: Any) -> dict[str, str]:
-    """The texts given natively, by what they are: text → «goal:revision»."""
+def _ours(profile: Any, session: str = "") -> dict[str, str]:
+    """The texts given natively, by what they are: text → «goal:revision». Of one `session`, or of all."""
     rows = _read(Path(profile.dir) / GIVEN)
-    return {row["text"]: key for key, row in rows.items() if isinstance(row, dict) and isinstance(row.get("text"), str) and row["text"]}
+    return {row["text"]: key for key, row in rows.items() if isinstance(row, dict) and isinstance(row.get("text"), str) and row["text"]
+            and (not session or row.get("session", session) == session)}
 
 
 def note(profile: Any, goal_id: str, revision: int, given: str, why: str = "", said: str = "") -> None:
@@ -458,7 +459,10 @@ def over(profile: Any) -> str:
     Claude Code clears one it finds met by itself, but one it had paused, or whose report was made elsewhere, stood
     there for good, and every later goal of the user's waited behind it (review R26-1). "" for none. Blocking."""
     from .goal_delivery import SUPERSEDED, Deliveries
-    ours, box = _ours(profile), Deliveries(profile.dir)
+    # OF THIS SESSION ONLY: one given before a `/clear` is not set here, and stands there still. Forgotten as «set
+    # nowhere», it was the person's own when they came back to it with `/resume`, and was never cleared (R26-9).
+    here = _read(Path(profile.dir) / SESSION).get("session")
+    ours, box = _ours(profile, here if isinstance(here, str) else ""), Deliveries(profile.dir)
     if not ours or not box.path.exists():
         return ""
     # ASKED OF THE STORE FIRST: the record may be megabytes, and this is asked every few seconds.
