@@ -544,7 +544,7 @@ class Daemon:
         async def deliver() -> None:
             self._wake_outcome = ""
             await self._wake(None, line)
-            if self._wake_outcome in ("not_now", "not_sent"):
+            if self._wake_outcome in ("not_now", "not_sent", "not_free"):
                 await asyncio.to_thread(give_back, self.profile, key)
 
         self._waking_batch = None
@@ -1043,7 +1043,7 @@ class Daemon:
                     goal_trace.submitted(row.get("op_id") or "")
                     with contextlib.suppress(Exception):
                         await asyncio.to_thread(acknowledge, self.profile, row)
-                elif outcome in ("not_now", "not_sent"):
+                elif outcome in ("not_now", "not_sent", "not_free"):
                     # PROVABLY NOTHING TYPED: «not now» (copy mode, a pager), or
                     # stopped before any keystroke (no pane, another process in
                     # it, no thread, no codex). Pending again; the next attempt
@@ -3409,10 +3409,14 @@ class Daemon:
         # in fact arrived. From anything else they are uncertain.
         from .thread_binding import ours
         proven = ours(list(config.command))
+        waits = (wake.what_waits((out or b"").decode(errors="replace"))
+                 if proven and proc.returncode == wake.TRY_AGAIN else "")
         self._wake_outcome = ("arrived" if proc.returncode == 0
+                              else "not_free" if proven and waits
                               else "not_now" if proven and proc.returncode == wake.TRY_AGAIN
                               else "not_sent" if proven and proc.returncode == wake.NOT_SENT
                               else "uncertain")
+        wake.note_in_the_way(self.profile.dir, waits)
         if proc.returncode == 0:
             self.waker.succeeded(batch)
             self._log_wake("delivered", "", batch, reminder)

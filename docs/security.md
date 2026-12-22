@@ -152,7 +152,8 @@ answers whatever stands marked on the screen: with a permission question open,
 `/compact` typed by collab allowed the command each time it was tried. And behind
 what you had begun to write, a line would take that with it. So the pane is looked
 at first. While a question is open, a dialog or a search field, a draft of yours, or
-anything collab does not recognise, nothing is typed, and it is tried again later.
+anything collab does not recognise, nothing is typed, and it is tried again later;
+NEEDS YOU and `collab status` say what is in the way.
 `collab compact` and `collab new` say so. Measured on 2026-12-22 with 2.1.355 and
 no model.
 

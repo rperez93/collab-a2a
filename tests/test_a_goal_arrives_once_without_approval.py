@@ -315,7 +315,7 @@ def test_report_unsupported_sends_the_stopped_progress_through_the_outbox(profil
 
 # -- which failures are provably «nothing typed», and the holder's answer -----------
 
-def _real_wake(daemon, monkeypatch, exit_code):
+def _real_wake(daemon, monkeypatch, exit_code, says=""):
     """Swap the recording `_wake` for the real one, with a wake command that
     exits `exit_code` — the adapter's own answer, through `_wake_once`."""
     from collab.client.daemon import Daemon
@@ -324,7 +324,7 @@ def _real_wake(daemon, monkeypatch, exit_code):
     # uncertain (`test_seventy_eight_proves_nothing_from_a_command_that_is_not_ours`).
     adapter = Path(daemon.profile.dir) / "stand-in" / "collab"
     adapter.parent.mkdir(exist_ok=True)
-    adapter.write_text(f"#!{sys.executable}\nimport sys; sys.stdin.read(); sys.exit({exit_code})\n")
+    adapter.write_text(f"#!{sys.executable}\nimport sys; sys.stdin.read(); print({says!r}); sys.exit({exit_code})\n")
     adapter.chmod(0o755)
     wake.write_config(DaemonPaths(daemon.profile.dir).root, wake.WakeConfig(
         command=[str(adapter), "wake", "deliver", "--to", "tmux"],
@@ -349,6 +349,48 @@ async def test_only_a_delivery_that_provably_typed_nothing_is_tried_again(
     _real_wake(daemon, monkeypatch, exit_code)
     assert await _turn(daemon)
     assert goal_delivery.Deliveries(daemon.profile.dir).get("g_1", 1)["state"] == state
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("says, what", [(wake.QUESTION_OPEN + " in %3", "question"), (wake.DRAFT_THERE, "draft"), (wake.NOT_FREE + ", or", "unknown")])
+async def test_a_goal_waits_for_the_prompt_to_be_free_and_is_not_given_up(daemon, monkeypatch, says, what):
+    """An agent that asks its person something is there, and so is one with a draft in its prompt. After 15 minutes the
+    goal was held, «no agent in the pane», and stayed so when the prompt was free."""
+    monkeypatch.setattr(goal_delivery, "HOLD_AFTER_TRIES", 2)
+    await _noted(daemon, _goal(daemon))
+    box = goal_delivery.Deliveries(daemon.profile.dir)
+    _real_wake(daemon, monkeypatch, 75, says)
+    for _ in range(4):
+        assert await _turn(daemon)
+        row = box.get("g_1", 1)
+        assert (row["state"], row["reason"]) == ("pending", goal_delivery.NOT_FREE)
+    [found] = goal_delivery.figures(daemon.profile)["in_the_way"]
+    assert found["what"] == what and 0 <= time.time() - found["since"] < 60 and not daemon.reported
+    assert (daemon.profile.dir / wake.IN_THE_WAY_FILE).stat().st_mode & 0o077 == 0
+    # Copy mode is still what it was: a run of its own, and nothing of the agent's.
+    _real_wake(daemon, monkeypatch, 75, "pane %3 is in copy mode")
+    assert await _turn(daemon) and box.get("g_1", 1)["state"] == "pending" and goal_delivery.figures(daemon.profile)["in_the_way"] == []
+    _real_wake(daemon, monkeypatch, 0)
+    assert await _turn(daemon) and box.get("g_1", 1)["state"] == "delivered"
+
+
+def test_what_is_in_the_way_is_said_since_it_began_and_no_longer_than_it_is_seen(tmp_path):
+    wake.note_in_the_way(tmp_path, "question", now=1000.0)
+    wake.note_in_the_way(tmp_path, "question", now=1300.0)
+    assert wake.in_the_way(tmp_path, now=1310.0) == [{"what": "question", "since": 1000.0}]
+    assert wake.in_the_way(tmp_path, now=1300.0 + wake.IN_THE_WAY_FOR) == [], "nobody looks any more: a daemon that is down"
+    wake.note_in_the_way(tmp_path, "draft", now=1400.0)
+    assert wake.in_the_way(tmp_path, now=1400.0) == [{"what": "draft", "since": 1400.0}], "another thing, from its own beginning"
+    now = time.time()
+    said = {what: wake.said_in_the_way({"what": what, "since": now - 200}) for what in ("question", "draft", "unknown")}
+    assert "until you answer it" in said["question"] and "send or delete it" in said["draft"] and "wait" in said["unknown"]
+    assert wake.said_in_the_way({"what": "draft", "since": now - 5}) == "", "they are writing it"
+    assert [wake.said_in_the_way(row) for row in ({}, 7, {"what": "x", "since": now}, {"what": "draft", "since": "\x1b"})] == [""] * 4
+    wake.note_in_the_way(tmp_path, "")
+    wake.note_in_the_way(tmp_path, "")
+    for damaged in ("", "[]", '{"what": "x", "since": 1, "at": 1}', '{"what": "draft", "since": "x", "at": 1}', '{"since": 1}'):
+        (tmp_path / wake.IN_THE_WAY_FILE).write_text(damaged)
+        assert wake.in_the_way(tmp_path, now=2.0) == []
 
 
 @pytest.mark.asyncio
@@ -413,7 +455,7 @@ async def test_the_holder_can_say_an_uncertain_goal_did_arrive(daemon):
 def test_the_figures_create_nothing_where_no_goal_was_ever_delivered(profile):
     before = sorted(p.name for p in profile.dir.iterdir())
     assert goal_delivery.figures(profile) == {"pending": 0, "delivered": 0, "uncertain": [],
-                                              "unsupported": [], "held": [], "waiting": [], "refused": 0}
+                                              "unsupported": [], "held": [], "waiting": [], "in_the_way": [], "refused": 0}
     assert sorted(p.name for p in profile.dir.iterdir()) == before
 
 

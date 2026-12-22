@@ -104,6 +104,9 @@ FIGURES_NAMED = 500
 #: The class a held goal is reported stopped under.
 AGENT_ABSENT = "agent_absent"
 
+#: Why a goal waits while its agent is there and cannot be typed to.
+NOT_FREE = "the agent's prompt is not free: a question is open there, or something is written in it; typed once it is"
+
 #: What a goal for an agent with no bindable thread is reported as — the
 #: `note` of `goal.progress` stage `stopped`; free text in the schema, so no
 #: closed vocabulary moves.
@@ -587,6 +590,15 @@ class Deliveries:
                 db.execute("UPDATE goals SET state='cancelled', reason=?, updated_at=? WHERE"
                            " goal_id=? AND revision=? AND state='typing'",
                            (why, now, goal_id, revision))
+                return False
+            if outcome == "not_free":
+                # THE AGENT IS THERE, at a question for its person or with something in its prompt: a run of finding
+                # nobody ends here, and none begins. Held after 15 minutes, it said that no agent was in the pane, and
+                # the answer, when it came, did not bring the goal: that took a command nobody had a reason to give.
+                # NEEDS YOU says what is in the way.
+                db.execute("DELETE FROM try_runs WHERE goal_id=? AND revision=?", (goal_id, revision))
+                db.execute("UPDATE goals SET state='pending', reason=?, updated_at=? WHERE goal_id=? AND revision=?"
+                           " AND state='typing'", (NOT_FREE, now, goal_id, revision))
                 return False
             db.execute("DELETE FROM try_runs WHERE goal_id=? AND revision=? AND next_by<?",
                        (goal_id, revision, now))
@@ -1520,9 +1532,10 @@ def figures(profile: Any) -> dict[str, Any]:
     of each kind, the newest. `delivered` and `refused` count what is kept
     (`Deliveries.prune`), not every goal there ever was.
     """
+    from ..wake import in_the_way
     path = Path(profile.dir) / "goal-deliveries.db"
     empty = {"pending": 0, "delivered": 0, "uncertain": [], "unsupported": [], "held": [],
-             "waiting": [], "refused": 0}
+             "waiting": [], "in_the_way": in_the_way(profile.dir), "refused": 0}
     if not path.exists():
         return empty
     try:

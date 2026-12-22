@@ -494,6 +494,70 @@ def pane_holds_an_agent(target: str, runner=None, *, expect_pid: str = "",
 #: healthy wake broken for doing its job. 75 is the conventional EX_TEMPFAIL.
 TRY_AGAIN = 75
 
+#: What such an answer says where the agent is there and its prompt is not free
+#: (`send_keys`), and how the daemon knows that from a pager or an agent gone.
+QUESTION_OPEN = "nothing typed: a question is open"
+NOT_FREE = "nothing typed: the agent's prompt is not free"
+DRAFT_THERE = f"{NOT_FREE}; something is written in it already"
+
+#: Where the daemon keeps what stands in the way, for whoever has to act on it.
+IN_THE_WAY_FILE = "in-the-way.json"
+
+#: A record of it older than this says nothing: whatever waits is tried again
+#: far sooner, and says so anew.
+IN_THE_WAY_FOR = 15 * 60.0
+
+
+def what_waits(said: str) -> str:
+    """What a «not now» waits for: "question", "draft", "unknown" – what the pane shows is not known –, or "" for
+    anything that is not the agent's own prompt."""
+    return ("question" if QUESTION_OPEN in said else "draft" if DRAFT_THERE in said else "unknown" if NOT_FREE in said else "")
+
+
+def note_in_the_way(directory: Path | str, what: str, *, now: float | None = None) -> None:
+    """Keep what stands in the way of a line that waits, and since when; or, with "", that nothing does."""
+    path, now = Path(directory) / IN_THE_WAY_FILE, time.time() if now is None else now
+    with contextlib.suppress(OSError):
+        if not what:
+            path.unlink(missing_ok=True)
+            return
+        since = [row["since"] for row in in_the_way(directory, now=now) if row["what"] == what] or [now]
+        from .atomic import discard, scratch
+        tmp = scratch(path)
+        try:
+            tmp.write_text(json.dumps({"what": what, "since": since[0], "at": now}), encoding="utf-8")
+            tmp.chmod(0o600)
+            tmp.replace(path)
+        finally:
+            discard(tmp)
+
+
+def said_in_the_way(row: Any) -> str:
+    """One sentence of it for the agent's person, or "". A draft is theirs, and is said once it has stood a while."""
+    if not isinstance(row, dict) or type(row.get("since")) not in (int, float):
+        return ""
+    since = time.strftime("%H:%M", time.localtime(row["since"]))
+    if row.get("what") == "draft" and time.time() - row["since"] < 120:
+        return ""
+    return {
+        "question": f"your agent has shown a question in its pane since {since}: messages and goals wait until you answer it there",
+        "draft": f"something has been written in your agent's prompt since {since}: messages and goals wait until you send or delete it",
+        "unknown": f"collab has not known what your agent's pane shows since {since}: messages and goals wait until its prompt is back",
+    }.get(row.get("what"), "")
+
+
+def in_the_way(directory: Path | str, *, now: float | None = None) -> list[dict[str, Any]]:
+    """`[{"what": …, "since": …}]` while something does, for NEEDS YOU; else nothing."""
+    try:
+        kept = json.loads((Path(directory) / IN_THE_WAY_FILE).read_text(encoding="utf-8"))
+        what, since, at = kept["what"], float(kept["since"]), float(kept["at"])
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
+        return []
+    if what not in ("question", "draft", "unknown") or not 0 <= (time.time() if now is None else now) - at < IN_THE_WAY_FOR:
+        return []
+    return [{"what": what, "since": since}]
+
+
 #: «Nothing was sent», for a delivery that stopped BEFORE anything reached the
 #: pane or thread: no pane, a pane that does not hold the expected agent, no
 #: thread, a `codex` that is missing or would not start. Distinct from 1, which
@@ -546,12 +610,6 @@ LOOK_EVERY = 0.05
 #: What a pane that runs Claude Code can show (`_shown`).
 EMPTY, DRAFT, ASKING, UNKNOWN = "empty", "draft", "asking", "unknown"
 
-#: What «not now» says where the agent shows a question.
-QUESTION_OPEN = "nothing typed: a question is open"
-
-#: And where it is not a question, but not an empty prompt either.
-NOT_FREE = "nothing typed: the agent's prompt is not free"
-DRAFT_THERE = f"{NOT_FREE}; something is written in it already"
 
 _RULE = re.compile("\u2500{10}")
 _ASKS = re.compile(r"\b(?:esc to (?:cancel|close|clear|go back)|enter to (?:confirm|submit|select))\b", re.I)
