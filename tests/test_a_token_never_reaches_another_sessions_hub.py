@@ -615,3 +615,122 @@ def test_a_client_held_while_a_person_decides_asks_again(tmp_path, old_port, mon
         with pytest.raises(H.WrongSession):
             client.snapshot()
     assert hub.leaked() == [], hub.leaked()
+
+
+# --- any refusal, not a 401 alone (review R7C-4) ----------------------------------------------
+
+class TakenByAProgram(StandIn):
+    """This session's hub until the first `after` request; from then on some other program,
+    which answers EVERYTHING with `how` – the session questions too."""
+
+    def __init__(self, after, how):
+        self.after, self.how, self.taken = after, how, False
+        super().__init__(identity=MINE, health=MINE)
+
+    def _one(self, conn):
+        first = conn.recv(65536, socket.MSG_PEEK).split(b"\r\n")[0]
+        self.taken = self.taken or self.after in first
+        if not self.taken:
+            return super()._one(conn)
+        with conn:
+            conn.settimeout(5)
+            self.raw.append(conn.recv(65536))
+            status, body = self.how
+            conn.sendall(b"HTTP/1.1 %d X\r\nContent-Type: application/json\r\nContent-Length: %d\r\n"
+                         b"Connection: close\r\n\r\n" % (status, len(body)) + body)
+
+
+PROGRAMS = {"404": (404, b'{"detail":"Not Found"}'), "403": (403, b'{"detail":"Forbidden"}'), "405": (405, b'{"detail":"Method Not Allowed"}'),
+            "410": (410, b'{"detail":"Gone"}'), "302": (302, b"{}"),
+            "a coded refusal": (409, b'{"detail":{"code":"unknown_goal","detail":"no"}}')}
+
+
+@pytest.mark.parametrize("how", PROGRAMS.values(), ids=PROGRAMS.keys())
+def test_a_refusal_by_whatever_took_the_port_settles_nothing(tmp_path, how):
+    """Only a 401 was questioned: a program that says anything else settled the op as refused,
+    or expired, and the person's request was lost."""
+    hub = TakenByAProgram(b"/ops", how)
+    try:
+        profile = _profile(tmp_path, hub.url)
+        outcome = operations.submit(profile, _op("4"))
+        row = operations.Outbox(profile.dir).get(_op("4")["op_id"])
+    finally:
+        hub.close()
+    assert outcome["state"] == "queued" and "did not say which session" in outcome["detail"], outcome
+    assert row["state"] == "queued" and not int(row.get("attempts") or 0), row
+    assert len(hub.leaked()) == 1, hub.leaked()             # the one already on its way
+
+
+def test_a_404_by_another_sessions_hub_settles_nothing(tmp_path):
+    class Moved(Taken):
+        def _one(self, conn):
+            first = conn.recv(65536, socket.MSG_PEEK).split(b"\r\n")[0]
+            if self.after not in first:
+                return super()._one(conn)
+            self.identity = self.health = OTHER
+            with conn:
+                self.raw.append(conn.recv(65536))
+                conn.sendall(b"HTTP/1.1 404 X\r\nContent-Length: 22\r\nConnection: close\r\n\r\n"
+                             b'{"detail":"Not Found"}')
+    hub = Moved(b"/ops")
+    try:
+        profile = _profile(tmp_path, hub.url)
+        outcome = operations.submit(profile, _op("6"))
+    finally:
+        hub.close()
+    assert outcome["state"] == "queued" and "another session" in outcome["detail"], outcome
+
+
+def test_a_404_by_an_older_hub_is_final_and_by_a_program_that_replaced_it_is_not(tmp_path):
+    """An older hub names no session, so «it named it before» cannot tell the two apart:
+    `/compatibility`, which every hub answers and no other program does, can."""
+    for replaced, state in ((False, "refused"), (True, "queued")):
+        class Older(TakenByAProgram):
+            def _one(self, conn):
+                first = conn.recv(65536, socket.MSG_PEEK).split(b"\r\n")[0]
+                if not replaced and self.after in first:
+                    with conn:
+                        self.raw.append(conn.recv(65536))
+                        conn.sendall(b"HTTP/1.1 404 X\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}")
+                    return None
+                return super()._one(conn)
+        hub = Older(b"/ops", (404, b'{"detail":"Not Found"}'))
+        hub.identity = hub.health = None
+        try:
+            profile = _profile(tmp_path / state, hub.url)
+            assert operations.submit(profile, _op("8"))["state"] == state
+        finally:
+            hub.close()
+
+
+@pytest.mark.parametrize("how, words", [((403, b'{"detail":"no"}'), "refused"),
+                                        ((410, b'{"detail":{"code":"expired","detail":"late"}}'), "expired")])
+def test_a_refusal_by_this_sessions_own_hub_is_final(tmp_path, old_port, how, words):
+    class Refusing(StandIn):
+        def _one(self, conn):
+            first = conn.recv(65536, socket.MSG_PEEK).split(b"\r\n")[0]
+            if b"/ops" not in first:
+                return super()._one(conn)
+            with conn:
+                self.raw.append(conn.recv(65536))
+                conn.sendall(b"HTTP/1.1 %d X\r\nContent-Length: %d\r\nConnection: close\r\n\r\n"
+                             % (how[0], len(how[1])) + how[1])
+    hub = Refusing(identity=MINE, health=MINE)
+    try:
+        assert operations.submit(_profile(tmp_path, hub.url), _op("7"))["state"] == words
+    finally:
+        hub.close()
+
+
+@pytest.mark.parametrize("how", [(404, b'{"detail":"Not Found"}'), (404, b"<html>"), (200, b"<html>"), (200, b"[]"),
+                                 (200, b'{"x":"' + b"y" * 300_000 + b'"}')],
+                         ids=["a 404", "an HTML 404", "not JSON", "a list", "too large"])
+def test_a_record_is_not_given_up_on_the_word_of_whatever_took_the_port(tmp_path, how):
+    """Goal delivery gives up for good on a refusal, an unreadable answer and one too large."""
+    hub = TakenByAProgram(b"/goals/", how)
+    try:
+        with H.HubClient(hub.url, TOKEN, session=MINE) as client:
+            with pytest.raises(H.WrongSession):
+                client.goal("g_1")
+    finally:
+        hub.close()

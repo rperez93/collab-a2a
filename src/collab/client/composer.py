@@ -228,7 +228,7 @@ def _post(client, path: str, body: dict) -> dict:
         parsed = json.loads(data) if data else {}
     except (ValueError, UnicodeError, RecursionError):
         parsed = {}
-    if status == 401:
+    if 400 <= status < 500:
         try:
             client.recheck_session()
         except HubError as exc:

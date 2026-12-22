@@ -189,6 +189,8 @@ class HubClient:
     _verified_url: str | None = None
     _verified_at = 0.0
     _term_offered: int | None = None
+    #: Whether the host named the session when it was last asked.
+    _host_named = False
 
     def __init__(self, base_url: str, token: str | None = None,
                  *, timeout: float = DEFAULT_TIMEOUT, verify=True, session: str = "",
@@ -252,25 +254,37 @@ class HubClient:
         self._verified_url, self._verified_at = self.base_url, time.monotonic()
 
     def recheck_session(self) -> None:
-        """After a 401: is the host that refused the token still this session's?
+        """After a refusal: is the host that gave it still this session's?
 
-        A 401 IS ONLY AN ANSWER FROM THE RIGHT HUB (review R6-7). The port can
-        change hands after the check, and the hub of another session refuses a
-        token it never issued: settled as the final word, each operation of an
-        outbox round was lost as «refused» though its own hub never saw it.
+        A REFUSAL IS ONLY AN ANSWER FROM THE RIGHT HUB (review R6-7, R7C-4).
+        The port can change hands after the check. The hub of another session
+        refuses a token it never issued; any other program answers for itself –
+        every FastAPI app says 404 `{"detail": "Not Found"}` – and settled as
+        the final word, each operation of an outbox round was lost as «refused»
+        though its own hub never saw it. So EVERY verdict a caller acts on for
+        good is questioned, whatever its status, and not a 401 alone.
         Raises `WrongSession` – queued, not settled – when the host is not, or
         does not say; returns when it is, and then the refusal is real. The
-        old proof is dropped first and only a new one replaces it."""
-        import time
+        old proof is dropped first and only a new one replaces it.
+
+        THE WHOLE CHECK AGAIN, `/compatibility` with it, and a host that named
+        the session before must name it now. A program that says 404 to
+        everything says it to the session's two routes as well, which alone
+        reads as «an older hub that names no session» and lets it through."""
         if not self.session:
             return
-        self._verified_url = None
+        named, self._verified_url = self._host_named, None
+        refused = SessionUnproven("the host refused this request and then did not say which session "
+                                  "it answers for")
         try:
-            self._check_session()
-        except SessionUnproven:
-            raise SessionUnproven("the host refused this token and then did not say which session "
-                                  "it answers for") from None
-        self._verified_url, self._verified_at = self.base_url, time.monotonic()
+            self.check_host()
+        except WrongSession as exc:
+            raise (refused if isinstance(exc, SessionUnproven) else exc) from None
+        except HubError:                    # not a Collab hub at all, or no answer
+            raise refused from None
+        if named and not self._host_named:
+            self._verified_url = None
+            raise refused
 
     def _check_session(self) -> None:
         """Does the host answer for `self.session`? Asked WITHOUT credentials,
@@ -287,7 +301,7 @@ class HubClient:
         proof = self._ask_host(host_term.known(self.state_dir))
         if proof.fault:
             raise {"wrong": WrongSession, "stale": StaleHost}.get(proof.fault, SessionUnproven)()
-        self._term_offered = proof.term
+        self._term_offered, self._host_named = proof.term, bool(proof.named)
 
     def _accepted(self) -> None:
         """An authenticated answer came back good: its term may be remembered now."""
@@ -536,8 +550,6 @@ class HubClient:
                 status = response.status_code
         except httpx.HTTPError as exc:
             raise HubError(f"cannot reach the hub at {self.base_url}: {exc}") from exc
-        if status == 401:
-            self.recheck_session()
         _refuse_without_authority(status, _loaded(data) if status == 503 else None)
         if status >= 500:
             # NOT A REFUSAL. A 5xx can come after the commit — a fault while
@@ -559,8 +571,9 @@ class HubClient:
             raise OpDeferred(wait, str(detail.get("detail") if isinstance(detail, dict) else "")[:300])
         if status >= 300:
             # Every 3xx and 4xx is an answer the hub gave before committing
-            # anything: the token, the body, the checks. A 401 included, once
+            # anything: the token, the body, the checks – once
             # `recheck_session` has shown it is this session's hub that said it.
+            self.recheck_session()
             detail = parsed.get("detail") if isinstance(parsed, dict) else None
             if isinstance(detail, dict) and isinstance(detail.get("code"), str):
                 raise OpRefused(status, detail["code"][:64], str(detail.get("detail") or "")[:500])
@@ -590,7 +603,9 @@ class HubClient:
                maximum: int = MAX_OP_RESPONSE) -> dict[str, Any]:
         """A route that refuses with `{"detail": {"code", "detail"}}`, read with
         `submit_op`'s three bounds; `OpRefused` carries the code, `HubError`
-        means no answer was had."""
+        means no answer was had. Callers give up for good on a refusal, on an
+        answer too large and on one that is not JSON, so each of the three is
+        said only of this session's own hub (`recheck_session`)."""
         import httpx
         import json
         import time
@@ -607,19 +622,22 @@ class HubClient:
                     if time.monotonic() > deadline:
                         raise HubError(f"{path}: no complete answer within {OP_DEADLINE:g} s")
                     if len(data) + len(chunk) > maximum:
+                        self.recheck_session()
                         raise AnswerTooLarge(f"{path}: answer over {maximum // 1024} KiB")
                     data.extend(chunk)
                 status = response.status_code
         except httpx.HTTPError as exc:
             raise HubError(f"cannot reach the hub at {self.base_url}: {exc}") from exc
-        if status == 401:
-            self.recheck_session()
         _refuse_without_authority(status, _loaded(data) if status == 503 else None)
         if status >= 500:
             raise HubError(f"{path}: the hub failed while answering ({status})")
+        if status >= 300:
+            self.recheck_session()
         try:
             parsed = json.loads(data)
         except (ValueError, UnicodeError, RecursionError) as exc:
+            if status < 300:
+                self.recheck_session()
             raise MalformedAnswer(f"{path}: the answer is not JSON ({status})") from exc
         if status >= 300:
             detail = parsed.get("detail") if isinstance(parsed, dict) else None
@@ -627,6 +645,7 @@ class HubClient:
                 raise OpRefused(status, detail["code"][:64], str(detail.get("detail") or "")[:500])
             raise OpRefused(status, "refused", str(detail or "")[:500])
         if not isinstance(parsed, dict):
+            self.recheck_session()
             raise MalformedAnswer(f"{path}: not an object")
         self._accepted()
         return parsed
