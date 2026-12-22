@@ -52,7 +52,25 @@ def _by_id(rows: Any) -> dict[str, Mapping[str, Any]]:
         if isinstance(rows, list) else {}
 
 
-def candidates(roster: Any, capabilities: Any, skills: Any, goals: Iterable[Mapping[str, Any]]) -> list[Candidate]:
+def on_this_machine(profile: Any, roster: Any) -> frozenset[str]:
+    """The members of this session whose own profile is in this user's private state here: files, not the machine id that
+    each of them reports. Blocking; what cannot be read is «no»."""
+    from . import who_speaks
+    session_id, found = str(getattr(profile, "session_id", "") or ""), set()
+    for pid in _by_id(roster):
+        for home in who_speaks._homes(session_id, pid) if session_id else ():
+            record = home / "sessions" / session_id / "profile.json"
+            try:
+                if who_speaks._own(record) and json.loads(record.read_text(encoding="utf-8")).get("participant_id") == pid:
+                    found.add(pid)
+                    break
+            except (OSError, ValueError, AttributeError):
+                continue
+    return frozenset(found)
+
+
+def candidates(roster: Any, capabilities: Any, skills: Any, goals: Iterable[Mapping[str, Any]],
+               ours: frozenset[str] = frozenset()) -> list[Candidate]:
     """What the hub's four answers say of each participant, in the scheduler's terms.
 
     Pure. All of it is what peers reported, so a field of the wrong type is a
@@ -91,7 +109,7 @@ def candidates(roster: Any, capabilities: Any, skills: Any, goals: Iterable[Mapp
             context_pct=stats.get("context_pct"), context_at=_stamp(stats.get("context_observed_at")),
             quotas=windows, account=_text(doc.get("account")),
             quota_scope=_text(stats.get("quota_scope")) or "unknown", automatic=doc.get("assign") != "off",
-            party=_text(_dict(person.get("launched")).get("party"))))
+            party=_text(_dict(person.get("launched")).get("party")), ours=pid in ours))
     return out
 
 
@@ -127,7 +145,7 @@ def read(hub: Any, *, page: int = 200, pages: int = 100) -> tuple[Any, list[Any]
 
 
 def ask(hub: Any, *, skill: str, repo: str = "", machine: str = "", cost_pct: float = COST_PCT,
-        reserve_pct: float = 20.0, now: float | None = None) -> tuple[Choice, dict[str, str], list[str]]:
+        reserve_pct: float = 20.0, now: float | None = None, profile: Any = None) -> tuple[Choice, dict[str, str], list[str]]:
     """The choice, everybody's name by id, and what could not be read."""
     from .hub_client import OpRefused
     roster, capabilities, skills, goals, notes = read(hub)
@@ -138,7 +156,8 @@ def ask(hub: Any, *, skill: str, repo: str = "", machine: str = "", cost_pct: fl
             raise
         each = Policy.goals                 # an older hub, which holds nobody to a number either
     need = Need(key=f"{skill}\0{repo}", cost_pct=cost_pct, skill=skill, repo_name=repo, machine=machine)
-    choice = scheduler.choose(need, candidates(roster, capabilities, skills, goals),
+    found = candidates(roster, capabilities, skills, goals, on_this_machine(profile, roster) if profile is not None else frozenset())
+    choice = scheduler.choose(need, found,
                               Policy(reserve_pct=reserve_pct, goals=each),
                               time.time() if now is None else now)
     people = _by_id(roster)
@@ -149,6 +168,8 @@ def ask(hub: Any, *, skill: str, repo: str = "", machine: str = "", cost_pct: fl
     from ..terminal_text import display_line
     notes += [display_line(f"{names[pid]} was {mark}")[:200] for pid, row in people.items()
               if (mark := said(row.get("launched"), names))]
+    notes += [display_line(f"{', '.join(names.get(pid, pid) for pid in some)} give their account the same name, by the word of "
+                           "different parties: counted as an account each")[:200] for some in scheduler.named_alike(found)]
     return choice, names, notes
 
 
@@ -251,7 +272,7 @@ def run(args: Any, profile: Any) -> int:
     reserve, now = float(get("delegation_reserve_pct")), time.time()
     try:
         with _client(profile) as hub:
-            choice, names, notes = ask(hub, skill=skill, repo=repo, machine=machine, reserve_pct=reserve, now=now)
+            choice, names, notes = ask(hub, skill=skill, repo=repo, machine=machine, reserve_pct=reserve, now=now, profile=profile)
     except HubError as exc:
         fail(f"no answer from the hub, so nobody can be judged: {scrub(str(exc))[:200]}")
         return 1

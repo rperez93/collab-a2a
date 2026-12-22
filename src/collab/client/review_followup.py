@@ -276,7 +276,7 @@ class FollowUps:
         docs = {pid: who_can._dict(row.get("capabilities")) for pid, row in who_can._by_id(capabilities).items()}
         self._targets = frozenset(pid for pid, doc in docs.items()
                                   if doc.get("orchestration") and doc.get("assign") != "off")
-        return who_can.candidates(roster, capabilities, skills, goals)
+        return who_can.candidates(roster, capabilities, skills, goals, who_can.on_this_machine(self.profile, roster))
 
     def _choice(self, finding: Finding, candidates: list[Any], now: float, policy: Mapping[str, Any]) -> Any:
         from ..peers import machine_id

@@ -29,6 +29,12 @@ said, and which repository, where only a directory's name is known. As reasons
 they would have left out every remote agent, and the scheduler chosen nobody,
 until participants publish a label and a key.
 
+WHOSE WORD COUNTS FOR WHOM. A member's label, its machine id and its figures are its own word, and speak for somebody
+else ONLY WITHIN ONE PARTY, which the hub knows by who brought in whom, or among the agents proved to be this machine's
+own. One guest that named another's account and said that it was spent took that other out, and two of them left only a
+third to be chosen (review R23-1). So one label at two parties is two allowances: TWO MACHINES OF ONE PERSON, whose
+agents joined by themselves, are counted as two, and `who-can` says that they name the same one.
+
 A SHARED ACCOUNT IS COUNTED ONCE. Two agents on one subscription each report the
 whole remainder, and handed work on the strength of it both spend the same one.
 So people are grouped by account, the group's freshest reading of each quota
@@ -139,6 +145,9 @@ class Candidate:
     quota_scope: str = "unknown"    # shared_account, independent or unknown
     automatic: bool = True          # False: its machine's owner wants nothing given to it by a daemon's choice
     party: str = ""                 # whose agents it is one of (`parties`); "" is its own
+    #: PROVED to be one of this very machine's user, by its files here (`who_can.on_this_machine`), and never by the
+    #: machine id it reports: any member can report ours.
+    ours: bool = False
 
 
 @dataclass(frozen=True)
@@ -208,8 +217,24 @@ def _said(seconds: float) -> str:
     return f"{int(seconds)} s" if seconds < 90 else f"{int(seconds // 60)} min"
 
 
+def _whose(person: Candidate) -> str:
+    """Whose word this one's figures are: this machine's user's, or its party's."""
+    return "\0here" if person.ours else person.party or person.id
+
+
+def named_alike(people: Iterable[Candidate]) -> list[tuple[str, ...]]:
+    """Members of different parties that give one name to their account: the ids, for a person to look at. Not a
+    warning, which would rank them lower: whoever copied a label would have pushed its owner down."""
+    same: dict[tuple[str, str], list[Candidate]] = {}
+    for person in {p.id: p for p in people if p.id}.values():
+        if person.account and person.cli:
+            same.setdefault((person.account, person.cli), []).append(person)
+    return sorted(tuple(sorted(p.id for p in some)) for some in same.values() if len({_whose(p) for p in some}) > 1)
+
+
 def _accounts(people: Iterable[Candidate]) -> dict[str, tuple[tuple[str, ...], bool]]:
-    """participant -> (its account, whether it was SAID). Who has the same one shares it.
+    """participant -> (its account, whether it was SAID). Who has the same one shares it, and only
+    within one party or among this machine's own (`_whose`): what follows is asked inside each of those.
 
     * A LABEL its owner set, with the CLI: one label may name a person's
       subscriptions to several providers, and those are several allowances.
@@ -226,24 +251,25 @@ def _accounts(people: Iterable[Candidate]) -> dict[str, tuple[tuple[str, ...], b
     its account, a pair would be rewarded for saying nothing.
     """
     people = list(people)
-    beside: dict[tuple[str, str], list[Candidate]] = {}
+    beside: dict[tuple[str, str, str], list[Candidate]] = {}
     for person in people:
         if person.machine and person.cli and (person.account or person.quota_scope != "independent"):
-            beside.setdefault((person.machine, person.cli), []).append(person)
+            beside.setdefault((_whose(person), person.machine, person.cli), []).append(person)
     out: dict[str, tuple[tuple[str, ...], bool]] = {}
     for person in people:
-        near = beside.get((person.machine, person.cli), [])
+        whose = _whose(person)
+        near = beside.get((whose, person.machine, person.cli), [])
         labels = {other.account for other in near if other.account}
         if person.account:
-            out[person.id] = ("label", person.account, person.cli), True
+            out[person.id] = ("label", whose, person.account, person.cli), True
         elif person.quota_scope == "independent":
             out[person.id] = ("own", person.id), True
         elif len(near) < 2 or len(labels) > 1:
             out[person.id] = ("own", person.id), False
         elif labels:
-            out[person.id] = ("label", next(iter(labels)), person.cli), False
+            out[person.id] = ("label", whose, next(iter(labels)), person.cli), False
         else:
-            out[person.id] = ("machine", person.machine, person.cli), False
+            out[person.id] = ("machine", whose, person.machine, person.cli), False
     return out
 
 
@@ -413,4 +439,4 @@ def choose(need: Need, people: Iterable[Candidate], policy: Policy, now: float) 
 
 
 __all__ = ["CANNOT", "CONTEXT_LIMIT", "CONTEXT_SECONDS", "Candidate", "Choice", "NOT_KNOWN", "Need", "Policy",
-           "QUOTA_SECONDS", "REASONS", "Reason", "Row", "UNSURE", "WARNINGS", "WITHHELD", "choose"]
+           "QUOTA_SECONDS", "REASONS", "Reason", "Row", "UNSURE", "WARNINGS", "named_alike", "WITHHELD", "choose"]

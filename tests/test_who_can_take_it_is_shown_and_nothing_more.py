@@ -102,18 +102,39 @@ def test_a_real_roster_gives_everybody_a_row_and_three_goals_make_their_holder_b
     assert _codes(_asked(ready)[1]["bob"]) == ["busy"]
 
 
-def test_one_account_across_two_machines_is_counted_once(ready):
-    """ann and far, on different machines, name the same account; far holds a goal and 65% is used."""
+def test_one_label_at_two_members_is_two_accounts_and_that_is_said(ready):
+    """ann and far, on different machines, name the same account; far holds a goal and 65% is used. They may be one
+    person's; and any member can write that label, so neither's figures count for the other (review R23-1)."""
     for name in ("ann", "far"):
         _publishes(ready, name, account="team-plan")
         _reports(ready, name, used=65)
     assert ready.send("far", _op("goal.set", {"goal_id": "g_1", "objective": "x"},
                                  target={"participant": ready.id("far")})).status_code == 200
-    choice, rows, _ = _asked(ready)
+    choice, rows, notes = _asked(ready)
+    assert not _codes(rows["ann"]) and not rows["ann"].warnings
+    [note] = [n for n in notes if "same name" in n]
+    assert "ann" in note and "far" in note and "different parties" in note and "team-plan" not in json.dumps(W.document(choice, {}, notes))
+
+
+def test_two_agents_of_this_machines_user_share_what_they_say_they_share(ready, tmp_path):
+    """Known by their profiles in this user's own state, and not by the machine they report."""
+    from types import SimpleNamespace
+
+    from collab.config import SessionProfile, state_root
+    for name in ("ann", "bob"):
+        home = state_root() / "repositories" / "r1" / "agents" / name / ".collab"
+        home.mkdir(parents=True, mode=0o700)
+        SessionProfile(session_id="s_test", url="http://127.0.0.1:1", name=name, host_name="h", token="t", home=str(home),
+                       participant_id=ready.id(name)).save(make_current=False)
+    for name in ("ann", "bob", "cal"):
+        _publishes(ready, name, account="team-plan")
+        _reports(ready, name, used=65)
+    assert ready.send("bob", _op("goal.set", {"goal_id": "g_1", "objective": "x"},
+                                 target={"participant": ready.id("bob")})).status_code == 200
+    choice, rows, notes = _asked(ready, profile=SimpleNamespace(session_id="s_test", dir=tmp_path))
     assert _codes(rows["ann"]) == ["account_committed"] and not _codes(rows["cal"])
-    shown = W.document(choice, {}, [])
-    (ann,) = [row for row in shown["others"] if row["id"] == ready.id("ann")]
-    assert ann["shares_account_with"] == [ready.id("far")] and "team-plan" not in json.dumps(shown)
+    (ann,) = [row for row in W.document(choice, {}, [])["others"] if row["id"] == ready.id("ann")]
+    assert ann["shares_account_with"] == [ready.id("bob")]
 
 
 def test_a_reading_sent_again_is_as_old_as_when_it_was_taken(ready):

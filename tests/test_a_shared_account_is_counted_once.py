@@ -30,9 +30,10 @@ def _window(used, age=60, resets=NOW + 3600):
 
 
 def _agent(pid, used=30, **changes):
-    """One that can, with nothing to warn about: present, idle, 30% of its own account used a minute ago."""
+    """One that can, with nothing to warn about: present, idle, 30% of its own account used a minute ago. ONE OF THIS
+    MACHINE'S OWN, like all of them unless a test says otherwise: only then does the word of one count for another."""
     facts = dict(id=pid, present=True, machine=f"m_{pid}", cli="codex", context_pct=20, context_at=NOW - 60,
-                 quotas={"five_hour": _window(used)}, account=f"a_{pid}")
+                 quotas={"five_hour": _window(used)}, account=f"a_{pid}", ours=True)
     return Candidate(**{**facts, **changes})
 
 
@@ -315,3 +316,39 @@ def test_with_fewer_goals_first_and_at_the_policys_number_not_at_all():
     need = replace(NEED, machine=HERE)
     assert _ids(choose(need, [two, none], Policy(), NOW)) == ["none", "two"], "the nearer one, though it has two already"
     assert _codes(choose(need, [two, none], Policy(goals=2), NOW), "two") == ["busy"]
+
+
+# --- whose word a reading is ------------------------------------------------------------------
+
+def _member(pid, used=30, **changes):
+    """Somebody else's agent, by whatever it says of itself."""
+    return _agent(pid, used, **{"ours": False, **changes})
+
+
+def test_a_guest_that_names_somebody_elses_account_says_nothing_about_it():
+    """Said to be spent by a guest under hal's label, hal's own account counted as spent; with two such guests and a third
+    that had room, only the guest's agent was left to choose (review R23-1). By the label, by the machine, and when gone."""
+    hal, cal = _member("hal", 30, account="work", machine=HERE), _member("cal", 40, account="home", machine=THERE)
+    honest = _ids(choose(NEED, [hal, cal], Policy(), NOW))
+    assert set(honest) == {"hal", "cal"}
+    spoil = [_member("g1", 100, account="work"), _member("g2", 100, account="home"), _member("eve", 5)]
+    found = choose(NEED, [hal, cal, *spoil], Policy(), NOW)
+    assert [pid for pid in _ids(found) if pid != "eve"] == honest and _warned(found, "hal") == [], "pushed down by a copied label"
+    bare = [replace(p, account="") for p in (hal, cal)]
+    for present in (True, False):
+        claims = [_member("g1", 100, account="", machine=HERE, present=present), _member("g2", 100, account="", machine=THERE, present=present)]
+        assert {"hal", "cal"} <= set(_ids(choose(NEED, [*bare, *claims], Policy(), NOW)))
+        # NOR DOES A GOAL that a guest holds use up what is hal's.
+        busy = [replace(p, quotas={"five_hour": _window(65)}) for p in bare] + [replace(c, open_goals=2) for c in claims]
+        assert {"hal", "cal"} <= set(_ids(choose(NEED, busy, Policy(), NOW)))
+
+
+@pytest.mark.parametrize("ann, bob, shared", [
+    (dict(party="p_x"), dict(party="p_x"), True), (dict(party="ann"), dict(party="p_x"), False),
+    (dict(), dict(party="ann"), True),                                  # bob was brought in by ann herself
+    (dict(), dict(), False), (dict(ours=True), dict(ours=True), True), (dict(ours=True), dict(), False),
+], ids=["one party", "two parties", "the one who brought it in", "two members", "both of this machine", "one of this machine"])
+def test_one_label_is_one_allowance_within_a_party_or_this_machine_and_not_across(ann, bob, shared):
+    pair = [_member("ann", 65, account="work", open_goals=1, **ann), _member("bob", 65, account="work", **bob)]
+    assert (_codes(choose(NEED, pair, Policy(), NOW), "bob") == ["account_committed"]) == shared
+    assert S.named_alike(pair) == ([] if shared else [("ann", "bob")]), "said to be counted twice"

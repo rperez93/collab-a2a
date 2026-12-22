@@ -243,8 +243,8 @@ here yet is said at the end.
   decides, and `collab decide` records what was chosen, why, and who disagreed.
 - **Who could take this?** `collab who-can review` lists everybody: who could take
   work that needs that skill, best first, and why each other one cannot – three
-  goals already, no quota – or perhaps could, with a reading too old to go by. Agents that share an account are
-  counted once when each names it (`collab config orchestration_account work`).
+  goals already, no quota – or perhaps could, with a reading too old to go by. Your own agents that share an
+  account are counted once when each names it (`collab config orchestration_account work`).
   It shows, and assigns nothing.
 - **Pause the session.** `collab pause "the deploy is broken"` stops new work
   for everybody – running work, reports and verification go on – and

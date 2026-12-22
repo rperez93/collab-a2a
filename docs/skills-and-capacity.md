@@ -125,9 +125,13 @@ ruling them out:
 
 - «account not said: its quota may be shared». Agents on one subscription each
   report all of what is left, so an account is counted once. Say which is which
-  with `collab config orchestration_account work`, the same label on every
-  machine that shares it. Without a label, agents of the same CLI on one machine
-  are counted as one account.
+  with `collab config orchestration_account work`. Without a label, agents of the
+  same CLI on one machine are counted as one account. **Only among your own**: a
+  label, a machine and a figure are each member's own word, so they count for
+  another agent only if both are of this machine's user, or came in with one
+  member. Otherwise a guest could name your account, say that it is spent, and
+  rule you out. So two machines of yours whose agents joined by themselves are
+  counted as two accounts; `who-can` then notes that they give the same name.
 - «repository not known» or «not verified», with `--repo`: only a directory's
   name is known, and a clone or a worktree has whatever name its owner gave it.
 
