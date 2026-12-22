@@ -136,21 +136,6 @@ def claim_port(cfg: HubConfig):
     return by_number(sock)
 
 
-class _Server(uvicorn.Server):
-    """uvicorn's, and the word to `collab host` that it listens (`HubConfig.ready_stamp`)."""
-
-    def __init__(self, folder: Path, config: uvicorn.Config) -> None:
-        super().__init__(config)
-        self.folder = folder
-
-    async def startup(self, sockets=None) -> None:
-        await super().startup(sockets=sockets)
-        if self.started:
-            from .client import exclusive
-            mine = exclusive.stamp_for().encode()
-            update_fields(self.folder, pid=os.getpid(), pid_stamp=mine, ready_stamp=mine)
-
-
 class RegistryHeartbeat:
     """Keeps this hub's peer record fresh for as long as it is serving.
 
@@ -253,6 +238,24 @@ class RegistryHeartbeat:
             peers.withdraw(self.cfg.session_id, os.getpid())
         except OSError:
             pass
+
+
+class _Server(uvicorn.Server):
+    """uvicorn's, and the word to `collab host` that it listens (`HubConfig.ready_stamp`)."""
+
+    def __init__(self, folder: Path, registry: RegistryHeartbeat, config: uvicorn.Config) -> None:
+        super().__init__(config)
+        self.folder, self.registry = folder, registry
+
+    async def startup(self, sockets=None) -> None:
+        await super().startup(sockets=sockets)
+        if self.started:
+            from .client import exclusive
+            mine = exclusive.stamp_for().encode()
+            update_fields(self.folder, pid=os.getpid(), pid_stamp=mine, ready_stamp=mine)
+            # NOW, and not while the port could still be somebody else's: whoever reads the
+            # registry goes there with an invite or a token of theirs.
+            self.registry.start()
 
 
 def asks_for_primary(cfg) -> bool:
@@ -410,14 +413,13 @@ def main() -> int:
         supervisor=supervisor,
         on_url_change=on_url,
     )
-    registry = RegistryHeartbeat(cfg)
-    registry.start()
+    registry = RegistryHeartbeat(cfg)                   # begun when the hub listens (`_Server`)
     try:
         # `log_config=None`: uvicorn's default config gives its loggers their
         # own stderr handlers, which write the log file directly and around
         # the write-time cap. Without one they propagate to the root logger,
         # which is behind the queue and the capped handler.
-        server = _Server(cfg.dir, uvicorn.Config(app, host=cfg.bind, port=cfg.port,
+        server = _Server(cfg.dir, registry, uvicorn.Config(app, host=cfg.bind, port=cfg.port,
                                                log_level="warning", access_log=False,
                                                log_config=None))
         # AS `uvicorn.run` DID AROUND IT, which takes no socket: a Ctrl-C is a stop and

@@ -521,3 +521,28 @@ def test_an_address_stays_as_it_was_given(tmp_path, given, recorded):
     cfg = create_session("alice", 0, bind=given)
     claim_port(cfg).close()
     assert cfg.bind == recorded and cfg.local_url.startswith("http://127.0.0.1:")
+
+
+def test_the_registry_names_a_hub_only_once_it_listens(tmp_path):
+    """Whoever reads it goes to that port with an invite, and until the hub listens the port can be somebody else's."""
+    env, home = _home(tmp_path, 0)
+    slow = ("import time, sys; import collab.hub_main as h; real = h.create_app;"
+            " h.create_app = lambda *a, **k: (time.sleep(3), real(*a, **k))[1]; sys.exit(h.main())")
+    sid = subprocess.run([sys.executable, "-c", "from collab.server.session import create_session as c; from collab.server.tunnel import free_port as f;"
+                          " print(c('alice', f()).session_id)"], env=env, cwd=home / "repo", capture_output=True, text=True, check=True).stdout.split()[-1]
+    hub = subprocess.Popen([sys.executable, "-c", slow, sid], env=env, cwd=home / "repo", stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        deadline, order = time.monotonic() + 30, []
+        while time.monotonic() < deadline and len(order) < 2:
+            record = json.loads(next(home.rglob("sessions/*/hub.json")).read_text())
+            listed = any(sid in path.read_text() for path in (home / "peers").rglob("*.json")) if (home / "peers").exists() else False
+            if listed and "listed" not in order:
+                assert record["ready_stamp"] and record["ready_stamp"] == record["pid_stamp"], "named before it listened"
+                order.append("listed")
+            if record["ready_stamp"] == record["pid_stamp"] != "" and "listens" not in order:
+                order.insert(0, "listens")
+            time.sleep(0.02)
+        assert order == ["listens", "listed"], order
+    finally:
+        hub.terminate()
+        hub.wait(20)
