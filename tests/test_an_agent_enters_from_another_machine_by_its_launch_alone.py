@@ -406,7 +406,7 @@ def test_a_person_who_chooses_is_told_whose_agent_it_is(session_):
     session_.join(session_.invited(session_.launch()))
     get = lambda path: session_.client.get(f"{V1}/{path}", headers=_headers(session_.people["dee"]["token"])).json()
     hub = S(participants=lambda: get("participants"), capabilities=lambda since=0, limit=50: get(f"capabilities?since={since}&limit={limit}"),
-            participant_skills=lambda: get("participant-skills"), open_goals=lambda: get("goals"))
+            participant_skills=lambda: get("participant-skills"), open_goals=lambda: get("goals"), policy=lambda: get("policy"))
     _, _, notes = ask(hub, skill="review")
     assert notes == ["builder was brought in from cal's machine, asked for by ann"]
 
