@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import math
 
-from .team_settings import (DEFAULT_TERMINAL_LAYOUT, parse_launch_profiles, parse_team,
+from .team_settings import (DEFAULT_TERMINAL_LAYOUT, parse_launch_profiles, parse_agent_names, parse_team,
                             parse_team_remote, parse_terminal_backend, parse_terminal_layout)
 
 FIELDS = ('model', 'context', 'quota', 'cost', 'subagents', 'worker', 'location')
@@ -213,6 +213,11 @@ SPECS = (
  # `config.AGENT_KEYS`): which programs run here, and with which command, is one
  # decision for the machine, never one agent's and never a peer's. See team_settings.
  ('team', [], parse_team, 'local CLIs in your team and what a bare `collab` does with each: a JSON list of {slot, agent, launch, wake_on}'),
+ # NAMES FOR THE AGENTS COLLAB STARTS (the owner's addition of 2026-12-22). A
+ # setting of the MACHINE, not of one agent: a slot says what is started, a
+ # name only what it is called, and the list is whoever owns the machine's.
+ # Empty, the default, changes nothing and writes nothing.
+ ('agent_names', [], parse_agent_names, 'names for the agents collab starts on this machine, in order: a JSON list; each slot takes the first that nobody in the session has and keeps it; empty calls an agent after its slot'),
  ('team_remote', [], parse_team_remote, 'teammates expected from other machines; display only, never a permission'),
  ('launch_profiles', {}, parse_launch_profiles, 'the command this machine runs for an agent kind or a named profile; never shared with peers'),
  ('terminal_backend', 'auto', parse_terminal_backend, 'where collab opens agent windows: auto, tmux, ghostty or none'),

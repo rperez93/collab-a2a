@@ -137,6 +137,7 @@ visible in `collab worker status`; there is no automatic provider fallback.
 | `delegation_reserve_pct` | `20` | percentage points reserved in each applicable quota window |
 | `delegation_cost_per_child_pct` | `0` | calibrated quota cost per child; zero means uncalibrated |
 | `team` | `[]` | local CLIs in your team and what a bare `collab` does with each |
+| `agent_names` | `[]` | names for the agents collab starts on this machine, in order: a JSON list, e.g. `["friday", "cortana"]`. Each slot takes the first name that nobody in the session has, keeps it across restarts, and gives it back when its agent is removed; when every name is taken the agent is called after its slot and the launch says so. Empty calls an agent after its slot, as before. On somebody else's machine their own list counts |
 | `team_remote` | `[]` | teammates expected from other machines; display only, never a permission |
 | `launch_profiles` | `{}` | the command this machine runs for an agent kind or a named profile; never shared with peers |
 | `terminal_backend` | `auto` | where collab opens agent windows: auto, tmux, ghostty or none |
