@@ -1671,8 +1671,8 @@ def cmd_join(args: argparse.Namespace) -> int:
        f" (host: {profile.host_name})")
     ok(f"using route {profile.url}")
     _name_source_note()
-    if status.get("kept_beside"):
-        warn(status["kept_beside"])
+    if status.get("join_notice"):
+        warn(status["join_notice"])
     if status.get("remote_goal_pending"):
         print("A remote goal is pending human review. Run `collab remote pending`; "
               "accept or decline it locally. Joining does not authorize execution.")

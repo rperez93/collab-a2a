@@ -628,6 +628,21 @@ class Store:
             state.update(generation=state["generation"] + 1, running=False)
             self._save(db, state)
 
+    def said_off(self) -> bool:
+        """Did somebody choose that no worker runs here? Never set up is not a choice (`ensure_default`)."""
+        with self._db() as db:
+            state = self._state(db)
+        config = state["config"]
+        return bool(state["generation"]) if config is None else not config.get("enabled")
+
+    def stay_off(self) -> None:
+        """That choice, in a new store: a later join sets no worker up."""
+        with self._db() as db:
+            state = self._state(db)
+            if state["config"] is None and not state["generation"]:
+                state.update(generation=1, running=False)
+                self._save(db, state)
+
     def configuration(self) -> dict[str, Any] | None:
         if not self.path.exists():
             return None

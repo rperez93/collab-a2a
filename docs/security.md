@@ -540,8 +540,9 @@ keep that from becoming «a teammate can run a command on my computer»:
   any other you join under another name, or the host's human frees yours.
   A hub that names a session you already have, from an address that is neither
   on record nor signed for, may be yours, moved, or a stranger's. You join it as
-  a newcomer, and your saved membership is kept beside the new one, in a folder
-  that the join names with the way back. A hub that names a session you HOST is
+  a newcomer, and your saved membership is kept whole beside the new one: its
+  history, and what was queued and not yet sent, which goes to no other hub. The
+  join names the folder, and your own session's link puts it back. A hub that names a session you HOST is
   not joined at all.
 - **What that check cannot do.** A host is asked who it is and is believed: the
   session's id is not a secret, so in a session that never changed hosts a

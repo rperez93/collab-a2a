@@ -3179,6 +3179,9 @@ class SessionProfile:
                 path = json.loads(sidecar.read_text())
                 if isinstance(path, str):
                     data["working_path"] = path
+            # ONE THAT NAMES NO SESSION IS NONE, for every loop over the saved ones: asked for its folder it raises,
+            # and one such profile made every join under its name fail, without a word of which it was.
+            check_session_id(data.get("session_id"))
             return cls(**{k: v for k, v in data.items() if k in cls.__dataclass_fields__})
         except (OSError, ValueError, TypeError):
             return None

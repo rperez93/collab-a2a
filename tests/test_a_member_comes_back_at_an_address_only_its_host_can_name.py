@@ -211,9 +211,11 @@ def test_a_members_profile_is_kept_beside_a_strangers(world, says):
     profile, _, status = onboard.join_session(f"{there}/#{world.invite}", name="bob", start_daemon=False)
     assert not any(b"bob-token" in body for _, body in relay.seen)
     (kept,) = world.profile.dir.glob("before-*")
-    assert {p.name: p.read_bytes() for p in kept.iterdir()} == {n: before[n] for n in ("profile.json", "routes.json")}
-    assert str(kept) in status["kept_beside"] and SessionProfile.load("s_test").token == profile.token != "bob-token"
-    for one in kept.iterdir():                                 # as it says
+    assert {p.name: p.read_bytes() for p in kept.iterdir() if p.is_file()} == before
+    assert str(kept) in status["join_notice"] and SessionProfile.load("s_test").token == profile.token != "bob-token"
+    for one in [p for p in world.profile.dir.iterdir() if p != kept]:           # as it says
+        one.replace(world.profile.dir.parent.parent / f"away-{one.name}")
+    for one in kept.iterdir():
         one.replace(world.profile.dir / one.name)
     assert SessionProfile.load("s_test").token == "bob-token" and onboard._recorded(SessionProfile.load("s_test"))[0] == "http://127.0.0.1:9"
 
@@ -244,7 +246,7 @@ def test_a_session_that_moved_is_joined_again_under_another_name(world, monkeypa
     """Its host signs the new address, and it is the same place. One that cannot is joined too, and the old kept."""
     link = f"{world.hub}/#{world.invite}"
     profile, _, status = onboard.join_session(link, name="bob-two", start_daemon=False)
-    assert profile.name == "bob-two" and "kept_beside" not in status and not list(profile.dir.glob("before-*"))
+    assert profile.name == "bob-two" and "join_notice" not in status and not list(profile.dir.glob("before-*"))
     monkeypatch.setattr(succession, "nameable", lambda url: False)          # an older hub, or plain http
     moved = world.serve(lambda url: create_app(store=world.store, session_id="s_test", host_name="alice", public_url=url))
     link = f"{moved}/#{world.invite}"
@@ -252,7 +254,7 @@ def test_a_session_that_moved_is_joined_again_under_another_name(world, monkeypa
         onboard.join_session(link, name="bob", start_daemon=False)
     assert SessionProfile.load("s_test").token == profile.token and not list(profile.dir.glob("before-*")), "refused changes nothing"
     third, _, status = onboard.join_session(link, name="carol", start_daemon=False)
-    assert third.name == "carol" and "collab kick bob-two" in status["kept_beside"]
+    assert third.name == "carol" and "collab kick bob-two" in status["join_notice"]
 
 
 @pytest.mark.parametrize("same", [True, False], ids=["the same place", "another address"])
@@ -260,11 +262,12 @@ def test_the_listener_of_the_membership_before_is_stopped(world, monkeypatch, sa
     """It has the token before in memory, and would have written that profile back."""
     from collab.client import daemon
     stopped = []
-    monkeypatch.setattr(daemon, "stop", lambda profile: stopped.append(profile.token) or True)
+    monkeypatch.setattr(daemon, "provably_ours", lambda profile: None if stopped else 2 ** 22 + 1)      # no such process
+    monkeypatch.setattr(daemon, "_terminate", lambda pid: stopped.append(SessionProfile.load("s_test").token) or True)
     if not same:
         monkeypatch.setattr(succession, "nameable", lambda url: False)
     _, _, status = onboard.join_session(f"{world.hub}/#{world.invite}", name="carol", start_daemon=False)
-    assert stopped == ["bob-token"] and ("its listener was stopped" in status.get("kept_beside", "")) is not same
+    assert stopped == ["bob-token"] and ("its listener was stopped" in status.get("join_notice", "")) is not same
 
 
 def test_a_hub_on_this_machine_that_came_back_on_another_port_is_the_same_place(world, monkeypatch):
