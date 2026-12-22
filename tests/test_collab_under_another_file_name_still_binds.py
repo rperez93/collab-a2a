@@ -179,3 +179,66 @@ def test_an_archive_that_lies_about_its_members_is_still_bounded(tmp_path):
     lying.write_bytes(raw)
     with open(lying, "rb") as f:
         assert not thread_binding._small_directory(f, len(raw))
+
+
+def _bad_lzma(path):
+    """A member packed with LZMA whose data is not."""
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_LZMA) as z:
+        z.writestr("__main__.py", "import collab.cli\ncollab.cli.main()\n" * 20)
+    raw = bytearray(path.read_bytes())
+    at = 30 + len("__main__.py")
+    raw[at + 4:at + 30] = b"\xff" * 26
+    path.write_bytes(raw)
+    return path
+
+
+STRANGE = {
+    "names a thousand deep": lambda d: _file(d / "mytool", "import collab.cli\n" + "a." * 1500 + "a()\n"),
+    "calls a thousand deep": lambda d: _file(d / "mytool", "import collab.cli\n" + "a()." * 1000 + "a()\n"),
+    "a member that will not unpack": lambda d: _bad_lzma(d / "collab.pyz"),
+}
+
+
+@pytest.mark.parametrize("strange", STRANGE)
+def test_a_file_its_readers_choke_on_is_a_stranger_and_loses_no_goal(tmp_path, strange):
+    """R8C-7: what they raised went through `ours`, and with it the goal that had
+    arrived: an event is handed over once."""
+    from collab.client import goal_delivery
+    command = _command(STRANGE[strange](tmp_path))
+    assert thread_binding.ours(command) is False
+    profile = SimpleNamespace(dir=tmp_path / "profile", participant_id="p_ann")
+    wake.write_config(DaemonPaths(profile.dir).root, wake.WakeConfig(command=command))
+    assert goal_delivery._thread_now(profile) == ("never", None)
+
+
+def test_any_fault_in_reading_the_wake_makes_a_goal_wait(tmp_path, monkeypatch):
+    from collab.client import goal_delivery
+
+    def fault(command):
+        raise RuntimeError("a reader's own")
+
+    monkeypatch.setattr(thread_binding, "decode", fault)
+    monkeypatch.setattr(thread_binding, "_wake_command", lambda profile: _command("/usr/bin/collab"))
+    assert goal_delivery._thread_now(SimpleNamespace(dir=tmp_path)) == ("waiting", None)
+
+
+@pytest.mark.parametrize("comment", [0, 65_535], ids=["no comment", "the longest comment"])
+def test_a_64_bit_archive_is_refused_wherever_its_mark_lies(tmp_path, comment):
+    """R8C-7: behind a full comment the mark was outside what was read, and
+    300,000 members – 197 MiB – were loaded for the one that was declared."""
+    import struct
+    big = tmp_path / "big.zip"
+    with zipfile.ZipFile(big, "w") as z:
+        for n in range(70_000):                                 # past 65,535 it is 64-bit
+            z.writestr(zipfile.ZipInfo(f"d/{n}"), "")
+    raw = bytearray(big.read_bytes())
+    at = raw.rfind(b"PK\x05\x06")
+    assert raw[at - 20:at - 16] == b"PK\x06\x07"
+    raw[at + 8:at + 22] = struct.pack("<2H2LH", 1, 1, 100, 0, comment)
+    big.write_bytes(bytes(raw) + b"x" * comment)
+    with open(big, "rb") as f:
+        assert not thread_binding._small_directory(f, big.stat().st_size)
+    # And were it taken for small, no read is longer than a directory may be.
+    with thread_binding._Bounded(big) as f, pytest.raises(zipfile.BadZipFile):
+        zipfile.ZipFile(f)
+    assert not thread_binding.ours(_command(big))

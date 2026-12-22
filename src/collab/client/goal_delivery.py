@@ -158,6 +158,8 @@ def _thread_now(profile: Any) -> tuple[str, dict[str, Any] | None]:
         thread_binding.decode(command)
     except thread_binding.Unsupported:
         return "never", None
+    except Exception:                                         # noqa: BLE001
+        return "waiting", None
     try:
         return "bound", thread_binding.bind(profile, command)
     except Exception:                                         # noqa: BLE001

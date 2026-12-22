@@ -33,6 +33,7 @@ from __future__ import annotations
 import ast
 import contextlib
 import functools
+import io
 import json
 import os
 import secrets
@@ -76,7 +77,13 @@ _ENTRY = "collab.cli:main"
 
 
 def _starts_collab(path: Path) -> bool:
-    """Does this file start collab's own command line? Read, never run."""
+    """Does this file start collab's own command line? Read, never run.
+
+    NEVER RAISES (R8C-7). The file is any file the person armed, its readers
+    raise what they like on a strange one – `lzma.LZMAError`, a RecursionError –
+    and a goal that arrived meanwhile was lost with the exception. A file that
+    cannot be read through is not known to be ours.
+    """
     try:
         seen = path.stat()
         # A REGULAR FILE, asked before it is opened: opening a fifo waits for
@@ -84,7 +91,7 @@ def _starts_collab(path: Path) -> bool:
         if not stat.S_ISREG(seen.st_mode):
             return False
         return _read_launcher(str(path), seen.st_mtime_ns, seen.st_size)
-    except OSError:
+    except Exception:                                         # noqa: BLE001
         return False
 
 
@@ -100,7 +107,7 @@ def _read_launcher(path: str, _mtime: int, size: int) -> bool:
     # its own there – the packer's own note of the entry point names it. NOT
     # «collab is somewhere inside»: that is any program that ships it (R7C-14).
     try:
-        with open(path, "rb") as f:
+        with _Bounded(path) as f:
             if not _small_directory(f, size):
                 return False
             with zipfile.ZipFile(f) as z:
@@ -123,11 +130,27 @@ def _read_launcher(path: str, _mtime: int, size: int) -> bool:
     return False
 
 
+class _Bounded(io.FileIO):
+    """A file that gives no more than the largest directory allowed in one read.
+    `zipfile` reads a directory whole, by the size its own search of the file
+    arrived at: whatever that search was led to believe, this is the most."""
+
+    def read(self, size: int | None = -1) -> bytes:
+        most = _DIRECTORY_MAX + 1
+        got = super().read(most if size is None or size < 0 else min(size, most)) or b""
+        if len(got) == most:
+            raise zipfile.BadZipFile("more in one read than a directory may hold")
+        return got
+
+
 def _small_directory(f: Any, size: int) -> bool:
     """Is this an archive whose directory may be read? From the record at its
     end, found the way `zipfile` finds it, before `zipfile` reads the rest."""
-    f.seek(max(0, size - (1 << 16) - 22))
-    tail = f.read((1 << 16) + 22)
+    # The record, the longest comment after it, and the 20 bytes BEFORE it, where
+    # the mark of a 64-bit archive is: behind a full comment it lay outside
+    # what was read, and 300,000 members were loaded for the one declared.
+    f.seek(max(0, size - (1 << 16) - 22 - 20))
+    tail = f.read((1 << 16) + 22 + 20)
     f.seek(0)
     at = len(tail) - 22
     if at < 0 or tail[at:at + 4] != b"PK\x05\x06" or tail[-2:] != b"\0\0":
@@ -171,8 +194,17 @@ def _runs_collab(source: bytes) -> bool:
             for name in node.names:
                 if name.name == "collab.cli":
                     mains.add(f"{name.asname or 'collab.cli'}.main")
-    return any(isinstance(node, ast.Call) and ast.unparse(node.func) in mains for node in run
-               if isinstance(getattr(node, "func", None), (ast.Name, ast.Attribute)))
+    return any(isinstance(node, ast.Call) and _dotted(node.func) in mains for node in run)
+
+
+def _dotted(node: ast.AST) -> str:
+    """`a.b.c` as written, "" for anything else or anything longer. Not
+    `ast.unparse`, which recurses: 3 KB of `a.a.a…` was past its depth."""
+    names: list[str] = []
+    while isinstance(node, ast.Attribute) and len(names) < 4:
+        names.append(node.attr)
+        node = node.value
+    return ".".join([node.id, *reversed(names)]) if isinstance(node, ast.Name) else ""
 
 
 def ours(command: Any) -> bool:
