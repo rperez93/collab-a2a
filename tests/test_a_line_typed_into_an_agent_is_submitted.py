@@ -106,7 +106,7 @@ def pane(tmp_path, monkeypatch):
     "é «ü» 日本 \"quoted\" $HOME `x` " + "and long " * 60], ids=["a wake line", "short", "semicolon", "dashes", "long"])
 def test_it_is_submitted_and_is_the_line(pane, line, wide):
     pane(wide=wide)
-    assert wake.send_keys("a", line)[0] == 0
+    assert wake.send_keys("a", line, program="claude")[0] == 0
     assert pane.submitted() == [line]
 
 
@@ -114,7 +114,7 @@ def test_it_is_submitted_and_is_the_line(pane, line, wide):
 def test_an_agent_that_does_not_read_for_half_a_second_gets_it_too(pane):
     """0.15 s between the line and its Enter was not enough: both were waiting when it read."""
     pane("deaf")
-    assert wake.send_keys("a", WAKE_LINE)[0] == 0
+    assert wake.send_keys("a", WAKE_LINE, program="claude")[0] == 0
     assert pane.submitted() == [WAKE_LINE]
 
 
@@ -122,7 +122,7 @@ def test_an_agent_that_does_not_read_for_half_a_second_gets_it_too(pane):
 def test_a_line_that_is_never_seen_is_not_submitted_and_not_called_delivered(pane, monkeypatch):
     monkeypatch.setattr(wake, "SEEN_WITHIN", 0.5)
     pane("blind")
-    code, said = wake.send_keys("a", WAKE_LINE)
+    code, said = wake.send_keys("a", WAKE_LINE, program="claude")
     assert code == 1 and "not submitted" in said
     assert pane.held() == [WAKE_LINE] and pane.submitted(0.5) == []
 
@@ -131,10 +131,10 @@ def test_a_line_that_is_never_seen_is_not_submitted_and_not_called_delivered(pan
 def test_the_next_try_gives_a_line_that_waits_its_enter_and_does_not_type_it_twice(pane, monkeypatch):
     pane("deaf")
     monkeypatch.setattr(wake, "SEEN_WITHIN", 0.1)
-    assert wake.send_keys("a", WAKE_LINE)[0] == 1
+    assert wake.send_keys("a", WAKE_LINE, program="claude")[0] == 1
     assert pane.held() == [WAKE_LINE]
     time.sleep(0.3)
-    assert wake.send_keys("a", WAKE_LINE)[0] == 0
+    assert wake.send_keys("a", WAKE_LINE, program="claude")[0] == 0
     assert pane.submitted() == [WAKE_LINE]
 
 
@@ -143,7 +143,7 @@ def test_the_same_line_again_is_seen_by_itself_and_not_by_the_last_ones_trace(pa
     """A reminder's line is the same each time, and the last one is still on the screen."""
     pane("deaf")
     for _ in range(3):
-        assert wake.send_keys("a", WAKE_LINE)[0] == 0
+        assert wake.send_keys("a", WAKE_LINE, program="claude")[0] == 0
     time.sleep(0.8)
     assert pane.submitted() == [WAKE_LINE] * 3
 
@@ -154,16 +154,46 @@ def test_nothing_is_typed_while_a_question_is_open(pane, how):
     """The line was typed at a permission question of the real CLI, «Yes, and always allow» marked; its Enter, by itself,
     ran the command and allowed it for good."""
     pane(how)
-    assert wake.send_keys("a", WAKE_LINE)[0] == wake.TRY_AGAIN
+    assert wake.send_keys("a", WAKE_LINE, program="claude")[0] == wake.TRY_AGAIN
     assert pane.held(0.5) == [] and pane.submitted(0) == []
+
+
+@needs_tmux
+@pytest.mark.parametrize("draft", ["please delete the old ba", "/clear ", "collab: messages arrived"])
+@pytest.mark.parametrize("line", [WAKE_LINE, "/compact"])
+def test_what_a_person_has_begun_to_write_stays_theirs(pane, draft, line):
+    """The line was typed behind it and sent with it: «please delete the old bacollab: messages arrived …» was a
+    message, and with «/clear » there the conversation was gone."""
+    pane()
+    wake._tmux(["send-keys", "-t", "a", "-l", "--", draft])
+    assert pane.held() == [draft]
+    code, said = wake.send_keys("a", line, program="claude")
+    assert code == wake.TRY_AGAIN and wake.NOT_FREE in said
+    assert pane.held() == [draft] and pane.submitted(0.3) == []
+
+
+@needs_tmux
+def test_a_command_that_the_prompt_shows_otherwise_is_not_sent(pane, monkeypatch):
+    """With vim's keys, not inserting, `/compact` stood there as «ct», and was sent as a message."""
+    monkeypatch.setattr(wake, "SEEN_WITHIN", 0.5)
+    pane("hides")
+    code, said = wake.send_keys("a", "/compact", program="claude")
+    assert code == 1 and "something else" in said and pane.submitted(0.3) == []
+
+
+@needs_tmux
+def test_claude_code_showing_what_is_not_known_gets_nothing(pane):
+    pane("other")
+    assert wake.send_keys("a", "/compact", program="claude")[0] == wake.TRY_AGAIN
+    assert pane.held(0.3) == [] and pane.submitted(0) == []
 
 
 @needs_tmux
 def test_a_question_that_opens_behind_the_line_gets_no_enter(pane, monkeypatch):
     monkeypatch.setattr(wake, "SEEN_WITHIN", 0.6)
     pane("asks-later")
-    code, said = wake.send_keys("a", WAKE_LINE)
-    assert code == 1 and "a question opened" in said
+    code, said = wake.send_keys("a", WAKE_LINE, program="claude")
+    assert code == 1 and "not submitted" in said
     assert pane.held() == [WAKE_LINE] and pane.submitted(0.5) == []
 
 
@@ -172,32 +202,50 @@ def test_another_agents_pane_is_typed_into_in_one_call_as_it_always_was(pane, mo
     pane("other")
     calls, real = [], wake._tmux
     monkeypatch.setattr(wake, "_tmux", lambda args, runner=None: calls.append(args) or real(args))
-    assert wake.send_keys("a", "/compact")[0] == 0
+    assert wake.send_keys("a", "/compact", program="codex")[0] == 0
     assert pane.submitted() == ["/compact"] and [c for c in calls if c[0] == "send-keys"] == [["send-keys", "-t", "a", "--", "/compact", "Enter"]]
 
 
-#: As the real CLI drew them (2.1.355), the cursor's row marked «@».
+#: As the real CLI drew them (2.1.355), the cursor's row marked «@»: what each is, and the text in the prompt.
 SCREENS = {
-    "at rest": (wake.READY, "text\n\n{rule}\n@\u276f\xa0\n{rule}\n  manual mode on"),
-    "a draft in three rows": (wake.READY, "{rule}\n\u276f\xa0one\n@  two\n  three\n{rule}\n  manual mode on"),
-    "a list of commands over it": (wake.READY, "    /branch   Create\n{rule}\n@\u276f\xa0/\n{rule}\n  manual mode on"),
-    "the words of a question in what was said": (wake.READY, "\u276f esc to cancel\n{rule}\n@\u276f\xa0\n{rule}\n  esc to interrupt"),
-    "a shell's line": (wake.ASKING, "{rule}\n@!\xa0\n{rule}\n  ! for shell mode"),
-    "a permission": (wake.ASKING, "{rule}\n Bash command\n Do you want to proceed?\n \u276f 1. Yes\n@   2. Yes, and always allow\n   4. No\n tab to amend \u00b7 esc to cancel"),
-    "a folder to trust": (wake.ASKING, "{rule}\n \u276f No, exit\n@   Yes, I trust this folder\n enter to confirm \u00b7 esc to cancel"),
-    "the dialog of a goal": (wake.ASKING, "{over}\n  Goal\n  No goal set\n@  esc to close"),
-    "a question with a field": (wake.ASKING, "{rule}\nWhich?\n  1. red\n@\u276f 4. Type something\n{rule}\n  5. Chat\n\u2191/\u2193 to navigate \u00b7 enter to submit \u00b7 esc to cancel"),
-    "another agent at work": (wake.UNKNOWN, "\u280f Thinking (esc to cancel, 3s)\n@> \n"),
-    "a shell": (wake.UNKNOWN, "~/work\n@\u276f "),
-    "nothing": (wake.UNKNOWN, "@")}
+    "at rest": (wake.EMPTY, "", "text\n\n{rule}\n@\u276f\xa0\n{rule}\n  manual mode on"),
+    "the words of a question in what was said": (wake.EMPTY, "", "\u276f esc to cancel\n{rule}\n@\u276f\xa0\n{rule}\n  esc to interrupt"),
+    "a draft in three rows": (wake.DRAFT, "onetwothree", "{rule}\n\u276f\xa0one\n@  two\n  three\n{rule}\n  manual mode on"),
+    "a draft, the cursor before it": (wake.DRAFT, "pleasedelete", "{rule}\n@\u276f\xa0please delete\n{rule}\n  manual mode on"),
+    "a list of commands over it": (wake.DRAFT, "/", "    /branch   Create\n{rule}\n@\u276f\xa0/\n{rule}\n  manual mode on"),
+    "a shell's line": (wake.ASKING, "", "{rule}\n@!\xa0\n{rule}\n  ! for shell mode"),
+    "a permission": (wake.ASKING, "", "{rule}\n Bash command\n Do you want to proceed?\n \u276f 1. Yes\n@   2. Yes, and always allow\n   4. No\n tab to amend \u00b7 esc to cancel"),
+    "a permission in a narrow pane": (wake.ASKING, "", "{rule}\n Do you want to\n proceed?\n \u276f 1. Yes\n@   2. No\n tab to amend \u00b7 esc to\n cancel"),
+    "a folder to trust": (wake.ASKING, "", "{rule}\n \u276f No, exit\n@   Yes, I trust this folder\n enter to confirm \u00b7 esc to cancel"),
+    "the dialog of a goal": (wake.ASKING, "", "{over}\n  Goal\n  No goal set\n@  esc to close"),
+    "a list of values": (wake.ASKING, "", "{over}\n  Theme\n@  \u276f 1. Dark\n    2. Light\n  enter to select \u00b7 esc to go back"),
+    "a search field": (wake.ASKING, "", "{over}\n  Config\n@  \u2315 Search\n  \u276f Verbose  false\n  type to filter \u00b7 esc to clear"),
+    "a question with a field": (wake.ASKING, "", "{rule}\nWhich?\n  1. red\n@\u276f 4. Type something\n{rule}\n  5. Chat\n\u2191/\u2193 to navigate \u00b7 enter to submit \u00b7 esc to cancel"),
+    "the transcript": (wake.UNKNOWN, "", "  Showing detailed transcript\n@"),
+    "a prompt whose foot is not in view": (wake.UNKNOWN, "", "{rule}\n@\u276f\xa0"),
+    "nothing": (wake.UNKNOWN, "", "@")}
 
 
 @pytest.mark.parametrize("name", SCREENS)
-def test_what_a_pane_shows_is_told_by_its_shape(name):
-    shows, drawn = SCREENS[name]
+def test_what_claude_code_shows_is_told_by_its_shape(name):
+    shows, text, drawn = SCREENS[name]
     rows = drawn.format(rule="\u2500" * 60, over="\u2594" * 60).split("\n")
     row = next(n for n, r in enumerate(rows) if r.startswith("@"))
-    assert wake._shown([r.removeprefix("@") for r in rows], row) == shows
+    assert wake._shown([r.removeprefix("@") for r in rows], row) == (shows, text)
+
+
+@pytest.mark.parametrize("row, column, shows", [
+    ("\x1b[39m\u276f\xa0\x1b[7m \x1b[0m", 2, wake.EMPTY),
+    ("\x1b[38;5;248m\u276f\xa0\x1b[7m\x1b[39mP\x1b[0;2mress up to edit queued messages\x1b[0m", 2, wake.EMPTY),
+    ("\x1b[39m\u276f\xa0\x1b[7mp\x1b[0mlease delete the old", 2, wake.DRAFT),
+    ("\x1b[39m\u276f\xa0please delete the old\x1b[7m \x1b[0m", 23, wake.DRAFT),
+    ("\x1b[39m\u276f\xa0\x1b[7mx\x1b[0m", 2, wake.DRAFT)],
+    ids=["empty", "the CLI's own grey hint", "a draft, the cursor before it", "a draft", "one letter, the cursor on it"])
+def test_a_grey_hint_is_an_empty_prompt_and_a_draft_is_not(monkeypatch, row, column, shows):
+    """The rows as tmux gave them with the real CLI in the pane."""
+    rule = "\x1b[38;5;37m" + "\u2500" * 40 + "\x1b[39m"
+    monkeypatch.setattr(wake, "_tmux", lambda args, runner=None: (0, f"{column} 1\n{rule}\n{row}\n{rule}\n  \x1b]8;;http://x/\x1b\\a link\x1b]8;;\x1b\\"))
+    assert wake.shows("a") == shows
 
 
 @needs_tmux
@@ -206,21 +254,23 @@ def test_an_agent_that_does_not_show_the_line_as_typed_gets_its_enter_all_the_sa
     monkeypatch.setattr(wake, "SEEN_WITHIN", 0.6)
     pane("hides")
     for _ in range(2):
-        assert wake.send_keys("a", WAKE_LINE)[0] == 0
+        assert wake.send_keys("a", WAKE_LINE, program="claude")[0] == 0
         time.sleep(0.3)
     assert pane.submitted() == [WAKE_LINE] * 2
 
 
 @needs_tmux
 def test_an_enter_that_was_lost_is_no_delivery_and_not_sent_again(pane, monkeypatch):
-    """A second one could answer what the agent has come to ask since. The next line takes the first with it."""
+    """A second one could answer what the agent has come to ask since. The next line sends the first before itself: it
+    is a whole line of ours, whoever left it."""
     monkeypatch.setattr(wake, "GONE_WITHIN", 0.4)
     pane("loses")
-    code, said = wake.send_keys("a", WAKE_LINE)
+    code, said = wake.send_keys("a", WAKE_LINE, program="claude")
     assert code == 1 and "still in the prompt" in said and pane.submitted(0.5) == []
     another = WAKE_LINE.replace("prompt-7", "prompt-8")
-    assert wake.send_keys("a", another)[0] == 0
-    assert pane.submitted() == [WAKE_LINE + another]
+    assert wake.send_keys("a", another, program="claude")[0] == 0
+    time.sleep(0.3)
+    assert pane.submitted() == [WAKE_LINE, another]
 
 
 def _fake(keeps=False, enter=(0, "")):
@@ -236,19 +286,19 @@ def _fake(keeps=False, enter=(0, "")):
 def test_an_enter_that_could_not_be_sent_is_no_delivery(monkeypatch):
     tmux, calls = _fake(enter=(1, "no pane"))
     monkeypatch.setattr(wake, "_tmux", tmux)
-    code, said = wake.send_keys("a", "x")
+    code, said = wake.send_keys("a", "x", program="claude")
     assert code == 1 and "not submitted" in said and sum(args[0] == "send-keys" for args in calls) == 2
 
 
 def test_a_line_still_in_the_prompt_after_its_enter_is_no_delivery(monkeypatch):
     monkeypatch.setattr(wake, "GONE_WITHIN", 0.1)
     monkeypatch.setattr(wake, "_tmux", _fake(keeps=True)[0])
-    code, said = wake.send_keys("a", WAKE_LINE)
+    code, said = wake.send_keys("a", WAKE_LINE, program="claude")
     assert code == 1 and "still in the prompt" in said
 
 
 def test_nothing_is_typed_into_a_pane_that_cannot_be_seen(monkeypatch):
     calls = []
     monkeypatch.setattr(wake, "_tmux", lambda args, runner=None: calls.append(args) or (1, "no such pane"))
-    assert wake.send_keys("a", WAKE_LINE)[0] == wake.NOT_SENT, "a goal is held for good where something may have been typed"
+    assert wake.send_keys("a", WAKE_LINE, program="claude")[0] == wake.NOT_SENT, "a goal is held for good where something may have been typed"
     assert not [args for args in calls if args[0] == "send-keys"]

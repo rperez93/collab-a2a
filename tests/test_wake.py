@@ -863,14 +863,17 @@ def test_an_empty_answer_from_tmux_is_not_taken_as_an_agent():
     assert code != 0 and "no such pane" in why
 
 
-def test_it_types_into_a_pane_that_still_holds_an_agent():
+@pytest.mark.parametrize("program, calls", [("claude", 2), ("codex", 1)])
+def test_it_types_into_a_pane_that_still_holds_an_agent(program, calls):
+    """Claude Code takes a line and its Enter in one call for a paste, so there they are two. Another agent's screens
+    are not known here, and it gets both in one, as it always did."""
     sent = []
     code, why = wake.deliver_to_tmux("%3", "/tmp/p.txt",
-                                     runner=_tmux_answering("codex", sent))
-    assert code == 0 and "codex" in why
-    typed, submitted = [argv for argv in sent if "send-keys" in argv]
-    assert "Enter" not in typed and submitted[-1] == "Enter", "in one call an agent takes both for a paste"
-    assert "--" in typed, "without `--` a line starting with - is read as flags"
+                                     runner=_tmux_answering(program, sent))
+    assert code == 0 and program in why
+    typed = [argv for argv in sent if "send-keys" in argv]
+    assert len(typed) == calls and typed[-1][-1] == "Enter" and ("Enter" in typed[0]) == (calls == 1)
+    assert "--" in typed[0], "without `--` a line starting with - is read as flags"
 
 
 def test_a_dead_codex_thread_is_a_failure_not_a_delivery():
