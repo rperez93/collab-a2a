@@ -91,7 +91,10 @@ def claim_port(cfg: HubConfig):
     family = sockets.AF_INET6 if ":" in host else sockets.AF_INET
 
     def bound(port: int):
-        sock = sockets.socket(family, sockets.SOCK_STREAM)
+        # TCP BY NAME: asyncio turns Nagle's delay off only for a socket that says
+        # it is one. Unsaid, an answer in two writes waited for the other side's
+        # delayed acknowledgement: 44 ms where it takes 1.
+        sock = sockets.socket(family, sockets.SOCK_STREAM, sockets.IPPROTO_TCP)
         try:
             sock.setsockopt(sockets.SOL_SOCKET, sockets.SO_REUSEADDR, 1)
             sock.bind((host, port))

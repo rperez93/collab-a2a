@@ -272,7 +272,7 @@ class PasskeyPage:
 
     async def _start(self):
         if self._task is not None: return
-        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP)    # `hub_main.claim_port` says why
         try:
             sock.bind(("127.0.0.1", 0)); sock.listen(16); sock.setblocking(False)
             self.port = sock.getsockname()[1]
