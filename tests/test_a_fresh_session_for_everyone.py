@@ -52,7 +52,10 @@ class _Daemon:
     _note_a_proposal = d.Daemon._note_a_proposal
     _note_a_vote = d.Daemon._note_a_vote
     _proposal_is_over = d.Daemon._proposal_is_over
-    _sent_long_ago = d.Daemon._sent_long_ago
+    _sent_at = staticmethod(d.Daemon._sent_at)
+    _count_who_is_asked = d.Daemon._count_who_is_asked
+    _connected_now = d.Daemon._connected_now
+    _how_it_came = d.Daemon._how_it_came
     _consensus_reached = d.Daemon._consensus_reached
     _settle_any_proposal = d.Daemon._settle_any_proposal
     _start_a_fresh_session = d.Daemon._start_a_fresh_session
@@ -69,6 +72,8 @@ class _Daemon:
         self._settled = set()
         self._acted_at = {"compact": 0.0, "new": 0.0}
         self._under_since = {"compact": 0.0, "new": 0.0}
+        #: What the hub would answer if it were asked now; None where it does not answer.
+        self._http, self.hub_says = object(), self.snapshot["participants"]
         self._pane = pane
         self.applied: list[str] = []
         self.said: list[str] = []
@@ -78,6 +83,10 @@ class _Daemon:
 
     async def _post_chat(self, payload):
         self.said.append(payload.get("text", ""))
+
+    async def _refresh_snapshot(self, client):
+        if self.hub_says is not None:
+            self.snapshot = {"participants": self.hub_says, "fetched_at": time.time()}
 
     async def _publish_activity(self, said):
         self.published.append(said)
@@ -195,7 +204,7 @@ def test_it_says_so_before_it_does_it(swarm):
     _settle(swarm)
 
     assert swarm.published and swarm.published[0]["state"] == activity.IDLE
-    assert any("starting a fresh session as asked" in line
+    assert any("starting a fresh session: the room agreed to start fresh" in line
                for line in swarm.said)
 
 
@@ -272,6 +281,7 @@ def test_nobody_starts_fresh_who_did_not_agree_whatever_the_roster_says(swarm, r
     gone asked nobody, everybody had agreed, and `/clear` was typed: one message from a peer, and no vote."""
     people = {"nobody": [], "only the proposer": [("p_alice", True)], "we are away in it": [("p_alice", True), ("p_bob", False)]}[roster]
     swarm.snapshot = {"participants": [{"id": who, "name": who, "connected": on} for who, on in people]}
+    swarm.hub_says = swarm.snapshot["participants"]
     swarm._note_fresh_session(_proposal())
     _settle(swarm)
     assert swarm.applied == [] and swarm._proposal["asked"] == {"p_bob"}
@@ -306,6 +316,85 @@ def test_a_majority_does_not_decide_for_an_agent_that_did_not_agree(profile, mon
     agent._note_fresh_session(_vote("p_bob"))
     _settle(agent)
     assert agent.applied == ["clear"]
+
+
+def _people(**on):
+    return [{"id": f"p_{who}", "name": who, "connected": here} for who, here in on.items()]
+
+
+@pytest.mark.parametrize("rule", ["all", "majority"])
+def test_another_agents_yes_does_not_answer_for_this_one(swarm, rule):
+    """We are not in the roster of our own connect, so with carol there she was all who was asked, and her «agree»
+    cleared an agent that had not answered (review R24)."""
+    cfg.setting("new_consensus").write(rule)
+    swarm.snapshot = {"participants": _people(alice=True, bob=False, carol=True)}
+    swarm.hub_says = swarm.snapshot["participants"]
+    swarm._note_fresh_session(_proposal())
+    swarm._note_fresh_session(_vote("p_carol"))
+    _settle(swarm)
+    assert swarm.applied == [] and swarm._proposal["asked"] == {"p_bob", "p_carol"}
+    swarm._note_fresh_session(_vote("p_bob"))
+    _settle(swarm)
+    assert swarm.applied == ["clear"]
+
+
+def test_a_no_counts_though_whoever_said_it_has_left(swarm):
+    """carol declined and went away, bob joined, and the proposal was carried out (review R24)."""
+    swarm.hub_says = swarm.snapshot["participants"] = _people(alice=True, bob=True, carol=False)
+    for env in (_proposal(), _vote("p_carol", vote="decline"), _vote("p_bob")):
+        swarm._note_fresh_session(env)
+    _settle(swarm)
+    assert swarm.applied == [] and swarm.said == [] and swarm._proposal is None
+
+
+def test_a_proposal_expires_by_when_it_was_sent_and_not_by_when_it_came(swarm):
+    from datetime import datetime, timedelta, timezone
+    sent = _proposal()
+    sent.ts = (datetime.now(timezone.utc) - timedelta(minutes=9)).isoformat()
+    swarm._note_fresh_session(sent)
+    assert swarm._proposal is not None
+    swarm._note_fresh_session(_vote("p_carol"))
+    swarm._note_fresh_session(_vote("p_bob"))
+    _settle(swarm, now=time.time() + 90)
+    assert swarm.applied == [], "it stood for its ten minutes again from the moment it came"
+
+
+def test_the_proposer_counts_whoever_has_just_come(swarm):
+    """Its roster was three seconds old: it counted nobody, and said that it started fresh as asked while another
+    listener was there and had not answered (review R24)."""
+    swarm.snapshot = {"participants": _people(alice=False, bob=True)}
+    swarm.hub_says = _people(alice=True, bob=True)
+    swarm._note_fresh_session(_proposal(by="p_bob"))
+    _settle(swarm)
+    assert swarm.applied == [] and swarm.said == [] and swarm._proposal["asked"] == {"p_alice"}
+    swarm._note_fresh_session(_vote("p_alice"))
+    _settle(swarm)
+    assert swarm.applied == ["clear"] and swarm.said == ["starting a fresh session: the room agreed to start fresh"]
+
+
+def test_nothing_is_decided_while_the_roster_cannot_be_read(swarm):
+    """A hub that has just been started again has nobody connected, and one that does not answer says nothing."""
+    swarm.snapshot, swarm.hub_says = {"participants": _people(bob=True)}, None
+    swarm._note_fresh_session(_proposal(by="p_bob"))
+    _settle(swarm)
+    swarm._http = None
+    _settle(swarm)
+    assert swarm.applied == [] and swarm._proposal is not None and not swarm._proposal["counted"]
+    _settle(swarm, now=time.time() + 3600)
+    assert swarm.applied == [] and swarm._proposal is None, "it stands no longer than any other"
+
+
+@pytest.mark.parametrize("switch", ["on", "off", "no pane"])
+def test_nobody_says_that_the_room_agreed_who_was_alone_in_it(swarm, switch):
+    if switch == "off":
+        cfg.setting("new").write(False)
+    swarm._pane = switch != "no pane"
+    swarm.hub_says = _people(alice=False, bob=True, carol=False)
+    swarm._note_fresh_session(_proposal(by="p_bob"))
+    _settle(swarm)
+    told = " ".join(swarm.said + swarm.reminded)
+    assert "nobody else was connected to be asked" in told and "room agreed" not in told
+    assert swarm.applied == (["clear"] if switch == "on" else [])
 
 
 # --- the arithmetic of a majority ------------------------------------------------------
