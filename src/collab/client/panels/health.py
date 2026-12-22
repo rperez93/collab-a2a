@@ -190,6 +190,8 @@ def render(ctx: Context, width: int, height: int) -> list[Line]:
     if (line := _outbox(ctx)) is not None:
         lines.append(line)
     lines += _queue(ctx)
+    if (own := ctx.own_agents or {}).get("line") and not own.get("left"):
+        lines.append((str(own["line"]), "dim"))
     if "paused" not in snap:
         lines.append(("assignments: not reported by this hub", "dim"))
     elif isinstance(snap.get("paused"), dict):

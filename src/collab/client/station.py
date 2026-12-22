@@ -65,6 +65,8 @@ class Station:
         self._acting = threading.Lock()
         #: Who last asked for a launch: the roster in THEIR home is the newest here (`_called`).
         self.asker = ""
+        #: The limits in force at that launch: what bounds the agent's own sub-agents (`own_agents.bounds`).
+        self.limits: dict[str, int] = {}
         self._slot_locks: dict[str, threading.Lock] = {}
         #: slot → op_id of the launch a worker of THIS process is carrying out.
         #: In memory on purpose: after a crash nothing is in flight, and the
@@ -740,12 +742,13 @@ def execute(station: Station, operation: Any, issuer_id: str, *,
                     return {"op_id": op_id, "state": "needs_local_action", "class": "denied", "detail": why}
             # S2.9: every layer, narrowest winning, NOW — not as it was when the
             # hub recorded the request. A refusal here reserves nothing.
-            from .execution_policy import check_dispatch
+            from .execution_policy import check_dispatch, limits_now
             consent_dir = None
             if op["kind"] == "wake.request":
                 holder = station.slots.find_participant(op["target"]["participant"]) or {}
                 if holder.get("home"):
                     consent_dir = Path(holder["home"]) / "sessions" / station.session_id
+            station.limits = limits_now(station_dir=station.dir, session_policy=session_policy)
             verdict = check_dispatch(op, profile_dir=consent_dir, station_dir=station.dir,
                                      session_policy=session_policy, launches=launches_counted(station))
             if not verdict:
@@ -1238,7 +1241,7 @@ def _resolve(station: Station, slot: dict[str, Any], route: dict[str, Any] | Non
     if not os.path.isdir(cwd):
         raise _Outcome("unavailable", "other", f"the slot's working directory is gone: {cwd}")
     return {"slot": slot, "argv": argv, "cwd": cwd, "link": link, "repo": repo,
-            "backend": backend, "launch": launch, "name": str((route or {}).get("name") or "")}
+            "backend": backend, "launch": launch, "limits": dict(station.limits), "name": str((route or {}).get("name") or "")}
 
 
 def _start_slot(station: Station, plan: dict[str, Any], *, progress: dict[str, Any],
@@ -1266,6 +1269,9 @@ def _start_slot(station: Station, plan: dict[str, Any], *, progress: dict[str, A
     station.slots.put(name, {**(station.slots.get(name) or {}), "home": str(home), "stage": "enrolling"})
     progress["effect"] = True
     env = _child_env(home, station.session_id, name, slot["agent"])
+    from . import own_agents
+    env |= own_agents.bounds(slot["agent"], plan["limits"], os.environ)
+    own_agents.forget(home)
     if profile is None:
         enrol_env = dict(env)
         if getattr(backend, "socket", ""):

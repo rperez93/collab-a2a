@@ -287,6 +287,8 @@ def items(ctx: Context) -> list[str]:
     found += intakes(ctx)
     found += held(ctx)
     found += orchestrator_name.shadowed(ctx.own_names, ctx.snapshot.get("participants") or [])[:2]
+    if (ctx.own_agents or {}).get("left"):
+        found.append(str(ctx.own_agents.get("line") or ""))
     found += past_the_policy(ctx)
     found += offers(ctx)
     found += launches(ctx)

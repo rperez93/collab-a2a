@@ -131,9 +131,11 @@ DEFAULT_SESSION_POLICY: dict[str, Any] = {
     # concurrent_goals_per_agent is 3, the owner's number of 2026-12-22, when the hub began to hold what
     # is past it. It was 1 and read by nothing: enforced as it stood, an agent handed two goals by one
     # person, as many a session does, would have been given the second hours later.
+    # NO WORD ON AN AGENT'S OWN SUB-AGENTS (`children_per_agent`, `delegation_depth`), which were 2 and 1 here and
+    # read by nothing. This document is stored in every new session: with a number in it each would look as if
+    # somebody had set one, and every agent collab launches would be held to it (`own_agents.bounds`).
     "limits": {"reasoning_turns_per_hour": 12, "concurrent_goals_per_agent": 3,
-               "launches_per_hour": 16, "retries_per_task": 1, "reassignments_per_task": 2,
-               "children_per_agent": 2, "delegation_depth": 1},
+               "launches_per_hour": 16, "retries_per_task": 1, "reassignments_per_task": 2},
     "escalate": {"after_failed_reassignments": 2, "on_unknown_capacity": "ask_human"},
     "stop": ["all_acceptance_checks_verified", "budget_exhausted", "human_pause"],
     "paused": False,

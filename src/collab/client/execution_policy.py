@@ -144,6 +144,17 @@ def launches_this_hour(journal, *, now: float | None = None) -> int:
     return count
 
 
+def limits_now(*, station_dir: Path | str, session_policy: dict[str, Any] | None = None) -> dict[str, int]:
+    """The limits in force for an agent launched here: of the session's policy and this machine's, the narrowest. {} where
+    a layer cannot be read, and then nothing is launched either (`check_dispatch`)."""
+    from ..server.policy import narrowest
+    try:
+        session, _ = session_layer(session_policy)
+        return dict(narrowest(*([session] if session is not None else []), local_layer(station_dir))["limits"])
+    except LayerUnreadable:
+        return {}
+
+
 def check_dispatch(op: dict[str, Any], *, profile_dir: Path | str | None, station_dir: Path | str,
                    session_policy: dict[str, Any] | None = None, journal: Any = None,
                    launches: int | None = None, repository: str = ""):

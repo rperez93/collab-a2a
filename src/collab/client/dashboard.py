@@ -107,6 +107,8 @@ class State:
         self.held_goals: dict[str, Any] = {}
         #: What this person calls their own agents here; read by the same poll.
         self.own_names: dict[str, str] = {}
+        #: Its agent's own sub-agents; by the same poll.
+        self.own_agents: dict[str, Any] = {}
         #: Remote requests waiting for this person's approval, by id and kind;
         #: read by the same poll as the goals held here (`waiting_offers`).
         self.offers: dict[str, Any] = {}
@@ -363,11 +365,12 @@ def poll_goals(tui) -> None:
 
     def read() -> None:
         try:
-            from . import orchestrator_name
+            from . import orchestrator_name, own_agents
             from .goal_delivery import figures
             names = orchestrator_name.called(profile)
             if names != dash.own_names:
                 dash.own_names = names
+            dash.own_agents = _drawn(dash.own_agents, own_agents.said(profile))
             began = time.monotonic()
             found = figures(profile)
             took = time.monotonic() - began
@@ -496,6 +499,7 @@ def context(tui, *, now: float | None = None) -> panels.Context:
         tick=frame_tick(time.monotonic(), 2, dash.started), reduced_motion=reduced,
         selected=dash.selected, scene_cache=dash.scene_cache, diagnostics=diag,
         station=dict(dash.station), intakes=dash.intakes, held_goals=dash.held_goals, own_names=dash.own_names,
+        own_agents=dash.own_agents,
         offers=dash.offers, reviews=dash.reviews, disputes=dash.disputes,
         asked=dash.asked, asked_up=dash.asked_up)
 
@@ -652,7 +656,7 @@ def _frame_key(tui, width: int, height: int, now: float | None) -> tuple:
             # identity would rebuild every frame. Four small values; the
             # station's dict is replaced only when it changed, so its identity serves.
             _status_key(getattr(model, "status", None)), _Same(dash.station), _Same(dash.intakes),
-            _Same(dash.held_goals), _Same(dash.own_names), _Same(dash.offers), _Same(dash.reviews),
+            _Same(dash.held_goals), _Same(dash.own_names), _Same(dash.own_agents), _Same(dash.offers), _Same(dash.reviews),
             _Same(dash.disputes), _moving_key(getattr(model, "status", None), now),
             events[-1].seq if events else None, len(events),
             repr(load_config().get("dashboard_layout")), _Same(dash.override), dash.prompt, dash.prompt_kind,
