@@ -64,6 +64,27 @@ def _station(ctx: Context) -> list[Line]:
     return out
 
 
+def _reviews(ctx: Context) -> list[Line]:
+    """The open issues heard of here, the newest two on rows of their own – the panel
+    is narrow – and the disputes this reader may see."""
+    from .needs_you import _name, whole
+    out: list[Line] = []
+    found = ctx.reviews if isinstance(ctx.reviews, dict) else {}
+    count = whole(found.get("open"))
+    if count:
+        out.append((f"open issues: {count}" + (", the newest:" if count > 2 else ""), "warn"))
+        for row in (found.get("issues") or [])[:2]:
+            if isinstance(row, dict):
+                state = "unreachable" if row.get("family") == "recovery" else "asked" if row.get("asked") else "not asked"
+                out.append((f"  {_name(ctx, row.get('subject'))} {str(row.get('condition') or '?')[:40]} ({state})", "text"))
+    count = whole((ctx.disputes or {}).get("open"))
+    if count:
+        yours = sum(1 for row in ctx.disputes.get("rows") or [] if isinstance(row, dict) and row.get("yours"))
+        out.append((f"disputes: {count}" + (f" · {yours} yours to decide" if yours else " you may see"),
+                    "warn" if yours else "text"))
+    return out
+
+
 #: A route verdict older than this is not «verified» now: it is «last checked …
 #: ago». The hub checks a healthy route every 60 s (route_probe.HEALTHY_EVERY);
 #: five of those missed is a check that has stopped, not a quiet one.
@@ -150,6 +171,7 @@ def render(ctx: Context, width: int, height: int) -> list[Line]:
     if (route := _route(ctx)) is not None:
         lines.append(route)
     lines += _station(ctx)
+    lines += _reviews(ctx)
     if (line := _outbox(ctx)) is not None:
         lines.append(line)
     if "paused" not in snap:

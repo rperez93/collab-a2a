@@ -47,12 +47,62 @@ def people(ctx: Context) -> list[dict]:
     return [p for p in (ctx.snapshot.get("participants") or []) if isinstance(p, dict)]
 
 
+#: How the hub came to a reviewer, in a person's words. A self-review is never
+#: shown as a review: nobody else is looking.
+COVERAGE = {"self-review": "watches itself, nobody else does", "cross-machine": "from another machine"}
+
+
+def reviewed(person: dict, ctx: Context) -> str:
+    """Who reviews this participant, as confirmed by the hub and heard here, or "".
+
+    A reviewer that has left the session reviews nobody, and one that is
+    offline is said to be: the assignment stands until the hub confirms the
+    next, and until then nobody is looking."""
+    assigned = (ctx.reviews or {}).get("assigned")
+    row = assigned.get(person.get("id")) if isinstance(assigned, dict) else None
+    if not isinstance(row, dict):
+        return ""
+    reviewer = next((p for p in people(ctx) if p.get("id") == row.get("reviewer")), None)
+    if reviewer is None:
+        return ""
+    if row.get("coverage") == "self-review":
+        return COVERAGE["self-review"]
+    bits = [b for b in (COVERAGE.get(str(row.get("coverage")), ""),
+                        "" if reviewer.get("connected") else "OFFLINE") if b]
+    return f"reviewed by {reviewer.get('name') or '?'}" + (f" ({', '.join(bits)})" if bits else "")
+
+
+def uncovered(ctx: Context) -> list[str]:
+    """Names of the connected participants no reviewer has been heard of for.
+
+    Empty while NO assignment at all has been heard: a session that does not
+    review is not one with eight gaps in it."""
+    if not (ctx.reviews or {}).get("assigned"):
+        return []
+    return [str(p.get("name") or "?") for p in people(ctx) if p.get("connected") and not reviewed(p, ctx)]
+
+
 def render(ctx: Context, width: int, height: int) -> list[Line]:
-    out: list[Line] = []
     roster = people(ctx)
+    gaps = uncovered(ctx)
+    if gaps and height > 2:
+        more = f" +{len(gaps) - 6}" if len(gaps) > 6 else ""
+        # SHORT, because this panel is 24 columns wide at 80×24 and 38 at
+        # 120×40. «Known», not «nobody reviews»: see client/review_state.py.
+        return [("no reviewer known: " + ", ".join(gaps[:6]) + more, "warn"),
+                *_rows(ctx, roster, height - 1)]
+    return _rows(ctx, roster, height)
+
+
+def _rows(ctx: Context, roster: list[dict], height: int) -> list[Line]:
+    out: list[Line] = []
     if not roster:
         return [("no roster yet – the daemon has not written a snapshot", "dim")]
     compact = height < len(roster) * 2
+    reviews = {id(p): reviewed(p, ctx) for p in roster}
+    #: A row of its own for the reviewer where there is height for one each;
+    #: at the end of the figures it is cut off at the panel's usual widths.
+    apart = any(reviews.values()) and height >= len(roster) * 2 + sum(map(bool, reviews.values()))
     for person in roster:
         dot, word, tone = _state(person, ctx)
         name = str(person.get("name") or "?")
@@ -60,11 +110,15 @@ def render(ctx: Context, width: int, height: int) -> list[Line]:
         you = " (you)" if person.get("id") == ctx.me_id else ""
         place = _place(person, ctx)
         where = {"L": "local", "R": "REMOTE", "?": "place ?"}[place]
+        review = reviews[id(person)]
+        tail = f" · {review}" if review and not apart else ""
         if compact:
-            out.append((f"{mark}{dot} {name}{you} {place} {word} · {_figures(person, ctx)}", tone))
+            out.append((f"{mark}{dot} {name}{you} {place} {word} · {_figures(person, ctx)}{tail}", tone))
         else:
             out.append((f"{mark}{dot} {name}{you}  {where}  {word}", tone))
-            out.append((f"    {_figures(person, ctx)}", "dim"))
+            out.append((f"    {_figures(person, ctx)}{tail}", "dim"))
+            if review and apart:
+                out.append((f"    {review}", "dim"))
     if len(out) > height:
         hidden = len(roster) - (height - 1) // (1 if compact else 2)
         out = out[:height - 1] + [(f"  +{hidden} more", "dim")]

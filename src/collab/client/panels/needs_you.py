@@ -192,6 +192,21 @@ def offers(ctx: Context) -> list[str]:
     return out
 
 
+def disputes(ctx: Context) -> list[str]:
+    """Disputes this participant is the one to decide, by id; whom between, and about what."""
+    from ...protocol import scrub
+    out = []
+    for row in (ctx.disputes or {}).get("rows") or []:
+        if not isinstance(row, dict) or row.get("yours") is not True or not isinstance(row.get("id"), str):
+            continue
+        parties = [_name(ctx, p) for p in row.get("parties") or []]
+        goal = " ".join(scrub(str(row.get("goal") or "")).split())[:40]
+        about = f"goal {goal}" if goal else "a chat thread"
+        out.append(f"dispute {' '.join(scrub(row['id']).split())[:40]} about {about}"
+                   + (f", between {' and '.join(parties)}" if parties else "") + ", is yours to decide")
+    return out
+
+
 def items(ctx: Context) -> list[str]:
     found = [line for line in (paused(ctx),) if line]
     stats = (ctx.own_stats or {}).get("worker")
@@ -205,6 +220,7 @@ def items(ctx: Context) -> list[str]:
     found += intakes(ctx)
     found += held(ctx)
     found += offers(ctx)
+    found += disputes(ctx)
     found += [line for line in (outbox(ctx), worker(ctx)) if line]
     return found
 

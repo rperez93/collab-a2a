@@ -72,6 +72,12 @@ class Context:
     #: Remote requests waiting on this machine for this person's approval:
     #: `{"waiting": [{id, sender_id, kind, expires_at}], "more": n}`, no words.
     offers: dict[str, Any] = field(default_factory=dict)
+    #: `ReviewState.view()`: `{"assigned": {participant: {reviewer, coverage}},
+    #: "issues": [...], "open": n}`, as heard on this machine.
+    reviews: dict[str, Any] = field(default_factory=dict)
+    #: `{"rows": [{id, yours, about, goal, tie_breaker, parties}], "open": n}`:
+    #: only the disputes the hub lets this participant read.
+    disputes: dict[str, Any] = field(default_factory=dict)
 
 
 def private_to_others(env: Any, ctx: Context) -> bool:

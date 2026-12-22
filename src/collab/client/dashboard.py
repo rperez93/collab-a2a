@@ -102,6 +102,13 @@ class State:
         #: Remote requests waiting for this person's approval, by id and kind;
         #: read by the same poll as the goals held here (`waiting_offers`).
         self.offers: dict[str, Any] = {}
+        #: Who reviews whom and the open issues, from the events in this
+        #: machine's inbox (client/review_state.py), read by the same poll; and
+        #: the open disputes the hub lets this participant read, by the poll
+        #: that asks it for private intake.
+        self.review_state: Any = None
+        self.reviews: dict[str, Any] = {}
+        self.disputes: dict[str, Any] = {}
         self.goals_at = float("-inf")
         self.goals_busy = False
         self.goals_every = GOALS_EVERY
@@ -119,6 +126,10 @@ STATION_EVERY = 10.0
 #: who answers in minutes; ten seconds is prompt enough and costs one small
 #: GET per intake of theirs.
 INTAKE_EVERY = 10.0
+
+#: Disputes kept of those the hub lists, the reader's own to decide first (the
+#: hub's order); the count of all of them is said.
+DISPUTES_KEEP = 8
 
 #: At most this many of one's own intakes are read per poll – the newest ids
 #: named by intake events addressed to this participant.
@@ -171,6 +182,23 @@ def _drawn(old: dict[str, Any], new: dict[str, Any]) -> dict[str, Any]:
     return old if kept == old else kept
 
 
+def _readable_disputes(profile: Any) -> dict[str, Any]:
+    """The open disputes this participant may read (GET /disputes): ids, who and
+    about what. The goal's objective and the kept-aside text the hub sends with
+    them are left out here, before anything is kept."""
+    from .light_http import get_json
+    answer = get_json(profile, "/ext/collab/v1/disputes", maximum=1024 * 1024, checked=True)
+    rows = answer.get("disputes") if isinstance(answer, dict) else None
+    kept = []
+    for row in rows if isinstance(rows, list) else []:
+        if isinstance(row, dict) and isinstance(row.get("id"), str):
+            goal = row.get("goal") if isinstance(row.get("goal"), dict) else {}
+            kept.append({"id": row["id"], "yours": row.get("yours") is True, "about": row.get("about"),
+                         "goal": goal.get("id"), "tie_breaker": row.get("tie_breaker"),
+                         "parties": [p for p in row.get("parties") or [] if isinstance(p, str)][:2]})
+    return {"rows": kept[:DISPUTES_KEEP], "open": len(kept)}
+
+
 def poll_intakes(tui) -> None:
     """Read private intake on a thread, at most every INTAKE_EVERY seconds.
 
@@ -214,6 +242,11 @@ def poll_intakes(tui) -> None:
                 if isinstance(one, dict) and isinstance(one.get("intake"), dict):
                     found["mine"].append(one["intake"])
             dash.intakes = _drawn(dash.intakes, found)
+            try:
+                dash.disputes = _drawn(dash.disputes, _readable_disputes(profile))
+            except LightError as exc:
+                if exc.status == 404:                   # a hub from before disputes had a list
+                    dash.disputes = _drawn(dash.disputes, {})
         except Exception:  # noqa: BLE001 – a hub that cannot be asked draws nothing new
             pass
         finally:
@@ -299,6 +332,14 @@ def poll_goals(tui) -> None:
                 dash.held_goals = _drawn(dash.held_goals, {
                     k: found[k][:GOALS_KEEP] for k in GOALS_DRAWN if isinstance(found.get(k), list)})
         except Exception:  # noqa: BLE001 – a store that cannot be read draws nothing new
+            pass
+        try:
+            from .review_state import ReviewState
+            if dash.review_state is None:
+                dash.review_state = ReviewState()
+            dash.review_state.read(tui.model.inbox)
+            dash.reviews = _drawn(dash.reviews, dash.review_state.view())
+        except Exception:  # noqa: BLE001 – read again from where it stopped
             pass
         try:
             dash.offers = _drawn(dash.offers, waiting_offers(profile))
@@ -418,7 +459,7 @@ def context(tui, *, now: float | None = None) -> panels.Context:
         tick=frame_tick(time.monotonic(), 2, dash.started), reduced_motion=reduced,
         selected=dash.selected, scene_cache=dash.scene_cache, diagnostics=diag,
         station=dict(dash.station), intakes=dash.intakes, held_goals=dash.held_goals,
-        offers=dash.offers)
+        offers=dash.offers, reviews=dash.reviews, disputes=dash.disputes)
 
 
 def frame(tui, width: int, height: int, *, now: float | None = None) -> list[tuple[int, int, str, str]]:
@@ -565,7 +606,8 @@ def _frame_key(tui, width: int, height: int, now: float | None) -> tuple:
             # identity would rebuild every frame. Four small values; the
             # station's dict is replaced only when it changed, so its identity serves.
             _status_key(getattr(model, "status", None)), _Same(dash.station), _Same(dash.intakes),
-            _Same(dash.held_goals), _Same(dash.offers), _moving_key(getattr(model, "status", None), now),
+            _Same(dash.held_goals), _Same(dash.offers), _Same(dash.reviews),
+            _Same(dash.disputes), _moving_key(getattr(model, "status", None), now),
             events[-1].seq if events else None, len(events),
             repr(load_config().get("dashboard_layout")), _Same(dash.override), dash.prompt, dash.prompt_kind,
             model.state() if hasattr(model, "state") else "", int(now // 30),
