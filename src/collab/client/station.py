@@ -647,6 +647,12 @@ def execute(station: Station, operation: Any, issuer_id: str, *,
         raise StationRefused("the operation is for another session", "wrong_session")
     if op["kind"] not in ("launch.request", "wake.request"):
         raise StationRefused(f"{op['kind']} is reported, not executed", "not_executable")
+    from .station_forward import for_this_machine
+    if not for_this_machine(op):
+        # THE LAST WORD (S2.6), whoever handed it over: a launch for another
+        # machine started here is an agent nobody asked for on a machine nobody
+        # named. Refused before the journal, so nothing of it is kept.
+        raise StationRefused("the request names another machine", "other_machine")
     digest = schema.digest(op)
     op_id = op["op_id"]
     progress: dict[str, Any] = {"slot": ""}

@@ -237,6 +237,19 @@ def _follow(profile, op: dict[str, Any]) -> None:
         _following.discard(key)
 
 
+def for_this_machine(op: dict[str, Any]) -> bool:
+    """Does this request name no machine, or this one? A machine that cannot say
+    which it is answers no to every name."""
+    named = (op.get("target") or {}).get("machine")
+    if not named:
+        return True
+    from .. import peers
+    try:
+        return named == peers.machine_id()
+    except (OSError, ValueError):
+        return False
+
+
 def forward(profile, op: dict[str, Any], issuer: str, *, hub_seq: int | None = None) -> dict[str, Any] | None:
     """Hand one request this participant issued to the station; report; follow.
 
@@ -258,6 +271,11 @@ def forward(profile, op: dict[str, Any], issuer: str, *, hub_seq: int | None = N
     except schema.Invalid:
         return ignored
     if op["session"] != profile.session_id:
+        return ignored
+    if not for_this_machine(op):
+        # NOT OURS TO START (S2.6): the hub gave it to a station on the machine it
+        # names. Handed over here as well, it was two agents for one request.
+        # And nothing is said of it: the first ending the hub hears stands.
         return ignored
     try:
         result = StationClient.connect(profile.session_id).execute(

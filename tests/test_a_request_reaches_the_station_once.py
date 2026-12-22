@@ -19,6 +19,7 @@ import httpx
 import pytest
 
 from collab import orchestration_schema as schema
+from collab import peers
 from collab.client import station_forward
 from collab.client.hub_client import HubError
 from collab.client.inbox import Inbox
@@ -118,6 +119,23 @@ def _settle():
 def test_only_the_issuers_daemon_acts(profile, hub, station):
     assert station_forward.forward(profile, _launch(), "p_somebody_else") == {"state": "ignored"}
     assert station.executed == [] and hub["ops"] == []
+
+
+def test_a_launch_for_another_machine_is_not_handed_to_the_issuers_own_station(profile, hub, station):
+    """S2.6. The hub routes it to a station THERE; carried out here as well, it
+    was two agents for one request, and one on a machine nobody named. Nor is
+    anything reported: how it went is the other machine's to say, and the first
+    ending the hub hears is the one that stands. The cursor goes past it."""
+    away = _launch(target={"machine": "m_00000000000000ff"})
+    here = _launch(target={"machine": peers.machine_id()})
+    assert station_forward.forward(profile, away, "p_alice") == {"state": "ignored"}
+    inbox = Inbox(profile.dir)
+    _record_op(inbox, 1, away)
+    _record_op(inbox, 2, here)
+    assert station_forward.catch_up(profile, inbox.after(0)) == 2
+    _settle()
+    assert station.executed == [here["op_id"]]
+    assert {o["body"]["of"] for o in hub["ops"]} == {here["op_id"]}
 
 
 def test_each_transition_is_reported_once_and_the_brief_goes_once(profile, hub, station):

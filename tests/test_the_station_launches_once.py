@@ -1375,3 +1375,26 @@ def test_an_op_handed_over_by_the_command_and_by_the_feed_runs_once(station, fir
     assert replies[0] == replies[1] and replies[0]["state"] == "joined"
     assert len(station.fake.opened) == 1 and len(station.enrolled) == 1
     assert station.journal.get(op["op_id"]).state == "acknowledged"
+
+
+@pytest.mark.parametrize("why", ["another machine", "this one's id cannot be read"])
+def test_the_station_starts_nothing_for_another_machine(station, monkeypatch, why):
+    """S2.6, the last word: an older daemon, or the command itself, may still hand
+    it one. A machine that cannot say which it is refuses too."""
+    from collab import peers
+    mine = peers.machine_id()
+    if why != "another machine":
+        def unreadable():
+            raise OSError("no such file")
+        monkeypatch.setattr(peers, "machine_id", unreadable)
+    op = _launch({"slot": "builder"}, target={"machine": "m_00000000000000ff" if why == "another machine" else mine})
+    with pytest.raises(StationRefused) as refused:
+        _execute(station, op)
+    assert "names another machine" in str(refused.value)
+    assert station.fake.opened == [] and station.journal.get(op["op_id"]) is None
+
+
+def test_a_launch_that_names_this_machine_starts_here(station):
+    from collab import peers
+    done = _execute(station, _launch({"slot": "builder"}, target={"machine": peers.machine_id()}))
+    assert done["state"] == "joined" and len(station.fake.opened) == 1
