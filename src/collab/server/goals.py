@@ -679,42 +679,47 @@ MAX_LIST_BYTES = 1024 * 1024
 
 
 def listed(store, viewer_id: str, after: tuple[float, str] | None = None) -> dict[str, Any]:
-    """The goals this viewer may read that have not ended, newest first, each
+    """The goals this viewer may read that have not ended, the newest set first, each
     as `read` serves it – and by `read`, so there is one rule for who may.
 
     A reviewer has to be able to ask what there is to review: a goal that has
     produced no event on its own feed was one it could not learn of.
 
-    CUT, IT SAYS WHERE TO GO ON (`next`, given back as `after`). The newest
-    first, what a cut leaves out is the goals nothing has happened to for
-    longest – the stalled ones, which are what a reviewer is looking for
-    (review R10C-3). One that moves between two pages is on neither, and is
-    news on the reader's feed."""
+    CUT, IT SAYS WHERE TO GO ON (`next`, given back as `after`): what a cut
+    leaves out may be the stalled ones, which are what a reviewer is looking for
+    (review R10C-3).
+
+    BY WHEN IT WAS SET, WHICH NEVER MOVES. By `updated_at` a goal reported on
+    between two pages was on neither, and that was thought to be news on the
+    reader's feed; past its budget a report makes no event (`report_budget`), so
+    a goal somebody had worked on for long was taken for ended. Now one is on
+    neither page only if it was set meanwhile, and that is always an event."""
     import time as _time
 
     from .memory import catch_up
     catch_up(store)
     with store._lock:
         ids = [(r[0], r[1]) for r in store._db.execute(
-            "SELECT goal_id, updated_at FROM goals WHERE state IN ('active','reported')"
-            + (" AND (updated_at<? OR (updated_at=? AND goal_id>?))" if after else "")
-            + " ORDER BY updated_at DESC, goal_id LIMIT ?",
+            "SELECT g.goal_id, r.created_at FROM goals g JOIN goal_revisions r ON r.goal_id=g.goal_id"
+            " AND r.revision=1 WHERE g.state IN ('active','reported')"
+            + (" AND (r.created_at<? OR (r.created_at=? AND g.goal_id>?))" if after else "")
+            + " ORDER BY r.created_at DESC, g.goal_id LIMIT ?",
             (*((after[0], after[0], after[1]) if after else ()), MAX_LISTED + 1))]
     more, found, size, seen = len(ids) > MAX_LISTED, [], 0, None
     kept_aside = proposals_for(store, viewer_id)
-    for goal_id, moved_at in ids[:MAX_LISTED]:
+    for goal_id, set_at in ids[:MAX_LISTED]:
         # The lock is taken per goal: a long list must not hold up live
         # delivery. So one may have ended since the ids were read.
         goal = read(store, goal_id, viewer_id, caught_up=True, kept_aside=kept_aside)
         if goal is None or goal["state"] not in ("active", "reported"):
-            seen = {"at": moved_at, "id": goal_id}
+            seen = {"at": set_at, "id": goal_id}
             continue
         size += len(encode(goal))
         if found and size > MAX_LIST_BYTES:
             more = True
             break
         found.append(goal)
-        seen = {"at": moved_at, "id": goal_id}
+        seen = {"at": set_at, "id": goal_id}
     return {"goals": found, "more": more, "next": seen if more else None, "served_at": _time.time()}
 
 

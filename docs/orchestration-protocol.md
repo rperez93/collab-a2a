@@ -277,7 +277,7 @@ is not a path: the sender does not know, and may not choose, where work happens.
 
 ### Reading goals
 
-`GET /ext/collab/v1/goals/{id}` gives one goal. `GET /ext/collab/v1/goals` lists, in the same shape, every goal the reader may read that has not ended (`active` or `reported`), newest first: `{goals, more, next, served_at}`. It holds at most 200 goals and 1 MiB; `more: true` says it was cut, and `next` is then `{at, id}`, which `?after_at=<at>&after_id=<id>` takes to list the goals behind them. A goal that changes between two pages is on neither, and its event is on the feed. Who may read a goal is the same in both. `served_at` is the hub's clock at that moment. Every time on a goal is the hub's too, so a reader compares them with it, not with its own clock.
+`GET /ext/collab/v1/goals/{id}` gives one goal. `GET /ext/collab/v1/goals` lists, in the same shape, every goal the reader may read that has not ended (`active` or `reported`), the newest set first: `{goals, more, next, served_at}`. It holds at most 200 goals and 1 MiB; `more: true` says it was cut, and `next` is then `{at, id}`, which `?after_at=<at>&after_id=<id>` takes to list the goals behind them. A goal keeps its place whatever happens to it, so none is on two pages, and one is on neither only if it was set after the first: its event is on the feed. Who may read a goal is the same in both. `served_at` is the hub's clock at that moment. Every time on a goal is the hub's too, so a reader compares them with it, not with its own clock.
 
 ### A goal's state
 

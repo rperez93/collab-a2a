@@ -71,11 +71,11 @@ def test_the_open_goals_are_listed_as_each_is_read_alone(world):
                                         "evidence": [{"id": "tr_1", "kind": "commit"}]})
     before = time.time()
     answer = world.get("cal", "/goals")
-    assert [g["id"] for g in answer["goals"]] == [first, second], "the last to change comes first"
+    assert [g["id"] for g in answer["goals"]] == [second, first], "the last to be set comes first, whatever changed"
     assert answer["more"] is False and before <= answer["served_at"] <= time.time()
     for goal in answer["goals"]:
         assert goal == world.get("cal", f"/goals/{goal['id']}")["goal"]
-    assert answer["goals"][0]["evidence_seq"] and answer["goals"][0]["promises"]
+    assert answer["goals"][1]["evidence_seq"] and answer["goals"][1]["promises"]
 
 
 def test_a_goal_that_has_ended_is_not_listed_and_a_reported_one_is(world):
@@ -112,7 +112,7 @@ def test_a_cut_list_is_read_to_its_end_by_its_own_next(world, monkeypatch):
     ones. The times are made equal, so that the id has to decide too."""
     made = {world.goal("bob", f"goal {n}") for n in range(7)}
     with world.store._lock:
-        world.store._db.execute("UPDATE goals SET updated_at=1000.5 WHERE goal_id IN (SELECT goal_id FROM goals LIMIT 5)")
+        world.store._db.execute("UPDATE goal_revisions SET created_at=1000.5 WHERE goal_id IN (SELECT goal_id FROM goals LIMIT 5)")
         world.store._db.commit()
     for name, value in (("MAX_LISTED", 2), ("MAX_LIST_BYTES", 10)):
         monkeypatch.setattr(goals, name, value)
@@ -124,6 +124,26 @@ def test_a_cut_list_is_read_to_its_end_by_its_own_next(world, monkeypatch):
             assert (onward is not None) is answer["more"]
             path = onward and f"/goals?after_at={onward['at']!r}&after_id={onward['id']}"
         assert sorted(seen) == sorted(made), name
+
+
+def test_a_goal_reported_on_between_two_pages_is_on_one_of_them(world, monkeypatch):
+    """By the time of its last change it moved in front of the page already read. And past the budget of events a
+    report makes none, so nothing told the reader either: it took the goal for ended."""
+    from collab.server import report_budget
+    made = [world.goal("bob", f"goal {n}") for n in range(4)]
+    monkeypatch.setattr(report_budget, "EVENTS_PER_SUBJECT", 1)
+    monkeypatch.setattr(goals, "MAX_LISTED", 2)
+
+    def report():
+        return world.send("bob", "goal.progress", {"goal_id": made[0], "revision": 1, "stage": "working"})["result"]
+    report()
+    with world.store._lock:                                     # and that was long ago
+        world.store._db.execute("UPDATE goals SET updated_at=1000 WHERE goal_id=?", (made[0],))
+        world.store._db.commit()
+    first = world.get("cal", "/goals")
+    assert report() == "noted_quietly"
+    second = world.get("cal", f"/goals?after_at={first['next']['at']!r}&after_id={first['next']['id']}")
+    assert [g["id"] for g in first["goals"] + second["goals"]] == made[::-1] and second["more"] is False
 
 
 @pytest.mark.parametrize("at", ["x", "nan", "inf", ""])
