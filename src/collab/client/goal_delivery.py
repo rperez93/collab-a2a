@@ -225,6 +225,14 @@ class Deliveries:
             db.execute("CREATE TABLE IF NOT EXISTS try_runs (goal_id TEXT NOT NULL, revision INTEGER"
                        " NOT NULL, count INTEGER NOT NULL, first_at REAL NOT NULL,"
                        " next_by REAL NOT NULL, PRIMARY KEY (goal_id, revision))")
+            # EVERY TRY THAT MAY HAVE PUT A REVISION IN THE THREAD (R7C-5): written
+            # as it begins, taken back when it provably typed nothing. The row's
+            # state cannot say it alone – an uncertain one that is superseded
+            # becomes `cancelled` – and the next copy is judged by it. `void`:
+            # it no longer counts, the goal having been let go of since, or its
+            # holder having said it never arrived.
+            db.execute("CREATE TABLE IF NOT EXISTS typed (goal_id TEXT NOT NULL, revision INTEGER"
+                       " NOT NULL, void INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (goal_id, revision))")
             # EVERY READ ASKS FOR A STATE, in the order the goals came. An index,
             # unlike a column, leaves the older builds' INSERTs as they are.
             db.execute("CREATE INDEX IF NOT EXISTS goals_by_state ON goals (state, seq)")
@@ -264,8 +272,11 @@ class Deliveries:
                             **({"reassigned": True} if reassigned else {})})
         now = time.time()
         with self._db() as db:
-            if not confirm:
-                db.execute("DELETE FROM let_go WHERE goal_id=?", (goal_id,))
+            if not confirm and db.execute("DELETE FROM let_go WHERE goal_id=?",
+                                          (goal_id,)).rowcount:
+                # LET GO OF, AND GIVEN BACK: being given it again is news, and
+                # the copy from before is not this one.
+                self._void_copies(db, goal_id)
             if db.execute("SELECT 1 FROM goals WHERE goal_id=? AND revision=?",
                           (goal_id, revision)).fetchone():
                 return False
@@ -333,10 +344,13 @@ class Deliveries:
                            (binding["handle"], binding["generation"], goal_id, revision))
 
     def set_brief(self, goal_id: str, revision: int, objective: str, checks: list[str],
-                  intake: str) -> None:
+                  intake: str, *, reassigned: bool = False) -> None:
+        """The brief as the hub has it. `reassigned` stays with it: the last
+        check before typing asks whether this thread has the goal already."""
         with self._db() as db:
             db.execute("UPDATE goals SET brief=?, intake=? WHERE goal_id=? AND revision=?",
-                       (json.dumps({"objective": objective, "acceptance": list(checks)}), intake,
+                       (json.dumps({"objective": objective, "acceptance": list(checks),
+                                    **({"reassigned": True} if reassigned else {})}), intake,
                         goal_id, revision))
 
     def cancel(self, goal_id: str) -> None:
@@ -386,6 +400,7 @@ class Deliveries:
             if to == "pending" and done.rowcount == 1:
                 db.execute("DELETE FROM try_runs WHERE goal_id=? AND revision=?",
                            (goal_id, revision))
+                self._void_copies(db, goal_id)
             return done.rowcount == 1
 
     @staticmethod
@@ -400,10 +415,52 @@ class Deliveries:
             return SUPERSEDED
         return ""
 
+    @staticmethod
+    def _void_copies(db: sqlite3.Connection, goal_id: str) -> None:
+        """No earlier copy of this goal counts from here on."""
+        db.execute("INSERT OR REPLACE INTO typed (goal_id, revision, void)"
+                   " SELECT goal_id, revision, 1 FROM goals WHERE goal_id=?", (goal_id,))
+
+    @staticmethod
+    def _already_there(db: sqlite3.Connection, goal_id: str, revision: int) -> str:
+        """`delivered` or `uncertain` when this revision, a reassignment, is a
+        goal its thread already has or may have, word for word; "" otherwise.
+
+        ASKED HERE AND OF THE RECORD (R7C-5). It was asked as the event arrived,
+        and only if a thread was bound at that instant: with the wake off for a
+        moment, the same goal was typed a second time into the same thread and
+        generation. Whatever was bound then, this row now names the thread it
+        is about to be typed into, and the rows before it say what went there.
+        A revise that came with a request is not asked: it is a change, though
+        its objective and checks may read the same.
+        """
+        row = db.execute("SELECT handle, generation, brief FROM goals WHERE goal_id=? AND"
+                         " revision=?", (goal_id, revision)).fetchone()
+        brief = json.loads(row["brief"]) if row else {}
+        if not brief.get("reassigned"):
+            return ""
+        found = ""
+        for old in db.execute(
+                "SELECT g.state, g.brief, t.void FROM goals g LEFT JOIN typed t ON"
+                " t.goal_id=g.goal_id AND t.revision=g.revision WHERE g.goal_id=? AND g.revision<?"
+                " AND g.handle=? AND g.generation=?",
+                (goal_id, revision, row["handle"], row["generation"])):
+            tried = old["void"] == 0 or (old["void"] is None
+                                         and old["state"] in ("typing", "delivered", "uncertain"))
+            was = json.loads(old["brief"])
+            if not tried or any((was.get(k) or "") != (brief.get(k) or "")
+                                for k in ("objective", "acceptance")):
+                continue
+            if old["state"] == "delivered":
+                return "delivered"
+            found = "uncertain"
+        return found
+
     def begin_typing(self, goal_id: str, revision: int) -> str:
         """`pending` → `typing`, as the LAST check before a goal is typed
         (F10): "" when it may be typed, else why not – the goal was cancelled,
-        let go of, or a later revision has arrived. One transaction, so no
+        let go of, or a later revision has arrived; or its thread has it, or
+        may have it, already (`ALREADY_THERE`). One transaction, so no
         cancel noted on another thread can fall between the check and the move.
         """
         now = time.time()
@@ -413,10 +470,19 @@ class Deliveries:
                            " goal_id=? AND revision=? AND state='pending'",
                            (why, now, goal_id, revision))
                 return why
+            if there := self._already_there(db, goal_id, revision):
+                why = ALREADY_THERE[there]
+                db.execute("UPDATE goals SET state=?, reason=?, updated_at=? WHERE goal_id=? AND"
+                           " revision=? AND state='pending'", (there, why, now, goal_id, revision))
+                return why
             done = db.execute("UPDATE goals SET state='typing', reason='', updated_at=? WHERE"
                               " goal_id=? AND revision=? AND state='pending'",
                               (now, goal_id, revision))
-            return "" if done.rowcount == 1 else "no longer pending"
+            if done.rowcount != 1:
+                return "no longer pending"
+            db.execute("INSERT OR REPLACE INTO typed (goal_id, revision, void) VALUES (?,?,0)",
+                       (goal_id, revision))
+            return ""
 
     def not_typed(self, goal_id: str, revision: int, outcome: str, *,
                   now: float | None = None, pause: float = 0.0) -> bool:
@@ -431,6 +497,7 @@ class Deliveries:
         """
         now = time.time() if now is None else now
         with self._db() as db:
+            db.execute("DELETE FROM typed WHERE goal_id=? AND revision=?", (goal_id, revision))
             if why := self._ended(db, goal_id, revision):
                 db.execute("UPDATE goals SET state='cancelled', reason=?, updated_at=? WHERE"
                            " goal_id=? AND revision=? AND state='typing'",
@@ -460,6 +527,10 @@ class Deliveries:
         a row goes with it, and a goal's «cancelled» or «let go» mark goes with
         the goal's last row: with no row, nothing takes the goal for ours."""
         now = time.time() if now is None else now
+        # NOT WHILE THE GOAL STILL WAITS in a later revision: whether that one
+        # is a second copy is read from these rows (`_already_there`).
+        settled = (" AND NOT EXISTS (SELECT 1 FROM goals WHERE goal_id=g.goal_id AND state NOT IN"
+                   f" {_FINISHED})")
         with self._db() as db:
             total = db.execute(f"SELECT COUNT(*) FROM goals WHERE state IN {_FINISHED}").fetchone()[0]
             rows = db.execute(
@@ -467,17 +538,17 @@ class Deliveries:
                 f" state IN {_FINISHED} AND (updated_at<? OR (updated_at<? AND ("
                 " EXISTS (SELECT 1 FROM goals WHERE goal_id=g.goal_id AND revision>g.revision)"
                 " OR EXISTS (SELECT 1 FROM cancelled WHERE goal_id=g.goal_id)"
-                " OR EXISTS (SELECT 1 FROM let_go WHERE goal_id=g.goal_id)))) LIMIT ?",
+                f" OR EXISTS (SELECT 1 FROM let_go WHERE goal_id=g.goal_id)))){settled} LIMIT ?",
                 (now - KEEP_HELD, now - KEEP_ENDED, PRUNE_BATCH)).fetchall()
             over = min(total - KEEP_ROWS, PRUNE_BATCH) - len(rows)
             if over > 0:
                 gone = {tuple(r) for r in rows}
                 rows += [r for r in db.execute(
-                    f"SELECT goal_id, revision FROM goals WHERE state IN {_FINISHED} AND updated_at<?"
-                    " ORDER BY updated_at LIMIT ?", (now - KEEP_AT_LEAST, over + len(gone)))
+                    f"SELECT goal_id, revision FROM goals AS g WHERE state IN {_FINISHED} AND"
+                    f" updated_at<?{settled} ORDER BY updated_at LIMIT ?", (now - KEEP_AT_LEAST, over + len(gone)))
                     if tuple(r) not in gone][:over]
             tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-            for table in ("goals", *({"goal_ops", "try_runs", "tries", "told"} & tables)):
+            for table in ("goals", *({"goal_ops", "try_runs", "tries", "told", "typed"} & tables)):
                 db.executemany(f"DELETE FROM {table} WHERE goal_id=? AND revision=?",
                                [tuple(r) for r in rows])
             for table in ("cancelled", "let_go"):
@@ -529,6 +600,11 @@ class Deliveries:
 #: own store holds a handful; the bound is for a damaged or hostile one, whose
 #: daemon must still come up.
 CLEARED_PER_START = 1000
+
+#: Why a goal given again to the thread that has it is not typed again, by the
+#: state it takes over: there, or perhaps there and its holder's to say.
+ALREADY_THERE = {"delivered": "this thread already has it",
+                 "uncertain": "this thread may already have it; held, not typed again"}
 
 #: Why an older revision is not typed, nor retyped.
 SUPERSEDED = "superseded by a later revision"
@@ -789,20 +865,18 @@ def from_event(profile: Any, env: Any, outcome: Any = None) -> bool:
         # THE FEED REPLAYED IT: already stored here (a `suppressed_duplicate`).
         return "replayed"
     if reassigned and bound is not None and held is not None \
-            and held["state"] in ("typing", "delivered", "uncertain") and box.holding(goal_id) \
+            and held["state"] in ("delivered", "uncertain") and box.holding(goal_id) \
             and (held["handle"], held["generation"]) == (target.get("thread"), target.get("generation")):
-        # GIVEN TO THE THREAD THAT ALREADY HAS IT: the same goal, word for word,
-        # and typed again it would be a second copy. It takes over what is
-        # known of the first – there, or perhaps there and its holder's to say.
-        there = held["state"] == "delivered"
+        # GIVEN TO THE THREAD THAT ALREADY HAS IT: known now, it takes over what
+        # is known of the first copy and is not acknowledged as «stored», which
+        # would say the goal has gone back a step. What guards against a second
+        # copy is `begin_typing`, which asks again whatever was known here.
         old = json.loads(held["brief"])
         box.note(goal_id=goal_id, revision=revision, handle=held["handle"],
                  generation=held["generation"], seq=int(getattr(env, "seq", 0) or 0),
                  issuer=str(body.get("issuer") or ""), intake=json.loads(held["intake"]),
                  objective=str(old.get("objective") or ""), checks=old.get("acceptance") or [],
-                 state="delivered" if there else "uncertain",
-                 reason="this thread already has it" if there else
-                 "this thread may already have it; held, not typed again",
+                 state=held["state"], reason=ALREADY_THERE[held["state"]], reassigned=True,
                  op_id=str(op.get("op_id") or ""))
         return False
     noted = box.note(goal_id=goal_id, revision=revision,
@@ -910,7 +984,8 @@ def resolve_brief(profile: Any, row: dict[str, Any]) -> dict[str, Any] | None:
         intake = json.dumps(settled)
     objective = str(record.get("objective") or "")
     checks = [str(c) for c in record.get("acceptance") or []]
-    box.set_brief(row["goal_id"], row["revision"], objective, checks, intake)
+    box.set_brief(row["goal_id"], row["revision"], objective, checks, intake,
+                  reassigned=bool(brief.get("reassigned")))
     if brief.get("confirm"):
         ack_stored(profile, row["goal_id"], int(row["revision"]))
         from . import goal_trace

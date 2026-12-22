@@ -889,7 +889,14 @@ class Daemon:
         # CANCELLED OR SUPERSEDED IS ASKED LAST (F10), with the move to
         # `typing` in the same transaction: the policy and the binding take
         # time, and a cancel noted meanwhile must still stop the typing.
-        if await asyncio.to_thread(box.begin_typing, row["goal_id"], row["revision"]):
+        why = await asyncio.to_thread(box.begin_typing, row["goal_id"], row["revision"])
+        if why:
+            from .goal_delivery import ALREADY_THERE, acknowledge
+            if why == ALREADY_THERE["delivered"]:
+                # It said «stored» as it came; it is in the thread, and that is
+                # what its issuer should read.
+                with contextlib.suppress(Exception):
+                    await asyncio.to_thread(acknowledge, self.profile, row)
             return False
         names = {str(p.get("id")): str(p.get("name") or "")
                  for p in (self.snapshot or {}).get("participants", []) if isinstance(p, dict)}
