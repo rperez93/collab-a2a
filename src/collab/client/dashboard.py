@@ -338,7 +338,13 @@ def poll_goals(tui) -> None:
             if dash.review_state is None:
                 dash.review_state = ReviewState()
             dash.review_state.read(tui.model.inbox)
-            dash.reviews = _drawn(dash.reviews, dash.review_state.view())
+            # «None yet» is a line of its own, so only where it is drawn: not for a
+            # hub too old to take reviews, whose viewers would lay out one
+            # frame more for nothing.
+            snapshot = tui.model.snapshot if isinstance(tui.model.snapshot, dict) else {}
+            dash.reviews = _drawn(dash.reviews, {
+                **dash.review_state.view(),
+                "none_yet": not dash.review_state.heard and "paused" in snapshot})
         except Exception:  # noqa: BLE001 – read again from where it stopped
             pass
         try:

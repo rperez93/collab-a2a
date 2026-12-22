@@ -74,7 +74,11 @@ def test_what_this_machine_heard_is_what_the_hub_holds_step_by_step(team, tmp_pa
         assert len(_same(team, inbox).issues) == 2
         assert team.ask(team.first).status_code == 200                      # asked, and taken over
         assert _same(team, inbox).issues[("finding", bob, "no_progress")]["asked"] is True
-        assert _finding(team, "far", bob, evidence=3).status_code == 200    # new evidence: not asked yet
+        # Another's finding while its reviewer holds it is the same observation; the reviewer's
+        # own, on new evidence, opens it again and it has not been asked about yet.
+        assert _finding(team, "far", bob, evidence=3).json()["operation"]["result"] == "coalesced"
+        assert _same(team, inbox).issues[("finding", bob, "no_progress")]["asked"] is True
+        assert _finding(team, team.first, bob, evidence=3).json()["operation"]["result"] == "recorded"
         assert _same(team, inbox).issues[("finding", bob, "no_progress")]["asked"] is False
         assert _finding(team, team.first, bob, evidence=3, kind="review.resolve").status_code == 200
         assert _finding(team, team.first, bob, "vanished", kind="review.resolve", issue="recovery").status_code == 200
@@ -82,7 +86,8 @@ def test_what_this_machine_heard_is_what_the_hub_holds_step_by_step(team, tmp_pa
         # A goal that is cancelled ends every issue about it, with no event for the issues.
         assert team.send("bob", _op("goal.set", {"goal_id": "g_1", "objective": "x"},
                                     target={"participant": bob})).status_code == 200
-        assert _finding(team, "far", "g_1").status_code == 200
+        goal = team.client.get("/ext/collab/v1/goals/g_1", headers=_h(team.people["far"]["token"])).json()["goal"]
+        assert _finding(team, "far", "g_1", evidence=goal["evidence_seq"]).status_code == 200
         assert _same(team, inbox).view()["open"] == 1
         done = team.send("bob", _op("goal.cancel", {"goal_id": "g_1", "reason": "over"}, expected_revision=1))
         assert done.status_code == 200, done.text
@@ -139,6 +144,29 @@ def test_a_session_that_does_not_review_is_not_drawn_as_one_full_of_gaps(tmp_pat
     for panel in ("team", "health", "needs_you"):
         said = "\n".join(_panel(viewer, panel))
         assert "review" not in said and "open issues" not in said and "dispute" not in said, said
+
+
+def test_the_panel_says_when_there_is_nothing_because_nobody_reviews_yet(team, tmp_path):  # noqa: F811
+    """No reviewer and no issue drawn reads as «all is well» where nobody has looked. Said once
+    the record was read, and not again after the first review, open or ended."""
+    viewer = _viewer(tmp_path)
+    said = "reviews: none yet, no daemon sent one"
+
+    def poll():
+        viewer.dash.goals_at = float("-inf")
+        D.poll_goals(viewer)
+        _settle(viewer)
+        viewer.dash.goals_at = time.monotonic() + 3600
+        return _panel(viewer, "health", width=38)
+    assert said not in poll() and viewer.dash.reviews == {}, "a hub too old to take reviews"
+    viewer.model.snapshot["paused"] = None
+    assert said not in _panel(viewer, "health"), "not read since"
+    assert said in poll()
+    bob = team.id("bob")
+    assert _finding(team, "far", bob).status_code == 200
+    assert _finding(team, "far", bob, kind="review.resolve").status_code == 200
+    _heard(team, viewer.model.inbox)
+    assert said not in poll() and viewer.dash.reviews.get("open") is None
 
 
 def test_health_names_the_newest_issues_and_counts_the_rest(tmp_path):

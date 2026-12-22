@@ -70,6 +70,10 @@ def _reviews(ctx: Context) -> list[Line]:
     from .needs_you import _name, whole
     out: list[Line] = []
     found = ctx.reviews if isinstance(ctx.reviews, dict) else {}
+    if found.get("none_yet"):
+        # SAID, not left blank: no reviewer under TEAM and no issue here would
+        # read as «all is well» where in truth nobody has looked.
+        out.append(("reviews: none yet, no daemon sent one", "dim"))
     count = whole(found.get("open"))
     if count:
         out.append((f"open issues: {count}" + (", the newest:" if count > 2 else ""), "warn"))

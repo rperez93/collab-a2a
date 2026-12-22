@@ -34,9 +34,16 @@ MAX_KEPT = 10_000
 TIE_BREAKER = "tie-breaker"
 
 
+#: What a review loop sends.
+REVIEW_KINDS = frozenset({"review.assign", "review.finding", "review.resolve", "followup.sent", "recovery.attempt"})
+
+
 class ReviewState:
     def __init__(self) -> None:
         self.seq = 0
+        #: Whether any review operation was ever heard here, ended ones included:
+        #: «none yet» and «none open» are different answers.
+        self.heard = False
         #: participant id -> {"reviewer": id, "coverage": str}
         self.assigned: dict[str, dict[str, str]] = {}
         #: (family, subject, condition) -> {"handler": id, "asked": bool, "seq": int}
@@ -63,7 +70,10 @@ class ReviewState:
             self._end(said.get("goal_id"))
         elif not isinstance(subject, str) or not subject:
             return
-        elif kind == "review.assign" and result == "assigned":
+        self.heard = self.heard or kind in REVIEW_KINDS
+        if kind in ("goal.cancel", "goal.verify"):
+            return
+        if kind == "review.assign" and result == "assigned":
             coverage = str(outcome.get("coverage") or "")
             if coverage != TIE_BREAKER and isinstance(outcome.get("handler"), str):
                 self._keep(self.assigned, subject, {"reviewer": outcome["handler"], "coverage": coverage})
