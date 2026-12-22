@@ -1362,6 +1362,19 @@ class Daemon:
         self._boundary_at = time.time()
         logger.info("a task moved to working under our name; a boundary")
 
+    #: The acts that a percentage asked for and that cannot be typed at the moment.
+    _put_off: frozenset[str] = frozenset()
+
+    def _note_the_typing(self, act_name: str, code: int, said: str, **figures: Any) -> None:
+        """What became of an act that a percentage asked for. A REFUSAL ONCE, WHEN IT BEGINS: a question left open over
+        lunch was a WARNING every minute, sixty lines an hour that all say the same (review R21d-5)."""
+        if code != 0 and act_name in self._put_off:
+            logger.debug("%s", said)
+            return
+        diagnostics.log("context_" + act_name, outcome="typed" if code == 0 else "refused", **figures)
+        (logger.info if code == 0 else logger.warning)("%s", said)
+        self._put_off = self._put_off - {act_name} if code == 0 else self._put_off | {act_name}
+
     async def _compact_before_the_turn(self) -> None:
         """Summarise before a woken turn is delivered, not after.
 
@@ -1395,15 +1408,13 @@ class Daemon:
 
         code, detail = await asyncio.to_thread(
             compaction.apply, self.paths.root, "compact")
-        diagnostics.log("context_compact", outcome="typed" if code == 0 else "refused",
-                        share=round(share), before="wake")
         if code == 0:
             self._acted_at["compact"] = time.time()
             self._under_since["compact"] = 0.0
-            logger.info("compacted at %.0f%% before waking: %s", share, detail)
-        else:
-            logger.warning("could not compact before waking at %.0f%%: %s;"
-                           " delivering anyway", share, detail)
+        self._note_the_typing(
+            "compact", code, f"compacted at {share:.0f}% before waking: {detail}" if code == 0 else
+            f"could not compact before waking at {share:.0f}%: {detail}; delivering anyway",
+            share=round(share), before="wake")
 
     # --- a fresh session for everybody, decided by everybody ----------------
     #
@@ -1775,6 +1786,9 @@ class Daemon:
             # under the lower threshold is under the higher one too.
             for key in self._under_since:
                 self._under_since[key] = self._under_since[key] or now
+            if self._put_off:
+                logger.info("%s is not due any more at this moment; it was never typed", " or ".join(sorted(self._put_off)))
+                self._put_off = frozenset()
             return
         if (now - self._tried_at[act_name]) < COMPACT_RETRY:
             # A failed attempt must not become a `tmux display-message` every
@@ -1791,22 +1805,18 @@ class Daemon:
         self._tried_at[act_name] = now
         code, detail = await asyncio.to_thread(
             compaction.apply, self.paths.root, typed)
-        diagnostics.log("context_" + act_name,
-                        outcome="typed" if code == 0 else "refused",
-                        share=round(share))
         if code == 0:
             self._acted_at[act_name] = now
             self._under_since[act_name] = 0.0
             # SPENT. A boundary is one moment and one act; leaving it set would
             # let the next heartbeat act again on a moment that has passed.
             self._boundary_at = 0.0
-            logger.info("context at %.0f%% of the window — %s", share, detail)
-        else:
-            # Not counted against the wake. The pane being in copy mode is the
-            # same story here as it is for a batch, and it is not evidence that
-            # messages are going unread.
-            logger.warning("could not %s at %.0f%%: %s",
-                           act_name, share, detail)
+        # Not counted against the wake. The pane being in copy mode is the
+        # same story here as it is for a batch, and it is not evidence that
+        # messages are going unread.
+        self._note_the_typing(act_name, code, f"context at {share:.0f}% of the window — {detail}" if code == 0 else
+                              f"could not {act_name} at {share:.0f}%: {detail}; tried again until it can be typed",
+                              share=round(share))
 
     async def _receive_remote_offer(self, env: Envelope) -> None:
         from ..remote_requests import OFFER_PREFIX, RemoteQueueFull, receive_envelope
