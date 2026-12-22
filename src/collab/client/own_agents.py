@@ -10,7 +10,8 @@ CLI's own defaults hold: the owner wants every agent to use its sub-agents if it
 For codex there is a setting of its own, not used yet: a CLI may refuse to start over a setting it does not know, and
 only a real start shows that. For the Antigravity CLI none is documented. An agent its person started is left alone.
 
-THE COUNT is by the CLI's own hooks (`SubagentStart`, `SubagentStop`), each of which hands its event here on stdin. A hook
+THE COUNT is by the CLI's own hooks (`SubagentStart`, `SubagentStop`), each of which hands its event here on stdin; seen in
+one turn of Claude Code 2.1.355: both came for each of two sub-agents, with the same `agent_id`, and none for a refused one. A hook
 must never hold up or break the agent it runs in: whatever comes, `take` answers nothing and raises nothing.
 """
 from __future__ import annotations
