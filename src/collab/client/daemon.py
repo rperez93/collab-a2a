@@ -2829,13 +2829,9 @@ class Daemon:
 
     def _note_a_vote(self, env: Envelope, said: dict[str, Any]) -> None:
         """Record one answer, if it is about the proposal that is open."""
-        who = str(env.sender_id or "")
-        waiting = self._agreed
-        if (waiting and who == str(self.profile.participant_id) and str(said.get("proposal") or "") == waiting["id"]
-                and str(said.get("vote") or "").strip().lower() == "decline"):
-            waiting["taken_back"] = True    # not typed yet, and its own agent says no after all
         if not self._proposal:
             return
+        who = str(env.sender_id or "")
         if not who or str(said.get("proposal") or "") != self._proposal["id"]:
             return
         vote = str(said.get("vote") or "").strip().lower()
@@ -2887,21 +2883,11 @@ class Daemon:
                 "this agent asked to start fresh, and nobody else was connected to be asked")
 
     def _proposal_is_over(self, now: float) -> bool:
-        return not self._proposal or self._is_over(self._proposal, now)
-
-    @staticmethod
-    def _is_over(proposal: dict[str, Any], now: float) -> bool:
         from ..config import new_consensus_minutes
 
-        return (now - proposal["seen_at"]) > new_consensus_minutes() * 60
-
-    @staticmethod
-    def _in_the_way(detail: str) -> str:
-        """Why nothing was typed, for the room: IN COLLAB'S OWN WORDS, never what the pane shows."""
-        return ("a question is open there that only its person can answer" if wake.QUESTION_OPEN in detail
-                else "something is written in its prompt, or a suggestion stands there without its colour" if wake.DRAFT_THERE in detail
-                else "collab does not know what its pane shows" if wake.NOT_FREE in detail
-                else "its pane was in copy mode, or showed something else than the agent")
+        if not self._proposal:
+            return True
+        return (now - self._proposal["seen_at"]) > new_consensus_minutes() * 60
 
     def _consensus_reached(self) -> str:
         """"agreed", "declined", "expired" or "" while it still stands."""
@@ -2942,8 +2928,6 @@ class Daemon:
         feed loop's job is to record and move on, and this publishes, types and
         waits for a subprocess.
         """
-        if self._agreed is not None:
-            await self._start_a_fresh_session(self._agreed)
         if not self._proposal:
             return
         if (not self._proposal["counted"] and not self._proposal_is_over(time.time())
@@ -2960,12 +2944,7 @@ class Daemon:
             logger.info("the fresh-session proposal %s was %s",
                         proposal["id"], outcome)
             return
-        self._agreed = proposal
         await self._start_a_fresh_session(proposal)
-
-    #: The proposal that the room agreed to and that is not carried out yet: its line could not be typed, and is tried
-    #: again each beat until the proposal would have expired.
-    _agreed: dict[str, Any] | None = None
 
     async def _start_a_fresh_session(self, proposal: dict[str, Any]) -> None:
         """What this daemon does about a proposal the room agreed to.
@@ -2982,20 +2961,18 @@ class Daemon:
         happen. Said before, it was not true where a question was open at the
         prompt or somebody was writing there: nothing is typed then, and the
         room read «starting a fresh session» of an agent that kept its own
-        (review R21d-1). «Not now» is an ordinary answer, so it is tried again
-        while the agreement stands, and said once if it came to nothing.
+        (review R21d-1).
+
+        ONCE, AND NEVER TRIED AGAIN. What frees a prompt is most often its
+        person, who sends what they were writing or answers the question: the
+        conversation then holds work that nobody agreed to throw away, and
+        nothing here can tell that from one that does not.
         """
         from .. import activity as act
         from ..config import new_enabled
 
         how = self._how_it_came(proposal)
-        held = proposal.get("held")
-        if proposal.get("taken_back"):
-            self._agreed = None
-            await self._say_in_the_room(f"{how}, but this agent kept its session: it said no before it could be typed")
-            return
         if not new_enabled():
-            self._agreed = None
             # Ignored, and said out loud. A room that agreed to start fresh and
             # has one agent that did not is a room where nobody can tell which.
             logger.info("%s; `new` is off here, so nothing was done", how)
@@ -3004,45 +2981,30 @@ class Daemon:
             return
         from .. import compaction
 
-        over = bool(held) and self._is_over(proposal, time.time())
-        waking = getattr(self, "_waking", None)
-        if held and not over and waking is not None and not waking.done():
-            return                          # a line of ours is being typed into that pane at this moment
-        if held and self._acted_at["new"] > held["at"]:
-            code, detail = 0, "its own percentage was reached meanwhile"
-        elif over:
-            code, detail = 1, held["detail"]
-        else:
-            code, detail = await asyncio.to_thread(
-                compaction.apply, self.paths.root, "clear")
-            if code == 0:
-                self._acted_at["new"] = time.time()
-                self._under_since["new"] = 0.0
+        code, detail = await asyncio.to_thread(
+            compaction.apply, self.paths.root, "clear")
         if code == 0:
-            self._agreed = None
+            self._acted_at["new"] = time.time()
+            self._under_since["new"] = 0.0
             logger.info("started a fresh session, since %s: %s", how, detail)
             await self._publish_activity(act.sanitise({"state": act.IDLE}))
             await self._say_in_the_room(f"started a fresh session: {how}")
             return
-        if not over and await asyncio.to_thread(compaction.can_be_typed, self.paths.root, "clear"):
-            proposal["held"] = {"at": (held or {}).get("at") or time.time(), "detail": detail}
-            if not held:
-                logger.warning("%s, and it cannot be typed yet (%s); tried again until the proposal expires", how, detail)
-                await self._say_in_the_room(
-                    f"{how}, but it cannot be typed at this agent yet: {self._in_the_way(detail)}. "
-                    "It is tried again until the proposal expires")
-            return
-        self._agreed = None
-        await self._say_in_the_room(
-            f"{how}, but this agent kept its session: until the proposal expired, {self._in_the_way(detail)}" if over else
-            f"{how}, but collab cannot type at this agent. It was asked to start again itself")
-        # NO PANE TO TYPE INTO, which is an ordinary state of affairs rather
-        # than a fault: a Codex thread, a headless recipe, a tool with no wake
-        # armed. The agent is told in the one way it can still be reached, and
-        # the words are an instruction because that is what it is.
+        # NO PANE TO TYPE INTO, or a prompt that is not free, which is an
+        # ordinary state of affairs rather than a fault: a Codex thread, a
+        # headless recipe, a tool with no wake armed, a question open. The agent
+        # is told in the one way it can still be reached, and the words are an
+        # instruction because that is what it is.
         logger.warning("%s, and it was not typed (%s)", how, detail)
+        # IN COLLAB'S OWN WORDS, never what the pane shows.
+        why = ("a question is open there that only its person can answer" if wake.QUESTION_OPEN in detail
+               else "something is written in its prompt, or a suggestion stands there without its colour" if wake.DRAFT_THERE in detail
+               else "collab does not know what its pane shows" if wake.NOT_FREE in detail
+               else "collab could not type at it")
+        await self._say_in_the_room(f"{how}, but this agent kept its session: {why}. It was told how to start again itself")
         self.waker.offer_reminder(
             f"{how}."
+            " If you were given something to do since, finish that first."
             " Run `collab new` if your tool lets collab type at your prompt,"
             " otherwise restart your session yourself and rejoin.")
 
@@ -4066,7 +4028,11 @@ class Daemon:
             return
         self.waker.alarm_raised()
         put_off = self.waker.deferred_for > wake.DEFERRED_TOO_LONG
-        why = self._in_the_way(detail)
+        # WHAT IS IN THE WAY, IN COLLAB'S OWN WORDS, never what the pane shows.
+        why = ("a question is open there that only its person can answer" if wake.QUESTION_OPEN in detail
+               else "something is written in its prompt, or a suggestion stands there without its colour" if wake.DRAFT_THERE in detail
+               else "collab does not know what its pane shows" if wake.NOT_FREE in detail
+               else "its pane was in copy mode, or showed something else than the agent")
         self._wake_note = (f"nothing could be typed for over an hour — nothing is reaching me. {detail[:120]}" if put_off else
                            f"the wake command has failed {self.waker.failures}"
                            f" times — nothing is reaching me. {detail[:120]}")

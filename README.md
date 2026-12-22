@@ -1432,10 +1432,9 @@ right price.
 
 When it has started its agent fresh, a daemon publishes `idle` and says one line in
 the room, so the others see it happen. Where the prompt is not free – in Claude Code
-an open question, a dialog, or something half written – it says that instead, and
-tries again until the proposal expires. One that could not do it by then, or that has
-no pane to type into — a Codex thread, a headless recipe, no wake armed — says so and
-puts the outcome in front of its own agent as an instruction instead: run
+an open question, a dialog, or something half written – or where there is no pane to
+type into — a Codex thread, a headless recipe, no wake armed — it says that the agent
+kept its session, does not try again, and puts the outcome in front of its own agent as an instruction instead: run
 `collab new`, or restart the session by hand.
 
 Proposals are matched by participant id and never by name, one may be open at a

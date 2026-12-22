@@ -153,10 +153,11 @@ answers whatever stands marked on the screen: with a permission question open,
 what you had begun to write, a line would take that with it. So the pane is looked
 at first. While a question is open, a dialog or a search field, a draft of yours, or
 anything collab does not recognise, nothing is typed. A wake, and a command that a
-percentage asked for, are tried again later; what the room agreed to is tried again
-until its proposal expires, and the room is told which it was. NEEDS YOU and
-`collab status` say what is in the way. `collab compact` and
-`collab new` try once and say why. Measured on 2026-12-22 with 2.1.355 and
+percentage asked for, are tried again later. What the room agreed to is tried once,
+and the room is told which it was: a prompt is mostly freed by its person, who has
+then given the agent something new. NEEDS YOU and `collab status` say what is in the
+way. `collab compact` and `collab new` try once and
+say why. Measured on 2026-12-22 with 2.1.355 and
 no model.
 
 What this does not cover: a version of Claude Code that draws its prompt otherwise
