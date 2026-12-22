@@ -23,6 +23,8 @@ the reference pages as you need them.
 | [Theme engine](theme-engine.md) | Themes, backgrounds and how the viewer draws them. |
 | [v2 migration](v2.md) | Compatibility boundary and release changes. |
 | [Participant panel](watch-panel.md) | Keyboard/mouse disclosure and screenshots. |
+| [Orchestration protocol](orchestration-protocol.md) | Operations, goals, private requests, reviews, decisions and what each build accepts. |
+| [Proxy hosting](proxy-hosting.md) | One tunnel for several sessions on a machine, and how to run it. |
 | [Telemetry](telemetry.md) | Provider sources, scope and cost estimation. |
 | [Resources](resources.md) | Process RSS, CPU, IO, pressure warnings and coordinated heavy tests. |
 | [Settings](settings.md) | CLI, interactive editor and reload behavior. |

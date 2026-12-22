@@ -230,11 +230,11 @@ def strip(ctx: Context) -> Line:
     found = items(ctx)
     if found:
         return (f"NEEDS YOU ({len(found)}): " + " · ".join(found), "warn")
-    return ("NEEDS YOU: nothing waiting · approval requests not shown here yet", "dim")
+    return ("NEEDS YOU: nothing waiting · skill approvals not shown here yet", "dim")
 
 
 def render(ctx: Context, width: int, height: int) -> list[Line]:
     found = items(ctx)
     if not found:
-        return [("nothing waiting for you", "dim"), ("approval requests: not shown here yet", "dim")]
+        return [("nothing waiting for you", "dim"), ("skill approvals: not shown here yet", "dim")]
     return [(item, "warn") for item in found]

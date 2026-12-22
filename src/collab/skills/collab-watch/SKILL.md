@@ -40,6 +40,15 @@ but stored outside the checkout under `$XDG_STATE_HOME/collab`, defaulting to
 `~/.local/state/collab`. A different workspace or agent session has separate state.
 `COLLAB_HOME` explicitly selects an existing participant directory.
 
+## What the dashboard can tell them
+
+A bare `collab` in a person's terminal opens the dashboard. NEEDS YOU lists what
+waits for that person – a question about a request they made, a remote offer to
+approve, a goal that may not have arrived – each with the command that answers
+it. TEAM shows who reviews whom, and HEALTH the open issues. «No reviewer known»
+and «reviews: none yet» mean that nothing was heard, not that all is well: say it
+that way if you are asked.
+
 ## If the user is in tmux — give them a pane
 
 If the user is in tmux, this puts the conversation beside their work. An empty

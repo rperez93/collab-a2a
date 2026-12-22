@@ -234,6 +234,32 @@ cannot keep waking the viewer.
 env PYTHONPATH="$PWD/src" python benchmarks/theme_engine.py
 ```
 
+## 2.5.0 – one session of eight participants
+
+One hub, eight daemons, the station and one dashboard on one machine (WSL2, 14
+cores, Python 3.13), with no agent CLI, worker or model behind any of them. Idle
+figures are over one window of 45 seconds; the bounds are the plan's.
+
+| What | Measured | Bound |
+|---|---|---|
+| Dashboard, idle CPU | 0.62–0.73% of a core | 1% |
+| Dashboard, resident | 35.3–35.6 MiB | 45 MiB |
+| Each daemon, idle CPU | 0.51–0.80% of a core | 1% |
+| Each daemon, resident, reviewing | 50.7–51.1 MiB (about 53 MB) | 60 MB |
+| Station | up to 0.04% of a core, 27.6–27.8 MiB | 0.2%, 40 MB |
+| One participant's idle traffic | 43 KiB a minute | 1 MiB a minute |
+| Key pressed to screen redrawn, p95 | 3.5–4.7 ms | 100 ms |
+| Request to the hub's durable answer, p95 | 222–243 ms | 1 s |
+
+With 28 busy loops beside them on the 14 cores the dashboard read 1.02–1.04%,
+the key 11.5–12.5 ms and the request 382–519 ms. A request is answered once it
+is on disk, so when the disk stalls it waits: twice in 30 runs a plain 4 KiB
+write took about 3 s, and so did every request.
+
+Not measured: hours of idling, a 24-hour soak, scenes at two frames a second,
+and anything with real agent CLIs. `tests/test_the_plans_budgets_hold_together.py`
+holds the bounds and lists what it does not measure, and why.
+
 ## 2.1.2 – independent refresh and participant backgrounds
 
 Measured on 2026-09-21 against 2.1.1 using the same synthetic harness in real

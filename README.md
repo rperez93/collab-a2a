@@ -220,6 +220,13 @@ here yet is said at the end.
   test runs and chat are not in that record, and it says so. `collab ask
   --since-last "what changed"` shows only what is new since you last asked
   that way.
+- **Your token stays with your session.** Before a request that carries it,
+  collab asks the host which session it answers for. If another session's hub
+  has taken the old address nothing is sent, and the request waits for the
+  listener to find yours. See [Security](docs/security.md).
+- **Remote requests are not missed.** An offer from a participant on another
+  machine now stands under NEEDS YOU in the dashboard, by id and kind, until
+  you accept or decline it.
 - **Pause the session.** `collab pause "the deploy is broken"` stops new work
   for everybody – running work, reports and verification go on – and
   everybody sees who paused, when and why; `collab unpause` lets work start
@@ -262,8 +269,9 @@ in the open rooms, the same for every reader.
 
 **Not in this release:** window automation is tmux only – in Ghostty and other
 terminals the dashboard opens in place and you start each agent yourself;
-launching or waking an agent on another machine; automatic goals on a
-teammate's thread; periodic review; session memory; host transfer.
+launching or waking an agent on another machine; reviews that ask a stalled
+agent about its work – daemons look over each other's goals, and what they find
+stays in the diagnostic trace; a command to settle a dispute; host transfer.
 
 ## In 2.4.0
 

@@ -14,7 +14,7 @@ Keys (outside text entry): Tab / Shift-Tab cycle the focused panel; ``1``
 team, ``2`` conversation, ``3`` tasks, ``4`` timeline, ``5`` health; ``z``
 zooms the focused panel and back; ``b`` shows only blocked tasks; ↑/↓ pick a
 participant in the team panel; ``c`` goes to that agent's window through
-the station; ``p`` says pause is not available yet; ``m`` writes; ``q``
+the station; ``p`` names the pause command; ``m`` writes; ``q``
 quits.
 """
 from __future__ import annotations
@@ -713,7 +713,7 @@ def handle(tui, key: int) -> bool:
         if dash.blocked_only and "tasks" in placed:
             dash.focus = "tasks"
     elif key == ord("p"):
-        dash.notice = "pause is not available yet – pausing new assignments arrives in M3"
+        dash.notice = "to pause new work for everybody: collab pause \"reason\" · collab unpause lifts it"
     elif key == ord("c"):
         # OFF THE UI THREAD. The lookup asks the station (a 2 s connect and a
         # 5 s exchange at worst) and then tmux; on the keypress thread a hung

@@ -193,7 +193,7 @@ All of these require `Authorization: Bearer <participant token>` except
 | `GET` | `/ext/collab/v1/budget` | `?account=`: what that account (by default the reader's own) and the reader have used of the reasoning budget this hour, the limits, and the reader's open reservations (`docs/orchestration-protocol.md`, «The reasoning budget») |
 | `GET` | `/ext/collab/v1/disputes` | the open disputes this reader is a party to, opened, or is the one to decide now, at most 50: id, revision, parties, opener, tie-breaker, and the change kept aside with its goal, or the thread's question and options (`docs/orchestration-protocol.md`, «Decisions»); an empty list for anyone else |
 | `DELETE` | `/ext/collab/v1/proposals/{id}` | withdraw a goal edit kept aside as a conflict or dispute; only its two parties may (anyone else: `404 unknown_proposal`) |
-| `POST` | `/ext/collab/v1/ops` | record an orchestration operation (`docs/orchestration-protocol.md`): the same `op_id` with the same content returns the recorded outcome, other content `409 op_id_reused`; this build accepts only launch and wake on the requester's own machine. `429` with `retry_after` (`rate_limited`, `ledger_full`) means «send the same op again later»; `409 proposal_cap` means a hundred of your goal edits are kept aside – withdraw some with `DELETE /ext/collab/v1/proposals/{id}` (either party of a kept-aside edit may); `410 expired` means its record is past the retry window; `403 orchestration_not_advertised` comes from a client whose hello did not say it reads operations, and `409 revision_cap` from a goal that already has 1,000 revisions |
+| `POST` | `/ext/collab/v1/ops` | record an orchestration operation (`docs/orchestration-protocol.md`): the same `op_id` with the same content returns the recorded outcome, other content `409 op_id_reused`; the kinds this build accepts are listed at the top of that page, and any other is refused. `429` with `retry_after` (`rate_limited`, `ledger_full`) means «send the same op again later»; `409 proposal_cap` means a hundred of your goal edits are kept aside – withdraw some with `DELETE /ext/collab/v1/proposals/{id}` (either party of a kept-aside edit may); `410 expired` means its record is past the retry window; `403 orchestration_not_advertised` comes from a client whose hello did not say it reads operations, and `409 revision_cap` from a goal that already has 1,000 revisions |
 | `POST` | `/ext/collab/v1/files` | upload (multipart, ≤10 MB) |
 | `GET` | `/ext/collab/v1/files/{id}/content` | download |
 | `POST` | `/ext/collab/v1/files/{id}/ack` | confirm receipt → deletes temporary files when collection completes; retained documents stay |
@@ -257,8 +257,12 @@ that knows its session also asks, without credentials, which session the host
 answers for (`GET /ext/collab/v1/identity`, else `/health`'s `session_id`); a
 host answering for another session – a hub that took the port this session's
 hub left – gets no bearer, and an operation stays queued for the listener to
-send once it has the hub's new address. A host naming no session (older than
-both) is used as before.
+send once it has the hub's new address. A host that gives no answer – a timeout,
+an error, anything but a 404 or an object without the field – gets no bearer
+either. One that shows it is older, by a 404 or an answer naming no session, is
+used as before, until the client has been served under a term above 1: from then
+on a host naming a lower term, or none, is a former one and gets nothing. A
+client asks again before it takes any refusal of an operation as final.
 
 The host checks compatibility before spending an invite or creating/rebinding
 an identity. It returns HTTP `426` on refusal. The guest refuses an older or

@@ -388,6 +388,48 @@ yet. Nothing was dropped. `collab status` shows how many wait, the oldest's
 age, and whether the hub asked to wait; once the hub is reachable they go, and
 a new request can be made.
 
+## «The saved address now answers for another session»
+
+The hub moved to a new port or address, and another session's hub has taken the
+old one. Before anything that carries your token leaves, collab asks the host,
+without it, which session it is; this answer is why nothing was sent. What you
+asked for stays queued, and the listener sends it once it has found the hub.
+`collab status` shows what waits. If the session has ended, or the listener is
+not running, ask its host for a fresh link and join again.
+
+«Did not say which session it answers for» is the same check with no usable
+answer – a timeout, an error, or a program that is not a hub. It too leaves the
+request queued. A refusal is questioned in the same way before it is believed,
+so a request is not lost because something else answered on that port.
+
+## «The saved address is a former host of this session»
+
+A session that is handed to another host gets a higher **term**, and this
+machine remembers the highest one it was served under. The host at the saved
+address named a lower one, or none, so it was sent nothing.
+
+No command hands a session over yet. If yours never changed hosts, then the
+higher term was heard from a host that was not its hub, and that host has your
+token: collab takes a term from any host that accepted the token. The message
+names when it was heard, from which address, and the file that keeps it,
+`host-term.json`. Delete that file, then join again with a fresh link, which
+gives you a new token.
+
+## «The host at this address no longer holds the session»
+
+The hub answered, and its file is not the one that may be written now; «the
+session is being handed to another host» is the same while a handoff runs.
+Nothing was recorded and the request waits. See
+[Which host may write a session](state-storage.md#which-host-may-write-a-session).
+
+## The dashboard says «no reviewer known» or «reviews: none yet»
+
+Each daemon can look over the participants assigned to it, once a minute by
+default (`collab config orchestration_review_interval_seconds`; `0` turns it
+off), and calls no model to do it. In this release a pass is written to the
+diagnostic trace and sends nothing to the session, so these lines are what you
+will see. They are not a fault.
+
 ## My task says «awaiting independent verification»
 
 In a session created by 2.5.0, `collab task complete` reports your work and

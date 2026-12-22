@@ -325,6 +325,23 @@ keep that from becoming «a teammate can run a command on my computer»:
   had bound; an agent replaced since refuses it. Whoever reported a goal cannot
   verify it.
 
+- **Your token goes to your session's hub and nobody else's.** Before a request
+  that carries it, collab asks the host, without it, which session it answers
+  for. Another session, a former host of this one, or no clear answer gets
+  nothing, and the request waits. Only a host that shows it is older than the
+  question – a 404, or an answer without the field – is used as before, and not
+  even that once the session has changed hosts. A command trusts
+  the answer for fifteen seconds and the listener for as long as it stays
+  connected, so what is sent just as an address changes hands can still carry
+  the token. When you join again, the proof that you are
+  who you were is sent only if the host names that session **and** the address
+  is the one it was saved for.
+- **What that check cannot do.** A host is asked who it is and is believed: the
+  session's id is not a secret, so a program at your saved address that claims
+  it gets your token. It can also claim a high term and so lock you out of the
+  real hub; the message then says which file to delete
+  ([Troubleshooting](troubleshooting.md)). A hub cannot prove itself to you yet.
+
 What this does **not** give you: a brief is text an agent will read, written
 by whoever sent it. Treat a teammate's brief as you treat a teammate's message.
 

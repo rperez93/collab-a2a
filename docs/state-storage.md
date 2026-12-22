@@ -50,6 +50,12 @@ That cursor used to be kept in `station-forward.json`; it is taken from there
 once, and the field is not read again. The file stays for the briefs and
 reports it still holds.
 
+`host-term.json` keeps the highest term the session's hub has been seen under,
+with the time and the address it was heard from. It is written only after a host
+accepted this participant's token, and never lowered: a host that names a lower
+term, or none once it is above 1, is a former one and is sent nothing. Without
+the file the term is taken as unknown and any host of the session is accepted.
+
 When enabled, `worker.db` holds that participant's worker configuration, cursor,
 summary, main-agent context and answers, pending decisions, and durable outgoing
 replies. It is separate from the main inbox's read cursor. Model turns use
@@ -150,7 +156,8 @@ The rule is that a file which is not `active` takes no write. It is held twice:
   found from the database and fenced when the file is opened.
 
 The row guards itself: a term never goes down, `relinquished` is never left,
-and the row cannot be deleted. `GET /ext/collab/v1/identity` reports the term.
+and the row cannot be deleted. `GET /ext/collab/v1/identity` reports the term;
+each participant remembers the highest in its `host-term.json` (above).
 A session from before this opens as term 1, `active`, and an older collab that
 opens a newer file is refused nothing while the row says `active`.
 

@@ -46,7 +46,7 @@ a message is shown, never obeyed.
 
 | panel | what it shows |
 |---|---|
-| TEAM | each participant, local or REMOTE by machine, what they are doing, and their context and quota – «?» where nothing was reported, never 0 |
+| TEAM | each participant, local or REMOTE by machine, what they are doing, and their context and quota – «?» where nothing was reported, never 0; and who reviews each one, once a review has been assigned (below) |
 | TASKS | owner, state and the last evidence; a task whose dependencies are not verified yet says «waits for T_a, T_b» |
 | CONVERSATION | the newest conversation rows that fit |
 | SINCE YOU LEFT | what arrived after the dashboard last closed, from a cursor of its own – reading it marks nothing read; and, «on the session's record», what happened to the work since your last visit (goals reported, verified, cancelled; tasks handed off; pauses; failed launches), counted by the hub over what you may read. The visit mark moves, when the dashboard closes, to what it showed. A first visit shows no record lines; a hub that did not answer is «not read (hub did not answer)», and a record read and empty is «nothing new» |
@@ -68,13 +68,14 @@ a message is shown, never obeyed.
 | `m` | write a message (the composer, below) |
 | `!` | feedback on the newest event shown (below) |
 | `:` | a layout command (below) |
-| `p` | says that pausing assignments is not available yet |
+| `p` | names the command that pauses new work for everybody, `collab pause`; it wants a reason, so the key does not pause by itself |
 | `q` | quit |
 
 **NEEDS YOU** lists what is waiting for you, and nothing else. Each line is drawn
 only when the daemon reports its figure, so an older daemon draws nothing
 rather than a reassurance it never gave. With nothing there it says «NEEDS YOU:
-nothing waiting · approval requests not shown here yet». It can show:
+nothing waiting · skill approvals not shown here yet» – a peer asking your agent
+to run a skill is listed by `collab skills requests`. It can show:
 
 - «paused by lead: release freeze · no new work starts until resumed» – shown
   to everybody while the session is paused: no goal, launch or wake starts
@@ -106,6 +107,15 @@ nothing waiting · approval requests not shown here yet». It can show:
   collab goal retype g_… once it is back» – a goal offered to a window whose
   agent had gone back to its shell, never typed. Four of each kind are shown,
   and the read slows down by itself if the store behind it has grown large;
+- «remote prompt … from p_… waits for your approval · collab remote show …» – a
+  participant on another machine offers your agent a prompt or a goal, and it
+  runs only if you accept it. The line gives the offer's id and kind and the
+  sender's id, never the sender's words: those are in `collab remote show`,
+  beside what you would be approving. Four are listed, the soonest to expire
+  first, then how many more. While the dashboard is open an offer that is
+  overdue expires, as it does when you run `collab remote pending`;
+- «dispute dp_… about goal g_…, between A and B, is yours to decide» – two
+  participants disagree and the session's rule picked you to settle it;
 - «worker failing; messages delivered directly (class · N failed turns) ·
   collab worker status» – your worker has failed enough turns in a row to let
   go of the inbox, so peer messages now come to your agent directly;
@@ -125,6 +135,13 @@ nobody reports:
   address, not proof that a guest elsewhere can reach it;
 - «assignments: running», or «PAUSED – see NEEDS YOU», or «not reported by
   this hub» for a hub from before the pause existed;
+- «reviews: none yet, no daemon sent one» – nobody has reviewed anybody as far as
+  this machine has heard, so an empty list of issues says nothing about how the
+  work is going. Not shown for a hub too old to take reviews;
+- «open issues: N», with the newest two by participant or goal and condition:
+  «asked», «not asked», or «unreachable» for a holder nobody could reach;
+- «disputes: N you may see», or «N yours to decide» – only those you are a party
+  to, opened, or are the one to decide; the hub does not list the others to you;
 - «station journal unreadable (class): launches cannot be checked · collab
   check» – the launcher service cannot read its own record of what it started;
 - «listener left running for <slots>: whether its agent is there could not be
@@ -139,6 +156,15 @@ nobody reports:
 The launcher service's two lines, and the requests above, are asked for in the
 background every ten seconds; a hub too old to hold private requests is asked
 once and then left alone.
+
+**Who reviews whom** is on each participant's row under TEAM: «reviewed by hal»,
+«(from another machine)» when nobody nearer could, «(OFFLINE)» when the reviewer
+is not here – until the hub confirms another, nobody is looking – and «watches
+itself, nobody else does» for a participant that is its machine's only reviewer.
+A first line, «no reviewer known: ann, bob», names those who are here and have
+none. It says «known» on purpose: the hub publishes assignments and issues as
+events, the dashboard works the present out from those in this machine's own
+record, and what happened before that record begins is not in it.
 
 **When the agent follows with `collab listen`** (how a Claude Code agent
 hears the session), it is told of waiting messages by a notice – «Collab: N new
@@ -177,8 +203,8 @@ then does the line say «layout saved for …». If the write fails it says
 it was. If another terminal saved a layout since this one read it, nothing is
 overwritten: `:reload` takes theirs, `:merge` applies yours on top of it.
 
-**Agent windows in tmux** (`terminal_layout`, takes effect once the launcher
-service arranges agents – it arrives with the station): `windows` gives each
+**Agent windows in tmux** (`terminal_layout`; the launcher service arranges
+them): `windows` gives each
 agent a tmux window of its own, named after its slot; `tiled` puts every agent
 in one window, `collab-agents`, beside the dashboard's; `focus` puts the chosen
 agent beside a compact dashboard about 40 columns wide and leaves the others in
@@ -216,9 +242,9 @@ what `collab intake new` makes, refined in private with whoever takes it up,
 and its words never reach the room. The line beneath names it at once –
 «request in_… recorded (revision 1) · unclaimed» – and when the hub does not
 answer it still names the id and gives the draft back. While that request has
-not reached the hub, sending the same text again resends that same request, not
-a second one; once it has reached the hub, a second send is a second request
-today (the listener's fix for that is coming). A request refused before it left
+not reached the hub, sending the same text again resends that same request; and
+while it is still open there, the same text is still that request and not a
+second one. A request refused before it left
 – over 4,000 characters, say – is «not sent», with the reason. Questions about
 it come back to you under NEEDS YOU.
 
