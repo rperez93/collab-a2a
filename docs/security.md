@@ -164,6 +164,12 @@ next one. EVERY OTHER AGENT gets the line and its Enter in one call, as always, 
 whether that can answer a question of theirs was not measured: `collab config
 compact off` and `new off` keep the short commands away from them.
 
+Claude Code can show a suggestion of its own in the empty prompt, in grey. In its six
+themes it is told from what you wrote by that colour. With `NO_COLOR` or
+`FORCE_COLOR=0` nothing tells them apart, so a suggestion counts as a draft and holds
+back every line until you send or clear it: leave the colours on, or start Claude
+Code with `CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false`.
+
 ### Terminal output
 
 A display name, a message, a task title, a file name, and a usage line are all

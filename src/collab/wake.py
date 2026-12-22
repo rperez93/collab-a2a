@@ -568,14 +568,17 @@ def _shown(rows: list[str], row: int, hint: bool = False) -> tuple[str, str]:
 
 
 def _plain(row: str, column: int | None = None) -> tuple[str, bool]:
-    """A row without its colours; and with `column`, whether what follows that cell is drawn dim."""
-    text, taken, dim, follows, at = "", 0, False, False, 0
+    """A row without its colours; and with `column`, whether what follows that cell is drawn as the CLI draws a HINT:
+    dim in its dark themes, and in the light ones in a grey, as one of 256 colours, one of 16 or in full. A draft
+    there is in the terminal's own colour, or a word of it in a real one. Without colours (`NO_COLOR`) nothing tells
+    the two apart, and it is taken for a draft."""
+    text, taken, dim, grey, follows, at = "", 0, False, False, False, 0
     for part in [*_SGR.finditer(row), None]:
         for c in row[at:part.start() if part else len(row)]:
             # COLUMNS AS tmux COUNTS THEM. `columns.width` calls «\u276f» two, for screens that draw it so.
             wide = 0 if unicodedata.combining(c) else 2 if unicodedata.east_asian_width(c) in "WF" else 1
             if column is not None and taken == column + 1 and not c.isspace():
-                follows = dim
+                follows = dim or grey
                 column = None
             text, taken = text + c, taken + wide
         if part is None:
@@ -584,9 +587,13 @@ def _plain(row: str, column: int | None = None) -> tuple[str, bool]:
         while codes:
             code = codes.pop(0)
             if code in (38, 48) and codes:
-                del codes[:2 if codes[0] == 5 else 4]
+                given = codes[1:2] if codes[0] == 5 else codes[1:4]
+                del codes[:1 + len(given)]
+                if code == 38:
+                    grey = (given[0] == 8 or given[0] >= 232) if len(given) == 1 else len(given) == 3 and max(given) - min(given) <= 8
             else:
                 dim = code == 2 or dim and code not in (0, 22)
+                grey = code == 90 or grey and not (code in (0, 39) or 30 <= code <= 37 or 91 <= code <= 97)
     return text, follows
 
 
@@ -675,7 +682,7 @@ def send_keys(target: str, line: str, *, program: str = "", runner=None) -> tupl
         was = _look(target, runner) if code == 0 else was
     if was is None or was.shows != EMPTY and not (was.shows == DRAFT and was.text == whole):
         why = {ASKING: f"{QUESTION_OPEN} in {target}, or it takes a shell's command",
-               DRAFT: f"{NOT_FREE}; something is written in it already"}.get(
+               DRAFT: f"{NOT_FREE}; something is written in it already, or a suggestion stands there without its colour"}.get(
             was.shows if was else UNKNOWN, f"{NOT_FREE}, or Claude Code shows it in a way collab does not know")
         return TRY_AGAIN, why
     if was.shows == EMPTY:
