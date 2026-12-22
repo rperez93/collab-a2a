@@ -534,6 +534,9 @@ def note_in_the_way(directory: Path | str, what: str, *, now: float | None = Non
 
 def said_in_the_way(row: Any) -> str:
     """One sentence of it for the agent's person, or "". A draft is theirs, and is said once it has stood a while."""
+    if isinstance(row, dict) and row.get("what") == "fresh" and type(row.get("at")) is int:
+        # NOTHING IS IN THE WAY OF IT: collab types no `/clear` into Claude Code by itself, and the agent was told.
+        return f"your agent's context was at {row['at']}%, so a fresh session is due: it waits for the agent, or you, to run `collab new`"
     if not isinstance(row, dict) or type(row.get("since")) not in (int, float):
         return ""
     since = time.strftime("%H:%M", time.localtime(row["since"]))
@@ -625,9 +628,8 @@ _PASTED = re.compile(r"\[Pastedtext#\d+(?:\+\d+lines)?\]")
 SHORT = 64
 
 #: What a wake's line says it is about (`cli.WAKE_ABOUT`), `_bare`.
-_ABOUT = frozenset({"messagesarrived", "yourstandingreminder", "aconversationworkerneedsinput", "aprivaterequestneedsyou",
-                    "agoalarrivedforyou", "arequestofyourswasnotrun,ormaynothavebeen", "areviewerasksaboutworkofyours", "somethingaboutagoalofyoursneedsalook",
-                    "theroomagreedonafreshsession"})
+_ABOUT = frozenset({"messagesarrived", "afreshsessionisdue", "yourstandingreminder", "aconversationworkerneedsinput", "aprivaterequestneedsyou",
+                    "agoalarrivedforyou", "arequestofyourswasnotrun,ormaynothavebeen", "areviewerasksaboutworkofyours", "somethingaboutagoalofyoursneedsalook"})
 _POINTS = re.compile("collab: .+? \u2014 read (?P<folder>/.*)/[^/]+ at the next safe task boundary")
 
 

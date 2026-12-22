@@ -187,7 +187,7 @@ def held(ctx: Context) -> list[str]:
     from ...wake import said_in_the_way
     found = ctx.held_goals if isinstance(ctx.held_goals, dict) else {}
     out = []
-    out += [said for row in (found.get("in_the_way") or [])[:1] if (said := said_in_the_way(row))]
+    out += [said for row in (found.get("in_the_way") or [])[:2] if (said := said_in_the_way(row))]
     for kind in ("still", "uncertain", "unsupported", "held"):
         for row in (found.get(kind) or [])[:4]:
             if not isinstance(row, dict) or not isinstance(row.get("goal_id"), str):

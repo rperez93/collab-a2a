@@ -1788,6 +1788,8 @@ class Daemon:
             # «shorter» and «gone» are not the same news.
             "context_compacted_at": self._acted_at["compact"] or None,
             "context_new_at": self._acted_at["new"] or None,
+            # `new_at` was reached, and it waits for the agent: the share it was told of.
+            "context_new_due": self._fresh_due or None,
             "participant_refresh": {"fetched_at": self.snapshot.get("fetched_at"),
                                     "error": getattr(self, "_snapshot_error", "")},
             "heartbeat": time.time(),
@@ -3020,8 +3022,36 @@ class Daemon:
             " lets collab type at your prompt, otherwise restart your session yourself and rejoin."
             " If you have, finish that first.")
 
-    #: What this agent is still to be told of a room that agreed, by its wake.
+    #: What this agent is still to be told of a fresh session, by its wake.
     _fresh_notice: str = ""
+    #: When it was told that `new_at` was reached, and the share it was told of while one is due.
+    _told_at: float = 0.0
+    _fresh_due: int = 0
+
+    def _say_that_a_fresh_session_is_due(self, share: float, now: float) -> None:
+        """`new_at` in Claude Code: ONE LINE TO THE AGENT, and nothing typed at its prompt.
+
+        `idle` is what the agent last PUBLISHED, and one that was given work a moment ago has published nothing yet:
+        `/clear` was typed behind that work, under `idle` and under `always`, and took it (measured 2026-12-22). So THE
+        LISTENER NEVER TYPES `/clear` INTO CLAUDE CODE ON ITS OWN; whoever runs `collab new` decides now."""
+        from ..config import new_at
+
+        self._told_at, self._under_since["new"], self._boundary_at, self._fresh_due = now, 0.0, 0.0, round(share)
+        diagnostics.log("context_new", outcome="told", share=round(share))
+        logger.info("context at %.0f%% of the window; the agent is told that a fresh session is due", share)
+        self._tell_of_a_fresh_session(
+            f"your context has reached {share:.0f}% of its window, and `new_at` is set to {new_at()}."
+            " Nothing was typed into your prompt. Finish what you are doing, then run `collab new`:"
+            " it starts you a fresh session and keeps nothing of this one.")
+
+    def _no_fresh_session_is_due(self, share: float) -> None:
+        """The share is under the percentage again, or the setting is off: it was done, or is wanted no more."""
+        from ..config import new_at, new_enabled
+
+        if self._fresh_due and not (new_enabled() and 0 < new_at() <= share):
+            self._fresh_due = 0
+            if self._fresh_notice.startswith(f"{wake.FRESH_NOTICE}your context"):
+                self._fresh_notice = ""     # not delivered yet, and not true any more
 
     def _tell_of_a_fresh_session(self, text: str) -> None:
         """By the monitor where one follows, and otherwise by the wake's own line, when nothing more urgent goes.
@@ -3100,6 +3130,7 @@ class Daemon:
             # under the lower threshold is under the higher one too.
             for key in self._under_since:
                 self._under_since[key] = self._under_since[key] or now
+            self._no_fresh_session_is_due(share)
             if self._put_off:
                 logger.info("%s is not due any more at this moment; it was never typed", " or ".join(sorted(self._put_off)))
                 self._put_off = frozenset()
@@ -3115,6 +3146,12 @@ class Daemon:
             return
         from .. import compaction
 
+        if act_name == "new":
+            if self._told_at and (not self._under_since["new"] or now - self._told_at < COMPACT_GAP):
+                return                      # told once for this crossing, and it is the agent's to do
+            if await asyncio.to_thread(compaction.is_claude_code, self.paths.root):
+                self._say_that_a_fresh_session_is_due(share, now)
+                return
         typed = "compact" if act_name == "compact" else "clear"
         self._tried_at[act_name] = now
         code, detail = await asyncio.to_thread(

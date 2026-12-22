@@ -1608,6 +1608,16 @@ def received(profile: Any, goal_id: str, revision: int | None = None) -> dict[st
     return {"goal_id": row["goal_id"], "revision": row["revision"], "state": "delivered"}
 
 
+def _fresh_session_due(profile: Any) -> list[dict[str, Any]]:
+    """`new_at` was reached in Claude Code, and it waits for the agent to run `collab new`: for NEEDS YOU and the status."""
+    from .daemon_files import read_status
+    try:
+        due = read_status(profile).get("context_new_due")
+    except (OSError, ValueError, AttributeError):
+        return []
+    return [{"what": "fresh", "at": due}] if type(due) is int else []
+
+
 def figures(profile: Any) -> dict[str, Any]:
     """What `collab status` and the dashboard show about goal deliveries.
 
@@ -1622,7 +1632,7 @@ def figures(profile: Any) -> dict[str, Any]:
     from ..wake import in_the_way
     path = Path(profile.dir) / "goal-deliveries.db"
     empty = {"pending": 0, "delivered": 0, "uncertain": [], "unsupported": [], "held": [],
-             "waiting": [], "still": [], "in_the_way": in_the_way(profile.dir), "refused": 0}
+             "waiting": [], "still": [], "in_the_way": in_the_way(profile.dir) + _fresh_session_due(profile), "refused": 0}
     if not path.exists():
         return empty
     try:
