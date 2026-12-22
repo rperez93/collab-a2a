@@ -890,6 +890,7 @@ def cmd_host(args: argparse.Namespace) -> int:
     # `collab resume` restores the recorded choice instead. COLLAB_NO_TUNNEL=1
     # counts as the flag, as the README promises.
     cfg.no_tunnel = bool(args.no_tunnel) or os.environ.get("COLLAB_NO_TUNNEL") == "1"
+    cfg.port_was, cfg.port_untold = 0, True             # see `port_moved`: nobody has been told this port yet
     cfg.save()
 
     # NAMED HERE OR NOT AT ALL. The hub is detached and reparented just as the
@@ -935,6 +936,8 @@ def cmd_host(args: argparse.Namespace) -> int:
     if args.port and cfg.port != args.port:
         # Somebody who names a port has something that leads to it: a tunnel of their own, a firewall's rule.
         warn(f"port {args.port} is taken; this session is on port {cfg.port}, and what leads to {args.port} does not reach it")
+        from .server.session import update_fields as record
+        record(cfg.dir, port_was=args.port)             # said again by `collab status` and `collab url`
 
     if cfg.public_url:
         ok('shared proxy tunnel up' if cfg.tunnel == 'proxy' else
@@ -5567,6 +5570,10 @@ def cmd_status(args: argparse.Namespace) -> int:
         payload["recorded_state"] = recorded
     if hint := status.get("hint"):
         payload["hint"] = hint
+    if profile.is_host:
+        from .server.session import HubConfig, port_moved
+        if (hub := HubConfig.load(profile.session_id, profile.home)) is not None and (moved := port_moved(hub)):
+            payload["hub_port"] = moved
     exe = Path(sys.argv[0]).name
     if not payload["watching"]:
         # Louder than the daemon's own hint, and after it: a session nobody is
@@ -5661,7 +5668,7 @@ def cmd_status(args: argparse.Namespace) -> int:
         print(json.dumps(payload, indent=2))
         return 0
     heading(f"collab session {payload['session_id']}")
-    for key in ("name", "host", "url", "state", "recorded_state",
+    for key in ("name", "host", "url", "hub_port", "state", "recorded_state",
                 "others_connected", "unread",
                 "last_seq", "daemon_pid", "agent", "agent_pid",
                 "monitor_command", "monitor_ws"):
@@ -5761,7 +5768,7 @@ def _readvertise(cfg: HubConfig) -> None:
 
 
 def cmd_url(args: argparse.Namespace) -> int:
-    from .server.session import HubConfig, join_line, rotate_invite
+    from .server.session import HubConfig, join_line, port_moved, rotate_invite
 
     rotate = getattr(args, "rotate", False)
     profile = _require_profile(args)
@@ -5776,6 +5783,8 @@ def cmd_url(args: argparse.Namespace) -> int:
         ok("new link — the old link no longer lets anyone in, and everyone "
            "already here stays connected")
     print(join_line(cfg))
+    if moved := port_moved(cfg):
+        warn(moved)
     if cfg.tunnel == "ngrok" and not cfg.domain:
         print(dim("  (a free tunnel gets a new address if it restarts — re-run this to "
                   "get the current link, or use `collab host --domain` to pin one)"))

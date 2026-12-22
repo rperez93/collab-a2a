@@ -94,6 +94,11 @@ class HubConfig:
     #: hear; empty when there was no refusal.
     proxy_claim_refused: str = ""
     pid: int = 0
+    #: The port this session was on before its hub came back on another, that one being taken; 0 where it never moved.
+    #: For whoever has a tunnel of their own or a firewall's rule to it (`port_moved`). Each `collab host` begins anew.
+    port_was: int = 0
+    #: `collab host` has just chosen `port` and told nobody: one that is taken now is no move, and nothing to tell.
+    port_untold: bool = False
     home: str = ""
     #: The hub and the tunnel again, STAMPED — the pid with the start time and
     #: the boot that say whether it is still the same process. See
@@ -365,6 +370,14 @@ def session_summary(cfg: HubConfig) -> dict[str, int]:
         }
     finally:
         store.close()
+
+
+def port_moved(cfg: HubConfig) -> str:
+    """What `collab status` and `collab url` say of a hub that is not on the port it was on; "" for one that is.
+
+    A hub that is brought back takes another port where its own is taken, and stays there. What the host had leading to
+    the old one, a tunnel of theirs or a firewall's rule, leads nowhere from then on, and only the hub's log said so."""
+    return f"the hub is on port {cfg.port} now; it was {cfg.port_was}" if cfg.port_was and cfg.port_was != cfg.port else ""
 
 
 def resume_session(cfg: HubConfig, port: int, bind: str = "127.0.0.1",
