@@ -229,8 +229,12 @@ def _finish(profile: Any) -> None:
     elif _term_of(live) != (authority.ACTIVE, term):
         raise ReplicaError("bad_copy", "neither the copy nor the session it was to become is here")
     # An enrolment from when this machine hosted the session before, and what
-    # this one knew of its own host: neither is true any more.
-    (home / "replica" / "standby.json").unlink(missing_ok=True)
+    # this one knew of its own host: neither is true any more. ONCE, for the first
+    # of them: the grant goes only after the hub serves, so a process that dies in
+    # between leaves it, and whoever comes by next finishes again, beside a host
+    # that may have enrolled a standby of its own by then.
+    if not doc.get("settled"):
+        (home / "replica" / "standby.json").unlink(missing_ok=True)
     for name in ("replica.json", "claim.json"):
         (directory / name).unlink(missing_ok=True)
     standby.Keys(directory).forget_host()

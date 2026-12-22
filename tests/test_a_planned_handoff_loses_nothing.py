@@ -310,7 +310,11 @@ def test_the_new_host_is_a_host_and_its_link_lets_a_newcomer_in(world):
         "protocol_major": 2, "version": "2.5.0", "invite": cfg.invite, "name": "dan", "hello": {"orchestration": 1}})
     assert joined.status_code == 200, joined.text
     assert SessionProfile(**json.loads((world.bob.dir / "profile.json").read_text())).is_host
-    assert not (world.here / takeover.PENDING).exists() and not (world.here / "replica.db").exists()
+    assert not (world.here / "replica.db").exists()
+    # The command ends when the new hub ANSWERS. The waiting process sees that at its next look, a tenth of a
+    # second apart, and only then lets the grant go: 42 ms after the command at most in 12 runs, and 334 ms in 12
+    # with every fsync and commit held up (measured 2026-12-22).
+    _until(lambda: not (world.here / takeover.PENDING).exists(), 10)
     assert "host" not in json.loads((world.here / "key.json").read_text()), "its host was another, before"
 
 
@@ -570,6 +574,28 @@ def test_a_new_hub_that_dies_on_its_way_up_is_started_again(world, monkeypatch):
     takeover.finish(world.bob)
     assert HubConfig.load("s_test", world.bob.home).invite == fresh
     assert takeover.start(world.bob) and not takeover.pending(world.here)
+
+
+def test_a_grant_left_beside_a_hub_that_serves_goes_and_takes_nothing_with_it(world, monkeypatch):
+    """The process that starts the hub dies between its serving and the grant's going. The next to come by lets the
+    grant go – and did away with a standby which the new host had enrolled meanwhile."""
+    world.standby(serve=False)
+    _freeze(world, monkeypatch)
+    assert takeover.attempt(world.bob, CHOSEN)
+    grant = (world.here / takeover.PENDING).read_text()
+    pid = takeover.start(world.bob)
+    assert pid and not (world.here / takeover.PENDING).exists()
+    (world.here / takeover.PENDING).write_text(grant)
+    enrolled = world.bob.dir / "replica" / "standby.json"
+    enrolled.parent.mkdir(exist_ok=True)
+    enrolled.write_text('{"participant": "p_dan"}')
+    fresh = HubConfig.load("s_test", world.bob.home).invite
+    # What the listener does, once a minute, by a process of its own.
+    monkeypatch.setattr(standby_main, "spawn", lambda profile: (takeover.finish(profile), takeover.start(profile)))
+    assert standby.keep_up(world.bob) is None
+    assert not (world.here / takeover.PENDING).exists() and enrolled.exists()
+    cfg = HubConfig.load("s_test", world.bob.home)
+    assert (cfg.pid, cfg.invite) == (pid, fresh), "the same hub, by the same link"
 
 
 def test_the_tunnel_and_the_port_are_free_before_the_new_hub_takes_them(world, monkeypatch):
