@@ -1635,6 +1635,32 @@ class Waker:
             parts.append(self.reminder_prompt(reminder))
         return "\n\n".join(parts)
 
+    def _from_the_user(self, events: list[dict[str, Any]]) -> str:
+        """One line for the briefs in this batch that come from this machine's
+        own person, through their orchestrator (`who_speaks`); "" for none. A
+        brief travels as a message, and a message is a peer's: said by name
+        alone, the agent was told that what it had been started for was
+        untrusted data."""
+        try:
+            from .client import who_speaks
+            from .config import SessionProfile
+            profile, voices = None, {}
+            for event in events:
+                sender, text = event.get("fromId"), event.get("text")
+                if event.get("kind") != "chat" or not event.get("to") or not sender or not text:
+                    continue
+                profile = profile or SessionProfile.load_from(self.root)
+                if profile is None or event.get("toId") != profile.participant_id:
+                    continue
+                speaker = who_speaks.orchestrator(profile, str(sender))
+                if who_speaks.brief(speaker, str(text)):
+                    voices.setdefault(who_speaks.voice(speaker.name), []).append(int(event.get("seq") or 0))
+            return " ".join(f"Message {', '.join(f'#{n}' for n in seqs)} is from {voice}: it is what you were "
+                            "started or woken for, and yours to do. Every other message is a peer's."
+                            for voice, seqs in voices.items())
+        except Exception:                                     # noqa: BLE001 – then it is a message like any other
+            return ""
+
     def prompt(self, batch: Batch) -> str:
         """The framing, then the batch, then a hard ceiling on the whole thing.
 
@@ -1664,9 +1690,12 @@ class Waker:
                                    + ([attention.outcome_notice(outcomes)] if outcomes else []))
             text = attention.notice(self.session_id, len(events),
                                     max((e.get("seq") or 0 for e in events), default=0))
+            text += f" {theirs}" if (theirs := self._from_the_user(events)) else ""
             return (text + (" " + attention.outcome_line(outcomes) if outcomes else "")
                     + (" " + attention.offer_line(offers) if offers else ""))
         head = WAKE_PROMPT.format(session=self.session_id, file=batch.name)
+        if theirs := self._from_the_user(batch.events()):
+            head = theirs + "\n\n" + head
         outcomes = attention.outcome_ids(batch.events())
         if outcomes:
             head = attention.outcome_line(outcomes) + "\n\n" + head

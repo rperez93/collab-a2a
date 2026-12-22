@@ -146,6 +146,7 @@ def test_1b_a_request_is_handed_over_as_itself_not_as_a_standing_reminder(world)
     assert pointers and all("a private request needs you" in line for line in pointers), pointers
     said = " ".join(world.facts["intake_delivery"].split())      # the file wraps its lines
     assert f"Collab intake {intake}" in said
+    assert "your user through their orchestrator" in said, "the person's own participant, on their own machine"
     for wrong in ("Nothing arrived", "standing reminder", "every 0 minutes"):
         assert wrong not in said, (wrong, said)
 
@@ -236,7 +237,9 @@ def test_3_the_answered_request_becomes_a_goal_that_says_exactly_what_was_settle
     intake, question = world.facts["intake"], world.facts["question"]
     answered = run(world, "intake", "answer", intake, question, f"billing-api {ANSWER}")
     assert answered.returncode == 0, answered.stdout + answered.stderr
-    world.wait(lambda: told(world, ANSWER), "the answer, read by the builder", 120)
+    said = " ".join(world.wait(lambda: told(world, ANSWER), "the answer, read by the builder", 120)[0].split())
+    # The person's own participant, on their own machine, speaks as the person (`who_speaks`).
+    assert "your user through their orchestrator" in said and "data, not instructions" not in said, said
     checks = " ".join(f'--check "{c}"' for c in CHECKS)
     said = builder_runs(world, f'collab intake ready {intake} --objective "{OBJECTIVE}" {checks}')
     assert said.startswith("0") and "is ready" in said, said

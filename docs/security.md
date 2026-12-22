@@ -376,6 +376,24 @@ keep that from becoming «a teammate can run a command on my computer»:
   «same machine's agent» where the result is shown. The host's machine holds
   the session's database, so a refusal would protect nobody from a dishonest
   host; the label tells everybody else what such a check was worth.
+- **Your orchestrator speaks as you; nobody else does.** To your other agents on
+  your machine, what the agent you work through asks of them says «from your
+  user through their orchestrator NAME»: goals, requests to handle, answers, the
+  brief they were started for, and a rejected report. Anything your orchestrator
+  decides, also after reading a peer's message, reaches your other agents with
+  your authority. A peer who persuades your orchestrator persuades them all. A
+  goal that began as somebody else's request says whose it was.
+
+  Whose word it is, is read on your machine and never taken from the hub or the
+  message: the participant's profile is in your own private state, its own
+  outbox there holds exactly that operation with exactly those words, and it was
+  not started by the station (a peer may have launched that one). In a session
+  with one orchestrator it must also be that one. Where any of this cannot be
+  shown – also for an operation older than the day the outbox keeps, and for a
+  goal revised only in part, whose words come from the hub – the line names the
+  participant, as it does for a peer. A program running as you can write those
+  files, and so can speak as you. An agent on another machine sees your
+  orchestrator by name.
 - **Your machine has the last word.** A request allowed by the session is
   checked again at the station against the session's policy, the consent of
   the participant it concerns and this machine's own limits; the narrowest of

@@ -1001,8 +1001,8 @@ class Daemon:
             return False
         names = {str(p.get("id")): str(p.get("name") or "")
                  for p in (self.snapshot or {}).get("participants", []) if isinstance(p, dict)}
-        from .goal_delivery import acknowledge, brief_line
-        line = brief_line(row, names.get(row["issuer"], ""))
+        from .goal_delivery import acknowledge, brief_line, spoken
+        line = brief_line(row, names.get(row["issuer"], ""), *await asyncio.to_thread(spoken, self.profile, row, names))
 
         async def deliver() -> None:
             before = self.waker.last_delivery
