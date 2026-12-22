@@ -120,9 +120,13 @@ def test_a_rejection_that_was_acted_on_meanwhile_is_no_news(team, then):  # noqa
         team.op("hal", then, body, **({"expected_revision": 1} if then == "goal.cancel" else {}))
     team.live_with(team.quiet)
     assert team.lines("hal", "Collab check: ") == []
-    box = Inbox(hal.dir)
-    assert N.next_line(hal, box) is None
+    # NO LINE ABOUT THE REJECTION, and that is all that is meant: its reviewer may ask about the same
+    # goal meanwhile, since «working» is no evidence, and under load it did.
+    box, waiting = Inbox(hal.dir), []
+    while (found := N.next_line(hal, box)) is not None:
+        waiting.append(found)
     box.close()
+    assert not [line for key, line in waiting if key.startswith(N.SENT_BACK) or "rejected" in line], waiting
 
 
 def test_a_rejection_that_could_not_be_shown_for_days_still_is(team, monkeypatch):  # noqa: F811
