@@ -770,6 +770,13 @@ class HubClient:
             return self._coded("POST", f"{EXT_PREFIX}/replica/{step}", body or {})
         return self._coded("GET", f"{EXT_PREFIX}/replica")
 
+    def handoff(self, step: str = "", body: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Where a handoff of the session stands (H6.3); with a `step` – prepare
+        or start – that step (`server/handoff.py`)."""
+        if step:
+            return self._coded("POST", f"{EXT_PREFIX}/handoff/{step}", body or {})
+        return self._coded("GET", f"{EXT_PREFIX}/handoff")
+
     def put_capabilities(self, doc: dict[str, Any]) -> dict[str, Any]:
         """Publish this participant's capabilities (plan 4.6). Returns
         `{"rev", "changed", "roster_rev"}`. Validated here with the same

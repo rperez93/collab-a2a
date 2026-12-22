@@ -1,0 +1,598 @@
+"""A session handed to its standby: one host before, one after, and every acknowledged write (H6.3).
+
+The old host's hub is the suite's, over loopback. The standby's waiting process
+and the hub that follows it are real processes. The host's gesture is the
+approval client's software Hello. A crash is an exception that nothing catches,
+raised at each step in turn; afterwards only what is on the disk goes on.
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import socket
+import sqlite3
+import threading
+import time
+from pathlib import Path
+
+import httpx
+import pytest
+
+from collab import cli, handoff_cli, routes, standby_cli, standby_main, succession
+from collab.client import approval as strong
+from collab.client import host_term, standby, takeover
+from collab.client.hub_client import HubClient, HubError
+from collab.config import SessionProfile
+from collab.server import authority, handoff
+from collab.server.replica import ReplicaError
+from collab.server.session import HubConfig, stop_session
+from test_strong_approval_client import FakeHello, no_real_prompt  # noqa: F401  (fixture)
+
+V1 = "/ext/collab/v1"
+NAMES = {"alice": "m_00000000000000aa", "bob": "m_00000000000000bb", "cal": "m_00000000000000cc"}
+
+
+def _port():
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+class World:
+    """alice hosts; bob keeps the copy; cal is a member. Each has a home of its own."""
+
+    def __init__(self, live, tmp_path, monkeypatch):
+        self.store, self.app, self.old = live["store"], live["app"], live["base"]
+        self.store.set_policy("shared", set_by="test")
+        self.app.state.public_url = lambda: self.old
+        self.tokens, self.ids, self.profiles = {"alice": live["host_token"]}, {}, {}
+        self.ids["alice"] = self.store.participant_for_token(live["host_token"]).id
+        for name, machine in NAMES.items():
+            if name != "alice":
+                self.tokens[name] = f"{name}-token"
+                self.ids[name] = self.store.add_participant(name, self.tokens[name], meta={"orchestration": 1}).id
+            with self.store.edit_meta(self.ids[name]) as meta:
+                meta.update(machine_id=machine, orchestration=1)
+            self.profiles[name] = p = SessionProfile(
+                session_id="s_test", url=self.old, name=name, host_name="alice", token=self.tokens[name],
+                home=str(tmp_path / name), participant_id=self.ids[name], is_host=name == "alice")
+            p.save(make_current=False)
+        # alice's hub keeps its files where the fixture put them; her profile is there too.
+        here = Path(self.store.path).parent
+        self.host_dir = here
+        monkeypatch.setattr(SessionProfile, "dir", property(
+            lambda s: here if s.is_host and s.name == "alice" else Path(s.home) / "sessions" / s.session_id))
+        self.bob, self.cal = self.profiles["bob"], self.profiles["cal"]
+        self.here = self.bob.dir / "standby"
+        self.offset, self.hello = [-601], FakeHello()
+        self.app.state.approvals.clock = lambda: int(time.time() + self.offset[0])
+        monkeypatch.setattr(strong, "_hello", lambda: self.hello)
+        monkeypatch.setattr(cli, "_client", self.client)
+
+    @staticmethod
+    def client(p):
+        return HubClient(p.url, p.token, session=p.session_id, state_dir=p.dir)
+
+    def run(self, who, *argv):
+        p = argparse.ArgumentParser()
+        sub = p.add_subparsers()
+        standby_cli.add_parser(sub, lambda s: s.add_argument("--session"), standby_cli.run)
+        handoff_cli.add_parser(sub, lambda s: s.add_argument("--session"), handoff_cli.run)
+        args = p.parse_args(argv)
+        return args.func(args, self.profiles[who])
+
+    def ask(self, who, method, path, body=None, base=None, **params):
+        return httpx.request(method, (base or self.old) + V1 + path, json=body, params=params or None, timeout=30,
+                             headers={"Collab-Protocol-Major": "2", "Collab-Version": "2.5.0",
+                                      "Authorization": f"Bearer {self.tokens[who]}"})
+
+    def say(self, who, text, base=None):
+        """The message's place in the log if it was acknowledged, else None."""
+        try:
+            r = self.ask(who, "POST", "/messages", {"text": text, "room": "general"}, base=base)
+        except httpx.HTTPError:
+            return None
+        return r.json()["seq"] if r.status_code == 200 else None
+
+    def standby(self, serve=True):
+        with self.client(self.profiles["alice"]) as hub:
+            api = strong.ApprovalClient(hub)
+            begun = api.enrol_begin("hello")
+            api.enrol_finish(begun["challenge_id"], self.hello.enrol(
+                strong.hello_key_name("s_test", self.ids["alice"]), begun["challenge"]))
+        self.offset[0] = 0
+        assert self.run("bob", "standby", "offer") == 0
+        assert self.run("alice", "standby", "approve", "bob") == 0
+        assert self.run("bob", "standby", "sync") == 0
+        if serve:
+            port = _port()
+            self.new = f"http://127.0.0.1:{port}"
+            assert self.run("bob", "standby", "serve", "--url", self.new, "--port", str(port)) == 0
+
+    def member_knows_the_way(self, who="cal"):
+        """What a listener does while it is connected: keep the host's key and the routes."""
+        p = self.profiles[who]
+        with self.client(p) as hub:
+            routes.remember(p, hub.snapshot()["routes"], original_url=p.url)
+        assert host_term.known(p.dir) == 1 and routes.load(p)["standby_url"] == self.new
+
+    def told(self, path):
+        db = sqlite3.connect(path)
+        try:
+            return [(b["event"], b) for (raw,) in db.execute("SELECT payload FROM events WHERE kind='system' ORDER BY seq")
+                    if str((b := json.loads(raw).get("body") or {}).get("event", "")).startswith("handoff-")]
+        finally:
+            db.close()
+
+    def close(self):
+        standby_main.stop(self.here)
+        cfg = HubConfig.load("s_test", self.bob.home)
+        if cfg is not None:
+            stop_session(cfg)
+
+
+@pytest.fixture()
+def world(live_server, tmp_path, monkeypatch):
+    w = World(live_server, tmp_path, monkeypatch)
+    yield w
+    w.close()
+
+
+def _until(what, seconds=30):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        if found := what():
+            return found
+        time.sleep(0.05)
+    raise AssertionError("it never came")
+
+
+# --- the whole of it --------------------------------------------------------------------------------
+
+def test_a_handoff_keeps_every_acknowledged_write_and_leaves_one_host(world, capsys):
+    world.standby()
+    world.member_knows_the_way()
+    world.store.add_room("secret", "alice", private=True, creator_id=world.ids["alice"])
+    kept, refused, stop = {}, [], threading.Event()
+
+    def write():
+        n = 0
+        while not stop.is_set():
+            text = f"line {n}"
+            if (seq := world.say("cal", text)) is None:
+                refused.append(text)
+            else:
+                kept[text] = seq
+            n += 1
+            time.sleep(0.02)
+    writer = threading.Thread(target=write)
+    writer.start()
+    _until(lambda: len(kept) > 5)
+    began = time.monotonic()
+    code = world.run("alice", "handoff", "bob")
+    took = time.monotonic() - began
+    stop.set()
+    writer.join(20)
+    said = capsys.readouterr().out
+    assert code == 0, said
+    assert "everybody follows by themselves" in said and world.new in said
+    assert "if its disk is lost the session cannot continue" in said, "before the gesture"
+    assert "if its disk is lost the session cannot continue" in world.hello.windows[-1]["review_text"]
+    assert kept and refused, "writing went on until the freeze, and was refused after it"
+
+    # EVERY ACKNOWLEDGED WRITE, where it was; and none that was refused.
+    new = _until(lambda: world.ask("cal", "GET", "/health", base=world.new)).json()
+    assert new["authority"] == "active"
+    db = sqlite3.connect(world.bob.dir / "hub.db")
+    there = {json.loads(p).get("text"): seq for seq, p in db.execute("SELECT seq, payload FROM events WHERE kind='chat'")}
+    hosts = [r[0] for r in db.execute("SELECT id FROM participants WHERE is_host=1")]
+    db.close()
+    assert {t: there.get(t) for t in kept} == kept
+    assert not set(refused) & set(there)
+    assert hosts == [world.ids["bob"]]
+    assert [e for e, _ in world.told(world.bob.dir / "hub.db")] == ["handoff-started", "handoff-done"]
+
+    # THE OLD HOST: no new write, and every read still answered.
+    held = world.store.authority()
+    assert (held["state"], held["term"], held["grant_term"]) == ("relinquished", 1, 2)
+    assert world.ask("cal", "POST", "/messages", {"text": "x", "room": "general"}).status_code == 503
+    assert world.ask("cal", "GET", "/snapshot").status_code == 200
+
+    # A MEMBER finds the new host by itself, believes it, and writes with the token it had.
+    assert asyncio.run(routes.select(world.cal)) == world.new
+    world.cal.url = world.new
+    with world.client(world.cal) as hub:
+        snapshot = hub.snapshot()
+    assert host_term.known(world.cal.dir) == 2
+    assert snapshot["host"] == "bob"
+    assert world.say("cal", "after", base=world.new) > max(kept.values())
+    # The one who hosted it is a member there, with the token it had.
+    assert world.say("alice", "a member now", base=world.new)
+    assert world.ask("alice", "POST", "/revoke", {"name": "cal"}, base=world.new).status_code == 403
+    print(f"\n{len(kept)} acknowledged, {len(refused)} refused; the command took {took:.1f} s")
+
+
+def test_a_shared_file_and_a_used_approval_move_and_an_unused_one_does_not(world, tmp_path):
+    world.standby()
+    raw = b"the plan" * 1000
+    up = httpx.post(f"{world.old}{V1}/files", files={"file": ("plan.txt", raw)}, timeout=20, headers={
+        "Collab-Protocol-Major": "2", "Collab-Version": "2.5.0", "Authorization": f"Bearer {world.tokens['cal']}"})
+    file_id = up.json()["file"]["id"] if "file" in up.json() else up.json()["id"]
+    op = {"subject": "x", "destination": "y", "authority": "z", "payload": {}}
+    waiting = world.app.state.approvals.create_request(world.tokens["alice"], target_id=world.ids["alice"], operation=op)
+    with world.store._lock:
+        world.store._db.execute("INSERT INTO turn_reservations VALUES ('p_x','r_1','a','why','reserved',10,1,NULL,NULL,?)",
+                                (time.time(),))
+        world.store._db.commit()
+    assert world.run("alice", "handoff", "bob") == 0
+    db = sqlite3.connect(world.bob.dir / "hub.db")
+    states = dict(db.execute("SELECT id, state FROM approval_requests").fetchall())
+    subjects = dict(db.execute("SELECT subject, state FROM approval_requests").fetchall())
+    assert states[waiting["request_id"]] == "declined"
+    assert subjects["session.handoff"] == "consumed" == subjects["standby.enrol"], "used stays used"
+    assert db.execute("SELECT COUNT(*) FROM approval_challenges").fetchone()[0] == 0
+    assert db.execute("SELECT state FROM turn_reservations").fetchone()[0] == "settled", "and is paid for"
+    db.close()
+    got = world.ask("bob", "GET", f"/files/{file_id}/content", base=world.new)
+    assert got.status_code == 200 and got.content == raw
+
+
+def test_the_new_host_is_a_host_and_its_link_lets_a_newcomer_in(world):
+    world.standby()
+    assert world.run("alice", "handoff", "bob") == 0
+    cfg = HubConfig.load("s_test", world.bob.home)
+    assert (cfg.host_name, cfg.host_token, cfg.public_url) == ("bob", world.tokens["bob"], world.new)
+    joined = httpx.post(f"{world.new}{V1}/join", timeout=10, json={
+        "protocol_major": 2, "version": "2.5.0", "invite": cfg.invite, "name": "dan", "hello": {"orchestration": 1}})
+    assert joined.status_code == 200, joined.text
+    assert SessionProfile(**json.loads((world.bob.dir / "profile.json").read_text())).is_host
+    assert not (world.here / takeover.PENDING).exists() and not (world.here / "replica.db").exists()
+    assert "host" not in json.loads((world.here / "key.json").read_text()), "its host was another, before"
+
+
+# --- before anything moves ------------------------------------------------------------------------------
+
+def test_members_who_cannot_follow_are_named_before_the_gesture(world, capsys):
+    """An older collab never asks a host to prove itself; neither does somebody away."""
+    world.standby()
+    world.app.state.can_check_a_host.pop(world.ids["cal"], None)
+    world.hello.choice = "decline"
+    assert world.run("alice", "handoff", "bob") == 1
+    said = capsys.readouterr()
+    assert "except: cal" in said.out and "nothing was handed over" in said.err
+    assert '"cal"' in world.hello.windows[-1]["review_text"]
+    assert world.store.authority()["state"] == "active" and world.told(world.store.path) == []
+    # One more than the human read is refused; the approval is still there to use.
+    prepared = world.ask("alice", "POST", "/handoff/prepare", {"participant": world.ids["bob"]}).json()
+    assert prepared["members_who_will_need_a_fresh_link"] == ["cal"]
+    r = world.ask("alice", "POST", "/handoff/start", {
+        "participant": world.ids["bob"], "approval_request_id": prepared["request_id"], "receipt": "r" * 43,
+        "members_who_will_need_a_fresh_link": []})
+    assert (r.status_code, r.json()["detail"]["code"]) == (409, "members_changed") and "cal" in r.text
+
+
+def test_what_cannot_be_finished_is_not_begun(world, capsys):
+    def refused(code):
+        r = world.ask("alice", "POST", "/handoff/prepare", {"participant": world.ids["bob"]})
+        assert (r.status_code, r.json()["detail"]["code"]) == (409, code), r.text
+    refused("not_the_standby")
+    world.standby(serve=False)
+    refused("no_route")
+    enrolment = world.app.state.replica_enrolment
+    enrolment.publish(world.ids["bob"], f"http://127.0.0.1:{_port()}", time.time() + 60)
+    refused("route_not_reached")
+    held = enrolment.held
+    enrolment._doc["held"] = {**held, "missing": 2, "lost": 1}
+    refused("copy_incomplete")
+    enrolment._doc["held"] = None
+    refused("no_copy")
+    for who in ("bob", "cal"):
+        r = world.ask(who, "POST", "/handoff/prepare", {"participant": world.ids["bob"]})
+        assert (r.status_code, r.json()["detail"]["code"]) == (403, "human_required")
+    body = {"participant": world.ids["bob"], "approval_request_id": "ar_x", "receipt": "r" * 43,
+            "members_who_will_need_a_fresh_link": ["bob", "cal"]}
+    assert world.ask("alice", "POST", "/handoff/start", body).status_code == 409
+    assert world.store.authority()["state"] == "active" and world.told(world.store.path) == []
+
+
+def test_a_receipt_covers_one_handoff_and_a_token_covers_none(world):
+    world.standby()
+    prepared = world.ask("alice", "POST", "/handoff/prepare", {"participant": world.ids["bob"]}).json()
+    body = {"participant": world.ids["bob"], "approval_request_id": prepared["request_id"], "receipt": "r" * 43,
+            "members_who_will_need_a_fresh_link": prepared["members_who_will_need_a_fresh_link"]}
+    r = world.ask("alice", "POST", "/handoff/start", body)
+    assert r.status_code == 409 and world.store.authority()["state"] == "active"
+
+
+# --- a crash on each side of the grant --------------------------------------------------------------------
+
+class Crash(BaseException):
+    """The process is gone: nothing on the way up handles it."""
+
+
+def _freeze(world, monkeypatch):
+    """The host's side up to the freeze, with nobody woken at the standby."""
+    monkeypatch.setattr(standby_main, "ask", lambda *a, **k: "")
+    world.app.state.replica_enrolment.publish(world.ids["bob"], "http://127.0.0.1:9", time.time() + 600)
+    with world.client(world.profiles["alice"]) as hub:
+        prepared = hub.handoff("prepare", {"participant": world.ids["bob"]})
+        links = prepared["members_who_will_need_a_fresh_link"]
+        request, receipt = standby_cli.gesture(hub, prepared, "session.handoff", lambda p: True, lambda p: None,
+                                               world.profiles["alice"], "")
+        hub.handoff("start", {"participant": world.ids["bob"], "approval_request_id": request, "receipt": receipt,
+                              "members_who_will_need_a_fresh_link": links})
+    assert world.store.authority()["state"] == "frozen"
+
+
+CHOSEN = {"url": "http://127.0.0.1:9", "bind": "127.0.0.1"}
+
+
+def test_frozen_and_never_finished_the_host_goes_on_by_itself(world, monkeypatch):
+    monkeypatch.setattr(handoff, "WAIT", 1.5)
+    world.standby(serve=False)
+    last = world.say("cal", "before")
+    _freeze(world, monkeypatch)
+    assert world.say("cal", "during") is None
+    assert _until(lambda: world.say("cal", "after")) > last
+    assert [e for e, _ in world.told(world.store.path)] == ["handoff-started", "handoff-abandoned"]
+    # The standby comes back too late: there is nothing for it to take.
+    assert takeover.attempt(world.bob, CHOSEN) is False
+    assert world.store.authority()["grant"] == "" and world.store.authority()["term"] == 1
+
+
+def test_a_round_that_still_moves_is_waited_for_and_not_for_ever(world, monkeypatch):
+    monkeypatch.setattr(handoff, "WAIT", 1.5)
+    monkeypatch.setattr(handoff, "LONGEST", 6.0)
+    world.standby(serve=False)
+    _freeze(world, monkeypatch)
+    began = time.monotonic()
+    while world.store.authority()["state"] == "frozen" and time.monotonic() - began < 20:
+        world.app.state.replica_touched = time.monotonic()
+        time.sleep(0.05)
+    assert 5.0 < time.monotonic() - began < 10
+
+
+@pytest.mark.parametrize("lost", ["the host's answer", "the standby, before it kept the grant"])
+def test_a_grant_that_never_arrived_is_the_same_one_when_asked_again(world, monkeypatch, lost):
+    """There is one. A second, to whomever, would be a second host."""
+    world.standby(serve=False)
+    _freeze(world, monkeypatch)
+    if lost == "the host's answer":
+        async def broken(hub):
+            raise RuntimeError("the line went dead")
+        with monkeypatch.context() as m:
+            m.setattr(handoff, "_end_feeds", broken)
+            with pytest.raises(ReplicaError):
+                takeover.attempt(world.bob, CHOSEN)
+    else:
+        with monkeypatch.context() as m:
+            m.setattr(takeover, "_check", lambda *a: (_ for _ in ()).throw(Crash()))
+            with pytest.raises(Crash):
+                takeover.attempt(world.bob, CHOSEN)
+    held = world.store.authority()
+    assert held["state"] == "relinquished" and takeover.pending(world.here) == {}
+    assert world.say("cal", "nobody can write now") is None
+    assert takeover.attempt(world.bob, CHOSEN) is True
+    db = sqlite3.connect(world.bob.dir / "hub.db")
+    assert json.loads(held["grant"]) == json.loads(db.execute("SELECT link FROM succession").fetchone()[0])
+    db.close()
+    assert world.store.authority() == held
+
+
+STEPS = ["adopt", "adopted", "key", "files", "rename", "renamed", "forget", "settle", "settled"]
+
+
+def _crash_at(m, step):
+    def boom(*a, **k):
+        raise Crash()
+
+    def after(owner, name):
+        real = getattr(owner, name)
+
+        def run(*a, **k):
+            real(*a, **k)
+            raise Crash()
+        m.setattr(owner, name, run)
+    if step == "adopt":
+        m.setattr(authority, "adopt", boom)
+    elif step == "adopted":
+        after(takeover, "_adopt")
+    elif step == "key":
+        real = succession.write_private
+        m.setattr(succession, "write_private", lambda path, doc: boom() if path.name == succession.FILE else real(path, doc))
+    elif step == "files":
+        after(takeover, "_move_files")
+    elif step == "rename":
+        real_sync = takeover._sync
+        m.setattr(takeover, "_sync", lambda d: boom() if (Path(d) / "hub.db").exists() else real_sync(d))
+    elif step == "renamed":
+        m.setattr(standby.Keys, "forget_host", boom)
+    elif step == "forget":
+        after(standby.Keys, "forget_host")
+    elif step == "settle":
+        m.setattr(HubConfig, "save", boom)
+    else:
+        after(takeover, "_settle")
+
+
+@pytest.mark.parametrize("step", STEPS)
+def test_a_standby_that_dies_with_the_grant_finishes_from_it_alone(world, monkeypatch, step):
+    """The old host is not needed again: here it is gone for good."""
+    world.standby(serve=False)
+    last = world.say("cal", "the last word")
+    _freeze(world, monkeypatch)
+    with monkeypatch.context() as m:
+        _crash_at(m, step)
+        with pytest.raises(Crash):
+            takeover.attempt(world.bob, CHOSEN)
+    assert takeover.pending(world.here), "the grant is what the rest is done from"
+    monkeypatch.setattr(takeover, "_ask", lambda *a, **k: pytest.fail("the old host was asked"))
+    assert takeover.attempt(world.bob, CHOSEN) is True
+    takeover.finish(world.bob)                              # and once more, for nothing
+    db = sqlite3.connect(world.bob.dir / "hub.db")
+    held = authority.read(db)
+    assert (held["state"], held["term"]) == ("active", 2)
+    assert db.execute("SELECT payload FROM events WHERE seq=?", (last,)).fetchone()[0].count("the last word")
+    assert [r[0] for r in db.execute("SELECT id FROM participants WHERE is_host=1")] == [world.ids["bob"]]
+    assert db.execute("SELECT COUNT(*) FROM succession").fetchone()[0] == 1
+    db.close()
+    assert [e for e, _ in world.told(world.bob.dir / "hub.db")] == ["handoff-started", "handoff-done"], "told once"
+    assert succession.host_key(world.bob.dir)[1] == standby.Keys(world.here).signing()[1]
+    cfg = HubConfig.load("s_test", world.bob.home)
+    from collab.server.session import invite_state_unwritten
+    assert invite_state_unwritten(cfg) == "live", "the link it will print opens the session"
+
+
+def test_whoever_comes_by_next_finishes_what_a_dead_standby_left(world, monkeypatch):
+    """After a reboot: the daemon's round finds the grant and starts the process, which starts the hub."""
+    world.standby(serve=False)
+    port = _port()
+    _freeze(world, monkeypatch)
+    with monkeypatch.context() as m:
+        _crash_at(m, "adopted")
+        with pytest.raises(Crash):
+            takeover.attempt(world.bob, {"url": f"http://127.0.0.1:{port}", "bind": "127.0.0.1", "port": port})
+    assert standby.keep_up(world.bob) is None
+    said = _until(lambda: _try(lambda: world.ask("bob", "GET", "/health", base=f"http://127.0.0.1:{port}").json()))
+    assert said["authority"] == "active" and said["host"] == "bob"
+
+
+def _try(ask):
+    try:
+        return ask()
+    except (httpx.HTTPError, HubError):
+        return None
+
+
+# --- what may never happen ----------------------------------------------------------------------------------
+
+def test_only_the_approved_key_is_given_the_session_and_only_for_the_frozen_copy(world, monkeypatch):
+    world.standby(serve=False)
+    key = standby.Keys(world.here).signing()[0]
+    state = standby.Replica(world.here, "s_test").state()
+
+    def finish(who="bob", snapshot=state.snapshot, missing=0, by=key, signed=None):
+        doc = {"session": "s_test", "snapshot": snapshot, "missing": missing, **(signed or {})}
+        r = world.ask(who, "GET", "/handoff/finish", snapshot=snapshot, missing=missing,
+                      signature=succession.sign(by, "holds", doc))
+        return r.status_code, r.json().get("detail", {}).get("code")
+    assert finish() == (409, "not_frozen")
+    _freeze(world, monkeypatch)
+    assert finish("cal") == (403, "not_the_standby") and finish("alice") == (403, "not_the_standby")
+    assert finish(by=succession.new_signing_key()[0]) == (403, "bad_signature")
+    assert finish(signed={"session": "s_other"}) == (403, "bad_signature")
+    assert finish() == (409, "not_the_last_round"), "the copy from before the freeze lacks what came after"
+    state = standby.one_round(world.bob).state
+    assert finish(snapshot=state.snapshot, missing=3) == (409, "not_the_last_round")
+    assert world.store.authority()["state"] == "frozen"
+    assert finish(snapshot=state.snapshot) == (200, None)
+
+
+def test_a_grant_for_another_machine_or_another_copy_is_not_kept(world, monkeypatch):
+    world.standby(serve=False)
+    _freeze(world, monkeypatch)
+    real, other = takeover._ask, succession.new_signing_key()
+    host = succession.host_key(world.host_dir)
+
+    def lying(**changed):
+        def ask(profile, path, params=None):
+            said = real(profile, path, params) if not path.endswith("finish") else {"link": None}
+            if path.endswith("finish"):
+                grant = {"v": 1, "session": "s_test", "term": 2, "key": standby.Keys(world.here).signing()[1],
+                         "participant": world.ids["bob"], "snapshot": params["snapshot"], **changed}
+                said = {"link": {"grant": grant, "signature": succession.sign(
+                    changed.pop("by", host)[0], "grant", {k: v for k, v in grant.items() if k != "by"})}}
+                said["link"]["grant"].pop("by", None)
+            return said
+        return ask
+    for changed in ({"key": other[1]}, {"term": 3}, {"snapshot": "0" * 64}, {"participant": "p_cal"},
+                    {"session": "s_other"}, {"by": other}):
+        monkeypatch.setattr(takeover, "_ask", lying(**changed))
+        with pytest.raises(ReplicaError) as refusal:
+            takeover.attempt(world.bob, CHOSEN)
+        assert refusal.value.code == "bad_grant", changed
+        assert takeover.pending(world.here) == {} and not (world.bob.dir / "hub.db").exists()
+
+
+def test_a_machine_that_holds_a_session_file_does_not_lose_it(world, monkeypatch):
+    """A file under the name a hub opens, that says it holds a session: whatever it is, it is not replaced."""
+    world.standby(serve=False)
+    _freeze(world, monkeypatch)
+    live = world.bob.dir / "hub.db"
+    db = sqlite3.connect(live)
+    authority.install(db)
+    db.commit()
+    db.close()
+    before = live.read_bytes()
+    with pytest.raises(ReplicaError) as refusal:
+        takeover.attempt(world.bob, CHOSEN)
+    assert refusal.value.code == "live_file" and live.read_bytes() == before
+
+
+def test_the_session_can_come_back_to_a_machine_that_hosted_it_before(world, monkeypatch):
+    """There the old file is in the way, and says itself that it may go – with what was in its log and
+    never folded in, which the next hub would otherwise read as part of the new file."""
+    world.standby(serve=False)
+    old, live = sqlite3.connect(world.host_dir / "hub.db"), world.bob.dir / "hub.db"
+    before = sqlite3.connect(live)
+    old.backup(before)
+    old.close()
+    before.execute("UPDATE authority SET state='relinquished'")
+    before.commit()
+    before.close()
+    for name in ("hub.db-wal", "hub.db-shm"):
+        (world.bob.dir / name).write_bytes(b"of the file that goes")
+    (world.bob.dir / "replica").mkdir()
+    (world.bob.dir / "replica" / "standby.json").write_text(json.dumps({"offers": {}, "standby": {}}))
+    succession.host_key(world.bob.dir)                              # the key it hosted under then
+    last = world.say("cal", "since it left")
+    _freeze(world, monkeypatch)
+    assert takeover.attempt(world.bob, CHOSEN)
+    db = sqlite3.connect(live)
+    assert (authority.read(db)["state"], authority.read(db)["term"]) == ("active", 2)
+    assert db.execute("SELECT payload FROM events WHERE seq=?", (last,)).fetchone()
+    db.close()
+    assert succession.host_key(world.bob.dir)[1] == standby.Keys(world.here).signing()[1]
+    assert not (world.bob.dir / "replica" / "standby.json").exists()
+
+
+def test_a_member_who_missed_two_handoffs_follows_both(world, monkeypatch):
+    world.standby(serve=False)
+    _freeze(world, monkeypatch)
+    assert takeover.attempt(world.bob, CHOSEN)
+    first, third = succession.host_key(world.host_dir)[1], succession.new_signing_key()
+    db = sqlite3.connect(world.bob.dir / "hub.db")
+    links = [json.loads(r[0]) for r in db.execute("SELECT link FROM succession ORDER BY term")]
+    db.close()
+    grant = {"v": 1, "session": "s_test", "term": 3, "key": third[1], "at": 1}
+    links.append({"grant": grant, "signature": succession.sign(succession.host_key(world.bob.dir)[0], "grant", grant)})
+    reached = succession.follow("s_test", succession.Term(1, first), links)
+    assert (reached, reached.key) == (3, third[1])
+
+
+def test_the_voiding_and_the_freeze_are_one_step(world, monkeypatch):
+    """Either all of it or none: a freeze that failed must not have ended everybody's approvals."""
+    world.standby(serve=False)
+    op = {"subject": "x", "destination": "y", "authority": "z", "payload": {}}
+    made = world.app.state.approvals.create_request(world.tokens["alice"], target_id=world.ids["alice"], operation=op)
+    monkeypatch.setattr(authority, "freeze", lambda *a: (_ for _ in ()).throw(sqlite3.OperationalError("disk I/O error")))
+    with pytest.raises(HubError):
+        _freeze(world, monkeypatch)
+    with world.store._lock:
+        state = world.store._db.execute("SELECT state FROM approval_requests WHERE id=?", (made["request_id"],)).fetchone()[0]
+    assert state == "pending" and world.store.authority()["state"] == "active"
+    assert world.told(world.store.path) == [], "and nobody was told of a move"
+
+
+def test_every_refusal_of_a_handoff_says_what_to_do_next(world, capsys):
+    import re
+    src = (Path(__file__).parent.parent / "src/collab/server/handoff.py").read_text()
+    codes = set(re.findall(r'Refused\(\s*\d+, "([a-z_]+)"', src))
+    known = set(handoff_cli.NEXT) | set(standby_cli.NEXT)
+    # What a person never meets: the command sends whole bodies, and the standby's own step has no person at it.
+    never = {"missing_field", "bad_request", "granted_to_another", "not_frozen", "not_the_last_round", "bad_signature"}
+    assert len(codes) > 10 and codes - known - never - {"no_approval_surface"} == set()
+    assert world.run("alice", "handoff", "bob") == 1
+    assert "collab standby approve NAME" in capsys.readouterr().err

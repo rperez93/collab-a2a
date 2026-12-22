@@ -46,9 +46,13 @@ approvals not yet used, clearing an expired review's private argv – has to
 happen BEFORE `freeze`, or in its transaction: after it, nothing can be.
 
 Nothing here moves authority between machines. `freeze`, `thaw`, `relinquish`
-and `adopt` are the four durable steps a handoff is built from (H6.3); until
-that exists nothing calls them outside the tests, and every session is term 1,
-`active`, for good.
+and `adopt` are the four durable steps a handoff is built from; what asks for
+them, and proves that it may, is `server/handoff.py` on the old host and
+`client/takeover.py` on the new one (H6.3).
+
+`succession` keeps the grant of every handoff so far, signed: what a member
+follows from the host it knew to this one (`collab.succession`). They are public
+and hold no secret, and are part of the session, so a copy carries them on.
 """
 
 from __future__ import annotations
@@ -56,9 +60,12 @@ from __future__ import annotations
 import sqlite3
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 ACTIVE, FROZEN, RELINQUISHED, STANDBY = "active", "frozen", "relinquished", "standby"
+
+#: The longest grant kept, as JSON. One is about 700 bytes.
+MAX_GRANT = 4096
 
 #: The message the fence raises with; `refused` reads it back.
 REFUSAL = "not_authority"
@@ -71,7 +78,12 @@ CREATE TABLE IF NOT EXISTS authority (
     grant_term   INTEGER,
     grant_target TEXT NOT NULL DEFAULT '',
     reason       TEXT NOT NULL DEFAULT '',
-    changed_at   REAL NOT NULL DEFAULT 0
+    changed_at   REAL NOT NULL DEFAULT 0,
+    grant_json   TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS succession (
+    term INTEGER PRIMARY KEY CHECK (term > 1),
+    link TEXT NOT NULL
 );
 INSERT OR IGNORE INTO authority (one, term, state) VALUES (1, 1, '{ACTIVE}');
 CREATE TRIGGER IF NOT EXISTS authority_term_never_falls BEFORE UPDATE ON authority
@@ -172,19 +184,31 @@ def install(db: sqlite3.Connection) -> None:
     """The row, its own guards and the fence. A file from before this gets
     term 1, `active` – what it always was."""
     db.executescript(SCHEMA)
+    if "grant_json" not in {row[1] for row in db.execute("PRAGMA table_info(authority)")}:
+        # A file from before a grant was kept whole. Not a write to the row,
+        # so its guards and the fence have no say in it.
+        db.execute("ALTER TABLE authority ADD COLUMN grant_json TEXT NOT NULL DEFAULT ''")
     fence(db)
 
 
 def read(db: sqlite3.Connection) -> dict[str, Any]:
-    row = db.execute("SELECT term, state, grant_term, grant_target, reason, changed_at"
-                     " FROM authority").fetchone()
+    try:
+        row = db.execute("SELECT term, state, grant_term, grant_target, reason, changed_at, grant_json"
+                         " FROM authority").fetchone()
+    except sqlite3.OperationalError as exc:
+        if "grant_json" not in str(exc):
+            raise
+        # Read before `install` has seen it, by something that must not write.
+        row = db.execute("SELECT term, state, grant_term, grant_target, reason, changed_at, ''"
+                         " FROM authority").fetchone()
     if row is None:
         # No row is not «active»: a file whose row is gone is a file nobody
         # can vouch for. (The delete trigger makes this a damaged file.)
         return {"term": 0, "state": "", "grant_term": None, "grant_target": "",
-                "reason": "the authority row is missing", "changed_at": 0.0}
+                "reason": "the authority row is missing", "changed_at": 0.0, "grant": ""}
     return {"term": int(row[0]), "state": str(row[1]), "grant_term": row[2],
-            "grant_target": str(row[3]), "reason": str(row[4]), "changed_at": float(row[5])}
+            "grant_target": str(row[3]), "reason": str(row[4]), "changed_at": float(row[5]),
+            "grant": str(row[6])}
 
 
 def _move(db: sqlite3.Connection, came_from: tuple[str, ...], code: str, sql: str,
@@ -210,6 +234,18 @@ def freeze(db: sqlite3.Connection, reason: str, now: float | None = None) -> dic
                  (FROZEN, reason[:200], time.time() if now is None else now))
 
 
+def void_and_freeze(db: sqlite3.Connection, reason: str, void: Callable[[sqlite3.Connection], Any],
+                    now: float | None = None) -> dict[str, Any]:
+    """What must not outlive this host's hold on the session, and the freeze, in
+    ONE transaction – the caller's. After a freeze nothing can be written, and
+    before it something could still use what is being voided. Asked of a file
+    that is not `active`, it voids nothing."""
+    if read(db)["state"] != ACTIVE:
+        raise WrongState("not_active", "only the host that holds the session hands it over")
+    void(db)
+    return freeze(db, reason, now)
+
+
 def thaw(db: sqlite3.Connection, now: float | None = None) -> dict[str, Any]:
     """`frozen` → `active`, for a handoff abandoned BEFORE relinquishment. A
     frozen file holds no grant – the grant and `relinquished` are one write –
@@ -219,15 +255,20 @@ def thaw(db: sqlite3.Connection, now: float | None = None) -> dict[str, Any]:
                  (ACTIVE, time.time() if now is None else now))
 
 
-def relinquish(db: sqlite3.Connection, target: str, now: float | None = None) -> dict[str, Any]:
+def relinquish(db: sqlite3.Connection, target: str, now: float | None = None,
+               grant: str = "") -> dict[str, Any]:
     """`frozen` → `relinquished`, and the ONE grant, in one write: the next
     term, bound to the one machine that may take it. There is no way back from
-    here on this file; a crash after it finds the same grant on restart."""
+    here on this file; a crash after it finds the same grant on restart.
+    `grant` is that grant as it was signed, whole: signed again later it would
+    be a second one."""
     if not target:
         raise WrongState("no_target", "a grant names the one machine that may take it")
+    if len(grant) > MAX_GRANT:
+        raise WrongState("grant_too_long", f"a grant is at most {MAX_GRANT} characters")
     return _move(db, (FROZEN,), "not_frozen",
-                 "UPDATE authority SET state=?, grant_term=term+1, grant_target=?, changed_at=?",
-                 (RELINQUISHED, target[:200], time.time() if now is None else now))
+                 "UPDATE authority SET state=?, grant_term=term+1, grant_target=?, changed_at=?, grant_json=?",
+                 (RELINQUISHED, target[:200], time.time() if now is None else now, grant))
 
 
 def adopt(db: sqlite3.Connection, term: int, now: float | None = None) -> dict[str, Any]:
@@ -312,4 +353,4 @@ __all__ = ["ACTIVE", "FROZEN", "RECEIVING", "RELINQUISHED", "STANDBY", "REFUSAL"
            "WrongState", "receive",
            "adopt", "fence", "freeze", "install", "read", "refusal_passes", "refused", "relinquish",
            "tables",
-           "thaw", "unfenced", "writable"]
+           "thaw", "unfenced", "void_and_freeze", "writable"]

@@ -238,6 +238,9 @@ class Snapshot:
         # A read and the close exclude each other: a number closed under a read
         # may already be another file's, whose bytes would then be sent.
         self._reading = threading.Lock()
+        #: Shared files this host itself no longer has. No round can bring them,
+        #: so a copy without them is as whole as its original.
+        self.lost = sum(f["state"] != "present" for f in manifest["files"])
         self._sizes = {f["id"]: f["size"] for f in manifest["files"] if f["state"] == "present"}
 
     def close(self) -> None:

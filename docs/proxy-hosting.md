@@ -97,8 +97,9 @@ The proxy owns its tunnel supervision; a hub merely observes the shared address.
 
 ## What a second copy of a session would cost
 
-Nothing here is built: a session lives on one host, and a host that is lost
-takes the session with it until it returns. Before any design for a standby
+No write waits for a second copy: a standby's copy follows behind (see «A
+standby's copy» in [state-storage.md](state-storage.md)), and a host that is
+lost takes the session with it until it returns. Before any design for a standby
 is chosen, the cost of keeping one was measured on the hub's real write – one
 commit to its database – with a copy in a separate process and a delay added
 to the link (`benchmarks/replica_latency.py`; one writer, a constant delay, no
@@ -171,6 +172,15 @@ session pauses until it returns or its owner restores it; nothing is promoted
 because a clock ran out. In the model no schedule ended with a session nobody
 could write to once every machine was back.
 
+**If the grant is lost.** Relinquished, grant not received: if its disk is lost
+the session cannot continue. The old host gives the session away in one write
+that also holds the only grant, and hands that grant to the standby in the same
+answer. If the answer never arrives, nobody can write until the old host is back
+and hands the same grant over again. If its disk is gone by then, the session
+can only be started again as a separate one, from the copy. The host's human
+reads this before approving a handoff. How to hand a session over is in
+[state-storage.md](state-storage.md).
+
 **Off, and staying off: automatic promotion.** The three-copy design passed
 the model, and a model is not the proof the plan asks for. It needs three
 independent machines – several agents on one machine count once – a replica
@@ -183,10 +193,8 @@ arrived, with the missing tail said.
 
 **How a write without authority is stopped.** The hub writes from more than
 forty places in ten modules; a check at each would be forgotten at the next.
-So the rule is held by the database. The hub's part of this is built – see
-«Which host may write a session» in [state-storage.md](state-storage.md) –
-though nothing yet moves a file out of `active`; the clients' part, and
-everything that hands a session over, is not.
+So the rule is held by the database (see «Which host may write a session» in
+[state-storage.md](state-storage.md)).
 
 - One row in the session's own file says which term this file belongs to and
   whether it is `active`, `frozen` or `relinquished`, with the one grant a

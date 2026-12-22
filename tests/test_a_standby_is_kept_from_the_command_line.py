@@ -107,7 +107,7 @@ def test_offer_approve_sync_status_remove(world, capsys):
     world.store.add_room("secret", "alice", private=True, creator_id=world.ids["alice"])
     assert world.run("bob", "sync") == 0
     said = _said(capsys)
-    assert _fingerprints(said) == [host_key] and "cannot yet carry on" in said
+    assert _fingerprints(said) == [host_key] and "does not carry on from the copy" in said
     assert (world.profile("bob").dir / "standby" / "replica.db").exists()
     assert world.run("bob") == 0
     said = _said(capsys)
@@ -206,7 +206,7 @@ def test_a_review_that_is_not_what_was_asked_opens_no_window(world, capsys, monk
     monkeypatch.setattr(strong.ApprovalClient, "review", review)
     monkeypatch.setattr(HubClient, "standby", prepare)
     assert world.run("alice", "approve", "bob") == 1
-    assert "nothing was approved" in _said(capsys)
+    assert "no standby was enrolled" in _said(capsys)
     assert world.hello.windows == [] and world.enrolment.standby is None
 
 

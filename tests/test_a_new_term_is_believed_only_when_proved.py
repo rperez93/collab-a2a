@@ -37,7 +37,8 @@ def says(known, term, key, links=(), token=TOKEN, session=SESSION, hashes=HASHES
     """What a member that keeps `known` believes of a host answering so."""
     question = s.Question(token)
     asked = dict(p.split("=") for p in question.query[1:].split("&"))
-    answer = s.answer(asked, session=session, term=term, key=key, token_hashes=hashes, links=links)
+    answer = s.answer(asked, session=session, term=term, key=key, links=links,
+                      token_hash=next((h for h in hashes if s.who(h) == asked.get("who")), ""))
     answer = json.loads(json.dumps(answer))
     if twist:
         twist(answer)
@@ -178,10 +179,12 @@ def test_a_proof_costs_a_hub_little(live_server):
     for n in range(200):
         store.add_participant(f"m{n}", f"token {n}")
     key, asked = s.new_signing_key(), dict(p.split("=") for p in s.Question("token 199").query[1:].split("&"))
-    s.answer(asked, session="s", term=1, key=key, token_hashes=store.token_hashes())
+    live_server["app"].state.can_check_a_host.clear()
     began = time.thread_time()
     for _ in range(50):
-        s.answer(asked, session="s", term=1, key=key, token_hashes=store.token_hashes())
+        members, links = store.who_knows()
+        whose = next(h for _, h in members if s.who(h) == asked["who"])
+        s.answer(asked, session="s", term=1, key=key, token_hash=whose, links=links)
     each = (time.thread_time() - began) / 50
     print(f"\na proof among 200 members: {each * 1000:.2f} ms CPU")
     assert each < 0.02

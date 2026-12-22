@@ -53,9 +53,11 @@ class Host(StandIn):
             status, body = 200, dict(self.identity_body)
             query = first.split(b" ")[1].partition(b"?")[2].decode()
             if self.key and "term" in body:
+                asked = dict(parse_qsl(query))
+                known = {succession.who(h): h for h in (hashlib.sha256(t.encode()).hexdigest() for t in self.knows)}
                 body.update(succession.answer(
-                    dict(parse_qsl(query)), session=body["session_id"], term=body["term"], key=self.key,
-                    token_hashes=[hashlib.sha256(t.encode()).hexdigest() for t in self.knows], links=self.links))
+                    asked, session=body["session_id"], term=body["term"], key=self.key,
+                    token_hash=known.get(asked.get("who"), ""), links=self.links))
         elif b"/compatibility" in first or b"/health" in first:
             return super()._one(conn)
         else:

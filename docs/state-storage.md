@@ -156,10 +156,9 @@ The hub's database (`hub.db`) also holds the session's **timeline**. The timelin
 ## Which host may write a session
 
 `hub.db` holds one row that says which **term** the file belongs to and whether
-it may be written: `active` – every session today – or `frozen`, `relinquished`
-or `standby`, the states a planned handoff to another host will move a file
-through. Nothing moves it yet; the row is there so that the rule it carries is
-in the file before anything depends on it.
+it may be written: `active`, or one of the states a planned handoff moves a file
+through – `frozen` and `relinquished` on the old host, `standby` on the new one.
+Every session is `active` under term 1 until it is first handed over.
 
 The rule is that a file which is not `active` takes no write. It is held twice:
 
@@ -294,7 +293,7 @@ CPU and about 22 MB.
 
 ## A standby's copy
 
-**What works today:** another member's machine can keep an up-to-date copy of a session's file. **What does not exist yet:** any way to make that copy the session. If the host is lost, a standby cannot take over; its copy is only a copy. Nothing copies on a schedule yet either: the copy is brought up to date when somebody runs `collab standby sync`. Each copy makes the host write its whole session file once more, however little changed.
+Another member's machine can keep an up-to-date copy of a session's file, and the host can hand the session over to it (see [Handing the session over](#handing-the-session-over)). If the host is lost without having done that, the standby cannot take over: its copy is then only a copy. Nothing copies on a schedule yet either: the copy is brought up to date when somebody runs `collab standby sync`. Each copy makes the host write its whole session file once more, however little changed.
 
 A session has at most one standby.
 
@@ -329,3 +328,25 @@ A session has at most one standby.
 The host's own signing key is `host-signing.json` beside the database, readable by its owner alone. It is never in the database, so no copy carries it. Do not delete it: members recognise the host by it.
 
 On the host, the enrolment and the last snapshot are in `replica/` in the session's directory. The snapshot needs as much free disk as the session's file.
+
+## Handing the session over
+
+`collab handoff NAME`, on the host's machine, moves the session to its standby. Both machines must be on and reach each other. The standby must hold a copy (`collab standby sync`) and keep its address open (`collab standby serve`).
+
+1. **Check.** The hub asks the standby's address, and checks that its copy lacks no shared file the host still has. Anything missing is said, and nothing has changed.
+2. **Approve.** The host's human approves it with the strong gesture. The window names the members who will need a fresh link: those on an older collab, and those who have been away since the hub started.
+3. **Freeze.** Nothing more is accepted. Approvals not used yet, and the requests waiting for one, are ended; they have to be asked for again at the new host. Used ones stay used.
+4. **Last round.** The standby copies what is still missing.
+5. **Hand over.** The old host gives up the session and hands over one signed grant, in one write.
+6. **Serve.** The standby's machine becomes the host, under the next term. Listeners look for the session again and find it at the address they were told. The old host becomes a member and ends its own hub and tunnel.
+
+**What a crash does:**
+
+| When | What happens |
+|---|---|
+| Before the freeze | Nothing has changed |
+| Frozen, not handed over | The old host holds the session again: after 2 minutes without progress, or when its hub starts. Members are told. Ended approvals stay ended |
+| Handed over, and the grant did not arrive | Nobody can write until the old host is back; it hands over the same grant. If its disk is lost, the session cannot continue |
+| The standby has the grant | It finishes by itself when it is next started, without the old host |
+
+**Afterwards.** The new host has its own link (`collab url` there); links shared before no longer work. The new host's human enrols an approval key of their own before approving anything as the host.

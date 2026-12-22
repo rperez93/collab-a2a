@@ -1696,14 +1696,17 @@ class Store:
             ).fetchone()
         return _to_participant(row) if row else None
 
-    def token_hashes(self) -> list[str]:
-        """Of everybody who may use this session, read WITHOUT the store's lock,
+    def who_knows(self) -> tuple[list[tuple[str, str]], list[dict[str, Any]]]:
+        """((id, token hash) of everybody who may use this session, and the
+        grants that led to its host), read WITHOUT the store's lock,
         on a connection of its own: `/identity` asks, and must not wait behind a
         writer's commit. In WAL mode a reader waits for nobody."""
         from urllib.parse import quote
         db = sqlite3.connect(f"file:{quote(str(self.path))}?mode=ro", uri=True, timeout=1.0)
         try:
-            return [row[0] for row in db.execute("SELECT token_hash FROM participants WHERE revoked=0")]
+            return ([(row[0], row[1]) for row in db.execute(
+                        "SELECT id, token_hash FROM participants WHERE revoked=0")],
+                    [json.loads(row[0]) for row in db.execute("SELECT link FROM succession ORDER BY term")])
         finally:
             db.close()
 

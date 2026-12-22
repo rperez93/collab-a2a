@@ -438,7 +438,7 @@ def main() -> int:
         cfg.record_tunnel(supervisor.own_pid())
         cfg.tunnel_error = ""
     else:
-        cfg.public_url = ""
+        cfg.public_url = cfg.fixed_url if supervisor is None else ""
         cfg.tunnel = "proxy" if getattr(supervisor, 'shared', False) else "none"
         cfg.record_tunnel(0)
         # ngrok's reason, for `collab host` to print — it reads this file.

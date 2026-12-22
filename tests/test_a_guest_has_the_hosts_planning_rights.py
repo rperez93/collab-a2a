@@ -248,6 +248,14 @@ def test_letting_a_machine_keep_a_copy_is_the_hosts_humans():
         assert allowed("standby.enrol", Actor("p_host", is_host=True, human=True), policy)
 
 
+def test_handing_the_session_to_another_machine_is_the_hosts_humans():
+    """Row: hand the session over (4.11) – the host's human gives up hosting it."""
+    for policy in (SHARED, SINGLE):
+        assert not allowed("session.handoff", HOST, policy), "a host token is not a human"
+        assert not allowed("session.handoff", Actor("p_bob", human=True), policy)
+        assert allowed("session.handoff", Actor("p_host", is_host=True, human=True), policy)
+
+
 def test_promoting_a_standby_is_not_available_in_this_build():
     """Row: promote a standby — per 4.11, which is M6."""
     for policy in (SHARED, SINGLE):
@@ -284,6 +292,7 @@ ROW_TESTS = {
     "participant.revoke": "test_revoking_and_rotating_are_the_hosts_humans",
     "invite.rotate": "test_revoking_and_rotating_are_the_hosts_humans",
     "standby.enrol": "test_letting_a_machine_keep_a_copy_is_the_hosts_humans",
+    "session.handoff": "test_handing_the_session_to_another_machine_is_the_hosts_humans",
     "standby.promote": "test_promoting_a_standby_is_not_available_in_this_build",
     "settings.change": "test_nobody_changes_another_users_settings",
 }

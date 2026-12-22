@@ -19,7 +19,9 @@ WHY 503 AND NOT 404, and why `/identity` is refused too. A member takes a 404 on
 An address that is not the session's hub yet must never look like one.
 
 It holds the port and, with a reserved domain, the tunnel that the hub will be
-started on when this machine takes the session over. It renews what it published
+started on when this machine takes the session over – which it does itself
+(`client/takeover.py`), woken by the host or finding out within `POLL` seconds,
+and then gives way to that hub. It renews what it published
 while it runs, and ends by itself once the hub says this machine is no longer
 the standby.
 """
@@ -54,6 +56,12 @@ RENEW = 6 * 3600.0
 RETRY_FIRST, RETRY_MAX = 5.0, 300.0
 TUNNEL_CHECK = 15.0
 
+#: How often it asks whether the session is being handed over, unasked; and the
+#: least time between two such questions. Anybody can wake it: a stranger's
+#: wake costs one question to the hub in `WAKE_GAP` seconds, never more.
+POLL = 60.0
+WAKE_GAP = 2.0
+
 #: Connections at once, and seconds an idle one is kept. Anybody may knock.
 MAX_CONNECTIONS = 32
 IDLE = 5
@@ -76,7 +84,7 @@ async def _answer(send: Any, status: int, doc: dict[str, Any]) -> None:
     await send({"type": "http.response.body", "body": body})
 
 
-def waiting(session: str, key: tuple[str, str]) -> Any:
+def waiting(session: str, key: tuple[str, str], woken: Any = None) -> Any:
     """The ASGI app: no framework, no body read, no state."""
     from .compatibility import advertisement
 
@@ -94,6 +102,8 @@ def waiting(session: str, key: tuple[str, str]) -> Any:
         if scope["method"] == "GET" and scope["path"].endswith(path("")):
             nonce = succession.nonce_in(scope.get("query_string", b""))
             if nonce:
+                if woken is not None and b"wake=1" in scope.get("query_string", b""):
+                    woken()
                 await _answer(send, 200, {"session_id": session, "standby": True, "key": key[1],
                                           "signature": succession.sign(key[0], "standby", {
                                               "session": session, "nonce": nonce})})
@@ -103,16 +113,17 @@ def waiting(session: str, key: tuple[str, str]) -> Any:
     return app
 
 
-def ask(url: str, session: str, key: str, *, deadline: float = 5.0) -> str:
+def ask(url: str, session: str, key: str, *, deadline: float = 5.0, wake: bool = False) -> str:
     """"" when `url` leads to the machine that has `key`; otherwise why not.
 
-    Blocking and bounded (`light_http`): 4 KiB, no redirect, no credential."""
+    Blocking and bounded (`light_http`): 4 KiB, no redirect, no credential.
+    `wake` has it look now whether the session is being handed to it."""
     from types import SimpleNamespace
 
     from .client.light_http import LightError, _get
     nonce = os.urandom(16).hex()
     try:
-        said = _get(SimpleNamespace(url=url, dir=None), path(""), params={"nonce": nonce}, maximum=4096,
+        said = _get(SimpleNamespace(url=url, dir=None), path(""), params={"nonce": nonce, **({"wake": 1} if wake else {})}, maximum=4096,
                     token=None, timeout=deadline, deadline=deadline)
     except LightError as exc:
         return "it does not answer as a standby" if exc.status else "it cannot be reached"
@@ -184,7 +195,41 @@ class Publisher(threading.Thread):
     def __init__(self, session: str, directory: Path, url: str, supervisor: Any, ended: Any) -> None:
         super().__init__(daemon=True, name="standby-route")
         self.session, self.directory, self.url = session, directory, url
-        self.supervisor, self.ended, self.quit = supervisor, ended, threading.Event()
+        self.supervisor, self.ended = supervisor, ended
+        self.stir, self.stopping, self.called = threading.Event(), False, False
+        #: This machine was handed the session: a hub follows this process.
+        self.took = False
+        #: Seconds until it looks again by itself: `POLL`, and from `WAKE_GAP`
+        #: up to it after a failure, because a frozen host is waiting.
+        self.gap, self.said = POLL, ""
+
+    def wake(self) -> None:
+        self.called = True
+        self.stir.set()
+
+    def stop(self) -> None:
+        self.stopping = True
+        self.stir.set()
+
+    def take_over(self) -> None:
+        """Take the session over, if it is being handed here. A failure is said
+        and tried again: the host waits, or has given the grant already."""
+        from .client import takeover
+        from .config import SessionProfile
+        profile = SessionProfile.load(self.session)
+        if profile is None:
+            return
+        try:
+            self.took = takeover.attempt(profile, _read(self.directory / CHOSEN))
+        except Exception as exc:                               # noqa: BLE001
+            self.gap = WAKE_GAP if self.gap >= POLL else min(self.gap * 2, POLL)
+            if str(exc) != self.said:                   # a hub that is away says one thing all night
+                self.said = str(exc)
+                logger.warning("no session was taken over: %s", exc)
+            return
+        self.gap, self.said = POLL, ""
+        if self.took:
+            self.ended("this machine hosts the session now")
 
     def note(self, **said: Any) -> None:
         from .client.exclusive import stamp_for
@@ -217,8 +262,15 @@ class Publisher(threading.Thread):
         return ""
 
     def run(self) -> None:
-        due, retry = 0.0, RETRY_FIRST
-        while not self.quit.is_set():
+        due, retry, looked = 0.0, RETRY_FIRST, 0.0
+        while not self.stopping and not self.took:
+            self.stir.clear()
+            since = time.monotonic() - looked
+            if self.called and since >= WAKE_GAP or since >= self.gap or not looked:
+                self.called, looked = False, time.monotonic()
+                self.take_over()
+                if self.took:
+                    return
             if self.supervisor is not None:
                 try:
                     url, changed = self.supervisor.ensure()
@@ -235,7 +287,8 @@ class Publisher(threading.Thread):
                     due, retry = time.monotonic() + retry, min(retry * 2, RETRY_MAX)
                 else:
                     due, retry = time.monotonic() + RENEW, RETRY_FIRST
-            self.quit.wait(max(0.05, min(TUNNEL_CHECK, due - time.monotonic())))
+            self.stir.wait(max(0.05, min(
+                WAKE_GAP if self.called or self.gap < TUNNEL_CHECK else TUNNEL_CHECK, due - time.monotonic())))
 
 
 def _listen(bind: str, port: int) -> socket.socket:
@@ -277,6 +330,13 @@ def main() -> int:
     logcap.watch(directory / "serve.log")
     capture_logging_into(directory / "serve.log")
     chosen = _read(directory / CHOSEN)
+    from .client import takeover
+    if takeover.pending(directory):
+        # Handed the session, and died before a hub served it. Nothing to wait
+        # for and nobody to ask: the grant is here.
+        takeover.finish(profile)
+        takeover.start(profile)
+        return 0
     try:
         listener = _listen(str(chosen["bind"]), int(chosen["port"]))
     except (KeyError, TypeError, ValueError, OSError) as exc:
@@ -288,7 +348,7 @@ def main() -> int:
         supervisor = TunnelSupervisor(int(chosen["port"]), log_path=str(directory / "tunnel.log"),
                                       domain=str(chosen["domain"]))
     server = uvicorn.Server(uvicorn.Config(
-        waiting(profile.session_id, Keys(directory).signing()), log_level="warning", access_log=False,
+        waiting(profile.session_id, Keys(directory).signing(), lambda: publisher.wake()), log_level="warning", access_log=False,
         log_config=None, limit_concurrency=MAX_CONNECTIONS, timeout_keep_alive=IDLE,
         # A head of 8 KiB, so that a stranger's costs no more than that.
         h11_max_incomplete_event_size=8 * 1024, http="h11", ws="none"))
@@ -316,12 +376,15 @@ def main() -> int:
     finally:
         for sig in (signal.SIGTERM, signal.SIGINT):
             signal.signal(sig, signal.SIG_IGN)
-        publisher.quit.set()
+        publisher.stop()
         publisher.join(timeout=2.0)
         if supervisor is not None:
             supervisor.stop()
         listener.close()
         (directory / RUNNING).unlink(missing_ok=True)
+        if publisher.took:
+            # AFTER THE PORT AND THE TUNNEL ARE FREE: the hub takes both.
+            takeover.start(SessionProfile.load(profile.session_id) or profile)
         logcap.flush()
     return 0
 

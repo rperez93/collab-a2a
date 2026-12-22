@@ -7,8 +7,9 @@
     collab standby serve …         the standby: keep the address it would take the session over at
     collab standby remove          the host or the standby: end it
 
-WHAT IT IS NOT. A copy cannot become the session yet, so nothing here says
-«backup host» or «takes over», and `status` says it in as many words.
+WHAT IT IS NOT. A copy takes over from nobody by itself: the session moves to it
+only when its host hands it over (`collab handoff NAME`). If the host is lost,
+it does not; `status` says it in as many words.
 
 `approve` IS A GESTURE, as `collab mode set` is: the hub opens a strong
 approval on exactly that member, machine and key, and the enrolled key's window
@@ -31,7 +32,8 @@ import time
 from pathlib import Path
 from typing import Any
 
-NOT_YET = ("a copy is only a copy for now: if the host is lost, collab cannot yet carry on from it")
+NOT_YET = ("the session moves here only when its host hands it over (`collab handoff`); if the host is lost, "
+           "collab does not carry on from the copy")
 
 #: What to do next, by the hub's refusal code or the copy's (`ReplicaError`).
 NEXT = {
@@ -112,20 +114,14 @@ def add_parser(sub: Any, add_session_flag: Any, func: Any) -> None:
 
 
 def run(args: Any, profile: Any) -> int:
-    from .cli import _client, dim, fail, ok
-    from .client import approval as strong
-    from .client.hub_client import HubError, OpRefused
-    from .goal_cli import _cleaned, _refuse
-    from .server.replica import ReplicaError
-    ok, fail, dim = _cleaned(ok), _cleaned(fail), _cleaned(dim)
+    from .cli import _client, dim, ok
+    from .goal_cli import _cleaned
+    ok, dim = _cleaned(ok), _cleaned(dim)
     action = getattr(args, "standby_action", None) or "status"
     as_json = bool(getattr(args, "json", False))
     say = (lambda text: None) if as_json else (lambda text: print(dim(f"  {text}")))
 
-    def no(code: str, text: str, next_: str = "") -> int:
-        next_ = next_ or NEXT.get(code, "")
-        return _refuse(f"{text} – {next_}" if next_ else text, as_json, fail, code=code)
-    try:
+    def work() -> int:
         with _client(profile) as hub:
             if action == "sync":
                 done = _sync(profile)
@@ -137,6 +133,29 @@ def run(args: Any, profile: Any) -> int:
                 done = _approve(hub, args.name, profile, say)
             else:
                 done = {"offer": _offer, "remove": _remove}[action](hub, profile)
+        if as_json:
+            print(json.dumps(done))
+        else:
+            _print(action, done, ok, dim)
+        return 0
+    return answered(work, profile, as_json, {})
+
+
+def answered(work: Any, profile: Any, as_json: bool, following: dict[str, str]) -> int:
+    """`work()`, or its refusal in a sentence that says what to do next. Shared
+    with `collab handoff`, whose own next steps come first."""
+    from .cli import fail
+    from .client import approval as strong
+    from .client.hub_client import HubError, OpRefused
+    from .goal_cli import _cleaned, _refuse
+    from .server.replica import ReplicaError
+    fail = _cleaned(fail)
+
+    def no(code: str, text: str, next_: str = "") -> int:
+        next_ = next_ or following.get(code) or NEXT.get(code, "")
+        return _refuse(f"{text} – {next_}" if next_ else text, as_json, fail, code=code)
+    try:
+        return work()
     except _Said as said:
         return no(said.code, str(said))
     except ReplicaError as exc:
@@ -148,20 +167,14 @@ def run(args: Any, profile: Any) -> int:
                       "its owner updates it with `collab update`")
         return no(exc.code, exc.detail or exc.code)
     except strong.ApprovalRefused as exc:
-        return no(exc.code, f"the approval was refused ({exc.code}); no standby was enrolled",
-                  "run `collab standby approve NAME` again")
+        return no(exc.code, f"the approval was refused ({exc.code}); nothing was done with it", "run it again")
     except (strong.Mismatch, strong.Uncertain) as exc:
-        return no("not_approved", str(exc), "`collab standby status` says whether there is a standby now")
+        return no("not_approved", str(exc), "`collab standby status` says where things stand")
     except HubError as exc:
         return no("unreachable", f"no answer from the hub: {exc}")
     except (OSError, ValueError) as exc:
         return no("local_file", f"this machine's own standby files cannot be used ({type(exc).__name__}: {exc})",
                   f"look at {_directory(profile)}")
-    if as_json:
-        print(json.dumps(done))
-    else:
-        _print(action, done, ok, dim)
-    return 0
 
 
 def _directory(profile: Any) -> Path:
@@ -274,8 +287,8 @@ def _sync(profile: Any) -> dict[str, Any]:
             "host_fingerprint": Keys(_directory(profile)).host_fingerprint()}
 
 
-def _approve(hub: Any, name: str, profile: Any, say: Any) -> dict[str, Any]:
-    from .client import approval as strong
+def member(hub: Any, name: str) -> str:
+    """The id of the one member called `name`."""
     names = _names(hub)
     if not names:
         raise _Said("unreachable", "the hub did not say who is in the session; nothing was approved")
@@ -283,8 +296,43 @@ def _approve(hub: Any, name: str, profile: Any, say: Any) -> dict[str, Any]:
     if len(ids) != 1:
         raise _Said("unknown_member", f"no single member called {name!r}; nothing was approved – "
                                       "`collab standby status` lists the machines offered")
+    return ids[0]
+
+
+def _approve(hub: Any, name: str, profile: Any, say: Any) -> dict[str, Any]:
+    from .server.replica import fingerprint
+    who = member(hub, name)
     # `no_approval_surface` comes from here with the hub's own sentence.
-    prepared = hub.standby("prepare", {"participant": ids[0]})
+    prepared = hub.standby("prepare", {"participant": who})
+    asked: dict[str, Any] = {}
+
+    def sound(payload: dict[str, Any]) -> bool:
+        asked.update(payload)
+        return (payload["participant"] == who
+                and payload["standby_fingerprint"] == fingerprint(
+                    payload["standby_key"], payload["standby_signing_key"])
+                and all(type(line) is str for line in payload["the_copy_contains"]))
+
+    def show(payload: dict[str, Any]) -> None:
+        say(f"{name}'s machine would keep a whole copy of this session, readable there:")
+        for line in payload["the_copy_contains"]:
+            say(f"- {line}")
+        say(f"its keys' fingerprint: {payload['standby_fingerprint']}")
+        say("compare it with the one `collab standby offer` printed there; if they differ, decline")
+    request_id, receipt = gesture(hub, prepared, "standby.enrol", sound, show, profile, "no standby was enrolled")
+    done = hub.standby("enrol", {"participant": who, "approval_request_id": request_id, "receipt": receipt})
+    return {**done, "name": name, "fingerprint": asked["standby_fingerprint"],
+            "host_fingerprint": asked["host_fingerprint"]}
+
+
+def gesture(hub: Any, prepared: dict[str, Any], subject: str, sound: Any, show: Any, profile: Any,
+            otherwise: str) -> tuple[str, str]:
+    """(request id, receipt) of a human's approval, in the enrolled key's window.
+
+    `sound(payload)` says whether the reviewed payload is what was asked for;
+    `show(payload)` prints it. FROM THE VERIFIED REVIEW, never from prepare's
+    answer: the terminal then shows what the window shows and the key signs."""
+    from .client import approval as strong
     api = strong.ApprovalClient(hub)
     key, why = strong.usable_key(api.keys())
     if key is None:
@@ -294,17 +342,9 @@ def _approve(hub: Any, name: str, profile: Any, say: Any) -> dict[str, Any]:
         if state in ("missing", "changed"):
             api.report_key(key["credential_id"], observed)
             raise _Said("key_changed", "the local approval key is missing or changed; the hub has been "
-                                       "told, and nothing was approved")
-    reviewed = _verified(api.review(prepared["request_id"]), prepared, ids[0], profile)
-    # FROM THE VERIFIED REVIEW, never from prepare's answer: the terminal then
-    # shows what the window shows and the key signs.
-    asked = reviewed.review["payload"]
-    say(f"{names[ids[0]]}'s machine would keep a whole copy of this session, readable there:")
-    for line in asked["the_copy_contains"]:
-        say(f"- {line}")
-    say(f"its key's fingerprint: {asked['standby_fingerprint']}")
-    say("compare it with the one `collab standby offer` printed there; if they differ, decline")
-    say("the approval window is open: approve or decline it there yourself")
+                                       f"told, and {otherwise}")
+    reviewed = _verified(api.review(prepared["request_id"]), prepared, subject, sound, profile, otherwise)
+    show(reviewed.review["payload"])
     outcome = strong.open_window(
         strong.window_request(reviewed, requester_name=profile.name, credential_id=key["credential_id"]),
         lambda **kw: api.challenge(reviewed.request_id, key["credential_id"], origin=kw.get("origin")),
@@ -312,48 +352,41 @@ def _approve(hub: Any, name: str, profile: Any, say: Any) -> dict[str, Any]:
     choice = outcome.get("choice")
     if choice == "decline":
         api.decline(reviewed.request_id)
-        raise _Said("declined", "declined: no standby was enrolled and nothing is sent")
+        raise _Said("declined", f"declined: {otherwise}")
     if choice != "approve":
-        raise _Said("not_approved", f"not approved ({outcome.get('reason') or choice or 'unknown'}); no "
-                                    "standby was enrolled – run it again when the window can be answered")
+        raise _Said("not_approved", f"not approved ({outcome.get('reason') or choice or 'unknown'}); {otherwise}"
+                                    " – run it again when the window can be answered")
     if outcome.get("credential_id") != key["credential_id"] or outcome.get("method") != key["method"]:
-        raise strong.Mismatch("the approval window returned another credential or method; nothing was sent")
+        raise strong.Mismatch(f"the approval window returned another credential or method; {otherwise}")
     receipt = api.approve(reviewed.request_id, challenge_id=outcome["challenge_id"],
                           credential_id=key["credential_id"], proof=outcome["proof"]).get("receipt")
     if type(receipt) is not str or not 0 < len(receipt) <= 1024:
-        raise strong.Mismatch("the approval returned no receipt; no standby was enrolled")
-    done = hub.standby("enrol", {"participant": ids[0], "approval_request_id": reviewed.request_id,
-                                 "receipt": receipt})
-    return {**done, "name": names[ids[0]], "fingerprint": asked["standby_fingerprint"],
-            "host_fingerprint": asked["host_fingerprint"]}
+        raise strong.Mismatch(f"the approval returned no receipt; {otherwise}")
+    return reviewed.request_id, receipt
 
 
-def _verified(answer: dict[str, Any], prepared: dict[str, Any], participant: str, profile: Any) -> Any:
+def _verified(answer: dict[str, Any], prepared: dict[str, Any], subject: str, right: Any, profile: Any,
+              otherwise: str) -> Any:
     """The hub's review, checked before any window: its digest recomputed and
-    equal to prepare's, this participant asking and answering, and the subject,
-    the member, the session and the fingerprint OF THE KEYS IN IT the ones asked for."""
+    equal to prepare's, this participant asking and answering, the session and
+    the subject the ones meant, and the payload as `right` wants it."""
     from .client import approval as strong
     from .consent_hello import unb64url
-    from .server.replica import fingerprint
     if (answer.get("request_id") != prepared.get("request_id") or answer.get("state") != "pending"
             or answer.get("required_strength") != "strong"):
-        raise strong.Mismatch("the hub's review is not of this request; nothing was approved")
+        raise strong.Mismatch(f"the hub's review is not of this request; {otherwise}")
     try:
         canonical = unb64url(answer.get("canonical_review"), limit=strong.MAX_REVIEW)
         review = json.loads(canonical.decode("utf-8"))
         digest, payload, me = hashlib.sha256(canonical).hexdigest(), review["payload"], profile.participant_id
         sound = (digest == answer.get("digest") == prepared.get("approval_digest")
-                 and review == answer.get("review") and review["subject"] == "standby.enrol"
+                 and review == answer.get("review") and review["subject"] == subject
                  and review["session_id"] == payload["session"] == profile.session_id
-                 and review["requester_id"] == review["target_id"] == me
-                 and payload["participant"] == participant
-                 and payload["standby_fingerprint"] == fingerprint(
-                     payload["standby_key"], payload["standby_signing_key"])
-                 and all(type(line) is str for line in payload["the_copy_contains"]))
+                 and review["requester_id"] == review["target_id"] == me and right(payload))
     except (KeyError, TypeError, ValueError, RecursionError):
         sound = False
     if not sound:
-        raise strong.Mismatch("the hub's review is not this member's machine and key; nothing was approved")
+        raise strong.Mismatch(f"the hub's review is not what was asked for; {otherwise}")
     expires = prepared.get("expires_at")
     return strong.Reviewed(request_id=answer["request_id"], digest=digest, canonical=canonical, review=review,
                            expires_at=expires if type(expires) is int else None)
@@ -418,4 +451,4 @@ def _print_status(done: dict[str, Any], ok: Any, also: Any) -> None:
              + f" ({here['copy']})")
 
 
-__all__ = ["add_parser", "run"]
+__all__ = ["add_parser", "answered", "gesture", "member", "run"]

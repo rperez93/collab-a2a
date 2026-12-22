@@ -149,6 +149,10 @@ class HubConfig:
     pid_stamp: str = ""
     tunnel_stamp: str = ""
     working_path: str = ""
+    #: An address its owner leads to this hub by means of their own – a reverse
+    #: proxy, say – and that members were told (`collab standby serve`). The
+    #: hub publishes it when it runs no tunnel. An older collab ignores the key.
+    fixed_url: str = ""
     #: Optional pinned-certificate entrance; HTTP/tunnel routes remain usable
     #: when local TLS setup is unavailable. Written only by the serving hub.
     secure_port: int = 0

@@ -188,9 +188,9 @@ class Enrolment:
             self._save()
             return was
 
-    def holds(self, snapshot: str, seq: int, missing: int, now: float) -> None:
+    def holds(self, snapshot: str, seq: int, missing: int, lost: int, now: float) -> None:
         with self._lock:
-            self._doc["held"] = {"snapshot": snapshot, "seq": seq, "missing": missing, "at": now}
+            self._doc["held"] = {"snapshot": snapshot, "seq": seq, "missing": missing, "lost": lost, "at": now}
             self._save()
 
 
@@ -289,6 +289,8 @@ def install(app, hub, store, session_id: str, require) -> None:
     # Whoever runs the server can take a connection away (`hub_main`); without it
     # one that stalled is left to its peer, and still counts for nothing here.
     sending = Sending(lambda client: getattr(app.state, "drop_connection", lambda c: None)(client))
+    app.state.replica_touched = 0.0
+    app.state.replica_standby_of = lambda user: standby_of(user)
 
     def forget() -> None:
         held, current["snapshot"] = current["snapshot"], None
@@ -546,6 +548,8 @@ def install(app, hub, store, session_id: str, require) -> None:
     def serving(request: Request, user) -> Snapshot:
         standby_of(user)
         snapshot = current["snapshot"]
+        #: A handoff waits as long as its last round moves (`handoff.py`).
+        app.state.replica_touched = time.monotonic()
         if snapshot is None or snapshot.id != request.query_params.get("snapshot"):
             raise Refused(409, "snapshot_moved", "that snapshot is no longer served; ask for a new list")
         return snapshot
@@ -595,7 +599,8 @@ def install(app, hub, store, session_id: str, require) -> None:
         limited(fetches, user)
         snapshot = await asyncio.to_thread(serving, request, user)
         missing = number(request.query_params.get("missing"))
-        await asyncio.to_thread(enrolment.holds, snapshot.id, snapshot.manifest["seq"], missing, time.time())
+        await asyncio.to_thread(enrolment.holds, snapshot.id, snapshot.manifest["seq"], missing,
+                                snapshot.lost, time.time())
         return {"state": "noted"}
 
 

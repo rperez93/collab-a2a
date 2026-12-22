@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+import json
 import sqlite3
 import time
 from pathlib import Path
@@ -208,6 +209,7 @@ def test_a_relinquished_file_stays_relinquished_and_guards_its_own_row(session, 
     store.move_authority("freeze", "handoff")
     assert store.move_authority("freeze", "again")["reason"] == "handoff"   # a retried first step
     held = store.move_authority("relinquish", "machine-b")
+    assert held["grant"] == ""
     assert (held["state"], held["term"], held["grant_term"], held["grant_target"]) == \
         ("relinquished", 1, 2, "machine-b")
     for step, args in (("thaw", ()), ("freeze", ("x",)), ("relinquish", ("machine-c",)), ("adopt", (9,))):
@@ -230,6 +232,60 @@ def test_a_relinquished_file_stays_relinquished_and_guards_its_own_row(session, 
         assert answer.status_code == 503 and "Retry-After" not in answer.headers
         assert answer.json()["authority"] == "relinquished" and answer.json()["grant_term"] == 2
         assert client.get(f"{EXT_PREFIX}/identity").json()["term"] == 1
+
+
+def test_the_whole_grant_is_kept_in_the_same_write_and_its_length_is_bounded(session, tmp_path):
+    """Signed again after a crash it would be a second grant; kept apart from the
+    state, one could exist without the other."""
+    store = session["store"]
+    store.move_authority("freeze", "handoff")
+    with pytest.raises(authority.WrongState):
+        store.move_authority("relinquish", "key", None, "x" * (authority.MAX_GRANT + 1))
+    assert store.authority()["state"] == "frozen" and store.authority()["grant"] == ""
+    grant = json.dumps({"grant": {"term": 2}, "signature": "s"})
+    held = store.move_authority("relinquish", "key", None, grant)
+    assert (held["state"], held["grant"]) == ("relinquished", grant)
+    store.close()
+    again = Store(tmp_path / "hub.db")
+    assert again.authority() == held
+    again.close()
+
+
+def test_a_file_from_before_grants_were_kept_opens_and_can_be_handed_over(tmp_path):
+    path = tmp_path / "older.db"
+    Store(path).close()
+    db = sqlite3.connect(path)
+    for (name,) in db.execute("SELECT name FROM sqlite_master WHERE type='trigger' AND tbl_name='authority'").fetchall():
+        db.execute(f'DROP TRIGGER "{name}"')
+    db.execute("ALTER TABLE authority DROP COLUMN grant_json")
+    db.execute("DROP TABLE succession")
+    db.commit()
+    assert authority.read(db)["state"] == "active", "read by something that must not change it"
+    db.close()
+    store = Store(path)
+    assert authority.unfenced(store._db) == []
+    store.move_authority("freeze", "handoff")
+    assert store.move_authority("relinquish", "key", None, "{}")["grant"] == "{}"
+    store.close()
+
+
+def test_what_is_voided_and_the_freeze_are_one_transaction(tmp_path):
+    store = Store(tmp_path / "void.db")
+    store.add_participant("alice", "tok", is_host=True)
+
+    def voided(db):
+        db.execute("UPDATE participants SET last_seen=-1")
+    with store._lock:
+        store._db.execute("BEGIN IMMEDIATE")
+        held = authority.void_and_freeze(store._db, "handoff", voided)
+        assert held["state"] == "frozen"
+        store._db.rollback()
+    assert store.authority()["state"] == "active"
+    assert store._db.execute("SELECT last_seen FROM participants").fetchone()[0] != -1, "neither, or both"
+    store.move_authority("freeze", "handoff")
+    with store._lock, pytest.raises(authority.WrongState):
+        authority.void_and_freeze(store._db, "again", lambda db: pytest.fail("voided"))
+    store.close()
 
 
 def test_a_term_never_falls_and_a_copy_takes_only_a_later_one(tmp_path):
@@ -334,14 +390,16 @@ def _goal_and_an_expired_file(session, client, host) -> tuple[str, str]:
     return goal, file_id
 
 
-def test_a_frozen_host_serves_reads_it_never_served_while_active(session, client, monkeypatch):
+@pytest.mark.parametrize("state", ["frozen", "relinquished", "standby"])
+def test_a_host_that_may_not_write_serves_reads_it_never_served_while_active(session, client, monkeypatch, state):
     """Review R7H-6. The case above reads every path while the host is active
     first – which brings the timeline up to date and sweeps expired files, so
     it never met the two reads that WRITE: a goal, the timeline and a summary
     answered 503 when the timeline was behind; and listing files unlinked an
     expired file's bytes, was refused the row, answered 503, and left a record
     saying `available` for bytes that were gone. Here nothing is read before
-    the freeze."""
+    the freeze. All three states, since H6.3 a session is really in them: a
+    relinquished host goes on answering until its successor serves."""
     from collab.server import policy
     monkeypatch.setattr(policy, "INTAKE_REQUIRED_FOR_COMMITTED_GOALS", False)
     host = _seed(session, client)
@@ -350,7 +408,13 @@ def test_a_frozen_host_serves_reads_it_never_served_while_active(session, client
     store = session["store"]
     blob = Path(store.path).parent / "files" / file_id
     assert blob.exists()
-    store.move_authority("freeze", "handoff")
+    if state == "standby":
+        store._db.execute("UPDATE authority SET state='standby'")
+        store._db.commit()
+    else:
+        store.move_authority("freeze", "handoff")
+        if state == "relinquished":
+            store.move_authority("relinquish", "key", None, "{}")
     before = _contents(store)
     paths = sorted({route.path for route in session["app"].routes
                     if "GET" in (getattr(route, "methods", None) or set())

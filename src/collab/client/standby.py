@@ -466,6 +466,17 @@ class Keys:
         doc = self._read()
         return fingerprint(doc["host"], doc["host_signing"]) if doc.get("host") else ""
 
+    def host_signing(self) -> str:
+        return self._read().get("host_signing") or ""
+
+    def forget_host(self) -> None:
+        """This machine hosts the session itself now. A host it is enrolled with
+        later is another one, with keys of its own."""
+        doc = self._read()
+        if doc.pop("host", None) or doc.pop("host_signing", None):
+            doc.pop("host_signing", None)
+            succession.write_private(self.path, doc)
+
     def hosts(self, said: Any, signing: Any, signature: Any = "", session: str = "") -> str:
         """The host's sealing key, once it is shown to be the known host's."""
         doc = self._read()
@@ -522,6 +533,13 @@ def keep_up(profile: Any, *, seconds: float = 600.0,
     `collab standby sync` is `one_round`, which waits for none of this."""
     directory = Path(profile.dir) / "standby"
     if not (directory / "key.json").exists():
+        return None
+    if (directory / "grant.json").exists():
+        # It was handed the session and died before serving it: whoever comes
+        # by next starts the process that finishes that (`takeover.py`).
+        from .. import standby_main
+        if not standby_main.running(directory):
+            standby_main.spawn(profile)
         return None
     copy = Replica(directory, profile.session_id)
     state, age = copy.state(), None

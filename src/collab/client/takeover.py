@@ -1,0 +1,237 @@
+"""Taking a session over from its host (H6.3) – the standby's half. `server/handoff.py` is the other.
+
+Run by the standby's waiting process (`collab.standby_main`), which holds the
+address the session will be served at; and again by whatever starts next, if
+that process died on the way.
+
+WHAT MAKES A CRASH HARMLESS. Until the grant is on this disk nothing here has
+changed, and asking for it again gives the same one. From then on `grant.json`
+is the to-do list: every step below looks at what is there, does only what is
+missing, and the file goes last. Two rules hold between the steps:
+
+* THE COPY BECOMES THE SESSION IN ONE TRANSACTION, still under its own name: the
+  next term, this member as its host, the grant among the session's own, a new
+  invite, and the line that tells everybody. A file that is half that is never
+  seen by anybody.
+* ONLY THEN DOES IT GET THE NAME A HUB OPENS, and never over a file that says it
+  still holds a session.
+
+WHAT IS CHECKED. The grant must follow, by its signature, from the host this
+machine enrolled with; name this machine's key; and name the very snapshot held
+here. One that does not is not kept.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sqlite3
+import time
+from pathlib import Path
+from typing import Any
+
+from .. import succession
+from ..protocol import DEFAULT_ROOM, EXT_PREFIX, KIND_SYSTEM, Envelope
+from ..server import authority
+from ..server.replica import ReplicaError
+from . import standby
+
+#: The grant, from its arrival until the hub it is for has been started.
+PENDING = "grant.json"
+
+
+def pending(directory: Path) -> dict[str, Any]:
+    try:
+        doc = json.loads((Path(directory) / PENDING).read_text())
+        return doc if isinstance(doc, dict) and isinstance(doc.get("link"), dict) else {}
+    except FileNotFoundError:
+        return {}
+    except ValueError as exc:
+        # It was written whole and synced: this is a damaged disk, and carrying
+        # on as if there were no grant would leave the session with no host.
+        raise ReplicaError("damaged", f"{Path(directory) / PENDING} cannot be read ({exc})") from None
+
+
+def _ask(profile: Any, path: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+    from .light_http import LightError, get_json
+    try:
+        said = get_json(profile, f"{EXT_PREFIX}{path}", params=params, maximum=64 * 1024, timeout=15.0, deadline=30.0)
+    except LightError as exc:
+        raise ReplicaError("unreachable", str(exc)[:300]) from None
+    return said if isinstance(said, dict) else {}
+
+
+def attempt(profile: Any, chosen: dict[str, Any], *, seconds: float = 600.0) -> bool:
+    """Take the session over if its host is handing it to this machine. True
+    when a hub should be started here (`start`); False when nothing is under way."""
+    directory = Path(profile.dir) / "standby"
+    if not pending(directory):
+        said = _ask(profile, "/handoff")
+        if (said.get("state") not in (authority.FROZEN, authority.RELINQUISHED)
+                or said.get("participant") != profile.participant_id):
+            return False
+        copy = standby.Replica(directory, profile.session_id)
+        state = copy.state()
+        if state.authority != authority.FROZEN:
+            # THE LAST ROUND. Once relinquished the host has nothing newer than
+            # the frozen snapshot, and the grant names the one it was given for.
+            state = standby.one_round(profile, seconds=seconds).state
+        if state.authority != authority.FROZEN:
+            raise ReplicaError("not_the_last_round", "the copy is not of the frozen session yet")
+        keys, holds = standby.Keys(directory), {"session": profile.session_id, "snapshot": state.snapshot,
+                                                "missing": len(state.missing)}
+        link = _ask(profile, "/handoff/finish", {
+            "snapshot": state.snapshot, "missing": len(state.missing),
+            "signature": succession.sign(keys.signing()[0], "holds", holds)}).get("link")
+        _check(link, profile, state, keys)
+        from ..server.auth import new_secret
+        succession.write_private(directory / PENDING, {
+            "link": link, "invite": new_secret(), "serve": {
+                k: chosen.get(k) or "" for k in ("domain", "url", "bind", "port")}})
+    finish(profile)
+    return True
+
+
+def _check(link: Any, profile: Any, state: standby.State, keys: standby.Keys) -> None:
+    known = succession.Term(state.term, keys.host_signing())
+    reached = succession.follow(profile.session_id, known, [link])
+    grant = link["grant"] if reached > known else {}
+    if (int(reached), getattr(reached, "key", "")) != (state.term + 1, keys.signing()[1]) \
+            or grant.get("participant") != profile.participant_id or grant.get("snapshot") != state.snapshot:
+        raise ReplicaError("bad_grant", "the host's answer does not hand this session, as copied here, to "
+                                        "this machine")
+
+
+def _term_of(path: Path) -> tuple[str, int]:
+    from ..server.host_role import file_state
+    held = file_state(path)
+    return held.get("state", ""), int(held.get("term") or 0)
+
+
+def finish(profile: Any) -> None:
+    """From a grant on this disk to a session ready to be served. Any part of it
+    may have been done already."""
+    home, directory = Path(profile.dir), Path(profile.dir) / "standby"
+    doc = pending(directory)
+    grant = doc["link"]["grant"]
+    term, copy, live = int(grant["term"]), directory / standby.NAME, home / "hub.db"
+    if copy.exists():
+        if _term_of(copy)[0] == authority.STANDBY:
+            _adopt(copy, doc, profile)
+        if _term_of(copy) != (authority.ACTIVE, term):
+            raise ReplicaError("bad_copy", "the copy did not become the session")
+        # BEFORE THE FILE IS WHERE A HUB LOOKS: a hub on it without this key
+        # would make another, which no member could follow the grant to.
+        private, public = standby.Keys(directory).signing()
+        succession.write_private(home / succession.FILE, {"private": private, "public": public})
+        _move_files(directory / "files", home / "files")
+        state, held = _term_of(live)
+        if live.exists() and (state not in (authority.RELINQUISHED, authority.STANDBY) or held >= term):
+            raise ReplicaError("live_file", f"{live} still holds a session; it was not replaced")
+        for name in ("hub.db-wal", "hub.db-shm"):       # of the file about to go
+            (home / name).unlink(missing_ok=True)
+        os.replace(copy, live)
+        _sync(home)
+    elif _term_of(live) != (authority.ACTIVE, term):
+        raise ReplicaError("bad_copy", "neither the copy nor the session it was to become is here")
+    # An enrolment from when this machine hosted the session before, and what
+    # this one knew of its own host: neither is true any more.
+    (home / "replica" / "standby.json").unlink(missing_ok=True)
+    (directory / "replica.json").unlink(missing_ok=True)
+    standby.Keys(directory).forget_host()
+    _settle(profile, doc)
+
+
+def _sync(directory: Path) -> None:
+    fd = os.open(directory, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def _move_files(source: Path, target: Path) -> None:
+    target.mkdir(mode=0o700, exist_ok=True)
+    if source.is_dir():
+        for path in source.iterdir():
+            if not path.name.endswith(authority.RECEIVING):
+                os.replace(path, target / path.name)
+        _sync(target)
+
+
+def _adopt(copy: Path, doc: dict[str, Any], profile: Any) -> None:
+    from ..server.session import INVITE_MAX_USES, INVITE_TTL
+    from ..server.store import token_hash
+    grant, now = doc["link"]["grant"], time.time()
+    db = sqlite3.connect(copy, isolation_level=None)
+    try:
+        db.execute("PRAGMA synchronous=FULL")
+        db.execute("BEGIN IMMEDIATE")
+        authority.adopt(db, int(grant["term"]), now)
+        db.execute("INSERT OR REPLACE INTO succession (term, link) VALUES (?,?)",
+                   (int(grant["term"]), json.dumps(doc["link"])))
+        name = db.execute("SELECT name FROM participants WHERE id=? AND revoked=0",
+                          (profile.participant_id,)).fetchone()
+        if name is None:
+            raise ReplicaError("bad_copy", "this machine's member is not in the session it was handed")
+        # ONE HOST. The one before is a member from here, with the token it had.
+        db.execute("UPDATE participants SET is_host = (id = ?)", (profile.participant_id,))
+        # NO LINK SHARED BEFORE OPENS THIS HOST: they lead to the old address.
+        db.execute("DELETE FROM invites")
+        db.execute("INSERT INTO invites (code_hash, created_at, expires_at, max_uses, uses) VALUES (?,?,?,?,0)",
+                   (token_hash(doc["invite"]), now, now + INVITE_TTL, INVITE_MAX_USES))
+        env = Envelope(kind=KIND_SYSTEM, sender="collab", room=DEFAULT_ROOM,
+                       text=f"{name[0]}'s machine hosts this session now",
+                       body={"event": "handoff-done", "participant": profile.participant_id,
+                             "term": int(grant["term"])})
+        env.seq = int(db.execute("INSERT INTO events (kind, room, sender, ts, payload) VALUES (?,?,?,?,'')",
+                                 (env.kind, env.room, env.sender, env.ts)).lastrowid)
+        db.execute("UPDATE events SET payload=? WHERE seq=?", (json.dumps(env.to_dict()), env.seq))
+        db.execute("COMMIT")
+        # All of it in the one file that is about to be renamed.
+        db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    except authority.WrongState as exc:
+        raise ReplicaError(exc.code, exc.detail) from None
+    except sqlite3.Error as exc:
+        raise ReplicaError("bad_copy", f"the copy could not become the session: {exc}") from None
+    finally:
+        db.close()                      # an open transaction is rolled back by it
+
+
+def _settle(profile: Any, doc: dict[str, Any]) -> None:
+    """The records a host has: `hub.json`, and a profile that says so."""
+    from ..server.session import HubConfig
+    from ..server.tunnel import free_port
+    serve = doc["serve"]
+    cfg = HubConfig.load(profile.session_id, profile.home)
+    if cfg is None or cfg.invite != doc["invite"]:
+        cfg = HubConfig(
+            session_id=profile.session_id, host_name=profile.name, home=str(profile.home),
+            port=int(serve.get("port") or 0) or free_port(), bind=str(serve.get("bind") or "127.0.0.1"),
+            invite=doc["invite"], host_token=profile.token, working_path=getattr(profile, "working_path", "") or "",
+            # THE ADDRESS MEMBERS WERE TOLD, by the means it was served by.
+            domain=str(serve.get("domain") or ""), domain_from="flag" if serve.get("domain") else "",
+            tunnel_mode="own" if serve.get("domain") else "", no_tunnel=not serve.get("domain"),
+            fixed_url=str(serve.get("url") or ""))
+        cfg.save()
+    profile.is_host, profile.url, profile.host_name = True, cfg.local_url, profile.name
+    profile.save(make_current=False)
+
+
+def start(profile: Any) -> int:
+    """Start the hub this machine now hosts, unless one runs. Its pid, or 0."""
+    from ..server.session import HubConfig, lock_holder, spawn_hub
+    from .daemon_files import DaemonPaths
+    cfg = HubConfig.load(profile.session_id, profile.home)
+    if cfg is None:
+        return 0
+    if (running := lock_holder(cfg)) is None:
+        pid = spawn_hub(cfg, {**os.environ, "COLLAB_HOME": cfg.home}, DaemonPaths(cfg.dir).root / "hub.log")
+    else:
+        pid = running.pid
+    if pid:
+        (Path(profile.dir) / "standby" / PENDING).unlink(missing_ok=True)
+    return pid
+
+
+__all__ = ["PENDING", "attempt", "finish", "pending", "start"]

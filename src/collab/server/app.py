@@ -410,6 +410,8 @@ def create_app(
     from .replica_routes import install as install_replica_routes
     app.state.public_url = live_url
     install_replica_routes(app, hub, store, session_id, _require)
+    from .handoff import install as install_handoff
+    install_handoff(app, hub, store, session_id, _require)
     from .approval_alarms import install as install_approval_alarms
     app.state.approval_alarm_wake = install_approval_alarms(app, hub, app.state.approvals)
 
@@ -2206,11 +2208,21 @@ def create_app(
                 logger.warning("this hub could not prove itself to a member: %s", exc)
         return said
 
+    #: participant id -> when it last asked for this host's proof. Ids of
+    #: members only, so no longer than the roster.
+    app.state.can_check_a_host = {}
+
     def _proof(asked: dict[str, str], term: int) -> dict[str, Any]:
         from .. import succession
+        members, links = store.who_knows()
+        whose = next(((pid, h) for pid, h in members if succession.who(h) == asked.get("who")), None)
+        if whose:
+            # This member can check a host, and has this one's key from here on:
+            # a handoff names those that have not shown it (`handoff.py`).
+            app.state.can_check_a_host[whose[0]] = time.time()
         return succession.answer(asked, session=session_id, term=term,
                                  key=succession.host_key(Path(store.path).parent),
-                                 token_hashes=store.token_hashes() if "who" in asked else ())
+                                 token_hash=whose[1] if whose else "", links=links)
 
     from .route_probe import Watcher
     app.state.route_check = Watcher()

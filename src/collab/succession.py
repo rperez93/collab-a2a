@@ -138,8 +138,9 @@ def _first(token_hash: str, asked: dict[str, Any]) -> str:
 
 
 def answer(asked: Any, *, session: str, term: int, key: tuple[str, str],
-           token_hashes: Iterable[str] = (), links: Iterable[dict[str, Any]] = ()) -> dict[str, Any]:
-    """What `/identity` adds for a member that sent a `nonce`; {} for anybody else."""
+           token_hash: str = "", links: Iterable[dict[str, Any]] = ()) -> dict[str, Any]:
+    """What `/identity` adds for a member that sent a `nonce`; {} for anybody else.
+    `token_hash` is that of the member whose `who` was sent, "" for nobody's."""
     nonce, whose = asked.get("nonce"), asked.get("who")
     if type(nonce) is not str or not _NONCE.fullmatch(nonce):
         return {}
@@ -148,8 +149,7 @@ def answer(asked: Any, *, session: str, term: int, key: tuple[str, str],
     if type(whose) is str and len(whose) == 64:
         # SOMETHING IS ALWAYS ANSWERED, and for an unknown token it is noise:
         # a refusal would tell a stranger which digests are members.
-        found = next((h for h in token_hashes if hmac.compare_digest(who(h).encode(), whose.encode())), None)
-        out["first"] = _first(found or os.urandom(32).hex(), said)
+        out["first"] = _first(token_hash or os.urandom(32).hex(), said)
     return out
 
 
