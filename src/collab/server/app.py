@@ -2220,6 +2220,8 @@ def create_app(
         return {
             "status": "ok",
             "session_id": session_id,
+            # Whether this host still holds it (`authority.py`).
+            "authority": store.authority()["state"],
             "host": host_name,
             "url": live_url(),
             "tunnel_restarts": getattr(supervisor, "restarts", 0),

@@ -1,0 +1,184 @@
+"""Whether this machine may still host its session, asked before it publishes anything (H6.6).
+
+A machine that hosted a session keeps everything it needs to host it again: the
+database, `hub.json`, the tunnel's domain. After a handoff that is a second hub
+waiting to happen – a daemon revives it, a person runs `collab host --resume`,
+the laptop is opened a week later. Two things say it may not:
+
+* THE FILE, whose `authority` row says `relinquished`. It cannot be written,
+  and it still holds the one grant, which the new host may not have received:
+  such a hub is started, so that the grant can be fetched, and ends as soon as
+  the new host has shown that it has it.
+* THE NEW HOST ITSELF. A disk put back from a backup made before the handoff
+  says `active` in good faith. So a host that has had a standby asks at the
+  address that standby published whether the session is served there under a
+  later term – proved, as any member would have it proved. Costs at most
+  `ASK` seconds, and only a session with a standby pays it. A backup that has
+  lost that address too is not caught here; members still refuse it.
+
+NOT REACHED IS NOT «GO ON HOSTING ELSEWHERE» AND NOT «STOP»: a file that says
+`active` goes on, because the commonest reason for silence is a standby that
+is switched off.
+
+A FROZEN FILE WITH NO HUB RUNNING is a handoff that died before its last step.
+The grant and `relinquished` are one write, so a frozen file has granted
+nothing, and nobody else can have the session: it is thawed, and members are
+told.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import json
+import logging
+import sqlite3
+import threading
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+from urllib.parse import quote
+
+from . import authority
+from .session import HubConfig, InviteBusy, ResumeBusy, update_fields
+
+logger = logging.getLogger("collab.hub")
+
+#: Seconds to ask the standby's address for.
+ASK = 5.0
+
+#: How often a relinquished hub asks whether its successor serves.
+WATCH = 10.0
+
+
+class HandedOver(InviteBusy, ResumeBusy):
+    """This machine no longer hosts the session. Of both classes the commands
+    that resume and rotate already answer with their own words and exit 1."""
+
+
+@dataclass(frozen=True)
+class Role:
+    state: str                  # the file's own word, or "" if it cannot be read
+    successor: str = ""         # where the session is served under a later, proved term
+    term: int = 0               # that term
+
+    @property
+    def over(self) -> bool:
+        return bool(self.successor) or self.state == authority.STANDBY
+
+    @property
+    def said(self) -> str:
+        if self.successor:
+            return (f"this session was handed to another host and is served at {self.successor}; nothing "
+                    "was started here – this machine is a member of it now (`collab status`)")
+        return ("this is a copy of a session another machine hosts; it is not started as the session "
+                "(`collab standby status`)")
+
+
+def file_state(path: Path) -> dict[str, Any]:
+    """The file's `authority` row, read without writing to it: opening a `Store`
+    would run its start-up writes first. {} when there is none to read."""
+    if not Path(path).exists():
+        return {}
+    try:
+        with contextlib.closing(sqlite3.connect(f"file:{quote(str(path))}?mode=ro", uri=True, timeout=5)) as db:
+            return authority.read(db)
+    except sqlite3.Error:
+        return {}               # from before the row, or damaged: the hub's own start says which
+
+
+def successor(cfg: HubConfig, term: int) -> tuple[str, int]:
+    """(address, term) of a host that PROVES it was handed this session, or ("", 0)."""
+    from .. import routes, succession
+    from .replica_routes import Enrolment
+    where = Enrolment(cfg.dir / "replica").last_route()
+    if not where or not (cfg.dir / succession.FILE).exists():
+        return "", 0
+    try:
+        known = succession.Term(term, succession.host_key(cfg.dir)[1])
+    except OSError:
+        return "", 0
+    proved = routes.proved_at(where, cfg.session_id, known, timeout=ASK)
+    return (where, int(proved)) if proved is not None and proved > term else ("", 0)
+
+
+def look(cfg: HubConfig) -> Role:
+    """What this machine is to the session now. Writes nothing."""
+    held = file_state(cfg.db_path)
+    state = held.get("state", "")
+    if state == authority.STANDBY:
+        return Role(state)
+    return Role(state, *successor(cfg, int(held.get("term") or 1)))
+
+
+def settle(cfg: HubConfig) -> Role:
+    """`look`, and an abandoned handoff ended. Only while no hub runs on the file."""
+    role = look(cfg)
+    if role.over or role.state != authority.FROZEN:
+        return role
+    from ..protocol import DEFAULT_ROOM, KIND_SYSTEM, Envelope
+    from .store import Store
+    store = Store(cfg.db_path)
+    try:
+        try:
+            store.move_authority("thaw")
+        except authority.WrongState:
+            return look(cfg)            # it moved between the two reads
+        store.append(Envelope(
+            kind=KIND_SYSTEM, sender="collab", room=DEFAULT_ROOM,
+            text="the handoff of this session was not finished; its host holds it again, and approvals "
+                 "asked for before it have to be asked for again",
+            body={"event": "handoff-abandoned"}))
+    finally:
+        store.close()
+    logger.warning("a handoff of this session was left unfinished; it is hosted here again")
+    return Role(authority.ACTIVE)
+
+
+def retire(cfg: HubConfig, role: Role) -> None:
+    """This machine is a member from here: its own records say so, so that
+    nothing revives a hub and the profile dials the new host."""
+    update_fields(cfg.dir, stopped={"at": time.time(), "why": "handed_over"}, public_url="", tunnel="none")
+    if not role.successor:
+        return
+    path = cfg.dir / "profile.json"
+    from ..atomic import discard, scratch
+    temporary = scratch(path)
+    try:
+        doc = json.loads(path.read_text())
+        doc.update(is_host=False, url=role.successor)
+        temporary.write_text(json.dumps(doc, indent=2) + "\n")
+        temporary.chmod(0o600)
+        temporary.replace(path)
+    except (OSError, ValueError, AttributeError) as exc:
+        logger.warning("the profile still says this machine hosts the session: %s", type(exc).__name__)
+    finally:
+        discard(temporary)
+
+
+class Watch(threading.Thread):
+    """While the file is relinquished: ask whether the new host serves, and end
+    this hub – and with it the tunnel – once it does. Costs one row's read each
+    `WATCH` seconds on a host that never hands over."""
+
+    def __init__(self, cfg: HubConfig, store: Any, end: Any) -> None:
+        super().__init__(daemon=True, name="handed-over")
+        self.cfg, self.store, self.end, self.quit = cfg, store, end, threading.Event()
+
+    def run(self) -> None:
+        while not self.quit.wait(WATCH):
+            try:
+                held = self.store.authority()
+                if held["state"] != authority.RELINQUISHED:
+                    continue
+                role = Role(held["state"], *successor(self.cfg, held["term"]))
+                if role.successor:
+                    logger.warning("%s", role.said)
+                    retire(self.cfg, role)
+                    self.end()
+                    return
+            except Exception as exc:                          # noqa: BLE001 – it asks again
+                logger.warning("could not ask for the session's new host: %s", type(exc).__name__)
+
+
+__all__ = ["HandedOver", "Role", "Watch", "file_state", "look", "retire", "settle", "successor"]

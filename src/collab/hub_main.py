@@ -316,6 +316,17 @@ def main() -> int:
         hub_lock.note(exclusive.stamp_for().encode())
         _STARTING["lock_held"] = True
 
+    # MAY THIS MACHINE STILL HOST THE SESSION? (H6.6) Asked here, under the lock
+    # and before a port, a tunnel or a registry record: every way a hub is
+    # started comes through this line – a resume, a daemon reviving it, a
+    # person – and a second hub for a session that moved is stopped at it.
+    from .server import host_role
+    role = host_role.settle(cfg)
+    if role.over:
+        logger.warning("%s", role.said)
+        host_role.retire(cfg, role)
+        return 0
+
     # THE INVITE hub.json NAMES MUST BE ONE THE DATABASE KNOWS. A rotation that
     # died between its database commit and its hub.json write left a link that
     # opens nothing, and a hub the daemon revives never rotates — so without
@@ -464,6 +475,13 @@ def main() -> int:
         from .server.session import update_fields
         update_fields(cfg.dir, ready_pid=os.getpid())
 
+    def handed_over() -> None:
+        global _STOP_WHY
+        _STOP_WHY = "handed_over"
+        os.kill(os.getpid(), signal.SIGTERM)    # as `_follow_the_agent` does, and why
+
+    moved = host_role.Watch(cfg, store, handed_over)
+    moved.start()
     registry = RegistryHeartbeat(cfg)
     registry.start()
     crashed = True                      # until the server returns normally
@@ -526,6 +544,7 @@ def main() -> int:
                 signal.signal(sig, signal.SIG_IGN)
         if not crashed:
             _record_stop(cfg, _STOP_WHY)
+        moved.quit.set()
         registry.stop()
         if supervisor is not None:
             supervisor.stop()

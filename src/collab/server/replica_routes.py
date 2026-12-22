@@ -145,6 +145,12 @@ class Enrolment:
         found = self._doc.get("route")
         return found if self._doc["standby"] and found and found["until"] > now else None
 
+    def last_route(self) -> str:
+        """The address the standby last published, ended or not: where a host that
+        was away asks whether the session moved there (`host_role`)."""
+        found = self._doc.get("route")
+        return str(found.get("url") or "") if isinstance(found, dict) else ""
+
     def publish(self, participant: str, url: str, until: float) -> bool:
         with self._lock:
             if not self._doc["standby"] or self._doc["standby"]["participant"] != participant:

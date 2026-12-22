@@ -348,7 +348,11 @@ async def healthy(candidate, session_id, *, verify=True, timeout=LOCAL_DEADLINE)
                         return False
                     data.extend(chunk)
                 value = json.loads(data)
-                return isinstance(value, dict) and value.get("session_id") == session_id
+                # A host that has handed the session over still answers for it,
+                # and every read; a daemon that took it for healthy stayed
+                # there, reading a session nobody writes any more (H6.6).
+                return (isinstance(value, dict) and value.get("session_id") == session_id
+                        and value.get("authority") != "relinquished")
     try:
         return await asyncio.wait_for(read(), timeout)
     except (httpx.HTTPError, asyncio.TimeoutError, ValueError, RecursionError, ssl.SSLError):
@@ -423,21 +427,32 @@ async def _successor(profile, state):
     a term the host known here handed on (`collab.succession`), and the token
     leaves only after that. A profile with no host's key kept has nothing to
     check it by, and needs a fresh link."""
-    import httpx
     from .client import host_term
-    from .compatibility import check_host
-    from .peers import is_loopback
     where, known = state.get("standby_url", ""), host_term.known(getattr(profile, "dir", None))
-    if (not where or state["standby_until"] <= time.time() or not known
-            or not (where.startswith("https://") or is_loopback(where))):
+    if not where or state["standby_until"] <= time.time():
         return ""
-    try:
-        async with httpx.AsyncClient(timeout=PUBLIC_DEADLINE, verify=shared_trust(), limits=httpx.Limits(
-                max_connections=2, max_keepalive_connections=1)) as client:
-            proved = await asyncio.wait_for(check_host(
-                client, where, profile.session_id, known, token=profile.token or ""), PUBLIC_DEADLINE)
-    except (httpx.HTTPError, asyncio.TimeoutError, OSError, RuntimeError, ValueError):
-        return ""
+    proved = await _proved_at(where, profile.session_id, known, profile.token or "", PUBLIC_DEADLINE)
     # ABOVE 1, not above the one known: a command may have kept the new term
     # before the daemon that asks here has been served at the new address.
     return where if proved is not None and proved > 1 else ""
+
+
+def proved_at(where, session_id, known, *, timeout):
+    """The term, with its key, that a host at `where` proves to somebody who
+    keeps `known`; None for no answer, no proof or nothing to check it by. No
+    credential is sent."""
+    return _synchronous(lambda: _proved_at(where, session_id, known, "", timeout))
+
+
+async def _proved_at(where, session_id, known, token, timeout):
+    import httpx
+    from .compatibility import check_host
+    from .peers import is_loopback
+    if not known or not (where.startswith("https://") or is_loopback(where)):
+        return None
+    try:
+        async with httpx.AsyncClient(timeout=timeout, verify=shared_trust(), limits=httpx.Limits(
+                max_connections=2, max_keepalive_connections=1)) as client:
+            return await asyncio.wait_for(check_host(client, where, session_id, known, token=token), timeout)
+    except (httpx.HTTPError, asyncio.TimeoutError, OSError, RuntimeError, ValueError):
+        return None

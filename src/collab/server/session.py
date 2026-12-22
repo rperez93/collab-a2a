@@ -7,6 +7,7 @@ import json
 import os
 import secrets
 import shlex
+import sqlite3
 import time
 from dataclasses import asdict, dataclass
 from typing import Any
@@ -448,6 +449,12 @@ def resume_session(cfg: HubConfig, port: int, bind: str = "127.0.0.1",
     days ago cannot quietly let someone back in. Re-sharing is a decision the
     host makes each time.
     """
+    # MAY THIS MACHINE STILL HOST IT? A session handed to another host is not
+    # resumed (H6.6); a handoff that died half way is ended first.
+    from .host_role import HandedOver, settle
+    role = settle(cfg)
+    if role.over:
+        raise HandedOver(role.said)
     cfg.port = port
     cfg.bind = bind
     if domain:
@@ -458,7 +465,12 @@ def resume_session(cfg: HubConfig, port: int, bind: str = "127.0.0.1",
         cfg.root_published = True
     cfg.public_url = ""
     cfg.tunnel = "none"
-
+    if role.state == "relinquished":
+        # It gave the session away and the new host has not been heard from:
+        # it comes back only to hand over the grant. Nobody joins through it,
+        # so its invite – which its file could not record – stays as it is.
+        cfg.save()
+        return cfg
     return rotate_invite(cfg)
 
 
@@ -509,8 +521,16 @@ def rotate_invite(cfg: HubConfig) -> HubConfig:
                 # once could each add after the other had cleared and leave two
                 # live links — the exact opposite of what rotating is for.
                 fresh = new_secret()
-                store.replace_invite(fresh, ttl_seconds=INVITE_TTL,
-                                     max_uses=INVITE_MAX_USES)
+                try:
+                    store.replace_invite(fresh, ttl_seconds=INVITE_TTL,
+                                         max_uses=INVITE_MAX_USES)
+                except sqlite3.IntegrityError as exc:
+                    from . import authority
+                    if not authority.refused(exc):
+                        raise
+                    from .host_role import HandedOver
+                    raise HandedOver("this host is not holding the session now – it is being handed to another "
+                                     "or already was – so no new link was made; `collab status` says more") from None
                 # Only once the database has it: a rotation that fails half
                 # way leaves the caller holding the invite that still works.
                 cfg.invite = fresh

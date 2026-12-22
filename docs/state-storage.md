@@ -183,6 +183,21 @@ Someone with the file and `sqlite3` can drop a trigger. This is a fence
 against collab's own code and against a host that has not noticed it was
 replaced, not against the machine's owner.
 
+**A host that comes back** asks before it publishes anything. If the file says
+`relinquished`, or if the address its standby published now proves a later term,
+no hub and no tunnel are started, and that machine becomes a member of the
+session with the token it always had. This is checked however the hub is
+started: by `collab host --resume`, or by the daemon that revives it.
+
+- A `relinquished` host whose successor has not been heard from does start,
+  because the new host may still need to fetch the grant. It takes no writes,
+  and it ends by itself once the new host serves.
+- A `frozen` file with no hub running is a handoff that was never finished. The
+  host holds the session again and members are told.
+- A disk put back from an old backup says `active`. The question to the
+  standby's address catches it, unless the backup is older than that address
+  too. Members who have met the new host refuse the old one in any case.
+
 ### How a member knows the host
 
 The hub has a signing key in `host-signing.json`, beside the database and never
