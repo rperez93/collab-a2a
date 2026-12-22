@@ -174,6 +174,12 @@ pressed nothing; at 0.1 and 0.3 its line went alone (one try each). A line that 
 your words behind it stays in the prompt with them, and holds back every other line
 until you send or delete it.
 
+**With vim's keys, leave the prompt in INSERT.** In normal mode the first letters of
+what is typed are commands of the editor. A wake's line loses them, is sent all the
+same, and still names its file. `/compact` arrives as «ct», is not sent, and stays in
+the prompt until you clear it. Collab cannot wait for INSERT instead: Claude Code
+draws the normal mode exactly like a prompt without vim (2.1.355).
+
 Claude Code can show a suggestion of its own in the empty prompt, in grey. In its six
 themes it is told from what you wrote by that colour. With `NO_COLOR` or
 `FORCE_COLOR=0` nothing tells them apart, so a suggestion counts as a draft and holds
