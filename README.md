@@ -1081,13 +1081,8 @@ collab wake set --agent tmux    # from inside the pane your agent runs in
 collab compact                  # and that is the whole of it
 ```
 
-**Not with Claude Code in this release.** The Enter behind so short a line would
-answer a question that is open there, such as whether a command may run, and
-collab cannot yet tell whether one is. Both commands say so and type nothing, and
-so do the percentages; type `/compact` or `/clear` yourself.
-
 What is typed depends on what is listening, and there is no universal spelling:
-`agy` takes `/compact` and `/clear`, `codex` takes `/compact` and `/new`
+`claude` and `agy` take `/compact` and `/clear`, `codex` takes `/compact` and `/new`
 (its `/clear` empties the terminal and keeps the conversation), and `gemini`
 takes `/compress` and `/clear`. Anything else is refused by name. A wrong slash
 command is not a failed compaction — it is a line of prose submitted as a turn

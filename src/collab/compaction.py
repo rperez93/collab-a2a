@@ -63,24 +63,6 @@ COMMANDS: dict[str, dict[str, str]] = {
 #: What a caller may ask for.
 ACTIONS = ("compact", "clear")
 
-#: PROGRAMS NOTHING OF THIS IS TYPED INTO IN THIS RELEASE. While Claude Code asks whether a command may run, the
-#: line's Enter is the answer: `/compact`, `/clear` and `/new` ran the command each time they were typed at that
-#: question, eighteen times in eighteen (2.1.355, 2026-12-22), with «always allow» marked too. A wake's line does
-#: not, being long enough to be taken for a paste. Nothing here can tell yet whether a question is open.
-#:
-#: For every other program it is as it was, AND NOT MEASURED: whether a short line answers a question of theirs is
-#: not known.
-WITHHELD = {"claude": "Claude Code"}
-
-
-def withheld(root: Path) -> str:
-    """Why nothing is typed into this agent's pane at all, or "". One sentence, for whoever asked."""
-    pane, _ = armed_pane(wake.read_config(root).command)
-    program = WITHHELD.get(pane.command.strip().lower()) if pane is not None else None
-    return "" if program is None else (
-        f"nothing was typed: collab cannot yet tell whether {program} is showing a question, which the line would "
-        "answer; type it yourself, or wait for the next release")
-
 
 @dataclass(frozen=True)
 class Pane:
@@ -190,8 +172,6 @@ def apply(root: Path, action: str, *, runner: Callable[..., Any] | None = None,
         return 1, why
     line, why = what_to_type(pane.command, action)
     if not line:
-        return 1, why
-    if why := withheld(root):
         return 1, why
     # THE WAKE'S OWN CHECKS, not a second copy of them. This types into a
     # terminal somebody is working in, which is the entire reason

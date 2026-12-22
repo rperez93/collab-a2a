@@ -725,16 +725,3 @@ def test_an_expired_proposal_is_not_open(profile, monkeypatch):
     _code, out = _cli(profile, monkeypatch, sent, status=True)
 
     assert "no fresh-session proposal is open" in out
-
-
-def test_a_room_that_agreed_is_told_that_the_person_has_to_type_it_into_claude_code(profile, monkeypatch):
-    from collab import wake
-    agent = _Daemon(profile, "p_bob", ["p_alice"])
-    monkeypatch.setattr("collab.compaction.apply", lambda root, action, **_: agent.applied.append(action) or (0, "typed"))
-    wake.write_config(agent.paths.root, wake.WakeConfig(command=wake.recipe("tmux").command(
-        target="%3", pid="900", running="claude", collab="/usr/bin/collab")))
-    agent._note_fresh_session(_proposal())
-    agent._note_fresh_session(_vote("p_bob"))
-    _settle(agent)
-    assert agent.applied == [] and agent.published == [], "it said that it was idle, and starting, and did neither"
-    assert "its person has to" in agent.said[0] and "Ask your person to type it" in agent.reminded[0]
