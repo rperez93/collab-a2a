@@ -77,6 +77,14 @@ def _names(hub) -> dict[str, str]:
     return {p.get("id", ""): p.get("name", "") for p in people if isinstance(p, dict)}
 
 
+def _own_agents(limits: Any) -> str:
+    """The session's bound on an agent's own sub-agents, "" where its policy says none. Nothing else showed it: a
+    session made by a development build has 2 and 1 stored, which bind since `client/own_agents.bounds` reads them."""
+    limits = limits if isinstance(limits, dict) else {}
+    many, deep = (n if type(n := limits.get(k)) is int and n > 0 else 0 for k in ("children_per_agent", "delegation_depth"))
+    return ", ".join([*([f"at most {many} at once"] if many else []), *([f"at most {deep} deep"] if deep else [])])
+
+
 def _show(current: dict[str, Any], hub, ok, dim) -> int:
     mode = current.get("mode") or "legacy"
     revision = current.get("revision", 0)
@@ -93,6 +101,8 @@ def _show(current: dict[str, Any], hub, ok, dim) -> int:
     print(dim("  agents from other members' machines: " + (
         "denied (the host's human can `collab mode agents allow`)" if denied else
         "they may enter, one for each launch there (`collab mode agents deny` ends it)")))
+    if held := _own_agents((current.get("policy") or {}).get("limits")):
+        print(dim(f"  sub-agents of a Claude Code agent that collab launches: {held}"))
     return 0
 
 

@@ -25,6 +25,10 @@ holder's own daemon that holds it. No released version is given goals, so none o
 held one over. A daemon built from this branch before that was added does: it does not ask, and
 types the goal at once.
 
+A session made by a development build of 2.5 has two limits stored in its policy, 2 sub-agents at
+once and 1 deep, which nothing read then. They now bind the Claude Code agents that collab launches
+in it, and `collab mode` shows them. No released version stored either, and a new session has none.
+
 `collab handoff` names, before its approval window, the members who will need a
 fresh link; every older client is among them. The new host's `collab url` names
 the session in its link after a handoff, which is how 2.2.0 and later recognise

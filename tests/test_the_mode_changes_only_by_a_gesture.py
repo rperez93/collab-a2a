@@ -156,3 +156,15 @@ def test_the_terminal_shows_the_changes_the_window_signs(world, capsys, monkeypa
     out = capsys.readouterr().out
     assert "nothing.at.all" not in out
     assert 'mode: "shared" → "single"' in out, out
+
+
+@pytest.mark.parametrize("limits, said", [
+    ({"children_per_agent": 2, "delegation_depth": 1}, "at most 2 at once, at most 1 deep"), ({"children_per_agent": 4}, "at most 4 at once"),
+    ({"delegation_depth": 3}, "at most 3 deep"), ({}, ""), ({"children_per_agent": 0}, "")])
+def test_a_bound_on_an_agents_own_sub_agents_is_shown_where_the_policy_has_one(world, capsys, limits, said):
+    """Sessions of a development build have 2 and 1 stored, and no command said that they bind."""
+    from collab.server.policy import DEFAULT_SESSION_POLICY as default
+    world.store.set_policy("shared", set_by="test", body={"policy": {**default, "limits": {**default["limits"], **limits}}})
+    assert mode_cli.run(SimpleNamespace(mode_action=None), world.profile) == 0
+    out = capsys.readouterr().out
+    assert (f"sub-agents of a Claude Code agent that collab launches: {said}\n" in out) if said else "sub-agents" not in out
