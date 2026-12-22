@@ -261,6 +261,35 @@ def _elsewhere(base: str, session: str) -> SessionProfile | None:
     return profile
 
 
+def _listener(profile: SessionProfile) -> int | None:
+    """The listener of a membership about to be replaced, if one runs and is PROVED to be it (`provably_ours`).
+
+    Nobody asked for it to be stopped, and it is stopped with SIGKILL if need be: `is_running` believes a bare pid
+    file, and an unrelated process with that number was ended by a join. One that runs and cannot be proved stops the
+    JOIN: gone on beside, it would write the old membership back."""
+    from .daemon import provably_ours
+    if (pid := provably_ours(profile)) is None and (seen := is_running(profile)) is not None:
+        raise HubError(
+            f"nothing was saved: process {seen} may be the listener of the membership saved in {profile.dir}, and collab "
+            f"cannot tell. If it is, run `collab daemon stop --session {profile.session_id}`; if it is something else, delete "
+            f"{DaemonPaths(profile.dir).pid}. Then join again")
+    return pid
+
+
+def _stopped(profile: SessionProfile) -> bool:
+    """End that listener; False where there was none. What does not end is not said to have ended."""
+    from .daemon import _alive, _terminate
+    if (pid := _listener(profile)) is None:
+        return False
+    _terminate(pid)
+    for _ in range(20):
+        if not _alive(pid):
+            return True
+        time.sleep(0.1)
+    raise HubError(f"nothing was saved: the listener of the membership in {profile.dir}, process {pid}, does not end, and it "
+                   "would write that membership back over a new one. End it, then join again")
+
+
 def _keep_beside(base: str, session: str) -> str:
     """Keep a member's saved membership when a join from ANOTHER ADDRESS is about to take its place; what to tell the
     person, "" where there is nothing to keep.
@@ -276,11 +305,10 @@ def _keep_beside(base: str, session: str) -> str:
     one, and at its next save it would have written the old one back over it."""
     from ..config import session_dir
     from ..worker import Store
-    from .daemon import stop
     profile, where = _elsewhere(base, session), session_dir(session)
     if profile is None:
         return ""
-    address, stopped = _recorded(profile)[0], stop(profile)
+    address, stopped = _recorded(profile)[0], _stopped(profile)
     unsent, silent = 0, False
     if (where / "worker.db").exists():
         with contextlib.suppress(Exception):            # a store that cannot be read is kept as it is
@@ -313,16 +341,21 @@ def _keep_beside(base: str, session: str) -> str:
             f"away, move what is in {kept.name} there, and `collab daemon start`")
 
 
-def _hosted_there(client: HubClient) -> str:
-    """The session this address says it serves, asked before a join only by somebody who hosts one; "" for none. Its
-    word is not believed: the join's answer is looked at again."""
-    if not any(p.is_host for p in _saved()):
-        return ""
+def _before_joining(client: HubClient, base: str) -> None:
+    """Refuse what will be refused BEFORE the hub lets us in, so that nobody is left behind there under our name. Asked
+    only where something saved could be in the way, of what this address says it serves; its word is not believed, and
+    the join's answer is looked at again."""
+    here, saved = _place(base), _saved()
+    if not any(p.is_host or here is None or here not in map(_place, _recorded(p)) for p in saved):
+        return
     try:
         said = client.health()
-        return check_session_id(said.get("session_id") if isinstance(said, dict) else None)
+        named = check_session_id(said.get("session_id") if isinstance(said, dict) else None)
     except (HubError, ValueError):
-        return ""
+        return
+    _not_over_a_host(named)
+    if profile := _elsewhere(base, named):
+        _listener(profile)
 
 
 def receive_connection_goal(profile, result):
@@ -368,8 +401,8 @@ def join_session(
     resume = _resume_token(base, (hinted or {}).get("session_id", ""), wanted)
     try:
         with HubClient(base) as client:
-            if not resume and (named := _hosted_there(client)):
-                _not_over_a_host(named)
+            if not resume:
+                _before_joining(client, base)
             result = client.join(invite, wanted, hello, resume_token=resume)
     except HubError as exc:
         # The commonest way here is one's own name: a tunnel that came back under
