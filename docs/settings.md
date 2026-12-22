@@ -154,6 +154,11 @@ visible in `collab worker status`; there is no automatic provider fallback.
 | `orchestration_turn_output_tokens` | `1000` | the most output one reasoning turn is asked for: 100 through 1000 tokens. Asked for in words; no CLI takes a limit, so a longer answer is refused after it was paid for |
 | `orchestration_refine` | `off` | whether a request addressed to this participant gets a first pass by a model before its agent is woken: off, or first-pass. Short requests only (about 1,800 bytes on Claude Code), one question at most, and only where the requester could have committed that goal themselves. It needs `orchestration_reasoner` on, and the request's text goes to this participant's own provider |
 
+`rules_text` replaces the locally printed briefing; empty selects the shipped
+template. `collab rules --default` always returns the shipped template. Workers
+read `rules_text` and additive `worker_instructions` on each turn. An existing
+main-agent prompt only sees revised rules when it reads `collab rules` again.
+
 ### What a reasoning turn takes, measured
 
 `orchestration_reasoner` set to `cli` works for a **Claude Code** participant only, today.
@@ -179,7 +184,15 @@ a command; none did. Their own prompts are allowed for with a seventh more than 
 reading: 4,500 tokens for claude, which leaves room for two findings with a full
 objective under the cap of 8,000, and 9,500 for codex, which leaves none. `collab reasoning`
 says so, and then nothing is asked, reserved or spent. A turn that takes more than its cap
-all the same stops every later one until you have seen it.
+all the same stops every later one until `collab reasoning resume` lifts the stop, with that
+turn's figures in front of whoever types the code.
+
+**What keeps it off, and what does not.** It is off unless switched on. The switch is a setting
+like any other: any program running as you can set it, your coding agent included, and what it can
+then spend is bounded by the session's reasoning turns an hour (12 unless the policy says
+otherwise). The code that `resume` asks for keeps an agent from going on by accident or at a
+peer's suggestion; it does not stop a program that sets out to ([what the code is and is
+not](security.md)).
 
 ### Asking the record, in sentences
 
@@ -193,7 +206,10 @@ ask` shows you, and nothing else: no chat, nothing you could not read. The answe
 screen. Nothing of it goes to the session, to a log or to a cache, and **the question is not
 kept**; `worker.log` has the turn's status and figures.
 
-- **For a person at their own terminal.** Run by a coding agent it says so and prints the rows.
+- **Meant for a person at their own terminal.** Run by a coding agent it says so and prints the
+  rows. That is a convention against accidents, not a proof: an agent that opens a tmux pane, or a
+  terminal of its own, passes for a person. What it can spend that way is the half of the hour's
+  turns below.
 - **Each row it cites is one it was given**, or the answer is thrown away. It is still a model's
   reading: the rows are the record.
 - **At most half of the hour's turns** go to questions, so that stalled goals keep some. This is
@@ -204,16 +220,14 @@ kept**; `worker.log` has the turn's status and figures.
   says why and the rows are printed all the same.
 - Only the newest rows that fit are sent, and it says how many.
 
-`rules_text` replaces the locally printed briefing; empty selects the shipped
-template. `collab rules --default` always returns the shipped template. Workers
-read `rules_text` and additive `worker_instructions` on each turn. An existing
-main-agent prompt only sees revised rules when it reads `collab rules` again.
-
 ### A first pass over a request
 
 With `orchestration_refine` set to `first-pass` – and `orchestration_reasoner` on as well – a
 short request addressed to you is refined without waking your agent. Off, the default, your
-agent is told of every request and refines it itself.
+agent is told of every request and refines it itself. Both are settings that any program running
+as you can switch on. What it can then spend is bounded by the session's reasoning turns an hour,
+and what it can start is a goal for your own agent, from the request of somebody who could have
+set that goal.
 
 One reasoning turn reads the request and may do one of two things: ask its requester **one**
 question, or settle it as an objective and its checks. Collab then commits the goal, unchanged,

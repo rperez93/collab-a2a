@@ -1,6 +1,9 @@
 """The first pass over a request: settled, or asked about once, without waking its handler's agent (R3.13).
 
-OFF unless the owner sets `orchestration_refine` AND `orchestration_reasoner`; with either
+OFF unless `orchestration_refine` AND `orchestration_reasoner` are switched on. Those are settings and
+not guards: any program running as you can switch them on. What it can spend is then bounded by the
+session's reasoning turns an hour; what it can start is a goal for this participant's own agent, from
+the request of somebody who could have set it. With either
 off the handler's agent is told of every request and refines it, as it always was. This
 is a first pass for SHORT requests: the agent has its whole thread and its tools, and
 whatever is not settled here goes to it.

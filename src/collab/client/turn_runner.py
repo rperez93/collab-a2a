@@ -1,6 +1,6 @@
 """The review's reasoning turns: which findings are asked about, and what the answer is worth (R3.7).
 
-OFF unless the owner sets `orchestration_reasoner`; off, this starts no program,
+OFF unless `orchestration_reasoner` is switched on (`paid_turn` says what that is worth); off, this starts no program,
 reserves nothing and keeps nothing. On, `offer` takes the findings of a review pass
 that are worth a turn, and each `tick` takes the one step that is due:
 

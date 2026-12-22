@@ -1,8 +1,9 @@
 """One turn that is paid for: reserved, asked, settled – once, whatever dies when (R3.7).
 
 What the review's turns (`turn_runner`) and a person's question (`explain`) have in
-common, and the only code that may call a reasoner. OFF unless the owner sets
-`orchestration_reasoner`.
+common, and the only code that may call a reasoner. OFF unless `orchestration_reasoner` is
+switched on. That is a setting and not a guard: any program running as you can switch it
+on, and what it can spend then is bounded by the session's reasoning turns an hour.
 
 WHAT IS ON DISK, a file for each of the two, is what a restart must know, and it is
 written before the thing it speaks of: a reservation asked for, a turn started, how it

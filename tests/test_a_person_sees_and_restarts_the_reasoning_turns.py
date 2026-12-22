@@ -218,3 +218,19 @@ def test_looking_is_quick_beside_a_full_log(person, capsys):
     began = time.process_time()
     _json(person, capsys)
     assert time.process_time() - began < 1.0
+
+
+def test_no_text_promises_that_only_the_owner_can_switch_it_on_or_go_on():
+    """It is a setting, and a code that a detached program reads off its own terminal (R13-1, 6, 7).
+    What bounds the damage is the session's turns an hour, and that is what is said."""
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[1]
+    said = {p: " ".join((root / p).read_text().split()) for p in (
+        "docs/settings.md", *(f"src/collab/{m}.py" for m in (
+            "reasoning_cli", "memory_cli", "client/paid_turn", "client/turn_runner", "client/cli_reasoner", "client/explain", "client/refine")))}
+    for page, text in said.items():
+        for promise in ("unless the owner", "an agent cannot make", "by a person at their own terminal"):
+            assert promise not in text, (page, promise)
+    for page in ("docs/settings.md", "src/collab/client/paid_turn.py", "src/collab/client/refine.py"):
+        assert "any program running as you can" in said[page] and "reasoning turns an hour" in said[page], page
+    assert "does NOT stop a program running as you" in said["src/collab/reasoning_cli.py"]

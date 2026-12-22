@@ -2,8 +2,8 @@
 
 A `Reasoner` (`client/reasoner.py`) whose turn is a headless call of the CLI
 this participant runs on – never another provider's (R3.8). THE ONLY PLACE IN
-THE ORCHESTRATION THAT REACHES A MODEL, and nothing calls it unless the owner
-has switched it on.
+THE ORCHESTRATION THAT REACHES A MODEL, and nothing calls it unless
+`orchestration_reasoner` is switched on.
 
 THE SAME CALL AS THE WORKER'S: its flags (`worker_runtime._prepare`), its
 bounded process (`bounded_process`), its reading of each provider's envelope.
