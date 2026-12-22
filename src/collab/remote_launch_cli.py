@@ -6,9 +6,12 @@
     collab remote-launch off           the default; from anywhere, at once
     collab remote-launch approve OP    one request that waits
 
-THE OWNER'S, AND ONLY AT A TERMINAL OF THEIR OWN. What opens this machine is a one-time code typed
-at the controlling terminal (`consent.request`): not a flag, not a pipe, and not from inside an
-agent or a terminal multiplexer, where an agent could type it. `off` closes it and needs none.
+THE OWNER'S TO SAY, at a terminal. What opens this machine is a one-time code typed at the controlling
+terminal (`consent.request`): not a flag, not a pipe, not from an agent's own process nor from a
+terminal multiplexer. THAT KEEPS AN AGENT FROM DOING IT BY ACCIDENT OR AT A PEER'S SUGGESTION. IT DOES
+NOT STOP A PROGRAM RUNNING AS YOU that sets out to: one that detached itself from its agent and opened
+a terminal of its own read the code and was believed, and the setting is a file of yours
+(docs/security.md). `off` closes it and needs none.
 
 A request names a slot or an agent's kind. What runs is this machine's own setting for it (`team`,
 `launch_profiles`); a slot that is not configured here, or is yours to start, starts nothing.
@@ -53,6 +56,8 @@ def _confirmed(profile: Any, subject: str, request_id: str, digest: str, review:
     """"" if the person said yes at their own terminal; else why not."""
     from . import consent
     fields = {"subject": subject, "request_id": request_id, "digest": digest, "binding": str(profile.session_id)}
+    review = {**review, "what the code does": "keeps an agent from doing this by accident or at a peer's suggestion; it "
+                                              "does not stop a program running as you"}
     try:
         consent.consume(Path(profile.dir), consent.request(Path(profile.dir), review=review, **fields), **fields)
     except (consent.ConsentRefused, OSError) as exc:

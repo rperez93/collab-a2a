@@ -11,8 +11,9 @@
 THE PERSON HAS BEEN TOLD ALREADY. A turn is asked beside that and never instead of it, and nothing is done
 with its answer: it is judged, and its kinds and codes are in the log (`turn_runner`).
 
-SWITCHED OFF, no module that could start a program is even loaded – unless an earlier run left a turn
-reserved, which is given back once.
+SWITCHED OFF, this module loads none of those a turn is made of (`turn_runner`, `cli_reasoner`, `reasoner`)
+– unless an earlier run left a turn reserved, which is given back once. IT SAYS THAT OF ITSELF AND NOT OF
+THE DAEMON: others in the same process load what starts programs, the conversation worker among them.
 """
 from __future__ import annotations
 
