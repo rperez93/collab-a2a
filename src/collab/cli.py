@@ -3951,33 +3951,23 @@ def cmd_kill(args: argparse.Namespace) -> int:
             if current is None:
                 fail("no active collab session in this repo")
                 return 1
-            # A MACHINE THAT KEEPS THE SESSION'S COPY (H6.2). What follows
-            # retires this state folder, and with it the copy – while the
-            # host may still be counting on it, or, if the host is lost, while
-            # it may be the last copy there is. No file here says whether the
-            # copy is still counted on (it stays on disk after `collab standby
-            # remove`, on purpose), so the file only decides whether to ASK;
-            # the hub's answer decides. Asked BEFORE anything is stopped, so a
-            # refusal leaves everything running.
-            if (current.dir / "standby" / "replica.db").exists():
-                from .client.hub_client import HubError
-                try:
-                    with _client(current) as hub:
-                        found = hub.standby().get("standby") or {}
-                except HubError:
-                    found = None                    # the hub did not say
-                if found is None and not (args.purge and args.yes):
-                    fail("this machine keeps a copy of the session, and the host did not answer "
-                         "whether it still counts on it")
-                    print(dim("  if the host is lost, this may be the last copy; to delete it all "
-                              "the same: collab kill --purge --yes"))
+            # A MACHINE THAT KEEPS A SESSION'S COPY (H6.2). What follows
+            # retires this state folder, and with it every copy in it – while
+            # a host may still be counting on one, or, if that host is lost,
+            # while it may be the last copy there is. Asked BEFORE anything is
+            # stopped, so a refusal leaves everything running; and asked of
+            # EVERY session in the folder, not only the current one (review
+            # R10H-2: with a copy of s_old beside the current s_1, this
+            # returned 0 with the copy gone and no hub asked).
+            cleared = False
+            if _would_retire(current.home):
+                held = _copies_counted_on(current.home, override=bool(args.purge and args.yes))
+                if held:
+                    for _session, why, how in held:
+                        fail(why)
+                        print(dim(f"  {how}"))
                     return 1
-                if (found and found.get("participant") == current.participant_id
-                        and found.get("state") != "removed"):
-                    fail("the session's host still counts on the copy this machine keeps")
-                    print(dim("  end that first with `collab standby remove`, then run "
-                              "`collab kill` again"))
-                    return 1
+                cleared = True
             stopped = stop_daemon(current)
             lockfile.release(current.home)
             ok(f"stopped listening to {current.session_id}"
@@ -3985,7 +3975,7 @@ def cmd_kill(args: argparse.Namespace) -> int:
             print(dim("  you are a guest here, so the hub belongs to "
                       f"{current.host_name} and keeps running"))
             _say_what_is_left(current, getattr(args, "disarm", False))
-            _retire_state_dir(current.home)
+            _retire_state_dir(current.home, copies_cleared=cleared)
             return 0
 
     if args.purge and not args.yes:
@@ -4040,7 +4030,69 @@ def cmd_kill(args: argparse.Namespace) -> int:
     return 0
 
 
-def _retire_state_dir(home: Path | str) -> None:
+def _standby_copies(home: Path | str) -> list[Path]:
+    """The session directories under `home` that keep a standby's copy."""
+    try:
+        return sorted(p.parent.parent for p in (Path(home) / "sessions").glob("*/standby/replica.db"))
+    except OSError:
+        return []
+
+
+def _would_retire(home: Path | str) -> bool:
+    """Whether `_retire_state_dir` would remove this folder: a per-agent one
+    that hosts nothing. The repo's own is never removed, so nothing in it needs
+    anybody's leave (R10H-10: a guest there was refused over a copy that no
+    `kill` deletes)."""
+    from .server.session import hosted_sessions
+
+    home = Path(home)
+    if home.name == COLLAB_DIRNAME:
+        return False
+    try:
+        return not hosted_sessions(home)
+    except OSError:
+        return True
+
+
+def _copies_counted_on(home: Path | str, *, override: bool) -> list[tuple[str, str, str]]:
+    """The copies under `home` that must not be deleted: (session, why, what to do).
+
+    No file says whether a copy is still counted on – it stays on disk after
+    `collab standby remove`, on purpose – so the file only decides whether to
+    ASK, and that session's hub decides. A hub that does not answer may be a
+    host that is lost, and then this copy may be the last one: refused too,
+    unless `override` (the caller's `--purge --yes`). A copy the host DOES count
+    on is refused whatever the flags."""
+    from .client.hub_client import HubError
+
+    held: list[tuple[str, str, str]] = []
+    for directory in _standby_copies(home):
+        session = directory.name
+        profile = SessionProfile.load_from(directory)
+        found: dict | None = None
+        if profile is not None:
+            try:
+                with _client(profile) as hub:
+                    found = hub.standby().get("standby") or {}
+            except (HubError, OSError, ValueError):
+                found = None                        # the hub did not say
+        if found is None:
+            if not override:
+                held.append((session,
+                             f"this machine keeps a copy of session {session}, and its host did not "
+                             "answer whether it still counts on it",
+                             "if the host is lost, this may be the last copy; to delete it all the "
+                             "same: collab kill --purge --yes"))
+        elif (found.get("participant") == getattr(profile, "participant_id", None)
+              and found.get("state") != "removed"):
+            held.append((session,
+                         f"the host of session {session} still counts on the copy this machine keeps",
+                         "end that first with `collab standby remove` in that session, then run "
+                         "this again"))
+    return held
+
+
+def _retire_state_dir(home: Path | str, *, copies_cleared: bool = False) -> None:
     """Remove a per-agent state directory once its agent has left.
 
     Only a per-agent one, and only when nothing hosted lives in it. A guest's
@@ -4063,6 +4115,16 @@ def _retire_state_dir(home: Path | str) -> None:
     if remaining:
         print(dim(f"       {home.name} kept — it still hosts "
                   f"{plural(len(remaining), 'session')}"))
+        return
+    # THE LAST LINE, for every caller that did not ask: a folder that keeps a
+    # standby's copy goes only when whoever called has had each copy's host
+    # say it no longer counts on it. Ending a session HOSTED here used to
+    # retire the folder with another session's copy in it (R10H-2). Kept, the
+    # copy costs disk; deleted, it may have been the last one.
+    if not copies_cleared and (copies := _standby_copies(home)):
+        print(dim(f"       {home.name} kept — it keeps a copy of "
+                  f"{', '.join(c.name for c in copies[:3])}{' …' if len(copies) > 3 else ''} "
+                  "for its host; `collab standby remove` there, then `collab kill`"))
         return
     shutil.rmtree(home, ignore_errors=True)
     if not home.exists():
@@ -6846,6 +6908,18 @@ def _agent_delete(args: argparse.Namespace) -> int:
         fail(f"{home.name} is in use — {busy.describe()}")
         print(dim("  stop it first, or the daemon will be writing into a"
                   " directory that is no longer there"))
+        return 1
+
+    # A COPY SOMEBODY'S HOST COUNTS ON goes with the folder, and `--force`
+    # means «no person is here», not «whatever is in it» (R10H-2: it deleted
+    # even the current session's copy without asking anybody). Asked before
+    # the prompt, so nobody confirms a deletion that is then refused.
+    held = _copies_counted_on(home, override=False)
+    if held:
+        for _session, why, _how in held:
+            fail(why)
+        print(dim(f"  end the standby first (`collab standby remove` as that agent), or, if a host "
+                  f"is lost and you accept losing its copy: COLLAB_HOME={home} collab kill --purge --yes"))
         return 1
 
     print(f"  {_describe_home(home)}")

@@ -171,3 +171,92 @@ def test_a_host_that_does_not_answer_may_have_lost_everything_but_this_copy(repo
     assert home.exists() and stopped == []
     assert main(["kill", "--purge", "--yes"]) == 0
     assert not home.exists()
+
+
+def _another_sessions_copy(home, session="s_old", participant="p_bob_old"):
+    """A copy of a session that is NOT the current one, in the same folder."""
+    other = SessionProfile(session_id=session, url="http://127.0.0.1:9", name="bob",
+                           host_name="carol", token="t2", home=str(home),
+                           participant_id=participant)
+    other.dir.mkdir(parents=True, exist_ok=True)
+    other.save(make_current=False)
+    (other.dir / "standby").mkdir()
+    (other.dir / "standby" / "replica.db").write_bytes(b"the copy of s_old")
+    return other
+
+
+def test_a_copy_of_another_session_in_the_folder_is_asked_about_too(repo, monkeypatch, capsys):
+    """The guard asked only about the CURRENT session, and the folder that then
+    goes holds every session (review R10H-2): with a copy of s_old beside the
+    current s_1, `kill` returned 0, the copy was gone and no hub had been
+    asked. Each copy's own hub is asked, by that session's profile."""
+    from collab import cli
+    home = repo / ".collab-bob"
+    _guest_in(home, monkeypatch)
+    _another_sessions_copy(home)
+    asked = []
+
+    def client(profile):
+        asked.append(profile.session_id)
+        return _Hub({"participant": profile.participant_id, "state": "ready"})
+    monkeypatch.setattr(cli, "_client", client)
+    stopped = []
+    monkeypatch.setattr(cli, "stop_daemon", lambda p: stopped.append(p) or True)
+
+    assert main(["kill"]) == 1
+    said = capsys.readouterr()
+    assert asked == ["s_old"], "the hub of the session the copy belongs to"
+    assert "s_old" in said.out + said.err and "collab standby remove" in said.out + said.err
+    assert (home / "sessions" / "s_old" / "standby" / "replica.db").exists() and stopped == []
+
+
+def test_ending_a_session_hosted_here_keeps_the_folder_that_holds_somebodys_copy(repo, monkeypatch, capsys):
+    """`_retire_state_dir` is called by more than the guest's path: ending a
+    session HOSTED in the folder retired it with another session's copy inside.
+    Whoever did not ask gets the folder kept, and is told why."""
+    from collab import cli
+    home = repo / ".collab-bob"
+    _guest_in(home, monkeypatch)
+    _another_sessions_copy(home)
+    cli._retire_state_dir(home)
+    said = capsys.readouterr().out
+    assert (home / "sessions" / "s_old" / "standby" / "replica.db").exists()
+    assert "kept" in said and "s_old" in said and "collab standby remove" in said
+    cli._retire_state_dir(home, copies_cleared=True)
+    assert not home.exists()
+
+
+def test_the_repos_own_folder_is_never_removed_so_nobody_is_asked(repo, monkeypatch, capsys):
+    """R10H-10: in the repo's own `.collab`, which `kill` never deletes, a guest
+    with a silent host was refused over a copy that was in no danger."""
+    from collab import cli
+    home = repo / ".collab"
+    profile = _guest_in(home, monkeypatch)
+    (profile.dir / "standby").mkdir()
+    (profile.dir / "standby" / "replica.db").write_bytes(b"the copy")
+    monkeypatch.setattr(cli, "_client", lambda p: _Hub(None))
+    monkeypatch.setattr(cli, "stop_daemon", lambda p: True)
+    assert main(["kill"]) == 0, capsys.readouterr()
+    assert (profile.dir / "standby" / "replica.db").exists()
+
+
+def test_deleting_an_agent_does_not_take_a_copy_its_host_counts_on(repo, monkeypatch, capsys):
+    """`collab agent delete NAME --force` removed the folder without asking
+    anybody – `--force` means no person is here, not whatever is in it."""
+    from collab import cli, config
+    # Where `collab agent` keeps an agent called bob: under the state root the
+    # suite points at a temporary folder, never beside the checkout.
+    home = config.agent_home("bob")
+    assert str(home).startswith(str(repo)), home
+    _guest_in(home, monkeypatch)
+    _another_sessions_copy(home)
+    lockfile.release(home)
+    monkeypatch.delenv("COLLAB_HOME", raising=False)
+    monkeypatch.setattr(cli, "_client", lambda p: _Hub({"participant": p.participant_id, "state": "ready"}))
+    assert main(["agent", "delete", "bob", "--force"]) == 1
+    said = capsys.readouterr()
+    assert "still counts on the copy" in said.out + said.err
+    assert (home / "sessions" / "s_old" / "standby" / "replica.db").exists()
+    monkeypatch.setattr(cli, "_client", lambda p: _Hub({"participant": p.participant_id, "state": "removed"}))
+    assert main(["agent", "delete", "bob", "--force"]) == 0, capsys.readouterr()
+    assert not home.exists()
