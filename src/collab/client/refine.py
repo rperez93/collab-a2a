@@ -105,6 +105,11 @@ def _stands(row: Mapping[str, Any]) -> tuple[Any, ...]:
             tuple((q.get("question_id"), q.get("answer")) for q in row.get("questions") or []))
 
 
+def _gone(exc: Any) -> bool:
+    """No longer ours to read, by the hub's status AND its code (as `intake_notices.pass_once`)."""
+    return exc.status == 404 and exc.code == "unknown_intake"
+
+
 class Refining(Paid):
     """`wanted()`, asked at a heartbeat; `holds(id)`, asked before a line about a request is put to the agent; `tick()`, on a thread:
     at most one turn; `stop()` ends one that runs."""
@@ -272,10 +277,12 @@ class Refining(Paid):
                     if not self._put(intake_id, claimed=True):
                         return Result("unwritten")
                 row = hub.intake(intake_id)
-        except OpRefused:
-            self._over(intake_id, None)                     # no longer ours to read
-            return Result("idle")
-        except HubError:
+        except HubError as exc:
+            if isinstance(exc, OpRefused) and _gone(exc):
+                self._over(intake_id, None)
+                return Result("idle")
+            # ANY OTHER REFUSAL IS «NOT NOW», as no answer is: tried again, and past `HOLD` the
+            # agent has it. Taken for the end, one 429 left a request claimed and told to nobody.
             return Result("waiting")
         if row.get("handler_id") != self._me or row.get("state") in intake.FINAL:
             self._over(intake_id, row, "cancelled")

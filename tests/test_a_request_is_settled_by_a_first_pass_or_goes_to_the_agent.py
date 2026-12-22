@@ -16,7 +16,7 @@ import pytest
 
 from collab import logcap
 from collab.client import daemon as d, intake, intake_notices, paid_turn as PT, reasoner as R, refine as F
-from collab.client.hub_client import HubClient, HubError
+from collab.client.hub_client import HubClient, HubError, OpRefused
 from collab.client.paid_turn import Settings
 from collab.server.policy import DEFAULT_SESSION_POLICY
 from test_a_request_asks_one_question_and_wakes_nobody_while_it_waits import QUESTION, WORDS, team  # noqa: F401
@@ -100,6 +100,9 @@ class World(Whole):
     def row(self, made, who="ann"):
         with HubClient(self.live["base"], f"{who}-token") as hub:
             return hub.intake(made)
+
+    def row_of(self, refining, made):
+        return refining._record["requests"].get(made, {})
 
     def goals(self):
         with self.store._lock:
@@ -376,6 +379,34 @@ def test_switched_off_with_a_request_claimed_the_agent_is_told_of_it(world):
     world.op("ann", "intake.respond", {"intake": {"id": made, "revision": 1},
                                        "question_id": world.row(made)["questions"][0]["question_id"], "answer": "both"})
     assert "yours:1" in [k for _, k, _ in world.show(refining)]
+
+
+@pytest.mark.parametrize("status,code", [(429, "rate_limited"), (404, "http_404"), (403, "not_permitted"), (409, "stale_term")])
+def test_a_read_refused_for_the_moment_does_not_lose_a_claimed_request(world, monkeypatch, status, code):
+    """Any refusal was «no longer ours»: a hub that said «ask again in a minute» once had the request
+    forgotten here, claimed there, and never put to the agent."""
+    made, model = world.request(), Scripted()
+    refining, reads = world.refining(model), HubClient.intake
+
+    def refused(self, intake_id):
+        raise OpRefused(status, code, "not now")
+    monkeypatch.setattr(HubClient, "intake", refused)
+    assert refining.tick().did == "waiting" and world.row_of(refining, made)["with"] == "pass"
+    for _ in range(3):
+        assert refining.tick().did == "waiting"
+    monkeypatch.setattr(HubClient, "intake", reads)
+    assert refining.tick().status == "goal.set" and len(world.goals()) == 1
+
+
+def test_a_read_refused_for_good_puts_the_request_to_the_agent(world, monkeypatch):
+    world.request()
+    refining, reads = world.refining(Scripted()), HubClient.intake
+    monkeypatch.setattr(HubClient, "intake", lambda self, intake_id: (_ for _ in ()).throw(OpRefused(429, "rate_limited", "x")))
+    assert refining.tick().did == "waiting"
+    world.now += F.HOLD + 1
+    assert refining.tick() == PT.Result("handed", "too_long")
+    monkeypatch.setattr(HubClient, "intake", reads)
+    assert [k for _, k, _ in world.show(refining)] == ["yours:1"]
 
 
 def test_a_run_that_dies_in_its_turn_pays_once_and_the_agent_has_the_request(world):
