@@ -52,6 +52,7 @@ class _Daemon:
     _note_a_proposal = d.Daemon._note_a_proposal
     _note_a_vote = d.Daemon._note_a_vote
     _proposal_is_over = d.Daemon._proposal_is_over
+    _sent_long_ago = d.Daemon._sent_long_ago
     _consensus_reached = d.Daemon._consensus_reached
     _settle_any_proposal = d.Daemon._settle_any_proposal
     _start_a_fresh_session = d.Daemon._start_a_fresh_session
@@ -263,6 +264,48 @@ def test_a_settled_proposal_is_not_reopened_by_a_late_agreement(swarm):
     _settle(swarm)
 
     assert swarm.applied == []
+
+
+@pytest.mark.parametrize("roster", ["nobody", "only the proposer", "we are away in it"])
+def test_nobody_starts_fresh_who_did_not_agree_whatever_the_roster_says(swarm, roster):
+    """The roster is read before our own feed opens, so on each connect we are away in it. A proposal sent while we were
+    gone asked nobody, everybody had agreed, and `/clear` was typed: one message from a peer, and no vote."""
+    people = {"nobody": [], "only the proposer": [("p_alice", True)], "we are away in it": [("p_alice", True), ("p_bob", False)]}[roster]
+    swarm.snapshot = {"participants": [{"id": who, "name": who, "connected": on} for who, on in people]}
+    swarm._note_fresh_session(_proposal())
+    _settle(swarm)
+    assert swarm.applied == [] and swarm._proposal["asked"] == {"p_bob"}
+    swarm._note_fresh_session(_vote("p_bob"))
+    _settle(swarm)
+    assert swarm.applied == ["clear"]
+
+
+def test_a_proposal_from_before_we_came_is_not_put_to_us(swarm):
+    old = _proposal()
+    old.ts = "2020-01-01T00:00:00Z"
+    swarm._note_fresh_session(old)
+    swarm._note_fresh_session(_vote("p_bob"))
+    _settle(swarm)
+    assert swarm.applied == [] and swarm._proposal is None
+    swarm._note_fresh_session(_proposal(pid="fs_2"))
+    assert swarm._proposal["id"] == "fs_2", "an old one used up its proposer's turn"
+
+
+@pytest.mark.parametrize("ours", [None, "decline"])
+def test_a_majority_does_not_decide_for_an_agent_that_did_not_agree(profile, monkeypatch, ours):
+    cfg.setting("new_consensus").write("majority")
+    agent = _Daemon(profile, "p_bob", ["p_alice", "p_carol", "p_dan"])
+    monkeypatch.setattr("collab.compaction.apply", lambda root, action, **_: agent.applied.append(action) or (0, "typed"))
+    agent._note_fresh_session(_proposal())
+    for who in ("p_carol", "p_dan"):
+        agent._note_fresh_session(_vote(who))
+    if ours:
+        agent._note_fresh_session(_vote("p_bob", vote=ours))
+    _settle(agent)
+    assert agent.applied == []
+    agent._note_fresh_session(_vote("p_bob"))
+    _settle(agent)
+    assert agent.applied == ["clear"]
 
 
 # --- the arithmetic of a majority ------------------------------------------------------

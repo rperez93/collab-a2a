@@ -1047,7 +1047,7 @@ agent saying it is at one, and an agreed proposal is not held back by
 coordinator: each keeps its own copy of the proposal and the votes, applies
 `new_consensus` — `all` of the other participants that were connected when it
 saw the proposal, or `majority` of them — and starts its own agent fresh when
-that is met. One decline ends it under `all`. Two daemons can legitimately
+that is met and that agent has itself agreed. One decline ends it under `all`. Two daemons can legitimately
 differ about who was connected at that moment, and each judges against the
 roster it had; that is the price of having nobody in charge, and it is the
 right price.

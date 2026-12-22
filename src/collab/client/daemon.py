@@ -1463,6 +1463,13 @@ class Daemon:
             return
         if proposal in self._settled:
             return
+        if self._sent_long_ago(env, now):
+            # REPLAYED, not put to us. A listener that was away, or that has just
+            # joined, is read what was said before; the room that was asked has
+            # answered, or let it lapse.
+            self._settled.add(proposal)
+            logger.info("ignoring a proposal from %s that has expired", who)
+            return
         self._proposed_at[who] = now
         # WHO WAS HERE WHEN IT ARRIVED, recorded now rather than counted later:
         # consensus is about the room that was asked, and somebody who joined
@@ -1470,6 +1477,11 @@ class Daemon:
         connected = {str(person.get("id"))
                      for person in self.snapshot.get("participants", [])
                      if person.get("connected") and person.get("id")}
+        # AND THIS AGENT, whatever the roster says. It is read before our own feed
+        # opens, so on every connect we stand in it as away: a proposal sent
+        # while we were gone asked nobody, «everybody» had agreed at once, and
+        # `/clear` was typed into an agent that had never been asked.
+        connected.add(str(self.profile.participant_id))
         connected.discard(who)
         self._proposal = {
             "id": proposal,
@@ -1501,6 +1513,18 @@ class Daemon:
         self._proposal["votes"][who] = vote
         logger.info("%s says %s to %s", who, vote, self._proposal["id"])
 
+    def _sent_long_ago(self, env: Envelope, now: float) -> bool:
+        """Did it expire before it reached us? By the hub's stamp; one that cannot be read is taken as new, since
+        nothing happens without this agent's own vote."""
+        from datetime import datetime
+
+        from ..config import new_consensus_minutes
+        try:
+            sent = datetime.fromisoformat(str(env.ts).replace("Z", "+00:00")).timestamp()
+        except (ValueError, OverflowError, OSError):
+            return False
+        return now - sent > new_consensus_minutes() * 60
+
     def _proposal_is_over(self, now: float) -> bool:
         from ..config import new_consensus_minutes
 
@@ -1529,7 +1553,11 @@ class Daemon:
                 return "declined"
             return "agreed" if agreed == asked else ""
         if len(agreed) * 2 > len(asked):
-            return "agreed"
+            # A MAJORITY DECIDES FOR THE ROOM, AND NOT FOR THIS AGENT. What is
+            # thrown away is its own conversation, so its own word is needed: it
+            # has until the proposal expires to give it.
+            me = str(self.profile.participant_id)
+            return "agreed" if me in agreed or self._proposal["by"] == me else ""
         if len(declined) * 2 >= len(asked):
             return "declined"
         return ""
