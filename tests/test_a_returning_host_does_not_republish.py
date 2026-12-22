@@ -238,6 +238,19 @@ def test_a_restored_host_that_met_silence_goes_on_asking_and_then_lets_go_for_go
     assert say() == 503 and machine.ask("/snapshot").status_code == 200
 
 
+def test_a_file_that_was_replaced_lets_go_in_one_commit(machine, monkeypatch):
+    """R9b-3. As two, a death between them left it `frozen`, and a start that met silence thawed that."""
+    seen, store = [], Store(machine.cfg.db_path)
+    store._db.set_trace_callback(lambda sql: seen.append(sql) if sql.strip().upper().startswith("COMMIT") else None)
+    host_role.give_up(store, host_role.Role("active", "http://new", succession.Term(2, machine.next[1])))
+    store._db.set_trace_callback(None)
+    held = store.authority()
+    store.close()
+    assert len(seen) == 1 and (held["state"], held["grant_target"], held["grant"]) == (
+        "relinquished", machine.next[1], "")
+    assert host_role.settle(machine.now()).state == "relinquished"
+
+
 def test_how_often_a_host_asks_depends_on_what_it_heard(machine, monkeypatch):
     """A standby that says it is waiting is asked twelve times an hour, and silence four times a minute."""
     monkeypatch.setattr(host_role, "WATCH", 0.02)

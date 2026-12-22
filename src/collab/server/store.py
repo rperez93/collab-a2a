@@ -1767,10 +1767,10 @@ class Store:
 
     def move_authority(self, step: str, *args: Any) -> dict[str, Any]:
         """One durable step of a handoff – `freeze`, `thaw`, `relinquish`,
-        `adopt` – committed alone, under the lock every write takes, so no
+        `adopt`, or `give_up` – committed alone, under the lock every write takes, so no
         write of ours straddles it."""
         from . import authority
-        if step not in ("freeze", "thaw", "relinquish", "adopt"):
+        if step not in ("freeze", "thaw", "relinquish", "adopt", "give_up"):
             raise ValueError(step)
         with self._lock:
             try:

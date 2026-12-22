@@ -271,6 +271,14 @@ def relinquish(db: sqlite3.Connection, target: str, now: float | None = None,
                  (RELINQUISHED, target[:200], time.time() if now is None else now, grant))
 
 
+def give_up(db: sqlite3.Connection, target: str, reason: str, now: float | None = None) -> dict[str, Any]:
+    """`active` or `frozen` → `relinquished`, in the caller's one transaction, for
+    a file whose session is shown to be held elsewhere (`host_role.give_up`).
+    There is no grant in it: that was given by another copy of this file."""
+    freeze(db, reason, now)
+    return relinquish(db, target, now)
+
+
 def adopt(db: sqlite3.Connection, term: int, now: float | None = None) -> dict[str, Any]:
     """`standby` → `active` at a LATER term: a copy consuming the grant made
     out to it. Whether the grant is genuine and for this machine is the
@@ -351,6 +359,6 @@ def receive(db: sqlite3.Connection, live: Path | str | None,
 
 __all__ = ["ACTIVE", "FROZEN", "RECEIVING", "RELINQUISHED", "STANDBY", "REFUSAL", "SCHEMA",
            "WrongState", "receive",
-           "adopt", "fence", "freeze", "install", "read", "refusal_passes", "refused", "relinquish",
+           "adopt", "fence", "freeze", "give_up", "install", "read", "refusal_passes", "refused", "relinquish",
            "tables",
            "thaw", "unfenced", "void_and_freeze", "writable"]

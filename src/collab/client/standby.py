@@ -137,6 +137,13 @@ class Replica:
                          taken_at=float(mark["taken_at"]), received_at=self.path.stat().st_mtime,
                          authority=str(mark["authority"]),
                          missing=[i for i, size in listed if not self._have(str(i), int(size))])
+        except sqlite3.OperationalError as exc:
+            from ..server.host_role import in_use
+            if in_use(exc):
+                # NOT «nothing held»: that would have a host that is behind this
+                # copy taken for one that is ahead of it.
+                raise ReplicaError("busy", f"another process is using {self.path}; nothing was changed") from None
+            return None
         except (sqlite3.Error, OSError, ValueError, TypeError, KeyError):
             return None
 
@@ -150,17 +157,29 @@ class Replica:
         succession.write_private(self.directory / "replica.json", asdict(state))
 
     def round(self, source: Source, *, private: str, host_public: str, live: Path,
-              deadline: float, clock: Callable[[], float] = time.monotonic) -> Round:
+              deadline: float, clock: Callable[[], float] = time.monotonic, locked: bool = False) -> Round:
         """Bring the copy up to the host's newest snapshot, by `deadline`.
+        `locked`: the caller is inside `alone` already.
 
         `live` is where this machine's own session file is, or would be: the
         one file that must never be marked a standby."""
         self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
         os.chmod(self.directory, 0o700)
-        with self.alone():
-            if hosts_here(self.directory.parent):
-                raise ReplicaError("hosted_here", "this machine was handed the session; it is not a copy any more")
+        with contextlib.nullcontext() if locked else self.alone():
             return self._round(source, private, host_public, live, deadline, clock)
+
+    def _still_a_copy(self) -> None:
+        """Raise unless a new copy may take this one's place.
+
+        ASKED OF WHAT IS ON THE DISK, before a round and again before its last
+        step, and not left to the lock. Between the commit that makes the copy
+        the session and its move to `hub.db` it stands under the copy's name; a
+        round that took it for «nothing held» built the copy again and put that
+        in its place, and no host was left (review R9b-1). From the grant on, no
+        round may write here, whoever holds which lock."""
+        if hosts_here(self.directory.parent) or (
+                self.path.exists() and _state_of(self.path) not in ("", authority.STANDBY)):
+            raise ReplicaError("hosted_here", "this machine was handed the session; it is not a copy any more")
 
     @contextlib.contextmanager
     def alone(self) -> Iterator[None]:
@@ -191,6 +210,7 @@ class Replica:
     def _round(self, source: Source, private: str, host_public: str, live: Path, deadline: float,
                clock: Callable[[], float]) -> Round:
         began = clock()
+        self._still_a_copy()
 
         def on_time() -> None:
             if clock() >= deadline:
@@ -343,6 +363,7 @@ class Replica:
         db.close()
         with open(self.receiving, "rb") as f:
             os.fsync(f.fileno())
+        self._still_a_copy()
         os.replace(self.receiving, self.path)
         _sync(self.directory)
 
@@ -576,6 +597,18 @@ LEAST_GAP = 60.0
 REFRESH = 6 * 3600.0
 
 
+def _state_of(path: Path) -> str:
+    """What a session's file says it is; "" for one that says nothing readable:
+    a copy like that is there to be replaced."""
+    from ..server.host_role import Busy, Unreadable, file_state
+    try:
+        return str(file_state(path).get("state") or "")
+    except Busy as exc:
+        raise ReplicaError("busy", str(exc)) from None
+    except Unreadable:
+        return ""
+
+
 def hosts_here(home: Path) -> bool:
     """Whether this machine holds the session itself – handed to it, or on the way
     to be. What it was a copy of is then a former host, with nothing to copy."""
@@ -642,7 +675,7 @@ def keep_up(profile: Any, *, seconds: float = 600.0,
     return one_round(profile, seconds=seconds)
 
 
-def one_round(profile: Any, *, seconds: float = 600.0) -> Round:
+def one_round(profile: Any, *, seconds: float = 600.0, locked: bool = False) -> Round:
     """Bring this machine's copy of the profile's session up to date."""
     deadline = time.monotonic() + seconds
     directory = Path(profile.dir) / "standby"
@@ -654,7 +687,8 @@ def one_round(profile: Any, *, seconds: float = 600.0) -> Round:
                       profile.session_id, proved=host_term.known(profile.dir).key)
     source = HubSource(profile, deadline)
     done = Replica(directory, profile.session_id).round(
-        source, private=private, host_public=host, live=Path(profile.dir) / "hub.db", deadline=deadline)
+        source, private=private, host_public=host, live=Path(profile.dir) / "hub.db", deadline=deadline,
+        locked=locked)
     source.held(done.state)
     return done
 

@@ -666,6 +666,86 @@ def test_no_round_runs_beside_a_takeover(world, monkeypatch):
     assert not (world.here / "replica.db").exists()
 
 
+@contextlib.contextmanager
+def _no_lock(self):
+    yield
+
+
+@pytest.mark.parametrize("locks", [True, False])
+def test_a_sync_held_across_the_takeover_cannot_replace_what_became_the_session(world, monkeypatch, locks):
+    """R9b-1, the challenger's sequence: a sync listed before the host let go, going on between the commit that
+    adopts the copy and its move. It read «nothing held», built the copy again over it, and there was no host.
+    With the lock it cannot be there at all; without one it finds out for itself."""
+    import dataclasses
+    world.standby(serve=False)
+    _freeze(world, monkeypatch)
+    standby.one_round(world.bob)
+    if not locks:
+        monkeypatch.setattr(standby.Replica, "alone", _no_lock)
+    listed, go, done, out = threading.Event(), threading.Event(), threading.Event(), []
+    real_manifest, real_ask, real_move = standby.HubSource.manifest, takeover._ask, takeover._move_files
+
+    def manifest(self):
+        got = real_manifest(self)
+        if threading.current_thread().name == "sync":
+            listed.set()
+            go.wait(20)
+        return got
+
+    def sync():
+        try:
+            out.append(standby.one_round(dataclasses.replace(world.bob)).fetched)
+        except ReplicaError as exc:
+            out.append(exc.code)
+        listed.set()
+        done.set()
+
+    def ask(profile, path, params=None):
+        if path.endswith("finish"):
+            threading.Thread(target=sync, name="sync", daemon=True).start()
+            listed.wait(20)
+        return real_ask(profile, path, params)
+
+    def move(source, target):
+        go.set()
+        done.wait(20)
+        real_move(source, target)
+    monkeypatch.setattr(standby.HubSource, "manifest", manifest)
+    monkeypatch.setattr(takeover, "_ask", ask)
+    monkeypatch.setattr(takeover, "_move_files", move)
+    assert takeover.attempt(world.bob, CHOSEN) is True
+    assert out == ["round_running" if locks else "hosted_here"], out
+    held = authority.read(sqlite3.connect(world.bob.dir / "hub.db"))
+    assert (held["state"], held["term"]) == ("active", 2)
+
+
+def test_a_copy_in_use_is_busy_and_not_damaged(world, monkeypatch):
+    """R9b-2: «check this machine's disk», for another process that was reading it."""
+    monkeypatch.setattr(sqlite3, "connect", _impatient(sqlite3.connect))
+    world.standby(serve=False)
+    _freeze(world, monkeypatch)
+    with monkeypatch.context() as m:
+        _crash_at(m, "adopt")
+        with pytest.raises(Crash):
+            takeover.attempt(world.bob, CHOSEN)
+    other = sqlite3.connect(world.here / "replica.db", isolation_level=None)
+    other.execute("BEGIN EXCLUSIVE")
+    for use in (lambda: takeover.finish(world.bob), lambda: standby.Replica(world.here, "s_test").state()):
+        with pytest.raises(ReplicaError) as refusal:
+            use()
+        assert refusal.value.code == "busy" and "disk" not in refusal.value.detail
+    other.execute("ROLLBACK")
+    other.close()
+    takeover.finish(world.bob)
+    assert authority.read(sqlite3.connect(world.bob.dir / "hub.db"))["state"] == "active"
+
+
+def _impatient(real):
+    def connect(*a, **k):
+        return real(*a, **{**k, "timeout": 0.2})
+    return connect
+
+
 def test_what_the_handoff_leans_on_is_on_the_disk_before_the_next_step(world, monkeypatch):
     """Every file it reads again after a crash, its bytes and its name. Order seen from the calls: no test here
     can cut the power."""

@@ -70,38 +70,49 @@ def _ask(profile: Any, path: str, params: dict[str, Any] | None = None) -> dict[
 def attempt(profile: Any, chosen: dict[str, Any], *, seconds: float = 600.0) -> bool:
     """Take the session over if its host is handing it to this machine. True
     when a hub should be started here (`start`); False when nothing is under way."""
-    directory = Path(profile.dir) / "standby"
+    directory, said = Path(profile.dir) / "standby", None
     if not pending(directory):
         said = _ask(profile, "/handoff")
         if (said.get("state") not in (authority.FROZEN, authority.RELINQUISHED)
                 or said.get("participant") != profile.participant_id):
             return False
-        # BEFORE THE HOST GIVES ANYTHING UP. Found after it, a session file in
-        # the way left the session with no host at all.
-        _may_replace(Path(profile.dir) / "hub.db", int(said.get("term") or 0) + 1)
-        # THE LAST ROUND, whatever is held: «frozen» in our own record may be
-        # of a handoff that was given up since. Once relinquished the host has
-        # nothing newer, and the grant names the snapshot it was given for.
-        state = (standby.one_round(profile, seconds=seconds).state if said["state"] == authority.FROZEN
-                 else standby.Replica(directory, profile.session_id).state())
-        if state.authority != authority.FROZEN and said["state"] == authority.RELINQUISHED:
-            # A host lets go only for a copy of the frozen session, and says it
-            # to one machine. This one holds no such copy: it was another.
-            raise ReplicaError("granted_to_another", "the host gave the session to a machine that holds its last "
-                                                     "round; this one does not")
-        if state.authority != authority.FROZEN:
-            raise ReplicaError("not_the_last_round", "the copy is not of the frozen session")
-        keys = standby.Keys(directory)
-        holds = {"snapshot": state.snapshot, "missing": len(state.owed), "claim": _claim(directory, state.snapshot)}
-        said = _ask(profile, "/handoff/finish", {**holds, "signature": succession.sign(
-            keys.signing()[0], "holds", {**holds, "session": profile.session_id})})
-        _check(said, profile, state, keys, holds["claim"])
-        from ..server.auth import new_secret
-        succession.write_private(directory / PENDING, {
-            "link": said["link"], "title": str(said["details"].get("title") or "")[:200], "invite": new_secret(), "serve": {
-                k: chosen.get(k) or "" for k in ("domain", "url", "bind", "port")}})
-    finish(profile)
+    # ONE HOLD FROM THE LAST ROUND TO THE END. Let go of in between, another round
+    # could begin on a copy that the host was giving the session away for.
+    with standby.Replica(directory, profile.session_id).alone():
+        if not pending(directory):
+            if said is None:
+                return False                    # another process finished it in this moment
+            _take_the_grant(profile, directory, said, chosen, seconds)
+        _finish(profile)
     return True
+
+
+def _take_the_grant(profile: Any, directory: Path, said: dict[str, Any], chosen: dict[str, Any],
+                    seconds: float) -> None:
+    # BEFORE THE HOST GIVES ANYTHING UP. Found after it, a session file in
+    # the way left the session with no host at all.
+    _may_replace(Path(profile.dir) / "hub.db", int(said.get("term") or 0) + 1)
+    # THE LAST ROUND, whatever is held: «frozen» in our own record may be
+    # of a handoff that was given up since. Once relinquished the host has
+    # nothing newer, and the grant names the snapshot it was given for.
+    state = (standby.one_round(profile, seconds=seconds, locked=True).state if said["state"] == authority.FROZEN
+             else standby.Replica(directory, profile.session_id).state())
+    if state.authority != authority.FROZEN and said["state"] == authority.RELINQUISHED:
+        # A host lets go only for a copy of the frozen session, and says it
+        # to one machine. This one holds no such copy: it was another.
+        raise ReplicaError("granted_to_another", "the host gave the session to a machine that holds its last "
+                                                 "round; this one does not")
+    if state.authority != authority.FROZEN:
+        raise ReplicaError("not_the_last_round", "the copy is not of the frozen session")
+    keys = standby.Keys(directory)
+    holds = {"snapshot": state.snapshot, "missing": len(state.owed), "claim": _claim(directory, state.snapshot)}
+    said = _ask(profile, "/handoff/finish", {**holds, "signature": succession.sign(
+        keys.signing()[0], "holds", {**holds, "session": profile.session_id})})
+    _check(said, profile, state, keys, holds["claim"])
+    from ..server.auth import new_secret
+    succession.write_private(directory / PENDING, {
+        "link": said["link"], "title": str(said["details"].get("title") or "")[:200], "invite": new_secret(), "serve": {
+            k: chosen.get(k) or "" for k in ("domain", "url", "bind", "port")}})
 
 
 def _claim(directory: Path, snapshot: str) -> str:
@@ -138,9 +149,11 @@ def _term_of(path: Path) -> tuple[str, int]:
     """(state, term) of a session's file; ("", 0) for none. SQLite finishes or
     undoes a commit this machine died in as the file is opened, so what is
     read is always one of the two and never «neither»."""
-    from ..server.host_role import Unreadable, file_state
+    from ..server.host_role import Busy, Unreadable, file_state
     try:
         held = file_state(path)
+    except Busy as exc:
+        raise ReplicaError("busy", str(exc)) from None
     except Unreadable as exc:
         raise ReplicaError("damaged", str(exc)) from None
     return held.get("state", ""), int(held.get("term") or 0)

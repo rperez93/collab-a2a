@@ -77,6 +77,16 @@ class Unreadable(InviteBusy, ResumeBusy):
     Printed by the same commands as `HandedOver`, for the same reason."""
 
 
+class Busy(Unreadable):
+    """Another process is using the file. Nothing is wrong with it."""
+
+
+def in_use(exc: sqlite3.Error) -> bool:
+    """SQLite's two ways to say that somebody else holds a lock."""
+    return isinstance(exc, sqlite3.OperationalError) and any(
+        said in str(exc) for said in ("database is locked", "database table is locked", "database is busy"))
+
+
 @dataclass(frozen=True)
 class Role:
     state: str                  # the file's own word, or "" if it cannot be read
@@ -116,6 +126,8 @@ def file_state(path: Path) -> dict[str, Any]:
     except sqlite3.Error as exc:
         if "no such table: authority" in str(exc):
             return {}
+        if in_use(exc):
+            raise Busy(f"another process is using {path}; nothing was changed – try again in a moment") from None
         raise Unreadable(f"{path} cannot be read ({exc}); nothing was started or replaced – run it again, and "
                          "if it says the same, check this machine's disk") from None
 
@@ -156,13 +168,13 @@ def still_waiting(cfg: HubConfig) -> bool:
 
 def give_up(store: Any, role: Role) -> None:
     """Write into a file that says it holds the session that another host proved
-    it does. From this commit no write is taken here, by any hub that is ever
-    started on it."""
-    held = store.authority()
-    if held["state"] == authority.ACTIVE:
-        held = store.move_authority("freeze", f"replaced under term {int(role.term)}")
-    if held["state"] == authority.FROZEN:
-        store.move_authority("relinquish", getattr(role.term, "key", "") or "unknown")
+    it does. From this ONE commit no write is taken here, by any hub that is ever
+    started on it. As two – frozen, then relinquished – a death in between left a
+    file that the next start took for an abandoned handoff and thawed (review
+    R9b-3)."""
+    if store.authority()["state"] in (authority.ACTIVE, authority.FROZEN):
+        store.move_authority("give_up", getattr(role.term, "key", "") or "unknown",
+                             f"replaced under term {int(role.term)}")
         logger.warning("this file was from before the session was handed over (term %s); what was written to it "
                        "here since is in this file only", int(role.term))
 
@@ -253,4 +265,4 @@ class Watch(threading.Thread):
                 logger.warning("could not ask for the session's new host: %s", type(exc).__name__)
 
 
-__all__ = ["HandedOver", "Role", "Unreadable", "Watch", "give_up", "still_waiting", "file_state", "look", "retire", "settle", "successor"]
+__all__ = ["Busy", "HandedOver", "Role", "Unreadable", "Watch", "give_up", "in_use", "still_waiting", "file_state", "look", "retire", "settle", "successor"]

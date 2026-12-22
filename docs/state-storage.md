@@ -195,16 +195,18 @@ started: by `collab host --resume`, or by the daemon that revives it.
   host holds the session again and members are told.
 - A disk put back from a backup made before the handoff says `active`. Its hub
   asks the standby's address before it starts and goes on asking while it runs:
-  every 5 seconds or so while nobody answers there, and every 5 minutes while
+  every 5 to 15 seconds while nobody answers there, and every 5 minutes while
   the standby says it is still waiting. Once the new host proves that it holds the session,
   the old hub takes no more writes, records that in its file and ends.
 
 **What a restored backup can still do:** until the new host answers it, two hosts
-take writes. If the new host never answers, or the backup is older than the
-standby's address, this does not end by itself. Members who have met the new host
+take writes. This does not end by itself if the new host never answers, if the
+backup is older than the standby's address, or if the session has since moved on
+to a third machine: the backup then asks the second one, where nothing serves any
+more, although the session has a host. Members who have met the new host
 refuse the old one. A member who has not cannot tell them apart, and what they
 write there stays in the old host's file and never reaches the session. So do not
-start a restored host while the new one is off.
+start a restored host unless you know that the session never left it.
 
 ### How a member knows the host
 
