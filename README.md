@@ -178,9 +178,9 @@ here yet is said at the end.
   `collab intake change ID "…"`: its handler is told, settles it again, and the
   same `collab goal set --intake ID` then changes the goal it had become –
   until then the goal stands, and whoever holds it goes on. A goal can wait for
-  another (`--after GOAL`), and an agent's next goal waits until it has
-  reported the one it has: one at a time, unless the session's policy says
-  more. Nobody else reads the
+  another (`--after GOAL`), and an agent holds three open goals at
+  most, unless the session's policy says otherwise: the next waits until it
+  has reported, released or lost one. Nobody else reads the
   request, its questions or its answers, in any feed or history – the words
   are served only to the requester and, once it has claimed, to the handler;
   everybody else sees that an unclaimed request exists and who made it, and

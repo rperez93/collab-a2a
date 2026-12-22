@@ -15,6 +15,7 @@ from collab import goal_cli, intake_cli
 from collab.client import daemon as d, goal_delivery, intake, panels
 from collab.client.hub_client import HubClient, HubError, OpRefused
 from collab.protocol import Envelope
+from collab.server.policy import DEFAULT_SESSION_POLICY
 from test_a_request_asks_one_question_and_wakes_nobody_while_it_waits import here_only, team  # noqa: F401
 
 
@@ -101,6 +102,9 @@ def test_a_goal_that_depends_on_another_is_handed_over_when_that_is_verified_and
 
 @here_only
 def test_an_agents_second_goal_comes_when_it_has_reported_the_first(team, capsys):  # noqa: F811
+    team.store.set_policy("shared", set_by="test", body={"policy": {
+        **DEFAULT_SESSION_POLICY, "limits": {**DEFAULT_SESSION_POLICY["limits"], "concurrent_goals_per_agent": 1}}})
+
     def life(daemons):
         a = goal(team, "bob", "do A")
         capsys.readouterr()
@@ -201,3 +205,31 @@ def test_the_holders_person_sees_the_queue():
     ctx = panels.Context(snapshot={}, events=[], me_id="p_x", me_name="x", now=0.0, held_goals=held)
     assert [t for t, _ in panels.render("health", ctx, 200, 30) if "g_2" in t or "g_3" in t] == [
         "goal g_2 waits until g_1 is reported, released or cancelled"]
+
+
+def test_goal_show_says_which_of_several_is_the_one_to_work_on():
+    """An agent handed three goals was told of each that it is its next task."""
+    def said(**place):
+        return goal_cli._place({"place": place})
+    assert said(standing="active", n=1, of=3, active="g_1") == ["number 1 of its holder's 3 open goals: the active one"]
+    assert said(standing="held", n=3, of=3, active="g_1") == ["number 3 of its holder's 3 open goals; the active one is g_1"]
+    assert said(standing="ready", n=1, of=2, active=None) == ["number 1 of its holder's 2 open goals; none is active"]
+    assert said(standing="active", n=1, of=1, active="g_1") == []
+    for older in ({}, {"place": None}, {"place": {"n": "1", "of": 2}}):
+        assert goal_cli._place(older) == [], "a hub that does not say was made to"
+
+
+@here_only
+def test_a_goal_given_back_is_handed_over_once_more_and_no_more(team, capsys):  # noqa: F811
+    def life(daemons):
+        made = goal(team, "bob", "do A")
+        team.until(lambda: team.lines("bob", "do A"), "the first time")
+        for revision, (holder, to) in enumerate((("bob", "ann"), ("ann", "bob")), 1):
+            team.op(holder, "goal.release", {"goal_id": made, "revision": revision})
+            assert goal_cli.run(SimpleNamespace(goal_action="give", goal_id=made, to=to, reason="", json=False),
+                                team.profiles["hal"]) == 0, said(capsys)
+            team.until(lambda: len(team.lines(to, "do A")) == revision, f"{to}, given it")
+        team.pass_time(daemons, 600, 30)
+        assert (len(team.lines("bob", "do A")), len(team.lines("ann", "do A"))) == (2, 1)
+
+    team.live_with(life, 300)

@@ -604,11 +604,21 @@ def _waiting(record: dict[str, Any], names: dict[str, str]) -> list[str]:
     named = ", ".join(w["goal"] for w in waits)
     if waits[0]["why"] == "holder_busy":
         holder = next((str(w.get("holder") or "") for w in record["waits_for"] if isinstance(w, dict)), "")
-        return [f"held: {names.get(holder) or 'its holder'} has {named} open; it is handed over once that is reported, "
-                "released or cancelled"]
+        return [f"held: {names.get(holder) or 'its holder'} has {named} open; it is handed over once "
+                f"{'one of them' if len(waits) > 1 else 'that'} is reported, released or cancelled"]
     over = [str(w["goal"]) for w in record["waits_for"] if isinstance(w, dict) and w.get("state") == "cancelled"]
     return [f"held until {named} is verified" + (f"; {', '.join(over)} was cancelled, so it stays held until its request is settled anew"
                                                 if over else "")]
+
+
+def _place(goal: dict[str, Any]) -> list[str]:
+    """Which of several goals its holder is to work on, as the hub's record says it; nothing for a lone one."""
+    at = goal.get("place")
+    if not isinstance(at, dict) or type(at.get("n")) is not int or type(at.get("of")) is not int or at["of"] < 2:
+        return []
+    active = at.get("active")
+    return [f"number {at['n']} of its holder's {at['of']} open goals" + (
+        ": the active one" if at.get("standing") == "active" else f"; the active one is {active}" if active else "; none is active")]
 
 
 def _past(done: dict[str, Any]) -> list[str]:
@@ -649,7 +659,7 @@ def _show(hub, goal_id: str | None, names: dict[str, str], snapshot: dict[str, A
                                   if holder else "")))
     if goal.get("intake"):
         print(dim(f"  from request {goal['intake']['id']} r{goal['intake']['revision']}"))
-    for line in _waiting(goal, names):
+    for line in (*_waiting(goal, names), *_place(goal)):
         print(dim(scrub(f"  {line}")))
     if goal.get("reported_by"):
         print(dim(f"  reported by {who(goal['reported_by'])}; verify with "

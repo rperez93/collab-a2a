@@ -10,14 +10,17 @@ from __future__ import annotations
 import pytest
 
 from collab.server.policy import DEFAULT_SESSION_POLICY
-from test_a_promise_says_when_a_goal_is_overdue import _op, _seen, _send, team  # noqa: F401 – fixture
+from test_a_promise_says_when_a_goal_is_overdue import _h, _op, _seen, _send, team  # noqa: F401 – fixture
 
+ONE = {"concurrent_goals_per_agent": 1}
 DONE = [{"id": "e1", "kind": "commit"}]
 
 
 @pytest.fixture
 def goals(client, team):  # noqa: F811
-    return Goals(client, team)
+    made = Goals(client, team)
+    made.policy(**ONE)      # one at a time says most of it in the fewest goals; the default has its own test
+    return made
 
 
 class Goals:
@@ -155,6 +158,48 @@ def test_the_policy_says_how_many_and_a_change_of_it_counts_at_once(goals):
     goals.policy(concurrent_goals_per_agent=2)
     assert [goals.waits(g) for g in (first, second)] == [[], []]
     assert goals.waits(third) == [("holder_busy", first), ("holder_busy", second)]
+
+
+def test_with_no_policy_set_a_holder_has_three_and_the_fourth_waits_for_them(client, team):  # noqa: F811
+    goals = Goals(client, team)
+    first, second, third = (goals.set("bob")["goal_id"] for _ in range(3))
+    fourth = goals.set("bob")
+    assert goals.waits(first) == goals.waits(second) == goals.waits(third) == []
+    assert [w["goal"] for w in fourth["waits_for"]] == [first, second, third]
+    goals.report(second)
+    assert goals.waits(fourth["goal_id"]) == []
+
+
+def test_the_record_says_which_goal_is_the_active_one_and_in_what_order_the_others_come(goals):
+    """An agent has one `/goal`. With several goals before it nothing said which that should be, and two
+    readers of the same record would each have worked one out."""
+    def order(*ids):
+        seen = [_seen(goals.client, goals.team, g)["place"] for g in ids]
+        assert len({(p["active"], p["of"]) for p in seen if p}) <= 1, "one record names another goal than the next"
+        assert all(p["standing"] != "active" or p["active"] == g for p, g in zip(seen, ids) if p)
+        return [(p["standing"], p["n"]) if p else None for p in seen]
+    goals.policy(concurrent_goals_per_agent=2)
+    needed = goals.set("cal")["goal_id"]
+    late = goals.set("bob", needed)["goal_id"]
+    a, b, c = (goals.set("bob")["goal_id"] for _ in range(3))
+    assert order(a, b, late, c) == [("active", 1), ("ready", 2), ("held", 3), ("held", 4)]
+    goals.begun(b)
+    assert order(b, a, late, c) == [("active", 1), ("ready", 2), ("held", 3), ("held", 4)], "the one it began, though given later"
+    assert [bool(goals.waits(g)) for g in (b, a, late, c)] == [False, False, True, True], "the record says two things"
+    goals.begun(a)
+    goals.send("bob", "goal.progress", {"goal_id": a, "revision": 1, "stage": "working"})
+    goals.revise(b, 1, objective="more")
+    assert order(b, a) == [("active", 1), ("ready", 2)], "another goal's news took its place"
+    goals.send("bob", "goal.progress", {"goal_id": b, "revision": 2, "stage": "blocked"})
+    assert order(b, a) == [("ready", 1), ("active", 2)], "one that is blocked let nobody by"
+    listed = goals.client.get("/ext/collab/v1/goals", headers=_h(goals.team["bob"]["token"])).json()["goals"]
+    assert {g["id"]: g["place"] for g in listed} == {
+        g: _seen(goals.client, goals.team, g)["place"] for g in (needed, late, a, b, c)}, "the list says otherwise"
+    goals.report(a)
+    assert order(a) == [None] and order(b, late, c)[0] == ("ready", 1)
+    assert {(p["standing"], p["n"]) for p in (_seen(goals.client, goals.team, g)["place"] for g in (late, c))} == {("active", 2), ("held", 3)}
+    goals.send("bob", "goal.release", {"goal_id": b, "revision": 2})
+    assert order(b) == [None]
 
 
 def test_a_goal_that_was_begun_is_never_held_again(goals):

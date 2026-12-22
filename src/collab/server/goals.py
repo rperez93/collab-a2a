@@ -469,6 +469,59 @@ def waits_for(db: sqlite3.Connection, goal_id: str) -> list[dict[str, str]]:
     return []
 
 
+#: Stages in which a holder does not work on a goal it was given: another of its goals is the active one.
+PUT_DOWN = ("blocked", "stopped", "finished_anyway", "uncertain")
+
+
+def place(db: sqlite3.Connection, goal_id: str, kept: dict[str, Any] | None = None) -> dict[str, Any] | None:
+    """Where a goal stands among its holder's open ones: which is THE ACTIVE ONE, and in what order the
+    others come. None for a goal nobody holds, or one reported, verified or cancelled.
+
+    `{"standing": "active" | "ready" | "held", "n": 1.., "of": how many, "active": its id or None}`.
+    A holder may have several (the policy says how many), and its agent has one `/goal`: somebody has
+    to say which. HERE, and not in each daemon, or two readers would name two.
+
+    * First those that were begun, the one begun first coming first; then those that may be, as they were
+      given; then the HELD ones (`waits_for` says for what), as they were given.
+    * The active one is the first that is neither held nor put down (`PUT_DOWN`). So a goal given later
+      never takes the place of the one its agent is at, and a blocked one lets the next by.
+
+    THE HOLDER'S OWN WORDS DO NOT CHOOSE: with two begun it may be at the second, and this says the first.
+
+    One of constant size on each record, and not the whole order: 200 goals of one holder, listed,
+    would have carried it 200 times. `kept` is that list's: the order is read once for each holder."""
+    held = _assignment(db, goal_id)
+    if held is None or held["state"] != "active":
+        return None
+    who = held["assignee_id"]
+    order = kept.get(who) if kept is not None else None
+    if order is None:
+        limit = max(_limit(db, "concurrent_goals_per_agent"), 1)
+        begun, given, waiting = [], [], []
+        for row in db.execute(
+            "SELECT g.goal_id, g.stage, g.record, a.updated_at, (SELECT MIN(b.at) FROM goal_begun b"
+            " WHERE b.goal_id=g.goal_id AND b.generation=a.generation) AS begun_at"
+            " FROM goal_assignments a JOIN goals g ON g.goal_id=a.goal_id"
+                " WHERE a.assignee_id=? AND a.state='active' AND g.state='active' ORDER BY a.updated_at, g.goal_id", (who,)):
+            if row["stage"] in STARTED:
+                begun.append((row["begun_at"] or row["updated_at"], row["goal_id"], row["stage"]))
+            else:
+                (waiting if _unmet(db, json.loads(row["record"])) else given).append(row)
+        begun.sort()
+        free = max(limit - len(begun), 0)
+        late = sorted([*waiting, *given[free:]], key=lambda r: (r["updated_at"], r["goal_id"]))
+        order = [*((g, "put down" if stage in PUT_DOWN else "ready") for _, g, stage in begun),
+                 *((r["goal_id"], "ready") for r in given[:free]), *((r["goal_id"], "held") for r in late)]
+        if kept is not None:
+            kept[who] = order
+    active = next((g for g, standing in order if standing == "ready"), None)
+    for n, (one, standing) in enumerate(order, 1):
+        if one == goal_id:
+            return {"standing": "active" if one == active else "held" if standing == "held" else "ready",
+                    "n": n, "of": len(order), "active": active}
+    return None
+
+
 def _left_waiting(db: sqlite3.Connection, goal_id: str) -> list[dict[str, str]]:
     """The goals not begun that wait for one just cancelled, each with who set it last: to be told."""
     return [{"goal": row["goal_id"], "setter": row["author_id"]} for row in db.execute(
@@ -608,6 +661,9 @@ def apply(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float
         stays = not wanted or (held is not None and held["state"] == "active"
                                and held["assignee_id"] == wanted)
         past: dict[str, Any] = {}
+
+        def words(content: dict[str, Any]) -> dict[str, Any]:
+            return {k: v for k, v in _content(content).items() if k != "target"}
         if stays and "intake" not in op:
             # A REVISION CHANGES SOMETHING: what the goal says, who holds it,
             # where it goes, the evidence on its record, or the request it
@@ -621,9 +677,6 @@ def apply(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float
             was, target = record.get("target") or {}, op.get("target") or {}
             elsewhere = any(k in target and target[k] != was.get(k)
                             for k in ("thread", "generation", "machine"))
-
-            def words(content: dict[str, Any]) -> dict[str, Any]:
-                return {k: v for k, v in _content(content).items() if k != "target"}
             if not elsewhere and words(new) == words(record) and not (body.get("evidence") or []):
                 if wanted:
                     raise Refused(409, "already_holder",
@@ -642,7 +695,12 @@ def apply(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float
         fresh = [eid for eid in cited if not db.execute(
             "SELECT 1 FROM goal_evidence WHERE goal_id=? AND evidence_id=?",
             (goal_id, eid)).fetchone()]
-        if restores and not fresh:
+        # GIVING IT BACK is not putting an earlier version back: from bob to cal and to bob again, the third
+        # revision reads as the first one did, and was a dispute – which `collab goal give` can bring no
+        # evidence to. Each such change needs its holder's release, so nobody flips it alone; and only the
+        # holder is excused: with an earlier objective beside it, it is still a reversal.
+        only_the_holder = not stays and words(new) == words(record)
+        if restores and not fresh and not only_the_holder:
             # A REVERSAL WITHOUT NEW EVIDENCE: the third revision that puts
             # back what the second replaced. Committing it would let two
             # agents flip a goal between two versions for ever; a dispute
@@ -851,10 +909,11 @@ def listed(store, viewer_id: str, after: tuple[float, str] | None = None) -> dic
             (*((after[0], after[0], after[1]) if after else ()), MAX_LISTED + 1))]
     more, found, size, seen = len(ids) > MAX_LISTED, [], 0, None
     kept_aside = proposals_for(store, viewer_id)
+    orders: dict[str, Any] = {}
     for goal_id, set_at in ids[:MAX_LISTED]:
         # The lock is taken per goal: a long list must not hold up live
         # delivery. So one may have ended since the ids were read.
-        goal = read(store, goal_id, viewer_id, caught_up=True, kept_aside=kept_aside)
+        goal = read(store, goal_id, viewer_id, caught_up=True, kept_aside=kept_aside, orders=orders)
         if goal is None or goal["state"] not in ("active", "reported"):
             seen = {"at": set_at, "id": goal_id}
             continue
@@ -868,7 +927,7 @@ def listed(store, viewer_id: str, after: tuple[float, str] | None = None) -> dic
 
 
 def read(store, goal_id: str, viewer_id: str, *, caught_up: bool = False,
-         kept_aside: list[dict[str, Any]] | None = None) -> dict[str, Any] | None:
+         kept_aside: list[dict[str, Any]] | None = None, orders: dict[str, Any] | None = None) -> dict[str, Any] | None:
     """One goal, whole, for `collab goal show` — or None, the same answer for
     a goal that does not exist and one this viewer may not read.
 
@@ -928,7 +987,7 @@ def read(store, goal_id: str, viewer_id: str, *, caught_up: bool = False,
         sent_back = store._db.execute(
             "SELECT times, at FROM goal_sent_back WHERE goal_id=? AND revision=? AND generation=?",
             (goal_id, int(row["revision"]), int(held["generation"]) if held is not None else 0)).fetchone()
-        waits = waits_for(store._db, goal_id)
+        waits, stands = waits_for(store._db, goal_id), place(store._db, goal_id, orders)
         begun = store._db.execute(
             "SELECT at FROM goal_begun WHERE goal_id=? AND revision=? AND generation=?",
             (goal_id, int(row["revision"]), int(held["generation"]) if held is not None else 0)).fetchone()
@@ -970,6 +1029,8 @@ def read(store, goal_id: str, viewer_id: str, *, caught_up: bool = False,
                             "state": held["state"]} if held is not None else None),
             # WHAT KEEPS IT from being put before its agent (`waits_for`): empty, or why.
             "waits_for": waits, "begun_at": begun["at"] if begun is not None else None,
+            # AND WHERE IT STANDS among its holder's open goals (`place`): the active one, or which comes when.
+            "place": stands,
             "late_results": int(late),
             # WHO REPORTS ON IT, as `apply` decides: the target, or for a goal
             # with none (the session's) whoever set it. And the generations

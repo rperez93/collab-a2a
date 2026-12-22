@@ -117,7 +117,10 @@ DEFAULT_SESSION_POLICY: dict[str, Any] = {
     # launches_per_hour is 16, not the 4 of 4.5's example: a bare `collab`
     # starts up to 8 slots at once, and a restart within the hour starts them
     # again. Four would refuse half of the first start.
-    "limits": {"reasoning_turns_per_hour": 12, "concurrent_goals_per_agent": 1,
+    # concurrent_goals_per_agent is 3, the owner's number of 2026-12-22, when the hub began to hold what
+    # is past it. It was 1 and read by nothing: enforced as it stood, an agent handed two goals by one
+    # person, as many a session does, would have been given the second hours later.
+    "limits": {"reasoning_turns_per_hour": 12, "concurrent_goals_per_agent": 3,
                "launches_per_hour": 16, "retries_per_task": 1, "reassignments_per_task": 2,
                "children_per_agent": 2, "delegation_depth": 1},
     "escalate": {"after_failed_reassignments": 2, "on_unknown_capacity": "ask_human"},

@@ -178,3 +178,21 @@ def test_a_goal_set_for_nobody_can_be_given_to_its_own_author(shared, capsys):
         shared.seen(g)["assignment"].get("state") != "active"
     assert shared.run("ann", "give", g, "--to", "ann") == 0, _said(capsys)
     assert shared.seen(g)["assignment"]["assignee"] == shared.people["ann"].id
+
+
+def test_a_goal_can_be_given_back_to_somebody_who_held_it_and_its_old_words_cannot(shared, capsys):
+    """«dispute», said the hub to the second `goal give`: the revision reads as the first one did."""
+    goal_id = shared.goal("bob")
+    for revision, (holder, to) in enumerate((("bob", "cal"), ("cal", "bob"), ("bob", "cal")), 1):
+        shared.op(holder, "goal.release", {"goal_id": goal_id, "revision": revision})
+        assert shared.run("ann", "give", goal_id, "--to", to) == 0, _said(capsys)
+        assert shared.seen(goal_id)["revision"] == revision + 1
+    was = shared.seen(goal_id)["objective"]
+    shared.op("ann", "goal.revise", {"goal_id": goal_id, "objective": "other words"}, expected_revision=4)
+    back = shared.op("ann", "goal.revise", {"goal_id": goal_id, "objective": was}, expected_revision=5)
+    assert back["result"] == "dispute"
+    # NOR WITH A CHANGE OF HANDS BESIDE THEM: r1 was these words, with bob.
+    shared.op("cal", "goal.release", {"goal_id": goal_id, "revision": 5})
+    back = shared.op("ann", "goal.revise", {"goal_id": goal_id, "objective": was}, expected_revision=5,
+                     target={"participant": shared.people["bob"].id})
+    assert back["result"] == "dispute" and shared.seen(goal_id)["objective"] == "other words"
