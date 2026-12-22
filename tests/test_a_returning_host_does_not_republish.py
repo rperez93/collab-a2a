@@ -221,6 +221,17 @@ def test_a_copy_is_never_started_as_the_session(machine):
         resume_session(machine.now(), free_port())
 
 
+def test_a_file_that_cannot_be_read_starts_no_hub(machine):
+    """It may be one that was handed over: «cannot tell» is not «still mine»."""
+    machine.cfg.db_path.write_bytes(b"not a database at all" * 500)
+    for name in ("hub.db-wal", "hub.db-shm"):
+        (machine.cfg.dir / name).unlink(missing_ok=True)
+    assert machine.start().wait(timeout=20) == 1
+    assert not machine.tunnelled
+    with pytest.raises(host_role.Unreadable, match="cannot be read"):
+        resume_session(machine.now(), free_port())
+
+
 def test_the_daemon_of_a_host_that_handed_over_revives_no_hub(machine, monkeypatch):
     from collab.client import daemon as d
     from collab.server import session

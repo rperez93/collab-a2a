@@ -105,8 +105,14 @@ def _check(link: Any, profile: Any, state: standby.State, keys: standby.Keys) ->
 
 
 def _term_of(path: Path) -> tuple[str, int]:
-    from ..server.host_role import file_state
-    held = file_state(path)
+    """(state, term) of a session's file; ("", 0) for none. SQLite finishes or
+    undoes a commit this machine died in as the file is opened, so what is
+    read is always one of the two and never «neither»."""
+    from ..server.host_role import Unreadable, file_state
+    try:
+        held = file_state(path)
+    except Unreadable as exc:
+        raise ReplicaError("damaged", str(exc)) from None
     return held.get("state", ""), int(held.get("term") or 0)
 
 

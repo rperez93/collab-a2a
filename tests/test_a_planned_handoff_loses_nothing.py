@@ -644,6 +644,63 @@ def test_a_standby_that_dies_with_the_grant_finishes_from_it_alone(world, monkey
     assert invite_state_unwritten(cfg) == "live", "the link it will print opens the session"
 
 
+#: A process that dies inside the adopting transaction, after SQLite has begun to write it into the file:
+#: a cache of one page has it do so before the commit. What is left is what a kill inside COMMIT leaves.
+DIES_IN_THE_COMMIT = """
+import os, sqlite3, sys
+from collab.server import authority
+db = sqlite3.connect(sys.argv[1], isolation_level=None)
+db.execute("PRAGMA synchronous=FULL")
+db.execute("PRAGMA cache_size=1")
+db.execute("BEGIN IMMEDIATE")
+authority.adopt(db, 2)
+db.execute("UPDATE participants SET is_host = 1 - is_host")
+db.execute("UPDATE events SET payload = payload || ' '")
+db.execute("CREATE TABLE more AS SELECT * FROM events")
+os._exit(9)
+"""
+
+
+def test_a_standby_killed_inside_the_commit_itself_finishes_too(world, monkeypatch):
+    """R9-1. SQLite repairs the file when it is opened to write, and it was only ever opened to read: every
+    later try said that the copy did not become the session, and nobody could write again."""
+    world.standby(serve=False)
+    last = world.say("cal", "the last word")
+    _freeze(world, monkeypatch)
+    with monkeypatch.context() as m:
+        _crash_at(m, "adopt")
+        with pytest.raises(Crash):
+            takeover.attempt(world.bob, CHOSEN)
+    copy = world.here / "replica.db"
+    assert subprocess.run([sys.executable, "-c", DIES_IN_THE_COMMIT, str(copy)], timeout=60).returncode == 9
+    assert Path(f"{copy}-journal").stat().st_size, "it died too early to leave anything"
+    with pytest.raises(sqlite3.OperationalError):
+        sqlite3.connect(f"file:{copy}?mode=ro", uri=True).execute("SELECT * FROM authority").fetchone()
+    assert takeover.attempt(world.bob, CHOSEN) is True
+    db = sqlite3.connect(world.bob.dir / "hub.db")
+    assert authority.read(db)["term"] == 2 and db.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+    assert "the last word" in db.execute("SELECT payload FROM events WHERE seq=?", (last,)).fetchone()[0]
+    assert db.execute("SELECT COUNT(*) FROM sqlite_master WHERE name='more'").fetchone()[0] == 0
+    db.close()
+
+
+def test_a_copy_that_cannot_be_read_is_never_nothing_to_do(world, monkeypatch):
+    world.standby(serve=False)
+    _freeze(world, monkeypatch)
+    with monkeypatch.context() as m:
+        _crash_at(m, "adopt")
+        with pytest.raises(Crash):
+            takeover.attempt(world.bob, CHOSEN)
+    copy = world.here / "replica.db"
+    whole = copy.read_bytes()
+    copy.write_bytes(b"not a database at all" * 500)
+    with pytest.raises(ReplicaError) as refusal:
+        takeover.attempt(world.bob, CHOSEN)
+    assert refusal.value.code == "damaged" and takeover.pending(world.here) and not (world.bob.dir / "hub.db").exists()
+    copy.write_bytes(whole)
+    assert takeover.attempt(world.bob, CHOSEN) is True
+
+
 def test_whoever_comes_by_next_finishes_what_a_dead_standby_left(world, monkeypatch):
     """After a reboot: the daemon's round finds the grant and starts the process, which starts the hub."""
     world.standby(serve=False)

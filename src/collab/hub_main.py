@@ -321,7 +321,11 @@ def main() -> int:
     # started comes through this line – a resume, a daemon reviving it, a
     # person – and a second hub for a session that moved is stopped at it.
     from .server import host_role
-    role = host_role.settle(cfg)
+    try:
+        role = host_role.settle(cfg)
+    except host_role.Unreadable as exc:
+        logger.error("%s", exc)
+        return 1
     if role.over:
         logger.warning("%s", role.said)
         host_role.retire(cfg, role)

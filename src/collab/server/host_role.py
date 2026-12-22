@@ -56,6 +56,12 @@ class HandedOver(InviteBusy, ResumeBusy):
     that resume and rotate already answer with their own words and exit 1."""
 
 
+class Unreadable(InviteBusy, ResumeBusy):
+    """The session's file is there and does not say what it is. Never the same as
+    a file that says nothing: whatever was about to be done on it is not done.
+    Printed by the same commands as `HandedOver`, for the same reason."""
+
+
 @dataclass(frozen=True)
 class Role:
     state: str                  # the file's own word, or "" if it cannot be read
@@ -76,15 +82,27 @@ class Role:
 
 
 def file_state(path: Path) -> dict[str, Any]:
-    """The file's `authority` row, read without writing to it: opening a `Store`
-    would run its start-up writes first. {} when there is none to read."""
+    """The file's `authority` row, before anything writes to it: opening a `Store`
+    would run its start-up writes first. {} when there is no file, or none of its
+    tables is this one – a session from before the row.
+
+    OPENED TO WRITE, though nothing here does. A process killed inside a commit
+    leaves the file with a journal beside it, and SQLite puts the file right the
+    next time it is opened – unless it is opened read-only, and then every read
+    fails. That is what this did: a standby killed as it took a session over
+    was «unreadable» ever after, that was taken for «nothing to do», and the
+    session had no host although both disks were whole (review R9-1; 21 of 200
+    kills at a random moment). One that still cannot be read raises."""
     if not Path(path).exists():
         return {}
     try:
-        with contextlib.closing(sqlite3.connect(f"file:{quote(str(path))}?mode=ro", uri=True, timeout=5)) as db:
+        with contextlib.closing(sqlite3.connect(f"file:{quote(str(path))}?mode=rw", uri=True, timeout=5)) as db:
             return authority.read(db)
-    except sqlite3.Error:
-        return {}               # from before the row, or damaged: the hub's own start says which
+    except sqlite3.Error as exc:
+        if "no such table: authority" in str(exc):
+            return {}
+        raise Unreadable(f"{path} cannot be read ({exc}); nothing was started or replaced – run it again, and "
+                         "if it says the same, check this machine's disk") from None
 
 
 def successor(cfg: HubConfig, term: int) -> tuple[str, int]:
@@ -103,7 +121,7 @@ def successor(cfg: HubConfig, term: int) -> tuple[str, int]:
 
 
 def look(cfg: HubConfig) -> Role:
-    """What this machine is to the session now. Writes nothing."""
+    """What this machine is to the session now. Raises `Unreadable`."""
     held = file_state(cfg.db_path)
     state = held.get("state", "")
     if state == authority.STANDBY:
@@ -181,4 +199,4 @@ class Watch(threading.Thread):
                 logger.warning("could not ask for the session's new host: %s", type(exc).__name__)
 
 
-__all__ = ["HandedOver", "Role", "Watch", "file_state", "look", "retire", "settle", "successor"]
+__all__ = ["HandedOver", "Role", "Unreadable", "Watch", "file_state", "look", "retire", "settle", "successor"]
