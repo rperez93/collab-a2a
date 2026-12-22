@@ -63,6 +63,8 @@ class Station:
         #: the backend's `open` checks then creates, and two at once for one
         #: slot would both create.
         self._acting = threading.Lock()
+        #: Who last asked for a launch: the roster in THEIR home is the newest here (`_called`).
+        self.asker = ""
         self._slot_locks: dict[str, threading.Lock] = {}
         #: slot → op_id of the launch a worker of THIS process is carrying out.
         #: In memory on purpose: after a crash nothing is in flight, and the
@@ -471,6 +473,32 @@ class SlotBook:
             data[slot] = {**entry, "slot": slot, "updated_at": round(time.time(), 3)}
             self._save(data)
 
+    def call(self, slot: str, names: list[str], members: dict[str, str]) -> str:
+        """The name this slot's agent joins by, chosen once and kept with the slot; "" for the slot's own.
+
+        AT ITS FIRST FILLING, UNDER THIS LOCK: two launches at one moment never take one name, and an invite is
+        asked for by the very name that then joins. A slot that is started again keeps its name. The first on the
+        list that no member has (`members`, id → name, as last read) and no other slot was given – unless that
+        slot's participant is gone from the session: then its name is free again."""
+        from ..names import key
+
+        def same(name: Any) -> str:
+            return key(str(name or "")).casefold()
+        with self._lock:
+            data = self._load()
+            entry = data.get(slot) or {}
+            if "called" in entry:
+                return str(entry["called"] or "")
+            used = {same(name) for name in members.values()} | {
+                same(other["called"]) for one, other in data.items() if one != slot and other.get("called")
+                and not (members and other.get("participant_id") and other["participant_id"] not in members)}
+            chosen = next((name for name in names if same(name) not in used), "")
+            if slot not in data and len(data) >= self.MAX_SLOTS:
+                raise StationRefused("the station holds too many slots", "capacity")
+            data[slot] = {**entry, "slot": slot, "called": chosen, "updated_at": round(time.time(), 3)}
+            self._save(data)
+            return chosen
+
     def remove(self, slot: str) -> None:
         with self._lock:
             data = self._load()
@@ -684,6 +712,7 @@ def execute(station: Station, operation: Any, issuer_id: str, *,
 
     try:
         with station._acting:
+            station.asker = issuer_id
             try:
                 entry = station.journal.get(op_id)
             except Exception as exc:                              # noqa: BLE001
@@ -759,6 +788,8 @@ def execute(station: Station, operation: Any, issuer_id: str, *,
                     raise _Outcome("failed", "capacity", "the station holds too many slots")
                 keep = {k: previous[k] for k in ("home", "participant_id", "name", "agent")
                         if previous.get(k)}
+                if "called" in previous:
+                    keep["called"] = previous["called"]     # chosen once, and "" is a choice too
                 station.slots.put(name, {**keep, "agent": plan["slot"]["agent"], "state": "reserved",
                                          "op_id": op_id, "started_by": "station"})
                 with station._state_lock:
@@ -1134,6 +1165,30 @@ def _open(station: Station, backend: Any, slot: str, argv: list[str], env: dict[
     return result.identity
 
 
+def _called(station: Station, slot: str) -> str:
+    """What the agent for this slot joins as: a name from this machine's `agent_names`, or the slot's own."""
+    from ..runtime_settings import get
+    from . import who_speaks
+    from .orchestrator_name import _members
+    try:
+        names = get("agent_names")
+    except KeyError:
+        return slot                         # a build whose settings do not know it
+    if not names and not (station.slots.get(slot) or {}).get("called"):
+        return slot                         # nothing chosen, and nothing written: as it always was
+    members: dict[str, str] = {}
+    # THE ROSTER AS THIS MACHINE LAST READ IT, in the home of whoever asks, or of an agent started here. It spares a
+    # join that would be refused, and is no more than that: the hub has the last word on a name.
+    homes = [*who_speaks._homes(station.session_id, station.asker),
+             *(Path(e["home"]) for e in station.slots.all().values() if e.get("home"))]
+    for home in homes:
+        directory = home / "sessions" / station.session_id
+        if (directory / "snapshot.json").is_file():
+            members = {pid: str(p.get("name") or "") for pid, p in _members(directory).items()}
+            break
+    return station.slots.call(slot, names, members) or slot
+
+
 def _way_in(station: Station, slot: dict[str, Any], route: dict[str, Any] | None) -> tuple[str, str]:
     """(join link, repository) for this slot's agent; no link for one that is a member already.
 
@@ -1151,7 +1206,8 @@ def _way_in(station: Station, slot: dict[str, Any], route: dict[str, Any] | None
             return "", str(known.working_path or "")
         if route is None:
             raise _Outcome(gone.state, gone.error_class, gone.detail,
-                           {"name": slot["slot"], "agent_kind": slot["agent"]}) from gone
+                           {"name": _called(station, slot["slot"]), "slot": slot["slot"],
+                            "agent_kind": slot["agent"]}) from gone
         url, invite, repo = (str(route.get(k) or "") for k in ("url", "invite", "repo"))
         if not url.startswith(("https://", "http://")) or "#" in url or not invite:
             raise _Outcome("unavailable", "network", "no usable way into the session was handed over") from gone
@@ -1182,7 +1238,7 @@ def _resolve(station: Station, slot: dict[str, Any], route: dict[str, Any] | Non
     if not os.path.isdir(cwd):
         raise _Outcome("unavailable", "other", f"the slot's working directory is gone: {cwd}")
     return {"slot": slot, "argv": argv, "cwd": cwd, "link": link, "repo": repo,
-            "backend": backend, "launch": launch}
+            "backend": backend, "launch": launch, "name": str((route or {}).get("name") or "")}
 
 
 def _start_slot(station: Station, plan: dict[str, Any], *, progress: dict[str, Any],
@@ -1217,7 +1273,18 @@ def _start_slot(station: Station, plan: dict[str, Any], *, progress: dict[str, A
             # the server that recipe must reach.
             enrol_env["TMUX"] = f"{backend.socket},0,0"
         enrolling = time.monotonic()
-        profile = _enrol(station, name, home, plan["link"], enrol_env, plan["cwd"])
+        # BY THE NAME THE INVITE IS FOR, where there is one: the hub takes no other.
+        called = plan["name"] or _called(station, name)
+        try:
+            profile = _enrol(station, called, home, plan["link"], enrol_env, plan["cwd"])
+        except _Outcome as refused:
+            if plan["name"] or called == name or refused.state != "failed":
+                raise
+            # SOMEBODY HAS THAT NAME whom this machine had not heard of, or the join failed for another reason and
+            # fails again: once more by the slot's own. For want of a name no agent stays away.
+            profile, called = _enrol(station, name, home, plan["link"], enrol_env, plan["cwd"]), name
+        if called == name and "called" in (station.slots.get(name) or {}):
+            station.slots.put(name, {**station.slots.get(name), "called": ""})
         from . import op_trace
         op_trace.bound(op_id, op_trace.since(enrolling))
     station.slots.put(name, {**(station.slots.get(name) or {}), "home": str(home),
@@ -1257,7 +1324,17 @@ def _start_slot(station: Station, plan: dict[str, Any], *, progress: dict[str, A
     station.slots.put(name, {**(station.slots.get(name) or {}), "state": "joined",
                              "class": "", "detail": ""})
     return {"state": "joined", "participant_id": profile.participant_id, "name": profile.name,
-            "slot": name, "window": identity.to_dict()}
+            "slot": name, "window": identity.to_dict(), **_no_name_left(name, profile.name)}
+
+
+def _no_name_left(slot: str, called: str) -> dict[str, str]:
+    """A word for whoever asked, where this machine has a list of names and the agent has none of them."""
+    from ..runtime_settings import get
+    try:
+        wanted = bool(get("agent_names")) and called == slot
+    except KeyError:
+        return {}
+    return {"detail": f"called {slot}: every name in agent_names is taken"} if wanted else {}
 
 
 def _launch_plan(station: Station, op: dict[str, Any], progress: dict[str, Any], *,

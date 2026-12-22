@@ -178,6 +178,15 @@ Which program an agent is, and whether it may be started unattended, is decided
 by this machine's own `launch_profiles` setting. No teammate, and no
 repository, can supply a command for your machine to run.
 
+An agent that collab starts is called after its slot. To give yours names of
+your own, list them in order: `collab config agent_names '["friday",
+"cortana"]'`. Each slot takes the first name that nobody in the session has, the
+first time it is filled, and keeps it when it is started again; once its agent
+is removed from the session the name is free. With the list used up, or a name
+refused by the session, the agent is called after its slot, and starts all the
+same. Commands still name the slot (`--slot builder`). An agent started on
+somebody else's machine is named from their list, not yours.
+
 ### Ask an agent to do it
 
 An agent that is already working for you can start the session itself: tell it

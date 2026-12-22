@@ -357,18 +357,27 @@ def execute(profile, station: Any, op: dict[str, Any], **fields: Any) -> dict[st
             return result
         # THE ADDRESS FIRST: an invite nobody could use would be one of the three.
         if not (address := routes.for_a_newcomer(profile)):
-            return {"op_id": op["op_id"], "slot": wanted["name"], "state": "unavailable", "class": "network",
+            return {"op_id": op["op_id"], "slot": wanted.get("slot") or wanted["name"], "state": "unavailable", "class": "network",
                     "detail": "no address of this session answers that a new agent could join by"}
         try:
             with _hub(profile) as hub:
-                given = hub.launch_invite(op["op_id"], wanted["name"], wanted["agent_kind"])
+                slot, name = str(wanted.get("slot") or wanted["name"]), wanted["name"]
+                try:
+                    given = hub.launch_invite(op["op_id"], name, wanted["agent_kind"], *([slot] if slot != name else []))
+                except OpRefused as no:
+                    # BY THE SLOT'S OWN NAME where the one from our list is a member's, or the hub is one that knows
+                    # a launched agent by its slot alone. No agent stays away for want of a name.
+                    if name == slot or no.code not in ("name_taken", "another_slot"):
+                        raise
+                    name = slot
+                    given = hub.launch_invite(op["op_id"], name, wanted["agent_kind"])
         except OpRefused as no:
             # THE HUB'S NO is the answer; what this machine lacks is only why it asked.
-            return {"op_id": op["op_id"], "slot": wanted["name"], "class": "denied", "detail": f"{no.code}: {no.detail}"[:200],
+            return {"op_id": op["op_id"], "slot": wanted.get("slot") or wanted["name"], "class": "denied", "detail": f"{no.code}: {no.detail}"[:200],
                     "state": "needs_local_action" if no.code == "agents_not_admitted" else "unavailable"}
         except HubError as exc:
             raise StationError(f"the hub gave no invite for the launch ({type(exc).__name__})", "no_invite") from exc
-        return station.execute(op, **fields, route={"url": address, "invite": given, "repo": str(repo_for_home(profile.home))})
+        return station.execute(op, **fields, route={"url": address, "invite": given, "name": name, "repo": str(repo_for_home(profile.home))})
 
 
 def hand_over(profile, op: dict[str, Any], issuer: str, *, hub_seq: int | None = None,

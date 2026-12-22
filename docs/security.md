@@ -404,7 +404,7 @@ keep that from becoming «a teammate can run a command on my computer»:
 - **What you call your orchestrator stays on your machine.** `collab config
   orchestrator_name jarvis`, set in that agent, is a word of your own for it: your
   other agents hear «your user through their orchestrator "jarvis"», your dashboard
-  shows «jarvis (ann)», and `--to jarvis` reaches it in commands typed here. It is
+  shows «jarvis (ann)», and `--to jarvis` reaches it in commands typed here (not yet in `collab decide` and `collab bring`). It is
   never sent to the hub, so nobody else in the session sees it or can take it, and it
   proves nothing: who speaks for you is decided as above. A name that a participant
   has is refused; if somebody comes later who has it, commands mean them, your agents

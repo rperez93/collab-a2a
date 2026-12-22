@@ -57,6 +57,10 @@ MAX_ARGV = 32
 _NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}\Z")
 
 
+#: Names on the list: more than the station holds slots (`SlotBook.MAX_SLOTS`), and a bound on what is read.
+MAX_NAMES = 64
+
+
 def _loaded(value: Any, what: str) -> Any:
     """Text from `collab config KEY VALUE` is JSON; a value from the file is itself."""
     if isinstance(value, str):
@@ -110,6 +114,29 @@ def parse_team(value: Any) -> list[dict[str, Any]]:
             slot["profile"] = _name(raw["profile"], f"{where}: profile")
         slots.append(slot)
     return slots
+
+
+def parse_agent_names(value: Any) -> list[str]:
+    """What the agents collab starts here are called, in order. Each by the rules for every participant's name; two
+    that differ in capitals alone are one name to whoever says it."""
+    from .names import NAME_MAX, key, validate_participant_name
+    data = _loaded(value, "agent_names")
+    if data is None:
+        return []
+    if not isinstance(data, list) or len(data) > MAX_NAMES:
+        raise ValueError(f"expected a JSON list of at most {MAX_NAMES} names")
+    seen: set[str] = set()
+    for index, name in enumerate(data):
+        if not isinstance(name, str) or not 0 < len(name) <= NAME_MAX:
+            raise ValueError(f"name {index + 1} must be text of at most {NAME_MAX} characters")
+        try:
+            validate_participant_name(name)
+        except ValueError as error:
+            raise ValueError(f"name {index + 1}: {error}") from None
+        if key(name).casefold() in seen:
+            raise ValueError(f"name {index + 1} is on the list twice")
+        seen.add(key(name).casefold())
+    return list(data)
 
 
 def parse_team_remote(value: Any) -> list[dict[str, str]]:

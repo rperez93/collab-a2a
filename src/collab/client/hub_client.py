@@ -719,12 +719,13 @@ class HubClient:
             return self._coded("POST", path + ("/prepare" if step == "prepare" else ""), body or {})
         return self._coded("GET", path)
 
-    def launch_invite(self, op_id: str, name: str, agent_kind: str) -> str:
+    def launch_invite(self, op_id: str, name: str, agent_kind: str, slot: str = "") -> str:
         """The invite for the one agent that launch brings in, to the participant the hub chose to carry
-        it out (POST /launches/{id}/invite). Raises `OpRefused` with the hub's code."""
+        it out (POST /launches/{id}/invite). `slot`: which one it fills, where the agent is not called
+        after it. Raises `OpRefused` with the hub's code."""
         from urllib.parse import quote
         answer = self._coded("POST", f"{EXT_PREFIX}/launches/{quote(op_id, safe='')}/invite",
-                             {"name": name, "agent_kind": agent_kind})
+                             {"name": name, "agent_kind": agent_kind, **({"slot": slot} if slot and slot != name else {})})
         if not isinstance(answer.get("invite"), str) or not answer["invite"]:
             raise MalformedAnswer("the hub's answer holds no invite")
         return answer["invite"]

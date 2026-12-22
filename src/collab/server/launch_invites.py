@@ -148,9 +148,10 @@ def _stands(db: sqlite3.Connection, op_id: str, caller: str, policy: Any, may_as
             "until": row["expires_at"]}
 
 
-def issue(store, op_id: str, caller: str, name: str, agent_kind: str) -> dict[str, Any]:
+def issue(store, op_id: str, caller: str, name: str, agent_kind: str, slot: str = "") -> dict[str, Any]:
     """One invite for this launch, in place of any it had. `name` and `agent_kind` are the executor's: the slot it
-    will start, which must be the one the launch names if it names one."""
+    will start, which must be the one the launch names if it names one. `slot`, where the agent is to be CALLED something
+    else than the slot it fills: the launch is held to the slot, and the invite to the name."""
     from ..orchestration_schema import AGENT_KINDS
     from .auth import new_secret
     from ..names import validate_participant_name
@@ -170,7 +171,7 @@ def issue(store, op_id: str, caller: str, name: str, agent_kind: str) -> dict[st
         db.execute("BEGIN IMMEDIATE")
         try:
             launch = _stands(db, op_id, caller, *allowed_by, now)
-            if (launch["slot"] and launch["slot"] != name) or (launch["agent_kind"] and launch["agent_kind"] != agent_kind):
+            if (launch["slot"] and launch["slot"] != (slot or name)) or (launch["agent_kind"] and launch["agent_kind"] != agent_kind):
                 raise _refused(409, "another_slot", "the launch names another slot, or another kind of agent")
             had = db.execute("SELECT asks, used FROM launch_invites WHERE op_id=?", (op_id,)).fetchone()
             if had is not None and had["used"]:
@@ -339,7 +340,7 @@ def install(app, store, require) -> None:
         raw = await read_body(request, limit=1024)
         raw = raw if isinstance(raw, dict) else {}
         return await asyncio.to_thread(issue, store, op_id[:64], user.id, clip(str(raw.get("name") or ""), 64),
-                                       str(raw.get("agent_kind") or ""))
+                                       str(raw.get("agent_kind") or ""), clip(str(raw.get("slot") or ""), 64))
 
 
 __all__ = ["ASKS", "Entry", "LIVES", "SCHEMA", "brought", "close", "found", "host_marks", "install", "issue", "marks",
