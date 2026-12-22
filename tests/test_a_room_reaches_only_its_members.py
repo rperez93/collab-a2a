@@ -71,6 +71,9 @@ GET_ROUTES = ["/ext/collab/v1/history", "/ext/collab/v1/replay?after=0", "/ext/c
               "/ext/collab/v1/policy", "/ext/collab/v1/shared-skills", "/ext/collab/v1/ops/feed?after=0",
               "/ext/collab/v1/intakes", "/ext/collab/v1/disputes",
               "/ext/collab/v1/budget", "/ext/collab/v1/goals", "/ext/collab/v1/review",
+              # A standby's copy: refused to everybody here, as nobody is one.
+              "/ext/collab/v1/replica", "/ext/collab/v1/replica/manifest", "/ext/collab/v1/replica/blocks?n=0",
+              "/ext/collab/v1/replica/file?part=0", "/ext/collab/v1/replica/held?missing=0",
               "/ext/collab/v1/memory/timeline",
               "/ext/collab/v1/memory/summary"]
 

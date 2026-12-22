@@ -307,9 +307,154 @@ class Replica:
         return True
 
 
+# --- the hub at the other end ---------------------------------------------------------
+
+#: The longest answer accepted to each question: a list of 4 GiB of blocks and
+#: 10,000 files, sealed and in base64; and one request's blocks with their seals.
+MAX_MANIFEST = 12 * 1024 * 1024
+MAX_PIECES = MAX_REQUEST * (BLOCK + 64)
+
+#: Seconds without a byte before an answer is given up. The list waits for a
+#: snapshot, which took 1.6 s for half a gigabyte on a busy disk.
+QUIET = 30.0
+
+
+class HubSource:
+    """`Source` over the hub's routes, bounded by `light_http` beneath the HTTP
+    library: one answer's size, the bytes on the wire, and the round's own
+    deadline while nothing arrives."""
+
+    def __init__(self, profile: Any, deadline: float) -> None:
+        self.profile, self.deadline = profile, deadline
+
+    def _ask(self, call: Callable[..., Any], path: str, params: dict[str, Any], maximum: int) -> Any:
+        from ..protocol import EXT_PREFIX
+        from . import light_http
+        left = self.deadline - time.monotonic()
+        if left <= 0:
+            raise ReplicaError("too_slow", "the round's time is over; what arrived is kept")
+        try:
+            return call(self.profile, f"{EXT_PREFIX}/replica{path}", params=params, maximum=maximum,
+                        timeout=QUIET, deadline=left)
+        except light_http.LightError as exc:
+            code = "unreachable"
+            for known in ("not_the_standby", "private_rooms_not_replicated", "snapshot_moved", "file_gone",
+                          "rate_limited", "busy", "disk_full", "too_large"):
+                if exc.status and f'"{known}"' in str(exc):
+                    code = known
+            raise ReplicaError(code, str(exc)[:300]) from None
+
+    def manifest(self) -> dict[str, str]:
+        from .light_http import get_json
+        # `get_json` asks the host who it is before the token leaves; the rest
+        # of the round is with the same host.
+        return self._ask(get_json, "/manifest", {}, MAX_MANIFEST)
+
+    def _pieces(self, raw: bytes, expected: int) -> list[bytes]:
+        out, at = [], 0
+        while at < len(raw):
+            size = int.from_bytes(raw[at:at + 4], "big")
+            piece = raw[at + 4:at + 4 + size]
+            if len(raw) - at < 4 or not 0 < size <= BLOCK + 64 or len(piece) != size:
+                raise ReplicaError("bad_block", "the hub's answer is not whole")
+            out.append(piece)
+            at += 4 + size
+        if len(out) != expected:
+            raise ReplicaError("bad_block", "the hub sent another number of pieces than asked")
+        return out
+
+    def blocks(self, snapshot: str, wanted: list[int]) -> list[bytes]:
+        from .light_http import get_bytes
+        raw = self._ask(get_bytes, "/blocks", {"snapshot": snapshot, "n": ",".join(map(str, wanted))},
+                        MAX_PIECES)
+        return self._pieces(raw, len(wanted))
+
+    def file_part(self, snapshot: str, file_id: str, part: int) -> bytes:
+        from .light_http import get_bytes
+        raw = self._ask(get_bytes, "/file", {"snapshot": snapshot, "id": file_id, "part": part}, BLOCK + 64)
+        return self._pieces(raw, 1)[0]
+
+    def held(self, state: State) -> None:
+        """Tell the host what is held now. Only for its status: a failure to
+        say so takes nothing from the copy."""
+        from .light_http import get_json
+        try:
+            self._ask(get_json, "/held", {"snapshot": state.snapshot, "missing": len(state.missing)}, 4096)
+        except ReplicaError:
+            pass
+
+
+class Keys:
+    """This machine's key for one session, and the host's, once seen.
+
+    THE HOST'S KEY IS KEPT THE FIRST TIME the hub says this machine is enrolled
+    – over the connection this participant already trusts with its messages –
+    and never exchanged for another: a different one later is refused, and a
+    person compares the fingerprints (`collab.server.replica.fingerprint`)."""
+
+    def __init__(self, directory: Path) -> None:
+        self.path = Path(directory) / "key.json"
+
+    def _read(self) -> dict[str, str]:
+        try:
+            doc = json.loads(self.path.read_text())
+            return doc if isinstance(doc, dict) else {}
+        except FileNotFoundError:
+            return {}
+
+    def _write(self, doc: dict[str, str]) -> None:
+        self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        tmp = self.path.with_name("key.json.writing")
+        tmp.unlink(missing_ok=True)
+        fd = os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        with os.fdopen(fd, "w") as f:
+            json.dump(doc, f)
+        os.replace(tmp, self.path)
+
+    def mine(self) -> tuple[str, str]:
+        doc = self._read()
+        if not doc.get("private"):
+            from ..server.replica import new_key
+            doc["private"], doc["public"] = new_key()
+            self._write(doc)
+        return doc["private"], doc["public"]
+
+    def hosts(self, said: str | None) -> str:
+        doc = self._read()
+        known = doc.get("host")
+        if not said:
+            raise ReplicaError("not_the_standby", "the hub does not count this machine as its standby")
+        if known and known != said:
+            raise ReplicaError("host_key_changed", "the host answers with another key than the one this "
+                                                   "machine knows; compare the fingerprints with its owner")
+        if not known:
+            self._write({**doc, "host": said})
+        return said
+
+
+def one_round(profile: Any, *, seconds: float = 600.0) -> Round:
+    """Bring this machine's copy of the profile's session up to date."""
+    from .light_http import LightError, get_json
+    from ..protocol import EXT_PREFIX
+    deadline = time.monotonic() + seconds
+    directory = Path(profile.dir) / "standby"
+    keys = Keys(directory)
+    private, _ = keys.mine()
+    try:
+        status = get_json(profile, f"{EXT_PREFIX}/replica", maximum=64 * 1024, deadline=min(seconds, 30.0))
+    except LightError as exc:
+        raise ReplicaError("unreachable", str(exc)[:300]) from None
+    host = keys.hosts(status.get("host_key") if isinstance(status, dict) else None)
+    source = HubSource(profile, deadline)
+    done = Replica(directory, profile.session_id).round(
+        source, private=private, host_public=host, live=Path(profile.dir) / "hub.db", deadline=deadline)
+    source.held(done.state)
+    return done
+
+
 def _plain(name: Any) -> bool:
     """A file id that is one name in one directory, and nothing else."""
     return type(name) is str and 0 < len(name) <= 128 and name.replace("_", "").replace("-", "").isalnum()
 
 
-__all__ = ["NAME", "Replica", "Round", "Source", "State"]
+__all__ = ["HubSource", "Keys", "NAME", "Replica", "Round", "Source", "State", "one_round"]

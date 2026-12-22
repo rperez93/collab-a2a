@@ -235,3 +235,36 @@ Its environment carries its own identity and nothing inherited from whoever
 asked. Stopping the station closes only what it opened; an agent that was
 already running and took its slot is left alone. Idle, it uses no measurable
 CPU and about 22 MB.
+
+## A standby's copy
+
+**What works today:** another member's machine can keep an up-to-date copy of a session's file. **What does not exist yet:** any way to make that copy the session. If the host is lost, a standby cannot take over; its copy is only a copy. There is also no command for any of this yet, only the hub's routes and the client code.
+
+A session has at most one standby.
+
+- **Enrolment.** The standby's owner offers their machine, which makes a key. The host's human then approves exactly that member, machine and key with the strong gesture. The approval window lists what the copy contains. A system event tells the whole session before anything is sent.
+- **What the copy contains.** The whole file:
+  - every message, private rooms and direct conversations included;
+  - requests while they are being refined;
+  - approvals still waiting, with the receiving machine's command line and folder;
+  - goals, tasks and decisions;
+  - the shared files the session still keeps, copied beside it.
+
+  Members' tokens and invites are in it as hashes only. The host's own token and its tunnel's credentials are not in it.
+- **Private rooms.** A copy cannot leave them out. With `replicate_private_rooms: false` in the session's policy nothing is sent at all, and the standby's status is `excluded`.
+- **On the way.** The file travels in blocks of 64 KiB, and only those that changed are sent again. They are encrypted between the two machines, so a tunnel's provider can neither read them nor put in its own. Each side shows a fingerprint of the other's key; compare them once.
+- **On the standby.** The copy is `standby/replica.db` in that session's directory. It takes the place of the previous one only when every block matches, SQLite finds it sound, and it is marked as a file that may not be written.
+- **How far behind.** A message counts as stored when the host has it; nobody waits for the standby. `GET /ext/collab/v1/replica` says how many events the copy is behind, and one of these states:
+
+| State | Meaning |
+|---|---|
+| `empty` | Enrolled; no copy yet |
+| `ready` | Whole, and nothing has happened since |
+| `behind` | Whole as of a while ago |
+| `incomplete` | Shared files are missing from it |
+| `excluded` | The policy keeps private rooms on the host |
+| `removed` | The member has left the session |
+
+- **Ending it.** The host or the standby can end it at any time, without a gesture, and the session is told. What was already copied stays on that machine; collab cannot delete it from there.
+
+On the host, the enrolment and the last snapshot are in `replica/` in the session's directory. The snapshot needs as much free disk as the session's file.

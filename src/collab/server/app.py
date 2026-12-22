@@ -401,6 +401,9 @@ def create_app(
     # approval routes, whose store (`app.state.approvals`) they consume.
     from .policy_routes import install as install_policy_routes
     install_policy_routes(app, hub, store, session_id, _require)
+    # A standby's copy (H6.2), enrolled by the same gesture.
+    from .replica_routes import install as install_replica_routes
+    install_replica_routes(app, hub, store, session_id, _require)
     from .approval_alarms import install as install_approval_alarms
     app.state.approval_alarm_wake = install_approval_alarms(app, hub, app.state.approvals)
 

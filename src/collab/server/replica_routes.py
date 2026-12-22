@@ -1,0 +1,429 @@
+"""Who may hold a copy of this session, and handing it over in blocks (H6.2).
+
+`server/replica.py` makes a copy; this decides for whom, and says so to
+everybody. One standby a session.
+
+1. THE STANDBY'S OWNER OPTS IN on their own machine, which makes a key and
+   offers its public half (`POST /replica/offer`). Nothing follows from it.
+2. THE HOST'S HUMAN APPROVES, by the strong gesture, on exactly this: that
+   participant, that machine, that key, the host's own key, and what the copy
+   contains (`POST /replica/prepare`, then `/replica/enrol` with the receipt).
+   A token is not enough, and no flag stands in for the gesture: whoever holds
+   the copy can read every private room in it.
+3. THE SESSION IS TOLD, in a system event, BEFORE the first block can leave –
+   the enrolment is written after the event – and again when it ends.
+4. The standby fetches (`GET /replica/manifest`, `/blocks`, `/file`). Every one
+   asks again whether it is still the standby, still a member, and whether the
+   session's policy still allows it.
+
+ENDING IT NEEDS NO GESTURE (`POST /replica/remove`): the host, or the standby
+itself, only narrows who holds the session. What was already copied cannot be
+taken back, and nothing here says it can.
+
+PRIVATE ROOMS. A block holds whole pages of the file, so a copy cannot leave
+them out. With `replicate_private_rooms: false` in the session's policy no
+block is sent at all: the standby stays enrolled, holds nothing new, and the
+status says why it is not ready.
+
+ALL THE FETCHING IS GET, though taking a snapshot is work: a host frozen for a
+handoff refuses everything else (`app.AuthorityGate`), and the last round runs
+on exactly that. For the same reason the enrolment lives in a file beside the
+database, never in it.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import json
+import os
+import struct
+import threading
+import time
+from pathlib import Path
+from typing import Any
+
+from fastapi import Request
+from fastapi.responses import Response
+
+from ..protocol import DEFAULT_ROOM, EXT_PREFIX, KIND_SYSTEM, Envelope
+from .operations import Refused, read_body
+from .permissions import Actor, allowed
+from .policy_routes import _token
+from .replica import (BLOCK, MAX_REQUEST, Host, ReplicaError, Snapshot, fingerprint, new_key)
+
+#: Offers kept waiting for the host, one a participant, and for how long. An
+#: offer is a key and a name; the bound is on a list a person reads.
+MAX_OFFERS = 8
+OFFER_SECONDS = 24 * 3600.0
+
+#: Manifests a standby may ask for in a minute. Each is a snapshot – a second of
+#: disk on a session of half a gigabyte – and a round needs one.
+SNAPSHOTS_PER_MINUTE = 12
+
+#: Block and file requests a minute. At 4 MiB each this is 40 GB a minute: no
+#: limit on an honest round, an end to a loop that asks for nothing new.
+FETCHES_PER_MINUTE = 10_000
+
+#: What the approver is told the copy contains. Said here once, shown in the
+#: approval window and on the page (docs/proxy-hosting.md).
+CONTAINS = (
+    "every message, private rooms and direct conversations included",
+    "requests while they are being refined, with their words",
+    "approvals waiting to be decided, with the receiving machine's command line and folder",
+    "goals, tasks, decisions and the files the session still keeps",
+    "members' tokens and invites as hashes only; not this host's own token or tunnel credentials",
+)
+
+
+class Enrolment:
+    """The one standby, the offers, and what the standby last said it holds."""
+
+    def __init__(self, directory: Path) -> None:
+        self.path = Path(directory) / "standby.json"
+        self._lock = threading.Lock()
+        self._doc = self._load()
+
+    def _load(self) -> dict[str, Any]:
+        try:
+            doc = json.loads(self.path.read_text())
+            if isinstance(doc, dict) and isinstance(doc.get("offers"), dict):
+                return doc
+        except FileNotFoundError:
+            pass
+        except (OSError, ValueError):
+            # UNREADABLE IS NOBODY: no block leaves on the word of a file that
+            # cannot be read. The host enrols again.
+            pass
+        return {"host": None, "standby": None, "offers": {}, "held": None}
+
+    def _save(self) -> None:
+        self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        tmp = self.path.with_name("standby.json.writing")
+        fd = os.open(tmp, os.O_CREAT | os.O_TRUNC | os.O_WRONLY, 0o600)
+        with os.fdopen(fd, "w") as f:
+            json.dump(self._doc, f)
+        os.replace(tmp, self.path)
+
+    def host_key(self) -> tuple[str, str]:
+        with self._lock:
+            if not self._doc["host"]:
+                private, public = new_key()
+                self._doc["host"] = {"private": private, "public": public}
+                self._save()
+            return self._doc["host"]["private"], self._doc["host"]["public"]
+
+    @property
+    def standby(self) -> dict[str, Any] | None:
+        return self._doc["standby"]
+
+    @property
+    def held(self) -> dict[str, Any] | None:
+        return self._doc["held"]
+
+    def offers(self, now: float) -> dict[str, dict[str, Any]]:
+        with self._lock:
+            return {pid: o for pid, o in self._doc["offers"].items() if o["at"] > now - OFFER_SECONDS}
+
+    def offer(self, participant: str, public: str, machine: str, now: float) -> None:
+        with self._lock:
+            offers = {pid: o for pid, o in self._doc["offers"].items() if o["at"] > now - OFFER_SECONDS}
+            if participant not in offers and len(offers) >= MAX_OFFERS:
+                raise Refused(429, "offers_full", f"{MAX_OFFERS} machines already wait for the host",
+                              retry_after=3600)
+            offers[participant] = {"public": public, "machine": machine, "at": now}
+            self._doc["offers"] = offers
+            self._save()
+
+    def enrol(self, participant: str, offer: dict[str, Any], now: float) -> None:
+        with self._lock:
+            self._doc["standby"] = {"participant": participant, "public": offer["public"],
+                                    "machine": offer["machine"], "at": now}
+            self._doc["offers"].pop(participant, None)
+            self._doc["held"] = None
+            self._save()
+
+    def end(self) -> dict[str, Any] | None:
+        with self._lock:
+            was, self._doc["standby"], self._doc["held"] = self._doc["standby"], None, None
+            self._save()
+            return was
+
+    def holds(self, snapshot: str, seq: int, missing: int, now: float) -> None:
+        with self._lock:
+            self._doc["held"] = {"snapshot": snapshot, "seq": seq, "missing": missing, "at": now}
+            self._save()
+
+
+def _public_key(raw: Any) -> str:
+    try:
+        if type(raw) is str and len(raw) == 44 and len(base64.b64decode(raw, validate=True)) == 32:
+            return raw
+    except ValueError:
+        pass
+    raise Refused(400, "bad_key", "a standby offers a 32-byte X25519 public key, in base64")
+
+
+def _operation(session_id: str, person, offer: dict[str, Any], host_public: str) -> dict[str, Any]:
+    """What the host's human reads and approves, and what the receipt covers."""
+    return {"subject": "standby.enrol", "destination": f"{person.name} on machine {offer['machine']}",
+            "authority": "lets that machine keep a whole, readable copy of this session",
+            "payload": {"participant": person.id, "name": person.name, "machine": offer["machine"],
+                        "standby_key": offer["public"], "standby_fingerprint": fingerprint(offer["public"]),
+                        "host_key": host_public, "host_fingerprint": fingerprint(host_public),
+                        "the_copy_contains": list(CONTAINS),
+                        "session": session_id}}
+
+
+def install(app, hub, store, session_id: str, require) -> None:
+    from .auth import RateLimiter
+    directory = Path(store.path).parent
+    enrolment = Enrolment(directory / "replica")
+    source = Host(directory / "replica", Path(store.path), directory / "files", session_id)
+    app.state.replica_enrolment = enrolment
+    snapshots = RateLimiter(limit=SNAPSHOTS_PER_MINUTE, window=60)
+    fetches = RateLimiter(limit=FETCHES_PER_MINUTE, window=60)
+    #: The snapshot being handed over. One: a new round's replaces it.
+    current: dict[str, Snapshot | None] = {"snapshot": None}
+    changing = asyncio.Lock()
+    app.state.replica_current = lambda: current["snapshot"]
+
+    def forget() -> None:
+        held, current["snapshot"] = current["snapshot"], None
+        if held is not None:
+            held.close()
+        (directory / "replica" / "snapshot.db").unlink(missing_ok=True)
+
+    def private_rooms_travel() -> bool:
+        from .policy import narrowest, session_layer
+        return narrowest(session_layer(store))["replicate_private_rooms"]
+
+    def standby_of(user) -> dict[str, Any]:
+        """The enrolment, if this caller is the standby and may be sent anything."""
+        found = enrolment.standby
+        if found is None or found["participant"] != user.id:
+            # The same words whether there is a standby or not: who holds a copy
+            # is said to members by the status, not by a refusal.
+            raise Refused(403, "not_the_standby", "only the session's enrolled standby is sent its copy")
+        if not private_rooms_travel():
+            raise Refused(409, "private_rooms_not_replicated",
+                          "this session's policy does not let private rooms leave the host, and a copy "
+                          "cannot leave them out; nothing is sent")
+        return found
+
+    def limited(limiter, user) -> None:
+        if not limiter.allow(user.id):
+            wait = limiter.retry_after(user.id) or 60
+            raise Refused(429, "rate_limited", f"ask again in {wait} s", retry_after=wait)
+
+    async def told(text: str, body: dict[str, Any]) -> None:
+        await hub.publish(Envelope(kind=KIND_SYSTEM, sender="collab", room=DEFAULT_ROOM, text=text, body=body))
+
+    @app.post(f"{EXT_PREFIX}/replica/offer", tags=["collab"])
+    async def offer(request: Request) -> dict[str, Any]:
+        """This participant's machine would keep a copy, with this key."""
+        user = require(request)
+        raw = await read_body(request, limit=4096)
+        public = _public_key(raw.get("public") if isinstance(raw, dict) else None)
+        if user.is_host:
+            raise Refused(409, "host_is_no_standby", "a copy on the host's own machine survives nothing "
+                                                     "the session does not")
+        person = await asyncio.to_thread(store.participant_by_id, user.id)
+        machine = str(person.meta.get("machine_id") or "") if person else ""
+        host = next((p for p in await asyncio.to_thread(store.participants) if p.is_host), None)
+        if not machine or (host is not None and machine == host.meta.get("machine_id")):
+            raise Refused(409, "not_another_machine", "a standby is on a machine that names itself and is "
+                                                      "not the host's")
+        await asyncio.to_thread(enrolment.offer, user.id, public, machine, time.time())
+        return {"state": "offered", "fingerprint": fingerprint(public),
+                "next": "the host's human approves it on their own machine"}
+
+    async def _asked(request: Request) -> tuple[Any, dict[str, Any], Any, dict[str, Any], dict[str, Any]]:
+        """(caller, body, the participant, its offer, the operation to approve)."""
+        user = require(request)
+        raw = await read_body(request, limit=8192)
+        if not isinstance(raw, dict) or type(raw.get("participant")) is not str:
+            raise Refused(400, "missing_field", "participant")
+        decided = allowed("standby.enrol", Actor(user.id, is_host=user.is_host, human=True),
+                          await asyncio.to_thread(store.policy))
+        if not user.is_host or not decided:
+            raise Refused(403, "human_required", "only the host's human enrols a standby")
+        if enrolment.standby is not None:
+            raise Refused(409, "standby_exists", "this session has its standby; remove it first")
+        person = await asyncio.to_thread(store.participant_by_id, raw["participant"])
+        found = enrolment.offers(time.time()).get(raw["participant"])
+        if person is None or person.revoked or found is None:
+            raise Refused(404, "no_offer", "that participant has offered no machine, or its offer is over")
+        _, public = await asyncio.to_thread(enrolment.host_key)
+        return user, raw, person, found, _operation(session_id, person, found, public)
+
+    @app.post(f"{EXT_PREFIX}/replica/prepare", tags=["collab"])
+    async def prepare(request: Request) -> dict[str, Any]:
+        user, _, _, _, operation = await _asked(request)
+        core, token = app.state.approvals, _token(request)
+        if not await asyncio.to_thread(core.keys, token):
+            raise Refused(409, "no_approval_surface", "no strong-approval key is enrolled for this "
+                          "participant; enrol one with `collab consent enrol` on a machine with Windows "
+                          "Hello or a passkey")
+        from .approval_store import Rejected
+        try:
+            made = await asyncio.to_thread(core.create_request, token, target_id=user.id,
+                                           operation=operation)
+        except Rejected as exc:
+            raise Refused(exc.status, exc.code) from None
+        return {"request_id": made["request_id"], "approval_digest": made["digest"],
+                "expires_at": made["expires_at"], **operation["payload"]}
+
+    @app.post(f"{EXT_PREFIX}/replica/enrol", tags=["collab"])
+    async def enrol(request: Request) -> dict[str, Any]:
+        from . import approval_challenge as challenges
+        from .approval_store import Rejected
+        async with changing:
+            user, raw, person, found, operation = await _asked(request)
+            if type(raw.get("approval_request_id")) is not str or type(raw.get("receipt")) is not str:
+                raise Refused(400, "missing_field", "approval_request_id and receipt")
+            # Rebuilt from what is true NOW: another key or machine offered
+            # since, and the receipt does not cover it.
+            review = challenges.review({**operation, "api_version": 1, "session_id": session_id,
+                                        "requester_id": user.id, "target_id": user.id})
+            try:
+                await asyncio.to_thread(app.state.approvals.consume, _token(request),
+                                        raw["approval_request_id"], receipt=raw["receipt"],
+                                        digest=review.digest)
+            except Rejected as exc:
+                raise Refused(exc.status, exc.code, "the approval does not cover this standby") from None
+            # TOLD FIRST. If this cannot be stored, nobody is enrolled.
+            await told(f"{person.name}'s machine will keep a whole copy of this session, private rooms and "
+                       "direct messages included, as its standby; the host approved it",
+                       {"event": "standby-enrolled", "participant": person.id, "machine": found["machine"],
+                        "by": user.id})
+            await asyncio.to_thread(enrolment.enrol, person.id, found, time.time())
+        return {"state": "enrolled", "participant": person.id}
+
+    @app.post(f"{EXT_PREFIX}/replica/remove", tags=["collab"])
+    async def remove(request: Request) -> dict[str, Any]:
+        user = require(request)
+        async with changing:
+            found = enrolment.standby
+            if found is None or not (user.is_host or found["participant"] == user.id):
+                raise Refused(404, "no_standby", "this session has no standby you may remove")
+            # STOPPED FIRST, told after: nothing more leaves while it is said.
+            await asyncio.to_thread(enrolment.end)
+            await asyncio.to_thread(forget)
+            person = await asyncio.to_thread(store.participant_by_id, found["participant"])
+            name = person.name if person else found["participant"]
+            await told(f"{name}'s machine is no longer this session's standby and is sent nothing more; "
+                       "what it already holds is still there",
+                       {"event": "standby-removed", "participant": found["participant"], "by": user.id})
+        return {"state": "removed", "participant": found["participant"]}
+
+    @app.get(f"{EXT_PREFIX}/replica", tags=["collab"])
+    async def status(request: Request) -> dict[str, Any]:
+        """Whether this session has a standby, and how far behind: to every
+        member, who was told when it was enrolled. Keys and offers only to
+        those they are for."""
+        user = require(request)
+
+        def answer() -> dict[str, Any]:
+            now, found, held = time.time(), enrolment.standby, enrolment.held
+            person = store.participant_by_id(found["participant"]) if found else None
+            seq, travel = store.max_seq(), private_rooms_travel()
+            out: dict[str, Any] = {"served_at": now, "seq": seq, "standby": None}
+            if found is not None:
+                gone = person is None or person.revoked
+                behind = max(0, seq - held["seq"]) if held else None
+                state, why = (
+                    ("removed", "it has left the session") if gone else
+                    ("excluded", "this session's policy does not let private rooms leave the host, so "
+                                 "nothing is sent") if not travel else
+                    ("empty", "it has not received a copy yet") if held is None else
+                    ("incomplete", f"{held['missing']} shared files are missing") if held["missing"] else
+                    ("behind", f"{behind} events since its copy") if behind else ("ready", ""))
+                out["standby"] = {"participant": found["participant"], "enrolled_at": found["at"],
+                                  "state": state, "why": why, "behind": behind,
+                                  "copied_at": held["at"] if held else None}
+                if found["participant"] == user.id:
+                    public = enrolment.host_key()[1]
+                    out["host_key"], out["host_fingerprint"] = public, fingerprint(public)
+            if user.is_host:
+                out["offers"] = [{"participant": pid, "machine": o["machine"], "at": o["at"],
+                                  "fingerprint": fingerprint(o["public"])}
+                                 for pid, o in enrolment.offers(now).items()]
+            return out
+        return await asyncio.to_thread(answer)
+
+    @app.get(f"{EXT_PREFIX}/replica/manifest", tags=["collab"])
+    async def manifest(request: Request) -> dict[str, Any]:
+        """A new snapshot's list, sealed for the standby."""
+        user = require(request)
+        found = await asyncio.to_thread(standby_of, user)
+        limited(snapshots, user)
+
+        def take() -> Snapshot:
+            private, _ = enrolment.host_key()
+            return source.take(private, found["public"])
+        try:
+            made = await asyncio.to_thread(take)
+        except ReplicaError as exc:
+            raise Refused(429 if exc.code == "busy" else 507 if exc.code == "disk_full" else 409,
+                          exc.code, exc.detail, retry_after=5 if exc.code == "busy" else 0) from None
+        # ASKED AGAIN after the second it took: it may have been removed, or the
+        # policy changed, while the snapshot was being made.
+        await asyncio.to_thread(standby_of, user)
+        was, current["snapshot"] = current["snapshot"], made
+        if was is not None:
+            was.close()
+        return made.sealed_manifest()
+
+    def serving(request: Request, user) -> Snapshot:
+        standby_of(user)
+        snapshot = current["snapshot"]
+        if snapshot is None or snapshot.id != request.query_params.get("snapshot"):
+            raise Refused(409, "snapshot_moved", "that snapshot is no longer served; ask for a new list")
+        return snapshot
+
+    def number(raw: str | None) -> int:
+        if raw is None or not raw.isascii() or not raw.isdigit() or len(raw) > 9:
+            raise Refused(400, "bad_request", "blocks and parts are numbers")
+        return int(raw)
+
+    async def sealed(make) -> Response:
+        """Sealed pieces one after another, each behind its length."""
+        try:
+            pieces = await asyncio.to_thread(make)
+        except ReplicaError as exc:
+            raise Refused({"file_gone": 410, "snapshot_moved": 409}.get(exc.code, 400),
+                          exc.code, exc.detail) from None
+        return Response(b"".join(struct.pack(">I", len(p)) + p for p in pieces),
+                        media_type="application/octet-stream", headers={"Cache-Control": "no-store"})
+
+    @app.get(f"{EXT_PREFIX}/replica/blocks", tags=["collab"])
+    async def blocks(request: Request) -> Response:
+        user = require(request)
+        limited(fetches, user)
+        snapshot = await asyncio.to_thread(serving, request, user)
+        asked = (request.query_params.get("n") or "").split(",", MAX_REQUEST)
+        wanted = [number(n) for n in asked]
+        return await sealed(lambda: snapshot.blocks(wanted))
+
+    @app.get(f"{EXT_PREFIX}/replica/file", tags=["collab"])
+    async def file_part(request: Request) -> Response:
+        user = require(request)
+        limited(fetches, user)
+        snapshot = await asyncio.to_thread(serving, request, user)
+        file_id, part = request.query_params.get("id") or "", number(request.query_params.get("part"))
+        return await sealed(lambda: [snapshot.file_part(file_id, part)])
+
+    @app.get(f"{EXT_PREFIX}/replica/held", tags=["collab"])
+    async def held(request: Request) -> dict[str, Any]:
+        """The standby says what it now holds, for the status. Its word: nothing
+        is decided by it here, and a handoff proves it again."""
+        user = require(request)
+        limited(fetches, user)
+        snapshot = await asyncio.to_thread(serving, request, user)
+        missing = number(request.query_params.get("missing"))
+        await asyncio.to_thread(enrolment.holds, snapshot.id, snapshot.manifest["seq"], missing, time.time())
+        return {"state": "noted"}
+
+
+__all__ = ["BLOCK", "CONTAINS", "Enrolment", "install"]

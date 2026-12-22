@@ -218,6 +218,14 @@ def get_json(profile: Any, path: str, *, params: dict[str, Any] | None = None, m
     return answer
 
 
+def get_bytes(profile: Any, path: str, *, params: dict[str, Any] | None = None, maximum: int,
+              timeout: float = 5.0, deadline: float = 15.0) -> bytes:
+    """GET `path` as it is, under the same bounds. The caller has made the check
+    of the host (`check`) for the exchange this is part of."""
+    return _get(profile, path, params=params, maximum=maximum, token=getattr(profile, "token", "") or None,
+                timeout=timeout, deadline=deadline, raw=True)
+
+
 def check(profile: Any, *, timeout: float = 5.0, deadline: float = 15.0) -> int | None:
     """The host at `profile.url` is a compatible hub, answering for
     `profile.session_id`; asked without credentials. The same cases as
@@ -258,7 +266,7 @@ def check(profile: Any, *, timeout: float = 5.0, deadline: float = 15.0) -> int 
 
 
 def _get(profile: Any, path: str, *, params: dict[str, Any] | None = None, maximum: int,
-         token: str | None, timeout: float, deadline: float) -> Any:
+         token: str | None, timeout: float, deadline: float, raw: bool = False) -> Any:
     from ..compatibility import request_headers
     url = str(getattr(profile, "url", "") or "").rstrip("/") + path
     if params:
@@ -307,6 +315,8 @@ def _get(profile: Any, path: str, *, params: dict[str, Any] | None = None, maxim
         raise
     except Exception as exc:  # noqa: BLE001 – unreachable, reset, TLS, timeout: no answer
         raise LightError(f"no answer ({type(exc).__name__})") from None
+    if raw:
+        return bytes(data)
     try:
         return json.loads(bytes(data))
     except (ValueError, RecursionError) as exc:

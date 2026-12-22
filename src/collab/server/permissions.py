@@ -77,6 +77,8 @@ MATRIX: dict[str, tuple[str, str]] = {
     # Revoke a participant, rotate the invite
     "participant.revoke": ("host_human", "host_human"),
     "invite.rotate": ("host_human", "host_human"),
+    # Let another machine keep a copy of the whole session (4.11, H6.2)
+    "standby.enrol": ("host_human", "host_human"),
     # Promote a standby (4.11, M6)
     "standby.promote": ("deferred", "deferred"),
     # Change someone's settings, layout, tools, credentials, launch profiles

@@ -92,6 +92,9 @@ _LAYER = record({
                         "on_unknown_capacity": choice("ask_human", "small_budget")}),
     "stop": many(choice(*STOP_CONDITIONS), len(STOP_CONDITIONS)),
     "paused": flag,
+    # May a standby's copy hold this session's private rooms (H6.2)? It cannot
+    # hold the rest without them, so «no» means no copy is sent at all.
+    "replicate_private_rooms": flag,
 })
 
 
@@ -140,6 +143,7 @@ def narrowest(*layers: Layer) -> dict[str, Any]:
     """
     out: dict[str, Any] = {"limits": {}, "needs_human": set(), "paths_excluded": set(),
                            "repositories": None, "kinds": None, "paused": False,
+                           "replicate_private_rooms": True,
                            "sources": {}}
     for layer in layers:
         doc = layer.doc
@@ -171,6 +175,9 @@ def narrowest(*layers: Layer) -> dict[str, Any]:
         if doc.get("paused"):
             out["paused"] = True
             out["sources"].setdefault("paused", layer.name)
+        if doc.get("replicate_private_rooms") is False:
+            out["replicate_private_rooms"] = False
+            out["sources"].setdefault("replicate_private_rooms", layer.name)
     return out
 
 

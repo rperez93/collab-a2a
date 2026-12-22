@@ -183,15 +183,26 @@ class Snapshot:
         # snapshot under that name, and this one's key would then have sealed
         # two contents for one block – which undoes the sealing of both.
         self._fd = os.open(path, os.O_RDONLY)
+        # A read and the close exclude each other: a number closed under a read
+        # may already be another file's, whose bytes would then be sent.
+        self._reading = threading.Lock()
         self._sizes = {f["id"]: f["size"] for f in manifest["files"] if f["state"] == "present"}
 
     def close(self) -> None:
-        fd, self._fd = self._fd, -1
-        if fd >= 0:
-            os.close(fd)
+        with self._reading:
+            fd, self._fd = self._fd, -1
+            if fd >= 0:
+                os.close(fd)
 
     def __del__(self) -> None:
-        self.close()
+        if hasattr(self, "_reading"):
+            self.close()
+
+    def _block(self, n: int) -> bytes:
+        with self._reading:
+            if self._fd < 0:
+                raise ReplicaError("snapshot_moved", "that snapshot is no longer served")
+            return os.pread(self._fd, BLOCK, n * BLOCK)
 
     def sealed_manifest(self) -> dict[str, str]:
         raw = json.dumps(self.manifest, separators=(",", ":")).encode()
@@ -203,7 +214,7 @@ class Snapshot:
         if not 0 < len(wanted) <= MAX_REQUEST or any(
                 type(n) is not int or not 0 <= n < total for n in wanted):
             raise ReplicaError("bad_request", f"ask for 1 to {MAX_REQUEST} blocks of the {total} there are")
-        return [self.seal.close(f"block {n}", os.pread(self._fd, BLOCK, n * BLOCK)) for n in wanted]
+        return [self.seal.close(f"block {n}", self._block(n)) for n in wanted]
 
     def file_part(self, file_id: str, part: int) -> bytes:
         """One block-sized part of a shared file, sealed."""
