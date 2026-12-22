@@ -109,6 +109,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import time
 from typing import Any, Callable, NamedTuple
 
 from .. import review_rule
@@ -187,11 +188,15 @@ def about(db: sqlite3.Connection, subject: str) -> str:
     return (task["owner_id"] if task is not None else None) or subject
 
 
+#: A task in a private room its reader (the parameter) is not in, by `{0}`, the
+#: SQL expression for its id.
+_HIDDEN = ("SELECT 1 FROM tasks t JOIN rooms r ON r.name=t.room AND r.private=1 WHERE t.id={0}"
+           " AND NOT EXISTS (SELECT 1 FROM room_members m WHERE m.room=t.room AND m.participant_id=?)")
+
+
 def _hidden_task(db: sqlite3.Connection, subject: str, reader: str) -> bool:
     """Whether `subject` is a task in a private room `reader` is not in."""
-    return db.execute("SELECT 1 FROM tasks t JOIN rooms r ON r.name=t.room AND r.private=1"
-                      " WHERE t.id=? AND NOT EXISTS (SELECT 1 FROM room_members m WHERE m.room=t.room"
-                      " AND m.participant_id=?)", (subject, reader)).fetchone() is not None
+    return db.execute(_HIDDEN.format("?"), (subject, reader)).fetchone() is not None
 
 
 def _confirmed(db: sqlite3.Connection, who: str, now: float,
@@ -402,6 +407,62 @@ def resolve(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: flo
     return {"result": "resolved", "generation": said["generation"], "handler": issuer_id}
 
 
+#: Rows of each kind one read answers with, the newest first. A dashboard shows
+#: a dozen; the tables may hold ten thousand of each.
+MAX_LISTED = 200
+
+
+def listed(store, viewer_id: str,
+           presence: Callable[[str], bool | None] | None = None) -> dict[str, Any]:
+    """Who reviews whom, and what is open, as far as this participant may see.
+
+    WHAT THE EVENTS SHOWED, NOW: every one of these rows was announced to
+    whoever reads operations, and a reader that joined later has no event for
+    it. The one thing left out is what a private room's task would tell an
+    outsider. Disputes are not here: who decides one is for its parties
+    (`decisions.readable`).
+
+    An issue names the participant its subject comes down to (`about`) and that
+    one's reviewer, which the events cannot say: a goal changes hands and an
+    assignment is kept under its holder's id, not the goal's."""
+    now = time.time()
+    with store._lock:
+        db = store._db
+        roster = seats(db, now, presence)
+        if viewer_id not in roster or not roster[viewer_id].reads:
+            return {"assignments": [], "issues": [], "more": {"assignments": False, "issues": False},
+                    "served_at": now}
+        rows = db.execute(
+            "SELECT a.* FROM review_assignments a JOIN participants p ON p.id=a.subject AND p.revoked=0"
+            " ORDER BY a.at DESC, a.subject LIMIT ?", (MAX_LISTED + 1,)).fetchall()
+        reviewers = {r["subject"]: r["reviewer_id"] for r in db.execute(
+            "SELECT subject, reviewer_id FROM review_assignments WHERE subject IN"
+            " (SELECT id FROM participants WHERE revoked=0)")}
+        found = db.execute(
+            "SELECT i.* FROM issues i WHERE i.audience='session' AND i.state='open' AND NOT EXISTS ("
+            + _HIDDEN.format("i.subject") + ") ORDER BY i.at DESC, i.subject LIMIT ?",
+            (viewer_id, MAX_LISTED + 1)).fetchall()
+
+        def counts(reviewer: str | None) -> bool:
+            seat = roster.get(reviewer or "")
+            return seat is not None and seat.reviews
+        issues = []
+        for i in found[:MAX_LISTED]:
+            who = about(db, i["subject"])
+            reviewer = reviewers.get(who)
+            issues.append({
+                "issue": i["family"], "subject": i["subject"], "about": who if who in roster else None,
+                "reviewer": reviewer if counts(reviewer) else None, "condition": i["condition"],
+                "evidence_revision": i["evidence_revision"], "generation": i["generation"],
+                "state": "asked" if i["asked"] else "found", "handler": i["handler_id"], "at": i["at"]})
+    return {"assignments": [{"subject": r["subject"], "reviewer": r["reviewer_id"],
+                             "coverage": r["coverage"], "generation": r["generation"], "at": r["at"],
+                             "counts": counts(r["reviewer_id"])} for r in rows[:MAX_LISTED]],
+            "issues": issues,
+            "more": {"assignments": len(rows) > MAX_LISTED, "issues": len(found) > MAX_LISTED},
+            "served_at": now}
+
+
 def _family(kind: str) -> str:
     # A question is about a finding: they share an issue.
     return "recovery" if kind == "recovery.attempt" else "finding"
@@ -498,5 +559,5 @@ def apply(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float
 
 
 __all__ = ["KINDS", "MAX_ASSIGNMENTS", "MAX_OPEN_ISSUES", "MAX_RESOLVED_ISSUES", "SCHEMA", "Seat",
-           "about", "apply", "assign", "end_subject", "is_present", "resolve",
+           "about", "apply", "assign", "end_subject", "is_present", "listed", "resolve",
            "roster_generation", "rule_for", "seats"]

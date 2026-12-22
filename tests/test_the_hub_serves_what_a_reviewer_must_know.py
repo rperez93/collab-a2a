@@ -176,3 +176,104 @@ def test_a_removed_participant_is_not_present_and_the_page_gives_the_hubs_clock(
     page = world.get("ann", "/capabilities")
     assert before <= page["served_at"] <= time.time()
     assert next(p for p in page["participants"] if p["id"] == world.id("bob"))["present"] is False
+
+
+# --- who reviews whom, and what is open --------------------------------------------------------
+
+def _reviewing(world, *names):
+    for name in names:
+        world.rev = getattr(world, "rev", 0) + 1
+        r = world.client.put(f"{V1}/capabilities", headers=_h(world.people[name]["token"]),
+                             json={"rev": world.rev, "cli": "codex", "review": "periodic"})
+        assert r.status_code == 200, r.text
+
+
+def _assign(world, who, subject):
+    return world.send(who, "review.assign", {
+        "subject": subject, "reviewer": world.id(who),
+        "roster_generation": world.get(who, "/capabilities")["roster_rev"]})
+
+
+def test_a_reader_that_saw_none_of_the_events_learns_who_reviews_whom_and_what_is_open(world):
+    goal = world.goal("bob")
+    _reviewing(world, "cal")
+    assert _assign(world, "cal", goal)["result"] == "assigned"
+    key = {"subject": goal, "condition": "no_evidence",
+           "evidence_revision": world.get("cal", f"/goals/{goal}")["goal"]["evidence_seq"]}
+    world.send("ann", "review.finding", key)
+    (issue,) = world.get("ann", "/review")["issues"]
+    assert (issue["state"], issue["handler"], issue["generation"]) == ("found", world.id("ann"), 1)
+    world.send("cal", "followup.sent", {**key, "question": "what is blocking it?"},
+               target={"participant": world.id("bob")})
+    before = time.time()
+    seen = world.get("ann", "/review")
+    (issue,), (assignment,) = seen["issues"], seen["assignments"]
+    assert before <= seen["served_at"] <= time.time() and seen["more"] == {"assignments": False, "issues": False}
+    # Assigned as the goal's reviewer, kept as its holder's.
+    assert (assignment["subject"], assignment["reviewer"], assignment["coverage"], assignment["counts"]) == \
+        (world.id("bob"), world.id("cal"), "local", True)
+    assert (issue["subject"], issue["about"], issue["reviewer"], issue["state"], issue["handler"]) == \
+        (goal, world.id("bob"), world.id("cal"), "asked", world.id("cal"))
+    assert {k: issue[k] for k in key} == key and issue["at"] <= seen["served_at"]
+    world.send("cal", "review.resolve", key)
+    assert world.get("ann", "/review")["issues"] == [], "an ended one is not open"
+
+
+def test_a_reviewer_that_stopped_is_listed_and_does_not_count(world):
+    _reviewing(world, "cal")
+    _assign(world, "cal", world.id("bob"))
+    world.send("ann", "review.finding", {"subject": world.id("bob"), "condition": "x", "evidence_revision": 1})
+    r = world.client.put(f"{V1}/capabilities", headers=_h(world.people["cal"]["token"]),
+                         json={"rev": 50, "cli": "codex", "review": "off"})
+    assert r.status_code == 200
+    seen = world.get("ann", "/review")
+    assert seen["assignments"][0]["counts"] is False and seen["issues"][0]["reviewer"] is None
+    world.store.revoke(world.id("bob"))
+    seen = world.get("ann", "/review")
+    assert seen["assignments"] == [] and seen["issues"][0]["about"] is None, "nobody reviews who has left"
+
+
+def test_a_private_rooms_task_is_an_issue_for_its_members_alone(world, session):
+    made = world.client.post(f"{V1}/rooms", headers=_h(world.people["ann"]["token"]),
+                             json={"name": "secret", "private": True, "members": ["bob"]})
+    assert made.status_code == 200, made.text
+    for action in ("propose", "claim"):
+        r = world.client.post(f"{V1}/tasks", headers=_h(world.people["ann"]["token"]), json={
+            "action": action, "id": "T-1", "title": "x", "room": "secret"})
+        assert r.status_code == 200, r.text
+    world.send("ann", "review.finding", {"subject": "T-1", "condition": "x", "evidence_revision": 1})
+    (issue,) = world.get("bob", "/review")["issues"]
+    assert (issue["subject"], issue["about"]) == ("T-1", world.id("ann"))
+    assert world.get("cal", "/review")["issues"] == []
+    assert world.get("", "/review", session["host_token"])["issues"] == [], "a client that reads no operations"
+
+
+def test_reading_the_review_state_at_its_caps_is_cheap(world, monkeypatch):
+    """Every issue the table may hold open, half of them about private tasks
+    this reader may not see, and every assignment it may keep. Reading holds
+    the store's lock throughout. Measured 2026-12-21: 6 ms of CPU."""
+    from collab.server import review
+    db = world.store._db
+    with world.store._lock:
+        db.execute("INSERT INTO rooms (name, created_at, private) VALUES ('secret',0,1)")
+        db.executemany("INSERT INTO tasks (id,title,state,room,created_by,created_at,updated_at)"
+                       " VALUES (?,'x','working','secret','ann',0,0)",
+                       ((f"T-{n}",) for n in range(review.MAX_OPEN_ISSUES // 2)))
+        db.executemany("INSERT INTO issues (audience, family, subject, condition, evidence_revision,"
+                       " generation, state, handler_id, at) VALUES ('session','finding',?,'x',1,1,'open',?,?)",
+                       ((f"T-{n}" if n < review.MAX_OPEN_ISSUES // 2 else f"th_{n}", world.id("bob"),
+                         float(-n)) for n in range(review.MAX_OPEN_ISSUES)))
+        db.executemany("INSERT INTO participants (id,name,token_hash,is_host,joined_at,last_seen,meta)"
+                       " VALUES (?,?,?,0,0,0,'{}')", ((f"p_{n}", f"n{n}", f"h{n}") for n in range(200)))
+        db.executemany("INSERT INTO review_assignments (subject, reviewer_id, generation, roster_generation,"
+                       " at) VALUES (?,?,1,1,?)", ((f"p_{n}" if n < 200 else f"d_{n}", world.id("bob"), float(n))
+                                                   for n in range(review.MAX_ASSIGNMENTS)))
+        db.commit()
+    review.listed(world.store, world.id("cal"))
+    began = time.thread_time()
+    seen = review.listed(world.store, world.id("cal"))
+    spent = time.thread_time() - began
+    assert len(seen["issues"]) == review.MAX_LISTED and seen["more"]["issues"] is True
+    assert len(seen["assignments"]) == 200 and not any(i["subject"].startswith("T-") for i in seen["issues"])
+    print(f"\n{spent * 1000:.0f} ms at the caps")
+    assert spent < 0.1

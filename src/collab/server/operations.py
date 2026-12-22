@@ -474,6 +474,16 @@ def install(app, hub, store, session_id: str, require) -> None:
             raise Refused(404, "unknown_goal", "no goal you can read by that id")
         return {"goal": found}
 
+    @app.get(f"{EXT_PREFIX}/review", tags=["collab"])
+    async def read_review(request: Request) -> dict[str, Any]:
+        """Who reviews whom, and the open issues, as this reader may see them."""
+        user = require(request)
+        if not goal_reads.allow(user.id):
+            wait = goal_reads.retry_after(user.id) or 60
+            raise Refused(429, "rate_limited", f"ask again in {wait} s", retry_after=wait)
+        from . import review
+        return await asyncio.to_thread(review.listed, store, user.id, hub.presence)
+
     @app.get(f"{EXT_PREFIX}/budget", tags=["collab"])
     async def read_budget(request: Request) -> dict[str, Any]:
         """What an account (`?account=`, or the reader's own) and the reader

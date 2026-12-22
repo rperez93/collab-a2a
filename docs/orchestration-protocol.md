@@ -385,6 +385,11 @@ What an assignment does:
 
 The hub takes two things on trust: the machine a participant reports, and that a daemon publishing `review: periodic` does review.
 
+**Reading it.** `GET /ext/collab/v1/review` gives a participant that reads operations what is true now: `{assignments, issues, more, served_at}`, each list newest first and at most 200 long, with `more.assignments` and `more.issues` saying whether it was cut.
+- An assignment has `subject` (always a participant), `reviewer`, `coverage`, `generation`, `at`, and `counts`: whether that reviewer reviews at the moment. With `counts: false` the subject stands as one with no reviewer.
+- An issue has `issue` (`finding` or `recovery`), `subject`, `condition`, `evidence_revision`, `generation`, `state` (`found`, or `asked` once its question was sent), `handler` and `at`. `about` is the participant the subject comes down to – a goal's holder, a task's owner – and `reviewer` that one's reviewer while it counts; each is null where there is none. Only open issues are listed. A `generation` above 1 says the issue was opened again, not why.
+- An issue about a private room's task is left out for anybody outside the room. The tie-breaker of a dispute is not listed here; its parties read it on `GET /disputes`.
+
 The review loop and the wording of questions are not the hub's.
 
 ### Decisions
