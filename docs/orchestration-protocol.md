@@ -629,10 +629,21 @@ Measured by hand on 2026-12-22 with `benchmarks/thread_addressing.py`, on Linux:
 
 | | id known from outside | goes on after its process ended | an unknown id is refused | reaches the process that has it open | the CLI's own goal operation |
 |---|---|---|---|---|---|
-| claude | works (`--session-id`) | works (`--print --resume ID`) | works | unsupported | not measured: it lists a `goal` command, and the five turns went to the other columns |
-| codex | works (the event `"type":"thread.started"` under `--json`) | works (`exec resume ID`) | works | not measured: neither the open CLI nor `codex queue` can leave the owner's settings out | not measured, for the same reason |
+| claude | works (`--session-id`) | works (`--print --resume ID`) | works | unsupported | works, typed into its open pane (`/goal TEXT`); see below |
+| codex | works (the event `"type":"thread.started"` under `--json`) | works (`exec resume ID`) | works | not measured: neither the open CLI nor `codex queue` can leave the owner's settings out | not measured, for the same reason; its documentation and its app server's schema name one (set, read, pause, clear) |
 | agy | not measured | not measured | not measured | not measured | not measured: withheld on 2026-12-22 until its owner decides about the agy worker |
 
 **Resuming a claude session that is still open is not reaching it.** The resumed process answered as it should, and the open one was never told: asked for the marker, it answered `NONE`. The two then went on beside each other in one record.
+
+**Claude Code's own goal**, measured the same day with five more turns, in an open pane of its own with the owner's settings and hooks left out (`--setting-sources ""`; `/hooks` said «no hooks yet»):
+
+| what was typed | what happened |
+|---|---|
+| `/goal TEXT`, agent idle | set, and a turn began at once. When the condition held, the goal cleared itself: «Goal achieved» |
+| `/goal`, idle or busy | a dialog with the goal and its state. The work goes on behind it, but **what is typed next is lost until Escape** |
+| `/goal OTHER`, busy with a goal | the goal was replaced at once; its text was queued as the next prompt |
+| `/goal clear`, busy | the goal was cleared at once; **the queued text stayed queued** and the running turn went on |
+
+The session's own record holds a `goal_status` entry when a goal is set and when it is met, so an idle session's goal can be read without typing. While the agent was busy, neither the replacement nor the clearing was in that record. Not measured: a goal set while busy with work that has no goal, a goal judged impossible, a goal given up after several turns, and whether a cleared goal's queued text is then worked on.
 
 Nothing in Collab uses these yet. A goal is typed into a bound tmux pane or Codex thread as before, and everything else is `unsupported`.
