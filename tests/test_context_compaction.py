@@ -453,6 +453,7 @@ class _Daemon:
     _note_the_typing = d.Daemon._note_the_typing
     _put_off = frozenset()
     _tell_of_a_fresh_session = d.Daemon._tell_of_a_fresh_session
+    _the_notice_stands = d.Daemon._the_notice_stands
     _say_that_a_fresh_session_is_due = d.Daemon._say_that_a_fresh_session_is_due
     _no_fresh_session_is_due = d.Daemon._no_fresh_session_is_due
     _fresh_notice, _told_at, _fresh_due = "", 0.0, 0
@@ -590,6 +591,17 @@ def test_the_status_and_needs_you_say_that_a_fresh_session_waits_for_the_agent(p
     held = goal_delivery.figures(profile)
     assert any("at 92%" in line for line in needs_you.held(__import__("types").SimpleNamespace(held_goals=held)))
     assert '"context_new_due": self._fresh_due' in __import__("inspect").getsource(d.Daemon.write_status)
+
+
+def test_word_of_the_percentage_waits_as_long_as_it_is_true_and_goes_with_the_switch(acting, monkeypatch):
+    daemon, share = acting
+    cfg.setting("new_at").write(50)
+    monkeypatch.setattr(compaction, "is_claude_code", lambda root: True)
+    share["pct"] = 90.0
+    _beat(daemon, 10_000.0)
+    assert daemon._the_notice_stands() and daemon._notice_of is None, "no proposal's time is up for it"
+    cfg.setting("new").write(False)
+    assert not daemon._the_notice_stands()
 
 
 def test_word_that_was_not_delivered_is_dropped_once_the_share_has_fallen(acting, monkeypatch):
