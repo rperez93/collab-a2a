@@ -132,12 +132,24 @@ def test_every_get_route_is_listed_here(client, session):
 
 def test_members_read_everything_in_the_room(client, room):
     said = _every_get_says(client, room["carol"], room)
-    assert CANARY in said
+    assert CANARY in said and '"secret"' in said
 
 
 @pytest.mark.parametrize("who", ["dave", "olde"])
 def test_an_outsider_or_an_older_client_reads_none_of_it(client, room, who):
-    assert CANARY not in _every_get_says(client, room[who], room)
+    said = _every_get_says(client, room[who], room)
+    assert CANARY not in said
+    assert '"secret"' not in said, "nor that there is such a room: /rooms hid its name, and the roster gave it (R14-9)"
+
+
+def test_a_rosters_rooms_are_the_readers_own(client, session, room):
+    """The three ways to a snapshot: the roster, the snapshot, and the one a join is answered with."""
+    for who, rooms in (("carol", ["general", "secret"]), ("dave", ["general"]), ("olde", ["general"])):
+        for path in ("participants", "snapshot", "rooms"):
+            said = client.get(f"/ext/collab/v1/{path}", headers=_headers(room[who]["token"])).json()
+            assert said["rooms"] == rooms, (who, path)
+    assert _join(client, session, "late")["snapshot"]["rooms"] == ["general"]
+    assert session["app"].state.hub.snapshot()["rooms"] == ["general"], "and nobody in particular is an outsider"
 
 
 def test_a_project_tells_an_outsider_nothing_of_a_private_task_in_it(client, room):

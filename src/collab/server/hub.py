@@ -728,7 +728,9 @@ class Hub:
             "host": self.host_name,
             "you": viewer_person.name if viewer_person else None,
             "you_id": viewer,
-            "rooms": self.store.rooms() or [DEFAULT_ROOM],
+            # THE READER'S OWN, as GET /rooms has them: a private room's name is
+            # its members' too (review R14-9).
+            "rooms": self.store.rooms(viewer or "") or [DEFAULT_ROOM],
             "participants": people,
             "tasks": open_list,
             # THE PROJECTS THE TASKS NAME. A task carries a project id, and
