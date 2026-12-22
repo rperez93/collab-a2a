@@ -34,7 +34,7 @@ def _served(most, monkeypatch, head=1.0):
 
     async def app(scope, receive, send):
         who = dict(scope["headers"]).get(b"x-who", b"").decode()        # what authentication would say
-        if not crowd.admit(scope["client"], who):
+        if not crowd.admit(scope["client"], who, who == "host"):
             await send({"type": "http.response.start", "status": 503, "headers": [(b"content-length", b"0")]})
             return await send({"type": "http.response.body", "body": b""})
         if scope["path"] == "/feed":
@@ -90,7 +90,7 @@ def test_the_one_that_waited_longest_without_a_request_makes_room(monkeypatch):
         for _ in range(200):                    # ten times what there is room for, many in one turn of the loop
             server.connect(b"GET / HT")
         time.sleep(0.5)
-        assert _ended(first) and len(server.crowd.here) <= 20
+        assert _ended(first) and len(server.crowd.here) <= 20 + 20 // 8
         assert [_get(server) for _ in range(30)] == [200] * 30, "and nobody is kept out by them"
 
 
@@ -126,7 +126,7 @@ def test_a_strangers_unfinished_request_makes_room_for_anybody(monkeypatch):
         for _ in range(200):
             server.connect(_asks("/slow"))
         time.sleep(0.5)
-        assert len(server.crowd.here) <= 20
+        assert len(server.crowd.here) <= 20 + 20 // 8
         assert [_get(server, who="bob") for _ in range(30)] == [200] * 30 and _get(server) == 200
         server.go.set()
         assert b"first" in feed.recv(4096)
@@ -141,6 +141,45 @@ def test_a_server_whose_every_connection_is_busy_says_so(monkeypatch):
         server.go.set()
         time.sleep(0.5)
         assert _get(server) == 200
+
+
+def test_whoever_has_most_open_makes_room_for_one_who_has_fewer_and_for_the_host(monkeypatch):
+    with _served(20, monkeypatch, head=60) as server:
+        many = [server.connect(_asks("/feed", who)) for who in ["ann"] * 11 + ["bob"] * 9]
+        time.sleep(0.3)
+        assert _get(server) == 503, "a stranger ends nobody's"
+        for who in ("cal", "host"):
+            assert server.connect(_asks("/feed", who)).recv(15) == b"HTTP/1.1 200 OK"
+        owners = [c.owner for c in server.crowd.here.values()]
+        assert owners.count("ann") == 9 and owners.count("bob") == 9, "the one with most, twice"
+        assert b"first" in many[0].recv(4096)
+        with contextlib.suppress(ConnectionResetError):
+            assert many[0].recv(4096) == b"", "its oldest"
+        hosts = []
+        for _ in range(19):
+            hosts.append(server.connect(_asks("/feed", "host")))
+            assert hosts[-1].recv(15) == b"HTTP/1.1 200 OK"
+        time.sleep(0.5)
+        assert [c.owner for c in server.crowd.here.values()] == ["host"] * 20
+        assert _get(server, who="ann") == 503 and _get(server, who="host") == 503, "and never the host's own"
+
+
+def test_a_flood_of_silent_strangers_ends_no_members_feed_and_keeps_no_member_out(monkeypatch):
+    """Not even where every place but one is a member's: what comes in this moment is nobody's yet."""
+    with _served(20, monkeypatch, head=60) as server:
+        feeds = [server.connect(_asks("/feed", f"m{n % 5}")) for n in range(19)]
+        time.sleep(0.3)
+        got = []
+        for _ in range(20):
+            for _ in range(20):
+                server.connect()
+            got.append(_get(server, who="m1"))
+        assert got == [200] * 20
+        server.go.set()
+        for feed in feeds:
+            said = b""
+            while b"last" not in said:
+                said += feed.recv(4096) or pytest.fail("a member's feed was ended")
 
 
 def test_a_request_has_its_time_to_be_said_and_an_answer_has_more(monkeypatch):
@@ -226,6 +265,29 @@ def test_strangers_with_unfinished_requests_keep_nobody_out(small, path, kind):
     while _connections(small):
         assert time.monotonic() < until, f"{_connections(small)} still there: a stranger's request has a time to arrive"
         time.sleep(0.5)
+
+
+def test_the_host_can_remove_those_who_took_every_connection(small):
+    """Review R10Q-2, run: four participants with 64 feeds each, and the host had 503 for this too."""
+    from collab.server.store import Store
+    store = Store(small.cfg.db_path)
+    names = [f"m{n}" for n in range(4)]
+    for name in names:
+        store.add_participant(name, f"{name}-token", meta={"orchestration": 1})
+    store.close()
+    for name in names:
+        _ask_and_read_nothing(small, paced.OPEN, path="/events", said=f"Bearer {name}-token")
+    time.sleep(2)
+    assert _connections(small) >= 250
+    assert small.ask("GET", "/rooms").status_code == 200, "somebody with fewer open"
+    for name in names:
+        r = httpx.post(f"{small.cfg.local_url}{V1}/revoke", json={"name": name}, timeout=20,
+                       headers={**HEADERS, "Authorization": f"Bearer {small.cfg.host_token}"})
+        assert r.status_code == 200, r.text
+    until = time.monotonic() + 10
+    while _connections(small):
+        assert time.monotonic() < until
+        time.sleep(0.2)
 
 
 def test_a_real_hub_lets_go_of_whoever_says_nothing(hub):  # noqa: F811

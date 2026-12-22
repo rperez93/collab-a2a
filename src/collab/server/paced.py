@@ -91,7 +91,7 @@ class PacedAnswers:
             return
         member = getattr(scope.get("user"), "id", "")
         crowd = _crowd(scope)
-        if crowd is not None and not crowd.admit(scope.get(CONNECTION), member):
+        if crowd is not None and not crowd.admit(scope.get(CONNECTION), member, getattr(scope.get("user"), "is_host", False)):
             await _say(send, 503, "this hub has all the connections it keeps; try again shortly")
             return
         if not member:

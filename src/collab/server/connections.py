@@ -22,7 +22,11 @@ left answers nobody. So:
   without a request, else the oldest whose request is NOBODY'S. Unfinished posts
   without a token counted as busy, and a thousand of them kept every member and
   the host out for as long as they stayed (review R10Q-1). So a stranger is never
-  busy in the sense that protects it, and never makes a member's request end.
+  busy in the sense that protects it, and never makes a member's request end;
+* where every one is a participant's, whoever has MOST open ends its oldest for
+  one who has fewer, and for the host always. Four with 64 feeds each had all of
+  256, and the host's request to remove one of them was answered 503 (review
+  R10Q-2). The host's own are never the ones that end.
 """
 
 from __future__ import annotations
@@ -40,6 +44,9 @@ CONNECTION = "collab.connection"
 #: Seconds from an open connection to the end of a request's head, the next one's
 #: on a connection kept open included. A tunnel sends a head whole.
 HEAD = 20.0
+
+#: Seconds in which one just accepted is expected to begin its request.
+NEW = 1.0
 
 #: Open connections at most: 1,000 feeds are 47 MiB. One through the hub's own TLS
 #: listener is three descriptors in this process, so a quarter of what there is.
@@ -76,7 +83,7 @@ class Crowd:
             """uvicorn's own protocol, with a time for a request's head."""
 
             late: Any = None
-            since, owner = 0.0, ""
+            since, owner, host = 0.0, "", False
 
             def connection_made(self, transport: Any) -> None:
                 super().connection_made(transport)
@@ -95,7 +102,7 @@ class Crowd:
                 before = self.cycle
                 super().data_received(data)
                 if self.cycle is not before:    # a new request: nobody's until its token was read
-                    self.since, self.owner = self.loop.time(), ""
+                    self.since, self.owner, self.host = self.loop.time(), "", False
                 self.expect()
 
             def expect(self) -> None:
@@ -135,20 +142,48 @@ class Crowd:
         if connection in self.here:
             self.end(self.here[connection])
 
-    def make_room(self, new: Any) -> bool:
-        """End one that is nobody's: the longest without a request, else the oldest."""
-        others = [c for c in self.here.values() if c is not new and (c.waits() or not c.owner)]
-        if others:
-            self.end(min(others, key=lambda c: (not c.waits(), c.since)))
-        return bool(others)
+    def make_room(self, new: Any) -> None:
+        """End one that is nobody's, where there are too many: the longest without a
+        request, else the oldest whose request is nobody's.
 
-    def admit(self, connection: object, member: str) -> bool:
+        One that came in this moment is not «without a request» yet: what comes in one
+        turn of the loop would each end the one before it, a member's among them. For
+        those there is an eighth over the number, and beyond that they go too."""
+        now, full, rows = new.loop.time(), len(self.here) > self.most + self.most // 8, []
+        for c in self.here.values():
+            if c is new or (c.owner and not c.waits()):
+                continue
+            rank = 1 if not c.waits() else 0 if now - c.since >= NEW else 2
+            if rank < 2 or full:
+                rows.append((rank, c.since, id(c), c))
+        if rows:
+            self.end(min(rows)[3])
+
+    def share(self, new: Any) -> bool:
+        """End the oldest of the participant with most open, if this one has fewer."""
+        open_now: dict[str, list[Any]] = {}
+        for c in self.here.values():
+            if not c.host:
+                open_now.setdefault(c.owner, []).append(c)
+        most = max(open_now.values(), key=len, default=[])
+        if not new.owner or not most or not (new.host or len(most) > len(open_now[new.owner])):
+            return False
+        self.end(min(most, key=lambda c: c.since))
+        return True
+
+    def admit(self, connection: object, member: str, host: bool = False) -> bool:
         """Whether this request, `member`'s or nobody's (""), is answered at all."""
         one = self.here.get(connection)
         if one is None:
             return True                         # served by something else, a test's client
-        one.owner = member
-        return len(self.here) <= self.most or self.make_room(one)
+        one.owner, one.host = member, host
+        if len(self.here) <= self.most:
+            return True
+        self.make_room(one)
+        # ONLY PARTICIPANTS' REQUESTS fill it for a participant: strangers who came
+        # in this moment are no reason to end a member's feed.
+        busy = sum(1 for c in self.here.values() if c.owner and not c.waits())
+        return busy < self.most + bool(member) or self.share(one)
 
 
 def behind_a_proxy(app: Any) -> Any:

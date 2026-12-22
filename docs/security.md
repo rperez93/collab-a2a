@@ -387,7 +387,11 @@ keep that from becoming «a teammate can run a command on my computer»:
   request, else the oldest whose request is nobody's. An open event feed is a
   participant's request being answered, however long it has nothing to say: no
   number of strangers ends a member's feed. One participant has 64 requests open,
-  feeds included; beyond them its oldest is ended. A flood of new connections
+  feeds included; beyond them its oldest is ended. Sixteen participants can fill
+  the thousand, and one holder of a reusable invite can be sixteen: then whoever
+  has most open loses its oldest to one who has fewer, and the host is always let
+  in, so that it can remove them. Only somebody with as many open as anybody is
+  answered `503`. A flood of new connections
   every second can still delay others while it lasts (`server/connections.py`).
 - **Goals and requests.** A goal is committed only from a request refined in
   private and settled, word for word. A requester may refine its own request,
