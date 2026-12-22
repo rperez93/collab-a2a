@@ -82,7 +82,11 @@ waits on the disk; code reading the file back in the same process calls
 it also holds `recognised` lines: of so many messages, how many were a question
 the listener could have answered with no model (`answerable`, by kind) and why
 the others were not (`to_worker`), as counts and never a word of a message;
-nothing is answered. Like `daemon.log`, `hub.log` and
+nothing is answered. While `orchestration_reasoner` is on it holds `reasoning`
+lines too: what a turn came to, its figures, and the kinds of the actions it
+proposed with what each was still worth – never a reason or a text. What a
+restart has to know of a turn is in `turns.json` beside it: its reservation,
+which findings were asked and which a person was told of, by id. Like `daemon.log`, `hub.log` and
 `ngrok.log`, it is capped at 10 MB including its rotated `worker.log.1`.
 
 The cap is a maximum, not an eventual figure: every write collab makes to a log

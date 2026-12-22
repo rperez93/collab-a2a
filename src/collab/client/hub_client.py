@@ -709,6 +709,16 @@ class HubClient:
             raise MalformedAnswer("the hub's list of disputes is malformed")
         return [row for row in rows if isinstance(row, dict) and isinstance(row.get("id"), str)]
 
+    def budget(self, account: str = "") -> dict[str, Any]:
+        """What this participant and an account used of the reasoning budget this
+        hour, and this participant's open reservations (GET /budget)."""
+        from urllib.parse import quote
+        answer = self._coded("GET", f"{EXT_PREFIX}/budget" + (f"?account={quote(account)}" if account else ""))
+        found = answer.get("budget")
+        if not isinstance(found, dict) or not isinstance(found.get("open"), list):
+            raise MalformedAnswer("the hub's budget is malformed")
+        return found
+
     def intake(self, intake_id: str) -> dict[str, Any]:
         """One request, whole (GET /intakes/{id}), to its requester or – once
         it has claimed – its handler: the words, the questions with their

@@ -1,0 +1,439 @@
+"""The turn runner against a real hub, with no model (R3.7, the client half).
+
+`test_an_exhausted_budget_loses_no_message.py` holds the hub's ledger. Here: a turn is
+asked only on a yes, paid for once whatever dies when, and with the budget spent every
+finding waits and one person is told. The reasoner is a scripted `FakeReasoner` or a
+stand-in; no CLI is started.
+"""
+from __future__ import annotations
+
+import json
+import subprocess
+import time
+from types import SimpleNamespace
+
+import pytest
+
+from collab import logcap
+from collab.client import reasoner as R
+from collab.client import turn_runner as TR
+from collab.client.followup import Person
+from collab.client.hub_client import HubClient, HubError
+from collab.client.operations import Outbox
+from collab.client.review_loop import About, Finding
+from collab.client.turn import Case, State
+from collab.client.turn_runner import Settings, TurnRunner
+from collab.server.policy import DEFAULT_SESSION_POLICY
+
+GOAL = {"id": "g_1", "revision": 1, "state": "active", "holder": "p_hal", "evidence_seq": 7, "objective": "SECRET words"}
+ASK = {"action_id": "a1", "kind": "followup.sent", "subject": "g_1", "subject_kind": "goal", "condition": "holder_blocked",
+       "evidence_revision": 7, "question": "SECRET?", "target": {"participant": "p_hal"}}
+
+
+class Died(BaseException):
+    """The process ends here: nothing after it runs, no handler of ours included."""
+
+
+def case(n=1, evidence=7, condition="holder_blocked"):
+    return Case(Finding("review.finding", f"g_{n}", "goal", condition, evidence, "local", About(holder="p_hal")), "no_answer",
+                {**GOAL, "id": f"g_{n}", "evidence_seq": evidence})
+
+
+class World:
+    def __init__(self, server, tmp_path):
+        self.server, self.store, self.tmp = server, server["store"], tmp_path
+        self.on, self.away, self.now, self.said = Settings(on=True), False, 0.0, []
+        for name in ("ann", "bob"):
+            self.store.add_participant(name, f"{name}-token", meta={"orchestration": 1})
+
+    def turns(self, n):
+        limits = {**DEFAULT_SESSION_POLICY["limits"], "reasoning_turns_per_hour": n}
+        self.store.set_policy("shared", set_by="test", body={"policy": {**DEFAULT_SESSION_POLICY, "limits": limits}})
+
+    def hub(self, who="ann"):
+        if self.away:
+            raise HubError("away")
+        return HubClient(self.server["base"], f"{who}-token")
+
+    def runner(self, reasoner, who="ann", **kw):
+        profile = SimpleNamespace(dir=self.tmp / who, session_id="s_test")
+        profile.dir.mkdir(exist_ok=True)
+        still = State({f"g_{n}": {**GOAL, "id": f"g_{n}"} for n in range(9)}, {}, {"p_hal": Person(True)})
+        return TurnRunner(profile, hub=lambda: self.hub(who), say=self.said.append, reasoner=lambda chosen: reasoner,
+                          read=lambda: self.on, clock=lambda: time.time() + self.now, **{"state": lambda hub, cases: still, **kw})
+
+    def ledger(self):
+        with self.store._lock:
+            return [dict(r) for r in self.store._db.execute("SELECT * FROM turn_reservations ORDER BY at")]
+
+    def states(self):
+        return [r["state"] for r in self.ledger()]
+
+    def log(self, who="ann"):
+        logcap.flush()
+        path = self.tmp / who / "worker.log"
+        return [json.loads(x) for x in path.read_text().splitlines()] if path.exists() else []
+
+
+@pytest.fixture
+def world(live_server, monkeypatch, tmp_path):
+    for limiter in live_server["app"].state.operation_budgets.values():
+        monkeypatch.setattr(limiter, "allow", lambda key: True)
+    made = World(live_server, tmp_path)
+    made.turns(12)
+    return made
+
+
+def fake(*steps):
+    return R.FakeReasoner(list(steps) or [R.answer([ASK], "SECRET reason", usage={"input": 5400, "output": 60})])
+
+
+# --- off --------------------------------------------------------------------------------------
+
+def test_switched_off_a_hundred_passes_start_no_program_and_reserve_nothing(world, monkeypatch):
+    """With the settings as they are where nobody has touched them, and the real reasoner behind."""
+    monkeypatch.setattr(subprocess, "Popen", lambda *a, **kw: pytest.fail("a program was started"))
+    import asyncio
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", lambda *a, **kw: pytest.fail("a program was started"))
+    assert TR.settings().on is False
+    profile = SimpleNamespace(dir=world.tmp / "ann", session_id="s_test")
+    profile.dir.mkdir()
+    runner = TurnRunner(profile, hub=lambda: pytest.fail("the hub was asked"), say=world.said.append)
+    for n in range(100):
+        runner.offer([case(1, evidence=n + 1), case(2)])
+        assert runner.tick().did == "off"
+    assert len(runner.queue) == 0 and world.ledger() == [] and list(profile.dir.iterdir()) == [] and world.said == []
+
+
+def test_switched_off_with_a_turn_reserved_it_is_given_back(world):
+    reasoner = fake()
+    runner = world.runner(reasoner)
+    runner._keep(current=runner._reserve(world.on))
+    assert world.states() == ["reserved"]
+    world.on = Settings(on=False)
+    assert [runner.tick().did, runner.tick().did] == ["released", "off"]
+    assert world.states() == ["released"] and reasoner.turns == []
+
+
+# --- a turn -----------------------------------------------------------------------------------
+
+def test_a_turn_is_reserved_asked_settled_and_its_actions_judged_and_not_done(world):
+    reasoner = fake()
+    runner = world.runner(reasoner)
+    runner.offer([case()])
+    found = runner.tick()
+    assert (found.did, found.status) == ("asked", "ok")
+    ((action, code),) = found.actions
+    assert action["kind"] == "followup.sent" and code == "ok"
+    (row,) = world.ledger()
+    assert (row["state"], row["input_tokens"], row["output_tokens"], row["used_input"], row["used_output"]) == (
+        "settled", 8000, 1000, 5400, 60)
+    with world.store._lock:
+        kinds = [json.loads(r[0])["body"]["op"]["kind"] for r in world.store._db.execute("SELECT payload FROM events WHERE kind='op'")]
+    assert kinds == ["budget.reserve", "budget.settle"], "something was done with the action"
+    (line,) = [x for x in world.log() if x["event"] == "reasoning"]
+    assert (line["status"], line["input"], line["actions"]) == ("ok", 5400, [{"kind": "followup.sent", "code": "ok"}])
+    assert "SECRET" not in (world.tmp / "ann" / "worker.log").read_text() + (world.tmp / "ann" / TR.FILE).read_text()
+    # ONCE ON ITS EVIDENCE, however often it is found again; news is another question.
+    for _ in range(3):
+        runner.offer([case()])
+        assert runner.tick().did == "idle"
+    reasoner.script.append(R.answer())
+    runner.offer([case(evidence=8)])
+    assert runner.tick().did == "asked" and len(reasoner.turns) == 2
+
+
+def test_what_moved_during_the_turn_is_judged_as_it_is_now(world):
+    moved = State({"g_1": {**GOAL, "revision": 2}}, {}, {"p_hal": Person(True)})
+    runner = world.runner(fake(), state=lambda hub, cases: moved)
+    runner.offer([case()])
+    assert [code for _, code in runner.tick().actions] == ["revision_moved"]
+
+    def away(hub, cases):
+        raise HubError("away")
+    runner = world.runner(fake(), who="bob", state=away)
+    runner.offer([case()])
+    assert [code for _, code in runner.tick().actions] == ["state_unread"]
+
+
+def test_the_state_is_read_from_the_hub(world, monkeypatch):
+    from collab.server import policy
+    monkeypatch.setattr(policy, "INTAKE_REQUIRED_FOR_COMMITTED_GOALS", False)
+    from collab import orchestration_schema as schema
+    with world.hub() as hub:
+        goal = hub.submit_op({"op_id": schema.new_op_id(), "kind": "goal.set", "session": "s_test",
+                              "body": {"objective": "x"}})["operation"]["goal_id"]
+        there = Case(Finding("review.finding", goal, "goal", "no_evidence", 1, "local"), "x", {})
+        found = TR.read_state(hub, [there, case(5)])
+    assert set(found.goals) == {goal} and found.goals[goal]["state"] == "active"
+    assert {p.name for p in world.store.participants() if p.id in found.people} >= {"ann", "bob"}
+
+
+@pytest.mark.parametrize("step,status,used", [
+    (R.malformed("not json\n"), R.MALFORMED, None), (R.crash(), R.UNAVAILABLE, None), (R.refuse("auth"), R.AUTH, None),
+    (R.answer(usage={"output": 9}), R.OK, 9)])
+def test_a_figure_nobody_gave_is_charged_in_full(world, step, status, used):
+    runner = world.runner(fake(step))
+    runner.offer([case()])
+    assert runner.tick().status == status
+    (row,) = world.ledger()
+    assert (row["state"], row["used_input"], row["used_output"]) == ("settled", None, used)
+    if status in (R.AUTH, R.UNAVAILABLE):
+        runner.offer([case(2)])
+        assert runner.tick().did == "waiting"
+
+
+def test_a_turn_of_which_nothing_was_sent_costs_nothing_and_is_asked_later(world):
+    reasoner = fake(R.answer())
+    script, reasoner.script = reasoner.script, []           # a spent script: «not sent»
+    runner = world.runner(reasoner)
+    runner.offer([case()])
+    assert runner.tick().status == R.UNAVAILABLE and world.states() == ["released"]
+    assert runner.tick().did == "waiting"
+    reasoner.script, world.now = script, TR.AGAIN + 1
+    runner.offer([case()])
+    assert runner.tick().status == R.OK and world.states() == ["released", "settled"]
+
+
+def test_a_turn_over_its_cap_stops_every_other_until_somebody_has_seen_it(world):
+    reasoner = fake(R.answer(usage={"input": 8001, "output": 5}), R.answer())
+    runner = world.runner(reasoner)
+    runner.offer([case()])
+    assert runner.tick().did == "asked" and "8001 input tokens" in world.said[0] and world.ledger()[0]["used_input"] == 8001
+    for again in (runner, world.runner(reasoner)):          # a restart has not seen it either
+        again.offer([case(2)])
+        assert again.tick().did == "halted"
+    assert len(reasoner.turns) == 1 and len(world.said) == 1
+    again.resume()
+    assert again.tick().did == "asked"
+
+
+# --- the budget is spent ----------------------------------------------------------------------
+
+def test_with_the_budget_spent_findings_wait_once_each_and_one_person_is_told_once(world):
+    world.turns(1)
+    reasoner = fake(R.answer(), R.answer(), R.answer())
+    runner = world.runner(reasoner)
+    runner.offer([case()])
+    assert runner.tick().did == "asked"
+    for n in range(50):
+        runner.offer([case(2, condition="no_evidence"), case(3), case(4)])
+        assert runner.tick().did == ("spent" if n == 0 else "waiting")
+    assert len(runner.queue) == 3 and len(reasoner.turns) == 1 and world.states() == ["settled"]
+    assert len(world.said) == 1 and world.said[0].startswith("g_3 has waited 0 min")
+    world.now = TR.AGAIN + 1                                # asked again, still no: the next blocker
+    assert runner.tick().did == "spent" and world.said[1].startswith("g_4 ")
+    again = world.runner(reasoner)                          # nor after a restart
+    again.offer([case(3), case(4)])
+    assert again.tick().did == "spent" and len(world.said) == 2
+    with world.store._lock:                                 # the hour is over
+        world.store._db.execute("UPDATE turn_reservations SET at = at - 3601")
+        world.store._db.commit()
+    world.now = 2 * TR.AGAIN + 2
+    assert runner.tick().did == "asked"
+    assert {f["goal"]["id"] for f in reasoner.turns[-1].context["findings"]} <= {"g_2", "g_3", "g_4"}
+
+
+def test_two_machines_race_for_the_last_turn_and_one_asks(world):
+    import threading
+    world.turns(1)
+    world.on = Settings(on=True, account="shared")
+    reasoners, found = {n: fake(R.answer()) for n in ("ann", "bob")}, {}
+    runners = {n: world.runner(reasoners[n], who=n) for n in reasoners}
+    start = threading.Barrier(2)
+
+    def go(name):
+        runners[name].offer([case()])
+        start.wait()
+        found[name] = runners[name].tick().did
+    threads = [threading.Thread(target=go, args=(n,)) for n in runners]
+    [t.start() for t in threads]
+    [t.join() for t in threads]
+    assert sorted(found.values()) == ["asked", "spent"] and sum(len(r.turns) for r in reasoners.values()) == 1
+
+
+# --- no hub -----------------------------------------------------------------------------------
+
+def test_without_the_hub_only_a_turn_already_reserved_runs(world):
+    reasoner = fake(R.answer(usage={"input": 100, "output": 1}), R.answer())
+    runner = world.runner(reasoner)
+    world.away = True
+    runner.offer([case()])
+    assert [runner.tick().did for _ in range(3)] == ["waiting"] * 3 and reasoner.turns == []
+    world.away = False
+    box = Outbox(world.tmp / "ann")
+    from collab.client import operations
+    with world.hub() as hub:                                # the daemon's own round
+        for op_id in box.due(now=time.time() + 600):
+            operations.send(box, op_id, hub)
+    assert world.states() == ["reserved"]
+    world.away = True
+    assert runner.tick().did == "asked" and world.states() == ["reserved"]
+    world.away = False
+    with world.hub() as hub:
+        for op_id in box.due(now=time.time() + 600):
+            operations.send(box, op_id, hub)
+    assert world.ledger()[0]["used_input"] == 100 and world.states() == ["settled"]
+
+
+def test_a_reservation_nobody_used_in_time_is_given_back(world):
+    reasoner = fake()
+    runner = world.runner(reasoner)
+    runner._keep(current=runner._reserve(world.on))
+    runner.offer([case()])
+    world.now = 601
+    assert runner.tick().did == "released" and world.states() == ["released"] and reasoner.turns == []
+
+
+def test_a_reservation_whose_answer_was_lost_is_given_back(world):
+    """The hub recorded it and we never heard: left alone it would count in full for an hour."""
+    reasoner = fake()
+    runner = world.runner(reasoner)
+    runner.offer([case()])
+    world.away = True
+    assert runner.tick().did == "waiting"
+    world.away = False
+    box = Outbox(world.tmp / "ann")
+    ((op_id),) = box.due(now=time.time() + 600)
+    with world.hub() as hub:
+        hub.submit_op(box.get(op_id)["op"])
+    box.settle(op_id, "expired", {"code": "expired_unanswered"}, background=True)
+    assert world.states() == ["reserved"]
+    assert runner.tick().did == "released" and world.states() == ["released"] and reasoner.turns == []
+
+
+def test_a_stop_that_comes_while_a_turn_is_reserved_starts_none(world, monkeypatch):
+    reasoner = fake()
+    runner = world.runner(reasoner)
+    runner.offer([case()])
+    send = runner._send
+    monkeypatch.setattr(runner, "_send", lambda op: (send(op), runner.stop())[0])
+    assert runner.tick().did == "released" and world.states() == ["released"] and reasoner.turns == []
+
+
+def test_a_clock_that_differs_from_the_hubs_costs_no_turn(world):
+    from collab.server import budget
+    assert TR.START_WITHIN == budget.START_WITHIN_SECONDS
+    for n, wrong in enumerate((7200, -7200), 1):
+        world.now = wrong
+        runner = world.runner(fake(), who=("ann", "bob")[n - 1])
+        runner.offer([case(n)])
+        assert runner.tick().did == "asked"
+
+
+# --- it dies ----------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("where,asked,ends", [
+    ("before the reservation is queued", 0, ["settled"]), ("before it is sent", 0, ["settled"]),
+    ("once it is granted", 0, ["settled"]), ("before «started» is written", 0, ["settled"]),
+    ("while the model thinks", 1, ["settled"]), ("before the end is written", 1, ["settled"]),
+    ("before the end is queued", 1, ["settled"]), ("after the end is sent", 1, ["settled"])])
+def test_whatever_dies_when_a_finding_is_asked_once_and_every_reservation_ends(world, monkeypatch, where, asked, ends):
+    reasoner = fake(R.answer(usage={"input": 100, "output": 1}), R.answer(usage={"input": 100, "output": 1}))
+    runner = world.runner(reasoner)
+    runner.offer([case()])
+
+    def dies(*a, **kw):
+        raise Died
+    keep, send = runner._keep, runner._send
+
+    def keeps(**changed):
+        current = changed.get("current", ...)
+        state = current["state"] if isinstance(current, dict) else current
+        if (where == "before «started» is written" and state == "started"
+                or where == "before the end is written" and state == "ended"
+                or where == "after the end is sent" and current is None):
+            raise Died
+        done = keep(**changed)
+        if where == "once it is granted" and state == "reserved":
+            raise Died
+        return done
+
+    def sends(op):
+        if (where == "before the reservation is queued" and op["kind"] == "budget.reserve"
+                or where == "before the end is queued" and op["kind"] == "budget.settle"):
+            raise Died
+        if where == "before it is sent" and op["kind"] == "budget.reserve":
+            Outbox(world.tmp / "ann").enqueue(op)
+            raise Died
+        return send(op)
+    monkeypatch.setattr(runner, "_keep", keeps)
+    monkeypatch.setattr(runner, "_send", sends)
+    if where == "while the model thinks":
+        real = reasoner.run
+        monkeypatch.setattr(reasoner, "run", lambda turn: (reasoner.turns.append(turn), dies())[1])
+    with pytest.raises(Died):
+        runner.tick()
+    if where == "while the model thinks":
+        monkeypatch.setattr(reasoner, "run", real)
+    assert len(reasoner.turns) == asked
+
+    again = world.runner(reasoner)
+    for _ in range(4):
+        from collab.client import operations
+        box = Outbox(world.tmp / "ann")
+        with world.hub() as hub:
+            for op_id in box.due(now=time.time() + 600):
+                operations.send(box, op_id, hub)
+        again.offer([case()])
+        again.tick()
+    assert len(reasoner.turns) == 1, "asked twice, or never"
+    assert world.states() == ends, world.ledger()
+    if where in ("while the model thinks", "before the end is written"):
+        assert world.ledger()[0]["used_input"] is None, "nobody knows what it used"
+    else:
+        assert world.ledger()[0]["used_input"] == 100
+    assert again._record["current"] is None
+
+
+@pytest.mark.parametrize("text", ["{", "[]", '{"current": {"state": "started"}, "asked": [1, ["a"]], "halted": 3}'])
+def test_a_reservation_whose_record_is_lost_is_settled_as_unknown(world, text):
+    runner = world.runner(fake())
+    runner._keep(current=runner._reserve(world.on))
+    (world.tmp / "ann" / TR.FILE).write_text(text)
+    reasoner = fake(R.answer())
+    again = world.runner(reasoner)
+    again.offer([case()])
+    assert again.tick().did == "asked"
+    assert [(r["state"], r["used_input"]) for r in world.ledger()] == [("settled", None), ("settled", None)]
+
+
+def test_what_cannot_be_written_down_is_not_asked(world, monkeypatch):
+    reasoner = fake()
+    runner = world.runner(reasoner)
+    runner.offer([case()])
+    monkeypatch.setattr(TR.os, "replace", lambda *a: (_ for _ in ()).throw(OSError("full")))
+    assert runner.tick().did == "unwritten" and reasoner.turns == [] and world.ledger() == []
+
+
+def test_a_turn_that_runs_is_ended_by_stop_and_settled(world):
+    import threading
+    entered, ended = threading.Event(), threading.Event()
+
+    class Slow:
+        def run(self, turn):
+            entered.set()
+            assert ended.wait(20)
+            return R.Outcome(R.UNAVAILABLE, detail="cancelled")
+
+        cancel = staticmethod(ended.set)
+    runner, found = world.runner(Slow()), []
+    runner.offer([case()])
+    thread = threading.Thread(target=lambda: found.append(runner.tick()))
+    thread.start()
+    assert entered.wait(20) and runner.tick().did == "busy"
+    runner.stop()
+    thread.join(20)
+    assert found[0].status == R.UNAVAILABLE and world.states() == ["settled"]
+    runner.offer([case(2)])
+    assert runner.tick().did == "idle"
+
+
+def test_the_settings_are_held_to_the_contracts_caps(monkeypatch):
+    from collab import runtime_settings
+    given = {"orchestration_reasoner": "cli", "orchestration_turn_input_tokens": 90_000, "orchestration_turn_output_tokens": 500,
+             "orchestration_model": "m", "orchestration_account": "a"}
+    monkeypatch.setattr(runtime_settings, "get", given.__getitem__)
+    assert TR.settings() == Settings(True, "m", 8000, 500, "a")
+    given["orchestration_reasoner"] = "anything"
+    assert TR.settings().on is False
