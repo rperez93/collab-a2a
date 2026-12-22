@@ -42,6 +42,7 @@ logger = logging.getLogger(__name__)
 
 STATUS_OF = {"launch.request": "launch.status", "wake.request": "wake.status"}
 IN_FLIGHT = ("reserved", "started", "submitted", "requested")
+ENDED = ("joined", "failed", "unavailable", "needs_local_action")
 
 #: Bounded state: briefed and watched requests kept per participant. A request
 #: lives at most `orchestration_schema.TTL_MAX`; 512 is far past what one
@@ -67,6 +68,9 @@ def _lock_for(key: str) -> threading.Lock:
         return _locks.setdefault(key, threading.Lock())
 
 
+ALREADY_RUNNING = "already running"
+
+
 def status_op_id(request_op_id: str, state: str = "") -> str:
     """The same status op_id for the same request and state, from any retry or replay."""
     return "op_" + hashlib.sha256(f"status:{request_op_id}:{state}".encode()).hexdigest()[:32]
@@ -84,6 +88,10 @@ def status_operation(op: dict[str, Any], result: dict[str, Any]) -> dict[str, An
     # more; joined, who; an ending, its class. Never free text that can vary.
     if body["state"] in ("joined", "started") and result.get("participant_id"):
         body["participant"] = str(result["participant_id"])
+    if body["state"] == "joined" and result.get("already_running"):
+        # It started nobody: whoever asked from another machine is not to brief an
+        # agent that was at work already as though it had come for this (L7).
+        body["detail"] = ALREADY_RUNNING
     if body["state"] not in ("reserved", "started", "joined") and result.get("class") in schema.ERROR_CLASSES:
         body["class"] = result["class"]
     return schema.validate({"op_id": status_op_id(op["op_id"], body["state"]),
@@ -111,7 +119,11 @@ def _load(profile) -> dict[str, Any]:
             "reported": {k: v for k, v in (data.get("reported") or {}).items()
                          if isinstance(k, str) and isinstance(v, str)},
             "awaiting_reply": {k: v for k, v in (data.get("awaiting_reply") or {}).items()
-                               if isinstance(k, str) and isinstance(v, str)}}
+                               if isinstance(k, str) and isinstance(v, str)},
+            # Our own launches that another machine carries out: the brief is ours
+            # to send, once its agent has joined.
+            "away": {k: v for k, v in (data.get("away") or {}).items()
+                     if isinstance(k, str) and isinstance(v, dict) and isinstance(v.get("op"), dict)}}
 
 
 def _save(profile, data: dict[str, Any]) -> None:
@@ -119,6 +131,7 @@ def _save(profile, data: dict[str, Any]) -> None:
     data = {**data, "briefed": data["briefed"][-MAX_KEPT:],
             "watching": dict(list(data["watching"].items())[-MAX_KEPT:]),
             "reported": dict(list(data["reported"].items())[-MAX_KEPT:]),
+            "away": dict(list((data.get("away") or {}).items())[-MAX_KEPT:]),
             "awaiting_reply": dict(list((data.get("awaiting_reply") or {}).items())[-MAX_AWAITING:])}
     path = _state_path(profile)
     tmp = scratch(path)
@@ -178,8 +191,6 @@ def _submit(profile, status: dict[str, Any]) -> bool:
 
 def _report(profile, op: dict[str, Any], result: dict[str, Any]) -> None:
     """Report this request's state if it changed; on `joined`, the brief, once."""
-    from ..protocol import KIND_CHAT, Envelope
-    from .hub_client import HubError
     state = str(result.get("state") or "failed")
     with _lock_for(f"op:{op['op_id']}"):                 # single flight per request
         data = _load(profile)
@@ -193,24 +204,69 @@ def _report(profile, op: dict[str, Any], result: dict[str, Any]) -> None:
         # already in the slot would read as though it had (L7). The person is
         # told it was already running; `collab send --to` reaches it.
         caused = not (op["kind"] == "launch.request" and result.get("already_running"))
-        if (brief and target and state == "joined" and caused
-                and op["op_id"] not in _load(profile)["briefed"]):
-            # As a direct message, so the target's existing waker types its
-            # one pointer line. No new typing code anywhere.
-            try:
-                # THE HUB'S DELIVERY KEY makes this exactly-once at the hub:
-                # `Store.append_once` records one event per (sender, key), so a
-                # crash between the hub accepting it and the remember below,
-                # and the replay after it, still leaves ONE message.
-                with _hub(profile) as hub:
-                    hub.send(Envelope(kind=KIND_CHAT, text=brief, sender=profile.name,
-                                      to=result.get("name") or None, to_id=target,
-                                      body={"collab_worker_delivery": f"brief:{op['op_id']}"}))
-                _update(profile, lambda d: d["briefed"].append(op["op_id"]))
-                _await_reply(profile, target, op["op_id"])
-            except (HubError, OSError, ValueError) as exc:
-                logger.warning("the brief for %s was not delivered (%s)", op["op_id"],
-                               type(exc).__name__)
+        if brief and target and state == "joined" and caused:
+            _brief(profile, op, target, result.get("name") or None)
+
+
+def _brief(profile, op: dict[str, Any], target: str, name: str | None = None) -> bool:
+    """Send the request's brief to the agent it brought, once; False to try again later."""
+    from ..protocol import KIND_CHAT, Envelope
+    from .hub_client import HubError
+    if op["op_id"] in _load(profile)["briefed"]:
+        return True
+    # As a direct message, so the target's existing waker types its
+    # one pointer line. No new typing code anywhere.
+    try:
+        # THE HUB'S DELIVERY KEY makes this exactly-once at the hub:
+        # `Store.append_once` records one event per (sender, key), so a
+        # crash between the hub accepting it and the remember below,
+        # and the replay after it, still leaves ONE message.
+        with _hub(profile) as hub:
+            hub.send(Envelope(kind=KIND_CHAT, text=op["body"]["brief"], sender=profile.name, to=name, to_id=target,
+                              body={"collab_worker_delivery": f"brief:{op['op_id']}"}))
+        _update(profile, lambda d: d["briefed"].append(op["op_id"]))
+        _await_reply(profile, target, op["op_id"])
+        return True
+    except (HubError, OSError, ValueError) as exc:
+        logger.warning("the brief for %s was not delivered (%s)", op["op_id"], type(exc).__name__)
+        return False
+
+
+def _away(profile, env) -> None:
+    """How a launch of ours that another machine carries out is going, by its executor's own word on
+    the feed: once it has brought an agent, that agent gets our brief (S2.6). The hub took the
+    report from nobody but the executor it chose and us."""
+    body = env.body if isinstance(env.body, dict) else {}
+    op, issuer = body.get("op"), body.get("issuer")
+    if not isinstance(op, dict):
+        return
+    said = op.get("body") if isinstance(op.get("body"), dict) else {}
+    if op.get("kind") == "launch.request" and issuer == profile.participant_id:
+        if not for_this_machine(op) and said.get("brief") and isinstance(op.get("op_id"), str):
+            _update(profile, lambda d: d["away"].setdefault(op["op_id"], {"op": op}))
+    elif op.get("kind") == "launch.status" and issuer != profile.participant_id:
+        of, state = said.get("of"), said.get("state")
+        if of not in _load(profile)["away"] or state not in ENDED:
+            return
+        joined = state == "joined" and said.get("detail") != ALREADY_RUNNING and isinstance(said.get("participant"), str)
+        # KEPT until it is sent: a hub that did not answer is asked again by the next pass.
+        _update(profile, lambda d: d["away"][of].update(to=said["participant"]) if joined else d["away"].pop(of, None))
+
+
+def _brief_those_away(profile) -> None:
+    for op_id, row in _load(profile)["away"].items():
+        if isinstance(row.get("to"), str) and _brief(profile, row["op"], row["to"]):
+            _update(profile, lambda d: d["away"].pop(op_id, None))
+
+
+def report_ending(profile, op: dict[str, Any], result: dict[str, Any]) -> bool:
+    """Tell the hub how a request ended that never reached the station; has it heard?"""
+    if _load(profile)["reported"].get(op["op_id"]) == result["state"]:
+        return True
+    if not _submit(profile, status_operation(op, result)):
+        return False
+    _update(profile, lambda d: d["reported"].__setitem__(op["op_id"], result["state"]))
+    return True
 
 
 def _follow(profile, op: dict[str, Any]) -> None:
@@ -260,7 +316,6 @@ def forward(profile, op: dict[str, Any], issuer: str, *, hub_seq: int | None = N
     Never raises.
     """
     from .. import orchestration_schema as schema
-    from .station_ipc import StationClient, StationError, StationNotRunning, StationRefused
     ignored = {"state": "ignored"}
     if not isinstance(op, dict) or op.get("kind") not in STATUS_OF:
         return ignored
@@ -277,9 +332,18 @@ def forward(profile, op: dict[str, Any], issuer: str, *, hub_seq: int | None = N
         # names. Handed over here as well, it was two agents for one request.
         # And nothing is said of it: the first ending the hub hears stands.
         return ignored
+    return hand_over(profile, op, issuer, hub_seq=hub_seq)
+
+
+def hand_over(profile, op: dict[str, Any], issuer: str, *, hub_seq: int | None = None,
+              remote: bool = False) -> dict[str, Any] | None:
+    """Give a request that IS this daemon's to carry out to the station; report; follow. Its answers
+    are `forward`'s. `remote`: another machine asked, and the station asks its owner's setting."""
+    from .station_ipc import StationClient, StationError, StationNotRunning, StationRefused
     try:
         result = StationClient.connect(profile.session_id).execute(
-            op, issuer_id=issuer, session_policy=session_policy(profile), hub_seq=hub_seq)
+            op, issuer_id=issuer, session_policy=session_policy(profile), hub_seq=hub_seq,
+            **({"remote": True} if remote else {}))
     except StationNotRunning:
         return None
     except StationRefused as exc:
@@ -451,9 +515,12 @@ def catch_up(profile, events: list, *, skip: frozenset[int] = frozenset()) -> in
                 and issuer == profile.participant_id)
         if mine and not _expired(env, op) and forward(profile, op, issuer, hub_seq=env.seq) is None:
             break                       # not handed over: keep it behind the cursor
+        if env.kind == KIND_OP:
+            _away(profile, env)
         at = env.seq
     if at != start:
         _advance(profile, at)
+    _brief_those_away(profile)
     return at
 
 
@@ -567,6 +634,18 @@ def _reset_cursor(profile) -> None:
     Outbox(profile.dir).set_meta(FEED_CURSOR, "0")
 
 
+def expires_at(env, op: dict[str, Any]) -> float:
+    """When the request's own lifetime ends, by the hub's stamp on its event; 0.0 if that says nothing."""
+    from calendar import timegm
+    from .. import orchestration_schema as schema
+    try:
+        made = timegm(time.strptime(str(env.ts), "%Y-%m-%dT%H:%M:%SZ"))
+        ttl = int(op.get("ttl_seconds") or schema.TTL_DEFAULT)
+    except (ValueError, TypeError, OverflowError):
+        return 0.0
+    return made + min(max(ttl, schema.TTL_MIN), schema.TTL_MAX)
+
+
 def _expired(env, op: dict[str, Any]) -> bool:
     """Past its own lifetime, counted from the hub's stamp on the event.
 
@@ -574,14 +653,8 @@ def _expired(env, op: dict[str, Any]) -> bool:
     down for an hour — must not launch anything now. Read from the event's
     hub timestamp; in M1 the hub and this daemon share a machine and a clock.
     """
-    from calendar import timegm
-    from .. import orchestration_schema as schema
-    try:
-        made = timegm(time.strptime(str(env.ts), "%Y-%m-%dT%H:%M:%SZ"))
-        ttl = int(op.get("ttl_seconds") or schema.TTL_DEFAULT)
-    except (ValueError, TypeError, OverflowError):
-        return False
-    return time.time() > made + min(max(ttl, schema.TTL_MIN), schema.TTL_MAX)
+    until = expires_at(env, op)
+    return bool(until) and time.time() > until
 
 
 # --- `first_reply.seen` (G7.2): when the agent a request brought first speaks ---

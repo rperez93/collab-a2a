@@ -257,7 +257,8 @@ class Station:
             seq = request.get("hub_seq")
             return execute(self, request.get("operation"), str(request.get("issuer_id") or ""),
                            session_policy=policy if isinstance(policy, dict) else None,
-                           hub_seq=seq if isinstance(seq, int) and not isinstance(seq, bool) else None)
+                           hub_seq=seq if isinstance(seq, int) and not isinstance(seq, bool) else None,
+                           remote="remote" in request)
         if op == "adopt":
             return self.adopt(request)
         raise StationRefused(f"unknown request {str(op)[:40]!r}", "unknown_op")
@@ -629,7 +630,8 @@ def op_status(station: Station, op_id: str) -> dict[str, Any]:
 
 
 def execute(station: Station, operation: Any, issuer_id: str, *,
-            session_policy: dict[str, Any] | None = None, hub_seq: int | None = None) -> dict[str, Any]:
+            session_policy: dict[str, Any] | None = None, hub_seq: int | None = None,
+            remote: bool = False) -> dict[str, Any]:
     """Check, reserve, reply at once; carry the launch out on a worker.
 
     The reply is `reserved` (or the immediate answer when there is nothing to
@@ -692,6 +694,13 @@ def execute(station: Station, operation: Any, issuer_id: str, *,
                 # the same request asked again («retry with --request») is checked
                 # again: the listener may be up now, the slot enabled, the program
                 # installed, the pause lifted.
+            if remote:
+                # THE OWNER'S SETTING, READ NOW (S2.6): turned off since the hub
+                # routed this here, or since the daemon queued it, is off.
+                from .remote_launch import admits
+                if why := admits(station.session_id, op):
+                    emit(op_trace.refused, op, "needs_local_action", "denied")
+                    return {"op_id": op_id, "state": "needs_local_action", "class": "denied", "detail": why}
             # S2.9: every layer, narrowest winning, NOW — not as it was when the
             # hub recorded the request. A refusal here reserves nothing.
             from .execution_policy import check_dispatch
@@ -720,7 +729,8 @@ def execute(station: Station, operation: Any, issuer_id: str, *,
                 return {"op_id": op_id, "state": "failed", "class": "other",
                         "detail": f"the station's journal cannot be written ({type(exc).__name__})"}
             try:
-                plan = (_launch_plan if op["kind"] == "launch.request" else _wake_plan)(station, op, progress)
+                plan = (_launch_plan(station, op, progress, remote=remote) if op["kind"] == "launch.request"
+                        else _wake_plan(station, op, progress))
                 if "immediate" in plan:
                     receipt = plan["immediate"]
                     station.journal.mark(op_id, "submitted", receipt=receipt)
@@ -860,6 +870,17 @@ def _record_end(station: Station, op_id: str, slot: str, state: str, error_class
 def _settings() -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]]]:
     from ..runtime_settings import get
     return get("team"), get("launch_profiles")
+
+
+def _configured(station: Station, body: dict[str, Any]) -> bool:
+    """Is what the request names one of this machine's own slots, a free one if it names a kind?"""
+    from .. import team_settings
+    team, _profiles = _settings()
+    if body.get("slot"):
+        return any(s["slot"] == body["slot"] for s in team)
+    running = {name for name, entry in station.slots.all().items() if station.slots.alive(entry)}
+    return bool(body.get("agent_kind")) and team_settings.match_slot(
+        team, body["agent_kind"], frozenset(running | set(station._inflight))) is not None
 
 
 def _choose_slot(station: Station, body: dict[str, Any]) -> dict[str, Any]:
@@ -1204,7 +1225,13 @@ def _start_slot(station: Station, plan: dict[str, Any], *, progress: dict[str, A
             "slot": name, "window": identity.to_dict()}
 
 
-def _launch_plan(station: Station, op: dict[str, Any], progress: dict[str, Any]) -> dict[str, Any]:
+def _launch_plan(station: Station, op: dict[str, Any], progress: dict[str, Any], *,
+                 remote: bool = False) -> dict[str, Any]:
+    if remote and not _configured(station, op["body"]):
+        # NOTHING STARTED INSTEAD (S2.6). A person here who names a kind gets an
+        # agent of it in a slot made for that; from elsewhere, only what this
+        # machine's owner has set up.
+        raise _Outcome("needs_local_action", "no_profile", "no slot for that is configured on this machine")
     slot = _choose_slot(station, op["body"])
     progress["slot"] = slot["slot"]
     if slot["launch"] == "disabled":

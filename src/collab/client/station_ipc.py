@@ -606,8 +606,11 @@ class StationClient:
 
     def execute(self, op: dict[str, Any], *, issuer_id: str,
                 session_policy: dict[str, Any],
-                hub_seq: int | None = None) -> dict[str, Any]:
-        """`session_policy` is REQUIRED: `station_forward.session_policy(profile)`
+                hub_seq: int | None = None, remote: bool = False) -> dict[str, Any]:
+        """`remote`: a member on another machine asked for it, and the station asks what this
+        machine's owner allows (`remote_launch.admits`).
+
+        `session_policy` is REQUIRED: `station_forward.session_policy(profile)`
         — the record, `{"legacy": true}`, or `{"unreadable": why}`. The station
         checks it with consent and local authority, narrowest winning (S2.9);
         a request without it is refused as unreadable (review P1)."""
@@ -617,6 +620,8 @@ class StationClient:
             # The hub's sequence number for the op: the trace's only edge
             # between this caller's records and the station's (G7.2).
             fields["hub_seq"] = hub_seq
+        if remote:
+            fields["remote"] = True
         return self._call("execute", **fields)
 
     def adopt(self, slot: str, participant_id: str, stamp: str, *, name: str = "",

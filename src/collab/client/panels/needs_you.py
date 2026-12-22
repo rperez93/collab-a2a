@@ -228,6 +228,23 @@ def reviews(ctx: Context) -> list[str]:
     return out
 
 
+def launches(ctx: Context) -> list[str]:
+    """Launches asked for from other machines that wait for this machine's owner (`status.json` →
+    `remote_launches`): who, a slot or a kind, and the command. The brief is not here at all."""
+    from ...protocol import scrub
+    rows = (ctx.status or {}).get("remote_launches")
+    out = []
+    for row in rows[:4] if isinstance(rows, list) else []:
+        if not isinstance(row, dict) or not isinstance(row.get("op_id"), str):
+            continue
+        until = row.get("expires_at")
+        if type(until) in (int, float) and until <= ctx.now:
+            continue
+        op, what = (" ".join(scrub(str(x or "")).split())[:40] for x in (row["op_id"], row.get("slot") or row.get("agent_kind")))
+        out.append(f"{_name(ctx, row.get('issuer'))} asks to start {what} here · collab remote-launch approve {op}")
+    return out
+
+
 def items(ctx: Context) -> list[str]:
     found = [line for line in (paused(ctx),) if line]
     stats = (ctx.own_stats or {}).get("worker")
@@ -241,6 +258,7 @@ def items(ctx: Context) -> list[str]:
     found += intakes(ctx)
     found += held(ctx)
     found += offers(ctx)
+    found += launches(ctx)
     found += disputes(ctx)
     found += reviews(ctx)
     found += [line for line in (outbox(ctx), worker(ctx)) if line]

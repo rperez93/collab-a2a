@@ -111,6 +111,12 @@ def build(profile: Any, *, skills_count: int | None = None, wake_armed: bool | N
         except Exception:                                     # noqa: BLE001
             wake_armed = False
     doc["wake"] = "permitted" if wake_armed else "needs_local_action"
+    # S2.6: WHETHER OTHER MACHINES MAY START AGENTS HERE, and only of the participant
+    # the owner gave it to: two that said it on one machine would be chosen from
+    # by nobody (`server/remote_launch.executor`). Absent is no.
+    from .remote_launch import published
+    if remote := published(profile):
+        doc["station"] = {"remote_launch": remote}
     # S2.4: the bound thread, as the hub may know it — a handle and a
     # generation, never a pane, a pid or a thread id. An agent whose thread
     # cannot be bound publishes none, and a goal cannot be addressed to it.

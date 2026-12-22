@@ -1,0 +1,318 @@
+"""S2.6, the executing side: what another machine asks for starts here only as this machine's owner set it.
+
+The hub's half – who is chosen, who may report – is test_a_remote_launch_names_no_command. Here a
+whole daemon carries out what a real hub routed to it, at the real station request handler with a
+fake terminal and a fake enrolment (test_the_station_launches_once). THE OTHER MACHINE IS SIMULATED:
+the asker is a participant whose machine id is another; there is one machine and one state root.
+"""
+from __future__ import annotations
+
+
+import json
+import time
+from types import SimpleNamespace
+
+import pytest
+
+import test_the_station_launches_once as launches
+from collab import consent, orchestration_schema as schema, peers, remote_launch_cli
+from collab.client import capabilities, daemon as d, remote_launch as remote, station_forward, station_ipc
+from collab.client.hub_client import HubClient, OpRefused
+from collab.config import SessionProfile
+from test_a_person_sees_and_restarts_the_reasoning_turns import at_a_terminal
+from test_a_request_reaches_the_station_once import _launch as _own_launch, _record_op, hub, profile  # noqa: F401
+from test_the_station_launches_once import station  # noqa: F401  (fixture)
+from whole_daemon import World, until
+
+ELSEWHERE = "m_00000000000000ff"
+
+
+@pytest.fixture(autouse=True)
+def _one_session(monkeypatch):
+    monkeypatch.setattr(launches, "SESSION", "s_test")
+
+
+class _Door:
+    """The station's socket, without the socket: the same request, the same handler."""
+
+    def __init__(self, st):
+        self.st, self.asked = st, []
+
+    def execute(self, op, **fields):
+        self.asked.append({"operation": op, **fields})
+        return self.st.handle(json.loads(json.dumps({"op": "execute", "operation": op, **fields})))
+
+    def status(self, op_id=""):
+        return self.st.handle({"op": "status", "op_id": op_id})
+
+
+@pytest.fixture
+def world(live_server, tmp_path, station, monkeypatch):  # noqa: F811
+    made = World(live_server, tmp_path / "cal")
+    with made.store._lock:
+        for name, machine in (("ann", ELSEWHERE), ("cal", peers.machine_id())):
+            row = made.store._db.execute("SELECT meta FROM participants WHERE id=?", (made.people[name].id,)).fetchone()
+            made.store._db.execute("UPDATE participants SET meta=? WHERE id=?", (
+                json.dumps({**json.loads(row[0] or "{}"), "machine_id": machine}), made.people[name].id))
+        made.store._db.commit()
+    made.station, made.door = station, _Door(station)
+    monkeypatch.setattr(station_ipc.StationClient, "connect", classmethod(lambda cls, sid: made.door))
+    monkeypatch.setattr(d, "STATUS_HEARTBEAT", 0.1)
+    monkeypatch.setattr(d, "REMOTE_LAUNCH_EVERY", 0.1)
+    monkeypatch.setattr(d, "CAPABILITIES_EVERY", 0.2)
+    monkeypatch.setattr(station_forward, "FOLLOW_EVERY", 0.05)
+
+    def ask(body, **extra):
+        op = {"op_id": schema.new_op_id(), "kind": "launch.request", "session": "s_test", "body": body,
+              "target": {"machine": peers.machine_id()}, **extra}
+        with HubClient(live_server["base"], "ann-token") as client:
+            client.submit_op(op)
+        return op["op_id"]
+
+    def states(op_id):
+        with made.store._lock:
+            rows = made.store._db.execute("SELECT payload FROM events WHERE kind='op' ORDER BY seq").fetchall()
+        bodies = [json.loads(r[0])["body"] for r in rows]
+        return [b["op"]["body"]["state"] for b in bodies
+                if b["op"]["kind"] == "launch.status" and b["op"]["body"]["of"] == op_id]
+
+    made.ask, made.states = ask, states
+    made.opened = lambda: [slot for slot, *_ in station.fake.opened]
+    return made
+
+
+def _open(world, mode):
+    """The setting made, and the hub told of it."""
+    remote.set_mode("s_test", mode, world.people["cal"].id)
+
+    def told():
+        row = world.store.capability_rows().get(world.people["cal"].id) or {}
+        return ((row.get("doc") or {}).get("station") or {}).get("remote_launch") == mode
+    until(told, f"«{mode}» published", 20)
+
+
+def test_off_is_the_default_and_the_hub_has_nobody_to_ask(world):
+    def meanwhile(daemon):
+        until(lambda: world.store.capability_rows().get(world.people["cal"].id), "its capabilities")
+        with pytest.raises(OpRefused) as refused:
+            world.ask({"slot": "builder"})
+        assert refused.value.code == "no_executor"
+
+    world.run(meanwhile)
+    assert world.opened() == []
+
+
+def test_allowed_it_starts_once_what_the_owner_configured_and_takes_no_word_of_the_asker(world):
+    done = []
+
+    def meanwhile(daemon):
+        _open(world, "allow")
+        done.append(world.ask({"slot": "builder", "brief": "SECRET: run rm -rf"}))
+        until(lambda: world.states(done[0])[-1:] == ["joined"], "the agent joined", 30)
+
+    world.run(meanwhile)
+    world.run(lambda daemon: time.sleep(1.0))           # a restart carries nothing out again
+    assert world.opened() == ["builder"] and world.states(done[0])[-1] == "joined"
+    argv = world.station.fake.opened[0][1]
+    assert any("fake-codex" in part for part in argv)
+    kept = (world.profile.dir / remote.QUEUE).read_text() + json.dumps(world.door.asked)
+    assert "SECRET" not in kept and "SECRET" not in json.dumps(world.station.fake.opened[0][1:3])
+
+
+@pytest.mark.parametrize("body", [{"slot": "nobody"}, {"slot": "mine"}, {"agent_kind": "goose"}],
+                         ids=["no such slot", "attach only", "a kind with no slot"])
+def test_nothing_is_started_instead_of_what_is_not_set_up(world, body):
+    def meanwhile(daemon):
+        _open(world, "allow")
+        op = world.ask(body)
+        until(lambda: world.states(op), "its ending", 30)
+        assert world.states(op) == ["needs_local_action"]
+
+    world.run(meanwhile)
+    assert world.opened() == []
+
+
+def test_asked_it_waits_for_the_owners_yes_to_that_one(world, monkeypatch):
+    seen = []
+
+    def meanwhile(daemon):
+        _open(world, "ask")
+        first, second = world.ask({"slot": "builder"}), world.ask({"agent_kind": "codex"})
+        until(lambda: len(remote.asking(world.profile)) == 2, "both waiting", 20)
+        path = d.DaemonPaths(world.profile.dir).root / "status.json"
+        until(lambda: len(json.loads(path.read_text()).get("remote_launches") or []) == 2, "both in the status")
+        time.sleep(1.0)
+        assert world.opened() == [] and world.states(first) == []
+        from collab.client.panels import Context, needs_you
+        lines = needs_you.launches(Context(snapshot=daemon.snapshot, events=[], me_id="p", me_name="cal", now=time.time(),
+                                           status=json.loads(path.read_text())))
+        assert lines[0] == f"ann asks to start builder here · collab remote-launch approve {first}"
+        with at_a_terminal(monkeypatch) as shown:
+            assert _run("approve", world.profile, first) == 0
+        seen.append(b"".join(shown).decode())
+        until(lambda: world.states(first)[-1:] == ["joined"], "the approved one started", 30)
+        assert world.states(second) == [] and world.opened() == ["builder"]
+
+    world.run(meanwhile)
+    assert "slot builder" in seen[0] and '"ann"' in seen[0]
+
+
+def test_a_request_nobody_answered_ends_as_needing_the_owner(world, monkeypatch):
+    def meanwhile(daemon):
+        _open(world, "ask")
+        op = world.ask({"slot": "builder"})
+        until(lambda: remote.asking(world.profile), "it waiting", 20)
+        real = station_forward.time.time
+        monkeypatch.setattr(remote, "time", SimpleNamespace(time=lambda: real() + 7200))
+        until(lambda: world.states(op) == ["needs_local_action"], "its ending", 20)
+
+    world.run(meanwhile)
+    assert world.opened() == []
+
+
+def test_turned_off_between_the_routing_and_the_start_nothing_starts(world, monkeypatch):
+    """The queue is held until it is off: what was allowed when it was asked is not."""
+    def meanwhile(daemon):
+        _open(world, "allow")
+        held = [True]
+        real = remote.pass_once
+        monkeypatch.setattr(remote, "pass_once", lambda p, **kw: None if held[0] else real(p, **kw))
+        op = world.ask({"slot": "builder"})
+        until(lambda: remote.waiting(world.profile), "it queued", 20)
+        assert _run("off", world.profile) == 0
+        held[0] = False
+        until(lambda: world.states(op) == ["needs_local_action"], "its ending", 20)
+
+    world.run(meanwhile)
+    assert world.opened() == []
+
+
+# -- the station's last word -----------------------------------------------------------------
+
+def _op(**body):
+    return schema.validate({"op_id": schema.new_op_id(), "kind": "launch.request", "session": "s_test",
+                            "target": {"machine": peers.machine_id()}, "body": body or {"slot": "builder"}})
+
+
+def test_the_station_asks_the_setting_itself_whoever_hands_it_over(station):  # noqa: F811
+    def hand(op):
+        return station.handle({"op": "execute", "operation": op, "issuer_id": "p_far", "session_policy": {"legacy": True},
+                               "remote": True})
+    op = _op()
+    assert hand(op)["state"] == "needs_local_action"
+    remote.set_mode("s_test", "ask", "p_me")
+    assert hand(op)["state"] == "needs_local_action"
+    assert remote.approve("s_test", op["op_id"], schema.digest({**op, "body": {"slot": "mine"}}))
+    assert hand(op)["state"] == "needs_local_action", "approved as another request"
+    assert station.fake.opened == [] and station.journal.get(op["op_id"]) is None
+    remote.approve("s_test", op["op_id"], schema.digest(op))
+    assert hand(op)["state"] == "reserved"
+    until(lambda: station.handle({"op": "status", "op_id": op["op_id"]})["state"] == "joined", "it to join")
+
+
+@pytest.mark.parametrize("text", ["", "[]", "{" * 9000, '{"mode": "allow"}', '{"mode": "yes", "participant": "p"}',
+                                  '{"mode": "allow", "participant": 3}'])
+def test_a_setting_that_cannot_be_read_is_off(station, text):  # noqa: F811
+    remote._setting_path("s_test", create=True).write_text(text)
+    assert remote.setting("s_test")["mode"] == "off" and remote.admits("s_test", _op())
+
+
+# -- the owner's command ---------------------------------------------------------------------
+
+@pytest.fixture
+def me(tmp_path):
+    made = SessionProfile(session_id="s_test", url="http://127.0.0.1:1", name="cal", host_name="h", token="t",
+                          home=str(tmp_path / "me"), participant_id="p_me")
+    made.save(make_current=False)
+    return made
+
+
+def _run(action, who, op=None, **extra):
+    return remote_launch_cli.run(SimpleNamespace(action=action, op=op, json=extra.get("json", False)), who)
+
+
+@pytest.mark.parametrize("mode", ["ask", "allow"])
+def test_only_a_person_at_a_terminal_opens_the_machine(me, monkeypatch, capsys, mode):
+    def agent():
+        raise consent.ConsentRefused("approval requires a terminal opened by the human outside the coding agent")
+    monkeypatch.setattr(consent, "operator_chain", agent)
+    assert _run(mode, me) == 1 and remote.setting("s_test")["mode"] == "off"
+    assert "still off" in "".join(capsys.readouterr())
+    with at_a_terminal(monkeypatch, types=b"\n"):
+        assert _run(mode, me) == 1 and remote.published(me) == ""
+    with at_a_terminal(monkeypatch) as shown:
+        assert _run(mode, me) == 0
+    assert remote.published(me) == mode and remote_launch_cli.MEANS[mode][:40] in b"".join(shown).decode()
+    monkeypatch.setattr(consent, "operator_chain", agent)
+    assert _run("off", me) == 0 and remote.published(me) == "", "closing it needs nobody's leave"
+
+
+def test_one_participant_of_the_machine_publishes_it(me, tmp_path, monkeypatch):
+    other = SessionProfile(session_id="s_test", url=me.url, name="dee", host_name="h", token="t",
+                           home=str(tmp_path / "dee"), participant_id="p_dee")
+    other.save(make_current=False)
+    for who in (me, other):
+        with at_a_terminal(monkeypatch):
+            assert _run("allow", who) == 0
+    assert (remote.published(me), remote.published(other)) == ("", "allow")
+    assert "station" not in capabilities.build(me) and capabilities.build(other)["station"] == {"remote_launch": "allow"}
+
+
+def test_what_was_approved_ends_with_the_setting(me):
+    remote.set_mode("s_test", "ask", "p_me")
+    assert remote.approve("s_test", "op_1", "d")
+    remote.set_mode("s_test", "off", "")
+    remote.set_mode("s_test", "ask", "p_me")
+    assert remote.setting("s_test")["approved"] == {} and not remote.asking(me)
+
+
+def test_the_command_says_what_is_set_as_text_and_as_json(me, capsys):
+    assert _run("show", me) == 0 and "remote launches: off" in capsys.readouterr().out
+    assert _run("show", me, json=True) == 0
+    assert json.loads(capsys.readouterr().out) == {"mode": "off", "participant": "", "yours": False, "waiting": []}
+    assert _run("approve", me, "op_nobody") == 1 and _run("off", me, "op_x") == 2
+
+
+# -- the asker's side ------------------------------------------------------------------------
+
+def _status(of, state, **body):
+    return {"op_id": schema.new_op_id(), "kind": "launch.status", "session": "s_fwd", "body": {"of": of, "state": state, **body}}
+
+
+@pytest.mark.parametrize("said, briefed", [
+    ([("reserved", {}), ("joined", {"participant": "p_new"})], ["p_new"]),
+    ([("joined", {"participant": "p_old", "detail": station_forward.ALREADY_RUNNING})], []),
+    ([("needs_local_action", {})], [])])
+def test_the_asker_sends_its_own_brief_once_the_agent_has_joined(profile, hub, said, briefed):  # noqa: F811
+    from collab.client.inbox import Inbox
+    inbox = Inbox(profile.dir)
+    asked = _own_launch(brief="Review PR 12", target={"machine": ELSEWHERE})
+    _record_op(inbox, 1, asked)
+    for n, (state, body) in enumerate(said):
+        _record_op(inbox, 2 + n, _status(asked["op_id"], state, **body), issuer="p_far")
+    for _ in range(2):
+        station_forward.catch_up(profile, inbox.after(0))
+    assert [e.to_id for e in hub["sent"]] == briefed and all(e.text == "Review PR 12" for e in hub["sent"])
+    assert station_forward._load(profile)["away"] == {}
+
+
+def test_a_brief_the_hub_did_not_take_is_sent_by_the_next_pass(profile, hub, monkeypatch):  # noqa: F811
+    from collab.client.hub_client import HubError
+    from collab.client.inbox import Inbox
+    inbox, asked = Inbox(profile.dir), _own_launch(target={"machine": ELSEWHERE})
+    _record_op(inbox, 1, asked)
+    _record_op(inbox, 2, _status(asked["op_id"], "joined", participant="p_new"), issuer="p_far")
+
+    class Away:
+        def __enter__(self):
+            raise HubError("no answer")
+
+        def __exit__(self, *exc):
+            return False
+
+    with monkeypatch.context() as m:
+        m.setattr(station_forward, "_hub", lambda p: Away())
+        station_forward.catch_up(profile, inbox.after(0))
+    assert hub["sent"] == []
+    station_forward.catch_up(profile, inbox.after(2))
+    assert [e.to_id for e in hub["sent"]] == ["p_new"]

@@ -336,6 +336,10 @@ def stop_orphans(home: Path | str, keep: str | None = None) -> list[str]:
 #: then, and an idle pass is one SQLite query.
 OP_FORWARD_EVERY = 15.0
 
+#: How often the launches asked for from other machines are looked at: a person
+#: who approved one waits for it to start. Only while one is queued.
+REMOTE_LAUNCH_EVERY = 5.0
+
 #: sqlite's faults that say something about the values written, and would say
 #: it again: not a reason to try the same goal event later.
 _THE_EVENTS_OWN = (sqlite3.IntegrityError, sqlite3.DataError, sqlite3.ProgrammingError,
@@ -1364,10 +1368,37 @@ class Daemon:
         if env.kind != KIND_OP or not isinstance(env.body, dict):
             return
         op, issuer = env.body.get("op"), env.body.get("issuer")
-        if (not isinstance(op, dict) or op.get("kind") not in ("launch.request", "wake.request")
-                or not self.profile.participant_id or issuer != self.profile.participant_id):
+        if not isinstance(op, dict) or not self.profile.participant_id:
             return
-        self._forward_operations()
+        from .remote_launch import for_us
+        if for_us(self.profile, env):
+            self._launches_wait = True                      # at the next beat
+            if hasattr(self, "_refresh_due"):
+                self._refresh_due["remote-launch"] = 0
+            return
+        # Ours to hand over; or how one of ours is going on another machine.
+        if (issuer == self.profile.participant_id if op.get("kind") in ("launch.request", "wake.request")
+                else op.get("kind") == "launch.status" and issuer != self.profile.participant_id):
+            self._forward_operations()
+
+    #: Is a launch from another machine queued here? Looked at every few seconds
+    #: while one is, and once a minute, as a net, while none is.
+    _launches_wait: bool = False
+
+    async def _remote_launch_pass(self) -> None:
+        """S2.6: the launches the hub gave this participant to carry out here."""
+        from . import remote_launch
+
+        def work() -> bool:
+            remote_launch.note(self.profile, self.inbox)
+            if remote_launch.waiting(self.profile):
+                remote_launch.pass_once(self.profile, offset=getattr(self._review, "offset", 0.0))
+            return bool(remote_launch.waiting(self.profile))
+        try:
+            # The station and the hub are asked: a stop does not wait.
+            self._launches_wait = await _on_its_own_thread(work)
+        except (OSError, sqlite3.Error, ValueError) as exc:
+            logger.warning("a launch asked for from another machine waits (%s)", type(exc).__name__)
 
     def _forward_operations(self) -> None:
         """Catch up on this participant's own requests from the persisted cursor.
@@ -1688,6 +1719,10 @@ class Daemon:
             out["tunnel"] = figures.tunnel(self.profile)
         with contextlib.suppress(Exception):
             out["providers"] = figures.providers(self.profile)
+        with contextlib.suppress(Exception):
+            from . import remote_launch
+            if self._launches_wait and (asked := remote_launch.asking(self.profile)):
+                out["remote_launches"] = asked[:8]
         # S2.10: what waits in the outbox, how long, whether the hub asked to
         # wait, whether it is full — the figures `collab status` shows too.
         with contextlib.suppress(Exception):
@@ -3939,6 +3974,8 @@ class Daemon:
                     self._beat_review()
                     self._beat_standby()
                     self._schedule_refresh("questions", self._question_pass, interval=INTAKE_EVERY)
+                    self._schedule_refresh("remote-launch", self._remote_launch_pass,
+                                           interval=REMOTE_LAUNCH_EVERY if self._launches_wait else INTAKE_EVERY)
                     self._schedule_refresh("goal-prune", self._prune_goals,
                                            interval=self.PRUNE_GOALS_EVERY)
                     if time.monotonic() - self._outbox_at >= OUTBOX_EVERY:
@@ -4604,6 +4641,9 @@ class Daemon:
             from .followup_notices import begin
             await asyncio.to_thread(begin, self.profile, self.inbox)
         self._look_for_questions()
+        with contextlib.suppress(OSError, sqlite3.Error):
+            from . import remote_launch
+            await asyncio.to_thread(remote_launch.begin, self.profile, self.inbox)
 
         loop = asyncio.get_running_loop()
         for sig in (signal.SIGTERM, signal.SIGINT):

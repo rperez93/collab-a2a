@@ -484,7 +484,11 @@ A `launch.request` aimed at another machine names that machine (`target.machine`
 
 If nobody qualifies, the request is refused `no_executor`. If two qualify, it is refused `ambiguous_executor`: the hub never guesses. The executor is recorded on the request's ledger row and in its outcome (`executor`), so every reader sees who was picked.
 
-The choice is routing only. The executing station checks its own consent and limits last, and reports a refusal as `needs_local_action` or `unavailable`.
+The choice is routing only. The executing station reads its owner's setting again at the moment of starting, then its own policy and limits, and reports a refusal as `needs_local_action` or `unavailable`. The setting is one for the machine, off by default, and only a person at a terminal of their own can open it; with `ask`, each request waits for that person's yes and ends `needs_local_action` if none comes in its lifetime.
+
+**What starts.** Only a slot the machine's owner has configured, with that slot's own program. A slot that does not exist there, one that is the owner's to start, or a kind with no free slot ends `needs_local_action`; nothing is started in its place.
+
+**The brief** is not carried out with the launch. The executor drops it, and the issuer's own daemon sends it to the new participant once the executor has reported `joined`. A `joined` with the detail `already running` started nobody, and gets no brief.
 
 **Who may report.** A request's status is reported by its issuer, by the participant a wake names, or by the recorded executor. Nobody else may report, including another participant on the same machine. An executor revoked after being picked is refused, and the issuer can still end the request, for example with `unavailable`.
 
