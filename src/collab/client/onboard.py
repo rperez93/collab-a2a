@@ -201,12 +201,11 @@ def _resume_proof(client: HubClient, name: str) -> str:
       own address and nothing else – not the address a link shows, which
       whoever wrote the link chose.
 
-    What this costs, on purpose: a session that has MOVED to an address this
-    profile never recorded – a hub back on another port, a new tunnel – is
-    joined without the proof, and the
-    hub then says the name belongs to a participant who is offline. That is
-    the honest answer until a host can prove itself to a client; the host's
-    human can free the name, or the guest joins under another.
+    A session that has MOVED to an address this profile never recorded – handed to
+    another host, or behind a new tunnel – gets it only on that host's own signed
+    word that it is published there (`_proof_elsewhere`). Without that it is joined
+    without the token, and the hub says the name belongs to a participant who is
+    offline: the host's human can free the name, or the guest joins under another.
 
     Asked only when there is a token to send, so a first join costs nothing
     more. A host that did not answer stops the join. So does a FORMER host of
@@ -216,10 +215,11 @@ def _resume_proof(client: HubClient, name: str) -> str:
     from . import host_term
     from ..config import session_dir
     here = _origin(getattr(client, "base_url", "") or "")
-    saved = {session: token for session, (token, addresses) in _resume_tokens(name).items()
+    mine = _resume_tokens(name)
+    saved = {session: token for session, (token, addresses) in mine.items()
              if any(_origin(address) == here for address in addresses)}
     if not saved:
-        return ""
+        return _proof_elsewhere(client, {session: token for session, (token, _) in mine.items()})
     client.check_host()
     try:
         # Only a session we hold a token for is looked up: the id is the
@@ -237,6 +237,32 @@ def _resume_proof(client: HubClient, name: str) -> str:
     except WrongSession as exc:
         raise HubError("the host did not say which session it answers for, so the saved proof "
                        f"that you are {name!r} was not sent; nothing was joined – try again") from exc
+
+
+def _proof_elsewhere(client: HubClient, mine: dict[str, str]) -> str:
+    """The token for the session served at an address we never had for it, or "".
+
+    ALL OF THIS must hold: we have a token for the session named, and the key of
+    a host of it; the grants lead from that key to the one that signs now; and that
+    one signs, for our fresh number, the address we are about to send to. A relay
+    that passes the question on brings back the real host's address and not its own.
+    An older hub signs none, and its other proof does not do instead.
+
+    Asked without a word of who is asking. Never raises for what it is told: this
+    is somebody's link, and joining there as a newcomer is still theirs to do."""
+    from . import host_term
+    from .. import succession
+    from ..config import session_dir
+    here = getattr(client, "base_url", "") or ""
+    if not mine or not succession.nameable(here):
+        return ""
+    client.check_host()
+    proof = client._ask_host()
+    if proof.named not in mine or proof.term is None:
+        return ""
+    known = host_term.known(session_dir(proof.named))
+    at = proof.question.addresses(proof.said, proof.named, proof.term, known)
+    return mine[proof.named] if any(_origin(address) == _origin(here) for address in at) else ""
 
 
 def receive_connection_goal(profile, result):

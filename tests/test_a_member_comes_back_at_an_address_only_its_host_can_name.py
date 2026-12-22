@@ -1,0 +1,251 @@
+"""A fresh link leads a member who was away to an address it never had for the session.
+
+Its client kept its token to itself there, because a stranger's hub can pass our question on to the real one and
+hand us the real answer (review R7C-1); so the hub refused the member its own name. Now a host also signs where it
+is published. The relay here is a real one, between the released client's join and a real hub.
+
+Over loopback, so without TLS: `succession.nameable`, which wants https, is told to accept these addresses, and is
+held by a test of its own.
+"""
+
+from __future__ import annotations
+
+import json
+import socket
+import threading
+import time
+from pathlib import Path
+
+import httpx
+import pytest
+import uvicorn
+from starlette.requests import Request
+from starlette.responses import Response
+
+from collab import succession
+from collab.client import host_term, onboard
+from collab.client.hub_client import HubClient, HubError
+from collab.compatibility import advertisement
+from collab.config import SessionProfile
+from collab.server.app import create_app
+from collab.server.store import Store
+from collab.succession import Question, Term
+
+V1 = "/ext/collab/v1"
+
+
+class Served:
+    """An app on a port of its own, whose address is known before the app is."""
+
+    def __init__(self, make):
+        self.listener = socket.create_server(("127.0.0.1", 0))
+        self.url = f"http://127.0.0.1:{self.listener.getsockname()[1]}"
+        self.server = uvicorn.Server(uvicorn.Config(make(self.url), log_level="error", access_log=False))
+        self.thread = threading.Thread(target=self.server.run, kwargs={"sockets": [self.listener]}, daemon=True)
+        self.thread.start()
+        until = time.monotonic() + 20
+        while not self.server.started:
+            assert time.monotonic() < until
+            time.sleep(0.02)
+
+    def close(self):
+        self.server.should_exit = True
+        self.thread.join(20)
+
+
+class Relay:
+    """A stranger's hub: every request goes on to the real one, and every answer back, through `change`."""
+
+    def __init__(self, to):
+        self.to, self.seen, self.change = to, [], lambda path, body: body
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            return
+        request = Request(scope, receive)
+        body = await request.body()
+        self.seen.append((request.url.path, body))
+        headers = {k: v for k, v in request.headers.items() if k not in ("host", "content-length")}
+        # The host header is the relay's to write, and it writes the address the client asked for.
+        async with httpx.AsyncClient(timeout=20) as client:
+            r = await client.request(request.method, self.to + request.url.path, params=request.query_params, content=body,
+                                     headers={**headers, "Host": request.headers["host"],
+                                              "X-Forwarded-Host": request.headers["host"]})
+        answer = self.change(request.url.path, r.content)
+        await Response(answer, r.status_code, {"content-type": r.headers["content-type"]})(scope, receive, send)
+
+
+@pytest.fixture()
+def world(tmp_path, monkeypatch):
+    monkeypatch.setenv("COLLAB_HOME", str(tmp_path / "home"))
+    monkeypatch.setattr(succession, "nameable", lambda url: isinstance(url, str) and url.startswith("http://127.0.0.1:"))
+
+    class World:
+        store = Store(tmp_path / "hub" / "hub.db")
+        invite = "i" * 32
+        open = []
+
+        def serve(self, make):
+            self.open.append(Served(make))
+            return self.open[-1].url
+
+    w = World()
+    w.store.add_invite(w.invite)
+    w.bob = w.store.add_participant("bob", "bob-token")
+    w.hub = w.serve(lambda url: create_app(store=w.store, session_id="s_test", host_name="alice", public_url=url))
+    # bob joined long ago, at an address that is gone, and was served by this host.
+    w.profile = SessionProfile(session_id="s_test", url="http://127.0.0.1:9", name="bob", host_name="alice",
+                               token="bob-token", participant_id=w.bob.id, home=str(tmp_path / "home"))
+    w.profile.save()
+    w.key = succession.host_key(tmp_path / "hub")
+    host_term.remember(w.profile.dir, Term(1, w.key[1]), w.profile.url)
+    yield w
+    for served in reversed(w.open):
+        served.close()
+    w.store.close()
+
+
+def _joined(world, base):
+    """What the hub says to bob's own join at `base`: his id, or the refusal."""
+    with HubClient(base) as client:
+        try:
+            return client.join(world.invite, "bob", {}, resume_token=onboard._resume_proof(client, "bob"))["id"]
+        except HubError as exc:
+            return str(exc)
+
+
+def test_a_member_comes_back_as_itself_where_its_host_says_it_is(world):
+    assert _joined(world, world.hub) == world.bob.id
+
+
+def test_a_relay_brings_back_the_hosts_address_and_not_its_own(world):
+    """And would have had the token on the proof there was before, which holds through it."""
+    relay = Relay(world.hub)
+    there = world.serve(lambda url: relay)
+    assert "belongs to a participant who is offline" in _joined(world, there)
+    joins = [json.loads(body) for path, body in relay.seen if path.endswith("/join")]
+    assert len(joins) == 1 and "resume_token" not in joins[0]
+    assert not any(b"bob-token" in body or b"who=" in path.encode() for path, body in relay.seen)
+
+    question, kept = Question(), Term(1, world.key[1])
+    said = httpx.get(f"{there}{V1}/identity{question.query}").json()
+    assert question.believed(said, "s_test", 1, kept) == kept, "what it proves is true, and is not where"
+    assert question.addresses(said, "s_test", 1, kept) == [world.hub]
+
+
+@pytest.mark.parametrize("change", ["its own address put in", "its own added", "none at all", "no signature",
+                                    "the other proof's signature", "a list of nothing", "no list"])
+def test_nothing_a_relay_can_do_to_the_answer_gets_the_token(world, change):
+    relay = Relay(world.hub)
+    there = world.serve(lambda url: relay)
+
+    def spoilt(path, body):
+        if not path.endswith("/identity"):
+            return body
+        said = json.loads(body)
+        if change == "its own address put in":
+            said["at"] = [there]
+        elif change == "its own added":
+            said["at"].append(there)
+        elif change == "none at all":
+            del said["at"], said["at_signature"]
+        elif change == "no signature":
+            said.update(at=[there], at_signature=None)
+        elif change == "the other proof's signature":
+            said.update(at=[there], at_signature=said["signature"])
+        else:
+            said["at"] = [] if change == "a list of nothing" else there
+        return json.dumps(said).encode()
+    relay.change = spoilt
+    assert "belongs to a participant who is offline" in _joined(world, there)
+    assert not any(b"bob-token" in body for _, body in relay.seen)
+
+
+def test_an_answer_kept_from_before_is_no_answer(world):
+    kept = Term(1, world.key[1])
+    said = httpx.get(f"{world.hub}{V1}/identity{Question().query}").json()
+    assert Question().addresses(said, "s_test", 1, kept) == []
+
+
+@pytest.mark.parametrize("missing", ["the host's key", "the session"])
+def test_with_nothing_to_check_it_by_the_token_stays_here(world, missing):
+    if missing == "the host's key":
+        (world.profile.dir / host_term.FILE).unlink()
+    else:
+        store = Store(Path(world.store.path).parent.parent / "other" / "hub.db")
+        store.add_invite(world.invite)
+        store.add_participant("bob", "another-bob")
+        world.hub = world.serve(lambda url: create_app(store=store, session_id="s_other", host_name="eve", public_url=url))
+    assert "belongs to a participant who is offline" in _joined(world, world.hub)
+
+
+def _host(links=(), term=1, key=None, at="https://new.example", session="s_test"):
+    question = Question()
+    said = succession.answer({"nonce": question.nonce}, session=session, term=term, key=key, links=links, at=at)
+    return question, said
+
+
+def _handed(by, to, term, session="s_test"):
+    grant = {"session": session, "term": term, "key": to[1]}
+    return {"grant": grant, "signature": succession.sign(by[0], "grant", grant)}
+
+
+def test_after_a_handoff_the_grants_lead_from_the_key_that_was_kept():
+    first, second, third, stranger = (succession.new_signing_key() for _ in range(4))
+    links = [_handed(first, second, 2), _handed(second, third, 3)]
+    question, said = _host(links, 3, third)
+    assert question.addresses(said, "s_test", 3, Term(1, first[1])) == ["https://new.example"]
+    assert question.addresses(said, "s_test", 3, Term(2, second[1])) == ["https://new.example"]
+    assert question.addresses(said, "s_test", 3, Term(1, stranger[1])) == []
+    assert question.addresses(said, "s_test", 3, Term(1)) == [], "a term with no key is nothing to check it by"
+    assert question.addresses(said, "s_other", 3, Term(1, first[1])) == []
+    # The host before, still there: the member knows a later one.
+    question, said = _host(links[:1], 2, second)
+    assert question.addresses(said, "s_test", 2, Term(3, third[1])) == []
+    # Somebody nobody handed it to, with the true grants beside a key of its own.
+    question, said = _host(links, 3, stranger)
+    assert question.addresses(said, "s_test", 3, Term(1, first[1])) == []
+
+
+@pytest.mark.parametrize("at", ["http://new.example", "http://127.0.0.1:8000", "", "ftp://x", "https://" + "x" * 3000])
+def test_only_an_https_address_is_signed_or_believed(at):
+    key = succession.new_signing_key()
+    question, said = _host(key=key, at=at)
+    assert "at" not in said and question.addresses(said, "s_test", 1, Term(1, key[1])) == []
+    claimed = {"session": "s_test", "term": 1, "key": key[1], "nonce": question.nonce, "at": [at]}
+    said.update(at=[at], at_signature=succession.sign(key[0], "identity at", claimed))
+    assert question.addresses(said, "s_test", 1, Term(1, key[1])) == []
+
+
+def test_an_older_member_reads_the_answer_as_before():
+    key = succession.new_signing_key()
+    (question, new), (_, old) = _host(key=key), _host(key=key, at="")
+    assert set(new) - set(old) == {"at", "at_signature"}
+    assert question.believed(new, "s_test", 1, Term(1, key[1])) == 1
+    asked = {"session": "s_test", "term": 1, "key": key[1], "nonce": question.nonce}
+    assert succession.signed_by(key[1], "identity", asked, new["signature"]), "over what it always was"
+
+
+@pytest.mark.parametrize("ours, signed, same", [
+    ("https://New.Example/", "https://new.example", True), ("https://new.example:443", "https://new.example", True),
+    ("https://new.example/s/s_one", "https://new.example/s/s_two", False),
+    ("https://new.example:8443", "https://new.example", False), ("https://new.example.evil.test", "https://new.example", False),
+    ("https://new.example@evil.test", "https://new.example", False)])
+def test_the_address_is_compared_and_not_its_spelling(monkeypatch, tmp_path, ours, signed, same):
+    monkeypatch.setenv("COLLAB_HOME", str(tmp_path))
+    key = succession.new_signing_key()
+    profile = SessionProfile(session_id="s_test", url="https://old.example", name="bob", host_name="a", token="bob-token",
+                             participant_id="p_1", home=str(tmp_path))
+    profile.save()
+    host_term.remember(profile.dir, Term(1, key[1]), profile.url)
+
+    def says(request):
+        if request.url.path.endswith("/compatibility"):
+            answer = advertisement()
+        else:
+            answer = {"session_id": "s_test", "term": 1, **succession.answer(
+                dict(request.url.params), session="s_test", term=1, key=key, at=signed)}
+        return httpx.Response(200, stream=httpx.ByteStream(json.dumps(answer).encode()))
+    client = HubClient(ours)
+    client._client = httpx.Client(transport=httpx.MockTransport(says))
+    assert onboard._resume_proof(client, "bob") == ("bob-token" if same else "")

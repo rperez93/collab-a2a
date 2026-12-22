@@ -2303,7 +2303,9 @@ def create_app(
             app.state.can_check_a_host[whose[0]] = time.time()
         return succession.answer(asked, session=session_id, term=term,
                                  key=succession.host_key(Path(store.path).parent),
-                                 token_hash=whose[1] if whose else "", links=links)
+                                 token_hash=whose[1] if whose else "", links=links,
+                                 # OUR OWN WORD for where we are: a relay writes the request's.
+                                 at=live_url())
 
     from .route_probe import Watcher
     app.state.route_check = Watcher()

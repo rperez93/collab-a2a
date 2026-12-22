@@ -227,7 +227,10 @@ token leaves:
   hashes the first proof is made from. A member who has never met a host could
   believe them; one who has, cannot be made to.
 - **A relay** that passes the question to the real hub and hands back its
-  answer. Keeping one out is the work of TLS.
+  answer, at an address the member already has for the session. Keeping one out
+  is the work of TLS. At a new address, by a fresh link, it gets nothing: the
+  host also signs the `https://` address it is published at, and a member that
+  comes back sends its token only there ([security](security.md)).
 - **Term 1.** Every session starts there, and older hubs prove nothing, so a hub
   at term 1 is served without proof. Somebody who answers at its address is sent
   a member's token, and can tell a standby that it is not the standby any more:

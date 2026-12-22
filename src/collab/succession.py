@@ -25,7 +25,13 @@ accepted the token, which any program can pretend to: one that said term
 2,000,000,000 shut the member out of its own session for good (R7C-16).
 
 What this does not stop is a relay that passes the question on to the real hub
-and its answer back; keeping one out is TLS's work.
+and its answer back; keeping one out is TLS's work – at an address the member
+already has for this session. AT ONE IT HAS NOT, somebody's link say, TLS only
+proves whose address that is. So a host also signs WHERE it is published
+(`answer`'s `at`), from what it knows itself and never from the request, and a
+member's token goes to a new address only if that address is among them
+(`Question.addresses`, `client/onboard.py`). A relay's own is not, and to change
+one it would need the host's key.
 
 Ed25519 from `cryptography`, which collab already depends on. Imported where it
 is used: the dashboard reads this module's callers and must not pay for it.
@@ -137,15 +143,26 @@ def _first(token_hash: str, asked: dict[str, Any]) -> str:
     return hmac.new(token_hash.encode(), _message("first contact", asked), hashlib.sha256).hexdigest()
 
 
+def nameable(url: Any) -> bool:
+    """Whether an address may be signed, or believed, as a host's: over plain http
+    whoever is on the way could answer for it."""
+    return type(url) is str and url.startswith("https://") and len(url) <= 2048
+
+
 def answer(asked: Any, *, session: str, term: int, key: tuple[str, str],
-           token_hash: str = "", links: Iterable[dict[str, Any]] = ()) -> dict[str, Any]:
+           token_hash: str = "", links: Iterable[dict[str, Any]] = (), at: str = "") -> dict[str, Any]:
     """What `/identity` adds for a member that sent a `nonce`; {} for anybody else.
-    `token_hash` is that of the member whose `who` was sent, "" for nobody's."""
+    `token_hash` is that of the member whose `who` was sent, "" for nobody's; `at`
+    the address this host is published at."""
     nonce, whose = asked.get("nonce"), asked.get("who")
     if type(nonce) is not str or not _NONCE.fullmatch(nonce):
         return {}
     said = {"session": session, "term": int(term), "key": key[1], "nonce": nonce}
     out = {"key": key[1], "signature": sign(key[0], "identity", said), "links": list(links)[-MAX_LINKS:]}
+    if nameable(at):
+        # BESIDE the signature above, which older members check as it is.
+        out["at"] = [at]
+        out["at_signature"] = sign(key[0], "identity at", {**said, "at": [at]})
     if type(whose) is str and len(whose) == 64:
         # SOMETHING IS ALWAYS ANSWERED, and for an unknown token it is noise:
         # a refusal would tell a stranger which digests are members.
@@ -169,6 +186,11 @@ class Question:
     def _said(self, session: str, term: int, key: Any) -> dict[str, Any]:
         return {"session": session, "term": term, "key": key, "nonce": self.nonce}
 
+    def addresses(self, said: dict[str, Any], session: str, term: int, known: int) -> list[str]:
+        """Where the session's host says it is published, PROVED to somebody who keeps
+        `known`; [] for no proof – an older hub's, which names no address, included."""
+        return _believed_at(self, said, session, term, known)
+
     def believed(self, said: dict[str, Any], session: str, term: int, known: int) -> Term | None:
         """The term and key this answer PROVES to somebody who keeps `known`, or None."""
         key, kept = said.get("key"), getattr(known, "key", "")
@@ -190,6 +212,18 @@ class Question:
         elif term == 1:
             return Term(term, key)
         return Term(term, key) if signed_by(key, "identity", asked, said.get("signature")) else None
+
+
+def _believed_at(question: Question, said: dict[str, Any], session: str, term: int, known: int) -> list[str]:
+    key, at = said.get("key"), said.get("at")
+    if (not getattr(known, "key", "") or type(term) is not int or term < known or type(at) is not list
+            or not 0 < len(at) <= 8 or not all(nameable(a) for a in at)):
+        return []
+    reached = follow(session, known, said.get("links")) if term > known else known
+    if (int(reached), getattr(reached, "key", "")) != (term, key):
+        return []
+    asked = {**question._said(session, term, key), "at": at}
+    return at if signed_by(key, "identity at", asked, said.get("at_signature")) else []
 
 
 def digest(private: dict[str, Any]) -> str:

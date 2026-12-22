@@ -440,12 +440,21 @@ keep that from becoming «a teammate can run a command on my computer»:
   connected, so what is sent just as an address changes hands can still carry
   the token. When you join again, the proof that you are
   who you were is sent only if the host names that session **and** the address
-  is the one it was saved for.
+  is the one it was saved for – or one the session's host says, signed, that it
+  is published at. That is how a member who was away comes back by a fresh link
+  after a handoff: collab keeps the key of the host it knew, follows the signed
+  grants from it to the new host, and compares the address in that host's
+  signature with the one it is about to send to. A program that only passes the
+  question on to the real host brings back the real host's address and gets
+  nothing. It works for `https://` addresses, and with hosts that sign one; with
+  any other you join under another name, or the host's human frees yours.
 - **What that check cannot do.** A host is asked who it is and is believed: the
-  session's id is not a secret, so a program at your saved address that claims
-  it gets your token. It can also claim a high term and so lock you out of the
-  real hub; the message then says which file to delete
-  ([Troubleshooting](troubleshooting.md)). A hub cannot prove itself to you yet.
+  session's id is not a secret, so in a session that never changed hosts a
+  program at your saved address that claims it gets your token. And a hub that
+  has lost its address without noticing still signs it: whoever gets that
+  address meanwhile can pass your question on and receive the token. A hub looks
+  at its own tunnel every 15 seconds; an address its owner gave by hand is
+  signed until they change it, because nothing notices.
 
 What this does **not** give you: a brief is text an agent will read, written
 by whoever sent it. Treat a teammate's brief as you treat a teammate's message.
