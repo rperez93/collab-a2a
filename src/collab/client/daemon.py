@@ -1482,7 +1482,10 @@ class Daemon:
             return
         if proposal in self._settled:
             return
-        if self._sent_long_ago(env, now):
+        from ..config import new_consensus_minutes
+
+        sent = self._sent_at(env, now)
+        if now - sent > new_consensus_minutes() * 60:
             # REPLAYED, not put to us. A listener that was away, or that has just
             # joined, is read what was said before; the room that was asked has
             # answered, or let it lapse.
@@ -1490,23 +1493,16 @@ class Daemon:
             logger.info("ignoring a proposal from %s that has expired", who)
             return
         self._proposed_at[who] = now
-        # WHO WAS HERE WHEN IT ARRIVED, recorded now rather than counted later:
-        # consensus is about the room that was asked, and somebody who joined
-        # after the question was put was not asked.
-        connected = {str(person.get("id"))
-                     for person in self.snapshot.get("participants", [])
-                     if person.get("connected") and person.get("id")}
-        # AND THIS AGENT, whatever the roster says. It is read before our own feed
-        # opens, so on every connect we stand in it as away: a proposal sent
-        # while we were gone asked nobody, «everybody» had agreed at once, and
-        # `/clear` was typed into an agent that had never been asked.
-        connected.add(str(self.profile.participant_id))
-        connected.discard(who)
+        # WHO WAS HERE WHEN IT ARRIVED, and not who is when it settles: consensus
+        # is about the room that was asked, and somebody who joined after the
+        # question was put was not asked. By the roster at hand, until one read
+        # since has been counted (`_count_who_is_asked`).
+        connected = self._connected_now(who)
         self._proposal = {
             "id": proposal,
             "by": who,
             "reason": str(said.get("reason") or ""),
-            "seen_at": now,
+            "seen_at": sent, "noted_at": now, "counted": False,
             # The proposer's own vote is implied. Asking somebody to agree with
             # themselves is a round trip that answers nothing.
             "asked": connected,
@@ -1532,17 +1528,44 @@ class Daemon:
         self._proposal["votes"][who] = vote
         logger.info("%s says %s to %s", who, vote, self._proposal["id"])
 
-    def _sent_long_ago(self, env: Envelope, now: float) -> bool:
-        """Did it expire before it reached us? By the hub's stamp; one that cannot be read is taken as new, since
-        nothing happens without this agent's own vote."""
+    @staticmethod
+    def _sent_at(env: Envelope, now: float) -> float:
+        """When it was put to the room, by the hub's stamp: a listener that was away is read it later. One that cannot
+        be read, or lies ahead of our clock, is taken as put now: nothing happens without this agent's own vote."""
         from datetime import datetime
-
-        from ..config import new_consensus_minutes
         try:
-            sent = datetime.fromisoformat(str(env.ts).replace("Z", "+00:00")).timestamp()
+            return min(now, datetime.fromisoformat(str(env.ts).replace("Z", "+00:00")).timestamp())
         except (ValueError, OverflowError, OSError):
+            return now
+
+    async def _count_who_is_asked(self) -> bool:
+        """WHO WAS HERE, from a roster read after the proposal came. The one we had can be seconds old, and is older
+        than our own feed at every connect: a proposer counted nobody while another listener had just come, and said
+        that it started fresh as asked. False if it cannot be read now: then nothing is decided, and it is asked
+        again on the next beat."""
+        proposal, client = self._proposal, self._http
+        if client is None:
             return False
-        return now - sent > new_consensus_minutes() * 60
+        await self._refresh_snapshot(client)
+        if self._proposal is not proposal or float(self.snapshot.get("fetched_at") or 0) < proposal["noted_at"]:
+            return False
+        proposal["asked"] = self._connected_now(proposal["by"])
+        proposal["counted"] = True
+        return True
+
+    def _connected_now(self, proposer: str) -> set[str]:
+        """Everybody connected but the proposer, AND THIS AGENT, whatever the roster says: it is read before our own
+        feed opens, so on every connect we stand in it as away. A proposal sent while we were gone asked nobody,
+        «everybody» had agreed at once, and `/clear` was typed into an agent that had never been asked."""
+        here = {str(person.get("id")) for person in self.snapshot.get("participants", [])
+                if person.get("connected") and person.get("id")}
+        return (here | {str(self.profile.participant_id)}) - {proposer}
+
+    def _how_it_came(self, proposal: dict[str, Any]) -> str:
+        """Why this agent starts fresh, for the room and for the agent. Nobody says that the room agreed who was alone."""
+        others = (proposal["asked"] | {proposal["by"]}) - {str(self.profile.participant_id)}
+        return ("the room agreed to start fresh" if others else
+                "this agent asked to start fresh, and nobody else was connected to be asked")
 
     def _proposal_is_over(self, now: float) -> bool:
         from ..config import new_consensus_minutes
@@ -1567,8 +1590,10 @@ class Daemon:
         if rule == CONSENSUS_ALL:
             # ONE DECLINE ENDS IT. Under `all` the outcome is already decided
             # the moment somebody says no, and leaving the question open would
-            # keep asking a room that has answered.
-            if declined:
+            # keep asking a room that has answered. ANYBODY'S, connected now or
+            # not: whoever said no and left had still said no, and a listener
+            # that came after them carried the proposal out.
+            if "decline" in votes.values():
                 return "declined"
             return "agreed" if agreed == asked else ""
         if len(agreed) * 2 > len(asked):
@@ -1589,6 +1614,9 @@ class Daemon:
         waits for a subprocess.
         """
         if not self._proposal:
+            return
+        if (not self._proposal["counted"] and not self._proposal_is_over(time.time())
+                and not await self._count_who_is_asked()):
             return
         outcome = self._consensus_reached()
         if not outcome:
@@ -1620,43 +1648,41 @@ class Daemon:
         from .. import activity as act
         from ..config import new_enabled
 
+        how = self._how_it_came(proposal)
         if not new_enabled():
             # Ignored, and said out loud. A room that agreed to start fresh and
             # has one agent that did not is a room where nobody can tell which.
-            logger.info("the room agreed to start fresh; `new` is off here,"
-                        " so nothing was done")
+            logger.info("%s; `new` is off here, so nothing was done", how)
             await self._say_in_the_room(
-                "the room agreed to start fresh, but `collab config new on`"
-                " is off here, so this agent kept its session")
+                f"{how}, but `collab config new on` is off here, so this agent kept its session")
             return
         from .. import compaction
 
         if why := compaction.withheld(self.paths.root):
             # SAID BEFORE ANYTHING ELSE IS, since nothing is going to start.
-            logger.info("the room agreed to start fresh; %s", why)
-            await self._say_in_the_room("the room agreed to start fresh, but collab does not type that into this agent's"
+            logger.info("%s; %s", how, why)
+            await self._say_in_the_room(f"{how}, but collab does not type that into this agent's"
                                         " prompt, so its person has to")
             self.waker.offer_reminder(
-                "the room agreed that everyone starts a fresh session, and collab does not type the command for it into"
+                f"{how}, and collab does not type the command for it into"
                 " your prompt. Ask your person to type it, once your work is at a boundary.")
             return
         await self._publish_activity(act.sanitise({"state": act.IDLE}))
-        await self._say_in_the_room("starting a fresh session as asked")
+        await self._say_in_the_room(f"starting a fresh session: {how}")
         code, detail = await asyncio.to_thread(
             compaction.apply, self.paths.root, "clear")
         if code == 0:
             self._acted_at["new"] = time.time()
             self._under_since["new"] = 0.0
-            logger.info("started a fresh session as the room agreed: %s", detail)
+            logger.info("started a fresh session, since %s: %s", how, detail)
             return
         # NO PANE TO TYPE INTO, which is an ordinary state of affairs rather
         # than a fault: a Codex thread, a headless recipe, a tool with no wake
         # armed. The agent is told in the one way it can still be reached, and
         # the words are an instruction because that is what it is.
-        logger.warning("the room agreed to start fresh and this agent has no"
-                       " pane to type into (%s)", detail)
+        logger.warning("%s, and it was not typed (%s)", how, detail)
         self.waker.offer_reminder(
-            "the room agreed that everyone starts a fresh session."
+            f"{how}."
             " Run `collab new` if your tool lets collab type at your prompt,"
             " otherwise restart your session yourself and rejoin.")
 
