@@ -492,6 +492,11 @@ def deliver_to_tmux(target: str, prompt_path: str, *, runner=None,
     return 0, f"typed into {target} (running {what})"
 
 
+#: Between a line and its Enter (`send_keys`): any pause at all did, in an agent
+#: that was idle; this is for one too busy to have read the text yet.
+ENTER_AFTER = 0.15
+
+
 def send_keys(target: str, line: str, *, runner=None) -> tuple[int, str]:
     """Type one line into a pane and submit it. NOTHING IS CHECKED HERE.
 
@@ -503,9 +508,21 @@ def send_keys(target: str, line: str, *, runner=None) -> tuple[int, str]:
     that sometimes checks and sometimes does not is worse than one that never
     claims to.
     """
-    code, said = _tmux(["send-keys", "-t", target, "--", line, "Enter"], runner)
+    # ENTER BY ITSELF, AND A MOMENT LATER. Sent in one call, a program reads the
+    # text and the Enter at once, and Claude Code (2.1.355) takes that for a
+    # paste: the Enter became part of the text, the line stayed in the agent's
+    # prompt, and it was recorded as delivered. Measured against the real CLI:
+    # at 94 characters and more never submitted, and Collab's lines are longer;
+    # with an Enter of its own, thirty times in thirty.
+    # AND A «;» AT THE END IS tmux'S, not the line's, unless it is escaped.
+    text = line[:-1] + "\\;" if line.endswith(";") else line
+    code, said = _tmux(["send-keys", "-t", target, "-l", "--", text], runner)
     if code != 0:
         return 1, f"send-keys failed — {said}"
+    time.sleep(ENTER_AFTER)
+    code, said = _tmux(["send-keys", "-t", target, "Enter"], runner)
+    if code != 0:
+        return 1, f"typed and not submitted: send-keys failed for Enter — {said}"
     return 0, f"typed into {target}"
 
 

@@ -863,8 +863,8 @@ def test_it_types_into_a_pane_that_still_holds_an_agent():
     code, why = wake.deliver_to_tmux("%3", "/tmp/p.txt",
                                      runner=_tmux_answering("codex", sent))
     assert code == 0 and "codex" in why
-    typed = [argv for argv in sent if "send-keys" in argv][0]
-    assert typed[-1] == "Enter"
+    typed, submitted = [argv for argv in sent if "send-keys" in argv]
+    assert "Enter" not in typed and submitted[-1] == "Enter", "in one call an agent takes both for a paste"
     assert "--" in typed, "without `--` a line starting with - is read as flags"
 
 
@@ -1130,7 +1130,7 @@ def test_the_typed_line_is_one_line(tmp_path):
     sent = []
     wake.deliver_to_tmux("%7", "/tmp/p.txt",
                          runner=_tmux_answering("claude", sent))
-    line = [a for a in sent[-1] if "collab:" in a][0]
+    line = [a for argv in sent for a in argv if "collab:" in a][0]
     assert "\n" not in line and "/tmp/p.txt" in line
 
 
