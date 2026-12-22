@@ -20,7 +20,6 @@ test bounds the difference at 25 ms, for a loaded machine.
 """
 from __future__ import annotations
 
-import contextlib
 import json
 import socket
 import statistics
