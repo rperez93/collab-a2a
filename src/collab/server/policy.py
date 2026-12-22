@@ -63,7 +63,7 @@ LIMITS = {
 #: Operation kinds that START work. A pause stops these and nothing else:
 #: «Pause stops new assignments; running work continues» (4.5) — so reports,
 #: cancellations, recovery and statuses still flow while paused.
-STARTS_WORK = frozenset({"goal.set", "goal.revise", "launch.request", "wake.request",
+STARTS_WORK = frozenset({"goal.set", "goal.revise", "goal.split", "launch.request", "wake.request",
                          "delegate.request", "task.claim", "review.assign"})
 
 #: THE ONE-LINE SWITCH, flipped by S2.12. Before the intake store existed,

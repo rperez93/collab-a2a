@@ -524,6 +524,7 @@ class Store:
         with self._lock:
             # Goals (S2.3) keep their schema beside the code that writes them;
             # imported here, at first use, because that module imports this one.
+            from .goal_parts import SCHEMA as PARTS_SCHEMA
             from .goals import SCHEMA as GOALS_SCHEMA
             from .intake import SCHEMA as INTAKE_SCHEMA
             from .report_budget import SCHEMA as REPORT_BUDGET_SCHEMA
@@ -541,7 +542,7 @@ class Store:
                     "SELECT name FROM sqlite_master WHERE type='table'")} and \
                     "digest" not in self._columns("goal_revisions"):
                 self._db.execute("ALTER TABLE goal_revisions ADD COLUMN digest TEXT NOT NULL DEFAULT ''")
-            self._db.executescript(SCHEMA + skill_approval_policy.SCHEMA + GOALS_SCHEMA
+            self._db.executescript(SCHEMA + skill_approval_policy.SCHEMA + GOALS_SCHEMA + PARTS_SCHEMA
                                    + INTAKE_SCHEMA + REPORT_BUDGET_SCHEMA
                                    + MEMORY_SCHEMA + REMOTE_LAUNCH_SCHEMA + LAUNCH_INVITES_SCHEMA + LAUNCH_GRANTS_SCHEMA + REVIEW_SCHEMA
                                    + DECISIONS_SCHEMA + BUDGET_SCHEMA
@@ -1167,7 +1168,9 @@ class Store:
                                             # Whom a daemon chose, and whose choice a person overruled (R3.12 E).
                                             # `chosen` holds two NAMES, as their owners wrote them: words, which
                                             # every line made of them puts in quotation marks (`names`).
-                                            "chosen", "overruled")
+                                            "chosen", "overruled",
+                                            # The parts a goal was split into (R3.12 D): ids and closed words.
+                                            "parts")
                     if k in outcome}}
                 db.execute("UPDATE events SET payload=? WHERE seq=?",
                            (json.dumps(env.to_dict()), seq))

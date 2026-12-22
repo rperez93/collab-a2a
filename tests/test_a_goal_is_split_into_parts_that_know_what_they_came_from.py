@@ -1,0 +1,220 @@
+"""`goal.split` at the hub (R3.12 D): an agent cuts a goal it holds into parts, by one operation and no model.
+
+Each part is a goal of its own that names the goal, and the revision of it, that it was cut from.
+"""
+from __future__ import annotations
+
+import threading
+import time
+
+import pytest
+
+from collab import orchestration_schema as schema
+from test_a_goal_says_what_it_waits_for import Goals
+from test_a_promise_says_when_a_goal_is_overdue import _h, _op, _seen, _send, team  # noqa: F401 – fixture
+
+
+def with_split(monkeypatch):
+    """THE KIND FOR orchestration_schema.py. Once it is there it is USED, so that words which do not fit fail here."""
+    if "goal.split" in schema.KINDS:
+        return
+    part = schema.record({"key": schema.ident, "objective": schema.text(2000), "acceptance": schema.many(schema.text(300), 16),
+                          "after": schema.many(schema.ident, 32), "to": schema.ident, "subagents": schema.flag}, ("key", "objective", "acceptance"))
+    monkeypatch.setitem(schema.KINDS, "goal.split", schema.Spec(
+        schema.record({"goal_id": schema.ident, "parts": schema.many(part, 16)}, ("goal_id", "parts")), revisioned=True))
+    monkeypatch.setattr(schema, "ENABLED", schema.ENABLED | {"goal.split"})
+
+
+@pytest.fixture
+def goals(client, team, monkeypatch):  # noqa: F811
+    with_split(monkeypatch)
+    return Parts(client, team)
+
+
+def part(key, *after, to="", **more):
+    return {"key": key, "objective": f"do {key}", "acceptance": [f"{key} passes"], **({"after": list(after)} if after else {}),
+            **({"to": to} if to else {}), **more}
+
+
+class Parts(Goals):
+    def split(self, goal, *parts, want=200, who="bob", revision=1):
+        parts = [{**p, **({"to": self.team[p["to"]]["id"]} if p.get("to") in self.team else {})} for p in parts]
+        done = self.send(who, "goal.split", {"goal_id": goal, "parts": parts}, want, expected_revision=revision)
+        return {p["key"]: p for p in done["parts"]} if want == 200 else done
+
+    def seen(self, goal):
+        return _seen(self.client, self.team, goal)
+
+    def done(self, goal, who, by, revision=1):
+        self.send(who, "goal.complete", {"goal_id": goal, "revision": revision, "evidence": [{"id": f"e{goal}", "kind": "test"}]})
+        self.send(by, "goal.verify", {"goal_id": goal, "revision": revision, "result": "verified"})
+
+
+def test_each_part_is_a_goal_that_names_what_it_was_cut_from_and_everybody_reads_it(goals):
+    whole = goals.set("bob")["goal_id"]
+    parts = goals.split(whole, part("ui", "db", to="cal"), part("db", to="ann", subagents=True))
+    assert {k: (p["did"], p["revision"], p["to"]) for k, p in parts.items()} == {
+        "db": ("made", 1, goals.team["ann"]["id"]), "ui": ("made", 1, goals.team["cal"]["id"])}
+    db, ui = goals.seen(parts["db"]["goal_id"]), goals.seen(parts["ui"]["goal_id"])
+    assert db["part_of"] == {"goal": whole, "part": "db", "revision": 1} and db["subagents"] is True and db["parts"] is None
+    assert (ui["objective"], ui["acceptance"], ui["assignment"]["assignee"]) == ("do ui", ["ui passes"], goals.team["cal"]["id"])
+    assert ui["waits_for"] == parts["ui"]["waits_for"] == [{"goal": db["id"], "why": "dependency", "state": "active"}]
+    seen = goals.seen(whole)
+    assert [(p["part"], p["goal"], p["state"]) for p in seen["parts"]] == [("db", db["id"], "active"), ("ui", ui["id"], "active")]
+    listed = goals.client.get("/ext/collab/v1/goals", headers=_h(goals.team["ann"]["token"])).json()["goals"]
+    assert {g["id"] for g in listed} == {whole, db["id"], ui["id"]}
+
+
+def test_of_many_splits_of_one_revision_one_is_made_and_all_of_it(goals):
+    whole, answers, start = goals.set("bob")["goal_id"], [], threading.Barrier(6)
+
+    def go(n):
+        op = _op("goal.split", {"goal_id": whole, "parts": [part("a"), part(f"b{n}")]}, expected_revision=1)
+        start.wait()
+        r = _send(goals.client, goals.team["bob"], op)
+        answers.append("split" if r.status_code == 200 else r.json()["detail"]["code"])
+    threads = [threading.Thread(target=go, args=(n,)) for n in range(6)]
+    [t.start() for t in threads]
+    [t.join() for t in threads]
+    assert sorted(answers) == ["already_split"] * 5 + ["split"] and len(goals.seen(whole)["parts"]) == 2
+
+
+@pytest.mark.parametrize("code,parts", [
+    ("bad_parts", [part("a")]), ("bad_parts", [part("a"), part("a")]), ("bad_parts", [part("a"), {**part("b"), "acceptance": []}]),
+    ("dependency_circle", [part("a", "b"), part("b", "a")]), ("dependency_circle", [part("a", "a"), part("b")]),
+    ("dependency_missing", [part("a", "g_nothere"), part("b")]), ("unknown_target", [part("a"), {**part("b"), "to": "p_nobody"}])])
+def test_a_split_that_could_not_be_done_makes_nothing_at_all(goals, code, parts):
+    whole = goals.set("bob")["goal_id"]
+    refused = goals.split(whole, *parts, want=None)
+    assert refused["code"] == code and goals.seen(whole)["parts"] is None
+    assert goals.team["store"]._db.execute("SELECT COUNT(*) FROM goals").fetchone()[0] == 1
+
+
+def test_no_part_waits_for_the_whole_nor_for_what_waits_for_it(goals):
+    """The whole is done after its parts: they would wait for each other for good."""
+    whole = goals.set("bob")["goal_id"]
+    after_it = goals.set("cal", whole)["goal_id"]
+    for wrong in (whole, after_it):
+        assert goals.split(whole, part("a", wrong), part("b"), want=409)["code"] == "dependency_circle"
+
+
+def test_it_is_split_by_its_holder_or_the_handler_of_its_request_and_by_nobody_else(goals):
+    made = goals.send("ann", "intake.create", {"text": "x"})["intake_id"]
+    ref, brief = {"intake": {"id": made, "revision": 1}}, {"objective": "o", "acceptance": ["c"]}
+    goals.send("cal", "intake.claim", ref)
+    goals.send("cal", "intake.ready", {**ref, **brief})
+    whole = goals.send("cal", "goal.set", brief, **ref, target={"participant": goals.team["bob"]["id"]})["goal_id"]
+    assert goals.split(whole, part("a"), part("b"), who="ann", want=403)["code"] == "not_yours_to_split"
+    parts = goals.split(whole, part("a"), part("b"), who="cal")
+    # SETTLED FROM THE SAME REQUEST: a goal's holder reads there what was asked.
+    assert goals.seen(parts["a"]["goal_id"])["intake"] == {"id": made, "revision": 1}
+    assert goals.split(parts["a"]["goal_id"], part("x"), part("y"), want=409)["code"] == "part_of_another"
+
+
+def test_new_words_for_the_whole_hold_back_what_nobody_began_until_it_is_split_again(goals):
+    whole = goals.set("bob")["goal_id"]
+    first = goals.split(whole, part("a", to="ann"), part("b", to="cal"), part("c"), part("d", to="cal"))
+    ids = {k: p["goal_id"] for k, p in first.items()}
+    goals.begun(ids["a"], "ann")
+    goals.revise(whole, 1, objective="ship more")
+    assert goals.waits(ids["b"]) == [("parent_moved", whole)] and goals.waits(ids["a"]) == [], "work under way was stopped"
+    again = goals.split(whole, part("a", to="ann"), {**part("b"), "objective": "do b otherwise"}, part("d"), part("e", "a"), revision=2)
+    assert {k: (p["did"], p["goal_id"] == ids.get(k)) for k, p in again.items()} == {
+        "a": ("kept", True), "b": ("changed", True), "d": ("kept", True), "e": ("made", False), "c": ("cancelled", True)}
+    b = goals.seen(ids["b"])
+    assert (b["objective"], b["revision"], b["assignment"]["assignee"], b["waits_for"]) == ("do b otherwise", 2, goals.team["cal"]["id"], [])
+    assert goals.seen(ids["c"])["state"] == "cancelled" and goals.seen(ids["a"])["part_of"]["revision"] == 2
+    assert goals.split(whole, part("a"), part("z"), want=409, revision=2)["code"] == "already_split"
+    assert goals.split(whole, part("a"), part("z"), want=409, revision=1)["code"] == "stale_revision"
+
+
+def test_a_whole_that_only_changes_hands_moves_none_of_its_parts(goals):
+    whole = goals.set("bob")["goal_id"]
+    a = goals.split(whole, part("a", to="ann"), part("b"))["a"]["goal_id"]
+    goals.send("bob", "goal.release", {"goal_id": whole, "revision": 1})
+    goals.revise(whole, 1, to="cal")
+    assert goals.waits(a) == [] and goals.seen(a)["part_of"]["revision"] == 2
+
+
+def test_a_verified_part_is_not_taken_back_and_other_words_under_its_key_are_a_new_goal(goals):
+    whole = goals.set("bob")["goal_id"]
+    a = goals.split(whole, part("a", to="ann"), part("b", to="ann"))["a"]["goal_id"]
+    goals.done(a, "ann", "cal")
+    goals.revise(whole, 1, objective="ship more")
+    again = goals.split(whole, {**part("a"), "objective": "and that too"}, part("b"), revision=2)
+    assert again["a"]["did"] == "made" and again["a"]["goal_id"] != a and goals.seen(a)["state"] == "verified"
+
+
+def test_the_whole_is_reported_when_no_part_is_open_and_then_verified_as_one(goals):
+    whole = goals.set("bob")["goal_id"]
+    parts = goals.split(whole, part("a", to="ann"), part("b", to="cal"))
+    report = {"goal_id": whole, "revision": 1, "evidence": [{"id": "e", "kind": "test"}]}
+    refused = goals.send("bob", "goal.complete", report, 409)
+    assert refused["code"] == "parts_open" and parts["a"]["goal_id"] in refused["detail"]
+    goals.done(parts["a"]["goal_id"], "ann", "cal")
+    assert goals.send("bob", "goal.complete", report, 409)["code"] == "parts_open"
+    goals.send("ann", "goal.cancel", {"goal_id": parts["b"]["goal_id"]}, expected_revision=1)
+    goals.send("bob", "goal.complete", report)
+    assert goals.verify(whole)["result"] == "verified"
+
+
+def test_cancelled_it_takes_its_open_parts_with_it_and_leaves_what_was_done(goals):
+    whole = goals.set("bob")["goal_id"]
+    parts = goals.split(whole, part("a", to="ann"), part("b", to="cal"), part("c", to="cal"))
+    goals.done(parts["a"]["goal_id"], "ann", "cal")
+    goals.begun(parts["b"]["goal_id"], "cal")
+    goals.send("cal", "goal.progress", {"goal_id": parts["b"]["goal_id"], "revision": 1, "stage": "working"})
+    goals.send("ann", "goal.cancel", {"goal_id": whole}, expected_revision=1)
+    assert [goals.seen(parts[k]["goal_id"])["state"] for k in "abc"] == ["verified", "cancelled", "cancelled"]
+    assert goals.seen(parts["b"]["goal_id"])["assignment"]["state"] == "unresolved", "work under way is not undone by a record"
+
+
+def test_a_goal_in_parts_takes_none_of_its_holders_places_and_its_parts_do(goals):
+    goals.policy(concurrent_goals_per_agent=1)
+    whole = goals.set("bob")["goal_id"]
+    goals.begun(whole)
+    waiting = goals.set("bob")["goal_id"]
+    assert goals.waits(waiting) == [("holder_busy", whole)]
+    a = goals.split(whole, part("a", to="cal"), part("b", to="cal"))
+    assert goals.waits(waiting) == [] and goals.seen(waiting)["place"]["standing"] == "active"
+    assert goals.waits(a["b"]["goal_id"]) == [("holder_busy", a["a"]["goal_id"])]
+
+
+def test_what_the_whole_waits_for_its_parts_wait_for_too(goals):
+    needed = goals.set("cal")["goal_id"]
+    whole = goals.set("bob", needed)["goal_id"]
+    a = goals.split(whole, part("a", to="ann"), part("b"))["a"]["goal_id"]
+    assert goals.waits(a) == [("dependency", needed)]
+
+
+def test_a_part_that_nobody_was_named_for_is_not_the_sessions_goal(goals):
+    """A goal set for nobody is the session's, and it has one at a time."""
+    whole = goals.set("bob")["goal_id"]
+    goals.split(whole, part("a"), part("b"))
+    assert goals.send("ann", "goal.set", {"objective": "the session's own"})["result"] == "committed"
+
+
+def test_a_split_waits_for_a_pause_to_end(goals):
+    whole = goals.set("bob")["goal_id"]
+    goals.stands(paused=True)
+    assert goals.split(whole, part("a"), part("b"), want=409)["code"] == "paused"
+
+
+def test_the_largest_split_beside_a_thousand_goals_is_cheap(goals):
+    """16 parts that each wait for 32 others: once for each edge, that was 0.27 s and 248 MiB (hub finding G-1)."""
+    import json
+    import resource
+    store, whole = goals.team["store"], goals.set("bob")["goal_id"]
+    with store._lock:
+        for n in range(1000):
+            record = {"objective": "x" * 2000, "acceptance": ["c"], "depends_on": [f"g_o{m}" for m in range(max(0, n - 32), n)]}
+            store._db.execute("INSERT INTO goals (goal_id, revision, state, record, author_id, updated_at) VALUES (?,1,'active',?,'p',?)",
+                              (f"g_o{n}", json.dumps(record), n))
+        store._db.commit()
+    parts = [part(f"k{n}", *[f"g_o{999 - m}" for m in range(32)]) for n in range(16)]
+    before, began = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss, time.perf_counter()
+    goals.split(whole, *parts)
+    took = time.perf_counter() - began
+    print(f"\n16 parts of 32 dependencies beside 1,000 goals: {took * 1000:.0f} ms, "
+          f"{(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss - before) / 1024:.1f} MiB more at the most")
+    assert took < 2

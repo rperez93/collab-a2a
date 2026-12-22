@@ -711,7 +711,7 @@ def install(app, hub, store, session_id: str, require) -> None:
         # revalidated rather than recorded against an agreement that has moved.
         from .policy import check as policy_check, session_layer
         layer = await asyncio.to_thread(session_layer, store)
-        if layer.revision and op["kind"] in REQUESTS | {"goal.set", "goal.revise"}:
+        if layer.revision and op["kind"] in REQUESTS | {"goal.set", "goal.revise", "goal.split"}:
             spent = {}
             if op["kind"] == "launch.request":
                 spent["launches_per_hour"] = await asyncio.to_thread(

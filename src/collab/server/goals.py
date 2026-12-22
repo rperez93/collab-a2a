@@ -33,6 +33,7 @@ import sqlite3
 from typing import Any
 
 from ..orchestration_schema import encode
+from . import goal_parts
 from .operations import Refused
 from .review import end_subject
 
@@ -194,7 +195,7 @@ CREATE TABLE IF NOT EXISTS proposals (
 #: Kinds this module applies. They are enabled in `orchestration_schema.ENABLED`
 #: in the same change, and not before.
 KINDS = frozenset({"goal.set", "goal.revise", "goal.cancel", "goal.ack",
-                   "goal.progress", "goal.complete", "goal.verify", "goal.release"})
+                   "goal.progress", "goal.complete", "goal.verify", "goal.release", "goal.split"})
 
 #: The fields of a goal that are its CONTENT — what a revision changes and what
 #: a reversal is judged by. Not the bookkeeping (revision, issuer, state).
@@ -558,13 +559,25 @@ def _unmet(db: sqlite3.Connection, record: dict[str, Any]) -> list[dict[str, str
     return found
 
 
+def _of_its_parent(db: sqlite3.Connection, goal_id: str) -> list[dict[str, str]]:
+    """What the goal it is a part of waits for: a part of that is no sooner to be begun than the whole."""
+    part = goal_parts.of(db, goal_id)
+    return _unmet(db, json.loads(_row(db, part["parent"])["record"])) if part is not None else []
+
+
+def _kept_back(db: sqlite3.Connection, row: sqlite3.Row) -> bool:
+    """Does this goal, not begun, wait for something other than its holder's hands?"""
+    return bool(_unmet(db, json.loads(row["record"])) or goal_parts.moved(db, row["goal_id"]) or _of_its_parent(db, row["goal_id"]))
+
+
 def waits_for(db: sqlite3.Connection, goal_id: str) -> list[dict[str, str]]:
     """What this goal waits for before it is put before its agent; [] when nothing keeps it.
 
     SAID, NOT DONE, HERE: the holder's daemon reads it and types nothing meanwhile. One of an older
     release does not ask, and types the goal at once, as it always did.
 
-    * `dependency`: a goal it depends on is not VERIFIED yet. Cancelled later, it is still waited
+    * `parent_moved`: it is a part of a goal that has other words now than it was cut from (`goal_parts`).
+    * `dependency`: a goal it depends on, or that the goal it is a part of depends on, is not VERIFIED yet. Cancelled later, it is still waited
       for: what this goal needed was not done, and whoever set it is told.
     * `holder_busy`: its holder has as many open goals as the policy allows one agent. A goal
       stops counting when it is REPORTED, released or cancelled, or its holder says it is stopped (`LET_LIE`) – not when it is verified, or an
@@ -576,21 +589,23 @@ def waits_for(db: sqlite3.Connection, goal_id: str) -> list[dict[str, str]]:
     row = db.execute("SELECT state, stage, record FROM goals WHERE goal_id=?", (goal_id,)).fetchone()
     if row is None or row["state"] != "active" or row["stage"] in STARTED:
         return []
-    if unmet := _unmet(db, json.loads(row["record"])):
+    if moved := goal_parts.moved(db, goal_id):
+        return moved
+    if unmet := [*_unmet(db, json.loads(row["record"])), *_of_its_parent(db, goal_id)]:
         return unmet
     held = _assignment(db, goal_id)
     if held is None or held["state"] != "active":
         return []
     mine, limit = (held["updated_at"], goal_id), max(_limit(db, "concurrent_goals_per_agent"), 1)
-    before: list[str] = []
+    before, in_parts = [], goal_parts.split(db)
     for other in db.execute(
         "SELECT g.goal_id, g.stage, g.record, a.updated_at FROM goal_assignments a JOIN goals g ON g.goal_id=a.goal_id"
         " WHERE a.assignee_id=? AND a.state='active' AND g.state='active' AND g.goal_id!=? ORDER BY a.updated_at, g.goal_id",
             (held["assignee_id"], goal_id)):
-        if other["stage"] in LET_LIE:
-            continue
+        if other["stage"] in LET_LIE or other["goal_id"] in in_parts:
+            continue                        # nobody works on it: it is stopped, or what is left is with its parts
         if other["stage"] in STARTED or ((other["updated_at"], other["goal_id"]) < mine
-                                         and not _unmet(db, json.loads(other["record"]))):
+                                         and not _kept_back(db, other)):
             before.append(other["goal_id"])
             if len(before) >= limit:
                 # NO FURTHER: 200 open goals of one holder, listed, were read 200 times each.
@@ -626,16 +641,19 @@ def place(db: sqlite3.Connection, goal_id: str, kept: dict[str, Any] | None = No
     order = kept.get(who) if kept is not None else None
     if order is None:
         limit = max(_limit(db, "concurrent_goals_per_agent"), 1)
-        begun, given, waiting = [], [], []
+        begun, given, waiting, in_parts = [], [], [], goal_parts.split(db)
         for row in db.execute(
             "SELECT g.goal_id, g.stage, g.record, a.updated_at, (SELECT MIN(b.at) FROM goal_begun b"
             " WHERE b.goal_id=g.goal_id AND b.generation=a.generation) AS begun_at"
             " FROM goal_assignments a JOIN goals g ON g.goal_id=a.goal_id"
                 " WHERE a.assignee_id=? AND a.state='active' AND g.state='active' ORDER BY a.updated_at, g.goal_id", (who,)):
-            if row["stage"] in STARTED:
+            if row["goal_id"] in in_parts:
+                # CUT INTO PARTS, and they are open: nothing of it is its holder's to do, as with one put down.
+                begun.append((row["begun_at"] or row["updated_at"], row["goal_id"], "stopped"))
+            elif row["stage"] in STARTED:
                 begun.append((row["begun_at"] or row["updated_at"], row["goal_id"], row["stage"]))
             else:
-                (waiting if _unmet(db, json.loads(row["record"])) else given).append(row)
+                (waiting if _kept_back(db, row) else given).append(row)
         begun.sort()
         free = max(limit - sum(1 for _, _, stage in begun if stage not in LET_LIE), 0)
         late = sorted([*waiting, *given[free:]], key=lambda r: (r["updated_at"], r["goal_id"]))
@@ -662,6 +680,31 @@ def _left_waiting(db: sqlite3.Connection, goal_id: str) -> list[dict[str, str]]:
 def _said_of_waiting(db: sqlite3.Connection, goal_id: str) -> dict[str, Any]:
     waits = waits_for(db, goal_id)
     return {"waits_for": waits} if waits else {}
+
+
+def create(db: sqlite3.Connection, goal_id: str, record: dict[str, Any], issuer_id: str, op_id: str, now: float) -> None:
+    """The rows of a goal at its first revision."""
+    db.execute("INSERT INTO goals (goal_id, revision, state, record, author_id, updated_at)"
+               " VALUES (?,?,?,?,?,?)", (goal_id, 1, "active", json.dumps(record), issuer_id, now))
+    db.execute("INSERT INTO goal_revisions (goal_id, revision, content, digest, op_id,"
+               " author_id, created_at, seq) VALUES (?,?,?,?,?,?,?,?)",
+               (goal_id, 1, json.dumps(_content(record)), _digest(_words(record)), op_id, issuer_id, now, last_seq(db)))
+
+
+def cancel(db: sqlite3.Connection, row: sqlite3.Row, issuer_id: str, op_id: str, now: float) -> None:
+    """A goal's end by a cancel: its next revision, and what becomes of whoever held it."""
+    goal_id, revision = row["goal_id"], int(row["revision"]) + 1
+    _commit(db, goal_id, revision, "cancelled", {**json.loads(row["record"]), "revision": revision}, author_id=issuer_id,
+            op_id=op_id, now=now, closed_by=issuer_id)
+    end_subject(db, "goal", goal_id, now)
+    held = _assignment(db, goal_id)
+    if held is not None and held["state"] == "active":
+        # WORK IN FLIGHT IS NOT UNDONE BY A RECORD (4.5): if the holder
+        # had started, the assignment stays UNRESOLVED until it says
+        # how it ended — stopped, finished anyway, or uncertain.
+        in_flight = row["stage"] in IN_FLIGHT
+        db.execute("UPDATE goal_assignments SET state=?, updated_at=? WHERE goal_id=?"
+                   " AND generation=?", ("unresolved" if in_flight else "ended", now, goal_id, held["generation"]))
 
 
 def apply(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float,
@@ -695,21 +738,16 @@ def apply(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float
         if not assignee:
             # THE SESSION GOAL is one shared record (S2.11): a second while one
             # is open would split the team's objective in two.
-            for open_row in db.execute("SELECT record FROM goals WHERE state IN ('active','reported')"):
-                if not (json.loads(open_row["record"]).get("target") or {}).get("participant"):
+            for open_row in db.execute("SELECT goal_id, record FROM goals WHERE state IN ('active','reported')"):
+                if not (json.loads(open_row["record"]).get("target") or {}).get("participant") \
+                        and goal_parts.of(db, open_row["goal_id"]) is None:
                     raise Refused(409, "session_goal_exists",
                                   "the session already has its goal; revise it instead")
         record = {**{k: v for k, v in body.items() if k != "goal_id"},
                   "goal_id": goal_id, "revision": 1, "issuer": issuer_id,
                   **({"target": op["target"]} if "target" in op else {}),
                   **({"intake": op["intake"]} if "intake" in op else {})}
-        db.execute("INSERT INTO goals (goal_id, revision, state, record, author_id, updated_at)"
-                   " VALUES (?,?,?,?,?,?)", (goal_id, 1, "active", json.dumps(record),
-                                              issuer_id, now))
-        db.execute("INSERT INTO goal_revisions (goal_id, revision, content, digest, op_id,"
-                   " author_id, created_at, seq) VALUES (?,?,?,?,?,?,?,?)",
-                   (goal_id, 1, json.dumps(_content(record)), _digest(_words(record)),
-                    op["op_id"], issuer_id, now, last_seq(db)))
+        create(db, goal_id, record, issuer_id, op["op_id"], now)
         if assignee:
             _assign(db, goal_id, assignee, 1, now)
         return {"goal_id": goal_id, "revision": 1, "result": "committed", **_said_of_waiting(db, goal_id)}
@@ -718,6 +756,8 @@ def apply(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float
     goal_id, current = row["goal_id"], int(row["revision"])
     record = json.loads(row["record"])
 
+    if kind == "goal.split":
+        return goal_parts.apply(db, op, row, issuer_id, now, may_change=may_change)
     if kind in ("goal.revise", "goal.cancel"):
         may_change(row)
         if kind == "goal.cancel" and row["state"] == "cancelled":
@@ -738,19 +778,9 @@ def apply(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float
             return {"goal_id": goal_id, "revision": current, "result": "conflict",
                     "proposal_id": proposal}
         if kind == "goal.cancel":
-            record = {**record, "revision": current + 1}
-            _commit(db, goal_id, current + 1, "cancelled", record, author_id=issuer_id,
-                    op_id=op["op_id"], now=now, closed_by=issuer_id)
-            end_subject(db, "goal", goal_id, now)
-            held = _assignment(db, goal_id)
-            if held is not None and held["state"] == "active":
-                # WORK IN FLIGHT IS NOT UNDONE BY A RECORD (4.5): if the holder
-                # had started, the assignment stays UNRESOLVED until it says
-                # how it ended — stopped, finished anyway, or uncertain.
-                in_flight = row["stage"] in IN_FLIGHT
-                db.execute("UPDATE goal_assignments SET state=?, updated_at=? WHERE goal_id=?"
-                           " AND generation=?", ("unresolved" if in_flight else "ended", now,
-                                                 goal_id, held["generation"]))
+            for part in goal_parts.still_open(db, goal_id):
+                cancel(db, _row(db, part), issuer_id, op["op_id"], now)     # they were cut from it, and are for nothing
+            cancel(db, row, issuer_id, op["op_id"], now)
             left = _left_waiting(db, goal_id)
             return {"goal_id": goal_id, "revision": current + 1, "result": "cancelled", **({"left_waiting": left} if left else {})}
         _check_target(db, op)
@@ -851,6 +881,8 @@ def apply(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float
         # its author is told, they are told, and not the daemon's owner.
         _commit(db, goal_id, current + 1, "active", new, author_id=row["author_id"] if "chosen" in body else issuer_id,
                 op_id=op["op_id"], now=now, reported_by="")
+        if _words(new) == _words(record):
+            goal_parts.follow(db, goal_id, current, current + 1)
         if wanted and (held is None or held["assignee_id"] != wanted
                        or held["state"] != "active"):
             again, allowed = _assign(db, goal_id, wanted, current + 1, now) - 1, _limit(db, "reassignments_per_task")
@@ -929,6 +961,10 @@ def apply(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float
         if row["state"] in ("cancelled", "verified"):
             raise Refused(409, f"goal_{row['state']}", f"{goal_id} is {row['state']}")
         _arrived(db, goal_id, current, body.get("evidence") or [], now)
+        if kind == "goal.complete" and (parts := goal_parts.still_open(db, goal_id)):
+            raise Refused(409, "parts_open", f"{goal_id} is in parts, and {', '.join(parts[:4])}"
+                          + (f" and {len(parts) - 4} more are" if len(parts) > 4 else " are" if len(parts) > 1 else " is")
+                          + " not verified or cancelled yet: report the whole when they are")
         if kind == "goal.complete":
             evidence = encode(body.get("evidence") or []).decode()
             last = db.execute("SELECT evidence FROM goal_reports WHERE goal_id=? AND revision=?"
@@ -1096,6 +1132,9 @@ def read(store, goal_id: str, viewer_id: str, *, caught_up: bool = False,
         # is pruned after two hours, the event never is.
         located = store._db.execute("SELECT seq FROM timeline WHERE subject=? AND"
                                     " kind='goal.set' LIMIT 1", (goal_id,)).fetchone()
+        if located is None and goal_parts.of(store._db, goal_id) is not None:
+            # A PART WAS SET BY THE EVENT THAT SPLIT ITS PARENT, whose number is with its first revision.
+            located = store._db.execute("SELECT seq FROM goal_revisions WHERE goal_id=? AND revision=1", (goal_id,)).fetchone()
         if located is not None:
             candidates = store._db.execute(
                 "SELECT seq, kind, room, recipient_id, sender_id, payload FROM events"
@@ -1127,6 +1166,7 @@ def read(store, goal_id: str, viewer_id: str, *, caught_up: bool = False,
             "SELECT times, at FROM goal_sent_back WHERE goal_id=? AND revision=? AND generation=?",
             (goal_id, int(row["revision"]), int(held["generation"]) if held is not None else 0)).fetchone()
         waits, stands = waits_for(store._db, goal_id), place(store._db, goal_id, orders)
+        part_of, parts = goal_parts.shown(store._db, goal_id)
         free, earlier = unheld(store._db, goal_id), held_before(store._db, goal_id)
         chosen = store._db.execute("SELECT by_id, said, at FROM goal_chosen WHERE goal_id=? AND generation=?",
                                    (goal_id, int(held["generation"]) if held is not None else 0)).fetchone()
@@ -1175,6 +1215,8 @@ def read(store, goal_id: str, viewer_id: str, *, caught_up: bool = False,
             "waits_for": waits, "begun_at": begun["at"] if begun is not None else None,
             # AND WHERE IT STANDS among its holder's open goals (`place`): the active one, or which comes when.
             "place": stands,
+            # WHAT IT IS A PART OF, at which revision of that; and its own parts, with who has each and how it stands.
+            "part_of": part_of, "parts": parts,
             # WHY NOBODY HOLDS IT, who did before, and whether a daemon chose the holder it has (R3.12 E).
             "unheld": free, "held_before": earlier,
             "chosen": {**json.loads(chosen["said"]), "by": chosen["by_id"], "at": chosen["at"]} if chosen is not None else None,

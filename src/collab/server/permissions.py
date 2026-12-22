@@ -103,6 +103,7 @@ OPERATION_ACTIONS: dict[str, str] = {
     "intake.clarify": "plan.propose", "intake.respond": "plan.propose",
     "intake.ready": "plan.propose", "intake.cancel": "plan.propose",
     "goal.set": "goal.change", "goal.revise": "goal.change", "goal.cancel": "goal.change",
+    "goal.split": "goal.change",
     "goal.verify": "task.verify",
     "goal.ack": "settings.change", "goal.progress": "settings.change",
     "goal.complete": "settings.change", "goal.release": "settings.change",

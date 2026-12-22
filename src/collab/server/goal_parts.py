@@ -1,0 +1,195 @@
+"""A goal cut into parts by one operation, `goal.split` (R3.12 D).
+
+An agent that holds more than one agent can do says how it is to be cut; collab records it, and thinks nothing up. Each
+part is an ORDINARY GOAL, with a holder, checks and a verification of its own, that says which goal AND WHICH REVISION
+of it it came from. One operation, so that all of them come into being or none does, and of two splits of one revision
+one is made.
+
+* THE REVISION IS THE POINT. The words of the parent change, and what was cut from the old ones may be wrong: every part
+  that nobody has begun waits (`parent_moved`), until the parent is split again. One that is begun is not stopped. A
+  revision that only gives the parent to somebody else changes no words, and moves no part.
+* SPLIT AGAIN, by the same keys: a part with the same words is kept, with its holder and whatever was done; one with
+  other words is revised; one that is no longer named is cancelled; a new one is made. A verified part is never taken
+  back: with other words under its key a new goal is made beside it.
+* THE PARENT IS NOT DONE BY ITS PARTS. It is reported by its holder when none of them is open, and verified as a whole.
+* ONE LEVEL. A part is not split.
+"""
+from __future__ import annotations
+
+import json
+import secrets
+import sqlite3
+from typing import Any
+
+from .operations import Refused
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS goal_parts (
+    goal_id         TEXT PRIMARY KEY,
+    parent          TEXT NOT NULL,
+    part            TEXT NOT NULL,
+    parent_revision INTEGER NOT NULL
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS goal_parts_parent ON goal_parts(parent, goal_id);
+"""
+
+#: What a part takes from what was sent, beside its dependencies.
+WORDS = ("objective", "acceptance", "subagents")
+
+#: Parts a goal may have had in all, those cancelled by a later split among them. Each split names 16 at the most.
+MAX_PARTS = 64
+
+
+def of(db: sqlite3.Connection, goal_id: str) -> sqlite3.Row | None:
+    """The goal this one is a part of: `parent`, `part`, `parent_revision`; None for one that is no part."""
+    return db.execute("SELECT parent, part, parent_revision FROM goal_parts WHERE goal_id=?", (goal_id,)).fetchone()
+
+
+def moved(db: sqlite3.Connection, goal_id: str) -> list[dict[str, str]]:
+    """What a part waits for because its parent has other words now than it was cut from; [] for none."""
+    part = of(db, goal_id)
+    if part is None:
+        return []
+    row = db.execute("SELECT revision, state FROM goals WHERE goal_id=?", (part["parent"],)).fetchone()
+    return [] if row is None or int(row["revision"]) == int(part["parent_revision"]) else [
+        {"goal": part["parent"], "why": "parent_moved", "state": row["state"]}]
+
+
+def split(db: sqlite3.Connection) -> set[str]:
+    """The goals with a part that is still open: what is left to do of them is with the parts' holders."""
+    return {row["parent"] for row in db.execute("SELECT DISTINCT p.parent FROM goal_parts p JOIN goals g ON"
+                                                " g.goal_id=p.goal_id WHERE g.state IN ('active','reported')")}
+
+
+def still_open(db: sqlite3.Connection, goal_id: str) -> list[str]:
+    return [row["goal_id"] for row in db.execute(
+        "SELECT p.goal_id FROM goal_parts p JOIN goals g ON g.goal_id=p.goal_id WHERE p.parent=? AND g.state IN"
+        " ('active','reported') ORDER BY p.goal_id", (goal_id,))]
+
+
+def follow(db: sqlite3.Connection, goal_id: str, was: int, now_at: int) -> None:
+    """The parent was only given to somebody else: its parts were cut from the words it still has."""
+    db.execute("UPDATE goal_parts SET parent_revision=? WHERE parent=? AND parent_revision=?", (now_at, goal_id, was))
+
+
+def shown(db: sqlite3.Connection, goal_id: str) -> tuple[dict[str, Any] | None, list[dict[str, Any]] | None]:
+    """(what it is a part of, its own parts), as `goals.read` serves them. A cancelled part is over, and not shown."""
+    part = of(db, goal_id)
+    parts = [{"goal": r["goal_id"], "part": r["part"], "state": r["state"], "stage": r["stage"], "holder": r["assignee_id"]}
+             for r in db.execute(
+        "SELECT p.goal_id, p.part, g.state, g.stage, (SELECT a.assignee_id FROM goal_assignments a WHERE a.goal_id=p.goal_id"
+        " AND a.state='active' ORDER BY a.generation DESC LIMIT 1) AS assignee_id FROM goal_parts p JOIN goals g ON"
+        " g.goal_id=p.goal_id WHERE p.parent=? AND g.state!='cancelled' ORDER BY p.part, p.goal_id", (goal_id,))]
+    return ({"goal": part["parent"], "part": part["part"], "revision": int(part["parent_revision"])} if part is not None else None,
+            parts or None)
+
+
+def _may_split(db: sqlite3.Connection, row: sqlite3.Row, record: dict[str, Any], held: sqlite3.Row | None, issuer_id: str) -> None:
+    """Its holder, who is to do it; or whoever handled the request, who settled what it is."""
+    if held is not None and held["state"] == "active" and held["assignee_id"] == issuer_id:
+        return
+    asked = record.get("intake") or {}
+    handler = db.execute("SELECT handler_id FROM intakes WHERE id=?", (asked.get("id", ""),)).fetchone()
+    if handler is not None and handler["handler_id"] == issuer_id:
+        return
+    raise Refused(403, "not_yours_to_split", f"{row['goal_id']} is split by its holder, or by whoever handled its request")
+
+
+def _ordered(parts: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The parts, each after those it waits for; refused if some wait for each other in a circle."""
+    left, done, out = {p["key"]: p for p in parts}, set(), []
+    while left:
+        ready = [p for p in left.values() if all(a in done or a not in left for a in p.get("after") or [])]
+        if not ready:
+            raise Refused(409, "dependency_circle", f"the parts {', '.join(sorted(left))} wait for each other")
+        for part in ready:
+            done.add(part["key"])
+            out.append(left.pop(part["key"]))
+    return out
+
+
+def apply(db: sqlite3.Connection, op: dict[str, Any], row: sqlite3.Row, issuer_id: str, now: float, *, may_change) -> dict[str, Any]:
+    """`goal.split`, inside its commit."""
+    from . import goals
+    goal_id, current, record = row["goal_id"], int(row["revision"]), json.loads(row["record"])
+    may_change(row)
+    if row["state"] != "active":
+        raise Refused(409, "not_open", f"{goal_id} is {row['state']}: there is nothing left to split")
+    if op["expected_revision"] != current:
+        # NOT KEPT ASIDE like an edit: parts cut from words that are gone are of no use to anybody.
+        raise Refused(409, "stale_revision", f"{goal_id} is at revision {current}, not {op['expected_revision']}: read it, and split that")
+    if of(db, goal_id) is not None:
+        raise Refused(409, "part_of_another", f"{goal_id} is a part itself, and a part is not split")
+    held = goals._assignment(db, goal_id)
+    _may_split(db, row, record, held, issuer_id)
+    parts = op["body"]["parts"]
+    if len(parts) < 2 or len({p["key"] for p in parts}) != len(parts):
+        raise Refused(400, "bad_parts", "a goal is split into two parts or more, each with a key of its own")
+    for part in parts:
+        if not part.get("acceptance"):
+            raise Refused(400, "bad_parts", f"part {part['key']} has no check: nobody could say that it is done")
+        if part.get("to"):
+            goals._check_target(db, {"target": {"participant": part["to"]}})
+
+    # WHAT IS THERE OF AN EARLIER SPLIT, by key: the newest goal under it that is not cancelled.
+    before = {r["part"]: r for r in db.execute(
+        "SELECT p.part, p.parent_revision, g.* FROM goal_parts p JOIN goals g ON g.goal_id=p.goal_id WHERE p.parent=?"
+        " AND g.state!='cancelled' ORDER BY g.updated_at", (goal_id,))}
+    if before and all(int(r["parent_revision"]) == current for r in before.values()):
+        raise Refused(409, "already_split", f"{goal_id} is split at revision {current} already; it is split again when it has changed")
+    had = db.execute("SELECT COUNT(*) FROM goal_parts WHERE parent=?", (goal_id,)).fetchone()[0]
+
+    ids = {p["key"]: before[p["key"]]["goal_id"] for p in parts if p["key"] in before}
+    outside = list(dict.fromkeys(a for p in parts for a in p.get("after") or [] if a not in {q["key"] for q in parts}))
+    # NOTHING OUTSIDE MAY WAIT FOR THE PARENT, which is done only after its parts: one look for all of them.
+    goals.check_dependencies(db, goal_id, outside)
+    said = []
+    for part in _ordered(parts):
+        words = {k: part[k] for k in WORDS if part.get(k)}
+        if part.get("after"):
+            # ITS OWN PARTS COME FIRST in this order, so each has its id by now.
+            words["depends_on"] = [ids.get(a, a) for a in dict.fromkeys(part["after"])]
+        old = before.pop(part["key"], None)
+        if old is not None and goals._words(json.loads(old["record"])) == words:
+            db.execute("UPDATE goal_parts SET parent_revision=? WHERE goal_id=?", (current, old["goal_id"]))
+            said.append(_said(db, part["key"], old["goal_id"], int(old["revision"]), "kept"))
+            continue
+        if old is not None and old["state"] != "verified":
+            new = {k: v for k, v in json.loads(old["record"]).items() if k not in goals.CONTENT or k in ("target", "intake")}
+            new |= {**words, "revision": int(old["revision"]) + 1}
+            goals._commit(db, old["goal_id"], new["revision"], "active", new, author_id=issuer_id, op_id=op["op_id"], now=now, reported_by="")
+            db.execute("UPDATE goal_parts SET parent_revision=? WHERE goal_id=?", (current, old["goal_id"]))
+            said.append(_said(db, part["key"], old["goal_id"], new["revision"], "changed"))
+            continue
+        if had >= MAX_PARTS:
+            raise Refused(409, "too_many_parts", f"{goal_id} has had {MAX_PARTS} parts; set a new goal for what is left")
+        had += 1
+        made = ids[part["key"]] = "g_" + secrets.token_hex(4)
+        target = {"target": {"participant": part["to"]}} if part.get("to") else {}
+        fresh = {**words, **target, **({"intake": record["intake"]} if record.get("intake") else {}),
+                 "goal_id": made, "issuer": issuer_id, "revision": 1}
+        goals.create(db, made, fresh, issuer_id, op["op_id"], now)
+        if part.get("to"):
+            # IN THE ORDER THEY WERE NAMED: given at one moment, whose turn is first was decided by their ids.
+            goals._assign(db, made, part["to"], 1, now + len(said) / 1e6)
+        db.execute("INSERT INTO goal_parts (goal_id, parent, part, parent_revision) VALUES (?,?,?,?)", (made, goal_id, part["key"], current))
+        said.append(_said(db, part["key"], made, 1, "made"))
+    for key, old in before.items():
+        if old["state"] != "verified":
+            goals.cancel(db, old, issuer_id, op["op_id"], now)
+            said.append(_said(db, key, old["goal_id"], int(old["revision"]) + 1, "cancelled"))
+    for one in said:
+        if one["did"] != "cancelled" and (waits := goals.waits_for(db, one["goal_id"])):
+            one["waits_for"] = waits
+    return {"goal_id": goal_id, "revision": current, "result": "split", "parts": said}
+
+
+def _said(db: sqlite3.Connection, key: str, goal_id: str, revision: int, did: str) -> dict[str, Any]:
+    """One part in the operation's answer and event: ids and closed words, for the daemons that hand them over."""
+    from . import goals
+    held = goals._assignment(db, goal_id)
+    return {"key": key, "goal_id": goal_id, "revision": revision, "did": did,
+            "to": held["assignee_id"] if held is not None and held["state"] == "active" else ""}
+
+
+__all__ = ["MAX_PARTS", "SCHEMA", "apply", "follow", "moved", "of", "shown", "split", "still_open"]

@@ -38,7 +38,7 @@ PLACED = frozenset({"review.finding", "review.resolve", "followup.sent", "recove
 #: are about participants, machines, budgets or the session itself.
 IN_NO_ROOM = frozenset({
     "launch.request", "launch.status", "wake.request", "wake.status",
-    "goal.set", "goal.revise", "goal.cancel", "goal.ack", "goal.progress", "goal.complete", "goal.verify",
+    "goal.set", "goal.revise", "goal.cancel", "goal.split", "goal.ack", "goal.progress", "goal.complete", "goal.verify",
     "goal.release", "checkpoint.promise", "budget.reserve", "budget.settle", "budget.release",
     "assignments.pause", "assignments.resume",
     "intake.create", "intake.claim", "intake.clarify", "intake.respond", "intake.ready", "intake.cancel"})
