@@ -178,3 +178,25 @@ def test_the_hosts_agents_are_drawn_as_one_when_it_is_said_who_reviews_whom(team
     assert 240 < drawn[True] < 360, "ann is one of two, not one of five"
     found = assignments(team_[1:4])
     assert all(a.kind == LOCAL and a.reviewer != s for s, a in found.items())
+
+
+def test_the_hub_and_a_daemon_draw_the_same_reviewer_among_the_hosts_agents(team):
+    """A daemon that drew them one by one had its assignment refused by the hub, and nobody was confirmed."""
+    from collab import review_rule
+    from collab.client.review_loop import party_of
+    from collab.client.review_wiring import _standing
+    from collab.server.permissions import Policy
+    from collab.server.review import rule_for, seats
+    for n in range(8):
+        assert team.join(team.invite, name=f"p{n}", machine=HERE).status_code == 200
+    for who in ("host", "a", "b", "c", "ann"):
+        assert team.client.put(f"{V1}/capabilities", headers=_headers(team.people[who]["token"]),
+                               json={"rev": 5, "cli": "codex", "review": "periodic"}).status_code == 200
+    ids = {team.people[n]["id"] for n in ("host", "a", "b", "c", "ann")}
+    with team.store._lock:
+        hub = seats(team.store._db, 0.0, lambda pid: True)
+    rows = team.client.get(f"{V1}/participants", headers=_headers(team.people["dee"]["token"])).json()["participants"]
+    members = [review_rule.Member(p["id"], p["machine_id"], p["id"] in ids, *_standing(p)) for p in rows]
+    daemon = review_rule.assignments(members)
+    assert {s: rule_for(hub, s, Policy(mode="shared", revision=1)) for s in daemon} == daemon and len(daemon) > 12
+    assert {party_of(members)(team.people[n]["id"]) for n in ("host", "a", "b", "c")} == {team.people["host"]["id"]}

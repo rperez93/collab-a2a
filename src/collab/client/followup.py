@@ -145,6 +145,8 @@ class Person:
     #: one that nobody brought in.
     party: str = ""
     asked: tuple[str, ...] = ()
+    #: Whom it is drawn with where that is not its party (`review_rule.Member.counted`).
+    counted: str = ""
 
 
 @dataclass(frozen=True)
@@ -329,7 +331,7 @@ def _whom(finding: Finding, people: Mapping[str, Person]) -> str:
         others = [pid for pid, one in people.items()
                   if pid != about.holder and one.present is True and one.reviews and not one.removed
                   and apart(pid, (one.party or pid, one.asked), about.holder, (held.party or about.holder, held.asked))]
-        return lowest_by_party(others, lambda pid: people[pid].party, finding.subject) or ""
+        return lowest_by_party(others, lambda pid: people[pid].party or people[pid].counted, finding.subject) or ""
     to = about.waiting_for if finding.subject_kind == "thread" else about.holder
     one = people.get(to, Person())
     return "" if one.removed or one.present is False else to

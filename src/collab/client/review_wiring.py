@@ -391,7 +391,7 @@ class ReviewWiring:
         self._removed = frozenset(pid for pid, entry in cache["participants"].items()
                                   if isinstance(entry, dict) and entry.get("state") == "withdrawn")
         self.people = {**{pid: Person(False, removed=True) for pid in self._removed},
-                       **{p["id"]: Person(_present(p), p["id"] in self._removed, m.reviews, m.party, m.asked)
+                       **{p["id"]: Person(_present(p), p["id"] in self._removed, m.reviews, m.party, m.asked, m.counted)
                           for p, m in zip(people, members)}}
         mine, reviewers = self._ours()
         self.mine, self.generation = frozenset(mine), cache["roster_rev"]
@@ -500,13 +500,15 @@ _READ_OF_A_GOAL = ("id", "state", "stage", "holder", "assignment", "revision", "
                    "unheld", "held_before")
 
 
-def _standing(person: dict[str, Any]) -> tuple[str, tuple[str, ...]]:
-    """Whose party the hub's mark on this row says it is of (`parties.standing`)."""
+def _standing(person: dict[str, Any]) -> tuple[str, tuple[str, ...], str]:
+    """Whose party the hub's mark on this row says it is of (`parties.standing`), and whom it is drawn with where that
+    is said apart (`review_rule.Member.counted`): the hub draws by both, and refuses an assignment drawn otherwise."""
     mark = person.get("launched")
     mark = mark if isinstance(mark, dict) else {}
-    party, asked = mark.get("party"), mark.get("asked")
+    party, asked, counted = mark.get("party"), mark.get("asked"), mark.get("counted_with")
     return (party if isinstance(party, str) else "",
-            tuple(a for a in asked if isinstance(a, str)) if isinstance(asked, list) else ())
+            tuple(a for a in asked if isinstance(a, str)) if isinstance(asked, list) else (),
+            counted if isinstance(counted, str) else "")
 
 
 def _present(person: dict[str, Any]) -> bool | None:

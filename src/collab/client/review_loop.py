@@ -72,7 +72,7 @@ def interval(value: Any) -> float:
 
 def party_of(members: Iterable[review_rule.Member]) -> Callable[[str], str]:
     """Whose party each member is of; its own where nobody brought it in."""
-    of = {m.id: m.party for m in members}
+    of = {m.id: m.ticket for m in members}
     return lambda pid: of.get(pid) or pid
 
 

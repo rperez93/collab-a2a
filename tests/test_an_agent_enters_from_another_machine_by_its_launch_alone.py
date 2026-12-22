@@ -540,6 +540,10 @@ def test_whoever_is_asked_to_verify_is_drawn_by_party_and_may():
     mine = [w for w in asked("p_eve") if w == "p_cal" or w[2:].isdigit()]
     assert 100 < len(mine) < 200, "half, of two parties"
     assert set(asked("p_ann")) == {"p_cal", "p_eve"}, "not those that were asked for by the holder"
+    # THE HOST'S OWN are drawn as one too, and none of them is left out.
+    people.update({f"p_{n}": Person(True, reviews=True, counted="p_cal") for n in range(16)})
+    mine = [w for w in asked("p_eve") if w == "p_cal" or w[2:].isdigit()]
+    assert 100 < len(mine) < 200 and len(set(asked("p_cal"))) > 10
 
 
 def test_who_can_names_one_of_each_party_before_a_second_of_any():
@@ -639,4 +643,4 @@ def test_the_hub_and_every_daemon_leave_the_same_ones_out_of_a_review(session_):
 @pytest.mark.parametrize("mark", [None, 3, {"party": 3, "asked": "ann"}, {"asked": [1, {}]}])
 def test_a_mark_that_is_no_mark_is_a_party_of_ones_own(mark):
     from collab.client.review_wiring import _standing
-    assert _standing({"launched": mark}) == ("", ())
+    assert _standing({"launched": mark}) == ("", (), "")
