@@ -21,8 +21,8 @@ The last two are NEVER TAKEN FOR ROOM: a reading that does not exist is not
 capacity. With nobody ranked, what to do – ask a human, or send with a small
 budget – is the caller's policy, not a guess made here.
 
-TWO WARNINGS keep nobody out and rank below everybody with none: whose account
-is not said, and a repository matched by its directory's name alone. As reasons
+WARNINGS keep nobody out and rank below everybody with none: whose account is not
+said, and which repository, where only a directory's name is known. As reasons
 they would have left out every remote agent, and the scheduler chosen nobody,
 until participants publish a label and a key.
 
@@ -79,7 +79,7 @@ REASONS: dict[str, str] = {
     "no_skill": CANNOT, "skill_withdrawn": CANNOT, "no_thread": CANNOT, "other_repo": CANNOT,
     "busy": CANNOT, "context_full": CANNOT, "quota_exhausted": CANNOT, "account_committed": CANNOT,
     "presence_unknown": NOT_KNOWN, "skills_unknown": NOT_KNOWN, "thread_unknown": NOT_KNOWN,
-    "repo_unknown": NOT_KNOWN, "context_unknown": NOT_KNOWN, "quota_unknown": NOT_KNOWN,
+    "context_unknown": NOT_KNOWN, "quota_unknown": NOT_KNOWN,
     "skills_private": WITHHELD, "skills_stale": WITHHELD, "context_stale": WITHHELD, "quota_stale": WITHHELD,
 }
 
@@ -87,6 +87,7 @@ REASONS: dict[str, str] = {
 WARNINGS: dict[str, str] = {
     "account_unknown": "account not said: its quota may be shared",
     "repo_unverified": "the repository is matched by its directory's name alone",
+    "repo_unknown": "no repository known to be this one",
 }
 
 
@@ -287,17 +288,17 @@ def _skill(person: Candidate, need: Need) -> Reason | None:
 
 
 def _repo(person: Candidate, need: Need) -> Reason | None:
-    """`other_repo`, `repo_unknown`, or the warning `repo_unverified`."""
+    """`other_repo`, by two keys alone, or the warning `repo_unverified` or `repo_unknown`."""
     if not need.repo_key and not need.repo_name:
         return None
     if need.repo_key and person.repo_key:
         return None if need.repo_key == person.repo_key else Reason("other_repo", "its repository's key is another")
-    # BY THE DIRECTORY'S NAME until both sides have a key, which can be wrong both
-    # ways: a clone or a worktree is called what its owner called it.
-    if not person.repo_name or not need.repo_name:
-        return Reason("repo_unknown", "it reports no repository" if not person.repo_name else person.repo_name)
+    # BY THE DIRECTORY'S NAME until both sides have a key, and a name rules nobody
+    # out: a clone or a worktree is called what its owner called it.
+    if not person.repo_name:
+        return Reason("repo_unknown", "it reports no repository")
     if person.repo_name != need.repo_name:
-        return Reason("other_repo", f"it reports a directory named {person.repo_name}")
+        return Reason("repo_unknown", f"it reports a directory named {person.repo_name}")
     return Reason("repo_unverified", WARNINGS["repo_unverified"])
 
 

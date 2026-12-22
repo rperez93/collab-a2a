@@ -171,9 +171,11 @@ def test_a_skill_withheld_old_or_absent_are_four_different_answers(changes, code
 
 def test_a_directory_name_matches_a_repository_with_a_warning_and_a_key_without():
     need = replace(NEED, repo_name="billing")
+    # Another name rules nobody out: a worktree of the same repository has one.
     other = choose(need, [_agent("ann", repo_name="billing-wt2")], Policy(), NOW)
-    assert _codes(other, "ann") == ["other_repo"] and "billing-wt2" in _row(other, "ann").reasons[0].detail
-    assert _codes(choose(need, [_agent("ann")], Policy(), NOW), "ann") == ["repo_unknown"]
+    assert _ids(other) == ["ann"] and _warned(other, "ann") == ["repo_unknown"]
+    assert "billing-wt2" in _row(other, "ann").warnings[0].detail
+    assert _warned(choose(need, [_agent("ann")], Policy(), NOW), "ann") == ["repo_unknown"]
     keyed = replace(need, repo_key="k1")
     pair = [_agent("ann", 5, machine=HERE, repo_name="billing"), _agent("bob", 60, repo_key="k1", repo_name="elsewhere")]
     found = choose(keyed, pair, Policy(), NOW)
@@ -189,10 +191,10 @@ def test_everybody_has_one_row_with_every_reason_that_applies():
     need = replace(NEED, skill="review", repo_name="billing", needs_thread=True)
     found = choose(need, [_agent("ann"), worst], Policy(targets=frozenset({"ann"})), NOW)
     assert found.ranked == () and [row.id for row in found.others] == ["ann", "cal"], "ann: nothing KNOWN rules it out"
-    assert _codes(found, "ann") == ["skills_unknown", "repo_unknown", "thread_unknown"]
-    assert _codes(found, "cal") == ["absent", "not_in_room", "not_allowed", "skills_private", "other_repo", "no_thread",
+    assert _codes(found, "ann") == ["skills_unknown", "thread_unknown"]
+    assert _codes(found, "cal") == ["absent", "not_in_room", "not_allowed", "skills_private", "no_thread",
                                     "busy", "context_full", "quota_exhausted"]
-    assert _warned(found, "cal") == ["account_unknown"]
+    assert _warned(found, "cal") == ["repo_unknown", "account_unknown"]
     details = " ".join(r.detail for r in _row(found, "cal").reasons)
     assert "2 open goals" in details and "94% used; suggest a handoff" in details
 
