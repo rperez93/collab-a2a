@@ -30,7 +30,7 @@ import hashlib
 import json
 import secrets
 import sqlite3
-from typing import Any
+from typing import Any, Callable
 
 from ..orchestration_schema import encode
 from . import goal_parts
@@ -573,7 +573,7 @@ def _kept_back(db: sqlite3.Connection, row: sqlite3.Row) -> bool:
     return bool(_unmet(db, json.loads(row["record"])) or goal_parts.moved(db, row["goal_id"]) or _of_its_parent(db, row["goal_id"]))
 
 
-def waits_for(db: sqlite3.Connection, goal_id: str) -> list[dict[str, str]]:
+def waits_for(db: sqlite3.Connection, goal_id: str, kept: dict[str, Any] | None = None) -> list[dict[str, str]]:
     """What this goal waits for before it is put before its agent; [] when nothing keeps it.
 
     SAID, NOT DONE, HERE: the holder's daemon reads it and types nothing meanwhile. One of an older
@@ -588,7 +588,8 @@ def waits_for(db: sqlite3.Connection, goal_id: str) -> list[dict[str, str]]:
       next one began on its report, and the report was rejected.
 
     A goal that was begun is never held again. Of those not begun, the one given first comes
-    first, and one that waits for a dependency takes nobody's place."""
+    first, and one that waits for a dependency takes nobody's place. `_turns` has the count, and whose goals
+    are held behind whose. `kept`: a list's, as in `place`."""
     row = db.execute("SELECT state, stage, record FROM goals WHERE goal_id=?", (goal_id,)).fetchone()
     if row is None or row["state"] != "active" or row["stage"] in STARTED:
         return []
@@ -599,25 +600,74 @@ def waits_for(db: sqlite3.Connection, goal_id: str) -> list[dict[str, str]]:
     held = _assignment(db, goal_id)
     if held is None or held["state"] != "active":
         return []
-    mine, limit = (held["updated_at"], goal_id), max(_limit(db, "concurrent_goals_per_agent"), 1)
-    before, in_parts = [], goal_parts.split(db)
-    for other in db.execute(
-        "SELECT g.goal_id, g.stage, g.record, a.updated_at FROM goal_assignments a JOIN goals g ON g.goal_id=a.goal_id"
-        " WHERE a.assignee_id=? AND a.state='active' AND g.state='active' AND g.goal_id!=? ORDER BY a.updated_at, g.goal_id",
-            (held["assignee_id"], goal_id)):
-        if other["stage"] in LET_LIE or other["goal_id"] in in_parts:
-            continue                        # nobody works on it: it is stopped, or what is left is with its parts
-        if other["stage"] in STARTED or ((other["updated_at"], other["goal_id"]) < mine
-                                         and not _kept_back(db, other)):
-            before.append(other["goal_id"])
-            if len(before) >= limit:
-                # NO FURTHER: 200 open goals of one holder, listed, were read 200 times each.
-                return [{"goal": one, "why": "holder_busy", "holder": held["assignee_id"]} for one in before]
-    return []
+    return _turns(db, held["assignee_id"], kept)[1].get(goal_id, [])
 
 
 #: Stages in which a holder does not work on a goal it was given: another of its goals is the active one.
 PUT_DOWN = ("blocked", "stopped", "finished_anyway", "uncertain")
+
+
+def _own_party(db: sqlite3.Connection, who: str) -> Callable[[str], bool]:
+    """Is a member of one party with `who`: itself, whoever's machine brought it in, and all that came in so? BY WHAT
+    THE HUB RECORDED of launches, the host's own among them, and never by what anybody says of itself. An agent its
+    person joined by hand is a party of its own, though it sit beside another of the same person's."""
+    from ..parties import party
+    from .launch_invites import host_marks, marks
+    launched = {**host_marks(db), **marks(db)}
+    mine = party(launched, who)
+    return lambda other: party(launched, other) == mine
+
+
+def _turns(db: sqlite3.Connection, who: str, kept: dict[str, Any] | None = None
+           ) -> tuple[list[tuple[str, str]], dict[str, list[dict[str, str]]]]:
+    """(the holder's open goals in order, each with its standing; what each that waits for a place waits for).
+
+    ONE COUNT, for `waits_for` and `place` alike: two would one day hold a goal that the other calls ready.
+
+    THE POLICY'S NUMBER is for everybody together, first come first served. BUT A GOAL SET BY THE HOLDER'S OWN PARTY
+    WAITS ONLY BEHIND OTHERS OF ITS OWN PARTY (review R23-3): three requests that a stranger made, settled and gave to
+    an agent kept that agent's own user waiting until the agent did or dropped them. So such a goal may have ONE place
+    past the number, and one at a time: a second waits behind it. Keeping a place free instead would have made two of
+    the owner's three wherever agents were joined by hand, which to the hub are all strangers."""
+    if kept is not None and who in kept:
+        return kept[who]
+    limit, in_parts, own = max(_limit(db, "concurrent_goals_per_agent"), 1), goal_parts.split(db), None
+    begun, given, held_back, setter = [], [], [], {}
+    for row in db.execute(
+        "SELECT g.goal_id, g.stage, g.record, g.author_id, a.updated_at, (SELECT MIN(b.at) FROM goal_begun b"
+        " WHERE b.goal_id=g.goal_id AND b.generation=a.generation) AS begun_at"
+        " FROM goal_assignments a JOIN goals g ON g.goal_id=a.goal_id"
+            " WHERE a.assignee_id=? AND a.state='active' AND g.state='active' ORDER BY a.updated_at, g.goal_id", (who,)):
+        setter[row["goal_id"]] = row["author_id"]
+        if row["goal_id"] in in_parts:
+            # CUT INTO PARTS, and they are open: nothing of it is its holder's to do, as with one put down.
+            begun.append((row["begun_at"] or row["updated_at"], row["goal_id"], "stopped"))
+        elif row["stage"] in STARTED:
+            begun.append((row["begun_at"] or row["updated_at"], row["goal_id"], row["stage"]))
+        else:
+            (held_back if _kept_back(db, row) else given).append(row)
+    begun.sort()
+    taken, placed, waits = [g for _, g, stage in begun if stage not in LET_LIE], [], {}
+    for row in given:
+        goal_id = row["goal_id"]
+        if len(taken) >= limit:
+            own = own or _own_party(db, who)
+            ours = [g for g in taken if own(setter[g])]
+            # PAST THE NUMBER BY ONE OF THESE already, or as many of them as the number allows: behind those. What
+            # strangers have past it, begun before the number went down, is not held against the party.
+            if not own(setter[goal_id]) or len(ours) >= limit or min(len(taken) - limit, len(ours)) >= 1:
+                behind = (ours if own(setter[goal_id]) else taken)[:limit]
+                waits[goal_id] = [{"goal": one, "why": "holder_busy", "holder": who} for one in behind]
+                held_back.append(row)
+                continue
+        taken.append(goal_id)
+        placed.append(goal_id)
+    held_back.sort(key=lambda r: (r["updated_at"], r["goal_id"]))
+    found = [*((g, "put down" if stage in PUT_DOWN else "ready") for _, g, stage in begun),
+             *((g, "ready") for g in placed), *((r["goal_id"], "held") for r in held_back)], waits
+    if kept is not None:
+        kept[who] = found
+    return found
 
 
 def place(db: sqlite3.Connection, goal_id: str, kept: dict[str, Any] | None = None) -> dict[str, Any] | None:
@@ -640,30 +690,7 @@ def place(db: sqlite3.Connection, goal_id: str, kept: dict[str, Any] | None = No
     held = _assignment(db, goal_id)
     if held is None or held["state"] != "active":
         return None
-    who = held["assignee_id"]
-    order = kept.get(who) if kept is not None else None
-    if order is None:
-        limit = max(_limit(db, "concurrent_goals_per_agent"), 1)
-        begun, given, waiting, in_parts = [], [], [], goal_parts.split(db)
-        for row in db.execute(
-            "SELECT g.goal_id, g.stage, g.record, a.updated_at, (SELECT MIN(b.at) FROM goal_begun b"
-            " WHERE b.goal_id=g.goal_id AND b.generation=a.generation) AS begun_at"
-            " FROM goal_assignments a JOIN goals g ON g.goal_id=a.goal_id"
-                " WHERE a.assignee_id=? AND a.state='active' AND g.state='active' ORDER BY a.updated_at, g.goal_id", (who,)):
-            if row["goal_id"] in in_parts:
-                # CUT INTO PARTS, and they are open: nothing of it is its holder's to do, as with one put down.
-                begun.append((row["begun_at"] or row["updated_at"], row["goal_id"], "stopped"))
-            elif row["stage"] in STARTED:
-                begun.append((row["begun_at"] or row["updated_at"], row["goal_id"], row["stage"]))
-            else:
-                (waiting if _kept_back(db, row) else given).append(row)
-        begun.sort()
-        free = max(limit - sum(1 for _, _, stage in begun if stage not in LET_LIE), 0)
-        late = sorted([*waiting, *given[free:]], key=lambda r: (r["updated_at"], r["goal_id"]))
-        order = [*((g, "put down" if stage in PUT_DOWN else "ready") for _, g, stage in begun),
-                 *((r["goal_id"], "ready") for r in given[:free]), *((r["goal_id"], "held") for r in late)]
-        if kept is not None:
-            kept[who] = order
+    order = _turns(db, held["assignee_id"], kept)[0]
     active = next((g for g, standing in order if standing == "ready"), None)
     for n, (one, standing) in enumerate(order, 1):
         if one == goal_id:
@@ -1173,7 +1200,7 @@ def read(store, goal_id: str, viewer_id: str, *, caught_up: bool = False,
         sent_back = store._db.execute(
             "SELECT times, at FROM goal_sent_back WHERE goal_id=? AND revision=? AND generation=?",
             (goal_id, int(row["revision"]), int(held["generation"]) if held is not None else 0)).fetchone()
-        waits, stands = waits_for(store._db, goal_id), place(store._db, goal_id, orders)
+        waits, stands = waits_for(store._db, goal_id, orders), place(store._db, goal_id, orders)
         part_of, parts = goal_parts.shown(store._db, goal_id)
         free, earlier = unheld(store._db, goal_id), held_before(store._db, goal_id)
         chosen = store._db.execute("SELECT by_id, said, at FROM goal_chosen WHERE goal_id=? AND generation=?",

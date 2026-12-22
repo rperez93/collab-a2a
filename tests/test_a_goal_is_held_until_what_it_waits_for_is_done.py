@@ -9,6 +9,8 @@ from __future__ import annotations
 import json
 from types import SimpleNamespace
 
+import pytest
+
 from collab import goal_cli, intake_cli
 from collab.client import goal_delivery, intake, panels
 from collab.client.hub_client import HubClient, HubError, OpRefused
@@ -220,3 +222,43 @@ def test_a_goal_given_back_is_handed_over_once_more_and_no_more(team, capsys):  
         assert [len(team.lines(who, f"Collab goal {made}")) for who in ("bob", "ann")] == [2, 1]
 
     team.live_with(life, 300)
+
+
+@here_only
+@pytest.mark.parametrize("limit", [3, 1])
+def test_the_goal_of_an_agents_own_user_is_typed_at_once_though_strangers_have_filled_its_places(team, limit):  # noqa: F811
+    """bob's goals have all of hal's places; ann brought hal in. Her first is typed, her second waits behind it, and a
+    stranger's next one waits for a place (review R23-3)."""
+    team.store.set_policy("shared", set_by="test", body={"policy": {
+        **DEFAULT_SESSION_POLICY, "limits": {**DEFAULT_SESSION_POLICY["limits"], "concurrent_goals_per_agent": limit}}})
+    with team.store._lock:
+        team.store._db.execute("INSERT INTO launched_by_host (participant_id, op_id, asked_by, executor_id, at) VALUES (?,?,?,?,1.0)",
+                               (team.people["hal"].id, "op_x", team.people["ann"].id, team.people["ann"].id))
+        team.store._db.commit()
+
+    def give(who, objective):
+        """As `who` asks, settles and gives it: of themselves, as in the review."""
+        made = team.op(who, "intake.create", {"text": objective})["intake_id"]
+        ref, brief = {"id": made, "revision": 1}, {"objective": objective, "acceptance": ["c"]}
+        team.op(who, "intake.claim", {"intake": ref})
+        team.op(who, "intake.ready", {"intake": ref, **brief})
+        return team.op(who, "goal.set", brief, intake=ref, target={"participant": team.people["hal"].id})["goal_id"]
+
+    def typed(goal_id):
+        return len(team.handed("hal", f"Collab goal {goal_id}"))
+
+    def life(daemons):
+        theirs = [give("bob", f"bob {n}") for n in range(limit)]
+        team.until(lambda: all(map(typed, theirs)), "bob's goals before hal", 100)
+        first = give("ann", "ann first")
+        team.until(lambda: typed(first), "ann's first, at once")
+        second, stranger = give("ann", "ann second"), give("bob", "bob again")
+        team.pass_time(daemons, 900, 30)
+        assert (typed(second), typed(stranger)) == (0, 0)
+        report(team, "hal", first)
+        team.until(lambda: typed(second), "ann's second, on the report of her first")
+        team.pass_time(daemons, 600, 30)
+        assert typed(stranger) == 0, "a stranger's took the place that is the party's"
+        assert [typed(g) for g in (*theirs, first, second)] == [1] * (limit + 2)
+
+    team.live_with(life, 400)

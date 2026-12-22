@@ -230,6 +230,62 @@ def test_the_record_says_which_goal_is_the_active_one_and_in_what_order_the_othe
     assert order(b) == [None]
 
 
+def brought_in(goals, who, by, own=False):
+    """`who` came in by a launch that `by`'s machine carried out, as the hub records it."""
+    store, table = goals.team["store"], "launched_by_host" if own else "launched"
+    with store._lock:
+        columns = [c[1] for c in store._db.execute(f"PRAGMA table_info({table})")]
+        values = {"participant_id": goals.team[who]["id"], "op_id": "op_x", "asked_by": goals.team[by]["id"],
+                  "executor_id": goals.team[by]["id"], "machine_id": "m", "at": 1.0}
+        store._db.execute(f"INSERT INTO {table} ({', '.join(columns)}) VALUES ({', '.join('?' * len(columns))})", [values[c] for c in columns])
+        store._db.commit()
+
+
+@pytest.mark.parametrize("limit", [3, 1])
+@pytest.mark.parametrize("own", [False, True], ids=["a guest's agent", "the host's own"])
+@pytest.mark.parametrize("begun", [False, True])
+def test_strangers_goals_never_keep_an_agent_from_its_own_partys_and_one_goes_past_the_number(goals, limit, own, begun):
+    """bob made three requests, settled them and gave them to cal; what cal's own user set then waited (review R23-3)."""
+    goals.policy(concurrent_goals_per_agent=limit)
+    brought_in(goals, "cal", "ann", own)
+    to_cal = {"target": {"participant": goals.team["cal"]["id"]}}
+
+    def give(who):
+        return goals.send(who, "goal.set", {"objective": "x"}, **to_cal)["goal_id"]
+    theirs = [give("bob") for _ in range(limit)]
+    if begun:
+        [goals.begun(g, "cal") for g in theirs]
+    first, second, stranger = give("ann"), give("ann"), give("bob")
+    assert goals.waits(first) == [], "waited for a stranger's"
+    assert goals.waits(second) == [("holder_busy", first)], "a second limit, and behind the wrong goals"
+    assert goals.waits(stranger) == [("holder_busy", g) for g in theirs]
+    # WHAT IS HELD AND WHAT IS CALLED READY are one count.
+    for goal in (*theirs, first, second, stranger):
+        assert (_seen(goals.client, goals.team, goal)["place"]["standing"] == "held") == bool(goals.waits(goal))
+    goals.report(theirs[0], "cal")
+    # ANN'S OWN FILL THE NUMBER where it is one; else her second is now the one past it. Never the stranger's.
+    assert goals.waits(second) == ([("holder_busy", first)] if limit == 1 else []) and goals.waits(stranger) != []
+
+
+def test_a_number_that_went_down_keeps_the_partys_goal_from_nobody(goals):
+    goals.policy(concurrent_goals_per_agent=3)
+    brought_in(goals, "cal", "ann")
+    to_cal = {"target": {"participant": goals.team["cal"]["id"]}}
+    theirs = [goals.send("bob", "goal.set", {"objective": "x"}, **to_cal)["goal_id"] for _ in range(3)]
+    [goals.begun(g, "cal") for g in theirs]
+    goals.policy(concurrent_goals_per_agent=1)
+    ours = [goals.send("ann", "goal.set", {"objective": "x"}, **to_cal)["goal_id"] for _ in range(2)]
+    assert goals.waits(ours[0]) == [] and goals.waits(ours[1]) == [("holder_busy", ours[0])]
+
+
+def test_agents_joined_by_hand_are_strangers_to_each_other_and_share_the_number(goals):
+    """The hub knows a party by its launches alone: here the rule does nothing, and three stay three."""
+    goals.policy(concurrent_goals_per_agent=3)
+    to_cal = {"target": {"participant": goals.team["cal"]["id"]}}
+    theirs = [goals.send(who, "goal.set", {"objective": "x"}, **to_cal)["goal_id"] for who in ("bob", "bob", "bob", "ann")]
+    assert [bool(goals.waits(g)) for g in theirs] == [False, False, False, True]
+
+
 def test_a_goal_that_was_begun_is_never_held_again(goals):
     first, second = goals.set("bob")["goal_id"], goals.set("bob")["goal_id"]
     goals.begun(second)                                     # a daemon that does not ask

@@ -179,7 +179,8 @@ here yet is said at the end.
   same `collab goal set --intake ID` then changes the goal it had become –
   until then the goal stands, and whoever holds it goes on. A goal can wait for
   another (`--after GOAL`), and an agent holds three open goals at
-  most, unless the session's policy says otherwise: the next waits until it
+  most, unless the session's policy says otherwise (and one more where strangers
+  have all three and its own user sets one): the next waits until it
   has reported, released or lost one. An agent whose goal is more than one
   agent's work cuts it into parts, each with a holder and checks of its own
   (`collab goal split`). Nobody else reads the
