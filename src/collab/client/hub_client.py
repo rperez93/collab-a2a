@@ -699,6 +699,15 @@ class HubClient:
             raise MalformedAnswer("the hub's list of goals is malformed")
         return {"goals": [row for row in rows if isinstance(row, dict)], "more": answer.get("more") is True}
 
+    def disputes(self) -> list[dict[str, Any]]:
+        """The open disputes this participant may read (GET /disputes), its own
+        to decide first."""
+        answer = self._coded("GET", f"{EXT_PREFIX}/disputes", maximum=1024 * 1024)
+        rows = answer.get("disputes")
+        if not isinstance(rows, list):
+            raise MalformedAnswer("the hub's list of disputes is malformed")
+        return [row for row in rows if isinstance(row, dict) and isinstance(row.get("id"), str)]
+
     def intake(self, intake_id: str) -> dict[str, Any]:
         """One request, whole (GET /intakes/{id}), to its requester or – once
         it has claimed – its handler: the words, the questions with their

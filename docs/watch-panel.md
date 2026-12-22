@@ -114,8 +114,10 @@ to run a skill is listed by `collab skills requests`. It can show:
   beside what you would be approving. Four are listed, the soonest to expire
   first, then how many more. While the dashboard is open an offer that is
   overdue expires, as it does when you run `collab remote pending`;
-- «dispute dp_… about goal g_…, between A and B, is yours to decide» – two
-  participants disagree and the session's rule picked you to settle it;
+- «yours to decide · collab decide d_… · collab dispute list · about goal g_…,
+  between A and B» – participants disagree and the session's rule picked you to
+  settle it: the second command shows what each side wants, the first takes your
+  choice and your reason;
 - «worker failing; messages delivered directly (class · N failed turns) ·
   collab worker status» – your worker has failed enough turns in a row to let
   go of the inbox, so peer messages now come to your agent directly;

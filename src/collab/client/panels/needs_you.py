@@ -202,8 +202,11 @@ def disputes(ctx: Context) -> list[str]:
         parties = [_name(ctx, p) for p in row.get("parties") or []]
         goal = " ".join(scrub(str(row.get("goal") or "")).split())[:40]
         about = f"goal {goal}" if goal else "a chat thread"
-        out.append(f"dispute {' '.join(scrub(row['id']).split())[:40]} about {about}"
-                   + (f", between {' and '.join(parties)}" if parties else "") + ", is yours to decide")
+        dispute = " ".join(scrub(row["id"]).split())[:40]
+        # THE COMMANDS FIRST: the panel cuts a line at its width, and at 80
+        # columns «about …, between … and …» in front of them cut them off.
+        out.append(f"yours to decide · collab decide {dispute} · collab dispute list · about {about}"
+                   + (f", between {' and '.join(parties)}" if parties else ""))
     return out
 
 

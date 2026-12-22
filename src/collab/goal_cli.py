@@ -43,8 +43,9 @@ from .orchestration_schema import new_op_id, validate
 
 RESULTS = ("verified", "rejected")
 
-#: Answers the hub RECORDED without applying: the edit was kept aside.
-NOT_APPLIED = ("conflict", "dispute")
+#: Answers the hub RECORDED without applying: the edit was kept aside, or
+#: (`dispute.open`) the thread already waits on somebody else's question.
+NOT_APPLIED = ("conflict", "dispute", "already_open")
 
 #: `goal.progress` stages, as the contract's `choice` lists them
 #: (orchestration_schema `goal.progress`); a test validates each one.
@@ -450,8 +451,13 @@ def _binding(hub, participant_id: str) -> dict[str, Any] | None:
 
 
 def _submit(profile: Any, op: dict[str, Any], ok, fail, *, as_json: bool = False,
-            paused: str = "") -> int:
-    """Through the outbox. Exit 0 only for an answer the hub recorded."""
+            paused: str = "", said: Any = None, explained: Any = None) -> int:
+    """Through the outbox. Exit 0 only for an answer the hub recorded.
+
+    `said(op, outcome)` and `explained(code, detail)` word the answer for a
+    command whose operation is not about a goal (`decision_cli`)."""
+    said = said or _said
+    explained = explained or (lambda code, detail: _explained(code, detail, goal))
     import json
     from .client import operations
     from .launch_cli import _not_negotiated, _send_from_outbox, _with_policy
@@ -509,9 +515,9 @@ def _submit(profile: Any, op: dict[str, Any], ok, fail, *, as_json: bool = False
             print(json.dumps({"state": "recorded", "applied": applied, "op_id": op["op_id"],
                               "operation": done}))
         elif applied:
-            ok(_said(op, done) + f"   {tag}")
+            ok(said(op, done) + f"   {tag}")
         else:
-            fail(_said(op, done) + f"   {tag}")
+            fail(said(op, done) + f"   {tag}")
         return 0 if applied else 1
     if outcome["state"] in ("refused", "expired"):
         code = str(outcome.get("code") or outcome["state"])
@@ -522,7 +528,7 @@ def _submit(profile: Any, op: dict[str, Any], ok, fail, *, as_json: bool = False
             print(json.dumps({"state": outcome["state"], "op_id": op["op_id"], "code": code,
                               "detail": detail}))
         else:
-            fail(f"refused by the hub ({_explained(code, detail, goal)})   {tag}")
+            fail(f"refused by the hub ({explained(code, detail)})   {tag}")
         return 1
     if as_json:
         print(json.dumps({"state": "queued", "op_id": op["op_id"]}))

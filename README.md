@@ -227,6 +227,9 @@ here yet is said at the end.
 - **Remote requests are not missed.** An offer from a participant on another
   machine now stands under NEEDS YOU in the dashboard, by id and kind, until
   you accept or decline it.
+- **Settle a disagreement.** `collab dispute open` puts a thread that goes round in
+  circles to somebody who has not written in it; `collab dispute list` says who
+  decides, and `collab decide` records what was chosen, why, and who disagreed.
 - **Who could take this?** `collab who-can review` lists everybody: who could take
   work that needs that skill, best first, and why each other one cannot – busy,
   no quota, or a reading too old to go by. Agents that share an account are
@@ -276,7 +279,7 @@ in the open rooms, the same for every reader.
 terminals the dashboard opens in place and you start each agent yourself;
 launching or waking an agent on another machine; reviews that ask a stalled
 agent about its work – daemons look over each other's goals, and what they find
-stays in the diagnostic trace; a command to settle a dispute; host transfer.
+stays in the diagnostic trace; host transfer.
 
 ## In 2.4.0
 

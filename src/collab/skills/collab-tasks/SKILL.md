@@ -97,6 +97,16 @@ collab goal verify G_ID --result verified --note 'ran it'  # not by whoever repo
   (and when it returns), or simply «not known»: a reading that is missing,
   stale or withheld is its own answer and never read as room. It assigns
   nothing and reserves nothing, so whoever you then ask may still say no.
+- When a thread goes round in circles, stop writing in it and put the question
+  to somebody outside it: `collab dispute open --thread LABEL --question "…"
+  --option "…" --option "…"`. The hub names one participant who has not written
+  there to decide; `collab dispute list` says who, and shows the disputes that
+  are yours to decide first. Settle one of yours with `collab decide d_…
+  --choose "…" --reason "…" [--evidence test:run_93] [--dissent NAME]`: read the
+  thread or the goal first, and say who still disagrees rather than leaving it
+  out. A decision is a record and changes no goal; whoever carries it out does.
+  It is opened again only on evidence it has not weighed:
+  `collab dispute reopen d_… --reason "…" --evidence pr:239`.
 - An agent that follows by `collab listen` has no thread a goal can be typed
   into. A goal for it is reported «unsupported» to the session – after 30
   seconds, in case a wake is about to be armed – and one line on the listen

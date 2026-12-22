@@ -185,9 +185,13 @@ def test_a_dispute_is_asked_of_the_one_who_decides_and_its_words_are_not_kept(wo
         _through(monkeypatch, world.client, world.people[who]["token"])
         _poll(viewer)
         seen[who] = ("\n".join(_panel(viewer, "needs_you")), "\n".join(_panel(viewer, "health")))
+        if who == judge:
+            narrow = "\n".join(_panel(viewer, "needs_you", width=80))
         assert "refunds" not in json.dumps(viewer.dash.disputes) + "".join(seen[who]), who
     needs, health = seen[judge]
-    assert f"dispute {dispute} about a chat thread, between " in needs and "is yours to decide" in needs, needs
+    # The commands that settle it, whole and not cut off at this width: they are copied from the line.
+    assert f"yours to decide · collab decide {dispute} · collab dispute list" in narrow, narrow
+    assert "about a chat thread, between " in needs, needs
     assert "ann" in needs and "bob" in needs and "1 yours to decide" in health
     needs, health = seen["ann"]
     assert "dispute" not in needs and "disputes: 1 you may see" in health and "yours" not in health

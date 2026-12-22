@@ -428,6 +428,8 @@ Only members that read operations count. The hash is `collab.rendezvous.lowest`,
 
 Detecting a stalled debate and summarising it are not the hub's.
 
+**From the command line:** `collab dispute open`, `collab dispute list`, `collab decide` and `collab dispute reopen` send these operations and print the hub's refusal code with what to do next. Evidence is written `KIND:ID`, for example `test:run_93` or `pr:239`.
+
 ### The reasoning budget
 
 A daemon reserves a reasoning turn before it asks a model anything. The hub holds one ledger for all of them, so daemons on several machines can share one provider account's allowance.
