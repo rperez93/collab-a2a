@@ -303,11 +303,11 @@ class HubClient:
         proof = self._ask_host(host_term.known(self.state_dir))
         if proof.fault:
             raise (WrongSession() if proof.fault == "wrong" else
-                   StaleHost(self.state_dir) if proof.fault == "stale" else SessionUnproven())
-        self._term_offered, self._host_named = proof.term, bool(proof.named)
+                   StaleHost(self.state_dir) if proof.fault == "stale" else SessionUnproven(proof.why))
+        self._term_offered, self._host_named = proof.proved, bool(proof.named)
 
     def _accepted(self) -> None:
-        """An authenticated answer came back good: its term may be remembered now."""
+        """An authenticated answer came back good: the term it proved is remembered now."""
         if self._term_offered is not None:
             from . import host_term
             host_term.remember(self.state_dir, self._term_offered, self.base_url)
@@ -329,18 +329,19 @@ class HubClient:
         if not proof.named and proof.silent:
             raise SessionUnproven()
         if proof.named and known is not None:
-            proof.session, proof.known = proof.named, known(proof.named)
+            kept = known(proof.named)
+            proof.session, proof.known = proof.named, kept if getattr(kept, "key", "") else 0
             if proof.fault:
-                raise StaleHost() if proof.fault == "stale" else SessionUnproven()
+                raise StaleHost() if proof.fault == "stale" else SessionUnproven(proof.why)
         return proof.named
 
     def _ask_host(self, known: int = 0) -> Any:
         from ..compatibility import SESSION_ROUTES, HostProof
-        proof = HostProof(self.session, known)
+        proof = HostProof(self.session, known, self.token or "" if self.session else "")
         for path, maximum in SESSION_ROUTES:
             try:
                 status, answer = 200, self._bounded_request(
-                    "GET", f"{EXT_PREFIX}{path}", maximum=maximum,
+                    "GET", f"{EXT_PREFIX}{proof.asked(path)}", maximum=maximum,
                     label="session check", authenticated=False)
             except HubError as exc:
                 status, answer = getattr(exc, "status", 0), None

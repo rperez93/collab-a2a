@@ -1694,6 +1694,17 @@ class Store:
             ).fetchone()
         return _to_participant(row) if row else None
 
+    def token_hashes(self) -> list[str]:
+        """Of everybody who may use this session, read WITHOUT the store's lock,
+        on a connection of its own: `/identity` asks, and must not wait behind a
+        writer's commit. In WAL mode a reader waits for nobody."""
+        from urllib.parse import quote
+        db = sqlite3.connect(f"file:{quote(str(self.path))}?mode=ro", uri=True, timeout=1.0)
+        try:
+            return [row[0] for row in db.execute("SELECT token_hash FROM participants WHERE revoked=0")]
+        finally:
+            db.close()
+
     def participant_for_token(self, token: str) -> Participant | None:
         with self._lock:
             row = self._db.execute(

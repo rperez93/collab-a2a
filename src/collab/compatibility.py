@@ -35,8 +35,9 @@ def header_advertisement(headers) -> dict[str, Any]:
 
 #: Where a host says which session it answers for, asked without credentials,
 #: and the most each answer may weigh. `/identity` is the hub's since M5.5;
-#: `/health` has named the session on every hub since 1.x.
-SESSION_ROUTES = (('/identity', 4 * 1024), ('/health', 256 * 1024))
+#: `/health` has named the session on every hub since 1.x. Its proof is under
+#: 1 KiB; 64 KiB holds the grants of a session handed over 64 times.
+SESSION_ROUTES = (('/identity', 64 * 1024), ('/health', 256 * 1024))
 
 #: Said when neither route gave an answer. Never «another session»: that is not
 #: known either.
@@ -70,6 +71,11 @@ STALE_HOST = ('the saved address is a former host of this session, which has mov
               'for the listener to find the current one')
 
 
+#: Said when a host names this session under a term it does not prove (R7C-16).
+UNPROVEN_HOST = ('a host at the saved address says it holds this session now and does not prove it; '
+                 'no token was sent – if the session was handed over, ask its host for a fresh link')
+
+
 def named_term(answer: Any) -> int | None:
     """The host's term in an answer, or None. Bounded like any number a
     stranger sends; terms go up by one a handoff."""
@@ -89,11 +95,26 @@ class HostProof:
     none is a former one, restarted perhaps on an older build, and was sent
     the bearer (review R7C-3). Where `/identity` did not answer it is not
     known to be that either, only unproven.
+
+    A TERM IS A CLAIM UNTIL PROVED (`collab.succession`, review R7C-16). Ask
+    `self.asked(path)`, which adds the question. `proved` is the term this host
+    PROVED, with its key, and the only one to remember. The fault is
+    `'claimed'` – nothing is sent – for a term above the known one that is not
+    proved, and, once a session has moved, for the known one too. Two cases
+    go on without proof: term 1, which every session starts at and older hubs
+    serve; and a caller with neither a term kept nor a token to be shown, that
+    could not tell.
     """
 
-    def __init__(self, session: str, known: int = 0) -> None:
-        self.session, self.known = session, known
+    def __init__(self, session: str, known: int = 0, token: str = '') -> None:
+        from .succession import Question
+        # A term without its host's key is one that was only ever claimed.
+        self.session, self.known = session, known if getattr(known, 'key', '') else 0
         self.named, self.term, self.silent = '', None, False
+        self.question, self.token, self.said = Question(token), token, {}
+
+    def asked(self, path: str) -> str:
+        return path + self.question.query if path == '/identity' else path
 
     def take(self, status: int, answer: Any) -> bool:
         found = named_session(status, answer)
@@ -101,10 +122,21 @@ class HostProof:
             self.silent = True
             return False
         if found:
-            self.named, self.term = found, named_term(answer)
+            self.named, self.term, self.said = found, named_term(answer), answer
             if self.term is None and 'term' in answer:
                 self.silent = True              # a term nobody can read is not «no term»
         return bool(found)
+
+    @property
+    def proved(self) -> Any:
+        if self.term is None or self.named != self.session or self.term < self.known:
+            return None
+        return self.question.believed(self.said, self.session, self.term, self.known)
+
+    @property
+    def why(self) -> str:
+        """The sentence for a fault that is neither «wrong» nor «stale»."""
+        return UNPROVEN_HOST if self.fault == 'claimed' else SESSION_UNPROVEN
 
     @property
     def fault(self) -> str:
@@ -114,11 +146,15 @@ class HostProof:
             return 'unproven'
         if self.term is None:
             return 'stale' if self.known > 1 else ''
-        return 'stale' if self.term < self.known else ''
+        if self.term < self.known:
+            return 'stale'
+        if self.term > 1 and (self.known or self.token) and self.proved is None:
+            return 'claimed'
+        return ''
 
 
 async def check_host(client, base_url: str, session: str = "", known_term: int = 0,
-                     stale_said: str = STALE_HOST) -> int | None:
+                     stale_said: str = STALE_HOST, *, token: str = "") -> int | None:
     """Bounded public preflight before a daemon exposes its authenticated client.
 
     No bearer is submitted, and redirects cannot silently move the proof to
@@ -134,8 +170,9 @@ async def check_host(client, base_url: str, session: str = "", known_term: int =
     `known_term` is the term remembered for the session (`host_term.known`): a
     host answering under a lower one has been replaced and is refused (H6.1),
     in the words of `stale_said` (`host_term.said`, which names the file).
-    Returns the term the host named, for the caller to `host_term.remember`
-    ONCE THE HOST HAS ACCEPTED ITS TOKEN, or None.
+    Returns the term the host PROVED, with its key, for the caller to hand to
+    `host_term.remember`, or None. `token` never leaves this machine: without
+    it a first contact cannot be proved, and nothing is learnt from one.
     """
     import asyncio
     import json
@@ -168,18 +205,18 @@ async def check_host(client, base_url: str, session: str = "", known_term: int =
             raise RuntimeError(reason)
         if not session:
             return None
-        proof = HostProof(session, known_term)
+        proof = HostProof(session, known_term, token)
         for path, maximum in SESSION_ROUTES:
             try:
-                answer, status = await fetch(path, maximum)
+                answer, status = await fetch(proof.asked(path), maximum)
             except (RuntimeError, httpx.HTTPError):    # too large, compressed, not JSON, no answer
                 answer, status = None, 0
             if proof.take(status, answer):
                 break
         if proof.fault:
             from .client.hub_client import WRONG_SESSION
-            raise RuntimeError({'wrong': WRONG_SESSION, 'stale': stale_said}.get(proof.fault, SESSION_UNPROVEN))
-        return proof.term
+            raise RuntimeError({'wrong': WRONG_SESSION, 'stale': stale_said}.get(proof.fault, proof.why))
+        return proof.proved
     return await asyncio.wait_for(read(), timeout=15)
 
 

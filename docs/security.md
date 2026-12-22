@@ -313,7 +313,10 @@ keep that from becoming «a teammate can run a command on my computer»:
 
 - **One more unauthenticated route.** `GET /ext/collab/v1/identity` answers
   `{session_id, term}` and nothing else, to anybody, at most 60 times a minute
-  per address. The hub asks it of its own public address – with no
+  per address. A member that sends a random number gets proof of whose host it
+  is, too; a stranger that sends one gets an answer of the same shape that
+  proves nothing to it and does not say who is a member (`docs/state-storage.md`,
+  «How a member knows the host»). The hub asks it of its own public address – with no
   credentials, no invite and no redirect followed – to learn whether that
   address still reaches this session. The session id is already in the public
   agent card; the route adds no roster, room or participant. A matching answer

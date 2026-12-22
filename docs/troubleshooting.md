@@ -409,11 +409,17 @@ machine remembers the highest one it was served under. The host at the saved
 address named a lower one, or none, so it was sent nothing.
 
 No command hands a session over yet. If yours never changed hosts, then the
-higher term was heard from a host that was not its hub, and that host has your
-token: collab takes a term from any host that accepted the token. The message
-names when it was heard, from which address, and the file that keeps it,
-`host-term.json`. Delete that file, then join again with a fresh link, which
-gives you a new token.
+higher term was proved by somebody who holds a copy of the session, at this
+machine's first contact with it. The message names when, from which address, and
+the file that keeps it, `host-term.json`. Delete that file, then join again with
+a fresh link, which gives you a new token.
+
+## «Says it holds this session now and does not prove it»
+
+The host at the saved address named a higher term than this machine knows, and
+no chain of grants from the host it knows leads there. Nothing was sent. If the
+session really was handed over, ask its host for a fresh link and join again.
+Otherwise it is not your session's hub.
 
 ## «The host at this address no longer holds the session»
 

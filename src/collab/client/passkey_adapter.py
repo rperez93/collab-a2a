@@ -187,7 +187,7 @@ class ApprovalTransport:
         self._verified_at = None
         try:
             self._term = await check_host(self.client, self.base, self.identity[0],
-                                          host_term.known(getattr(self.profile, "dir", None)))
+                                          host_term.known(getattr(self.profile, "dir", None)), token=self._token or "")
         except RuntimeError:
             # Content-free like every failure here: neither what the host said
             # nor whose session it is belongs in a local page.

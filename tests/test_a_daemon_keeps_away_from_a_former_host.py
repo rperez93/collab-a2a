@@ -16,7 +16,7 @@ import pytest
 
 from collab.client import daemon as d
 from collab.client import host_term, operations
-from test_a_former_host_is_sent_nothing import Host, host  # noqa: F401  (fixture)
+from test_a_former_host_is_sent_nothing import Host, host, proven  # noqa: F401  (fixture)
 from test_a_token_never_reaches_another_sessions_hub import _op, _profile
 from whole_daemon import World, until
 
@@ -45,7 +45,7 @@ def test_a_former_host_gets_no_token_and_the_outbox_keeps_its_operation(tmp_path
     former = host(term=2)                       # it would say 200 to everything
     profile = _profile(tmp_path, former.url)
     profile.participant_id = "p_aaaaaaaaaaaa"
-    host_term.remember(profile.dir, 3)
+    host_term.remember(profile.dir, proven(3))
     box = operations.Outbox(profile.dir)
     box.enqueue(_op("7"))
     assert "live" not in _lives(profile, 8)
@@ -74,7 +74,7 @@ def test_only_a_feed_opened_for_our_token_keeps_the_term(tmp_path, kind, kept):
     from types import SimpleNamespace
     daemon = d.Daemon.__new__(d.Daemon)
     daemon.profile = _profile(tmp_path, "http://127.0.0.1:1")
-    daemon._term_offered = 5
+    daemon._term_offered = proven(5)
     asyncio.run(daemon._remember_term(SimpleNamespace(headers={"content-type": kind})))
     assert host_term.known(daemon.profile.dir) == kept and daemon._term_offered is None
 

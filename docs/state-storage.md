@@ -50,11 +50,13 @@ That cursor used to be kept in `station-forward.json`; it is taken from there
 once, and the field is not read again. The file stays for the briefs and
 reports it still holds.
 
-`host-term.json` keeps the highest term the session's hub has been seen under,
-with the time and the address it was heard from. It is written only after a host
-accepted this participant's token, and never lowered: a host that names a lower
-term, or none once it is above 1, is a former one and is sent nothing. Without
-the file the term is taken as unknown and any host of the session is accepted.
+`host-term.json` keeps the highest term a host of this session has proved, that
+host's public signing key, and the time and address it was heard from. The term
+is never lowered: a host that names a lower one, or none once it is above 1, is
+a former one and is sent nothing. A host that claims a higher one without proof
+is sent nothing either (see [How a member knows the
+host](#how-a-member-knows-the-host)). Without the file, the next host that knows
+this participant's token is taken as the session's.
 
 When enabled, `worker.db` holds that participant's worker configuration, cursor,
 summary, main-agent context and answers, pending decisions, and durable outgoing
@@ -161,13 +163,36 @@ The rule is that a file which is not `active` takes no write. It is held twice:
 
 The row guards itself: a term never goes down, `relinquished` is never left,
 and the row cannot be deleted. `GET /ext/collab/v1/identity` reports the term;
-each participant remembers the highest in its `host-term.json` (above).
+each participant remembers the highest one proved to it in its `host-term.json`.
 A session from before this opens as term 1, `active`, and an older collab that
 opens a newer file is refused nothing while the row says `active`.
 
 Someone with the file and `sqlite3` can drop a trigger. This is a fence
 against collab's own code and against a host that has not noticed it was
 replaced, not against the machine's owner.
+
+### How a member knows the host
+
+The hub has a signing key in `host-signing.json`, beside the database and never
+in it. A member's machine asks for proof with a fresh random number, before its
+token leaves:
+
+- **The first time**, the hub shows that it knows this member's token, without
+  sending it: an HMAC over the number, the session, the term and its public
+  signing key. The member then keeps that term and key.
+- **When the term has gone up**, only a chain of grants is believed. Each grant
+  is signed by the host before and names the key of the host after. The last
+  host also signs the member's number, so a copied chain is worth nothing.
+
+**What this does not stop:**
+
+- **A copy, at a first contact.** Whoever holds a copy of the session has the
+  hashes the first proof is made from. A member who has never met a host could
+  believe them; one who has, cannot be made to.
+- **A relay** that passes the question to the real hub and hands back its
+  answer. Keeping one out is the work of TLS.
+- **Term 1.** Every session starts there, and older hubs prove nothing, so a hub
+  at term 1 is served without proof.
 
 ## Resume a saved session
 

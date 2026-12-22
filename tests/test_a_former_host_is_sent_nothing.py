@@ -10,23 +10,38 @@ received (the stand-in of test_a_token_never_reaches_another_sessions_hub).
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import subprocess
 import sys
+from urllib.parse import parse_qsl
 
 import httpx
 import pytest
 
+from collab import succession
 from collab.client import host_term, light_http, operations
 from collab.client import hub_client as H
 from collab.compatibility import STALE_HOST, HostProof, check_host
 from test_a_token_never_reaches_another_sessions_hub import MINE, OTHER, TOKEN, StandIn, _op, _profile
 
 
-class Host(StandIn):
-    """This session's id, a chosen `/identity` body, and one answer for everything else."""
+#: The session's hosts, one key each. A stand-in proves itself with the first unless told otherwise.
+KEY, NEXT = succession.new_signing_key(), succession.new_signing_key()
 
-    def __init__(self, term=1, answer=(200, {"api_version": 1})):
+
+def proven(term, key=KEY):
+    return succession.Term(term, key[1])
+
+
+class Host(StandIn):
+    """This session's id, a chosen `/identity` body, and one answer for everything else.
+
+    It PROVES itself as a real hub does (`key`), knowing TOKEN's hash (`knows`), unless `key` is None:
+    then it only claims."""
+
+    def __init__(self, term=1, answer=(200, {"api_version": 1}), key=KEY, knows=(TOKEN,), links=()):
+        self.key, self.knows, self.links = key, knows, list(links)
         self.identity_body = {"session_id": MINE, **({} if term is None else {"term": term})}
         self.answer = answer
         super().__init__(identity=MINE, health=MINE)
@@ -35,7 +50,12 @@ class Host(StandIn):
         import socket
         first = conn.recv(65536, socket.MSG_PEEK).split(b"\r\n")[0]
         if b"/identity" in first:
-            status, body = 200, self.identity_body
+            status, body = 200, dict(self.identity_body)
+            query = first.split(b" ")[1].partition(b"?")[2].decode()
+            if self.key and "term" in body:
+                body.update(succession.answer(
+                    dict(parse_qsl(query)), session=body["session_id"], term=body["term"], key=self.key,
+                    token_hashes=[hashlib.sha256(t.encode()).hexdigest() for t in self.knows], links=self.links))
         elif b"/compatibility" in first or b"/health" in first:
             return super()._one(conn)
         else:
@@ -70,7 +90,7 @@ def test_no_reader_sends_a_bearer_to_a_host_of_a_lower_term(tmp_path, host):
     old = host(term=2)
     profile = _profile(tmp_path, old.url)
     profile.participant_id = "p_aaaaaaaaaaaa"
-    host_term.remember(profile.dir, 3)
+    host_term.remember(profile.dir, proven(3))
     with _client(profile) as client, pytest.raises(H.StaleHost, match="former host"):
         client.snapshot()
     outcome = operations.submit(profile, _op("5"))
@@ -95,21 +115,22 @@ def test_no_reader_sends_a_bearer_to_a_host_of_a_lower_term(tmp_path, host):
     assert host_term.known(profile.dir) == 3
 
 
-def test_the_term_is_remembered_once_the_host_has_accepted_the_token(tmp_path, host):
-    """Not from the public answer: anybody can say a term, and a remembered one is never
-    lowered – one stranger claiming 2,000,000,000 would lock this participant out for good."""
-    refusing = host(term=2_000_000_000, answer=(403, {"detail": "no"}))
+def test_a_proved_term_is_remembered_once_the_host_has_accepted_the_token(tmp_path, host):
+    refusing = host(term=2, answer=(403, {"detail": "no"}))
     profile = _profile(tmp_path, refusing.url)
     with _client(profile) as client, pytest.raises(H.HubError):
         client.snapshot()
     assert host_term.known(profile.dir) == 0
-    for read in (lambda: _client(profile).snapshot(),
-                 lambda: light_http.get_json(profile, "/ext/collab/v1/intakes", maximum=4096)):
-        serving = host(term=host_term.known(profile.dir) + 2)
+    for read in (lambda p: _client(p).snapshot(),
+                 lambda p: light_http.get_json(p, "/ext/collab/v1/intakes", maximum=4096)):
+        serving = host(term=2)
         profile.url = serving.url
-        read()
-        assert host_term.known(profile.dir) == serving.identity_body["term"]
-    assert host_term.known(profile.dir) == 4
+        read(profile)
+        known = host_term.known(profile.dir)
+        assert (known, known.key) == (2, KEY[1])
+        (profile.dir / host_term.FILE).unlink()
+
+
 
 
 def test_the_approval_transport_remembers_too(tmp_path, host):
@@ -127,7 +148,7 @@ def test_the_approval_transport_remembers_too(tmp_path, host):
 
 def test_a_hub_that_names_no_term_goes_on_as_before_until_the_session_has_moved():
     def fault(known, *answers):
-        proof = HostProof(MINE, known)
+        proof = HostProof(MINE, proven(known) if known else 0)
         for status, answer in answers:
             if proof.take(status, answer):
                 break
@@ -141,7 +162,8 @@ def test_a_hub_that_names_no_term_goes_on_as_before_until_the_session_has_moved(
     assert fault(3, (200, named)) == "stale" == fault(3, (404, None), (200, named))
     assert fault(3, (404, None), (404, None)) == "stale"
     assert fault(3, (404, None), (503, None)) == "unproven"
-    assert fault(0, (200, {**named, "term": 1})) == "" == fault(3, (200, {**named, "term": 3}))
+    assert fault(0, (200, {**named, "term": 1})) == ""
+    assert fault(3, (200, {**named, "term": 3})) == "claimed"                         # its term, and no proof
     assert fault(3, (200, {**named, "term": 2})) == "stale" and fault(1, (200, other)) == "wrong"
     # /identity over its rate bound: /health proves the session and says nothing of the term.
     assert fault(3, (429, None), (200, named)) == "unproven"
@@ -155,20 +177,21 @@ def test_the_remembered_term_survives_bad_files_and_never_goes_down(tmp_path):
     host_term.remember(tmp_path / "absent", 4)
     assert not (tmp_path / "absent").exists()
     path = tmp_path / host_term.FILE
-    for bad in ("", "{", "[]", '{"term": "9"}', '{"term": -1}', "[" * 5000, '{"term": 9' + " " * 5000 + "}"):
+    for bad in ("", "{", "[]", '{"term": "9"}', '{"term": -1}', "[" * 5000, '{"term": 9' + " " * 5000 + "}",
+                '{"term": 9}', '{"term": 9, "key": "x"}', '{"term": 9, "key": 7}'):   # claimed, never proved
         path.write_text(bad)
         assert host_term.known(tmp_path) == 0, bad[:20]
-    host_term.remember(tmp_path, 5)
-    host_term.remember(tmp_path, 2)
-    host_term.remember(tmp_path, None)
-    assert host_term.known(tmp_path) == 5
+    host_term.remember(tmp_path, proven(5))
+    for less in (proven(2), None, 9, succession.Term(9)):
+        host_term.remember(tmp_path, less)
+    assert host_term.known(tmp_path) == 5 and host_term.known(tmp_path).key == KEY[1]
     assert not list(tmp_path.glob("*.tmp")), "a half-written file was left behind"
 
 
 def test_two_processes_that_remember_at_once_keep_the_higher(tmp_path):
     """Read and replace without a lock, the slower writer puts a lower term back."""
-    code = ("import sys\nfrom collab.client import host_term\n"
-            "for t in range(int(sys.argv[2]), 400, 4): host_term.remember(sys.argv[1], t)\n")
+    code = ("import sys\nfrom collab.client import host_term\nfrom collab.succession import Term\n"
+            f"for t in range(int(sys.argv[2]), 400, 4): host_term.remember(sys.argv[1], Term(t, {KEY[1]!r}))\n")
     running = [subprocess.Popen([sys.executable, "-c", code, str(tmp_path), str(first)]) for first in (1, 2, 3, 4)]
     assert [p.wait(timeout=60) for p in running] == [0, 0, 0, 0]
     assert host_term.known(tmp_path) == 399
@@ -230,7 +253,7 @@ def test_a_host_that_names_no_term_is_sent_nothing_once_the_session_has_moved(tm
     with _client(profile) as client:
         client.snapshot()
     assert len(old.leaked()) == 1 and host_term.known(profile.dir) == 0
-    host_term.remember(profile.dir, 5)
+    host_term.remember(profile.dir, proven(5))
     with _client(profile) as client, pytest.raises(H.StaleHost):
         client.snapshot()
     with pytest.raises(light_http.LightError, match="former host"):
@@ -248,7 +271,7 @@ def test_a_former_host_is_not_given_the_proof_of_a_returning_guest(tmp_path, hos
     former = host(term=term, answer=(401, {"detail": "no"}))
     profile = _profile(tmp_path, former.url)
     profile.save()
-    host_term.remember(profile.dir, 5)
+    host_term.remember(profile.dir, proven(5))
     with pytest.raises(H.HubError, match="nothing was joined.*former host.*host-term.json"):
         onboard.join_session(f"{former.url}/#inv_{'k' * 24}", name="ann", start_daemon=False)
     assert former.leaked() == [] and not any(b"/join " in r for r in former.raw), former.raw
@@ -274,11 +297,34 @@ def test_a_session_id_that_is_a_path_is_never_looked_up(tmp_path, host, monkeypa
     assert asked == [] and liar.leaked() == [], (asked, liar.leaked())
 
 
-def test_a_participant_locked_out_by_a_lie_is_told_where_it_came_from_and_can_undo_it(tmp_path, host):
-    """A host that accepts any token and claims a huge term is believed over the real hub from
-    then on, and nothing said why or what to do (R7C-16). It cannot be prevented until a hub can
-    prove itself; it is said, with the file, and deleting the file is the way back in."""
-    liar, real = host(term=2**31 - 1), host(term=1)
+# Whoever knows the token's hash can prove a FIRST contact: a copy of the session holds it. That one
+# case is the limit, and is the next test's.
+@pytest.mark.parametrize("claim, first_contact", [("no proof", True), ("no proof", False),
+                                                  ("another key", False), ("not the token's hash", True),
+                                                  ("not the token's hash", False)])
+def test_a_host_that_claims_a_term_locks_nobody_out(tmp_path, host, claim, first_contact):
+    """One that accepted any token and claimed a huge term was believed over the real hub from then on,
+    for good (R7C-16). Now it is sent no token, and the real hub is served as before."""
+    made = {"no proof": {"key": None}, "another key": {"key": NEXT},
+            "not the token's hash": {"key": NEXT, "knows": ("another",)}}[claim]
+    liar, real = host(term=2**31 - 1, **made), host(term=1)
+    profile = _profile(tmp_path, real.url)
+    if not first_contact:
+        _client(profile).snapshot()
+    profile.url = liar.url
+    with _client(profile) as client, pytest.raises(H.SessionUnproven, match="does not prove it"):
+        client.snapshot()
+    with pytest.raises(light_http.LightError, match="does not prove it"):
+        light_http.get_json(profile, "/ext/collab/v1/intakes", maximum=4096)
+    assert liar.leaked() == []
+    profile.url = real.url
+    _client(profile).snapshot()
+    assert host_term.known(profile.dir) == 1
+
+
+def test_a_participant_shut_out_is_told_where_the_term_came_from_and_can_undo_it(tmp_path, host):
+    """Somebody with a copy of the session could still prove a first contact."""
+    liar, real = host(term=2**31 - 1, key=NEXT), host(term=1)
     profile = _profile(tmp_path, liar.url)
     with _client(profile) as client:
         client.snapshot()
@@ -298,9 +344,9 @@ def test_a_participant_locked_out_by_a_lie_is_told_where_it_came_from_and_can_un
 
 def test_what_a_host_put_in_the_file_is_printed_clean_and_an_old_file_still_reads(tmp_path):
     path = tmp_path / host_term.FILE
-    path.write_text(json.dumps({"term": 4}))                    # written before it kept an address
-    assert "term 4 from a host, which had accepted" in host_term.said(tmp_path)
-    path.write_text(json.dumps({"term": 4, "at": 1e300, "url": "http://h/\x1b[2J" + "x" * 900}))
+    path.write_text(json.dumps({"term": 4, "key": KEY[1]}))
+    assert "term 4 from a host, which proved it" in host_term.said(tmp_path)
+    path.write_text(json.dumps({"term": 4, "key": KEY[1], "at": 1e300, "url": "http://h/\x1b[2J" + "x" * 900}))
     said = host_term.said(tmp_path)
     assert "\x1b" not in said and len(said) < 900, said
     path.unlink()

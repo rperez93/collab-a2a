@@ -233,8 +233,8 @@ def check(profile: Any, *, timeout: float = 5.0, deadline: float = 15.0) -> int 
     no session proceeds, one that did not answer does not (R6-6). A mismatch
     raises `LightError` with `WRONG_SESSION` and never names the other session;
     a former host of this session, with `host_term.said` (H6.1). Returns the term
-    the host named, if it did."""
-    from ..compatibility import (SESSION_ROUTES, SESSION_UNPROVEN, HostProof, incompatibility)
+    the host proved, if it did."""
+    from ..compatibility import SESSION_ROUTES, HostProof, incompatibility
     from . import host_term
     from .hub_client import WRONG_SESSION
     from ..protocol import EXT_PREFIX
@@ -249,10 +249,10 @@ def check(profile: Any, *, timeout: float = 5.0, deadline: float = 15.0) -> int 
     expected = str(getattr(profile, "session_id", "") or "")
     if not expected:
         return None
-    proof = HostProof(expected, host_term.known(getattr(profile, "dir", None)))
+    proof = HostProof(expected, host_term.known(getattr(profile, "dir", None)), str(getattr(profile, "token", "") or ""))
     for path, maximum in SESSION_ROUTES:
         try:
-            status, answer = 200, _get(profile, f"{EXT_PREFIX}{path}", maximum=maximum, token=None,
+            status, answer = 200, _get(profile, f"{EXT_PREFIX}{proof.asked(path)}", maximum=maximum, token=None,
                                        timeout=timeout, deadline=until - time.monotonic())
         except LightError as exc:
             status, answer = exc.status, None
@@ -261,8 +261,8 @@ def check(profile: Any, *, timeout: float = 5.0, deadline: float = 15.0) -> int 
     if proof.fault == "stale":
         raise LightError(host_term.said(getattr(profile, "dir", None)))
     if proof.fault:
-        raise LightError(WRONG_SESSION if proof.fault == "wrong" else SESSION_UNPROVEN)
-    return proof.term
+        raise LightError(WRONG_SESSION if proof.fault == "wrong" else proof.why)
+    return proof.proved
 
 
 def _get(profile: Any, path: str, *, params: dict[str, Any] | None = None, maximum: int,

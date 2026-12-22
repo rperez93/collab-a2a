@@ -205,7 +205,7 @@ All of these require `Authorization: Bearer <participant token>` except
 | `DELETE` | `/ext/collab/v1/files/{id}` | withdraw (sender or host) |
 | `POST` | `/ext/collab/v1/revoke` | remove a participant (**host only**) |
 | `GET` | `/ext/collab/v1/health` | liveness; no auth |
-| `GET` | `/ext/collab/v1/identity` | `{session_id, term}` and nothing else, no auth, 60 a minute per address: what the hub's route probe (`server/route_probe.py`) asks of its own public address, with no credentials and no redirects followed, to tell «verified» from «wrong session at address» |
+| `GET` | `/ext/collab/v1/identity` | `{session_id, term}` and nothing else, no auth, 60 a minute per address. With `?nonce=` (32 hex digits) also `key`, `signature` and `links`, by which a member believes a new host, and with `&who=` also `first`, the proof of a first contact (`docs/state-storage.md`, «How a member knows the host»). Without them it is what the hub's route probe (`server/route_probe.py`) asks of its own public address, with no credentials and no redirects followed, to tell «verified» from «wrong session at address» |
 
 Finite `/participants` and `/snapshot` JSON responses negotiate gzip above
 1 KiB and up to 2 MiB; SSE and file streams remain unbuffered. Both responses
@@ -267,6 +267,7 @@ an error, anything but a 404 or an object without the field – gets no bearer
 either. One that shows it is older, by a 404 or an answer naming no session, is
 used as before, until the client has been served under a term above 1: from then
 on a host naming a lower term, or none, is a former one and gets nothing. A
+host that names a higher term must prove it, or it gets no bearer either. A
 client asks again before it takes any refusal of an operation as final.
 
 The host checks compatibility before spending an invite or creating/rebinding

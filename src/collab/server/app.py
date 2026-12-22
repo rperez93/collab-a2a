@@ -2169,7 +2169,11 @@ def create_app(
         the connected roster and the log's length; this carries the session
         id — which the public agent card already names — and the host's term.
         No token is read, so none is asked for. Rate-bounded per address like
-        /join: a probe asks once a minute, a scanner may not ask forever."""
+        /join: a probe asks once a minute, a scanner may not ask forever.
+
+        TO A MEMBER THAT SENDS A NONCE it also proves whose host this is
+        (`collab.succession`): its signing key, that key's signature and, for a
+        first contact, an HMAC only a hub knowing the member's token can make."""
         client = request.client.host if request.client else "unknown"
         if not identity_limiter.allow(client):
             raise HTTPException(status_code=429, detail="too many identity checks, slow down")
@@ -2181,7 +2185,21 @@ def create_app(
         # 2.7 s behind a slow fsync, measured by the budget suite. A term only
         # moves through `Store.move_authority`, in this process, which updates
         # the kept value in the same step.
-        return {"session_id": session_id, "term": store.term}
+        said = {"session_id": session_id, "term": store.term}
+        if "nonce" in request.query_params:
+            try:
+                said.update(await asyncio.to_thread(_proof, dict(request.query_params), said["term"]))
+            except (OSError, sqlite3.Error) as exc:
+                # Without its key, or its members, a hub proves nothing and
+                # says so in the log. It still answers which session this is.
+                logger.warning("this hub could not prove itself to a member: %s", exc)
+        return said
+
+    def _proof(asked: dict[str, str], term: int) -> dict[str, Any]:
+        from .. import succession
+        return succession.answer(asked, session=session_id, term=term,
+                                 key=succession.host_key(Path(store.path).parent),
+                                 token_hashes=store.token_hashes() if "who" in asked else ())
 
     from .route_probe import Watcher
     app.state.route_check = Watcher()
