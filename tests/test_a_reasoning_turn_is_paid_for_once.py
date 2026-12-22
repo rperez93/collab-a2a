@@ -299,6 +299,11 @@ def test_two_machines_race_for_the_last_turn_and_one_asks(world):
     import threading
     world.turns(1)
     world.on = Settings(on=True, account="shared")
+    # A label is shared within one party: bob is an agent that ann's machine brought in.
+    ann, bob = (world.store.resolve_name(n) for n in ("ann", "bob"))
+    with world.store._lock:
+        world.store._db.execute("INSERT INTO launched VALUES (?,'op_1',?,?,'m',0)", (bob, ann, ann))
+        world.store._db.commit()
     reasoners, found = {n: fake(R.answer()) for n in ("ann", "bob")}, {}
     runners = {n: world.runner(reasoners[n], who=n) for n in reasoners}
     start = threading.Barrier(2)

@@ -465,7 +465,7 @@ An operation about a private room's task, or about a dispute over a thread in on
 
 ### The reasoning budget
 
-A daemon reserves a reasoning turn before it asks a model anything. The hub holds one ledger for all of them, so daemons on several machines can share one provider account's allowance.
+A daemon reserves a reasoning turn before it asks a model anything. The hub holds one ledger for all of them, so the agents of one member can share one provider account's allowance, on whichever machines they run.
 
 - **`budget.reserve`** with `{request_id, reason, input_tokens, output_tokens, account?}` asks for one turn, at most 8,000 input and 1,000 output tokens. It is answered `reserved` with `start_by`, ten minutes on: a turn not started by then is reserved again. Or it is refused `budget_exhausted`, naming the limit reached, with `retry_after`.
 - **`budget.settle`** with `{request_id, input_tokens?, output_tokens?}` says what the turn used, once. A figure left out is charged as reserved: unknown usage is never free. More than was reserved is charged as used.
@@ -473,13 +473,13 @@ A daemon reserves a reasoning turn before it asks a model anything. The hub hold
 
 **The limits** cover the last hour, counted from each reservation: the session policy's `reasoning_turns_per_hour` (12 by default), 96,000 input tokens and 12,000 output tokens. The first one reached applies. Each holds for the account and also for the participant asking. A reservation nobody settles counts in full until its hour ends.
 
-**`account`** is a label its owner sets, the same on every machine that shares the subscription. It is never derived from a provider's account id. Without it a participant is an account of its own.
+**`account`** is a label its owner sets, the same for all agents that share the subscription. It is never derived from a provider's account id. Without it a participant is an account of its own. **It is shared within one party only:** a member and the agents its machine brought in, the host's own among them. Anybody can write any label, so one that somebody else uses buys no part of that one's allowance and shows nothing of it. Agents of one person that joined by themselves, on two machines or on one, are two parties to the hub, and so two allowances.
 
 `GET /ext/collab/v1/budget?account=` gives the reader the figures of the account it names, or its own, and of itself: usage this hour, how many turns were charged as reserved because their usage was unknown, the limits, and its open reservations. A daemon that restarts settles from that list the turns it can no longer account for.
 
 Only a new reasoning turn asks for a reservation. Messages, delivery, cancellation, recovery and checks that use no model continue with the budget spent. Worker turns are not counted here.
 
-The hub never sees the call to the provider. It cannot stop a daemon that does not ask, or one that uses another owner's label. It keeps at most 10,000 reservations; past that a new one is refused `reservations_full`.
+The hub never sees the call to the provider. It cannot stop a daemon that does not ask. It keeps at most 10,000 reservations; past that a new one is refused `reservations_full`.
 
 ### Reporting from the command line
 
@@ -526,7 +526,7 @@ The choice is routing only. The executing station reads its owner's setting agai
 
 A member brought in so has `launched: {op, by, on, party, asked}` on its roster row, written by the hub: the launch, who asked, whose machine carried it out, the member its party is named by, and everybody it was asked for by. Members of one party, and an agent and whoever asked for it, are not independent where a check needs somebody else (`not_independent`); whoever asked for an agent may still check that agent's work. In single-orchestrator mode the orchestrator still reviews everybody, its own party included; it may not verify their work.
 
-An agent that the host's own machine started has `launched: {op, by, on, host: true}`, without `party` and `asked`: no rule refuses it anything. The hub writes it when the launch is reported `joined` by the host, or by an agent marked so. A `goal.verify` or a task's verification inside the host's own party is accepted, and its answer, its event and the goal carry `same_machine: true`.
+An agent that the host's own machine started has `launched: {op, by, on, host: true, counted_with}`, without `party` and `asked`: no rule refuses it anything. `counted_with` is the member it is counted with, for a shared account and for the order of `collab who-can`. The hub writes it when the launch is reported `joined` by the host, or by an agent marked so. A `goal.verify` or a task's verification inside the host's own party is accepted, and its answer, its event and the goal carry `same_machine: true`.
 
 **The brief** is not carried out with the launch. The executor drops it, and the issuer's own daemon sends it to the new participant once the executor has reported `joined`. A `joined` with the detail `already running` started nobody, and gets no brief.
 
@@ -562,9 +562,10 @@ What a participant says about itself at join, resume and reconnect, at most
 ```
 
 `account` is a label the participant's owner chose for the provider account its
-agents use. Participants that publish the same label share one reasoning
-allowance and one quota and are counted once; a document without it says
-nothing about the account. It is never derived from the provider's own account
+agents use. Participants of one party that publish the same label share one
+reasoning allowance and one quota and are counted once; another party's label is
+its own word and speaks for nobody else. A document without it says nothing about
+the account. It is never derived from the provider's own account
 id.
 
 On `GET /ext/collab/v1/capabilities` each participant's row also carries `present`: whether the hub counts it as here, by the one rule that chooses reviewers and tie-breakers. It is not `connected`, which turns false the moment a feed drops. A daemon that computes a reviewer uses `present`.

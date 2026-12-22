@@ -28,14 +28,19 @@ guess an e-mail address from its hash. Without one a participant is an account
 of its own. The two are kept in separate names (`_account`), so a label
 spelled like somebody's id is not that somebody.
 
+A LABEL SPEAKS FOR ONE PARTY: a member and the agents its machine brought in,
+the host's own among them. Anybody can write any label, and shared by all who
+wrote the same one, a guest that named another member's account used up that
+member's hour. So two machines of ONE person, whose agents joined by themselves,
+are two allowances: the hub cannot tell them from that guest.
+
 ONLY A NEW REASONING TURN EVER ASKS THIS. Messages, delivery, cancellation,
 recovery and the checks that cost no tokens do not, so a spent budget loses
 nothing and stops nothing else. Worker turns are not here either: participant
 metrics report those.
 
 WHAT IT CANNOT DO. The hub never sees the provider call. It holds honest
-daemons to one allowance; one that does not ask is not stopped, and one that
-names somebody else's label spends that allowance.
+daemons to one allowance, and one that does not ask is not stopped.
 """
 
 from __future__ import annotations
@@ -95,8 +100,13 @@ _CHARGED = ("CASE WHEN state='released' THEN 0 ELSE 1 END",
 _NAMES = ("turns", "input_tokens", "output_tokens")
 
 
-def _account(label: str | None, holder_id: str) -> str:
-    return f"label:{label}" if label else f"participant:{holder_id}"
+def _account(db: sqlite3.Connection, label: str | None, holder_id: str) -> str:
+    """The name one allowance is kept under: a label within its holder's party, else the participant itself."""
+    if not label:
+        return f"participant:{holder_id}"
+    from ..parties import party
+    from .launch_invites import host_marks, marks
+    return f"label:{party({**host_marks(db), **marks(db)}, holder_id)}:{label}"
 
 
 def limits(policy_doc: dict[str, Any]) -> tuple[int, int, int]:
@@ -131,7 +141,7 @@ def _reserve(db: sqlite3.Connection, body: dict[str, Any], holder: str, now: flo
              allowed: tuple[int, int, int]) -> dict[str, Any]:
     from .operations import Refused
     db.execute("DELETE FROM turn_reservations WHERE at <= ?", (now - WINDOW_SECONDS,))
-    request_id, account = body["request_id"], _account(body.get("account"), holder)
+    request_id, account = body["request_id"], _account(db, body.get("account"), holder)
     wanted = (1, int(body["input_tokens"]), int(body["output_tokens"]))
     held = db.execute("SELECT * FROM turn_reservations WHERE holder_id=? AND request_id=?",
                       (holder, request_id)).fetchone()
@@ -194,10 +204,9 @@ def apply(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float
 
 def read(store, viewer_id: str, label: str | None, policy_doc: dict[str, Any]) -> dict[str, Any]:
     """What one account and this participant have used this hour, and the
-    reader's open reservations. The account is the one it NAMES, or its own:
-    labels are their owners' words, and the list of them is not shown."""
+    reader's open reservations. The account is the one it NAMES, within its own
+    party, or its own: what another party used under that name is not shown."""
     now, allowed = time.time(), dict(zip(_NAMES, limits(policy_doc)))
-    account = _account(label, viewer_id)
 
     def figures(column: str, value: str) -> dict[str, Any]:
         rows = _spent(store._db, column, value, now)
@@ -208,6 +217,7 @@ def read(store, viewer_id: str, label: str | None, policy_doc: dict[str, Any]) -
         return {**{name: sum(r[n] for r in rows) for n, name in enumerate(_NAMES, start=1)},
                 "charged_as_reserved": unknown}
     with store._lock:
+        account = _account(store._db, label, viewer_id)
         return {"window_seconds": WINDOW_SECONDS, "limits": allowed,
                 "account": figures("account", account),
                 "participant": figures("holder_id", viewer_id),

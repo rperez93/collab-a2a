@@ -53,6 +53,13 @@ class World:
         assert r.status_code == 200, r.text
         return r.json()["budget"]
 
+    def one_party(self):
+        """bob is an agent that ann's machine brought in."""
+        with self.store._lock:
+            self.store._db.execute("INSERT INTO launched VALUES (?,'op_1',?,?,'m_ann',0)", (
+                self.people["bob"]["id"], self.people["ann"]["id"], self.people["ann"]["id"]))
+            self.store._db.commit()
+
     def later(self, seconds):
         with self.store._lock:
             self.store._db.execute("UPDATE turn_reservations SET at = at - ?", (seconds,))
@@ -83,7 +90,38 @@ def _refused(response, status, code):
     return response.json()["detail"]
 
 
+def test_nobody_spends_the_hour_of_an_account_by_naming_it(world):
+    """The label is any member's to write: bob named ann's, and her daemon had no turn left for an hour. Nor does he
+    read by it what she has used."""
+    _turns(world, 3)
+    for n in range(3):
+        _ok(world.reserve("bob", f"rq_{n}", account="anns-max"))
+    assert _ok(world.reserve("ann", "rq_a", account="anns-max"))["result"] == "reserved"
+    assert world.seen("ann", "anns-max")["account"]["turns"] == 1 and world.seen("bob", "anns-max")["account"]["turns"] == 3
+    _refused(world.reserve("bob", "rq_9", account="anns-max"), 409, "budget_exhausted")
+
+
+@pytest.mark.parametrize("host", [False, True])
+def test_the_agents_one_member_brought_in_share_its_accounts_hour(world, host):
+    """And the host's own agents share the host's, though nothing else of a party's rules is applied to them."""
+    _turns(world, 2)
+    ann, bob = (world.people[n]["id"] for n in ("ann", "bob"))
+    if host:
+        with world.store._lock:
+            world.store._db.execute("UPDATE participants SET is_host=(id=?)", (ann,))
+            world.store._db.execute("INSERT INTO launched_by_host VALUES (?,'op_1',?,?,0)", (bob, ann, ann))
+            world.store._db.commit()
+    else:
+        world.one_party()
+    _ok(world.reserve("ann", "rq_1"))
+    _ok(world.reserve("bob", "rq_2"))
+    said = _refused(world.reserve("bob", "rq_3"), 409, "budget_exhausted")
+    assert "this account has used 2 of 2" in said["detail"]
+    assert world.seen("ann", "team-max")["account"] == world.seen("bob", "team-max")["account"]
+
+
 def test_two_machines_share_one_accounts_hour(world):
+    world.one_party()
     _turns(world, 3)
     for n, who in enumerate(("ann", "bob", "ann")):
         granted = _ok(world.reserve(who, f"rq_{n}"))
@@ -97,6 +135,7 @@ def test_two_machines_share_one_accounts_hour(world):
 
 def test_two_reserves_racing_for_the_last_turn_get_one_yes(world):
     """Checked first and written after, both would have read «one left»."""
+    world.one_party()
     _turns(world, 6)
     for n in range(5):
         _ok(world.reserve("ann", f"rq_{n}"))
@@ -116,6 +155,7 @@ def test_two_reserves_racing_for_the_last_turn_get_one_yes(world):
 
 @pytest.mark.parametrize("tokens, name", [((8000, 1), "input_tokens"), ((1, 1000), "output_tokens")])
 def test_the_first_limit_reached_applies(world, tokens, name):
+    world.one_party()
     _turns(world, 100)
     for n in range(12):
         _ok(world.reserve("ann" if n % 2 else "bob", f"rq_{n}", tokens=tokens))
@@ -142,6 +182,7 @@ def test_without_a_label_a_participant_is_its_own_account(world):
 
 
 def test_a_settled_turn_is_charged_what_it_used_and_unknown_is_never_free(world):
+    world.one_party()
     for n in range(4):
         _ok(world.reserve("ann", f"rq_{n}", tokens=(8000, 1000)))
     assert _ok(world.send("ann", "budget.settle", request_id="rq_0", input_tokens=900,
@@ -239,7 +280,7 @@ def test_the_ledger_costs_what_its_cap_was_set_against(tmp_path):
     before = pages()
     db.executemany("INSERT INTO turn_reservations VALUES (?,?,?,'review.finding','settled',8000,1000,"
                    "900,40,?)", [(f"p_{n % 8:012x}", f"rq_{n:016x}",
-                                  "label:team-max" if n < 1440 else f"label:other-{n % 40}",
+                                  "label:p_new:team-max" if n < 1440 else f"label:other-{n % 40}",
                                   now - n / 4) for n in range(budget.MAX_RESERVATIONS - 1)])
     size = (pages() - before) * db.execute("PRAGMA page_size").fetchone()[0]
     doc = {"limits": {"reasoning_turns_per_hour": 1440 * 8}}

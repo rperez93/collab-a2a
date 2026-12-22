@@ -53,6 +53,10 @@ def test_each_is_marked_with_whose_machine_started_it(team):
     assert {n: (m["by"], m["on"], m["host"]) for n, m in marks.items()} == {
         "a": (ids["host"], ids["host"], True), "b": (ids["host"], ids["host"], True), "c": (ids["a"], ids["a"], True)}
     assert not any("party" in m or "asked" in m for m in marks.values()), "what the refusing rules read"
+    assert {m["counted_with"] for m in marks.values()} == {ids["host"]}, "and whose they are where parties are counted"
+    from collab.client.who_can import candidates
+    roster = [{"id": p, "launched": marks.get(n)} for n, p in ids.items()]
+    assert {c.id: c.party for c in candidates(roster, [], [], [])} == {p: ids["host"] if n in marks else "" for n, p in ids.items()}
 
 
 @pytest.mark.parametrize("case, extra", [("already here", {"before": True}), ("already running", {"detail": ALREADY_RUNNING}),

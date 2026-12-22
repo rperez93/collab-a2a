@@ -307,9 +307,18 @@ def note_own(db: sqlite3.Connection, op: dict[str, Any], reporter: str, now: flo
 
 
 def host_marks(db: sqlite3.Connection) -> dict[str, dict[str, Any]]:
-    """As `marks`, of the host's own. WITHOUT `party` and `asked`, which are what the rules that refuse go by."""
-    return {r["participant_id"]: {"op": r["op_id"], "by": r["asked_by"], "on": r["executor_id"], "host": True}
-            for r in db.execute("SELECT * FROM launched_by_host")}
+    """As `marks`, of the host's own. WITHOUT `party` and `asked`, which are what the rules that refuse go by.
+
+    `counted_with`: the member whose agents they are, for whoever COUNTS by party and refuses nothing (an account's
+    allowance, who is named first). Under its own name, because a client that finds a `party` refuses by it, one of an
+    earlier build too, and then nobody in the commonest session could verify anything (`note_own`)."""
+    from ..parties import party
+    out = {r["participant_id"]: {"op": r["op_id"], "by": r["asked_by"], "on": r["executor_id"], "host": True}
+           for r in db.execute("SELECT * FROM launched_by_host")}
+    everybody = {**out, **{one: {"on": on} for one, on in db.execute("SELECT participant_id, executor_id FROM launched")}}
+    for one in out:
+        out[one]["counted_with"] = party(everybody, one)
+    return out
 
 
 def change_hands(db: sqlite3.Connection, host: str) -> int:

@@ -109,7 +109,8 @@ def candidates(roster: Any, capabilities: Any, skills: Any, goals: Iterable[Mapp
             context_pct=stats.get("context_pct"), context_at=_stamp(stats.get("context_observed_at")),
             quotas=windows, account=_text(doc.get("account")),
             quota_scope=_text(stats.get("quota_scope")) or "unknown", automatic=doc.get("assign") != "off",
-            party=_text(_dict(person.get("launched")).get("party")), ours=pid in ours))
+            # COUNTED ONLY, so the host's own agents too, whose party the hub names apart since nothing is refused them.
+            party=_text((mark := _dict(person.get("launched"))).get("party")) or _text(mark.get("counted_with")), ours=pid in ours))
     return out
 
 
