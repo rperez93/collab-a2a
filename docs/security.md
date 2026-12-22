@@ -304,7 +304,13 @@ keep that from becoming «a teammate can run a command on my computer»:
   starts anything. A setting with no such record starts nothing,
   nor does one put back after `off`, nor one when the hub does not answer. A
   record with no setting on your machine starts nothing either, so no host can
-  open it for you. **What the host can still do** once you have opened it: the
+  open it for you. **Whose a machine is:** its id is only what a member says of
+  itself, and everybody can read it, so it belongs to the first member whose key
+  opened it, also while that member has it off, until that member is removed. A
+  second one is refused and the session is told; the first claim is announced
+  too, with who else reports the same machine, because if somebody claims yours
+  before you do, that notice is how you learn of it: have the host remove them.
+  **What the host can still do** once you have opened it: the
   host holds these records and routes the launches. Under `allow` it can start
   your configured agents, within your own limits, in any member's name. Under
   `ask` nothing starts without your approval of that one request, but the name

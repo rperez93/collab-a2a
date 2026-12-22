@@ -97,10 +97,18 @@ def test_no_open_station_and_a_stale_one_are_no_executor(client, world):
     assert r.status_code == 409 and _code(r) == "no_executor", "stale capabilities vouch for nothing"
 
 
-def test_two_open_stations_on_one_machine_are_refused_not_guessed(client, world):
+def test_of_two_open_stations_on_one_machine_the_first_key_that_claimed_it_carries_out(client, world):
+    """It was refused as ambiguous, so whoever named that machine as its own closed it to everybody (R14-2)."""
+    store = world["store"]
+    with store._lock:
+        store._db.execute("INSERT INTO machine_owners VALUES ('m_there',?,1)", (world["sam"]["id"],))
+        store._db.commit()
     _station(client, world["bea"])
     r = _post(client, world["ann"]["token"], _launch())
-    assert r.status_code == 409 and _code(r) == "ambiguous_executor"
+    assert r.status_code == 200 and r.json()["operation"]["executor"] == world["sam"]["id"]
+    _station(client, world["sam"], value=None)
+    r = _post(client, world["ann"]["token"], _launch())
+    assert r.status_code == 409 and _code(r) == "no_executor", "off for its owner is not open for another"
 
 
 def test_a_launch_names_no_participant(client, world):

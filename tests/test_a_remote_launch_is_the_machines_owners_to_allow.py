@@ -402,13 +402,49 @@ def test_off_ends_the_hubs_record_at_once_and_needs_no_key(world):
         assert client.remote_launch() == {"participant": world.people["cal"].id, "machine": "", "mode": "off", "approved": {}}
 
 
-def test_one_participant_of_the_machine_publishes_it(world, tmp_path, monkeypatch):
-    other = world.member("dee", tmp_path / "dee", machine_id=peers.machine_id())
-    for name, who in (("cal", world.profile), ("dee", other)):
-        _key(world, monkeypatch, name)
-        assert _run("allow", who) == 0
-    assert (remote.published(world.profile), remote.published(other)) == ("", "allow")
-    assert "station" not in capabilities.build(world.profile) and capabilities.build(other)["station"] == {"remote_launch": "allow"}
+def _system(world):
+    with world.store._lock:
+        rows = world.store._db.execute("SELECT payload FROM events WHERE kind='system' ORDER BY seq").fetchall()
+    return [e for e in (json.loads(r[0]) for r in rows) if "machine" in str((e.get("body") or {}).get("event"))]
+
+
+def test_a_machine_belongs_to_the_first_key_that_claimed_it(world, tmp_path, monkeypatch, capsys):
+    """Its id is on the roster for all to read: dee said it was dee's, opened it with a key of its own, and took the
+    launches meant for cal, or closed the machine to everybody by being the second (R14-2)."""
+    dee = world.member("dee", tmp_path / "dee", machine_id=peers.machine_id())
+    _key(world, monkeypatch, "cal")
+    assert _run("allow", world.profile) == 0
+    first, = _system(world)
+    assert first["text"].startswith("cal's enrolled key now stands for machine-") and "dee report the same machine" in first["text"]
+    assert peers.machine_id() not in json.dumps(first)
+    hello = _key(world, monkeypatch, "dee")
+    for _ in range(3):
+        assert _run("allow", dee) == 1
+    assert hello.windows == [], "refused before anything is approved"
+    assert "opened first with cal's enrolled key" in "".join(capsys.readouterr())
+    told = _system(world)[1:]
+    assert [e["body"]["event"] for e in told] == ["machine-claim-refused"], "once, however often it tries"
+    assert told[0]["text"].startswith("dee tried to open machine-")
+    assert remote.published(dee) == "" and "station" not in capabilities.build(dee)
+    assert remote.published(world.profile) == "allow", "and what cal set is as it was"
+    assert _run("off", world.profile) == 0 and _run("allow", dee) == 1, "off is not given up"
+    world.store.revoke(world.people["cal"].id)
+    assert _run("allow", dee) == 0 and remote.published(dee) == "allow", "whoever was removed owns nothing"
+
+
+def test_a_claim_that_overtook_the_window_is_refused_at_the_record(world, monkeypatch):
+    """Both had their approval in hand; the second to be written finds the machine taken."""
+    from collab.server import remote_launch_grants as grants
+    from collab.server.operations import Refused
+    wanted = {"machine": peers.machine_id(), "mode": "allow"}
+    with world.store._lock:
+        db = world.store._db
+        grants._write(db, world.people["cal"].id, wanted, "ar_1", time.time())
+        with pytest.raises(Refused) as refused:
+            grants._write(db, world.people["ann"].id, wanted, "ar_2", time.time())
+        assert grants.owner_of(db, wanted["machine"]) == world.people["cal"].id
+        db.commit()
+    assert refused.value.detail["code"] == "machine_claimed"
 
 
 def test_what_was_approved_ends_with_the_setting(world):

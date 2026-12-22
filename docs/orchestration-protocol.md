@@ -505,8 +505,9 @@ A `launch.request` aimed at another machine names that machine (`target.machine`
 - not revoked;
 - fresh: its feed is open, or it re-sent its capabilities within 15 minutes;
 - carrying `station: {"remote_launch": "ask" | "allow"}` in its capability document. The daemon that runs the machine's station publishes that only once the machine's owner has turned remote launches on; a missing field means deny.
+- the one whose enrolled key was the first to claim that machine's id. An id is what each member says of itself, so another that names the same one is refused when it tries to open it (`machine_claimed`, and the session is told), and is not chosen.
 
-If nobody qualifies, the request is refused `no_executor`. If two qualify, it is refused `ambiguous_executor`: the hub never guesses. The executor is recorded on the request's ledger row and in its outcome (`executor`), so every reader sees who was picked.
+If nobody qualifies, the request is refused `no_executor`. The executor is recorded on the request's ledger row and in its outcome (`executor`), so every reader sees who was picked.
 
 The choice is routing only. The executing station reads its owner's setting again at the moment of starting, then its own policy and limits, and reports a refusal as `needs_local_action` or `unavailable`. The setting is one for the machine, off by default, and opened with the owner's enrolled key: the hub records that approval (`/ext/collab/v1/remote-launch`), and the station asks for the record before each start and takes no record, another one or no answer as off; with `ask`, each request waits for that person's yes and ends `needs_local_action` if none comes in its lifetime.
 

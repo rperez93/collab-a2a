@@ -9,6 +9,13 @@ write to. The station believes its own file only as far as this record goes (`cl
 NEITHER IS ENOUGH ALONE, and that is the point: a file with no record here is off, so a program that writes one
 opens nothing; and a record here with no file there is off, so a host that would open a member's machine cannot.
 
+WHOSE A MACHINE IS (review R14-2). A machine's id is what a member says of itself, and every member can read it
+on the roster: somebody else named it as its own, opened it with a key of its own, and took the launches meant for
+it, or closed it to everybody by being the second. So an id belongs to THE FIRST ENROLLED KEY THAT CLAIMED IT, also
+while its owner has it off, until that participant is removed. A second claimant is refused, and the session is told.
+A key says nothing of a machine it is not on; what this stops is taking one that is somebody's. The first claim is
+told to the session as well, with who else reports that machine, because the first to claim could be the wrong one.
+
 ONE GRANT A PARTICIPANT, for one machine and one mode; a new one replaces it, and ending it needs no gesture.
 In mode `ask`, each request is a yes of its own, bound to its id and to the digest of what the machine will start.
 """
@@ -29,6 +36,11 @@ CREATE TABLE IF NOT EXISTS remote_launch_grants (
     machine_id     TEXT NOT NULL,
     mode           TEXT NOT NULL,
     request_id     TEXT NOT NULL,
+    at             REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS machine_owners (
+    machine_id     TEXT PRIMARY KEY,
+    participant_id TEXT NOT NULL,
     at             REAL NOT NULL
 );
 CREATE TABLE IF NOT EXISTS remote_launch_yes (
@@ -80,6 +92,7 @@ def _wanted(db: sqlite3.Connection, raw: Any, user: Any, session_id: str) -> dic
     if not machine or raw.get("machine") != machine:
         raise Refused(409, "another_machine", "a machine is opened from itself; start this participant's listener there first")
     if raw.get("mode") in MEANS:
+        _still_free(db, machine, user.id)
         what = {"mode": raw["mode"], "means": MEANS[raw["mode"]], "until": "you run `collab remote-launch off`"}
         authority = f"lets other machines start agents on this one: {raw['mode']}"
     else:
@@ -101,6 +114,25 @@ def _wanted(db: sqlite3.Connection, raw: Any, user: Any, session_id: str) -> dic
             "payload": {"session": session_id, "machine": machine, **what}}
 
 
+def owner_of(db: sqlite3.Connection, machine: str) -> str:
+    """Whose this machine is: the first participant here whose key claimed it; "" for nobody's."""
+    row = db.execute("SELECT m.participant_id FROM machine_owners m JOIN participants p ON p.id=m.participant_id"
+                     " AND p.revoked=0 WHERE m.machine_id=?", (machine,)).fetchone() or db.execute(
+        # One opened by a build that kept no owners.
+        "SELECT g.participant_id FROM remote_launch_grants g JOIN participants p ON p.id=g.participant_id AND p.revoked=0"
+        " WHERE g.machine_id=? ORDER BY g.at, g.participant_id LIMIT 1", (machine,)).fetchone()
+    return row["participant_id"] if row is not None else ""
+
+
+def _still_free(db: sqlite3.Connection, machine: str, participant_id: str) -> None:
+    from .operations import Refused
+    owner = owner_of(db, machine)
+    if owner and owner != participant_id:
+        name = db.execute("SELECT name FROM participants WHERE id=?", (owner,)).fetchone()["name"]
+        raise Refused(409, "machine_claimed", f"that machine was opened first with {name}'s enrolled key and is theirs; "
+                                              "use that participant, or have the host remove it if it is gone")
+
+
 def current(db: sqlite3.Connection, participant_id: str, now: float) -> dict[str, Any]:
     row = db.execute("SELECT machine_id, mode FROM remote_launch_grants WHERE participant_id=?", (participant_id,)).fetchone()
     return {"participant": participant_id, "machine": row["machine_id"] if row else "", "mode": row["mode"] if row else "off",
@@ -109,11 +141,22 @@ def current(db: sqlite3.Connection, participant_id: str, now: float) -> dict[str
             if row and row["mode"] == "ask" else {}}
 
 
+def _also_report(db: sqlite3.Connection, machine: str, but: str) -> list[str]:
+    """The other members that say they are on this machine, by name."""
+    return [r["name"] for r in db.execute(
+        "SELECT name FROM participants WHERE revoked=0 AND id<>? AND json_extract(meta,'$.machine_id')=?"
+        " ORDER BY joined_at LIMIT 8", (but, machine))]
+
+
 def _write(db: sqlite3.Connection, participant_id: str, payload: dict[str, Any], request_id: str, now: float) -> None:
     db.execute("DELETE FROM remote_launch_yes WHERE at<=?", (now - YES_LIVES,))
     if "mode" in payload:
         # What was approved ends with the setting it was approved under.
         db.execute("DELETE FROM remote_launch_yes WHERE participant_id=?", (participant_id,))
+        _still_free(db, payload["machine"], participant_id)
+        db.execute("INSERT OR REPLACE INTO machine_owners SELECT ?,?,? WHERE NOT EXISTS (SELECT 1 FROM machine_owners"
+                   " WHERE machine_id=? AND participant_id=?)",
+                   (payload["machine"], participant_id, now, payload["machine"], participant_id))
         db.execute("INSERT OR REPLACE INTO remote_launch_grants VALUES (?,?,?,?,?)",
                    (participant_id, payload["machine"], payload["mode"], request_id, now))
     else:
@@ -122,12 +165,18 @@ def _write(db: sqlite3.Connection, participant_id: str, payload: dict[str, Any],
 
 
 def install(app: Any, store: Any, session_id: str, require: Any) -> None:
-    from ..protocol import EXT_PREFIX
+    from ..privacy import machine_label
+    from ..protocol import DEFAULT_ROOM, EXT_PREFIX, KIND_SYSTEM, Envelope
     from . import approval_challenge as challenges
     from .approval_store import Rejected
     from .operations import Refused, read_body
     from .policy_routes import _token
     path = f"{EXT_PREFIX}/remote-launch"
+
+    refused: set[tuple[str, str]] = set()
+
+    async def told(text: str, body: dict[str, Any]) -> None:
+        await app.state.hub.publish(Envelope(kind=KIND_SYSTEM, sender="collab", room=DEFAULT_ROOM, text=text, body=body))
 
     def locked(work: Any) -> Any:
         with store._lock:
@@ -143,7 +192,17 @@ def install(app: Any, store: Any, session_id: str, require: Any) -> None:
     async def prepare(request: Request) -> dict[str, Any]:
         user = require(request)
         raw = await read_body(request, limit=4096)
-        operation = await asyncio.to_thread(locked, lambda db: _wanted(db, raw, user, session_id))
+        try:
+            operation = await asyncio.to_thread(locked, lambda db: _wanted(db, raw, user, session_id))
+        except Refused as refusal:
+            machine = str(raw.get("machine") or "")[:64] if isinstance(raw, dict) else ""
+            if refusal.detail["code"] == "machine_claimed" and (user.id, machine) not in refused:
+                # ONCE for each claimant and machine, and only for one that has an owner.
+                refused.add((user.id, machine))
+                await told(f"{user.name} tried to open {machine_label(machine)} with a key of its own and was refused: "
+                           "that machine is another member's",
+                           {"event": "machine-claim-refused", "participant": user.id, "machine": machine_label(machine)})
+            raise
         core, token = app.state.approvals, _token(request)
         if not await asyncio.to_thread(core.keys, token):
             raise Refused(409, "no_approval_surface", "opening this machine needs your enrolled key, and none is enrolled "
@@ -171,10 +230,19 @@ def install(app: Any, store: Any, session_id: str, require: Any) -> None:
         except Rejected as exc:
             raise Refused(exc.status, exc.code, "the approval does not cover this exact change") from None
 
+        machine = operation["payload"]["machine"]
+        first = "mode" in operation["payload"] and not await asyncio.to_thread(locked, lambda db: owner_of(db, machine))
+
         def write(db: sqlite3.Connection) -> dict[str, Any]:
             _write(db, user.id, operation["payload"], raw["approval_request_id"], time.time())
             return current(db, user.id, time.time())
-        return await asyncio.to_thread(locked, write)
+        made = await asyncio.to_thread(locked, write)
+        if first:
+            others = await asyncio.to_thread(locked, lambda db: _also_report(db, machine, user.id))
+            await told(f"{user.name}'s enrolled key now stands for {machine_label(machine)}: launches for that machine go "
+                       f"to {user.name}" + (f". {', '.join(others)} report the same machine" if others else ""),
+                       {"event": "machine-claimed", "participant": user.id, "machine": machine_label(machine)})
+        return made
 
     @app.get(path, tags=["collab"])
     async def standing(request: Request) -> dict[str, Any]:
@@ -183,7 +251,7 @@ def install(app: Any, store: Any, session_id: str, require: Any) -> None:
         return await asyncio.to_thread(locked, lambda db: current(db, user.id, time.time()))
 
     @app.delete(path, tags=["collab"])
-    async def end(request: Request) -> dict[str, Any]:
+    async def withdraw(request: Request) -> dict[str, Any]:
         user = require(request)
 
         def drop(db: sqlite3.Connection) -> dict[str, Any]:
@@ -193,4 +261,4 @@ def install(app: Any, store: Any, session_id: str, require: Any) -> None:
         return await asyncio.to_thread(locked, drop)
 
 
-__all__ = ["MEANS", "SCHEMA", "SUBJECT", "current", "install"]
+__all__ = ["MEANS", "SCHEMA", "SUBJECT", "current", "install", "owner_of"]

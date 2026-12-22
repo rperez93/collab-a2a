@@ -26,8 +26,10 @@ THE EXECUTOR, decided inside the commit:
 * it is not revoked, its `machine_id` is the target machine, and its
   capabilities are fresh — its feed is open, or it re-sent them within
   `capabilities.FRESH_SECONDS`;
-* exactly one qualifies. None → `no_executor`. Two → `ambiguous_executor`:
-  refused, never guessed, until one machine has one station owner.
+* the machine is that participant's: its key was the first to claim that id
+  (`remote_launch_grants.owner_of`). A machine id is what a member says of
+  itself, so who else names it is neither asked nor in the way. Nobody
+  qualifies → `no_executor`.
 
 FORWARD-ONLY STATE per request, written in the status's own transaction::
 
@@ -94,16 +96,17 @@ def executor(db: sqlite3.Connection, machine: str, now: float,
             now - float(row["updated_at"] or 0) <= FRESH_SECONDS
         if fresh:
             found.append(row["id"])
+    # WHOSE KEY CLAIMED IT, and nobody who only says that it is on that machine
+    # (review R14-2). The owner's being off or away sends the launch to nobody.
+    from .remote_launch_grants import owner_of
+    owner = owner_of(db, machine)
+    found = [one for one in found if one == owner]
     if not found:
         # ONE SENTENCE for «nobody there runs a station» and «its owner has
         # not opened it»: a document without the field is how both look, and
         # telling them apart would say more than the roster already does.
         raise Refused(409, "no_executor",
                       "no participant on that machine takes remote launches")
-    if len(found) > 1:
-        raise Refused(409, "ambiguous_executor",
-                      "more than one participant on that machine runs a station that takes "
-                      "remote launches; the request is refused rather than guessed")
     return found[0]
 
 
