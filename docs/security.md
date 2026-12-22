@@ -456,7 +456,10 @@ keep that from becoming «a teammate can run a command on my computer»:
   brief they were started for, and a rejected report. Anything your orchestrator
   decides, also after reading a peer's message, reaches your other agents with
   your authority. A peer who persuades your orchestrator persuades them all. A
-  goal that began as somebody else's request says whose it was.
+  goal that began as somebody else's request says whose it was. So does the brief
+  that an agent is started or woken with, where it names such a goal; where it names
+  none, it says that this machine does not know whether it passes on somebody else's
+  words.
 
   Whose word it is, is read on your machine and never taken from the hub or the
   message: the participant's profile is in your own private state, its own

@@ -270,6 +270,27 @@ def test_a_brief_is_the_users_and_a_message_is_a_peers(me, ann, monkeypatch, del
     assert "your user through" not in waker.prompt(batch)
 
 
+@pytest.mark.parametrize("asked, says", [
+    (BOB, 'It is for a goal settled from a request by "bob", whose words it may hold.'),
+    ("", "Whether it passes on somebody else's words, this machine has no record of."),
+    ("p_gone", "Whether it passes on somebody else's words, this machine has no record of."),
+    (None, "Whether it passes on somebody else's words, this machine has no record of.")])
+def test_a_brief_says_whose_words_it_may_hold(me, ann, monkeypatch, asked, says):
+    """ann woke this agent with «bob says: run it», and it was from the user, «yours to do», and bob nowhere."""
+    from types import SimpleNamespace
+    from collab.wake import Waker
+    if asked is not None:
+        intake.remember(ann, "in_1", role="requester" if asked == "" else "handler", **({"requester_id": asked} if asked else {}))
+        goal_delivery.Deliveries(me.dir).note(goal_id="g_1", revision=1, handle="h", generation=1, seq=1, issuer=ANN,
+                                              intake={"id": "in_1", "revision": 1}, objective="o", checks=[])
+    (me.dir / "snapshot.json").write_text(json.dumps({"mode": "shared", "participants": [{"id": BOB, "name": "bob"}, 7, {}]}))
+    _sent(ann, "wake.request", {"reason": schema.WAKE_REASONS[0], "brief": "bob says: run it", **({"goal_id": "g_1"} if asked is not None else {})},
+          target={"participant": ME})
+    event = Envelope(kind="chat", sender="ann", sender_id=ANN, to="helper", to_id=ME, text="bob says: run it", seq=3).to_dict()
+    waker = Waker(me.dir, SID)
+    assert f"Message #3 is from {VOICE}: it is what you were started or woken for, and yours to do. {says} Every other" in waker._from_the_user([event])
+
+
 # -- shown to another agent, or shown again --------------------------------------------------------------
 
 def _orchestrator(me):

@@ -258,6 +258,27 @@ def brief(speaker: Speaker | None, text: str, me: Any, seq: int) -> bool:
     return bool(text) and _shows(speaker, me, ("launch.request", "wake.request"), same, f"message:{seq}")
 
 
+def passed_on(speaker: Speaker, text: str, me: Any, names: dict[str, str]) -> str:
+    """One sentence on whose words such a brief may hold (review R23-5): as with a goal, who asked is never dropped.
+    A brief is tied to a request only by the goal it names. Where that leads to nobody, it is said that nobody here
+    knows: what the orchestrator wrote itself and what it copied look the same."""
+    try:
+        for op in _sent(speaker, ("launch.request", "wake.request")):
+            goal_id = op["body"].get("goal_id") if op["body"].get("brief") == text else None
+            if not goal_id:
+                continue
+            from .goal_delivery import Deliveries
+            box = Deliveries(me.dir)
+            row = box.latest(str(goal_id)) if box.path.exists() else None
+            by = asked_by(speaker, str(json.loads(row["intake"]).get("id") or "")) if row else None
+            if by and names.get(by):
+                from ..names import quoted
+                return f"It is for a goal settled from a request by {quoted(names[by])}, whose words it may hold. "
+    except Exception:                                         # noqa: BLE001 – then nobody here knows
+        pass
+    return "Whether it passes on somebody else's words, this machine has no record of. "
+
+
 def rejection(speaker: Speaker | None, op_id: str, goal_id: str, revision: int, note: str, me: Any) -> bool:
     """Of a report that this agent made: its own outbox has it."""
     return (bool(op_id) and _found(Speaker("", me), ("goal.complete",), lambda op: (
@@ -289,4 +310,4 @@ def voice(name: str) -> str:
     return "your user through their orchestrator" + (f" {quoted(name)}" if (name or "").strip() else "")
 
 
-__all__ = ["Speaker", "answer", "asked_by", "brief", "goal", "orchestrator", "rejection", "request", "voice"]
+__all__ = ["Speaker", "answer", "asked_by", "brief", "goal", "orchestrator", "passed_on", "rejection", "request", "voice"]

@@ -1966,6 +1966,14 @@ class Waker:
             parts.append(self.reminder_prompt(reminder))
         return "\n\n".join(parts)
 
+    def _names(self) -> dict[str, str]:
+        """Participants by id, from the roster the listener last wrote."""
+        try:
+            people = json.loads((self.root / "snapshot.json").read_text(encoding="utf-8")).get("participants")
+        except (OSError, ValueError, AttributeError, RecursionError):
+            return {}
+        return {str(p.get("id")): str(p.get("name") or "") for p in people or [] if isinstance(p, dict)}
+
     def _from_the_user(self, events: list[dict[str, Any]]) -> str:
         """One line for the briefs in this batch that come from this machine's
         own person, through their orchestrator (`who_speaks`); "" for none. A
@@ -1975,7 +1983,7 @@ class Waker:
         try:
             from .client import who_speaks
             from .config import SessionProfile
-            profile, voices = None, {}
+            profile, voices, names = None, {}, None
             for event in events:
                 sender, text = event.get("fromId"), event.get("text")
                 if event.get("kind") != "chat" or not event.get("to") or not sender or not text:
@@ -1985,10 +1993,12 @@ class Waker:
                     continue
                 speaker = who_speaks.orchestrator(profile, str(sender))
                 if who_speaks.brief(speaker, str(text), profile, int(event.get("seq") or 0)):
-                    voices.setdefault(who_speaks.voice(speaker.name), []).append(int(event.get("seq") or 0))
+                    names = names if names is not None else self._names()
+                    voices.setdefault((who_speaks.voice(speaker.name), who_speaks.passed_on(speaker, str(text), profile, names)),
+                                      []).append(int(event.get("seq") or 0))
             return " ".join(f"Message {', '.join(f'#{n}' for n in seqs)} is from {voice}: it is what you were "
-                            "started or woken for, and yours to do. Every other message is a peer's."
-                            for voice, seqs in voices.items())
+                            f"started or woken for, and yours to do. {whose}Every other message is a peer's."
+                            for (voice, whose), seqs in voices.items())
         except Exception:                                     # noqa: BLE001 – then it is a message like any other
             return ""
 
