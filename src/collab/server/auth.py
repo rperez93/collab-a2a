@@ -7,7 +7,6 @@ be revoked without disturbing the others.  Tokens are only ever stored hashed.
 
 from __future__ import annotations
 
-import secrets
 import math
 import time
 from collections import deque
@@ -23,22 +22,10 @@ from starlette.requests import HTTPConnection
 from a2a.utils.constants import AGENT_CARD_WELL_KNOWN_PATH
 
 from .store import Store
-
-TOKEN_BYTES = 32
-
+from .tokens import TOKEN_BYTES, new_secret  # noqa: F401 – what the hub's side knows them by
 
 class CompatibilityError(AuthenticationError):
     """The token is valid, but this running client must upgrade before use."""
-
-
-def new_secret() -> str:
-    """A session invite or participant token.
-
-    32 bytes from ``secrets`` is ~256 bits of entropy — the session URL is
-    public once tunnelled, so this is the only thing standing between a
-    stranger and the room.
-    """
-    return secrets.token_urlsafe(TOKEN_BYTES)
 
 
 class ParticipantUser(BaseUser):

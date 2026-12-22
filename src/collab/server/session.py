@@ -18,8 +18,8 @@ from ..atomic import discard, scratch
 from ..config import collab_home, ensure_home
 from ..client.exclusive import (Stamp, boot_id, decode, parse_stamp,
                                 stamp_for)
-from .auth import new_secret
 from .store import Store
+from .tokens import new_secret
 
 
 #: How long an invite stays good for, and how many times it may be spent.

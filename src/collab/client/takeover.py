@@ -135,7 +135,7 @@ def _take_the_grant(profile: Any, directory: Path, said: dict[str, Any], chosen:
     said = _ask(profile, "/handoff/finish", {**holds, "signature": succession.sign(
         keys.signing()[0], "holds", {**holds, "session": profile.session_id})})
     _check(said, profile, state, keys, holds["claim"])
-    from ..server.auth import new_secret
+    from ..server.tokens import new_secret
     succession.write_private(directory / PENDING, {
         "link": said["link"], "title": str(said["details"].get("title") or "")[:200], "invite": new_secret(), "serve": {
             k: chosen.get(k) or "" for k in ("domain", "url", "bind", "port")}})
