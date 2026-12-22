@@ -125,28 +125,6 @@ def claim_port(cfg: HubConfig):
     return sock
 
 
-def save_at_start(cfg: HubConfig) -> None:
-    """The hub's one whole-object save, keeping whatever invite hub.json holds NOW.
-
-    `cfg` was loaded before the tunnel came up, which can take seconds, and a
-    rotation inside them (`collab url --rotate`, a second resume) was reverted
-    by a plain whole-object save — hub.json back on the retired invite, the
-    database on the new one. `save_keeping_invite` takes the invite lock for it.
-
-    A holder stuck past the bound is NOT a reason to stop serving: the plain
-    save this replaced never waited on anybody, and a hub that dies here takes
-    every member's session down over a link. So: re-read the one field rotation
-    owns and save without the lock. The narrow race the lock closes reopens for
-    this one write, which is exactly the old behaviour.
-    """
-    try:
-        save_keeping_invite(cfg)
-    except InviteBusy as exc:
-        logger.warning("%s; saving without it", exc)
-        cfg.invite = invite_on_disk(cfg.dir) or cfg.invite
-        cfg.save()
-
-
 class RegistryHeartbeat:
     """Keeps this hub's peer record fresh for as long as it is serving.
 
