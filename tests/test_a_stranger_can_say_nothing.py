@@ -275,6 +275,18 @@ def test_a_join_that_is_not_one_is_an_answer_and_not_a_fault(live_server, body):
     assert r.status_code == 400, r.text
 
 
+@pytest.mark.parametrize("where", ["invite", "name", "hello"])
+def test_half_a_character_in_a_join_is_an_answer_and_not_a_fault(live_server, where):
+    """Review R11b-2: a stranger drew a 500 with it."""
+    import json
+    before, half = _rows(live_server["store"]), "\ud800"
+    body = {"invite": live_server["invite"], "name": "newcomer", "protocol_major": 2, "version": "2.0.0", "hello": {},
+            where: {"focus": half} if where == "hello" else half}
+    r = httpx.post(f"{live_server['base']}{V1}/join", content=json.dumps(body).encode(), timeout=20,
+                   headers={**request_headers(), "Content-Type": "application/json"})
+    assert r.status_code == 400 and _rows(live_server["store"]) == before, r.text
+
+
 def test_a_join_that_does_not_arrive_is_not_waited_for(live_server, monkeypatch):
     import socket
     from urllib.parse import urlsplit
