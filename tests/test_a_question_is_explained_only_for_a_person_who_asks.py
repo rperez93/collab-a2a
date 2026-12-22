@@ -8,8 +8,10 @@ moves, or a question that is kept; two turns at once; more than the questions' s
 from __future__ import annotations
 
 import json
+import os
 import sys
 import time
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -309,6 +311,51 @@ def test_a_person_who_gives_up_pays_for_the_turn_and_leaves_nothing_open(asking)
     free._locked, free._lock_at = None, None
     assert free._lock()
     free._locked.close()
+
+
+_ASKS = """
+import sys
+from collab import memory_cli, worker
+from collab.config import SessionProfile
+base, home, me = sys.argv[1:]
+profile = SessionProfile(session_id="s_test", url=base, name="ann", host_name="alice", token="ann-token", home=home, participant_id=me)
+profile.save(make_current=False)
+worker._detected_cli = lambda env=None: "claude-code"
+worker.Store(profile.dir).bind_participant("claude-code")
+memory_cli.explain("why?", {"rows": [{"seq": 1}], "lines": ["[seq 1] a row"]}, profile)
+print("answered")
+"""
+
+
+@pytest.mark.parametrize("how", ["SIGHUP", "SIGTERM", "SIGINT"])
+def test_a_terminal_that_is_closed_ends_the_paid_program_too(asking, tmp_path, how):
+    """It runs in a session of its own, so that nothing reached it: the asker was gone, and the
+    program went on with nobody to hold it to its deadline (R13-8)."""
+    import signal
+    import subprocess
+    import sys
+    from test_the_reasoner_runs_only_this_participants_cli import Stubs, _gone
+    (tmp_path / "stubs").mkdir()
+    with asking.monkeypatch.context() as m:
+        stubs = Stubs(tmp_path / "stubs", m)
+        stubs.plays(sleep=600, grandchild=True)
+        (tmp_path / "on.json").write_text(json.dumps({"orchestration_reasoner": "cli", "orchestration_model": "claude-haiku-5-5"}))
+        env = {**os.environ, "PATH": str(stubs.bin), "COLLAB_CONFIG": str(tmp_path / "on.json")}
+        asks = subprocess.Popen([sys.executable, "-c", _ASKS, asking.real_client(None).base_url, str(tmp_path / "asker"),
+                                 asking.profile.participant_id], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        try:
+            child, end = Path(f"{stubs.seen_at}.child"), time.monotonic() + 30
+            while not (child.exists() and child.read_text()) and time.monotonic() < end and asks.poll() is None:
+                time.sleep(0.05)
+            assert child.exists(), asks.communicate(timeout=5)[0].decode()[-1500:]
+            pids = [stubs.seen["pid"], int(child.read_text())]
+            asks.send_signal(getattr(signal, how))
+            assert asks.wait(20) == (1 if how == "SIGINT" else -getattr(signal, how)) or how == "SIGINT"
+            assert all(_gone(pid) for pid in pids), "the paid program outlived the one who asked"
+        finally:
+            asks.kill()
+            asks.communicate()
+    assert _ledger(asking) == [("question.answer", "settled", None)]
 
 
 def test_a_reservation_that_is_not_answered_is_withdrawn_and_never_counted(asking, capsys):

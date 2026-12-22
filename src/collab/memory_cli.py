@@ -288,9 +288,10 @@ def a_person() -> bool:
 def explain(question: str, found: dict[str, Any], profile: Any) -> Any:
     """The rows of an answer, in a model's sentences, or why not (`client/explain.py`)."""
     from .cli import _client
-    from .client.explain import Asking
+    from .client.explain import Asking, ends_with_its_asker
     rows = [(row["seq"], said) for row, said in zip(found["rows"], found["lines"]) if type(row.get("seq")) is int]
-    return Asking(profile, hub=lambda: _client(profile)).ask(question, rows)
+    with ends_with_its_asker():
+        return Asking(profile, hub=lambda: _client(profile)).ask(question, rows)
 
 
 def run(args: Any, profile: Any) -> int:

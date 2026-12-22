@@ -24,9 +24,11 @@ turn from another, so it is counted here, for this participant on this machine.
 """
 from __future__ import annotations
 
+import contextlib
+import signal
 import time
 from dataclasses import dataclass
-from typing import Any, Callable, Mapping, Sequence
+from typing import Any, Callable, Iterator, Mapping, Sequence
 
 from . import operations
 from .cli_reasoner import CliReasoner, no_room, prompt
@@ -65,6 +67,37 @@ class Explained:
 
     def reason(self) -> str:
         return WHY[self.why] + (f": {self.detail}" if self.detail else "") if self.why else ""
+
+
+@contextlib.contextmanager
+def ends_with_its_asker() -> Iterator[None]:
+    """A closed terminal (SIGHUP) or a SIGTERM ends the question as Ctrl-C does.
+
+    THE PROGRAM THAT IS PAID runs in a session of its own, so no signal to the asker reaches it, and
+    its deadline is kept by the asker: gone at once, it left the program running with neither. Handed
+    on as SIGINT, for that way out ends the program's group and settles its turn. Then this process
+    dies of the signal it was sent. Nothing helps against SIGKILL."""
+    got: list[int] = []
+
+    def end(number: int, frame: Any) -> None:
+        got.append(number)
+        signal.raise_signal(signal.SIGINT)
+    held = {}
+    try:
+        for name in ("SIGHUP", "SIGTERM"):
+            number = getattr(signal, name, None)
+            # ONE THAT IS IGNORED STAYS SO: under `nohup` the asker lives on, and holds the deadline.
+            if number is not None and signal.getsignal(number) is signal.SIG_DFL:
+                held[number] = signal.signal(number, end)
+    except ValueError:                                      # not the main thread: nobody's terminal
+        pass
+    try:
+        yield
+    finally:
+        for number, before in held.items():
+            signal.signal(number, before)
+        if got:
+            signal.raise_signal(got[0])
 
 
 class Asking(Paid):
@@ -155,4 +188,4 @@ class Asking(Paid):
         return found if type(found) is int else None
 
 
-__all__ = ["Asking", "Explained", "WHY"]
+__all__ = ["Asking", "Explained", "WHY", "ends_with_its_asker"]
