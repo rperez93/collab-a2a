@@ -339,6 +339,29 @@ def test_nobody_says_of_themselves_that_they_were_launched(session_):
     assert "launched" not in next(p for p in roster if p["name"] == "eve")
 
 
+@pytest.mark.parametrize("of", ["cal", "child"])
+@pytest.mark.parametrize("with_them", [False, True])
+def test_one_that_enters_while_its_bringer_is_removed_is_in_the_answer(session_, monkeypatch, with_them, of):
+    """It was neither removed nor named (R12-6). `child`: the same, one step further down."""
+    session_.people["child"] = session_.join(session_.invited(session_.launch(agent_kind="codex"), name="child"), name="child").json()
+    op = session_.launch(who=of, agent_kind="codex")
+    code, hub = session_.invited(op, who=of, name="late"), session_.client.app.state.hub
+    revoke, target = hub.revoke, session_.people[of]["id"]
+
+    async def meanwhile(pid):
+        if pid == target:
+            entry = L.Entry(session_.store, L.found(session_.store, code), "late", {"agent_kind": "codex", "machine_id": THERE})
+            entry.check()
+            session_.store.add_participant("late", "late-token", meta={}, spend=entry.spend)
+        return await revoke(pid)
+    monkeypatch.setattr(hub, "revoke", meanwhile)
+    r = session_.client.post(f"{V1}/revoke", headers=_headers(session_.host), json={"name": "cal", "with_brought": with_them}).json()
+    if of == "child" and not with_them:
+        return                                          # its bringer was not removed: nothing happened meanwhile
+    assert sorted(r["also_removed"] if with_them else r["brought_and_still_here"]) == ["child", "late"], r
+    assert session_.entered() == ([] if with_them else ["child", "late"])
+
+
 # -- who counts as somebody else ---------------------------------------------------------------
 
 #: ann asked cal's machine for b1 and b2, and b1's own machine carried b3 in for dee.

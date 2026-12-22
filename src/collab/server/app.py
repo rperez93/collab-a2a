@@ -2212,16 +2212,28 @@ def create_app(
         target_id = store.resolve_name(name)
         from ..parties import brought_by
         from .launch_invites import brought
-        # THOSE IT BROUGHT IN outlive its removal unless they are named with it
-        # (`with_brought`): each has a token of its own. Said either way.
-        here = {p.id: p.name for p in store.participants() if not p.is_host}
-        others = [pid for pid in brought_by(await asyncio.to_thread(brought, store), target_id or "") if pid in here]
         ok = await hub.revoke(target_id) if target_id else False
         if not ok:
             raise HTTPException(status_code=404, detail=f"no removable participant {name!r}")
-        gone = [pid for pid in others if body.get("with_brought") is True and await hub.revoke(pid)]
-        return {"removed": name, "also_removed": [here[pid] for pid in gone],
-                "brought_and_still_here": [here[pid] for pid in others if pid not in gone]}
+
+        def still_here() -> dict[str, str]:
+            launched = brought(store)
+            here = {p.id: p.name for p in store.participants() if not p.is_host}
+            return {pid: here[pid] for pid in brought_by(launched, target_id) if pid in here}
+        # THOSE IT BROUGHT IN outlive its removal unless they are named with it
+        # (`with_brought`): each has a token of its own. Said either way, and
+        # LISTED AFTER each removal: nobody removed brings anybody in any more,
+        # but one that came in while it was being removed was in no list made
+        # before (R12-6). It ends: every round removes somebody.
+        also: list[str] = []
+        left = await asyncio.to_thread(still_here)
+        while left and body.get("with_brought") is True:
+            gone = [pid for pid in left if await hub.revoke(pid)]
+            also += [left[pid] for pid in gone]
+            left = await asyncio.to_thread(still_here)
+            if not gone:
+                break
+        return {"removed": name, "also_removed": also, "brought_and_still_here": list(left.values())}
 
     identity_limiter = RateLimiter(limit=60, window=60.0)
 
