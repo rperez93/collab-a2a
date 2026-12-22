@@ -443,7 +443,10 @@ Nothing was recorded and the request waits. See
   `collab host --resume` there. It comes back only to hand over the grant, and
   ends by itself afterwards.
 - **A member stayed behind.** Give them a fresh link from `collab url` on the new
-  host's machine.
+  host's machine. If their name is refused as one that belongs to somebody
+  offline – the new address is plain `http://`, or they had only an older version
+  before – run `collab kick NAME` on the host first, or they join under another
+  name. Tasks and direct messages of the old name stay with it.
 
 ## The dashboard says «nobody reviews» or «reviews: nobody is assigned any»
 

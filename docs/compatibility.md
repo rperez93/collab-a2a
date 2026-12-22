@@ -34,6 +34,21 @@ fresh link; every older client is among them. The new host's `collab url` names
 the session in its link after a handoff, which is how 2.2.0 and later recognise
 their own session at an address they have never seen.
 
+## This version, after a handoff to another address
+
+What a link says of its session proves nothing to a client of this version. It goes by the host's own
+signature, so in two cases a member of 2.4.1 comes back as itself where one of this version does not:
+
+| A member of this version | |
+|---|---|
+| Its listener was connected before the handoff | finds the new host by itself |
+| Comes by the new host's link, over https, and has the host's key | as itself |
+| Comes by that link over plain http, where a host signs no address | not as itself: the name «belongs to a participant who is offline» |
+| Comes by that link and has no key of the host: it listened with an older version only | not as itself |
+
+In the last two it joins under another name, or the host's human runs `collab kick NAME` first and it comes
+as a new participant of that name.
+
 ## A client that is not collab's
 
 The A2A SDK's own client (`a2a-sdk` 1.1), run against this hub over loopback with
