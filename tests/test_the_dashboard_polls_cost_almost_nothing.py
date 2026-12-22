@@ -5,10 +5,11 @@ private intake, and reads the goals held on this machine, each on a thread of
 its own (`dashboard.poll_station`, `dashboard.poll_intakes`,
 `dashboard.poll_goals` – the last finds no store here and reads nothing).
 
-The goals poll guards itself against a store that has grown (it is never
-pruned yet): `goal_delivery.figures` on 200,000 rows measured 0.13 s wall and
-0.12 s of CPU (2026-12-20), which every 10 s would alone be 1.2 % of a core. A
-read slower than 0.25 s doubles that poll's interval, up to 160 s – see
+The goals poll guards itself against a slow read. A grown store was one: at
+200,000 rows `goal_delivery.figures` took 0.12 s of CPU, 1.2 % of a core every
+10 s by itself, until it was pruned and indexed (9 ms there now, 0.8 ms at the
+10,000 rows kept; test_finished_goal_deliveries_are_pruned). A read slower than
+0.25 s, for whatever reason, doubles that poll's interval, up to 160 s – see
 `test_a_slow_delivery_store_slows_its_own_poll_and_keeps_four_of_each`. The idle test in test_the_dashboard_survives_a_
 hostile_session measures the DRAWING thread only, so it cannot see them. This
 one measures `getrusage(RUSAGE_SELF)` – every thread of the process – over the

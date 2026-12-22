@@ -224,11 +224,12 @@ def poll_intakes(tui) -> None:
 #: them together).
 GOALS_EVERY = 10.0
 
-#: A read slower than this doubles the interval, up to GOALS_MAX_EVERY. The
-#: delivery store is never pruned (review B2, with the daemon lane) and
-#: `figures` reads every row: 200,000 rows measured 0.13 s, which every 10 s
-#: alone is 1.2 % of a core – past the viewer's 1 % bound. Doubling keeps a
-#: grown store from costing the viewer more than a small one, until it is bounded.
+#: A read slower than this doubles the interval, up to GOALS_MAX_EVERY. Set
+#: when the delivery store was never pruned and `figures` read every row: 0.12 s
+#: of CPU at 200,000 rows, which every 10 s is 1.2 % of a core. Since 6i it
+#: costs 9 ms there and 0.8 ms at the 10,000 finished rows kept
+#: (`goal_delivery.KEEP_ROWS`), so what this still guards against is a read slow
+#: for another reason: a busy lock, a slow disk, a store an older daemon grew.
 GOALS_SLOW_READ = 0.25
 GOALS_MAX_EVERY = 160.0
 

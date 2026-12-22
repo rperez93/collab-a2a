@@ -595,7 +595,7 @@ def test_a_goal_held_for_want_of_an_agent_in_the_pane_says_so(tmp_path):
 
 
 def test_a_slow_delivery_store_slows_its_own_poll_and_keeps_four_of_each(tmp_path, monkeypatch):
-    """B2 on the viewer's side: the store is never pruned and `figures` reads every row. A read
+    """B2 on the viewer's side: a store can be slow to read – grown, locked, on a slow disk. A read
     slower than GOALS_SLOW_READ doubles the interval (to a cap); a fast one restores it; and
     only four of each kind are kept."""
     from collab.client import goal_delivery
