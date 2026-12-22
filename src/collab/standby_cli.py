@@ -1,0 +1,355 @@
+"""`collab standby`: keep an up-to-date copy of the session on another machine (H6.2).
+
+    collab standby status          who keeps a copy, how far behind; the host sees the offers
+    collab standby offer           this machine would keep one (a member, not the host)
+    collab standby approve NAME    the host's human lets NAME's machine keep it
+    collab standby sync            the standby: bring the copy up to date now
+    collab standby remove          the host or the standby: end it
+
+WHAT IT IS NOT. A copy cannot become the session yet, so nothing here says
+«backup host» or «takes over», and `status` says it in as many words.
+
+`approve` IS A GESTURE, as `collab mode set` is: the hub opens a strong
+approval on exactly that member, machine and key, and the enrolled key's window
+is where a person says yes. No prompt in the terminal and no flag stands in for
+it – a script can supply either – because whoever holds the copy can read every
+private room in it. The FINGERPRINT is printed by `offer` on one machine and by
+`approve` on the other: the two people compare them, and that is what shows no
+hub or tunnel in between put its own key in.
+
+EVERY REFUSAL SAYS WHAT TO DO NEXT (`NEXT`), and the exit code is 0 only for
+what was asked having happened: a declined approval is 1, so that
+`collab standby approve bob && …` does not go on without a standby.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import time
+from pathlib import Path
+from typing import Any
+
+NOT_YET = ("a copy is only a copy for now: if the host is lost, collab cannot yet carry on from it")
+
+#: What to do next, by the hub's refusal code or the copy's (`ReplicaError`).
+NEXT = {
+    "host_is_no_standby": "run `collab standby offer` as a member on another machine",
+    "not_another_machine": "offer from a different machine than the host's; if this is one, leave "
+                           "and join again so that it names itself",
+    "offers_full": "the host approves one of those waiting, or they end by themselves within a day",
+    "human_required": "ask the host's human to run `collab standby approve NAME` on their machine",
+    "standby_exists": "`collab standby status` says who; `collab standby remove` ends that one first",
+    "no_offer": "its owner runs `collab standby offer` on that machine; an offer lasts a day",
+    "no_standby": "`collab standby status` says who it is; the host or that member can end it",
+    "not_the_standby": "offer this machine with `collab standby offer`; the host's human approves it",
+    "private_rooms_not_replicated": "the host's human would have to let private rooms be copied "
+                                    "(`replicate_private_rooms` in the session's policy)",
+    "host_key_changed": "do not sync until the host's owner has confirmed the new fingerprint",
+    "behind": "the host may have been put back from an older backup; ask its owner before anything "
+              "else – the copy here was left as it is",
+    "round_running": "nothing to do: wait for it, then `collab standby status`",
+    "too_slow": "run `collab standby sync` again; it asks only for what is still missing",
+    "snapshot_moved": "run `collab standby sync` again",
+    "bad_block": "run `collab standby sync` again; if it repeats, something between the two machines "
+                 "changes what is sent",
+    "bad_copy": "run `collab standby sync` again; if it repeats, check this machine's disk",
+    "damaged": "run `collab standby sync` again; if it repeats, the host's own file may be damaged",
+    "bad_manifest": "run `collab standby sync` again; if it repeats, the two machines may run different "
+                    "versions of collab",
+    "not_from_the_host": "do not go on until the host's owner has confirmed the host's fingerprint",
+    "live_file": "look at that file first: collab writes to no file it did not make",
+    "too_large": "this session cannot have a standby",
+    "too_many_files": "the host collects some shared files (`collab file list`), then sync again",
+    "file_gone": "run `collab standby sync` again",
+    "bad_request": "run `collab standby sync` again",
+    "busy": "run `collab standby sync` again in a few seconds",
+    "rate_limited": "wait a minute and run it again",
+    "disk_full": "free some space: a copy needs as much as the session's file, on both machines",
+    "unreachable": "check the session with `collab status`, then run it again",
+}
+
+
+class _Said(Exception):
+    """A refusal this command makes itself."""
+
+    def __init__(self, code: str, text: str) -> None:
+        super().__init__(text)
+        self.code = code
+
+
+def add_parser(sub: Any, add_session_flag: Any, func: Any) -> None:
+    """The `collab standby` parser; cli.py calls this with its own helpers."""
+    s = sub.add_parser("standby", help="keep an up-to-date copy of the session on another machine")
+    s_sub = s.add_subparsers(dest="standby_action")
+    status = s_sub.add_parser("status", help="who keeps a copy, and how far behind it is")
+    offer = s_sub.add_parser("offer", help="offer this machine to keep the copy; the host's human decides")
+    approve = s_sub.add_parser("approve", help="the host's human: let a member's machine keep the copy,"
+                                               " in the approval window")
+    approve.add_argument("name", metavar="NAME", help="the member whose machine it is")
+    sync = s_sub.add_parser("sync", help="the standby: bring its copy up to date now")
+    remove = s_sub.add_parser("remove", help="the host or the standby: end it; what was copied stays"
+                                             " where it is")
+    for p in (status, offer, approve, sync, remove):
+        p.add_argument("--json", action="store_true", help="print the answer as JSON")
+    for p in (s, status, offer, approve, sync, remove):
+        add_session_flag(p)
+    s.set_defaults(func=func)
+
+
+def run(args: Any, profile: Any) -> int:
+    from .cli import _client, dim, fail, ok
+    from .client import approval as strong
+    from .client.hub_client import HubError, OpRefused
+    from .goal_cli import _cleaned, _refuse
+    from .server.replica import ReplicaError
+    ok, fail, dim = _cleaned(ok), _cleaned(fail), _cleaned(dim)
+    action = getattr(args, "standby_action", None) or "status"
+    as_json = bool(getattr(args, "json", False))
+    say = (lambda text: None) if as_json else (lambda text: print(dim(f"  {text}")))
+
+    def no(code: str, text: str, next_: str = "") -> int:
+        next_ = next_ or NEXT.get(code, "")
+        return _refuse(f"{text} – {next_}" if next_ else text, as_json, fail, code=code)
+    try:
+        with _client(profile) as hub:
+            if action == "sync":
+                done = _sync(profile)
+            elif action == "status":
+                done = _status(hub, profile)
+            elif action == "approve":
+                done = _approve(hub, args.name, profile, say)
+            else:
+                done = {"offer": _offer, "remove": _remove}[action](hub, profile)
+    except _Said as said:
+        return no(said.code, str(said))
+    except ReplicaError as exc:
+        return no(exc.code, exc.detail)
+    except OpRefused as exc:
+        if exc.status == 404 and exc.code == "refused":
+            # The routes are not there at all: an older hub's plain 404.
+            return no("not_supported", "this session's host runs a collab without standbys",
+                      "its owner updates it with `collab update`")
+        return no(exc.code, exc.detail or exc.code)
+    except strong.ApprovalRefused as exc:
+        return no(exc.code, f"the approval was refused ({exc.code}); no standby was enrolled",
+                  "run `collab standby approve NAME` again")
+    except (strong.Mismatch, strong.Uncertain) as exc:
+        return no("not_approved", str(exc), "`collab standby status` says whether there is a standby now")
+    except HubError as exc:
+        return no("unreachable", f"no answer from the hub: {exc}")
+    except (OSError, ValueError) as exc:
+        return no("local_file", f"this machine's own standby files cannot be used ({type(exc).__name__}: {exc})",
+                  f"look at {_directory(profile)}")
+    if as_json:
+        print(json.dumps(done))
+    else:
+        _print(action, done, ok, dim)
+    return 0
+
+
+def _directory(profile: Any) -> Path:
+    return Path(profile.dir) / "standby"
+
+
+def _names(hub: Any) -> dict[str, str]:
+    """participant id → name. Its own failure is one here: `approve` must not
+    guess who NAME is, and `status` prints an id where it has no name."""
+    from .client.hub_client import HubError
+    try:
+        people = hub.bounded_snapshot().get("participants") or []
+    except HubError:
+        return {}
+    return {p["id"]: str(p.get("name") or p["id"]) for p in people if isinstance(p, dict) and p.get("id")}
+
+
+def _offer(hub: Any, profile: Any) -> dict[str, Any]:
+    from .client.standby import Keys
+    from .server.replica import fingerprint
+    found = hub.standby().get("standby")
+    if found and found.get("participant") == profile.participant_id and found.get("state") != "removed":
+        raise _Said("already_the_standby", "this machine already keeps the copy; nothing was sent – "
+                                           "`collab standby sync` brings it up to date")
+    if found:
+        raise _Said("standby_exists", "the session already has its standby; nothing was sent")
+    public = Keys(_directory(profile)).mine()[1]
+    hub.standby("offer", {"public": public})
+    # OUR OWN KEY's fingerprint, not the one the hub answers with: it is what
+    # the two people compare, so it must not come from what they are checking.
+    return {"state": "offered", "fingerprint": fingerprint(public), "name": profile.name}
+
+
+def _remove(hub: Any, profile: Any) -> dict[str, Any]:
+    done = hub.standby("remove")
+    path = _directory(profile) / "replica.db"
+    return {**done, "name": _names(hub).get(done.get("participant") or "", done.get("participant")),
+            "copy": str(path) if done.get("participant") == profile.participant_id and path.exists() else None}
+
+
+def _status(hub: Any, profile: Any) -> dict[str, Any]:
+    from .client.standby import Replica
+    from .privacy import machine_label
+    seen, names = hub.standby(), _names(hub)
+    found = seen.get("standby")
+    if found:
+        found["name"] = names.get(found["participant"], found["participant"])
+    for offer in seen.get("offers") or []:
+        offer["name"] = names.get(offer["participant"], offer["participant"])
+        offer["machine"] = machine_label(str(offer.get("machine") or "")) or "a machine"
+    held = Replica(_directory(profile), profile.session_id).state()
+    if held.snapshot:
+        # WHAT IS HERE, read here: a removed standby's copy is still on its
+        # disk, and the hub no longer speaks of it.
+        seen["here"] = {"copy": str(_directory(profile) / "replica.db"), "seq": held.seq, "term": held.term,
+                        "received_at": held.received_at, "missing_files": len(held.missing)}
+    return seen
+
+
+def _sync(profile: Any) -> dict[str, Any]:
+    from .client.standby import Keys, one_round
+    from .server.replica import fingerprint
+    done = one_round(profile)
+    return {"state": "ready" if done.state.ready else "incomplete", "seq": done.state.seq,
+            "term": done.state.term, "fetched_blocks": done.fetched, "reused_blocks": done.reused,
+            "missing_files": len(done.state.missing), "seconds": round(done.seconds, 2),
+            "copy": str(_directory(profile) / "replica.db"),
+            # The key this copy was really opened with, kept on this machine.
+            "host_fingerprint": fingerprint(Keys(_directory(profile)).known_host())}
+
+
+def _approve(hub: Any, name: str, profile: Any, say: Any) -> dict[str, Any]:
+    from .client import approval as strong
+    names = _names(hub)
+    if not names:
+        raise _Said("unreachable", "the hub did not say who is in the session; nothing was approved")
+    ids = [pid for pid, known in names.items() if name in (known, pid)]
+    if len(ids) != 1:
+        raise _Said("unknown_member", f"no single member called {name!r}; nothing was approved – "
+                                      "`collab standby status` lists the machines offered")
+    # `no_approval_surface` comes from here with the hub's own sentence.
+    prepared = hub.standby("prepare", {"participant": ids[0]})
+    api = strong.ApprovalClient(hub)
+    key, why = strong.usable_key(api.keys())
+    if key is None:
+        raise _Said("no_approval_surface", why)
+    if key["method"] == "hello":
+        state, observed = strong.local_key_state(strong._hello(), key)
+        if state in ("missing", "changed"):
+            api.report_key(key["credential_id"], observed)
+            raise _Said("key_changed", "the local approval key is missing or changed; the hub has been "
+                                       "told, and nothing was approved")
+    reviewed = _verified(api.review(prepared["request_id"]), prepared, ids[0], profile)
+    # FROM THE VERIFIED REVIEW, never from prepare's answer: the terminal then
+    # shows what the window shows and the key signs.
+    asked = reviewed.review["payload"]
+    say(f"{names[ids[0]]}'s machine would keep a whole copy of this session, readable there:")
+    for line in asked["the_copy_contains"]:
+        say(f"- {line}")
+    say(f"its key's fingerprint: {asked['standby_fingerprint']}")
+    say("compare it with the one `collab standby offer` printed there; if they differ, decline")
+    say("the approval window is open: approve or decline it there yourself")
+    outcome = strong.open_window(
+        strong.window_request(reviewed, requester_name=profile.name, credential_id=key["credential_id"]),
+        lambda **kw: api.challenge(reviewed.request_id, key["credential_id"], origin=kw.get("origin")),
+        method=key["method"])
+    choice = outcome.get("choice")
+    if choice == "decline":
+        api.decline(reviewed.request_id)
+        raise _Said("declined", "declined: no standby was enrolled and nothing is sent")
+    if choice != "approve":
+        raise _Said("not_approved", f"not approved ({outcome.get('reason') or choice or 'unknown'}); no "
+                                    "standby was enrolled – run it again when the window can be answered")
+    if outcome.get("credential_id") != key["credential_id"] or outcome.get("method") != key["method"]:
+        raise strong.Mismatch("the approval window returned another credential or method; nothing was sent")
+    receipt = api.approve(reviewed.request_id, challenge_id=outcome["challenge_id"],
+                          credential_id=key["credential_id"], proof=outcome["proof"]).get("receipt")
+    if type(receipt) is not str or not 0 < len(receipt) <= 1024:
+        raise strong.Mismatch("the approval returned no receipt; no standby was enrolled")
+    done = hub.standby("enrol", {"participant": ids[0], "approval_request_id": reviewed.request_id,
+                                 "receipt": receipt})
+    return {**done, "name": names[ids[0]], "fingerprint": asked["standby_fingerprint"],
+            "host_fingerprint": asked["host_fingerprint"]}
+
+
+def _verified(answer: dict[str, Any], prepared: dict[str, Any], participant: str, profile: Any) -> Any:
+    """The hub's review, checked before any window: its digest recomputed and
+    equal to prepare's, this participant asking and answering, and the subject,
+    the member, the session and the KEY'S OWN fingerprint the ones asked for."""
+    from .client import approval as strong
+    from .consent_hello import unb64url
+    from .server.replica import fingerprint
+    if (answer.get("request_id") != prepared.get("request_id") or answer.get("state") != "pending"
+            or answer.get("required_strength") != "strong"):
+        raise strong.Mismatch("the hub's review is not of this request; nothing was approved")
+    try:
+        canonical = unb64url(answer.get("canonical_review"), limit=strong.MAX_REVIEW)
+        review = json.loads(canonical.decode("utf-8"))
+        digest, payload, me = hashlib.sha256(canonical).hexdigest(), review["payload"], profile.participant_id
+        sound = (digest == answer.get("digest") == prepared.get("approval_digest")
+                 and review == answer.get("review") and review["subject"] == "standby.enrol"
+                 and review["session_id"] == payload["session"] == profile.session_id
+                 and review["requester_id"] == review["target_id"] == me
+                 and payload["participant"] == participant
+                 and payload["standby_fingerprint"] == fingerprint(payload["standby_key"])
+                 and all(type(line) is str for line in payload["the_copy_contains"]))
+    except (KeyError, TypeError, ValueError, RecursionError):
+        sound = False
+    if not sound:
+        raise strong.Mismatch("the hub's review is not this member's machine and key; nothing was approved")
+    expires = prepared.get("expires_at")
+    return strong.Reviewed(request_id=answer["request_id"], digest=digest, canonical=canonical, review=review,
+                           expires_at=expires if type(expires) is int else None)
+
+
+def _print(action: str, done: dict[str, Any], ok: Any, dim: Any) -> None:
+    def also(text: str) -> None:
+        print(dim(f"  {text}"))
+    if action == "offer":
+        ok(f"offered; this machine's key: {done['fingerprint']}")
+        also(f"the host's human now runs `collab standby approve {done['name']}` and compares that "
+             "fingerprint; the offer lasts a day")
+    elif action == "approve":
+        ok(f"{done['name']}'s machine is the session's standby; everybody has been told")
+        also("it receives the copy when it runs `collab standby sync`, which shows this host's key there: "
+             f"{done['host_fingerprint']}")
+        also(NOT_YET)
+    elif action == "remove":
+        ok(f"{done['name']}'s machine is no longer the standby and is sent nothing more")
+        also(f"the copy is still here: {done['copy']} – delete it yourself if it should go"
+             if done["copy"] else "what it already copied is still on that machine")
+    elif action == "sync":
+        ok(f"the copy holds the session up to event {done['seq']} ({done['fetched_blocks']} blocks "
+           f"fetched, {done['reused_blocks']} already here, {done['seconds']:g} s)")
+        if done["missing_files"]:
+            also(f"{done['missing_files']} shared file(s) are missing from it – run it again; one the "
+                 "host has lost stays missing")
+        also(f"the host's key: {done['host_fingerprint']} – the same one its owner saw when approving")
+        also(NOT_YET)
+    else:
+        _print_status(done, ok, also)
+
+
+def _print_status(done: dict[str, Any], ok: Any, also: Any) -> None:
+    def when(at: Any) -> str:
+        return time.strftime("%Y-%m-%d %H:%M", time.localtime(float(at)))
+    found = done.get("standby")
+    if found:
+        ok(f"{found['name']}'s machine keeps a copy: {found['state']}"
+           + (f" – {found['why']}" if found.get("why") else ""))
+        if found.get("copied_at"):
+            also(f"last copied {when(found['copied_at'])}")
+        also(NOT_YET)
+    else:
+        ok("no standby: only the host holds this session")
+        if not done.get("offers"):
+            also("a member on another machine offers one with `collab standby offer`")
+    for offer in done.get("offers") or []:
+        also(f"{offer['name']} offers {offer['machine']}, key {offer['fingerprint']} – "
+             f"`collab standby approve {offer['name']}`")
+    if here := done.get("here"):
+        also(f"on this machine: a copy up to event {here['seq']}, received {when(here['received_at'])}"
+             + (f", {here['missing_files']} shared file(s) missing" if here["missing_files"] else "")
+             + f" ({here['copy']})")
+
+
+__all__ = ["add_parser", "run"]

@@ -738,6 +738,13 @@ class HubClient:
         return self._coded("POST", f"{EXT_PREFIX}/policy",
                            {"op": op, "approval_request_id": request_id, "receipt": receipt})
 
+    def standby(self, step: str = "", body: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Who keeps a copy of this session, and how far behind (H6.2); with a
+        `step` – offer, prepare, enrol or remove – that step (`replica_routes`)."""
+        if step:
+            return self._coded("POST", f"{EXT_PREFIX}/replica/{step}", body or {})
+        return self._coded("GET", f"{EXT_PREFIX}/replica")
+
     def put_capabilities(self, doc: dict[str, Any]) -> dict[str, Any]:
         """Publish this participant's capabilities (plan 4.6). Returns
         `{"rev", "changed", "roster_rev"}`. Validated here with the same

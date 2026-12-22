@@ -1,0 +1,279 @@
+"""`collab standby`: offer, approve, sync, status and remove, against a real hub (H6.2).
+
+The hub's routes and the copy are held by their own tests; here, what a person
+at each of the two machines is told and what the exit code says. The host's
+gesture is the approval client's software Hello (`FakeHello`): the window, the
+challenge and the proof are real, the finger is not.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import threading
+import time
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from collab import cli, standby_cli
+from collab.client import approval as strong
+from collab.client import standby
+from collab.client.hub_client import HubClient
+from collab.server import replica
+from collab.server.policy import DEFAULT_SESSION_POLICY
+from collab.server.replica import ReplicaError
+from test_strong_approval_client import FakeHello, no_real_prompt  # noqa: F401  (fixture)
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def _parser():
+    p = argparse.ArgumentParser()
+    standby_cli.add_parser(p.add_subparsers(), lambda sub: sub.add_argument("--session"), standby_cli.run)
+    return p
+
+
+@pytest.fixture()
+def world(live_server, monkeypatch, tmp_path):
+    store, app = live_server["store"], live_server["app"]
+    store.set_policy("shared", set_by="test")
+    alice = store.participant_for_token(live_server["host_token"])
+    tokens, ids = {"alice": live_server["host_token"]}, {"alice": alice.id}
+    with store.edit_meta(alice.id) as meta:
+        meta["machine_id"] = "m_00000000000000aa"
+    for name, machine in (("bob", "m_00000000000000bb"), ("cal", "m_00000000000000cc")):
+        tokens[name] = f"{name}-token"
+        ids[name] = store.add_participant(name, tokens[name], meta={
+            "machine_id": machine, "orchestration": 1}).id
+    offset, hello = [-601], FakeHello()
+    app.state.approvals.clock = lambda: int(time.time() + offset[0])
+    monkeypatch.setattr(strong, "_hello", lambda: hello)
+    monkeypatch.setattr(cli, "_client", lambda profile: HubClient(profile.url, profile.token))
+
+    def profile(who):
+        where = tmp_path / who
+        where.mkdir(exist_ok=True)
+        return SimpleNamespace(name=who, participant_id=ids[who], session_id="s_test", dir=where,
+                               url=live_server["base"], token=tokens[who])
+
+    def run(who, *argv):
+        args = _parser().parse_args(["standby", *argv])
+        return args.func(args, profile(who))
+
+    def enrol_key():
+        with HubClient(live_server["base"], tokens["alice"]) as hub:
+            api = strong.ApprovalClient(hub)
+            begun = api.enrol_begin("hello")
+            api.enrol_finish(begun["challenge_id"], hello.enrol(
+                strong.hello_key_name("s_test", alice.id), begun["challenge"]))
+        offset[0] = 0
+    return SimpleNamespace(run=run, store=store, app=app, ids=ids, hello=hello, enrol_key=enrol_key,
+                           profile=profile, enrolment=app.state.replica_enrolment)
+
+
+def _said(capsys) -> str:
+    out = capsys.readouterr()
+    return out.out + out.err
+
+
+def _fingerprints(text):
+    return re.findall(r"(?:[0-9a-f]{4} ){7}[0-9a-f]{4}", text)
+
+
+def test_offer_approve_sync_status_remove(world, capsys):
+    world.enrol_key()
+    assert world.run("cal") == 0
+    assert "only the host holds this session" in _said(capsys)
+    assert world.run("bob", "offer") == 0
+    offered = _said(capsys)
+    assert "collab standby approve bob" in offered
+    (key,) = _fingerprints(offered)
+    assert world.run("alice", "status") == 0
+    seen = _said(capsys)
+    assert key in seen and "bob offers machine-" in seen
+    assert world.run("cal", "status") == 0
+    assert key not in _said(capsys), "offers are the host's to read"
+
+    assert world.run("alice", "approve", "bob") == 0
+    said = _said(capsys)
+    shown, host_key = _fingerprints(said)
+    assert shown == key, "the two people compare the same thing"
+    assert "private rooms" in said and "everybody has been told" in said
+    assert key in world.hello.windows[0]["review_text"], "and the window shows it too"
+
+    world.store.add_room("secret", "alice", private=True, creator_id=world.ids["alice"])
+    assert world.run("bob", "sync") == 0
+    said = _said(capsys)
+    assert _fingerprints(said) == [host_key] and "cannot yet carry on" in said
+    assert (world.profile("bob").dir / "standby" / "replica.db").exists()
+    assert world.run("bob") == 0
+    said = _said(capsys)
+    assert "bob's machine keeps a copy: ready" in said and "on this machine: a copy up to event" in said
+
+    assert world.run("bob", "remove") == 0
+    said = _said(capsys)
+    assert "replica.db" in said and "delete it yourself" in said
+    assert world.run("bob") == 0
+    said = _said(capsys)
+    assert "no standby" in said and "on this machine: a copy" in said, "a removed copy is still a copy"
+
+
+def test_every_verb_answers_in_json(world, capsys):
+    world.enrol_key()
+
+    def answer(who, *argv):
+        code = world.run(who, *argv, "--json")
+        out = capsys.readouterr()
+        assert out.err == ""
+        return code, json.loads(out.out)
+    assert answer("bob", "offer")[1]["state"] == "offered"
+    assert answer("alice", "status")[1]["offers"][0]["name"] == "bob"
+    assert answer("alice", "approve", "bob")[1]["state"] == "enrolled"
+    code, done = answer("bob", "sync")
+    assert (code, done["state"]) == (0, "ready") and done["fetched_blocks"] > 0
+    assert answer("bob", "status")[1]["here"]["seq"] == done["seq"]
+    assert answer("alice", "remove")[1]["name"] == "bob"
+    code, done = answer("bob", "sync")
+    assert (code, done["state"], done["code"]) == (1, "refused", "not_the_standby")
+
+
+@pytest.mark.parametrize("who, argv, code, next_", [
+    ("alice", ("offer",), "host_is_no_standby", "on another machine"),
+    ("alice", ("approve", "bob"), "no_offer", "collab standby offer"),
+    ("alice", ("approve", "nobody"), "unknown_member", "collab standby status"),
+    ("cal", ("approve", "bob"), "human_required", "collab standby approve NAME"),
+    ("bob", ("remove",), "no_standby", "collab standby status"),
+    ("bob", ("sync",), "not_the_standby", "collab standby offer"),
+])
+def test_a_refusal_says_what_to_do_next(world, capsys, who, argv, code, next_):
+    assert world.run(who, *argv, "--json") == 1
+    said = json.loads(capsys.readouterr().out)
+    assert said["code"] == code and next_ in said["detail"], said
+    assert world.hello.windows == []
+
+
+def test_without_a_key_nothing_is_approved_and_nothing_is_asked_in_the_terminal(world, capsys, monkeypatch):
+    monkeypatch.setattr("builtins.input", lambda *a: pytest.fail("prompted on the terminal"))
+    world.run("bob", "offer")
+    assert world.run("alice", "approve", "bob") == 1
+    assert "collab consent enrol" in _said(capsys)
+    assert world.enrolment.standby is None and world.hello.windows == []
+
+
+@pytest.mark.parametrize("choice", ["decline", "expired"])
+def test_a_window_not_approved_is_exit_1_and_enrols_nobody(world, capsys, choice):
+    world.enrol_key()
+    world.run("bob", "offer")
+    world.hello.choice = choice
+    assert world.run("alice", "approve", "bob") == 1
+    assert "no standby was enrolled" in _said(capsys)
+    assert world.enrolment.standby is None
+
+
+@pytest.mark.parametrize("lie", ["another member", "another fingerprint", "another digest"])
+def test_a_review_that_is_not_what_was_asked_opens_no_window(world, capsys, monkeypatch, lie):
+    """A hub, or something in front of it, that shows one key and has another
+    approved: the fingerprint is the whole of what the two people compare."""
+    import hashlib
+    from collab.consent_hello import b64url
+    world.enrol_key()
+    world.run("bob", "offer")
+    real_prepare, real_review = HubClient.standby, strong.ApprovalClient.review
+    made = {}
+
+    def review(self, request_id):
+        answer = real_review(self, request_id)
+        payload = answer["review"]["payload"]
+        if lie == "another member":
+            payload["participant"] = world.ids["cal"]
+        elif lie == "another fingerprint":
+            payload["standby_key"] = replica.new_key()[1]
+        raw = json.dumps(answer["review"]).encode()
+        answer["canonical_review"] = b64url(raw)
+        made["digest"] = answer["digest"] = hashlib.sha256(raw).hexdigest()
+        if lie != "another digest":
+            made["prepared"]["approval_digest"] = made["digest"]
+        return answer
+
+    def prepare(self, step="", body=None):
+        made["prepared"] = real_prepare(self, step, body)
+        return made["prepared"]
+    monkeypatch.setattr(strong.ApprovalClient, "review", review)
+    monkeypatch.setattr(HubClient, "standby", prepare)
+    assert world.run("alice", "approve", "bob") == 1
+    assert "nothing was approved" in _said(capsys)
+    assert world.hello.windows == [] and world.enrolment.standby is None
+
+
+def test_a_second_offer_from_the_standby_sends_nothing(world, capsys):
+    world.enrol_key()
+    world.run("bob", "offer")
+    world.run("alice", "approve", "bob")
+    _said(capsys)
+    for who, next_ in (("bob", "collab standby sync"), ("cal", "collab standby remove")):
+        assert world.run(who, "offer") == 1
+        assert next_ in _said(capsys)
+    assert world.enrolment.offers(time.time()) == {}
+
+
+def test_private_rooms_kept_home_is_said_with_the_way_out(world, capsys):
+    world.enrol_key()
+    world.run("bob", "offer")
+    world.run("alice", "approve", "bob")
+    world.store.set_policy("shared", set_by="test", body={
+        "policy": {**DEFAULT_SESSION_POLICY, "replicate_private_rooms": False}})
+    _said(capsys)
+    assert world.run("bob", "sync") == 1
+    assert "replicate_private_rooms" in _said(capsys)
+    assert world.run("cal", "status") == 0
+    assert "excluded" in _said(capsys)
+
+
+def test_every_way_a_copy_is_refused_has_a_next_step():
+    """Read from the source, so a code added there is missing here at once."""
+    codes = set()
+    for name in ("server/replica.py", "client/standby.py"):
+        codes |= set(re.findall(r'ReplicaError\("([a-z_]+)"', (ROOT / "src/collab" / name).read_text()))
+    assert len(codes) > 12
+    assert codes - set(standby_cli.NEXT) == set()
+
+
+def test_two_rounds_at_once_are_one_round(tmp_path):
+    """The daemon's round and a person's `sync` fill the same receiving file.
+    Together, the slower went on writing into the file the other had already
+    checked and renamed – the replica itself."""
+    inside, go = threading.Event(), threading.Event()
+
+    class Slow:
+        def manifest(self):
+            inside.set()
+            go.wait(10)
+            raise ReplicaError("unreachable", "the first one's own end")
+    ends = []
+
+    def first():
+        with pytest.raises(ReplicaError) as refusal:
+            round_(standby.Replica(tmp_path / "standby", "s"), Slow())
+        ends.append(refusal.value.code)
+
+    def round_(copy, source):
+        private, public = replica.new_key()
+        return copy.round(source, private=private, host_public=public, live=tmp_path / "none",
+                          deadline=time.monotonic() + 30)
+    running = threading.Thread(target=first)
+    running.start()
+    assert inside.wait(10)
+    second = standby.Replica(tmp_path / "standby", "s")
+    with pytest.raises(ReplicaError) as refusal:
+        round_(second, None)
+    assert refusal.value.code == "round_running"
+    go.set()
+    running.join(10)
+    assert ends == ["unreachable"]
+    # Nothing is left behind that would refuse the next one.
+    with pytest.raises(ReplicaError) as refusal:
+        round_(second, Slow())
+    assert refusal.value.code == "unreachable"

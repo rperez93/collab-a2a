@@ -238,11 +238,12 @@ CPU and about 22 MB.
 
 ## A standby's copy
 
-**What works today:** another member's machine can keep an up-to-date copy of a session's file. **What does not exist yet:** any way to make that copy the session. If the host is lost, a standby cannot take over; its copy is only a copy. There is also no command for any of this yet, only the hub's routes and the client code.
+**What works today:** another member's machine can keep an up-to-date copy of a session's file. **What does not exist yet:** any way to make that copy the session. If the host is lost, a standby cannot take over; its copy is only a copy. Nothing copies on a schedule yet either: the copy is brought up to date when somebody runs `collab standby sync`. Each copy makes the host write its whole session file once more, however little changed.
 
 A session has at most one standby.
 
 - **Enrolment.** The standby's owner offers their machine, which makes a key. The host's human then approves exactly that member, machine and key with the strong gesture. The approval window lists what the copy contains. A system event tells the whole session before anything is sent.
+- **The commands.** On the standby's machine, `collab standby offer`; then on the host's, `collab standby approve NAME`; then on the standby's again, `collab standby sync`. `collab standby status` works for every member. `collab standby remove` ends it.
 - **What the copy contains.** The whole file:
   - every message, private rooms and direct conversations included;
   - requests while they are being refined;
