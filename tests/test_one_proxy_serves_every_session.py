@@ -11,6 +11,7 @@ nothing else.
 from __future__ import annotations
 
 import contextlib
+import json
 import os
 import resource
 import socket
@@ -635,9 +636,13 @@ def test_a_session_kept_local_is_not_a_route(registry):
     peers.announce(session_id="s_unread", name="h", role="host",
                    url="http://127.0.0.1:41022", repo="/r",
                    home=str(registry.parent / "nowhere"), pid=os.getpid())
-    peers.announce(session_id="../escape", name="h", role="host",
-                   url="http://127.0.0.1:41023", repo="/r",
-                   home=_session("s_public"), pid=os.getpid())
+    # Written by hand: `announce` takes no such id, and used to put this record outside the registry, where
+    # nothing here read it.
+    with pytest.raises(ValueError):
+        peers.announce(session_id="../escape", name="h", role="host",
+                       url="http://127.0.0.1:41023", repo="/r", home=_session("s_public"), pid=os.getpid())
+    record = json.loads(peers._record_path("s_public").read_text())
+    (peers.peers_dir() / "escape-1.json").write_text(json.dumps({**record, "session_id": "../escape", "url": "http://127.0.0.1:41023"}))
     assert proxy.Routes(ttl=0).table() == {"s_public": "http://127.0.0.1:41020"}
 
 
