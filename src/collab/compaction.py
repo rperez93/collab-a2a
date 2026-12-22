@@ -156,12 +156,6 @@ def what_to_type(program: str, action: str) -> tuple[str, str]:
     return line, ""
 
 
-def can_be_typed(root: Path, action: str) -> bool:
-    """Is there a pane that this could ever be typed into? Then a refusal is «not now»: tried again, it may go through."""
-    pane, _ = armed_pane(wake.read_config(root).command)
-    return pane is not None and bool(what_to_type(pane.command, action)[0])
-
-
 def apply(root: Path, action: str, *, runner: Callable[..., Any] | None = None,
           ) -> tuple[int, str]:
     """Type the agent's own context command into the pane its wake is armed on.
