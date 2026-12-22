@@ -3480,7 +3480,11 @@ def dashboard_rows(snapshot: dict[str, Any], skills: dict[str, Any] | None, *,
 
 
 def cmd_dashboard(args: argparse.Namespace) -> int:
-    """Read-only view the daemon keeps current; no hub call from here."""
+    """Read-only view the daemon keeps current. The TEXT output asks nobody;
+    `--json` also asks the hub – who reviews whom, open issues and disputes
+    are known only there – with two reads of at most five seconds each, the
+    host checked before any token is sent. Each added part says `available`,
+    so a silent hub is never read as «nothing open»."""
     from .stats import read_stats
     from .runtime_settings import get as runtime_setting
     profile = _require_profile(args)
@@ -3513,9 +3517,11 @@ def cmd_dashboard(args: argparse.Namespace) -> int:
                      "state": str(row.get("state") or ""), "revision": row.get("revision")}
                     for key, row in sorted(known_intakes(profile).items())][:64]
     if args.json:
+        from .client import dashboard_json
         print(json.dumps({"fetched_at": snapshot.get("fetched_at"), "stale": not live,
                           "skills_fetched_at": (skills or {}).get("fetched_at"),
-                          "untrusted": True, "participants": rows, "requests": requests},
+                          "untrusted": True, "participants": rows, "requests": requests,
+                          **dashboard_json.extra(profile)},
                          indent=2, ensure_ascii=True))
         return 0
     note = f"roster {int(age)}s old" + ("" if live else ", not live: quota unknown")
