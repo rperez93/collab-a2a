@@ -181,6 +181,11 @@ def _with_status(error: HubError, response: Any) -> HubError:
     return error
 
 
+#: The most a room list may weigh. A hub serves names; a session with ten
+#: thousand rooms of forty characters is under half of this.
+ROOMS_MAX_BYTES = 1024 * 1024
+
+
 class HubClient:
     #: Class-level, for a client built with `__new__` that sets only what its
     #: case needs: no expected session, nothing proved, nothing remembered.
@@ -804,7 +809,17 @@ class HubClient:
                                      maximum=64 * 1024, label='skill withdrawal')
 
     def rooms(self) -> list[str]:
-        return self._request("GET", f"{EXT_PREFIX}/rooms")["rooms"]
+        """The rooms this participant may name. Read with a ceiling and held to
+        its shape: `collab send --room` asks this before every send to a room,
+        and through the plain `_request` a hub that answered a page of HTML or
+        `{}` ended the command in a traceback, and a flooding one had 1.6 GB of
+        its answer read into memory in 12 s first (review R10C-11)."""
+        answer = self._bounded_get(f"{EXT_PREFIX}/rooms", params={}, maximum=ROOMS_MAX_BYTES,
+                                   label="room list")
+        found = answer.get("rooms") if isinstance(answer, dict) else None
+        if not isinstance(found, list) or not all(isinstance(name, str) for name in found):
+            raise HubError("the hub returned something that is not a room list")
+        return found
 
     def create_room(self, name: str, *, private: bool = False,
                     members: list[str] | None = None) -> list[str]:
