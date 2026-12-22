@@ -1050,8 +1050,9 @@ def cmd_start(args: Any, *, out: Callable[[str], None] = print) -> int:
     # a generation that named the dead process (the whole-loop acceptance runs
     # found both). The binding module decides whether to: only when the armed
     # pane's process has exited, the caller is in that pane and inside the new
-    # process's tree. It answers a sentence to say once, or nothing; a failure
-    # there must never stop a start.
+    # process's tree. It answers a sentence to say – at EVERY start while the
+    # wake stays unarmed, so the next agent in that pane is told too – or
+    # nothing; a failure there must never stop a start.
     try:
         from .client.thread_binding import rearm_if_replaced
         if said := rearm_if_replaced(profile):
