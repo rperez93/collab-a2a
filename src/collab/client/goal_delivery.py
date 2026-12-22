@@ -259,7 +259,8 @@ class Deliveries:
              issuer: str, intake: dict[str, Any], objective: str, checks: list[str],
              state: str = "pending", fetch: bool = False, confirm: bool = False,
              unbound: bool = False, reassigned: bool = False, reason: str = "",
-             op_id: str = "", waits: list[dict[str, str]] | None = None) -> bool:
+             op_id: str = "", waits: list[dict[str, str]] | None = None,
+             subagents: bool = False) -> bool:
         """A goal for us arrived. True if it is new. A later revision of the
         same goal supersedes an earlier one that was never typed.
 
@@ -268,7 +269,7 @@ class Deliveries:
         state of its own: the goal IS pending, and everything that cancels,
         supersedes, salvages or counts a pending goal must do so to this one.
 
-        `waits`: what the hub said it waits for (`Waits`).
+        `waits`: what the hub said it waits for (`Waits`). `subagents`: its brief lets the holder use its own.
 
         `reassigned`: it came without the request it was settled from, which
         `resolve_brief` reads from the hub's record with the brief.
@@ -282,7 +283,8 @@ class Deliveries:
                             **({"confirm": True} if confirm else {}),
                             **({"unbound": True} if unbound else {}),
                             **({"reassigned": True} if reassigned else {}),
-                            **({"waits": waits} if waits else {})})
+                            **({"waits": waits} if waits else {}),
+                            **({"subagents": True} if subagents else {})})
         now = time.time()
         with self._db() as db:
             if not confirm and db.execute("DELETE FROM let_go WHERE goal_id=?",
@@ -421,13 +423,14 @@ class Deliveries:
                        (json.dumps({**brief, **({"waits": found} if found else {})}), goal_id, revision))
 
     def set_brief(self, goal_id: str, revision: int, objective: str, checks: list[str],
-                  intake: str, *, reassigned: bool = False) -> None:
+                  intake: str, *, reassigned: bool = False, subagents: bool = False) -> None:
         """The brief as the hub has it. `reassigned` stays with it: the last
         check before typing asks whether this thread has the goal already."""
         with self._db() as db:
             db.execute("UPDATE goals SET brief=?, intake=? WHERE goal_id=? AND revision=?",
                        (json.dumps({"objective": objective, "acceptance": list(checks),
-                                    **({"reassigned": True} if reassigned else {})}), intake,
+                                    **({"reassigned": True} if reassigned else {}),
+                                    **({"subagents": True} if subagents else {})}), intake,
                         goal_id, revision))
 
     def cancel(self, goal_id: str) -> None:
@@ -1048,7 +1051,7 @@ def _apply_event(profile: Any, env: Any, outcome: Any = None) -> bool | str:
                      intake=intake, objective=str(goal.get("objective") or ""),
                      checks=[str(c) for c in goal.get("acceptance") or []],
                      fetch=bool(goal.get("fetch")), confirm=confirm, unbound=bound is None,
-                     reassigned=reassigned, waits=waiting_for(result),
+                     reassigned=reassigned, waits=waiting_for(result), subagents=goal.get("subagents") is True,
                      op_id=str(op.get("op_id") or ""))
     if not noted:
         return False
@@ -1224,15 +1227,15 @@ def resolve_brief(profile: Any, row: dict[str, Any]) -> dict[str, Any] | None:
         intake = json.dumps(settled)
     objective = str(record.get("objective") or "")
     checks = [str(c) for c in record.get("acceptance") or []]
-    box.set_brief(row["goal_id"], row["revision"], objective, checks, intake,
-                  reassigned=bool(brief.get("reassigned")))
+    marks = {**({"reassigned": True} if brief.get("reassigned") else {}),
+             **({"subagents": True} if record.get("subagents") is True else {})}
+    box.set_brief(row["goal_id"], row["revision"], objective, checks, intake, **marks)
     if brief.get("confirm"):
         ack_stored(profile, row["goal_id"], int(row["revision"]))
         from . import goal_trace
         goal_trace.stored(row.get("op_id") or "", seq=int(row.get("seq") or 0),
                           issuer=str(row.get("issuer") or ""))
-    return {**row, "brief": json.dumps({"objective": objective, "acceptance": checks,
-                                        **({"reassigned": True} if brief.get("reassigned") else {})}),
+    return {**row, "brief": json.dumps({"objective": objective, "acceptance": checks, **marks}),
             "intake": intake}
 
 
@@ -1274,6 +1277,12 @@ def spoken(profile: Any, row: dict[str, Any], names: dict[str, str]) -> tuple[st
     return who_speaks.voice(speaker.name), whose
 
 
+#: Said where the brief asks for it, in Collab's words and for each CLI alike: all three take a plain request.
+#: IT GIVES NO LEAVE. A sub-agent works under its parent's own permissions in Claude Code and in codex, by their
+#: documentation, so nothing may be done by one that this agent might not do itself.
+MAY_DELEGATE = "You may use your own sub-agents for this; their work is yours to check and to report. "
+
+
 def brief_line(row: dict[str, Any], issuer_name: str, voice: str = "", asked: str = "") -> str:
     """The one line typed into the thread. Collab's framing; the settled
     objective and checks quoted as data; nothing else from the goal. `voice`
@@ -1294,6 +1303,7 @@ def brief_line(row: dict[str, Any], issuer_name: str, voice: str = "", asked: st
     # goal, changed. Given on as it was, it is no change.
     changed = ("It replaces any earlier revision of this goal you were given. "
                if int(row["revision"]) > 1 and not brief.get("reassigned") else "")
+    changed += MAY_DELEGATE if brief.get("subagents") is True else ""
     if voice:
         return (f"Collab goal {safe_id(row['goal_id'])} (revision {int(row['revision'])}) for you, from {voice}, "
                 f"settled from {f'a request {asked} ({intake})' if asked else f'request {intake}'}. Objective: "

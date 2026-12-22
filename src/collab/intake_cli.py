@@ -6,7 +6,7 @@
     collab intake claim ID
     collab intake ask ID "question" [--known T] [--recommend T]
     collab intake answer ID QUESTION_ID "text"
-    collab intake ready ID --objective T --check T [--check T …] [--after GOAL …]
+    collab intake ready ID --objective T --check T [--check T …] [--after GOAL …] [--subagents]
     collab intake change ID "text"
     collab intake cancel ID [--reason T]
 
@@ -65,7 +65,7 @@ def run(args: Any, profile: Any) -> int:
                 fail("a ready request needs at least one --check: what says it is done")
                 return 2
             after = [g for g in (getattr(args, "after", None) or []) if g]
-            done = intake.ready(profile, args.id, args.objective, checks, after)
+            done = intake.ready(profile, args.id, args.objective, checks, after, bool(getattr(args, "subagents", False)))
             ok(f"{done['id']} is ready (revision {done['revision']})")
             print(dim(f"  commit it with `collab goal set --intake {done['id']} --to NAME`"
                       " – the goal holds exactly this objective and these checks"))

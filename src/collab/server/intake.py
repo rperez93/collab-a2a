@@ -108,7 +108,7 @@ FINAL = ("committed", "cancelled")
 
 #: The fields a ready brief settles — every one of them carried unchanged by
 #: the goal committed from it (review H3).
-BRIEF_FIELDS = ("objective", "acceptance", "scope", "depends_on", "budget", "ownership")
+BRIEF_FIELDS = ("objective", "acceptance", "scope", "depends_on", "budget", "ownership", "subagents")
 
 
 def _row(db: sqlite3.Connection, intake_id: str) -> sqlite3.Row:

@@ -79,6 +79,8 @@ collab goal verify G_ID --result verified --note 'ran it'  # not by whoever repo
   work on the one `collab goal show` calls active, and report each as soon as it is done.
 - «Collab check: goal G_1 is no longer yours: NAME gave it to somebody else. STOP WORK ON IT»: stop at
   once, change nothing more for it, and tell its new holder what you had already done.
+- «You may use your own sub-agents for this» in a goal: start them if they help. They may do no more than you
+  may, they are nobody in the session, and what they did is yours to check and to report.
 - Letting a goal go so that a PERSON decides who has it next: `collab goal release G_ID --leave`.
 - «Collab check: NAME cancelled goal G_1, and goal G_2, which you set, waits for it»: G_2 stays
   held. Have its request settled anew without it, or cancel it.

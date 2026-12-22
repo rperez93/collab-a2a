@@ -199,7 +199,7 @@ KINDS = frozenset({"goal.set", "goal.revise", "goal.cancel", "goal.ack",
 #: The fields of a goal that are its CONTENT — what a revision changes and what
 #: a reversal is judged by. Not the bookkeeping (revision, issuer, state).
 CONTENT = ("objective", "scope", "depends_on", "acceptance", "budget", "batch",
-           "ownership", "target", "intake")
+           "ownership", "target", "intake", "subagents")
 
 #: Proposals kept PER ISSUER. Each is an edit somebody will want to read, and
 #: «kept, not applied, not lost» means nobody else's can be pushed out: a
@@ -1144,6 +1144,8 @@ def read(store, goal_id: str, viewer_id: str, *, caught_up: bool = False,
     return {"id": goal_id, "revision": int(row["revision"]), "state": row["state"],
             "stage": row["stage"], "objective": record.get("objective", ""),
             "acceptance": record.get("acceptance") or [],
+            # MAY ITS HOLDER USE SUB-AGENTS OF ITS OWN: asked for with the brief. Null where nobody said.
+            "subagents": True if record.get("subagents") is True else None,
             "target": record.get("target") or None, "intake": record.get("intake") or None,
             "author": row["author_id"], "reported_by": row["reported_by"],
             "closed_by": row["closed_by"], "updated_at": row["updated_at"],

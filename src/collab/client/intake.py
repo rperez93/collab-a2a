@@ -346,7 +346,7 @@ def answer(profile: Any, intake_id: str, question_id: str, text: str) -> dict[st
 
 
 def ready(profile: Any, intake_id: str, objective: str, checks: list[str],
-          after: list[str] | None = None) -> dict[str, Any]:
+          after: list[str] | None = None, subagents: bool = False) -> dict[str, Any]:
     """Settle the brief: the objective and the checks, with nothing open.
 
     It does NOT commit the goal. `collab goal set --intake ID [--to NAME]`
@@ -356,11 +356,13 @@ def ready(profile: Any, intake_id: str, objective: str, checks: list[str],
     committed here names nobody, so it could never be delivered.
 
     `after`: goals it waits for. It is held until the last of them is verified.
+    `subagents`: whoever does it is told that it may use sub-agents of its own.
     """
     ref = _ref(profile, intake_id)
     outcome = _submitted(profile, build(profile, "intake.ready", {
         "intake": ref, "objective": objective, "acceptance": list(checks),
-        **({"depends_on": list(dict.fromkeys(after))} if after else {})}))
+        **({"depends_on": list(dict.fromkeys(after))} if after else {}),
+        **({"subagents": True} if subagents else {})}))
     remember(profile, intake_id, role="handler", revision=ref["revision"], state="ready")
     return {**ref, "result": outcome.get("result")}
 
