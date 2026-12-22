@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import curses
 import os
+import socket
 import threading
 import time
 
@@ -301,13 +302,19 @@ def live_server(session):
     import httpx
     import uvicorn
 
-    from collab.server.tunnel import free_port
-
-    port = free_port()
+    # LISTENING BEFORE IT IS HANDED OVER. A port found free and then let go of was
+    # taken by another run on the machine before the server bound it.
+    # TCP BY NAME: asyncio turns Nagle's delay off only on a socket that says so,
+    # and `create_server` leaves it unsaid. Every answer in two writes then took
+    # the 40 ms of a delayed acknowledgement.
+    listening = socket.socket(socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP)
+    listening.bind(("127.0.0.1", 0))
+    listening.listen(128)
+    port = listening.getsockname()[1]
     config = uvicorn.Config(session["app"], host="127.0.0.1", port=port,
                             log_level="error", access_log=False)
     server = uvicorn.Server(config)
-    thread = threading.Thread(target=server.run, daemon=True)
+    thread = threading.Thread(target=server.run, kwargs={"sockets": [listening]}, daemon=True)
     thread.start()
 
     base = f"http://127.0.0.1:{port}"
@@ -325,6 +332,7 @@ def live_server(session):
 
     server.should_exit = True
     thread.join(timeout=10)
+    listening.close()
 
 
 # --- R3.8: a worker runs on its participant's own coding agent -------------------
