@@ -62,6 +62,21 @@ def report(team, who, goal_id):  # noqa: F811
     team.op(who, "goal.complete", {"goal_id": goal_id, "revision": 1, "evidence": [{"id": f"e-{goal_id}", "kind": "commit", "sha": "abc1234"}]})
 
 
+def _health(profile):
+    """HEALTH as this person's dashboard draws it, by the viewer's OWN reading of the store. Handed to the panel
+    by a test, the queue was drawn; on every real dashboard it was dropped on the way."""
+    import time
+
+    from test_the_dashboard_survives_a_hostile_session import D, T, World
+    viewer = T.Tui(World(profile.dir), view="dashboard")
+    viewer.model.profile = profile
+    D.poll_goals(viewer)
+    until = time.monotonic() + 10
+    while viewer.dash.goals_busy and time.monotonic() < until:
+        time.sleep(0.02)
+    return " | ".join(text for text, _ in panels.render("health", D.context(viewer), 200, 30))
+
+
 def said(capsys):
     got = capsys.readouterr()
     return " ".join((got.out + got.err).split())
@@ -85,6 +100,7 @@ def test_a_goal_that_depends_on_another_is_handed_over_when_that_is_verified_and
         assert not any(team.lines(n, f"Collab question about goal {b}") for n in ("ann", "hal", "bob")), "asked about while held"
         [row] = goal_delivery.figures(team.profiles["hal"])["waiting"]
         assert (row["goal_id"], row["for"]) == (b, [{"goal": a, "why": "dependency"}])
+        assert f"goal {b} waits until {a} is verified" in _health(team.profiles["hal"])
 
     def after_a_restart(daemons):
         team.pass_time(daemons, 600, 30)

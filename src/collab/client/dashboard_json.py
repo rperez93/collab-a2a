@@ -4,7 +4,7 @@
      "issues": {"rows": [{issue, subject_kind, subject, condition, state}], "more"},
      "disputes": {"rows": [{id, revision, yours, about, goal, tie_breaker, parties}], "yours": [id]},
      "remote_requests": {"waiting": [{id, sender_id, kind, expires_at}], "more"},
-     "held_goals": {"uncertain": [{goal_id, revision}], "unsupported": […], "held": […]}}
+     "held_goals": {"uncertain": [{goal_id, revision}], "unsupported": […], "held": […], "waiting": […]}}
 
 Each part also has `available`. WHERE IT IS FALSE THE PART HAS NO ROWS AT ALL,
 only `error`: a script that counts issues must fail on a hub that did not
@@ -116,7 +116,7 @@ def extra(profile: Any) -> dict[str, dict[str, Any]]:
         from .goal_delivery import figures
         _readable(profile)
         held = figures(profile)
-        out["held_goals"] = {"available": True, **{k: held[k] for k in ("uncertain", "unsupported", "held")}}
+        out["held_goals"] = {"available": True, **{k: held[k] for k in ("uncertain", "unsupported", "held", "waiting")}}
     except Exception as exc:  # noqa: BLE001
         out |= _missing(f"cannot read the held goals ({type(exc).__name__})", "held_goals")
     return out

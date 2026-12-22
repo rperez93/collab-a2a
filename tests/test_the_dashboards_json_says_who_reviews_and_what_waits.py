@@ -95,7 +95,7 @@ def test_what_waits_on_this_machine_is_listed_by_id(tmp_path):
     (waiting,) = found["remote_requests"]["waiting"]
     assert set(waiting) == {"id", "sender_id", "kind", "expires_at"} and waiting["id"] == offer["id"]
     assert found["held_goals"] == {"available": True, "uncertain": [{"goal_id": "g_1", "revision": 3}],
-                                   "unsupported": [], "held": []}
+                                   "unsupported": [], "held": [], "waiting": []}
     assert "SECRET" not in json.dumps(found)
 
 

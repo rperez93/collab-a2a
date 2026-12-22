@@ -314,10 +314,11 @@ GOALS_KEEP = 4
 #: more there are is said.
 OFFERS_KEEP = 4
 
-#: The kinds NEEDS YOU draws (`needs_you.held`). The counts beside them in
+#: The kinds NEEDS YOU draws (`needs_you.held`), and `waiting`, the holder's queue in HEALTH
+#: (`health._queue`): a kind left out here is on no real dashboard, whatever its panel can draw. The counts beside them in
 #: `figures` (pending, delivered, refused) are on no panel, so they are not
 #: kept: a delivery that only moved a count would repaint the same frame.
-GOALS_DRAWN = ("uncertain", "unsupported", "held")
+GOALS_DRAWN = ("uncertain", "unsupported", "held", "waiting")
 
 #: What HEALTH draws of the station's status (`health._station`); the rest –
 #: slots, terminal, refused connections – is left out for the same reason.
