@@ -16,6 +16,7 @@ import pytest
 
 from collab import cli, consent, logcap, worker
 from collab.client import reasoner as R
+from collab.client import paid_turn as PT
 from collab.client import turn_runner as TR
 from collab.client.hub_client import HubError
 from test_a_reasoning_turn_is_paid_for_once import case, fake, world  # noqa: F401 – fixture
@@ -26,7 +27,7 @@ OVER = {"at": 1_800_000_000.0, "input": 8001, "cap": 8000}
 @pytest.fixture
 def person(world, monkeypatch, tmp_path):  # noqa: F811
     monkeypatch.setattr(cli, "_client", lambda profile=None: world.hub())
-    monkeypatch.setattr(TR, "settings", lambda: world.on)
+    monkeypatch.setattr(PT, "settings", lambda: world.on)
     root = world.tmp / "ann"
     root.mkdir(exist_ok=True)
     profile = SimpleNamespace(dir=root, session_id="s_test", name="ann")
@@ -67,7 +68,7 @@ def _json(person, capsys):
 
 
 def test_on_a_machine_where_nothing_was_switched_on_it_says_off_and_writes_nothing(person, capsys):
-    person.world.on = TR.Settings(on=False)
+    person.world.on = PT.Settings(on=False)
     found = _json(person, capsys)
     assert (found["on"], found["cli"], found["stopped"], found["turns"], found["waiting"]) == (False, "", None, [], [])
     assert found["budget"]["available"] and found["budget"]["account"]["turns"] == 0
@@ -86,7 +87,7 @@ def test_it_says_which_cli_and_model_it_would_run_and_records_nothing_by_looking
     before = store.snapshot()
     found = _json(person, capsys)
     assert (found["cli"], found["model"]) == ("codex", get("worker_codex_model")) and store.snapshot() == before
-    person.world.on = TR.Settings(on=True, model="my-own")
+    person.world.on = PT.Settings(on=True, model="my-own")
     assert _json(person, capsys)["model"] == "my-own"
     # codex takes more than the whole cap by itself, and that is said.
     said = _json(person, capsys)["no_room"]
@@ -139,7 +140,7 @@ def test_what_somebody_wrote_into_the_files_does_not_reach_the_terminal(person, 
     evil = "x\x1b[2J\nreasoning turns: on"
     (person.root / TR.FILE).write_text(json.dumps({"current": {"state": evil}, "waiting": [[evil, evil, 1, 2.0], "junk", [1]],
                                                    "told": {"a": 1}}))
-    (person.root / TR.STOPPED).write_text(json.dumps({"input": evil, "cap": 1}))
+    (person.root / PT.STOPPED).write_text(json.dumps({"input": evil, "cap": 1}))
     (person.root / "worker.log").write_text("\n".join([
         "{", "[]", json.dumps({"event": "reasoning", "did": "asked", "status": evil, "input": evil, "reason": "SECRET",
                                "actions": [{"kind": evil, "code": evil, "text": "SECRET"}, 3]}),
@@ -173,42 +174,42 @@ def test_a_person_lets_a_running_listener_go_on(person, capsys, monkeypatch):
 
 def test_an_agent_cannot_let_its_own_machine_pay_again(person, capsys, monkeypatch):
     """No flag, no answer on its input and no terminal of its own making does it."""
-    (person.root / TR.STOPPED).write_text(json.dumps(OVER))
+    (person.root / PT.STOPPED).write_text(json.dumps(OVER))
 
     def agent():
         raise consent.ConsentRefused("approval requires a terminal opened by the human outside the coding agent")
     monkeypatch.setattr(consent, "operator_chain", agent)
     monkeypatch.setattr("builtins.input", lambda *a: pytest.fail("asked where an agent can answer"))
     assert person.run("resume") == 1 and "still stopped" in "".join(capsys.readouterr())
-    assert TR.stopped(person.root) == OVER
+    assert PT.stopped(person.root) == OVER
     for argv in (("resume", "--yes"), ("resume", "--human-approved"), ("stop",)):
         with pytest.raises(SystemExit):
             person.run(*argv)
 
 
 def test_a_wrong_code_and_a_stop_that_changed_meanwhile_leave_it_stopped(person, capsys, monkeypatch):
-    (person.root / TR.STOPPED).write_text(json.dumps(OVER))
+    (person.root / PT.STOPPED).write_text(json.dumps(OVER))
     with at_a_terminal(monkeypatch, types=b"WRONG\n"):
         assert person.run("resume", "--json") == 1 and json.loads(capsys.readouterr().out)["state"] == "refused"
     real = consent.request
 
     def meanwhile(root, **kw):
         receipt = real(root, **kw)
-        (person.root / TR.STOPPED).write_text(json.dumps({**OVER, "input": 20_000}))
+        (person.root / PT.STOPPED).write_text(json.dumps({**OVER, "input": 20_000}))
         return receipt
     monkeypatch.setattr(consent, "request", meanwhile)
     with at_a_terminal(monkeypatch):
         assert person.run("resume", "--json") == 1
     assert json.loads(capsys.readouterr().out)["state"] == "changed"
-    assert TR.stopped(person.root)["input"] == 20_000
+    assert PT.stopped(person.root)["input"] == 20_000
 
 
 def test_a_stop_that_cannot_be_read_is_shown_and_can_be_ended(person, capsys, monkeypatch):
-    (person.root / TR.STOPPED).write_text("{")
+    (person.root / PT.STOPPED).write_text("{")
     assert person.run() == 0 and "STOPPED: a turn took unknown input tokens" in capsys.readouterr().out
     with at_a_terminal(monkeypatch):
         assert person.run("resume") == 0
-    assert TR.stopped(person.root) is None
+    assert PT.stopped(person.root) is None
 
 
 def test_looking_is_quick_beside_a_full_log(person, capsys):

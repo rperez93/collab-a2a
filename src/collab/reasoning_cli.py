@@ -91,10 +91,10 @@ def _findings(rows: Any) -> list[dict[str, Any]]:
 
 def gather(profile: Any, hub: Any) -> dict[str, Any]:
     """All of it, as `--json` prints it. `hub()` gives a client as a context."""
-    from .client import turn_runner
+    from .client import paid_turn, turn_runner
     from .client.cli_reasoner import CliReasoner, no_room
     from .client.hub_client import HubError
-    root, chosen = Path(profile.dir), turn_runner.settings()
+    root, chosen = Path(profile.dir), paid_turn.settings()
     reasoner = CliReasoner(root, chosen.model)
     agent, why = reasoner.cli(look=True)
     record = _json_file(root / turn_runner.FILE)
@@ -106,7 +106,7 @@ def gather(profile: Any, hub: Any) -> dict[str, Any]:
         budget = {"available": False, "error": _word(exc, 200)}
     return {"on": chosen.on, "cli": agent, "cli_missing": why, "no_room": no_room(agent, chosen.input_tokens), "model": _word(reasoner.model_for(agent)) if agent else "",
             "input_tokens": chosen.input_tokens, "output_tokens": chosen.output_tokens,
-            "stopped": turn_runner.stopped(root), "turn": _word(current.get("state", "")) if current else "",
+            "stopped": paid_turn.stopped(root), "turn": _word(current.get("state", "")) if current else "",
             "waiting": _findings(record.get("waiting")), "told": _findings(record.get("told")), "turns": _turns(root),
             "budget": budget}
 
@@ -165,7 +165,7 @@ def _print(found: dict[str, Any], c: Any) -> None:
 
 def _resume(profile: Any, as_json: bool, c: Any) -> int:
     from . import consent
-    from .client import turn_runner
+    from .client import paid_turn
     root = Path(profile.dir)
 
     def answer(state: str, detail: str, code: int) -> int:
@@ -174,7 +174,7 @@ def _resume(profile: Any, as_json: bool, c: Any) -> int:
         else:
             (c.ok if code == 0 else c.fail)(detail)
         return code
-    stop = turn_runner.stopped(root)
+    stop = paid_turn.stopped(root)
     if stop is None:
         return answer("not_stopped", "reasoning turns are not stopped; nothing was changed", 0)
     review = {"operation": "go on with reasoning turns, which cost money", "why it stopped": _over(stop),
@@ -187,7 +187,7 @@ def _resume(profile: Any, as_json: bool, c: Any) -> int:
         consent.consume(root, consent.request(root, review=review, **fields), **fields)
     except (consent.ConsentRefused, OSError) as exc:
         return answer("refused", f"still stopped: {_word(exc, 200)}", 1)
-    if not turn_runner.resume(root, stop):
+    if not paid_turn.resume(root, stop):
         return answer("changed", "still stopped: the stop changed while you read it; look again with `collab reasoning`", 1)
     return answer("resumed", "reasoning turns go on; the listener sees it at its next look, with no restart", 0)
 

@@ -16,6 +16,7 @@ import pytest
 
 from collab import logcap
 from collab.client import reasoner as R
+from collab.client import paid_turn as PT
 from collab.client import turn_runner as TR
 from collab.client.followup import Person
 from collab.client.hub_client import HubClient, HubError
@@ -60,7 +61,9 @@ class World:
         profile.dir.mkdir(exist_ok=True)
         still = State({f"g_{n}": {**GOAL, "id": f"g_{n}"} for n in range(9)}, {}, {"p_hal": Person(True)})
         return TurnRunner(profile, hub=lambda: self.hub(who), say=self.said.append, reasoner=lambda chosen: reasoner,
-                          read=lambda: self.on, clock=lambda: time.time() + self.now, **{"state": lambda hub, cases: still, **kw})
+                          read=lambda: self.on, clock=lambda: time.time() + self.now,
+                          # A machine each: two participants of one would take turns.
+                          **{"state": lambda hub, cases: still, "lock": profile.dir / "lock", **kw})
 
     def ledger(self):
         with self.store._lock:
@@ -95,7 +98,7 @@ def test_switched_off_a_hundred_passes_start_no_program_and_reserve_nothing(worl
     monkeypatch.setattr(subprocess, "Popen", lambda *a, **kw: pytest.fail("a program was started"))
     import asyncio
     monkeypatch.setattr(asyncio, "create_subprocess_exec", lambda *a, **kw: pytest.fail("a program was started"))
-    assert TR.settings().on is False
+    assert PT.settings().on is False
     profile = SimpleNamespace(dir=world.tmp / "ann", session_id="s_test")
     profile.dir.mkdir()
     runner = TurnRunner(profile, hub=lambda: pytest.fail("the hub was asked"), say=world.said.append)
@@ -108,7 +111,7 @@ def test_switched_off_a_hundred_passes_start_no_program_and_reserve_nothing(worl
 def test_switched_off_with_a_turn_reserved_it_is_given_back(world):
     reasoner = fake()
     runner = world.runner(reasoner)
-    runner._keep(current=runner._reserve(world.on))
+    runner._keep(current=runner._reserve(world.on, "review.finding"))
     assert world.states() == ["reserved"]
     world.on = Settings(on=False)
     assert [runner.tick().did, runner.tick().did] == ["released", "off"]
@@ -205,10 +208,10 @@ def test_a_turn_over_its_cap_stops_every_other_until_somebody_has_seen_it(world)
         assert again.tick().did == "halted"
     assert len(reasoner.turns) == 1 and len(world.said) == 1
     # A PERSON TAKES THE STOP AWAY, and both agree at their next tick with no restart.
-    seen = TR.stopped(world.tmp / "ann")
+    seen = PT.stopped(world.tmp / "ann")
     assert (seen["input"], seen["cap"]) == (8001, 8000)
-    assert not TR.resume(world.tmp / "ann", {**seen, "input": 1}), "a stop that was not the one seen"
-    assert TR.resume(world.tmp / "ann", seen) and again.tick().did == "asked"
+    assert not PT.resume(world.tmp / "ann", {**seen, "input": 1}), "a stop that was not the one seen"
+    assert PT.resume(world.tmp / "ann", seen) and again.tick().did == "asked"
     assert runner.halted is None
 
 
@@ -216,14 +219,14 @@ def test_a_stop_holds_whatever_becomes_of_its_file(world, monkeypatch):
     reasoner = fake(R.answer(usage={"input": 8001}), R.answer())
     runner = world.runner(reasoner)
     runner.offer([case()])
-    real = TR._write
-    monkeypatch.setattr(TR, "_write", lambda path, found: path.name != TR.STOPPED and real(path, found))
-    assert runner.tick().did == "asked" and TR.stopped(world.tmp / "ann") is None
+    real = PT._write
+    monkeypatch.setattr(PT, "_write", lambda path, found: path.name != PT.STOPPED and real(path, found))
+    assert runner.tick().did == "asked" and PT.stopped(world.tmp / "ann") is None
     runner.offer([case(2)])
     assert runner.tick().did == "halted", "the disk was full, and the next turn ran"
-    monkeypatch.setattr(TR, "_write", real)
-    assert runner.tick().did == "halted" and TR.stopped(world.tmp / "ann")["input"] == 8001
-    (world.tmp / "ann" / TR.STOPPED).write_text("{")
+    monkeypatch.setattr(PT, "_write", real)
+    assert runner.tick().did == "halted" and PT.stopped(world.tmp / "ann")["input"] == 8001
+    (world.tmp / "ann" / PT.STOPPED).write_text("{")
     assert runner.tick().did == "halted" and len(reasoner.turns) == 1
 
 
@@ -261,7 +264,7 @@ def test_a_turn_reserved_for_a_cli_that_is_gone_is_given_back(world):
     reasoner = fake()
     runner = world.runner(reasoner)
     runner.offer([case()])
-    runner._keep(current=runner._reserve(world.on))
+    runner._keep(current=runner._reserve(world.on, "review.finding"))
     reasoner.own_tokens = lambda: None
     assert runner.tick().did == "released" and world.states() == ["released"] and len(runner.queue) == 1
 
@@ -337,7 +340,7 @@ def test_without_the_hub_only_a_turn_already_reserved_runs(world):
 def test_a_reservation_nobody_used_in_time_is_given_back(world):
     reasoner = fake()
     runner = world.runner(reasoner)
-    runner._keep(current=runner._reserve(world.on))
+    runner._keep(current=runner._reserve(world.on, "review.finding"))
     runner.offer([case()])
     world.now = 601
     assert runner.tick().did == "released" and world.states() == ["released"] and reasoner.turns == []
@@ -401,6 +404,104 @@ def test_a_clock_that_differs_from_the_hubs_costs_no_turn(world):
         assert runner.tick().did == "asked"
 
 
+# --- one at a time on the machine ----------------------------------------------------------------
+
+class Somebody(PT.Paid):
+    """Another kind of turn on this machine, a person's question say."""
+    FILE = "turns-somebody.json"
+
+
+def _somebody(world, who="ann"):
+    return Somebody(SimpleNamespace(dir=world.tmp / who, session_id="s_test"), hub=lambda: world.hub(who),
+                    clock=time.time, lock=world.tmp / who / "lock")
+
+
+def test_while_somebody_has_the_machines_turn_no_other_is_reserved(world):
+    reasoner = fake()
+    runner, other = world.runner(reasoner), _somebody(world)
+    assert other._lock()
+    held = other._granted(other._reserve(world.on, "question.answer"))
+    assert held["state"] == "reserved"
+    runner.offer([case()])
+    for _ in range(5):
+        assert runner.tick().did == "elsewhere"
+    assert world.states() == ["reserved"] and reasoner.turns == [] and len(runner.queue) == 1
+    other._unlock()                                         # not while its reservation is open
+    assert runner.tick().did == "elsewhere"
+    other._release(held)
+    other._unlock()
+    assert runner.tick().did == "asked" and world.states() == ["released", "settled"]
+    assert other._lock(), "the runner kept the machine's turn after its own was over"
+
+
+def test_the_turn_is_kept_from_the_reservation_to_its_end_over_many_looks(world):
+    """With the hub away the runner waits with a reservation asked for: nobody goes between."""
+    runner, other = world.runner(fake()), _somebody(world)
+    world.away = True
+    runner.offer([case()])
+    for _ in range(3):
+        assert runner.tick().did == "waiting" and not other._lock()
+
+
+def test_the_lock_dies_with_its_process_and_what_it_left_is_settled_by_the_next(world):
+    import sys
+    (world.tmp / "ann").mkdir(exist_ok=True)
+    holds = ("import fcntl, sys, time\nfh = open(sys.argv[1], 'a')\nfcntl.flock(fh, fcntl.LOCK_EX)\n"
+             "print('held', flush=True)\ntime.sleep(600)\n")
+    process = subprocess.Popen([sys.executable, "-c", holds, str(world.tmp / "ann" / "lock")], stdout=subprocess.PIPE)
+    try:
+        assert process.stdout.readline() == b"held\n"
+        lost = _somebody(world)                             # its reservation, and no record of it that is read
+        lost._reserve(world.on, "question.answer")
+        runner = world.runner(fake())
+        runner.offer([case()])
+        assert runner.tick().did == "elsewhere"
+    finally:
+        process.kill()
+        process.wait()
+        process.stdout.close()
+    assert runner.tick().did == "asked"
+    assert [(r["state"], r["used_input"]) for r in world.ledger()] == [("settled", None), ("settled", 5400)]
+
+
+def test_a_reservation_of_an_earlier_run_that_somebody_has_settled_is_not_run_on(world):
+    """The next to have the lock settles what a dead run left. Come back, that run's own next
+    start still has it written down as reserved: a turn on it would be paid for by nobody."""
+    first = world.runner(fake())
+    first._keep(current=first._granted(first._reserve(world.on, "review.finding")))
+    other = _somebody(world)
+    assert other._lock()
+    other._sweep(world.on)
+    other._unlock()
+    assert world.states() == ["settled"]
+    reasoner = fake()
+    again = world.runner(reasoner)
+    again.offer([case()])
+    world.away = True
+    assert again.tick().did == "waiting" and reasoner.turns == [], "not known to be its own still"
+    world.away = False
+    assert again.tick().did == "asked" and world.states() == ["settled", "settled"] and len(reasoner.turns) == 1
+
+
+def test_what_an_earlier_run_left_does_not_hold_up_a_turn_of_this_one(world):
+    """Ended with the hub away, so nothing could be asked of the hub; then a turn of its own is granted."""
+    from collab.client import operations
+    first = world.runner(fake())
+    first._keep(current={**first._reserve(world.on, "review.finding"), "state": "started"})
+    reasoner = fake()
+    again, box = world.runner(reasoner), Outbox(world.tmp / "ann")
+    again.offer([case()])
+    world.away = True
+    assert again.tick().did == "waiting"
+    world.away = False
+    with world.hub() as hub:                                # the daemon's own round
+        for op_id in box.due(now=time.time() + 600):
+            operations.send(box, op_id, hub)
+    assert world.states() == ["settled", "reserved"]
+    world.away = True
+    assert again.tick().did == "asked" and len(reasoner.turns) == 1
+
+
 # --- it dies ----------------------------------------------------------------------------------
 
 @pytest.mark.parametrize("where,asked,ends", [
@@ -447,6 +548,7 @@ def test_whatever_dies_when_a_finding_is_asked_once_and_every_reservation_ends(w
     if where == "while the model thinks":
         monkeypatch.setattr(reasoner, "run", real)
     assert len(reasoner.turns) == asked
+    runner._locked.close()                                  # what the system does for a process that is gone
 
     again = world.runner(reasoner)
     for _ in range(4):
@@ -469,7 +571,7 @@ def test_whatever_dies_when_a_finding_is_asked_once_and_every_reservation_ends(w
 @pytest.mark.parametrize("text", ["{", "[]", '{"current": {"state": "started"}, "asked": [1, ["a"]], "halted": 3}'])
 def test_a_reservation_whose_record_is_lost_is_settled_as_unknown(world, text):
     runner = world.runner(fake())
-    runner._keep(current=runner._reserve(world.on))
+    runner._keep(current=runner._reserve(world.on, "review.finding"))
     (world.tmp / "ann" / TR.FILE).write_text(text)
     reasoner = fake(R.answer())
     again = world.runner(reasoner)
@@ -482,7 +584,7 @@ def test_what_cannot_be_written_down_is_not_asked(world, monkeypatch):
     reasoner = fake()
     runner = world.runner(reasoner)
     runner.offer([case()])
-    monkeypatch.setattr(TR.os, "replace", lambda *a: (_ for _ in ()).throw(OSError("full")))
+    monkeypatch.setattr(PT.os, "replace", lambda *a: (_ for _ in ()).throw(OSError("full")))
     assert runner.tick().did == "unwritten" and reasoner.turns == [] and world.ledger() == []
 
 
@@ -514,6 +616,6 @@ def test_the_settings_are_held_to_the_contracts_caps(monkeypatch):
     given = {"orchestration_reasoner": "cli", "orchestration_turn_input_tokens": 90_000, "orchestration_turn_output_tokens": 500,
              "orchestration_model": "m", "orchestration_account": "a"}
     monkeypatch.setattr(runtime_settings, "get", given.__getitem__)
-    assert TR.settings() == Settings(True, "m", 8000, 500, "a")
+    assert PT.settings() == Settings(True, "m", 8000, 500, "a")
     given["orchestration_reasoner"] = "anything"
-    assert TR.settings().on is False
+    assert PT.settings().on is False
