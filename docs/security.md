@@ -391,7 +391,10 @@ keep that from becoming «a teammate can run a command on my computer»:
   Whose word it is, is read on your machine and never taken from the hub or the
   message: the participant's profile is in your own private state, its own
   outbox there holds exactly that operation with exactly those words, and it was
-  not started by the station (a peer may have launched that one). In a session
+  not started by the station (a peer may have launched that one). The operation
+  must also have been for this very agent, by what is on your machine, and it
+  speaks once: a host that keeps what your orchestrator wrote cannot show it to
+  another of your agents, or a second time, as your word. In a session
   with one orchestrator it must also be that one. Where any of this cannot be
   shown – also for an operation older than the day the outbox keeps, and for a
   goal revised only in part, whose words come from the hub – the line names the

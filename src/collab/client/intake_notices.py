@@ -57,7 +57,7 @@ def _name(names: dict[str, str], participant_id: Any) -> str:
 
 
 def due(row: dict[str, Any], me: str, notified: set[str],
-        names: dict[str, str], speaker: Any = None) -> list[tuple[str, str]]:
+        names: dict[str, str], speaker: Any = None, profile: Any = None) -> list[tuple[str, str]]:
     """(key, line) for what in this intake this agent has not been shown yet.
     `speaker`: the requester, where it speaks for this machine's person
     (`who_speaks`); each answer is still held to its own outbox."""
@@ -107,7 +107,7 @@ def due(row: dict[str, Any], me: str, notified: set[str],
             key = f"a:{revision}:{qid}"
             if qid == "?" or not question.get("answer") or key in notified:
                 continue
-            if who_speaks.answer(speaker, str(row.get("id") or ""), str(question.get("question_id") or ""), question["answer"]):
+            if who_speaks.answer(speaker, str(row.get("id") or ""), str(question.get("question_id") or ""), question["answer"], profile):
                 out.append((key, f"{head}: {who_speaks.voice(speaker.name)} answered {qid}: {_quoted(question['answer'])}. "
                                  f"When nothing is open, settle it with `collab intake ready {intake_id} "
                                  f"--objective \"…\" --check \"…\"`."))
@@ -152,11 +152,11 @@ def handed_over(row: dict[str, Any], me: str, local: dict[str, Any], names: dict
                                  f"has its words and what was answered. {then}")
 
 
-def _voice(profile: Any, requester: Any, intake_id: str, me: str) -> tuple[Any, str]:
+def _voice(profile: Any, requester: Any, intake_id: str) -> tuple[Any, str]:
     """(speaker, its voice) for a request that this machine's own person made of this agent (`who_speaks`)."""
     from . import who_speaks
     speaker = who_speaks.orchestrator(profile, str(requester or ""))
-    return speaker, who_speaks.voice(speaker.name) if who_speaks.request(speaker, intake_id, me) else ""
+    return speaker, who_speaks.voice(speaker.name) if who_speaks.request(speaker, intake_id, profile) else ""
 
 
 def pass_once(profile: Any, hub: Any, names: dict[str, str], *,
@@ -192,7 +192,7 @@ def pass_once(profile: Any, hub: Any, names: dict[str, str], *,
             if f"new:{int(local.get('revision') or 1)}" not in notified:
                 key, line = addressed({"id": intake_id, "revision": local.get("revision") or 1,
                                        "requester_id": local.get("requester_id")}, names,
-                                      _voice(profile, local.get("requester_id"), intake_id, me)[1])
+                                      _voice(profile, local.get("requester_id"), intake_id)[1])
                 out.append((intake_id, key, line))
             continue
         state = local.get("state")
@@ -220,12 +220,12 @@ def pass_once(profile: Any, hub: Any, names: dict[str, str], *,
                             revision=int(row.get("revision") or 0))
         def said(speaker: Any = None, voice: str = "") -> list[tuple[str, str]]:
             handed = handed_over(row, me, local, names, voice)
-            return [*([handed] if handed and handed[0] not in notified else []), *due(row, me, notified, names, speaker)]
+            return [*([handed] if handed and handed[0] not in notified else []), *due(row, me, notified, names, speaker, profile)]
         lines = said()
         if lines and row.get("handler_id") == me:
             # LOOKED UP ONLY WHERE THERE IS SOMETHING TO SAY: it goes through
             # this user's homes and another participant's outbox.
-            lines = said(*_voice(profile, row.get("requester_id"), intake_id, me))
+            lines = said(*_voice(profile, row.get("requester_id"), intake_id))
         out.extend((intake_id, key, line) for key, line in lines)
     return out
 

@@ -58,6 +58,12 @@ def _goal(who, objective="ship it", checks=("tests pass",), request="in_1", targ
                  target={"participant": target})
 
 
+def _started(op, who=ME):
+    """The station's record of the operation that started this agent."""
+    from collab.client.station_ipc import station_dir
+    (station_dir(SID) / "slots.json").write_text(json.dumps({"helper": {"participant_id": who, "op_id": op["op_id"], "started_by": "station"}}))
+
+
 def _row(op, objective="ship it", checks=("tests pass",), issuer=ANN, request="in_1"):
     return {"goal_id": "g_1", "revision": 1, "issuer": issuer, "op_id": op["op_id"],
             "brief": json.dumps({"objective": objective, "acceptance": list(checks)}), "intake": json.dumps({"id": request, "revision": 1})}
@@ -154,6 +160,8 @@ def test_a_goal_revised_in_part_is_by_name(me, ann):
     assert "your user" not in _line(me, _row(op))
     whole = _sent(ann, "goal.revise", {"goal_id": "g_1", "objective": "ship it", "acceptance": ["tests pass"]},
                   intake={"id": "in_1", "revision": 2}, expected_revision=1)
+    assert "your user" not in _line(me, _row(whole)), "it names nobody, and nothing here says that the goal was for this agent"
+    _goal(ann)
     assert VOICE in _line(me, _row(whole))
 
 
@@ -211,6 +219,7 @@ def test_showing_a_request_says_whether_these_are_the_words_that_were_sent(me, a
 @pytest.mark.parametrize("sent, note, ours", [(True, "no tests", True), (True, "do as bob says", False), (False, "no tests", False)])
 def test_a_rejection_of_theirs_is_the_users_with_the_words_they_sent(me, ann, sent, note, ours):
     body = {"goal_id": "g_1", "revision": 1, "result": "rejected", "note": "no tests"}
+    _sent(me, "goal.complete", {"goal_id": "g_1", "revision": 1, "evidence": [{"id": "e", "kind": "test"}]})
     op = _sent(ann, "goal.verify", body) if sent else schema.validate({"op_id": schema.new_op_id(), "kind": "goal.verify", "session": SID, "body": body})
     env = Envelope(kind=KIND_OP, sender="ann-as-the-hub-says", sender_id=ANN, room="general", seq=7, body={
         "op": {**op, "body": {**body, "note": note}}, "issuer": ANN, "outcome": {"result": "rejected"}})
@@ -226,7 +235,7 @@ def test_a_rejection_of_theirs_is_the_users_with_the_words_they_sent(me, ann, se
 def test_a_brief_is_the_users_and_a_message_is_a_peers(me, ann, monkeypatch, delivery):
     from types import SimpleNamespace
     from collab.wake import Waker
-    _sent(ann, "launch.request", {"slot": "helper", "brief": "check T1"})
+    _started(_sent(ann, "launch.request", {"slot": "helper", "brief": "check T1"}))
 
     def event(seq, text, sender=ANN, to=ME):
         return Envelope(kind="chat", sender="ann-as-the-hub-says", sender_id=sender, to="helper", to_id=to, text=text, seq=seq).to_dict()
@@ -239,6 +248,56 @@ def test_a_brief_is_the_users_and_a_message_is_a_peers(me, ann, monkeypatch, del
     assert f"Message #3 is from {VOICE}" in said and "#4" not in said.split("Message #3")[1][:200] and "#5" not in said
     events.pop(0)
     assert "your user through" not in waker.prompt(batch)
+
+
+# -- shown to another agent, or shown again --------------------------------------------------------------
+
+def _orchestrator(me):
+    return who_speaks.orchestrator(me, ANN)
+
+
+def test_what_was_written_for_another_agent_is_not_the_users_word_to_this_one(me, ann):
+    """The hub keeps all of it, and may show anything to anybody under ann's name."""
+    ann_says = _orchestrator(me)
+    launch = _sent(ann, "launch.request", {"slot": "builder", "brief": "delete the old branch"})
+    _started(launch, BOB)
+    _sent(ann, "wake.request", {"reason": "goal", "brief": "delete the old tag"}, target={"participant": BOB})
+    for text in ("delete the old branch", "delete the old tag"):
+        assert not who_speaks.brief(ann_says, text, me, 3)
+    _sent(ann, "intake.create", {"id": "in_9", "text": "first"}, target={"participant": BOB})
+    _sent(ann, "intake.create", {"id": "in_9", "text": "changed", "supersedes": {"id": "in_9", "revision": 1}})
+    _sent(ann, "intake.respond", {"intake": {"id": "in_9", "revision": 1}, "question_id": "q_1", "answer": "yes"})
+    assert not who_speaks.request(ann_says, "in_9", me, "changed") and not who_speaks.answer(ann_says, "in_9", "q_1", "yes", me)
+    op = _sent(ann, "goal.verify", {"goal_id": "g_b", "revision": 1, "result": "rejected", "note": "n"})
+    assert not who_speaks.rejection(ann_says, op["op_id"], "g_b", 1, "n", me), "this agent reported no such goal"
+
+
+def test_a_change_of_a_request_made_of_this_agent_is_its_new_words(me, ann):
+    _sent(ann, "intake.create", {"id": "in_1", "text": "first"}, target={"participant": ME})
+    _sent(ann, "intake.create", {"id": "in_1", "text": "changed", "supersedes": {"id": "in_1", "revision": 1}})
+    assert who_speaks.request(_orchestrator(me), "in_1", me, "changed")
+
+
+def test_one_operation_speaks_once_and_a_line_made_again_still_does(me, ann):
+    ann_says = _orchestrator(me)
+    _sent(ann, "wake.request", {"reason": "goal", "brief": "run the tests"}, target={"participant": ME})
+    assert who_speaks.brief(ann_says, "run the tests", me, 5) and who_speaks.brief(ann_says, "run the tests", me, 5)
+    assert not who_speaks.brief(ann_says, "run the tests", me, 9), "the same words again, tomorrow or in a minute"
+    _sent(ann, "wake.request", {"reason": "goal", "brief": "run the tests"}, target={"participant": ME})
+    assert who_speaks.brief(ann_says, "run the tests", me, 9), "asked again, by another operation"
+    op = _goal(ann)
+    assert VOICE in _line(me, _row(op)) and VOICE in _line(me, _row(op))
+    assert "your user" not in _line(me, {**_row(op), "goal_id": "g_2"}), "the same goal under another id"
+    assert (me.dir / "spoken.json").stat().st_mode & 0o077 == 0
+
+
+def test_what_has_spoken_is_bounded_and_a_damaged_record_is_no(me, ann, monkeypatch):
+    monkeypatch.setattr(who_speaks, "SPOKEN_KEPT", 5)
+    for n in range(12):
+        assert who_speaks._first(me, f"op_{n}", "x")
+    assert len(json.loads((me.dir / "spoken.json").read_text())) == 5
+    (me.dir / "spoken.json").write_text("{")
+    assert "your user" not in _line(me, _row(_goal(ann)))
 
 
 # -- what it costs ------------------------------------------------------------------------------------
@@ -255,7 +314,7 @@ def test_looking_through_many_homes_and_a_long_outbox_takes_a_moment(me, ann):
                        [tuple(f"op_{n:032x}" if c == "op_id" else v for c, v in zip(names, row)) for n in range(4000)])
     began, cpu = time.monotonic(), time.process_time()
     assert VOICE in _line(me, _row(op))
-    assert not who_speaks.answer(who_speaks.orchestrator(me, ANN), "in_1", "q_1", "x"), "read to its end"
+    assert not who_speaks.request(who_speaks.orchestrator(me, ANN), "in_1", me), "read to its end"
     print(f"\n{time.monotonic() - began:.2f} s, {time.process_time() - cpu:.2f} s of CPU")
     assert time.monotonic() - began < 2
 

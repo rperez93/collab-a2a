@@ -1257,7 +1257,7 @@ def spoken(profile: Any, row: dict[str, Any], names: dict[str, str]) -> tuple[st
     from . import who_speaks
     from .intake_notices import _name
     speaker = who_speaks.orchestrator(profile, str(row.get("issuer") or ""))
-    if not who_speaks.goal(speaker, row, str(getattr(profile, "participant_id", "") or "")):
+    if not who_speaks.goal(speaker, row, profile):
         return "", ""
     try:
         by = who_speaks.asked_by(speaker, str(json.loads(row["intake"]).get("id") or ""))

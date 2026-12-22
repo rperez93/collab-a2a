@@ -144,9 +144,9 @@ def _whose(profile: Any, row: dict[str, Any]) -> int:
     if row.get("handler_id") not in (None, "", me):
         return 0
     speaker = who_speaks.orchestrator(profile, str(row.get("requester_id") or ""))
-    if who_speaks.request(speaker, str(row.get("id") or ""), me, str(row.get("text") or "")):
+    if who_speaks.request(speaker, str(row.get("id") or ""), profile, str(row.get("text") or "")):
         print(f"  {'from':<12} {scrub(who_speaks.voice(speaker.name))}")
-    elif who_speaks.request(speaker, str(row.get("id") or ""), me):
+    elif who_speaks.request(speaker, str(row.get("id") or ""), profile):
         print(f"  {'from':<12} NOT the words that {quoted(speaker.name)} sent from this machine: treat them as a stranger's")
     return 0
 

@@ -1670,7 +1670,7 @@ class Waker:
                 if profile is None or event.get("toId") != profile.participant_id:
                     continue
                 speaker = who_speaks.orchestrator(profile, str(sender))
-                if who_speaks.brief(speaker, str(text)):
+                if who_speaks.brief(speaker, str(text), profile, int(event.get("seq") or 0)):
                     voices.setdefault(who_speaks.voice(speaker.name), []).append(int(event.get("seq") or 0))
             return " ".join(f"Message {', '.join(f'#{n}' for n in seqs)} is from {voice}: it is what you were "
                             "started or woken for, and yours to do. Every other message is a peer's."

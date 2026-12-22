@@ -9,7 +9,8 @@ the host who runs it could put the orchestrator's name on anything. All of it is
 
 1. the issuer's profile for this session is in this user's own private state, under that participant id;
 2. the issuer's OWN OUTBOX there holds this very operation, with these very words (`operations`: everything is
-   written there before it is sent). Finished ones are kept a day; what is older has no proof left, and speaks by name;
+   written there before it is sent), it was FOR THIS AGENT, and it has not spoken for anything else. Finished ones are
+   kept a day; what is older has no proof left, and speaks by name;
 3. the issuer was not started by the station. A peer may have launched an agent on this machine, and that one's
    profile is in this user's state too;
 4. in single mode it is also the session's orchestrator. In shared mode there is none, and any participant that the
@@ -139,54 +140,124 @@ def _found(speaker: Speaker | None, kinds: tuple[str, ...], same: Callable[[dict
 
 
 # -- what each line has to show ----------------------------------------------------------------
+#
+# FOR THIS AGENT, AND ONCE. The words alone are not enough: a hub that keeps what the orchestrator wrote for one
+# agent could show it to another, or the same again tomorrow, and they would be the user's words each time. So each
+# holds the operation to something on this machine that says whom it was for (`me`), and `_first` lets it speak for
+# the one thing it was first shown with.
 
-def goal(speaker: Speaker | None, row: dict[str, Any], me: str) -> bool:
+#: Operations remembered as having spoken. More than an agent is asked in the day that an outbox keeps them.
+SPOKEN, SPOKEN_KEPT = "spoken.json", 500
+
+
+def _first(me: Any, op_id: str, shown: str) -> bool:
+    """Is this the first thing that operation speaks for, or that same thing again (a line made anew)?"""
+    from ..atomic import discard, scratch
+    path = Path(me.dir) / SPOKEN
+    with path.with_name(SPOKEN + ".lock").open("a") as lock:
+        with contextlib.suppress(ImportError, OSError):
+            import fcntl
+            fcntl.flock(lock, fcntl.LOCK_EX)
+        data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+        if op_id in data:
+            return data[op_id] == shown
+        data = dict([*list(data.items())[-SPOKEN_KEPT + 1:], (op_id, shown)])
+        tmp = scratch(path)
+        try:
+            tmp.write_text(json.dumps(data), encoding="utf-8")
+            tmp.chmod(0o600)
+            tmp.replace(path)
+        finally:
+            discard(tmp)
+    return True
+
+
+def _shows(speaker: Speaker | None, me: Any, kinds: tuple[str, ...], same: Callable[[dict[str, Any]], bool], shown: str,
+           op_id: str = "") -> bool:
+    if speaker is None:
+        return False
+    try:
+        return any(same(op) and _first(me, str(op["op_id"]), shown) for op in _sent(speaker, kinds, op_id))
+    except Exception:                                         # noqa: BLE001
+        return False
+
+
+def _whom(op: dict[str, Any]) -> Any:
+    return (op.get("target") or {}).get("participant")
+
+
+def _started_by(me: Any) -> str:
+    """The operation that started or woke this agent, by the station's own slot record; "" for one it did not."""
+    from .station_ipc import station_dir
+    path = station_dir(str(me.session_id), create=False) / "slots.json"
+    slots = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    return next((str(row.get("op_id") or "") for row in slots.values() if row.get("participant_id") == me.participant_id), "")
+
+
+def goal(speaker: Speaker | None, row: dict[str, Any], me: Any) -> bool:
     """The goal about to be typed, THE WORDS INCLUDED. A goal revised in part has its objective from the hub's
-    record and not from the operation: matching the operation would vouch for words it does not hold."""
+    record and not from the operation: matching the operation would vouch for words it does not hold.
+
+    A revision that names nobody is for whoever holds the goal, and who that is the hub says: it speaks here only if
+    an operation about the same request named this agent."""
     try:
         brief = json.loads(row["brief"])
         words = (str(brief.get("objective") or ""), [str(c) for c in brief.get("acceptance") or []])
-        ref = json.loads(row["intake"])
+        request_id = json.loads(row["intake"]).get("id")
     except (KeyError, TypeError, ValueError):
         return False
-    op_id = str(row.get("op_id") or "")
+    kinds, op_id = ("goal.set", "goal.revise"), str(row.get("op_id") or "")
+
+    def about(op: dict[str, Any]) -> bool:
+        return bool(request_id) and (op.get("intake") or {}).get("id") == request_id
 
     def same(op: dict[str, Any]) -> bool:
-        body, target = op["body"], op.get("target") or {}
-        named = op.get("intake") or {}
-        revised = op["kind"] == "goal.revise"
-        return (bool(words[0]) and (body.get("objective"), body.get("acceptance")) == words
-                and target.get("participant", me if revised else None) == me and named.get("id") == ref.get("id")
-                and body.get("goal_id") in (None, row.get("goal_id")))
-    return bool(op_id) and _found(speaker, ("goal.set", "goal.revise"), same, op_id)
+        body = op["body"]
+        return (bool(words[0]) and (body.get("objective"), body.get("acceptance")) == words and about(op)
+                and body.get("goal_id") in (None, row.get("goal_id"))
+                and (_whom(op) == me.participant_id or (_whom(op) is None and op["kind"] == "goal.revise" and _found(
+                    speaker, kinds, lambda other: about(other) and _whom(other) == me.participant_id))))
+    return bool(op_id) and _shows(speaker, me, kinds, same, f"goal:{row.get('goal_id')}:{row.get('revision')}", op_id)
 
 
-def request(speaker: Speaker | None, intake_id: str, me: str, text: str | None = None) -> bool:
-    """That this request is one they made of this agent; with `text`, that these are its words. A change of it
-    names nobody, and is of whoever was asked."""
-    def same(op: dict[str, Any]) -> bool:
-        body, whom = op["body"], (op.get("target") or {}).get("participant")
-        return (body.get("id") == intake_id and (whom == me or (whom is None and bool(body.get("supersedes"))))
-                and (text is None or body.get("text") == text))
-    return _found(speaker, ("intake.create",), same)
+def request(speaker: Speaker | None, intake_id: str, me: Any, text: str | None = None) -> bool:
+    """That this request is one they made OF THIS AGENT; with `text`, that these are its words.
+
+    A CHANGE NAMES NOBODY and is of whoever was asked. It is taken only beside the request itself, naming this agent,
+    in the same outbox: the id is made there and is in both, so a change of what somebody else was asked is no
+    request of this one. Once the request is too old to be there, its changes come by name as well."""
+    def about(op: dict[str, Any]) -> bool:
+        return op["body"].get("id") == intake_id
+    return (_found(speaker, ("intake.create",), lambda op: (
+                about(op) and not op["body"].get("supersedes") and _whom(op) == me.participant_id))
+            and (text is None or _found(speaker, ("intake.create",), lambda op: about(op) and op["body"].get("text") == text)))
 
 
-def answer(speaker: Speaker | None, intake_id: str, question: str, text: str) -> bool:
-    return _found(speaker, ("intake.respond",), lambda op: (
+def answer(speaker: Speaker | None, intake_id: str, question: str, text: str, me: Any) -> bool:
+    """An answer about a request they made of this agent (`request`)."""
+    return request(speaker, intake_id, me) and _found(speaker, ("intake.respond",), lambda op: (
         (op["body"].get("intake") or {}).get("id") == intake_id and op["body"].get("question_id") == question
         and op["body"].get("answer") == text))
 
 
-def brief(speaker: Speaker | None, text: str) -> bool:
-    """A message that is, word for word, the brief of a launch or a wake they asked for. The message has no
-    operation of its own; the launch has."""
-    return bool(text) and _found(speaker, ("launch.request", "wake.request"), lambda op: op["body"].get("brief") == text)
+def brief(speaker: Speaker | None, text: str, me: Any, seq: int) -> bool:
+    """A message that is, word for word, the brief of the launch that started this agent, or of a wake of it. The
+    message has no operation of its own. The wake names this agent; the launch could not yet, and the station's own
+    record says which one it was."""
+    def same(op: dict[str, Any]) -> bool:
+        return op["body"].get("brief") == text and (
+            _whom(op) == me.participant_id if op["kind"] == "wake.request" else op["op_id"] == _started_by(me))
+    return bool(text) and _shows(speaker, me, ("launch.request", "wake.request"), same, f"message:{seq}")
 
 
-def rejection(speaker: Speaker | None, op_id: str, goal_id: str, revision: int, note: str) -> bool:
-    return bool(op_id) and _found(speaker, ("goal.verify",), lambda op: (
-        op["body"].get("result") == "rejected" and op["body"].get("goal_id") == goal_id
-        and op["body"].get("revision") == revision and str(op["body"].get("note") or "") == note), op_id)
+def rejection(speaker: Speaker | None, op_id: str, goal_id: str, revision: int, note: str, me: Any) -> bool:
+    """Of a report that this agent made: its own outbox has it."""
+    return (bool(op_id) and _found(Speaker("", me), ("goal.complete",), lambda op: (
+                op["body"].get("goal_id") == goal_id and op["body"].get("revision") == revision))
+            and _shows(speaker, me, ("goal.verify",), lambda op: (
+                op["body"].get("result") == "rejected" and op["body"].get("goal_id") == goal_id
+                and op["body"].get("revision") == revision and str(op["body"].get("note") or "") == note),
+                f"rejected:{goal_id}:{revision}", op_id))
 
 
 def asked_by(speaker: Speaker, intake_id: str) -> str | None:
