@@ -781,7 +781,9 @@ def apply(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float
         # ONE INDEXED LOOKUP, not every earlier revision re-read and re-hashed
         # (review G4: 8.9 ms a revise at 1,000 revisions). The digest is
         # stored with each revision when it is written.
-        # Under both digests: a revision written by an earlier build has the one with its holder in it.
+        # Under both digests: a revision written by an earlier build has the one with its holder in it. FOUND ONLY
+        # WHERE THAT HOLDER IS THE PRESENT ONE, or there was none: words put back that an earlier build recorded
+        # under somebody else are taken for new ones, once, and recorded without a holder from then on.
         restores = _words(new) != _words(record) and db.execute(
             "SELECT 1 FROM goal_revisions WHERE goal_id=? AND revision<? AND digest IN (?,?) LIMIT 1",
             (goal_id, current, _digest(_words(new)), _digest(_content(new)))).fetchone() is not None
