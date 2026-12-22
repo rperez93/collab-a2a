@@ -95,6 +95,8 @@ def add_parser(sub: Any, add_session_flag: Any, func: Any) -> None:
                                                " given to somebody else")
     release.add_argument("goal_id", metavar="ID")
     release.add_argument("--reason", default="", metavar="TEXT")
+    release.add_argument("--leave", action="store_true", help="leave it for a person to give on: no daemon chooses who"
+                                                              " has it next")
     # A GOAL CHANGES HANDS HERE. `goal.revise` naming a new holder and nothing
     # else existed only as an operation: the hub accepted it, the new holder's
     # daemon typed it, and no command sent it – so a goal whose holder had
@@ -342,7 +344,8 @@ def _report(hub, args: Any, profile: Any, names: dict[str, str], notes: list[str
         return _op("goal.progress", {**base, "stage": args.stage,
                                      **({"note": args.note} if args.note else {})})
     if args.goal_action == "release":
-        return _op("goal.release", {**base, **({"reason": args.reason} if args.reason else {})})
+        return _op("goal.release", {**base, **({"reason": args.reason} if args.reason else {}),
+                                    **({"leave": True} if getattr(args, "leave", False) else {})})
     evidence = [_pr(raw, notes) for raw in args.pr] + [_commit(raw) for raw in args.commit]
     if not evidence:
         raise _Said(f"a report needs evidence: `collab goal complete {goal['id']} --pr NUMBER` or "
@@ -579,7 +582,7 @@ def _said(op: dict[str, Any], done: dict[str, Any]) -> str:
                 f"{op['kind'].split('.')[1]} is kept aside as {done.get('proposal_id')} for its "
                 f"author to see (`collab goal show {goal}` has it now)")
     if result == "late_evidence":
-        return (f"{goal}: kept as evidence – you released this goal, so your report does not "
+        return (f"{goal}: kept as evidence – you no longer hold this goal, so your report does not "
                 "change it")
     if result == "reported":
         return (f"{goal}: reported – it counts as done once someone else verifies it: "
@@ -624,6 +627,19 @@ def _place(goal: dict[str, Any]) -> list[str]:
         ": the active one" if at.get("standing") == "active" else f"; the active one is {active}" if active else "; none is active")]
 
 
+def _by_choice(goal: dict[str, Any], who) -> list[str]:
+    """That a daemon and not a person gave this goal to its holder, and what a person can do about it; or that it
+    waits for one."""
+    chosen, free = goal.get("chosen"), goal.get("unheld")
+    if isinstance(chosen, dict):
+        return [f"given to {who((goal.get('assignment') or {}).get('assignee'))} by the daemon of {who(chosen.get('by'))}, not by a person"
+                + ("" if goal.get("stage") else f": until it is begun, `collab goal give {goal['id']} --to NAME` changes that")]
+    if isinstance(free, dict):
+        return ["nobody holds it" + (", and it was left for a person to give on" if free.get("left") is True else "")
+                + f": `collab goal give {goal['id']} --to NAME`"]
+    return []
+
+
 def _past(done: dict[str, Any]) -> list[str]:
     """Where the policy's numbers are passed, a person is told; nothing was refused."""
     said = []
@@ -663,6 +679,8 @@ def _show(hub, goal_id: str | None, names: dict[str, str], snapshot: dict[str, A
     if goal.get("intake"):
         print(dim(f"  from request {goal['intake']['id']} r{goal['intake']['revision']}"))
     for line in (*_waiting(goal, names), *_place(goal)):
+        print(dim(scrub(f"  {line}")))
+    for line in _by_choice(goal, who):
         print(dim(scrub(f"  {line}")))
     if goal.get("reported_by"):
         print(dim(f"  reported by {who(goal['reported_by'])}; verify with "

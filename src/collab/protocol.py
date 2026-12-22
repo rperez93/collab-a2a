@@ -192,6 +192,11 @@ def op_line(body: dict[str, Any]) -> str:
         rev = f" r{outcome['revision']}" if outcome.get("revision") else ""
         result = str(outcome.get("result") or "")
         said = f" · {result}" if result else ""
+        if isinstance(chosen := outcome.get("chosen"), dict):
+            # A DAEMON'S CHOICE SAYS SO, and on what: whoever sent this did nothing, their daemon did.
+            said += f" · {_chose(chosen, inner.get('chosen'))}"
+        elif isinstance(outcome.get("overruled"), dict):
+            said += " · over the choice of a daemon"
         if outcome.get("same_machine") is True:
             from .parties import LABEL
             said += f" ({LABEL})"
@@ -201,6 +206,24 @@ def op_line(body: dict[str, Any]) -> str:
               or inner.get("agent_kind") or "")
     aim = f" → {who}" if who else ""
     return f"requested {kind}{aim}{short}"
+
+
+def _chose(chosen: dict[str, Any], figures: Any) -> str:
+    """«given by a daemon to "cal", who has 1 open goal and 62% of quota left: "bob" released it». The names are the
+    hub's, the figures what the choice was made on."""
+    from .names import quoted
+    said = figures if isinstance(figures, dict) else {}
+
+    def number(name: str) -> int | None:
+        return said[name] if type(said.get(name)) is int else None
+    has = [f"{n} open goal{'' if n == 1 else 's'}" for n in (number("open_goals"),) if n is not None]
+    if (left := number("quota_left_pct")) is not None:
+        has.append(f"{left}% of quota left")
+    unknown = [u for u in said.get("not_known") or [] if u in ("quota", "context", "account")] \
+        if isinstance(said.get("not_known"), list) else []
+    return (f"given by a daemon to {quoted(chosen.get('to'))}" + (f", with {' and '.join(has)}" if has else "")
+            + (f" ({', '.join(unknown)} not known)" if unknown else "") + f": {quoted(chosen.get('from'))} "
+            + ("was removed" if said.get("why") == "holder_removed" else "released it"))
 
 
 def file_outcome(body: dict[str, Any]) -> str:

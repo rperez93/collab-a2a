@@ -75,6 +75,7 @@ WHY = {
     "unreachable": "whom it is about cannot be reached",
     "nobody_to_ask": "there is nobody to ask",
     "nobody_can": "nobody could take it",
+    "left_for_a_person": "whoever let it go left it for a person to give on",
     "left_to_a_person": "it was let go a moment ago, and a person may be giving it on",
     "paused": "the session is paused, and a goal given on is new work",
     "assigning_off": "a goal nobody holds is left to a person here",
@@ -264,6 +265,9 @@ def next_step(finding: Finding, issue: Mapping[str, Any] | None, *, me: str, peo
                     # The first holder is not a reassignment; each one after it
                     # is there because the one before did not finish.
                     instead = "reassigned_enough"
+                    continue
+                if about.left:
+                    instead = "left_for_a_person"
                     continue
                 if not about.choosable or policy.get("assign") == "off":
                     instead = "assigning_off" if about.choosable else "hub_cannot"

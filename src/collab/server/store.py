@@ -1163,7 +1163,9 @@ class Store:
                                             "dispute", "parties",
                                             # What a goal waits for, whom its cancel leaves waiting,
                                             # and the policy's numbers (R3.12): ids and counts.
-                                            "waits_for", "left_waiting", "sent_back", "reassigned")
+                                            "waits_for", "left_waiting", "sent_back", "reassigned",
+                                            # Whom a daemon chose, and whose choice a person overruled (R3.12 E).
+                                            "chosen", "overruled")
                     if k in outcome}}
                 db.execute("UPDATE events SET payload=? WHERE seq=?",
                            (json.dumps(env.to_dict()), seq))

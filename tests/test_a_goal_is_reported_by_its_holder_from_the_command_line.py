@@ -133,7 +133,7 @@ def test_release_then_complete_is_kept_as_evidence_not_reported(shared, capsys):
     assert "released – it is no longer yours" in _said(capsys)
     assert shared.run("bob", "complete", g, "--commit", "abcdef1") == 0
     said = _said(capsys)
-    assert "kept as evidence – you released this goal" in said and "reported" not in said
+    assert "kept as evidence – you no longer hold this goal" in said and "reported" not in said
     assert shared.row(g)["state"] == "active"
 
 

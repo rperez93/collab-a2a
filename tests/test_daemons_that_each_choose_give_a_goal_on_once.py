@@ -132,3 +132,49 @@ def test_nobody_is_chosen_where_it_is_not_to_be(choosing, why):
     team.live_with(life, 400)
     assert kept["held"] == (2 if why.startswith("nothing") else 1), team.sent
     assert bool(team.sent) == why.startswith("nothing")
+
+
+@pytest.mark.parametrize("read", ["typed, and its report still on the way", "never typed"])
+def test_when_a_person_overrules_a_choice_the_agent_that_read_the_goal_is_told_to_stop(choosing, monkeypatch, capsys, read):
+    """The hub does not know yet that the goal was put before hal, and lets ann give it on: two agents have read it."""
+    from types import SimpleNamespace
+
+    from collab import goal_cli
+    from collab.client import goal_delivery
+    from collab.client.hub_client import HubClient, HubError
+    team, kept = choosing, {}  # noqa: F811
+    team.here = "off"
+    real = HubClient.submit_op
+
+    def submit(self, op):
+        if op["kind"] == "goal.ack" and op["body"].get("stage") == "submitted" and not kept.get("through"):
+            raise HubError("no answer")
+        return real(self, op)
+    monkeypatch.setattr(HubClient, "submit_op", submit)
+    if read == "never typed":
+        pending = goal_delivery.Deliveries.pending
+        monkeypatch.setattr(goal_delivery.Deliveries, "pending", lambda box: [
+            r for r in pending(box) if "/hal/" not in str(box.path) or kept.get("through")])
+
+    def life(daemons):
+        kept["made"] = made = released(team, "do A")
+        team.clock.ahead += 130
+        chosen = team.op("ann", "goal.revise", {"goal_id": made, "chosen": {"generation": 1, "why": "released"}},
+                         expected_revision=1, target={"participant": team.people["hal"].id})
+        assert chosen["chosen"] == {"to": "hal", "from": "bob"}
+        if read == "never typed":
+            team.pass_time(daemons, 120, 20)
+        else:
+            team.until(lambda: team.handed("hal", f"Collab goal {made}"), "the goal before hal")
+        assert goal_cli.run(SimpleNamespace(goal_action="give", goal_id=made, to="ann", reason="", json=False),
+                            team.profiles["bob"]) == 0, capsys.readouterr()
+        team.until(lambda: team.handed("ann", f"Collab goal {made}"), "the goal before ann")
+        kept["through"] = True
+        team.pass_time(daemons, 1200, 30)
+
+    team.live_with(life, 400)
+    made = kept["made"]
+    stops = [text for kind, text in team.typed("hal") if kind == "check"]
+    assert len(team.handed("hal", f"Collab goal {made}")) == len(stops) == (0 if read == "never typed" else 1)
+    assert all(f'goal {made} is no longer yours: "bob" gave it to somebody else. STOP WORK ON IT' in line for line in stops)
+    assert not [kind for kind, _ in team.typed("ann") if kind == "check"] and holders(team, made)[-1] == (team.people["ann"].id, "active")

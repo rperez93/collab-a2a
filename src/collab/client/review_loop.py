@@ -134,6 +134,7 @@ class About:
     revision: int = 0
     choosable: bool = False
     released_at: float | None = None
+    left: bool = False              # its holder let it go for a PERSON to give on
     former: tuple[str, ...] = ()
     #: Of a thread: who the stall is between, who is waited for, and the
     #: newest message it was read from.
@@ -208,6 +209,7 @@ def _let_go(goal: dict[str, Any]) -> dict[str, Any]:
     revision, free, former = goal.get("revision"), goal.get("unheld"), goal.get("held_before")
     at = free.get("since") if isinstance(free, dict) else None
     return {"revision": revision if type(revision) is int else 0, "choosable": "unheld" in goal,
+            "left": isinstance(free, dict) and free.get("left") is True,
             "released_at": float(at) if type(at) in (int, float) else None,
             "former": tuple(p for p in former if isinstance(p, str)) if isinstance(former, list) else ()}
 

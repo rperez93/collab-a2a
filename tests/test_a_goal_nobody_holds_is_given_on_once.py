@@ -37,9 +37,26 @@ def with_chosen(monkeypatch):
     monkeypatch.setitem(schema.KINDS, "goal.revise", replace(spec, body=body))
 
 
+def with_leave(monkeypatch):
+    """AND `leave` IN `goal.release`, until it is there."""
+    spec = schema.KINDS["goal.release"]
+    try:
+        spec.body({"goal_id": "g", "revision": 1, "leave": True}, "body")
+        return
+    except schema.Invalid:
+        pass
+
+    def body(value, where):
+        if type(value) is dict and "leave" in value:
+            return {**spec.body({k: v for k, v in value.items() if k != "leave"}, where), "leave": schema.flag(value["leave"], where)}
+        return spec.body(value, where)
+    monkeypatch.setitem(schema.KINDS, "goal.release", replace(spec, body=body))
+
+
 @pytest.fixture
 def goals(client, team, monkeypatch):  # noqa: F811
     with_chosen(monkeypatch)
+    with_leave(monkeypatch)
     return Choosing(client, team)
 
 
@@ -205,3 +222,60 @@ def test_a_choice_that_comes_late_is_refused_and_not_kept_aside(goals):
     goals.earlier(goal, 600)
     assert goals.choose(goal, "ann", 409, revision=2)["code"] == "already_chosen"
     assert goals.team["store"]._db.execute("SELECT COUNT(*) FROM proposals").fetchone()[0] == 0
+
+
+# --- a person has the last word -----------------------------------------------------------------
+
+def test_a_person_gives_a_chosen_goal_to_somebody_else_until_it_is_begun_and_not_after(goals):
+    """Nobody asked for that holder, so nobody need wait for its word; one that has begun is asked, as always."""
+    cal = goals.team["cal"]["id"]
+    goal = goals.released()
+    goals.choose(goal)
+    done = goals.revise(goal, 2, to="ann")
+    assert (done["result"], done["overruled"]) == ("committed", {"holder": cal, "generation": 2})
+    seen = goals.seen(goal)
+    assert seen["assignment"]["assignee"] == goals.team["ann"]["id"] and seen["chosen"] is None
+    assert cal in seen["held_before"], "the next choice would fall on the one a person took it from"
+    # GIVEN BY A PERSON, it is released first, though nobody has begun it.
+    assert goals.revise(goal, 3, 409, to="bob")["code"] == "not_released"
+    other = goals.released()
+    goals.choose(other)
+    goals.begun(other, "cal", 2)
+    assert goals.revise(other, 2, 409, to="ann")["code"] == "not_released"
+
+
+def test_no_daemon_overrules_a_choice_and_nothing_but_the_holder_is_changed_by_it(goals):
+    goal = goals.released()
+    goals.choose(goal)
+    assert goals.choose(goal, "ann", 409, revision=2, generation=2)["code"] == "already_chosen"
+    assert goals.revise(goal, 2, to="ann", reason="ann knows it")["overruled"]
+    record = goals.seen(goal)
+    assert (record["objective"], record["stage"]) == ("ship", "")
+
+
+def test_a_goal_left_for_a_person_is_chosen_for_nobody_and_given_on_by_hand(goals):
+    goal = goals.set("bob")["goal_id"]
+    goals.send("bob", "goal.release", {"goal_id": goal, "revision": 1, "leave": True})
+    goals.earlier(goal, 86_400)
+    assert goals.seen(goal)["unheld"]["left"] is True
+    assert goals.choose(goal, want=409)["code"] == "left_for_a_person"
+    assert "overruled" not in goals.revise(goal, 1, to="cal")
+    # LET GO AGAIN without that word, it is anybody's as before.
+    goals.send("cal", "goal.release", {"goal_id": goal, "revision": 2})
+    assert "left" not in goals.seen(goal)["unheld"]
+
+
+def test_everybody_reads_whom_a_daemon_chose_on_what_and_whose_choice_was_overruled(goals):
+    from collab.protocol import op_line
+    goal = goals.released()
+    goals.choose(goal)
+    goals.revise(goal, 2, to="ann")
+    from test_a_promise_says_when_a_goal_is_overdue import _h
+    events = goals.client.get("/ext/collab/v1/history?limit=50", headers=_h(goals.team["bob"]["token"])).json()["events"]
+    chosen, over = [op_line(e["body"]) for e in events if e["kind"] == "op" and e["body"]["op"]["kind"] == "goal.revise"]
+    assert f'goal.revise {goal} r2 · committed · given by a daemon to "cal", with 0 open goals (quota not known): "bob" released it' in chosen
+    assert "over the choice of a daemon" in over and "given by a daemon" not in over
+    for strange in ({"to": 7}, {"to": "x\x1b[2J", "from": None}):
+        line = op_line({"op": {"kind": "goal.revise", "body": {"chosen": {"open_goals": "3", "not_known": 7}}}, "outcome": {
+            "chosen": strange, "goal_id": "g_1", "result": "committed"}})
+        assert "given by a daemon to" in line and "\x1b" not in line and "open goal" not in line

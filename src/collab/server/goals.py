@@ -153,6 +153,12 @@ CREATE TABLE IF NOT EXISTS goal_chosen (
     at         REAL NOT NULL,
     PRIMARY KEY (goal_id, generation)
 ) WITHOUT ROWID;
+-- LET GO FOR A PERSON TO GIVE ON (`goal.release` with `leave`): no daemon chooses who has it next.
+CREATE TABLE IF NOT EXISTS goal_left (
+    goal_id    TEXT NOT NULL,
+    generation INTEGER NOT NULL,
+    PRIMARY KEY (goal_id, generation)
+) WITHOUT ROWID;
 -- WHEN a revision was first put before its holder's agent. A goal that was held
 -- begins then, and not when it was set (`waits_for`).
 CREATE TABLE IF NOT EXISTS goal_begun (
@@ -439,7 +445,9 @@ def unheld(db: sqlite3.Connection, goal_id: str) -> dict[str, Any] | None:
     if held is None:
         return None
     if held["state"] == "released":
-        return {"why": "released", "since": held["updated_at"], "generation": int(held["generation"])}
+        left = db.execute("SELECT 1 FROM goal_left WHERE goal_id=? AND generation=?", (goal_id, held["generation"])).fetchone()
+        return {"why": "released", "since": held["updated_at"], "generation": int(held["generation"]),
+                **({"left": True} if left is not None else {})}
     gone = db.execute("SELECT revoked FROM participants WHERE id=?", (held["assignee_id"],)).fetchone()
     if held["state"] == "active" and (gone is None or gone["revoked"]):
         return {"why": "holder_removed", "since": None, "generation": int(held["generation"])}
@@ -451,6 +459,24 @@ def held_before(db: sqlite3.Connection, goal_id: str) -> list[str]:
     return list(dict.fromkeys(row["assignee_id"] for row in db.execute(
         "SELECT a.assignee_id FROM goal_assignments a WHERE a.goal_id=? AND NOT (a.state='active' AND a.generation="
         "(SELECT MAX(generation) FROM goal_assignments WHERE goal_id=a.goal_id)) ORDER BY a.generation DESC", (goal_id,))))
+
+
+def _overruled(db: sqlite3.Connection, goal_id: str, held: sqlite3.Row, stage: str) -> dict[str, Any] | None:
+    """The choice a person overrules by giving the goal to somebody else, or None where it must be released first.
+
+    THE ONE EXCEPTION to «released first» (the lead's decision, 2026-12-22), and it ends when the goal is begun:
+    nobody asked for that holder, so nobody need wait for its word. BEGUN BY WHAT THE HUB WAS TOLD: a goal typed a
+    moment ago, whose report is still on its way, goes through here, and then two agents have read it. The first
+    is told that it moved (`followup_notices.MOVED`)."""
+    if stage in STARTED or db.execute("SELECT 1 FROM goal_chosen WHERE goal_id=? AND generation=?",
+                                      (goal_id, held["generation"])).fetchone() is None:
+        return None
+    return {"holder": held["assignee_id"], "generation": int(held["generation"])}
+
+
+def _name(db: sqlite3.Connection, participant: str) -> str:
+    row = db.execute("SELECT name FROM participants WHERE id=?", (participant,)).fetchone()
+    return row["name"] if row is not None else ""
 
 
 def _may_be_chosen(db: sqlite3.Connection, op: dict[str, Any], row: sqlite3.Row, now: float) -> None:
@@ -471,6 +497,8 @@ def _may_be_chosen(db: sqlite3.Connection, op: dict[str, Any], row: sqlite3.Row,
         raise Refused(409, "not_open", f"{goal_id} is {row['state']}: there is nothing to give anybody")
     if free is None or free["generation"] != chosen["generation"] or op["expected_revision"] != int(row["revision"]):
         raise Refused(409, "already_chosen", f"{goal_id} is not the goal nobody held that this choice was made for")
+    if free.get("left"):
+        raise Refused(409, "left_for_a_person", f"whoever let {goal_id} go left it for a person to give on")
     if free["why"] == "released" and now - free["since"] < CHOICE_WAIT:
         raise Refused(409, "left_to_a_person", f"{goal_id} was released a moment ago, and a person may be giving it on",
                       retry_after=int(CHOICE_WAIT - (now - free["since"])) + 1)
@@ -723,6 +751,7 @@ def apply(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float
         _check_target(db, op)
         wanted = (op.get("target") or {}).get("participant")
         held = _assignment(db, goal_id)
+        overruled = None
         if wanted and (held is None or held["assignee_id"] != wanted
                        or held["state"] != "active"):
             # TRANSFER ONLY AFTER RELEASE (4.3, 4.4: silence never authorises
@@ -731,7 +760,8 @@ def apply(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float
             if held is not None and held["state"] == "active":
                 holder = db.execute("SELECT revoked FROM participants WHERE id=?",
                                     (held["assignee_id"],)).fetchone()
-                if holder is not None and not holder["revoked"]:
+                if holder is not None and not holder["revoked"] \
+                        and (overruled := _overruled(db, goal_id, held, row["stage"])) is None:
                     raise Refused(409, "not_released",
                                   f"{goal_id} is still held by its assignee; it changes hands "
                                   "after they release it or are removed from the session")
@@ -822,7 +852,11 @@ def apply(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float
             if again > allowed:
                 # IT GOES THROUGH, and a person is told: refusing would leave the goal with nobody.
                 past = {"reassigned": {"times": again, "allowed": allowed}}
+            if overruled is not None:
+                past["overruled"] = overruled
             if "chosen" in body:
+                # BY NAME, for whoever reads the event: whom the daemon chose, and who had it.
+                past["chosen"] = {"to": _name(db, wanted), "from": _name(db, held["assignee_id"])}
                 db.execute("INSERT INTO goal_chosen (goal_id, generation, by_id, said, at) VALUES (?,?,?,?,?)",
                            (goal_id, again + 1, issuer_id, json.dumps({k: v for k, v in body["chosen"].items() if k != "generation"}), now))
         for eid in dict.fromkeys(cited):
@@ -881,6 +915,8 @@ def apply(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float
             raise Refused(409, "nothing_held", f"{goal_id} is not yours to release")
         db.execute("UPDATE goal_assignments SET state='released', updated_at=? WHERE goal_id=?"
                    " AND generation=?", (now, goal_id, held["generation"]))
+        if body.get("leave") is True:
+            db.execute("INSERT OR IGNORE INTO goal_left (goal_id, generation) VALUES (?,?)", (goal_id, held["generation"]))
         return {"goal_id": goal_id, "revision": current, "result": "released",
                 "generation": held["generation"]}
 

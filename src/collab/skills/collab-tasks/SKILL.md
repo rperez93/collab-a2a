@@ -77,6 +77,9 @@ collab goal verify G_ID --result verified --note 'ran it'  # not by whoever repo
   policy) gets no further one until one is reported, released, cancelled or said to be stopped. The answer to
   `collab goal set` and `collab goal show` say «held» and by what. Of several that are yours,
   work on the one `collab goal show` calls active, and report each as soon as it is done.
+- «Collab check: goal G_1 is no longer yours: NAME gave it to somebody else. STOP WORK ON IT»: stop at
+  once, change nothing more for it, and tell its new holder what you had already done.
+- Letting a goal go so that a PERSON decides who has it next: `collab goal release G_ID --leave`.
 - «Collab check: NAME cancelled goal G_1, and goal G_2, which you set, waits for it»: G_2 stays
   held. Have its request settled anew without it, or cancel it.
 - A request addressed to you arrives as one line – «Collab intake in_…: NAME

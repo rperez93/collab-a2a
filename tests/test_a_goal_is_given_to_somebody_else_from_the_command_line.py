@@ -211,3 +211,23 @@ def test_old_words_put_back_while_somebody_else_holds_the_goal_are_a_reversal_to
     back = shared.op("ann", "goal.revise", {"goal_id": goal_id, "objective": was, "evidence": [
         {"id": "e9", "kind": "commit", "sha": "abc1234"}]}, expected_revision=4)
     assert back["result"] == "committed"
+
+
+def test_goal_show_says_who_chose_its_holder_and_how_a_person_changes_that():
+    from collab import goal_cli
+    who = {"p_c": "cal", "p_a": "ann"}.get
+    chosen = {"id": "g_1", "chosen": {"by": "p_a"}, "assignment": {"assignee": "p_c"}, "stage": ""}
+    [line] = goal_cli._by_choice(chosen, who)
+    assert line == ("given to cal by the daemon of ann, not by a person: until it is begun, `collab goal give g_1 --to NAME` changes that")
+    assert "changes that" not in goal_cli._by_choice({**chosen, "stage": "submitted"}, who)[0]
+    assert "left for a person" in goal_cli._by_choice({"id": "g_1", "unheld": {"left": True}}, who)[0]
+    assert goal_cli._by_choice({"id": "g_1"}, who) == goal_cli._by_choice({"id": "g_1", "chosen": None, "unheld": None}, who) == []
+
+
+def test_a_goal_is_released_for_a_person_by_a_word_of_the_command(shared, monkeypatch, capsys):
+    from test_a_goal_nobody_holds_is_given_on_once import with_leave
+    with_leave(monkeypatch)
+    goal_id = shared.goal("bob")
+    assert shared.run("bob", "release", goal_id, "--leave") == 0, _said(capsys)
+    assert shared.seen(goal_id)["unheld"]["left"] is True
+    assert shared.run("ann", "show", goal_id) == 0 and "left for a person to give on" in _said(capsys)

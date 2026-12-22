@@ -185,6 +185,8 @@ def test_nobody_is_chosen_where_that_is_off_or_paused_or_the_hub_does_not_know_i
     assert short(step(free, policy={**POLICY, "assign": "off"})) == ("human", "assigning_off", "")
     assert short(step(free, policy={**POLICY, "paused": True})) == ("nothing", "paused", ""), "put to a person, and spent"
     assert short(step(goal("goal_unheld", holder="", choosable=False))) == ("human", "hub_cannot", "")
+    left = step(goal("goal_unheld", holder="", left=True, released_at=NOW - 5))
+    assert short(left) == ("human", "left_for_a_person", "") and "left it for a person to give on" in left.text
 
 
 @pytest.mark.parametrize("session,here,does", [

@@ -341,6 +341,12 @@ class Deliveries:
             return db.execute("SELECT 1 FROM goals WHERE goal_id=? LIMIT 1",
                               (goal_id,)).fetchone() is not None
 
+    def was_typed(self, goal_id: str) -> bool:
+        """Were this goal's words put before the agent here, or may they have been, whatever became of it since?"""
+        with self._db() as db:
+            return db.execute("SELECT 1 FROM typed WHERE goal_id=? UNION SELECT 1 FROM goals WHERE goal_id=? AND state IN"
+                              " ('typing','delivered','uncertain') LIMIT 1", (goal_id, goal_id)).fetchone() is not None
+
     def latest(self, goal_id: str) -> dict[str, Any] | None:
         with self._db() as db:
             row = db.execute("SELECT * FROM goals WHERE goal_id=? ORDER BY revision DESC LIMIT 1",
