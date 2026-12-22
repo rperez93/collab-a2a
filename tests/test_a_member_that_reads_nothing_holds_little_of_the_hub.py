@@ -88,6 +88,32 @@ def test_one_token_is_one_caller_however_its_header_is_written(full):
     assert r.status_code == 429, "and the sixty-first spelling is the same caller too"
 
 
+def test_our_own_client_gets_every_page_it_reads_side_by_side(full):
+    """Review R10P-4: beside two answers that are not taken yet, of the largest pages, the third is refused for
+    now. Our client asks again after the moment it is told (`test_a_read_refused_for_a_moment_is_asked_again`)."""
+    from collab.client.hub_client import HubClient
+    refused, got = [], []
+
+    def seen(response):
+        if response.status_code == 429:
+            refused.append(1)
+
+    def read():
+        with HubClient(full.cfg.local_url, "bob-token") as client:
+            client._client.event_hooks["response"].append(seen)
+            got.append(len(client._request("GET", f"{V1}/history", params={"limit": 500})["events"]))
+    _ask_and_read_nothing(full, 2)
+    time.sleep(2)
+    threads = [threading.Thread(target=read) for _ in range(2)]
+    [t.start() for t in threads]
+    time.sleep(1)
+    for s in full.sockets:
+        s.close()
+    [t.join(60) for t in threads]
+    print(f"\n{len(refused)} refused for a moment, pages read: {got}")
+    assert refused and got == [500, 500]
+
+
 @pytest.mark.parametrize("extra", ["", FORWARDED], ids=["direct", "through a proxy"])
 def test_a_connection_that_takes_nothing_is_ended(full, extra):
     """Review R10P-3: with a forwarded address the body was let go and the connection stayed, 120 of them after 48 s."""
