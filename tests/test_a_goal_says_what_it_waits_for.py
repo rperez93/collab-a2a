@@ -130,6 +130,20 @@ def test_a_holders_next_goal_waits_until_its_open_one_is(goals, over):
     assert goals.waits(second) == []
 
 
+@pytest.mark.parametrize("stage", ["working", "blocked"])
+def test_a_goal_given_on_is_begun_by_nobody_until_its_new_holder_begins_it(goals, stage):
+    """It kept its old holder's «working», and was put before an agent that had its number of goals already."""
+    open_one, given = goals.set("cal")["goal_id"], goals.set("bob")["goal_id"]
+    goals.begun(given)
+    goals.send("bob", "goal.progress", {"goal_id": given, "revision": 1, "stage": stage})
+    goals.send("bob", "goal.release", {"goal_id": given, "revision": 1})
+    assert goals.revise(given, 1, to="cal")["waits_for"][0]["goal"] == open_one
+    seen = _seen(goals.client, goals.team, given)
+    assert (seen["stage"], seen["begun_at"], seen["place"]["standing"]) == ("", None, "held")
+    goals.report(open_one, "cal")
+    assert goals.waits(given) == [] and _seen(goals.client, goals.team, given)["place"]["standing"] == "active"
+
+
 def test_a_rejected_report_leaves_it_with_two_for_a_while_and_holds_neither(goals):
     first, second = goals.set("bob")["goal_id"], goals.set("bob")["goal_id"]
     goals.begun(first)

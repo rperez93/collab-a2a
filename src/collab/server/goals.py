@@ -360,6 +360,10 @@ def _assign(db, goal_id: str, assignee: str, revision: int, now: float) -> int:
     db.execute("INSERT INTO goal_assignments (goal_id, generation, assignee_id, state,"
                " from_revision, updated_at) VALUES (?,?,?,?,?,?)",
                (goal_id, generation, assignee, "active", revision, now))
+    # NOTHING IS BEGUN BY A NEW HOLDER. The stage is the word of whoever held it before: left standing, a
+    # goal released while «working» counted as begun by somebody who had not seen it, so it was typed past
+    # the policy's number, and one released while «blocked» was theirs to unblock.
+    db.execute("UPDATE goals SET stage='' WHERE goal_id=?", (goal_id,))
     return generation
 
 
