@@ -15,6 +15,12 @@ answer came:
   the confirmed reviewer of its holder. A goal nobody holds and a thread have
   no reviewer the hub can confirm: the hash that chose this daemon stands.
 
+WHAT THE HUB HOLDS IS READ BEFORE ANYTHING IS SAID (`GET /review`), once a pass
+that leaves something to say: who is confirmed for whom, and the open issues.
+Guessed from our own sends alone, a daemon started again claimed everybody it
+had been confirmed for, and one whose file was lost told every finding again.
+A read that fails changes nothing: the hub refuses or coalesces a repeat.
+
 ONCE. What the hub answered for a (kind, subject, condition, evidence revision)
 is kept on disk, and not sent again: the hub coalesces a repeat, but it costs
 an operation of the 24 a minute that the person's own requests share.
@@ -28,10 +34,15 @@ from __future__ import annotations
 
 import contextlib
 import json
+import logging
 import threading
 from collections import OrderedDict, deque
 from pathlib import Path
 from typing import Any, Callable
+
+from ..protocol import EXT_PREFIX
+
+logger = logging.getLogger(__name__)
 
 #: Operations sent a minute, assignments and findings together. The hub takes 24
 #: a minute from one participant, a full team start needs 16 of them
@@ -46,6 +57,10 @@ KEPT = 500
 #: How long an assignment may wait for a hub that is away. It is computed from
 #: the roster as it is: minutes later it is a new question.
 ASSIGN_TTL = 60
+
+#: The most of `GET /review` that is read: 200 assignments and 200 issues at some
+#: 300 bytes each are 120 KB. As the dashboard has it.
+LIST_MAX = 512 * 1024
 
 #: Passes after which a refused claim is made again though nothing seems to have
 #: changed. What the hub refused it on may have, where we cannot see it; a
@@ -76,6 +91,7 @@ class ReviewSender:
         self._claims: dict[str, str] = {}
         self._refused: dict[str, Any] = {}
         self._takes = 0
+        self._read_for = -1             # the pass the hub's list was last read for
         self._sent: deque = deque(maxlen=SENDS_PER_MINUTE)
         self.mine: frozenset = frozenset()
         self.holders: dict[str, str] = {}
@@ -159,6 +175,7 @@ class ReviewSender:
         read again, the goals to be read again)."""
         self._now = now
         roster, goals = self._hear()
+        self._read_what_is_held()
         with self._lock:
             claims, generation = self._to_claim(), self.generation
         for who in claims:
@@ -172,6 +189,49 @@ class ReviewSender:
                 break
             goals += self._send(key, finding)
         return roster, goals
+
+    def _read_what_is_held(self) -> None:
+        """Once a pass at most, and only with something to claim or to send."""
+        from .light_http import LightError, get_json
+        with self._lock:
+            if self._read_for == self._takes or not (self._to_claim() or self._to_send()):
+                return
+            self._read_for = self._takes
+        try:
+            answer = get_json(self.profile, f"{EXT_PREFIX}/review", maximum=LIST_MAX)
+        except LightError as exc:
+            logger.info("the review goes on without the hub's own list (%s)", exc)
+            return
+        self._held(answer if isinstance(answer, dict) else {})
+
+    def _held(self, answer: dict[str, Any]) -> None:
+        def rows(name: str) -> list[dict[str, Any]]:
+            found = answer.get(name)
+            return [row for row in found if isinstance(row, dict)] if isinstance(found, list) else []
+
+        with self._lock:
+            for row in rows("assignments"):
+                who = row.get("subject")
+                # `counts`: that reviewer still reviews, by the hub's own rule. One
+                # that does not is nobody's confirmation, ours included.
+                if row.get("reviewer") != self.me or row.get("counts") is not True:
+                    self._confirmed.discard(who)
+                elif who in self.mine:
+                    self._confirmed.add(who)
+                    self._refused.pop(who, None)
+            issues = {(i.get("issue"), i.get("subject_kind"), i.get("subject"), i.get("condition"),
+                       i.get("evidence_revision")): i for i in rows("issues")}
+            known = False
+            for key, f in list(self._waiting.items()):
+                row = issues.get(("recovery" if f.kind == "recovery.attempt" else "finding",
+                                  f.subject_kind, f.subject, f.condition, f.evidence_revision))
+                # WHAT THE ONE IT IS ABOUT recorded of itself is not our word: the
+                # hub lets ours take its place.
+                if row is not None and (row.get("handler") == self.me or row.get("handler") != row.get("about")):
+                    del self._waiting[key]
+                    self._answers[key], known = "recorded", True
+            if known:
+                self._save()
 
     def _room(self, now: float) -> bool:
         while self._sent and now - self._sent[0] >= 60.0:

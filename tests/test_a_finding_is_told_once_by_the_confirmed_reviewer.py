@@ -14,7 +14,7 @@ from types import SimpleNamespace
 import pytest
 
 from collab import peers, runtime_settings
-from collab.client import daemon as d, operations, review_sender
+from collab.client import daemon as d, light_http, operations, review_sender
 from collab.client.hub_client import HubClient, HubError, OpRefused
 from collab.client.review_loop import Finding, Findings
 from collab.client.review_sender import ReviewSender
@@ -76,6 +76,30 @@ def test_a_stall_is_told_once_though_every_pass_finds_it_and_a_restart_too(world
     finally:
         HubClient.submit_op = real
     assert "review.finding" not in submitted, "sent again for the hub to coalesce"
+
+
+def test_a_daemon_that_lost_its_file_says_nothing_the_hub_already_holds(world, monkeypatch):
+    """Its confirmations live in memory and its findings in one file. Without the
+    hub's own list a start claimed everybody again, and told everything again."""
+    def meanwhile(daemon):
+        goal = world.goal("one")
+        _quiet_for(world, goal, 3600)
+        until(lambda: _ops(world, "review.finding"), "the finding told", 20)
+        until(lambda: not daemon._review_sender.due(), "nothing left to hear of")
+
+    world.run(meanwhile)
+    (world.profile.dir / review_sender.FILE).unlink()
+    submitted, real = [], HubClient.submit_op
+    monkeypatch.setattr(HubClient, "submit_op", lambda self, op: submitted.append(op["kind"]) or real(self, op))
+
+    def again(daemon):
+        until(lambda: daemon._review.last and daemon._review.last.findings, "the stall found again")
+        _passes(daemon, 3)
+        until(lambda: not daemon._review_sender.due(), "nothing left to say")
+        assert daemon._review_sender._confirmed == daemon._review.mine != frozenset()
+
+    world.run(again)
+    assert not {"review.assign", "review.finding"} & set(submitted), submitted
 
 
 def test_a_session_with_nothing_to_say_is_asked_nothing(world, monkeypatch):
@@ -247,6 +271,15 @@ def sender(tmp_path, monkeypatch):
         return outcome
 
     monkeypatch.setattr(operations, "submit", submit)
+    made.held, made.reads = {}, []
+
+    def get_json(prof, path, *, maximum):
+        made.reads.append(path)
+        if isinstance(made.held, Exception):
+            raise made.held
+        return made.held
+
+    monkeypatch.setattr(light_http, "get_json", get_json)
     return made
 
 
@@ -304,6 +337,52 @@ def test_somebody_else_confirmed_for_ours_ends_our_word_on_it(sender):
     sender.note(other)
     _take(sender, _finding())
     assert _round(sender)[0] == [("review.assign", "p_bob"), ("review.finding", "g_1")]
+
+
+def _assigned(reviewer="p_ann", counts=True):
+    return {"subject": "p_bob", "reviewer": reviewer, "counts": counts}
+
+
+def _issue(**extra):
+    return {"issue": "finding", "subject_kind": "goal", "subject": "g_1", "condition": "no_evidence",
+            "evidence_revision": 7, "about": "p_bob", "handler": "p_cal", **extra}
+
+
+@pytest.mark.parametrize("held, said", [
+    ({"assignments": [_assigned()]}, ["review.finding"]),
+    ({"assignments": [_assigned(counts=False)]}, ["review.assign", "review.finding"]),
+    ({"assignments": [_assigned("p_cal")]}, ["review.assign", "review.finding"]),
+    ({"assignments": [_assigned()], "issues": [_issue()]}, []),
+    ({"assignments": [_assigned()], "issues": [_issue(handler="p_ann")]}, []),
+    # What it said of itself, another number, another family: none is our word.
+    ({"assignments": [_assigned()], "issues": [_issue(handler="p_bob")]}, ["review.finding"]),
+    ({"assignments": [_assigned()], "issues": [_issue(evidence_revision=6)]}, ["review.finding"]),
+    ({"assignments": [_assigned()], "issues": [_issue(issue="recovery")]}, ["review.finding"]),
+    ({"assignments": [3, {}], "issues": "no"}, ["review.assign", "review.finding"]),
+    ([], ["review.assign", "review.finding"]),
+    (light_http.LightError("no answer"), ["review.assign", "review.finding"])])
+def test_what_the_hub_already_holds_is_not_said_again(sender, held, said):
+    sender.held = held
+    _take(sender, _finding())
+    assert [kind for kind, _ in _round(sender)[0]] == said
+    assert not sender.due()
+
+
+def test_the_hubs_list_is_read_once_a_pass_and_only_with_something_to_say(sender):
+    sender.hub = lambda op: {"state": "queued"}
+    _take(sender, _finding())
+    for _ in range(3):
+        _round(sender)
+    assert len(sender.reads) == 1
+    _take(sender, _finding())
+    _round(sender)
+    assert len(sender.reads) == 1, "the claim is on its way, and the finding waits for it"
+    sender._confirmed.add("p_bob")
+    _round(sender)
+    assert len(sender.reads) == 2
+    _take(sender)
+    _round(sender)
+    assert len(sender.reads) == 2, "told, and nothing else to say"
 
 
 def test_a_finding_that_is_no_longer_so_is_not_told_late(sender):
