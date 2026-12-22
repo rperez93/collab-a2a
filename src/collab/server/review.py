@@ -187,6 +187,13 @@ def about(db: sqlite3.Connection, subject: str) -> str:
     return (task["owner_id"] if task is not None else None) or subject
 
 
+def _hidden_task(db: sqlite3.Connection, subject: str, reader: str) -> bool:
+    """Whether `subject` is a task in a private room `reader` is not in."""
+    return db.execute("SELECT 1 FROM tasks t JOIN rooms r ON r.name=t.room AND r.private=1"
+                      " WHERE t.id=? AND NOT EXISTS (SELECT 1 FROM room_members m WHERE m.room=t.room"
+                      " AND m.participant_id=?)", (subject, reader)).fetchone() is not None
+
+
 def _confirmed(db: sqlite3.Connection, who: str, now: float,
                presence: Callable[[str], bool | None] | None = None) -> str | None:
     """The reviewer confirmed for a participant, itself included, while it
@@ -281,7 +288,10 @@ def assign(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: floa
         choice = decisions.tie_breaker(db, subject, dispute, policy, now, presence)
         coverage = "tie-breaker"
     else:
-        subject = about(db, subject)
+        # A TASK IN A PRIVATE ROOM is, to somebody outside it, a subject the hub
+        # does not know: the refusal used to name its owner (review R7H-11).
+        if not _hidden_task(db, subject, issuer_id):
+            subject = about(db, subject)
         roster = seats(db, now, presence)
         found = rule_for(roster, subject, policy)
         choice, coverage = found.reviewer, found.kind

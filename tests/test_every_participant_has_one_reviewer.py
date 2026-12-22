@@ -244,6 +244,22 @@ def test_a_task_that_already_has_a_participants_id_speaks_for_nobody(team):
     assert team.ask(team.first).status_code == 200
 
 
+def test_an_outsider_learns_nothing_of_a_private_rooms_task(team):
+    """`presence_changed` named the task's owner to anybody who guessed its id
+    (R7H-11). The answer is now the one for a task that does not exist."""
+    made = team.client.post("/ext/collab/v1/rooms", headers=_h(team.people["bob"]["token"]),
+                            json={"name": "secret", "private": True, "members": [team.first]})
+    assert made.status_code == 200, made.text
+    assert _task(team, "bob", action="propose", id="T-1", title="x", room="secret").status_code == 200
+    assert _task(team, "bob", action="claim", id="T-1").status_code == 200
+    for named in ("far", team.first, "bob"):
+        hidden, none = (team.assign("far", named=named, subject=s) for s in ("T-1", "T-2"))
+        assert hidden.status_code == none.status_code == 409
+        assert hidden.text.replace("T-1", "T-2") == none.text and team.id("bob") not in hidden.text
+    # Inside the room it is bob's task, with bob's reviewer.
+    assert _made(team.assign(team.first, subject="T-1")) == ("assigned", 1, "local")
+
+
 def test_a_tasks_follow_ups_are_for_its_owners_reviewer(team):
     assert _task(team, "bob", action="propose", id="T-1", title="x").status_code == 200
     assert _task(team, "bob", action="claim", id="T-1").status_code == 200
