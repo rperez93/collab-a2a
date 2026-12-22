@@ -304,8 +304,13 @@ def install(app: Any, hub: Any, store: Any, session_id: str, require: Any) -> No
             if held["state"] == authority.RELINQUISHED:
                 given = json.loads(held["grant"]) if held["grant"] else {}
                 if held["grant_target"] != found["signing"] or not given or given["details"]["claim"] != claim:
-                    raise Refused(409, "granted_to_another", "this session was handed to another machine; one with "
-                                                             "the same key and token asked for it first")
+                    # SIGNED, over the claim it answers: it is what makes a standby
+                    # stop, and somebody at this address could say it too (R9d-2).
+                    refusal = Refused(409, "granted_to_another", "this session was handed to another machine; one "
+                                                                 "with the same key and token asked for it first")
+                    refusal.detail["signature"] = succession.sign(succession.host_key(directory)[0], "refused", {
+                        "session": session_id, "claim": claim})
+                    raise refusal
                 return given
             if held["state"] != authority.FROZEN:
                 raise Refused(409, "not_frozen", "no handoff is under way")

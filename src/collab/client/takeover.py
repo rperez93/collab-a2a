@@ -63,8 +63,23 @@ def _ask(profile: Any, path: str, params: dict[str, Any] | None = None) -> dict[
     except LightError as exc:
         code = next((known for known in ("granted_to_another", "not_the_last_round", "not_the_standby", "not_frozen",
                                          "bad_signature") if exc.status and f'"{known}"' in str(exc)), "unreachable")
+        if code == "granted_to_another" and not _refused_by_the_host(profile, params or {}, str(exc)):
+            raise ReplicaError("unproven", "whoever answers at the host's address says that another machine has the "
+                                           "session, and does not prove that it is the host") from None
         raise ReplicaError(code, str(exc)[:300]) from None
     return said if isinstance(said, dict) else {}
+
+
+def _refused_by_the_host(profile: Any, asked: dict[str, Any], said: str) -> bool:
+    """Whether that refusal is signed, for the very claim it answers, by the host
+    this machine enrolled with. A session at term 1 has a host nobody made prove
+    itself, and this answer ends a standby."""
+    try:
+        signature = json.loads(said[said.index("{"):])["detail"]["signature"]
+    except (ValueError, KeyError, TypeError):
+        return False
+    return succession.signed_by(standby.Keys(Path(profile.dir) / "standby").host_signing(), "refused", {
+        "session": profile.session_id, "claim": asked.get("claim")}, signature)
 
 
 def is_ours_to_take(profile: Any) -> bool:

@@ -229,7 +229,11 @@ token leaves:
 - **A relay** that passes the question to the real hub and hands back its
   answer. Keeping one out is the work of TLS.
 - **Term 1.** Every session starts there, and older hubs prove nothing, so a hub
-  at term 1 is served without proof.
+  at term 1 is served without proof. Somebody who answers at its address is sent
+  a member's token, and can tell a standby that it is not the standby any more:
+  the standby then stops keeping its address open, deletes neither copy nor key,
+  and starts again with `collab standby serve`. That another machine was given
+  the session is believed only with the host's signature.
 
 ## Resume a saved session
 

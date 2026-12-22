@@ -1019,6 +1019,36 @@ def test_a_standby_that_cannot_read_its_copy_never_concludes_that_another_has_th
     assert publisher.took, "and once it can be read, the session is served"
 
 
+@pytest.mark.parametrize("liar", ["signs nothing", "signs with another key", "repeats an old refusal"])
+def test_only_the_host_can_tell_a_standby_that_another_machine_has_the_session(world, monkeypatch, liar):
+    """R9d-2: at term 1 a program at the host's address said so, and the standby stopped."""
+    from collab.client import light_http
+    world.standby(serve=False)
+    succession.write_private(world.here / standby_main.CHOSEN, {**CHOSEN, "port": _port(), "domain": ""})
+    _freeze(world, monkeypatch)
+    host, real = succession.host_key(world.host_dir), light_http.get_json
+
+    def answers(profile, path, *, params=None, **k):
+        if not path.endswith("/finish"):
+            return real(profile, path, params=params, **k)
+        detail = {"code": "granted_to_another", "detail": "x"}
+        if liar == "signs with another key":
+            detail["signature"] = succession.sign(succession.new_signing_key()[0], "refused", {
+                "session": "s_test", "claim": params["claim"]})
+        elif liar != "signs nothing":
+            detail["signature"] = succession.sign(host[0], "refused", {"session": "s_test", "claim": "c" * 48})
+        raise light_http.LightError(f"failed (409): {json.dumps({'detail': detail})}", 409)
+    monkeypatch.setenv("COLLAB_HOME", world.bob.home)
+    ended = []
+    publisher = standby_main.Publisher("s_test", world.here, "", None, ended.append)
+    with monkeypatch.context() as m:
+        m.setattr(light_http, "get_json", answers)
+        publisher.take_over()
+        assert ended == [] and (world.here / standby_main.CHOSEN).exists() and "does not prove" in publisher.said
+    publisher.take_over()
+    assert publisher.took
+
+
 def test_no_help_text_tells_anybody_to_delete_a_key():
     for text in (*standby_cli.NEXT.values(), *handoff_cli.NEXT.values()):
         assert "key.json" not in text and "delete `standby" not in text, text

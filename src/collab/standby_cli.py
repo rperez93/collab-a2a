@@ -58,6 +58,7 @@ NEXT = {
     "hosted_here": "`collab status` shows it; there is nothing to copy",
     "granted_to_another": "a copy of this machine, or of its state directory, asked the host first and has the "
                           "session; `collab standby status` there shows it. Delete nothing here until it serves",
+    "unproven": "do nothing here; ask the host's owner whether the host's address still leads to their machine",
     "not_finished": "look at `standby/serve.log` in the session's directory, then run it again",
     "round_running": "nothing to do: wait for it, then `collab standby status`",
     "too_slow": "run `collab standby sync` again; it asks only for what is still missing",
