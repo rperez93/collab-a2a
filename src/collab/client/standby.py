@@ -1,0 +1,315 @@
+"""A standby's side of a copy: fetch what is missing, prove it whole, then keep it (H6.2).
+
+`server/replica.py` says what is copied and why it is a file. Here one ROUND
+brings this machine's copy up to one snapshot of the host's.
+
+A HALF-RECEIVED COPY IS NEVER THE REPLICA. Blocks are written to a file called
+`replica.db.receiving`. Only when every block has the digest the host listed,
+SQLite finds the whole sound, and the file has been marked `standby`
+(`authority.receive`) is it renamed to `replica.db`. Whatever goes wrong before
+the rename leaves the replica that was there; what had arrived stays under the
+other name, and the next round asks only for the rest.
+
+THE ORDER OF THE LAST STEPS MATTERS. The digests are checked before the file
+is opened, because marking it changes its bytes; it is marked before it is
+renamed, because the host's file says `active` and a second active file is
+exactly what this must never make; and it is never opened as a `Store`, whose
+start-up writes to it.
+
+WHAT IS REFUSED: a snapshot of another session, one not sealed by the host this
+machine enrolled with, and one that is BEHIND the copy held here – an earlier
+term, or an earlier event of the same one. A host restored from an old backup
+would otherwise take acknowledged writes away from the one place that has them.
+
+THE NETWORK IS THE CALLER'S. `source` has three calls, each of which must keep
+its own bounds on what it reads and how long it waits; this module bounds the
+round (`deadline`) between them.
+"""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import json
+import os
+import sqlite3
+import stat
+import time
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from typing import Any, Callable, Protocol
+
+from ..server import authority
+from ..server.replica import (BLOCK, MAX_BLOCKS, MAX_FILES, MAX_REQUEST, VERSION, ReplicaError, Seal,
+                              block_hashes, identity, room_for)
+
+NAME = "replica.db"
+
+
+class Source(Protocol):
+    def manifest(self) -> dict[str, str]: ...
+    def blocks(self, snapshot: str, wanted: list[int]) -> list[bytes]: ...
+    def file_part(self, snapshot: str, file_id: str, part: int) -> bytes: ...
+
+
+@dataclass
+class State:
+    """What this machine holds, kept beside the copy and not in it."""
+
+    snapshot: str = ""
+    term: int = 0
+    seq: int = 0
+    taken_at: float = 0.0           # by the host's clock
+    received_at: float = 0.0
+    authority: str = ""             # what the host's file said of itself
+    missing: list[str] = field(default_factory=list)
+
+    @property
+    def ready(self) -> bool:
+        """Whole, as of its snapshot: every file the session still keeps is
+        here too. Not whether it is recent – `seq` against the host's is."""
+        return bool(self.snapshot) and not self.missing
+
+
+@dataclass
+class Round:
+    state: State
+    fetched: int = 0                # blocks that crossed the network
+    reused: int = 0
+    seconds: float = 0.0
+
+
+class Replica:
+    def __init__(self, directory: Path, session_id: str) -> None:
+        self.directory, self.session_id = Path(directory), session_id
+        self.path = self.directory / NAME
+        self.receiving = self.directory / (NAME + authority.RECEIVING)
+        self.files = self.directory / "files"
+
+    def state(self) -> State:
+        """What is held; nothing, if the copy or its record is not readable."""
+        try:
+            raw = json.loads((self.directory / "replica.json").read_text())
+            state = State(**{k: raw[k] for k in State.__dataclass_fields__ if k in raw})
+        except (OSError, ValueError, TypeError):
+            return State()
+        return state if self.path.exists() else State()
+
+    def _keep(self, state: State) -> None:
+        tmp = self.directory / "replica.json.writing"
+        tmp.write_text(json.dumps(asdict(state)))
+        os.replace(tmp, self.directory / "replica.json")
+
+    def round(self, source: Source, *, private: str, host_public: str, live: Path,
+              deadline: float, clock: Callable[[], float] = time.monotonic) -> Round:
+        """Bring the copy up to the host's newest snapshot, by `deadline`.
+
+        `live` is where this machine's own session file is, or would be: the
+        one file that must never be marked a standby."""
+        began = clock()
+
+        def on_time() -> None:
+            if clock() >= deadline:
+                raise ReplicaError("too_slow", "the round's time is over; what arrived is kept")
+        self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        os.chmod(self.directory, 0o700)
+        seal, manifest, hashes = self._manifest(source, private, host_public)
+        on_time()
+        held = self.state()
+        fetched = reused = 0
+        if manifest["id"] != held.snapshot:
+            fetched, reused = self._blocks(source, seal, manifest, hashes, live, on_time)
+            self._install(manifest, hashes, live)
+        state = State(snapshot=manifest["id"], term=manifest["term"], seq=manifest["seq"],
+                      taken_at=float(manifest["taken_at"]), received_at=time.time(),
+                      authority=manifest["authority"], missing=[f["id"] for f in manifest["files"]])
+        self._keep(state)           # the copy is in place; its files are not yet
+        state.missing = self._files(source, seal, manifest, on_time)
+        self._keep(state)
+        return Round(state, fetched, reused, clock() - began)
+
+    # --- the list -------------------------------------------------------------------
+
+    def _manifest(self, source: Source, private: str, host_public: str
+                  ) -> tuple[Seal, dict[str, Any], list[bytes]]:
+        said = source.manifest()
+        try:
+            seal = Seal.receiving(self.session_id, private, host_public, said["round"])
+            raw = base64.b64decode(said["manifest"], validate=True)
+        except (KeyError, TypeError, ValueError):
+            raise ReplicaError("bad_manifest", "the host's answer is not a snapshot's list") from None
+        opened = seal.open("manifest", raw)
+        try:
+            m = json.loads(opened)
+            packed = base64.b64decode(m["hashes"], validate=True)
+            hashes = [packed[i:i + 32] for i in range(0, len(packed), 32)]
+            sound = (m["v"] == VERSION and m["block"] == BLOCK and m["session"] == self.session_id
+                     and type(m["blocks"]) is int and 0 < m["blocks"] <= MAX_BLOCKS
+                     and len(packed) == 32 * m["blocks"] and m["id"] == identity(hashes)
+                     and (m["blocks"] - 1) * BLOCK < m["size"] <= m["blocks"] * BLOCK
+                     and type(m["term"]) is int and type(m["seq"]) is int
+                     and m["authority"] in (authority.ACTIVE, authority.FROZEN)
+                     and len(m["files"]) <= MAX_FILES
+                     and all(_plain(f["id"]) and type(f["size"]) is int and f["size"] >= 0
+                             and f["state"] in ("present", "missing") for f in m["files"]))
+        except (KeyError, TypeError, ValueError, RecursionError):
+            sound = False
+        if not sound:
+            raise ReplicaError("bad_manifest", "the host's list does not describe a snapshot of this "
+                                               "session")
+        held = self.state()
+        if (m["term"], m["seq"]) < (held.term, held.seq):
+            raise ReplicaError("behind", f"the host offers term {m['term']} up to event {m['seq']}; this "
+                                         f"copy holds term {held.term} up to {held.seq}")
+        return seal, m, hashes
+
+    # --- the blocks -----------------------------------------------------------------
+
+    def _open_receiving(self, live: Path) -> int:
+        """The receiving file, open for writing – once it is certain to be a
+        file of our own and no other name for something else.
+
+        BEFORE THE FIRST BYTE. `authority.receive` refuses the file this
+        machine serves, but it is asked when every block is in place: through a
+        link under this name, the blocks would by then have gone into the live
+        session's file."""
+        if self.receiving.is_symlink() or (self.receiving.exists() and Path(live).exists()
+                                           and self.receiving.samefile(live)):
+            raise ReplicaError("live_file", f"{self.receiving} is another file's name; remove it")
+        fd = os.open(self.receiving, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+        found = os.fstat(fd)
+        if not stat.S_ISREG(found.st_mode) or found.st_nlink != 1:
+            os.close(fd)
+            raise ReplicaError("live_file", f"{self.receiving} is a file with another name too; remove it")
+        return fd
+
+    def _blocks(self, source: Source, seal: Seal, manifest: dict[str, Any], hashes: list[bytes],
+                live: Path, on_time: Callable[[], None]) -> tuple[int, int]:
+        """Fill the receiving file; (fetched, reused)."""
+        size = manifest["size"]
+        have = self.receiving.stat().st_size if self.receiving.exists() else 0
+        room_for(self.directory, max(0, size - have))
+        with os.fdopen(self._open_receiving(live), "r+b") as out:
+            # WHAT AN EARLIER ROUND LEFT is believed block by block, never as a
+            # whole: it may have been for another snapshot.
+            missing = []
+            for n, digest in enumerate(hashes):
+                out.seek(n * BLOCK)
+                if hashlib.sha256(out.read(BLOCK)).digest() != digest:
+                    missing.append(n)
+            reused = len(hashes) - len(missing)
+            if missing and self.path.exists():
+                still, held = [], {}
+                for n, digest in enumerate(block_hashes(self.path)):
+                    held.setdefault(digest, n)
+                with open(self.path, "rb") as old:
+                    for n in missing:
+                        if (at := held.get(hashes[n])) is None:
+                            still.append(n)
+                            continue
+                        old.seek(at * BLOCK)
+                        out.seek(n * BLOCK)
+                        out.write(old.read(BLOCK))
+                reused += len(missing) - len(still)
+                missing = still
+            for i in range(0, len(missing), MAX_REQUEST):
+                on_time()
+                wanted = missing[i:i + MAX_REQUEST]
+                got = source.blocks(manifest["id"], wanted)
+                if len(got) != len(wanted):
+                    raise ReplicaError("bad_block", "the host sent another number of blocks than asked")
+                for n, sealed in zip(wanted, got):
+                    block = seal.open(f"block {n}", sealed)
+                    if hashlib.sha256(block).digest() != hashes[n]:
+                        raise ReplicaError("bad_block", f"block {n} is not the one listed")
+                    out.seek(n * BLOCK)
+                    out.write(block)
+            out.truncate(size)
+            out.flush()
+            os.fsync(out.fileno())
+        return len(missing), reused
+
+    def _install(self, manifest: dict[str, Any], hashes: list[bytes], live: Path) -> None:
+        # READ BACK FROM THE DISK, whole, before anything opens it.
+        if self.receiving.stat().st_size != manifest["size"] or block_hashes(self.receiving) != hashes:
+            raise ReplicaError("bad_copy", "the copy on disk is not the snapshot listed")
+        db = sqlite3.connect(self.receiving, isolation_level=None)
+        try:
+            try:
+                found = db.execute("PRAGMA integrity_check(1)").fetchone()[0]
+                if found != "ok":
+                    raise ReplicaError("damaged", f"SQLite finds the copy damaged: {found[:120]}")
+                # No transaction round it: it runs a script, which would end one.
+                # Cut short, the file is still only the receiving one, and the
+                # next round fetches again whatever block this had touched.
+                authority.receive(db, live)
+            except sqlite3.Error as exc:
+                raise ReplicaError("damaged", f"the copy is not a session's file: {exc}") from None
+            except authority.WrongState as exc:
+                raise ReplicaError(exc.code, exc.detail) from None
+        except BaseException:
+            db.close()
+            # It is not the snapshot any more, or never was one: start over.
+            self.receiving.unlink(missing_ok=True)
+            raise
+        db.close()
+        with open(self.receiving, "rb") as f:
+            os.fsync(f.fileno())
+        os.replace(self.receiving, self.path)
+        where = os.open(self.directory, os.O_RDONLY)
+        try:
+            os.fsync(where)
+        finally:
+            os.close(where)
+
+    # --- shared files ---------------------------------------------------------------
+
+    def _files(self, source: Source, seal: Seal, manifest: dict[str, Any],
+               on_time: Callable[[], None]) -> list[str]:
+        """Fetch the files the session still keeps; those that are not here after."""
+        self.files.mkdir(mode=0o700, exist_ok=True)
+        listed, missing = {f["id"]: f for f in manifest["files"]}, []
+        for kept in list(self.files.iterdir()):
+            if kept.name.removesuffix(authority.RECEIVING) not in listed:
+                kept.unlink()           # collected or expired on the host since
+        for file_id, f in listed.items():
+            path = self.files / file_id
+            if path.exists() and path.stat().st_size == f["size"]:
+                continue                # it was proved when it was put there
+            if f["state"] != "present" or not self._file(source, seal, manifest["id"], f, path, on_time):
+                missing.append(file_id)
+        return missing
+
+    def _file(self, source: Source, seal: Seal, snapshot: str, f: dict[str, Any], path: Path,
+              on_time: Callable[[], None]) -> bool:
+        room_for(self.files, f["size"])
+        making, digest = path.with_name(path.name + authority.RECEIVING), hashlib.sha256()
+        making.unlink(missing_ok=True)      # never through whatever had this name
+        fd = os.open(making, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        with os.fdopen(fd, "wb") as out:
+            for part in range(max(1, -(-f["size"] // BLOCK))):
+                on_time()
+                try:
+                    raw = seal.open(f"file {f['id']} {part}", source.file_part(snapshot, f["id"], part))
+                except ReplicaError as exc:
+                    if exc.code == "file_gone":
+                        making.unlink(missing_ok=True)
+                        return False
+                    raise
+                digest.update(raw)
+                out.write(raw)
+            out.flush()
+            os.fsync(out.fileno())
+        if making.stat().st_size != f["size"] or digest.hexdigest() != f["sha256"]:
+            making.unlink(missing_ok=True)
+            return False
+        os.replace(making, path)
+        return True
+
+
+def _plain(name: Any) -> bool:
+    """A file id that is one name in one directory, and nothing else."""
+    return type(name) is str and 0 < len(name) <= 128 and name.replace("_", "").replace("-", "").isalnum()
+
+
+__all__ = ["NAME", "Replica", "Round", "Source", "State"]
