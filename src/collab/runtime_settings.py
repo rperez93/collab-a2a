@@ -101,6 +101,11 @@ def _account_label(value):
                          'starting with a letter or digit)')
     return value
 
+def _daemon_answers(value):
+    if value not in ('off', 'count', 'on'):
+        raise ValueError('expected off, count or on')
+    return value
+
 def _orchestration_mode(value):
     if value not in ('shared', 'single'):
         raise ValueError('expected shared or single')
@@ -200,6 +205,12 @@ SPECS = (
  # reasoning budget and by anybody choosing who can take work. Never the
  # account's real name: it is published to the session.
  ('orchestration_account', '', _account_label, 'a label of your choosing for the provider account this machine\'s agents use, published to the session so that machines sharing one account are counted once; empty says nothing'),
+ # WHETHER THIS DAEMON ANSWERS, WITH NO MODEL, the few questions it can tell
+ # by their form – a typed `collab inquire`, or a whole message equal to a
+ # fixed sentence. OFF by default, and `count` exists so that the share of
+ # such questions in a real session is KNOWN before anything answers: the
+ # plan's own figure for it counted skipped records, not questions.
+ ('orchestration_daemon_answers', 'off', _daemon_answers, 'whether this daemon recognises the few questions it could answer with no model: off; count (recognise, answer nothing, write only how many of each kind to worker.log); on (as count for now – answering is not switched on in this build)'),
  ('orchestration_review_interval_seconds', 60, _review_interval, 'how often this daemon reviews the participants assigned to it, in seconds: 15 to 900, or 0 to turn the periodic review off; no model is called by the pass itself'),
 )
 

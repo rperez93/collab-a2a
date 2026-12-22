@@ -146,6 +146,7 @@ visible in `collab worker status`; there is no automatic provider fallback.
 | `orchestration_mode` | `shared` | how a session you create is orchestrated: shared or single; read when the session is created |
 | `diagnostics_trace` | `False` | record linked operation traces: ids, durations and classes, never content |
 | `orchestration_account` | `` | a label of your choosing for the provider account this machine's agents use, published to the session so machines sharing one account are counted once; empty says nothing |
+| `orchestration_daemon_answers` | `off` | whether this daemon recognises the few questions it could answer with no model: off, count (answer nothing, write how many of each kind to worker.log) or on (as count for now) |
 | `orchestration_review_interval_seconds` | `60` | how often this daemon reviews the participants assigned to it: 15 to 900 seconds, or 0 to turn the periodic review off |
 
 `rules_text` replaces the locally printed briefing; empty selects the shipped
