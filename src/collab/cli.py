@@ -3017,9 +3017,14 @@ def _verify_task(client: HubClient, args: argparse.Namespace) -> int:
                                "revision": review.get("on_revision")}
     if getattr(args, "note", None):
         payload["note"] = args.note
-    done = client.task_request(payload)["task"]
+    answer = client.task_request(payload)
+    done = answer["task"]
     ok(f"verify: {said(done['id'])}  {said(done['title'])}  [{short_state(done['state'])}]  "
        f"{args.result}")
+    if answer.get("same_machine") is True:
+        # ACCEPTED AND LABELLED (S2.6): a check inside the host's own party.
+        from .parties import LABEL
+        print(dim(f"       recorded as the check of a {LABEL}"))
     if args.result == "rejected":
         print(dim("       back with its owner; your note is on the task"))
     return 0

@@ -68,7 +68,10 @@ def reviewed(person: dict, ctx: Context) -> str:
         return ""
     if row.get("coverage") == "self-review":
         return COVERAGE["self-review"]
-    bits = [b for b in (COVERAGE.get(str(row.get("coverage")), ""),
+    from ...parties import LABEL, within
+    marks = {p["id"]: p["launched"] for p in people(ctx) if isinstance(p.get("launched"), dict) and isinstance(p.get("id"), str)}
+    bits = [b for b in (LABEL if within(marks, str(reviewer.get("id")), str(person.get("id"))) else "",
+                        COVERAGE.get(str(row.get("coverage")), ""),
                         "" if row.get("counts") else "OFFLINE" if not reviewer.get("connected") else "not reviewing now") if b]
     return f"reviewed by {reviewer.get('name') or '?'}" + (f" ({', '.join(bits)})" if bits else "")
 
