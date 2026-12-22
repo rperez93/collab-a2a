@@ -202,6 +202,19 @@ def test_the_command_prints_the_answer_and_changes_nothing(ready, monkeypatch, c
     assert contents() == before, "a command that shows wrote to the hub"
 
 
+def test_the_parser_gives_run_what_it_reads(ready, monkeypatch, capsys):
+    import argparse
+    import contextlib
+    from collab import cli
+    monkeypatch.setattr(cli, "_client", lambda profile: contextlib.nullcontext(Hub(ready)))
+    parser, flagged = argparse.ArgumentParser(), []
+    W.add_parser(parser.add_subparsers(), flagged.append, lambda args: W.run(args, SimpleNamespace()))
+    args = parser.parse_args(["who-can", "review", "--repo", "billing", "--json"])
+    assert args.func(args) == 0 and len(flagged) == 1
+    shown = json.loads(capsys.readouterr().out)
+    assert (shown["skill"], shown["repo"], len(shown["ranked"])) == ("review", "billing", 4)
+
+
 def test_no_answer_from_the_hub_judges_nobody(ready, monkeypatch, capsys):
     class Silent(Hub):
         def participants(self):
@@ -221,3 +234,22 @@ def test_the_clients_own_reads_are_what_the_command_uses(live_server):
         assert hub.open_goals() == {"goals": [], "more": False}
         choice, names, notes = W.ask(hub, skill="review")
     assert choice.ranked == () and {names[row.id] for row in choice.others} >= {"alice", "ann"} and notes == []
+
+
+def test_the_command_is_reached_through_the_real_parser(ready, monkeypatch, capsys):
+    """`collab who-can SKILL [--repo NAME] [--json]` as a person types it: the
+    parser's own line, `cmd_who_can`, the profile lookup – the caller above
+    was only ever called directly. It answers, and exits 0 whoever can."""
+    import contextlib
+    import json
+    from collab import cli
+    hub = Hub(ready)
+    monkeypatch.setattr(cli, "_client", lambda profile: contextlib.nullcontext(hub))
+    monkeypatch.setattr(cli, "_require_own_profile", lambda args: SimpleNamespace())
+    args = cli.build_parser().parse_args(["who-can", "review", "--repo", "collab", "--json"])
+    assert args.func is cli.cmd_who_can and (args.skill, args.repo, args.json) == ("review", "collab", True)
+    assert args.func(args) == 0
+    answer = json.loads(capsys.readouterr().out)
+    assert {"ranked", "others"} <= set(answer)
+    with pytest.raises(SystemExit):
+        cli.build_parser().parse_args(["who-can"])               # a skill is required

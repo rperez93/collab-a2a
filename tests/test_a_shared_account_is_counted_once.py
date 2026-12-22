@@ -110,9 +110,11 @@ def test_an_agent_whose_account_is_not_said_can_be_chosen_but_after_those_whose_
     assert _ids(found) == ["known", "quiet"] and _warned(found, "known") == []
     assert [(w.code, w.detail) for w in _row(found, "quiet").warnings] == [
         ("account_unknown", "account not said: its quota may be shared")]
-    # Two of them side by side are one account by the rule, and counted once.
-    pair = choose(NEED, [quiet, replace(quiet, id="other")], Policy(), NOW)
-    assert len(pair.ranked) == 2 and _warned(pair, "quiet") == _warned(pair, "other") == []
+    # Two of them side by side are counted as one account, and neither has named it: ranked
+    # above somebody who did, they would be rewarded for saying nothing.
+    pair = choose(NEED, [quiet, replace(quiet, id="other"), _agent("known", 60, machine=THERE)], Policy(), NOW)
+    assert _ids(pair)[0] == "known" and _warned(pair, "quiet") == _warned(pair, "other") == ["account_unknown"]
+    assert _row(pair, "quiet").account == _row(pair, "other").account
     assert _warned(choose(NEED, [replace(quiet, quota_scope="independent")], Policy(), NOW), "quiet") == []
     for missing in ("machine", "cli"):              # nobody can be shown to share with these
         two = [replace(quiet, **{missing: ""}), replace(quiet, id="other", **{missing: ""})]
@@ -122,7 +124,8 @@ def test_an_agent_whose_account_is_not_said_can_be_chosen_but_after_those_whose_
 def test_an_unlabelled_agent_takes_the_one_label_beside_it_and_none_of_two():
     ann, cal = (_agent(n, 65, machine=HERE, account=a, open_goals=1) for n, a in (("ann", "work"), ("cal", "home")))
     bob = _agent("bob", 65, machine=HERE, account="")
-    assert _codes(choose(NEED, [ann, bob], Policy(), NOW), "bob") == ["account_committed"]
+    joined = choose(NEED, [ann, bob], Policy(), NOW)
+    assert _codes(joined, "bob") == ["account_committed"] and _warned(joined, "bob") == ["account_unknown"]
     unsure = choose(NEED, [ann, cal, bob], Policy(), NOW)
     assert _ids(unsure) == ["bob"] and _warned(unsure, "bob") == ["account_unknown"]
 

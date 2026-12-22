@@ -187,6 +187,17 @@ def document(choice: Choice, names: Mapping[str, str], notes: Iterable[str], **a
             "notes": list(notes)}
 
 
+def add_parser(sub: Any, add_session_flag: Any, func: Any) -> None:
+    """The `collab who-can` parser; cli.py calls this with its own helpers."""
+    w = sub.add_parser("who-can", help="who could take work that needs a skill, best first, and why each"
+                                       " other participant cannot; assigns nothing")
+    w.add_argument("skill", metavar="SKILL", help="the skill's name, as `collab skills peers` lists it")
+    w.add_argument("--repo", metavar="NAME", help="the repository's directory name; it never rules anybody out")
+    w.add_argument("--json", action="store_true", help="everybody, with each reason's code and detail")
+    add_session_flag(w)
+    w.set_defaults(func=func)
+
+
 def run(args: Any, profile: Any) -> int:
     from ..cli import _client, fail
     from ..protocol import scrub

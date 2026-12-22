@@ -90,6 +90,13 @@ collab goal verify G_ID --result verified --note 'ran it'  # not by whoever repo
   `collab ask "<question>"` before asking a person. It reads the session's
   record only, calls no model, and changes nothing – not even what you have
   read.
+- Before you propose WHO should take a piece of work, look:
+  `collab who-can <skill> [--repo NAME]` lists every participant that could
+  take it, best first, and for each one that could not, the reason – no
+  skill by that name, busy with a goal, context nearly full, quota spent
+  (and when it returns), or simply «not known»: a reading that is missing,
+  stale or withheld is its own answer and never read as room. It assigns
+  nothing and reserves nothing, so whoever you then ask may still say no.
 - An agent that follows by `collab listen` has no thread a goal can be typed
   into. A goal for it is reported «unsupported» to the session – after 30
   seconds, in case a wake is about to be armed – and one line on the listen

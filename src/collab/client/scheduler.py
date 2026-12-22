@@ -188,7 +188,7 @@ def _said(seconds: float) -> str:
 
 
 def _accounts(people: Iterable[Candidate]) -> dict[str, tuple[tuple[str, ...], bool]]:
-    """participant -> (its account, whether that is known). Who has the same one shares it.
+    """participant -> (its account, whether it was SAID). Who has the same one shares it.
 
     * A LABEL its owner set, with the CLI: one label may name a person's
       subscriptions to several providers, and those are several allowances.
@@ -198,7 +198,11 @@ def _accounts(people: Iterable[Candidate]) -> dict[str, tuple[tuple[str, ...], b
       them for two hands the same remainder out twice. Beside a labelled one,
       that label is theirs.
     * Anybody else, two different labels beside it included: judged on its own
-      reading alone, and its account is NOT known.
+      reading alone.
+
+    SAID only by the first two. Being counted with a neighbour is this rule's
+    guess, and each still carries the warning: ranked above somebody who named
+    its account, a pair would be rewarded for saying nothing.
     """
     people = list(people)
     beside: dict[tuple[str, str], list[Candidate]] = {}
@@ -216,9 +220,9 @@ def _accounts(people: Iterable[Candidate]) -> dict[str, tuple[tuple[str, ...], b
         elif len(near) < 2 or len(labels) > 1:
             out[person.id] = ("own", person.id), False
         elif labels:
-            out[person.id] = ("label", next(iter(labels)), person.cli), True
+            out[person.id] = ("label", next(iter(labels)), person.cli), False
         else:
-            out[person.id] = ("machine", person.machine, person.cli), True
+            out[person.id] = ("machine", person.machine, person.cli), False
     return out
 
 

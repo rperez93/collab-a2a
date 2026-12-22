@@ -8184,6 +8184,14 @@ def cmd_ask(args: argparse.Namespace) -> int:
     return memory_cli.run(args, _require_own_profile(args))
 
 
+def cmd_who_can(args: argparse.Namespace) -> int:
+    """Show who could take a piece of work, and why each other participant
+    could not: read-only, assigns nothing, calls no model."""
+    from .client import who_can
+
+    return who_can.run(args, _require_own_profile(args))
+
+
 def cmd_pause(args: argparse.Namespace) -> int:
     """Pause new work across the session, or let it start again."""
     from . import goal_cli
@@ -9963,6 +9971,14 @@ def build_parser() -> argparse.ArgumentParser:
     add_pause_parsers(sub, add_session_flag, cmd_pause)
     from .memory_cli import add_parser as add_ask_parser
     add_ask_parser(sub, add_session_flag, cmd_ask)
+
+    # WHO COULD TAKE IT (R3.11). It ANSWERS and does nothing: every participant
+    # with its verdict and every reason behind it – an unknown, a stale or a
+    # withheld reading is its own answer, never a silent «no». Nothing is
+    # assigned, reserved or sent; the scheduler it shows is a pure function
+    # (`client/scheduler.py`).
+    from .client.who_can import add_parser as add_who_can_parser
+    add_who_can_parser(sub, add_session_flag, cmd_who_can)
 
     # THE REQUEST THAT A GOAL COMES FROM. Called `intake` and not `request`:
     # `--request <id>` already means an operation's id on `start` and `bring`,

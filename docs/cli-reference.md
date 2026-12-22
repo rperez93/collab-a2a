@@ -31,6 +31,7 @@ Generated from the command parser by `scripts/gen-cli-reference.py`. Existing co
 - [pause](#pause)
 - [unpause](#unpause)
 - [ask](#ask)
+- [who-can](#who-can)
 - [intake](#intake)
 - [feedback](#feedback)
 - [issue](#issue)
@@ -837,6 +838,22 @@ options:
   --goal ID          only this goal's record
   --since-last       only what happened since you last asked with --since-last
   --json             print the rows used and the coverage
+  --session SESSION  act on this session id instead of the current one
+```
+
+## who-can
+
+```text
+usage: collab who-can [-h] [--repo NAME] [--json] [--session SESSION] SKILL
+
+positional arguments:
+  SKILL              the skill's name, as `collab skills peers` lists it
+
+options:
+  -h, --help         show this help message and exit
+  --repo NAME        the repository's directory name; it never rules anybody
+                     out
+  --json             everybody, with each reason's code and detail
   --session SESSION  act on this session id instead of the current one
 ```
 
