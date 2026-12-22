@@ -265,10 +265,18 @@ def test_what_claude_code_shows_is_told_by_its_shape(name):
 @pytest.mark.parametrize("row, column, shows", [
     ("\x1b[39m\u276f\xa0\x1b[7m \x1b[0m", 2, wake.EMPTY),
     ("\x1b[38;5;248m\u276f\xa0\x1b[7m\x1b[39mP\x1b[0;2mress up to edit queued messages\x1b[0m", 2, wake.EMPTY),
+    ("\x1b[38;5;240m\u276f\xa0\x1b[7m\x1b[39mP\x1b[0m\x1b[38;5;240mress up to edit queued messages\x1b[39m", 2, wake.EMPTY),
+    ("\x1b[38;2;95;95;95m\u276f\xa0\x1b[7m\x1b[39mP\x1b[0m\x1b[38;2;95;95;95mress up to edit queued messages\x1b[39m", 2, wake.EMPTY),
+    ("\x1b[90m\u276f\xa0\x1b[7m\x1b[39mP\x1b[0m\x1b[90mress up to edit queued messages\x1b[39m", 2, wake.EMPTY),
     ("\x1b[39m\u276f\xa0\x1b[7mp\x1b[0mlease delete the old", 2, wake.DRAFT),
+    ("\x1b[38;5;240m\u276f\xa0\x1b[7m\x1b[39mp\x1b[0mlease delete the old", 2, wake.DRAFT),
+    ("\x1b[38;5;240m\u276f\xa0\x1b[7m\x1b[39mu\x1b[0m\x1b[38;5;130ml\x1b[38;5;94mtrathink words", 2, wake.DRAFT),
+    ("\x1b[38;2;95;95;95m\u276f\xa0\x1b[7m\x1b[39mu\x1b[0m\x1b[38;2;178;76;25ml\x1b[38;2;127;76;0mtrathink words", 2, wake.DRAFT),
+    ("\u276f\xa0\x1b[7mP\x1b[0mress up to edit queued messages", 2, wake.DRAFT),
     ("\x1b[39m\u276f\xa0please delete the old\x1b[7m \x1b[0m", 23, wake.DRAFT),
     ("\x1b[39m\u276f\xa0\x1b[7mx\x1b[0m", 2, wake.DRAFT)],
-    ids=["empty", "the CLI's own grey hint", "a draft, the cursor before it", "a draft", "one letter, the cursor on it"])
+    ids=["empty", "the CLI's own hint, dark", "light", "light in full colour", "light in 16 colours", "a draft, the cursor before it", "light, a draft",
+         "light, a coloured word", "full colour, a coloured word", "a hint without colours, which nothing tells from a draft", "a draft", "one letter, the cursor on it"])
 def test_a_grey_hint_is_an_empty_prompt_and_a_draft_is_not(monkeypatch, row, column, shows):
     """The rows as tmux gave them with the real CLI in the pane."""
     rule = "\x1b[38;5;37m" + "\u2500" * 40 + "\x1b[39m"
