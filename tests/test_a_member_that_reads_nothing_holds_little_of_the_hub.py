@@ -110,3 +110,35 @@ def test_a_member_that_goes_away_leaves_no_turn_and_no_count_behind(session):
         while not isinstance(layer, paced.PacedAnswers):
             layer = layer.app
         assert layer.turns == {} and layer.under_way == {}
+
+
+@pytest.mark.parametrize("method, refused", [("GET", True), ("POST", False), ("PUT", False), ("DELETE", False)])
+def test_only_a_read_is_ever_refused(method, refused):
+    """What else was asked is done by the time its answer is known: «ask again» would have it done twice."""
+    import asyncio
+    body, done, sent, go = b"x" * (paced.CALLER // 2 + 1), [], {}, asyncio.Event()
+
+    async def app(scope, receive, send):
+        done.append(scope["n"])
+        await send({"type": "http.response.start", "status": 200,
+                    "headers": [(b"content-length", str(len(body)).encode())]})
+        await send({"type": "http.response.body", "body": body})
+
+    async def ask(layer, n, asked):
+        async def send(message):
+            if message["type"] == "http.response.start":
+                sent[n] = message["status"]
+            elif n == 0:
+                await go.wait()                                 # the first is not taken yet
+        await layer({"type": "http", "method": asked, "n": n, "headers": [(b"authorization", b"Bearer t")]}, None, send)
+
+    async def both():
+        layer = paced.PacedAnswers(app)
+        first = asyncio.create_task(ask(layer, 0, "GET"))
+        await asyncio.sleep(0.05)
+        await ask(layer, 1, method)
+        go.set()
+        await first
+        assert layer.under_way == {} and layer.turns == {}
+    asyncio.run(both())
+    assert done == [0, 1] and sent == {0: 200, 1: 429 if refused else 200}

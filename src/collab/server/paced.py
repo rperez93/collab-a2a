@@ -68,7 +68,7 @@ class PacedAnswers:
             return
         who = _caller(scope)
         started: list[dict[str, Any]] = []      # the head of a large answer, until its body is let through
-        refused = False
+        refused, reading = False, scope.get("method") in ("GET", "HEAD")
 
         async def paced(message: dict[str, Any]) -> None:
             nonlocal refused
@@ -87,8 +87,10 @@ class PacedAnswers:
                 await send(message)
                 return
             mine = self.under_way.get(who, 0)
-            # Once the head has gone out there is no other answer to give.
-            if started and mine and (mine + len(body) > CALLER or sum(self.under_way.values()) + len(body) > ALL):
+            # ONLY A READ IS REFUSED: whatever else was asked is done by now, and
+            # «ask again» would have it done twice. And only while the head has
+            # not gone out: after it there is no other answer to give.
+            if reading and started and mine and (mine + len(body) > CALLER or sum(self.under_way.values()) + len(body) > ALL):
                 refused = True
                 started.clear()
                 del body, message
