@@ -67,6 +67,10 @@ WORKED_ON = 4
 #: system gave the dead ones up. A daemon has one feed and a few requests.
 OPEN = 64
 
+#: Seconds in which a request that is no participant's has arrived whole. Only
+#: `/join` had one: the framework reads a body before the route asks who is calling.
+STRANGER = 10.0
+
 #: Seconds in which a peer must take something, and the slowest rate at which an
 #: answer is still sent, in bytes a second, after a minute's grace.
 STALLED, SLOWEST, GRACE = 20.0, 32 * 1024, 60.0
@@ -86,8 +90,12 @@ class PacedAnswers:
             await self.app(scope, receive, send)
             return
         member = getattr(scope.get("user"), "id", "")
+        crowd = _crowd(scope)
+        if crowd is not None and not crowd.admit(scope.get(CONNECTION), member):
+            await _say(send, 503, "this hub has all the connections it keeps; try again shortly")
+            return
         if not member:
-            await self._answer(scope, receive, send, member, lambda: True)
+            await self._stranger(scope, receive, send)
             return
         mine, me = self.open.setdefault(member, {}), object()
         mine[me] = scope.get(CONNECTION)
@@ -99,6 +107,34 @@ class PacedAnswers:
             mine.pop(me, None)
             if not mine and self.open.get(member) is mine:
                 del self.open[member]
+
+    async def _stranger(self, scope: Any, receive: Any, send: Any) -> None:
+        until, whole, said, late = time.monotonic() + STRANGER, False, False, False
+
+        async def in_time() -> Any:
+            nonlocal whole, late
+            if whole:
+                return await receive()
+            try:
+                message = await asyncio.wait_for(receive(), max(0.0, until - time.monotonic()))
+            except asyncio.TimeoutError:
+                whole = late = True
+                if not said:
+                    await _say(send, 408, "the request did not arrive in time")
+                return {"type": "http.disconnect"}
+            whole = message["type"] != "http.request" or not message.get("more_body")
+            return message
+
+        async def once(message: dict[str, Any]) -> None:
+            nonlocal said
+            if not late:                    # it has its answer
+                said = True
+                await send(message)
+        try:
+            await self._answer(scope, in_time, once, "", lambda: True)
+        except Exception:                   # noqa: BLE001 – the route's, about a peer that «went»
+            if not late:
+                raise
 
     async def _answer(self, scope: Any, receive: Any, send: Any, member: str, wanted: Any) -> None:
         who = member or f"address {(scope.get('client') or ('',))[0]}"      # an id has no space in it
@@ -197,16 +233,24 @@ async def _pieces(scope: Any, send: Any, message: dict[str, Any], body: bytes) -
         _drop(scope, scope.get(CONNECTION))
 
 
+def _crowd(scope: Any) -> Any:
+    return getattr(getattr(scope.get("app"), "state", None), "connections", None)
+
+
 def _drop(scope: Any, connection: Any) -> None:
-    drop = getattr(getattr(scope.get("app"), "state", None), "drop_connection", None)
-    if drop is not None:
-        drop(connection)
+    crowd = _crowd(scope)
+    if crowd is not None:
+        crowd.drop(connection)
 
 
 async def _refuse(send: Any) -> None:
-    body = json.dumps({"detail": "answers to you are still under way; read those first, then ask again"}).encode()
-    await send({"type": "http.response.start", "status": 429, "headers": [
-        (b"content-type", b"application/json"), (b"content-length", str(len(body)).encode()), (b"retry-after", b"2")]})
+    await _say(send, 429, "answers to you are still under way; read those first, then ask again", (b"retry-after", b"2"))
+
+
+async def _say(send: Any, status: int, detail: str, header: tuple[bytes, bytes] = (b"connection", b"close")) -> None:
+    body = json.dumps({"detail": detail}).encode()
+    await send({"type": "http.response.start", "status": status, "headers": [
+        (b"content-type", b"application/json"), (b"content-length", str(len(body)).encode()), header]})
     await send({"type": "http.response.body", "body": body})
 
 

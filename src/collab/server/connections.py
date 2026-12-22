@@ -14,14 +14,15 @@ HOW MANY MAY BE OPEN. Nothing said, and uvicorn waits for a first request for
 ever: 300 connections that said nothing were all there after 30 s, by nobody the
 hub knows. They cost no memory to speak of (an open feed is 48 KiB, one that
 says nothing less than 1), but each is a descriptor, and a hub that has none
-left answers nobody. Three rules:
+left answers nobody. So:
 
-* a connection says its whole request head within `HEAD` seconds;
-* there are `limit()` of them; when more come, the one that has waited longest
-  without a request makes room, and where every one is busy the new one is
-  answered 503. Being silent keeps nobody out, which a plain limit would do
-  (`standby_main.Door`, review R9-5);
-* one participant has `paced.OPEN` of those, so that a few cannot have them all.
+* a connection says its whole request head within `HEAD` seconds, and one that no
+  participant's token came by its body within `paced.STRANGER`;
+* there are `limit()` of them. When more come, one makes room: the one longest
+  without a request, else the oldest whose request is NOBODY'S. Unfinished posts
+  without a token counted as busy, and a thousand of them kept every member and
+  the host out for as long as they stayed (review R10Q-1). So a stranger is never
+  busy in the sense that protects it, and never makes a member's request end.
 """
 
 from __future__ import annotations
@@ -64,55 +65,90 @@ def limit() -> int:
     return MOST if soft == resource.RLIM_INFINITY else max(32, min(MOST, soft // 4))
 
 
-def bounded(most: int) -> type:
-    """uvicorn's own protocol, with the first two rules. Serve it with
-    `limit_concurrency=most + 1`, which answers 503 when all are busy."""
+class Crowd:
+    """The connections of one server, which of them are whose, and who makes room."""
 
-    class Bounded(AutoHTTPProtocol):            # type: ignore[misc, valid-type]
-        _late: Any = None
-        _since = 0.0
+    def __init__(self, most: int) -> None:
+        self.most, self.here = most, {}         # the socket's peer -> its connection
+        crowd = self
 
-        def connection_made(self, transport: Any) -> None:
-            super().connection_made(transport)
-            self._since = self.loop.time()
-            self._expect()
-            if len(self.connections) > most:
-                # Not itself: where every other is busy it stays to be told so.
-                silent = [c for c in self.connections if c is not self and c.waits()]
-                if silent:
-                    first = min(silent, key=lambda c: c._since)
-                    # TAKEN OFF HERE, not when its loss is told: all that came in
-                    # one turn of the loop would end the same one (review R9c-2).
-                    self.connections.discard(first)
-                    first.transport.abort()
+        class Bounded(AutoHTTPProtocol):        # type: ignore[misc, valid-type]
+            """uvicorn's own protocol, with a time for a request's head."""
 
-        def waits(self) -> bool:
-            """No request is being answered on it."""
-            return self.cycle is None or self.cycle.response_complete
+            late: Any = None
+            since, owner = 0.0, ""
 
-        def data_received(self, data: bytes) -> None:
-            super().data_received(data)
-            self._expect()
+            def connection_made(self, transport: Any) -> None:
+                super().connection_made(transport)
+                self.since = self.loop.time()
+                crowd.here[self.client] = self
+                self.expect()
+                if len(crowd.here) > crowd.most:
+                    # NOT ITSELF: who it is, is known only by its request.
+                    crowd.make_room(self)
 
-        def _expect(self) -> None:
-            if self._late is None and self.waits():
-                self._since = self.loop.time()
-                self._late = self.loop.call_later(HEAD, self._ended, self.cycle)
+            def waits(self) -> bool:
+                """No request is being answered on it."""
+                return self.cycle is None or self.cycle.response_complete
 
-        def _ended(self, was: Any) -> None:
-            self._late = None
-            if self not in self.connections:    # gone, or no longer HTTP
-                return
-            if self.cycle is was and self.waits():
-                self.transport.abort()
-            else:
-                self._expect()
+            def data_received(self, data: bytes) -> None:
+                before = self.cycle
+                super().data_received(data)
+                if self.cycle is not before:    # a new request: nobody's until its token was read
+                    self.since, self.owner = self.loop.time(), ""
+                self.expect()
 
-        def connection_lost(self, exc: Exception | None) -> None:
-            if self._late is not None:
-                self._late.cancel()
-            super().connection_lost(exc)
-    return Bounded
+            def expect(self) -> None:
+                if self.late is None and self.waits():
+                    self.since = self.loop.time()
+                    self.late = self.loop.call_later(HEAD, self.ended, self.cycle)
+
+            def ended(self, was: Any) -> None:
+                self.late = None
+                if crowd.here.get(self.client) is not self or self not in self.connections:
+                    return                      # gone, or no longer HTTP
+                if self.cycle is was and self.waits():
+                    self.transport.abort()
+                else:
+                    self.expect()
+
+            def connection_lost(self, exc: Exception | None) -> None:
+                if self.late is not None:
+                    self.late.cancel()
+                crowd.gone(self)
+                super().connection_lost(exc)
+        self.protocol = Bounded
+
+    def gone(self, one: Any) -> None:
+        if self.here.get(one.client) is one:
+            del self.here[one.client]
+
+    def end(self, one: Any) -> None:
+        # TAKEN OFF HERE, not when its loss is told: all that came in one turn of
+        # the loop would end the same one (review R9c-2). ABORTED: one merely
+        # closed waits for its peer for good.
+        self.gone(one)
+        one.transport.abort()
+
+    def drop(self, connection: object) -> None:
+        """End one connection, and everything that waits in it."""
+        if connection in self.here:
+            self.end(self.here[connection])
+
+    def make_room(self, new: Any) -> bool:
+        """End one that is nobody's: the longest without a request, else the oldest."""
+        others = [c for c in self.here.values() if c is not new and (c.waits() or not c.owner)]
+        if others:
+            self.end(min(others, key=lambda c: (not c.waits(), c.since)))
+        return bool(others)
+
+    def admit(self, connection: object, member: str) -> bool:
+        """Whether this request, `member`'s or nobody's (""), is answered at all."""
+        one = self.here.get(connection)
+        if one is None:
+            return True                         # served by something else, a test's client
+        one.owner = member
+        return len(self.here) <= self.most or self.make_room(one)
 
 
 def behind_a_proxy(app: Any) -> Any:
@@ -128,16 +164,4 @@ def behind_a_proxy(app: Any) -> Any:
     return served
 
 
-def dropper(server: Any) -> Any:
-    """What ends one connection of `server`, with everything that waits in it."""
-    def drop(connection: object) -> None:
-        if connection is None:
-            return
-        for protocol in list(server.server_state.connections):
-            if getattr(protocol, "client", None) == connection:
-                # ABORTED: one merely closed waits for its peer for good.
-                protocol.transport.abort()
-    return drop
-
-
-__all__ = ["CONNECTION", "behind_a_proxy", "bounded", "dropper", "limit"]
+__all__ = ["CONNECTION", "Crowd", "behind_a_proxy", "limit"]

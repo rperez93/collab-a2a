@@ -507,14 +507,14 @@ def main() -> int:
         # own stderr handlers, which write the log file directly and around
         # the write-time cap. Without one they propagate to the root logger,
         # which is behind the queue and the capped handler.
-        from .server.connections import behind_a_proxy, bounded, dropper, limit
-        most = limit()
+        from .server.connections import Crowd, behind_a_proxy, limit
+        crowd = Crowd(limit())
         server = uvicorn.Server(uvicorn.Config(behind_a_proxy(app), host=cfg.bind, port=cfg.port,
                                                interface="asgi3", proxy_headers=False,
-                                               http=bounded(most), limit_concurrency=most + 1,
+                                               http=crowd.protocol,
                                                log_level="warning", access_log=False,
                                                log_config=None))
-        app.state.drop_connection = dropper(server)
+        app.state.connections = crowd
         server.run(sockets=[listener])
     except _GracefulStop:
         crashed = False

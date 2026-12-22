@@ -10,6 +10,7 @@ import asyncio
 import contextlib
 import resource
 import socket
+import subprocess
 import threading
 import time
 
@@ -29,7 +30,13 @@ def _served(most, monkeypatch, head=1.0):
     monkeypatch.setattr(connections, "HEAD", head)
     go = threading.Event()
 
+    crowd = connections.Crowd(most)
+
     async def app(scope, receive, send):
+        who = dict(scope["headers"]).get(b"x-who", b"").decode()        # what authentication would say
+        if not crowd.admit(scope["client"], who):
+            await send({"type": "http.response.start", "status": 503, "headers": [(b"content-length", b"0")]})
+            return await send({"type": "http.response.body", "body": b""})
         if scope["path"] == "/feed":
             await send({"type": "http.response.start", "status": 200, "headers": []})
             await send({"type": "http.response.body", "body": b"first", "more_body": True})
@@ -41,10 +48,10 @@ def _served(most, monkeypatch, head=1.0):
         await send({"type": "http.response.body", "body": b"ok"})
     listener = socket.create_server(("127.0.0.1", 0), backlog=256)
     server = uvicorn.Server(uvicorn.Config(app, interface="asgi3", lifespan="off", log_level="critical",
-                                           http=connections.bounded(most), limit_concurrency=most + 1))
+                                           http=crowd.protocol))
     thread = threading.Thread(target=server.run, kwargs={"sockets": [listener]}, daemon=True)
     thread.start()
-    server.go, server.port, held = go, listener.getsockname()[1], []
+    server.go, server.port, server.crowd, held = go, listener.getsockname()[1], crowd, []
 
     def connect(say=b""):
         s = socket.create_connection(("127.0.0.1", server.port), timeout=10)
@@ -61,8 +68,12 @@ def _served(most, monkeypatch, head=1.0):
         thread.join(20)
 
 
-def _get(server, path="/"):
-    return httpx.get(f"http://127.0.0.1:{server.port}{path}", timeout=10).status_code
+def _get(server, path="/", who=""):
+    return httpx.get(f"http://127.0.0.1:{server.port}{path}", timeout=10, headers={"X-Who": who}).status_code
+
+
+def _asks(path, who=""):
+    return f"GET {path} HTTP/1.1\r\nHost: x\r\nX-Who: {who}\r\n\r\n".encode()
 
 
 def _ended(s):
@@ -79,13 +90,13 @@ def test_the_one_that_waited_longest_without_a_request_makes_room(monkeypatch):
         for _ in range(200):                    # ten times what there is room for, many in one turn of the loop
             server.connect(b"GET / HT")
         time.sleep(0.5)
-        assert _ended(first) and len(server.server_state.connections) <= 20
+        assert _ended(first) and len(server.crowd.here) <= 20
         assert [_get(server) for _ in range(30)] == [200] * 30, "and nobody is kept out by them"
 
 
 def test_one_whose_request_is_being_answered_is_never_the_one(monkeypatch):
     with _served(20, monkeypatch, head=60) as server:
-        slow = [server.connect(b"GET /slow HTTP/1.1\r\nHost: x\r\n\r\n") for _ in range(10)]
+        slow = [server.connect(_asks("/slow", "bob")) for _ in range(10)]
         time.sleep(0.3)
         for _ in range(100):
             server.connect()
@@ -97,7 +108,7 @@ def test_one_whose_request_is_being_answered_is_never_the_one(monkeypatch):
 def test_a_feed_with_nothing_to_say_is_not_ended_by_newer_strangers(monkeypatch):
     """Nor by its own silence: it is older than all of them, and quiet for longer than a head may take."""
     with _served(20, monkeypatch) as server:
-        feed = server.connect(b"GET /feed HTTP/1.1\r\nHost: x\r\n\r\n")
+        feed = server.connect(_asks("/feed", "bob"))
         while b"first" not in feed.recv(4096):
             pass
         for _ in range(3):
@@ -108,10 +119,23 @@ def test_a_feed_with_nothing_to_say_is_not_ended_by_newer_strangers(monkeypatch)
         assert b"last" in feed.recv(4096)
 
 
+def test_a_strangers_unfinished_request_makes_room_for_anybody(monkeypatch):
+    """Review R10Q-1: it counted as busy, and as many as there is room for kept everybody out."""
+    with _served(20, monkeypatch, head=60) as server:
+        feed = server.connect(_asks("/feed", "bob"))
+        for _ in range(200):
+            server.connect(_asks("/slow"))
+        time.sleep(0.5)
+        assert len(server.crowd.here) <= 20
+        assert [_get(server, who="bob") for _ in range(30)] == [200] * 30 and _get(server) == 200
+        server.go.set()
+        assert b"first" in feed.recv(4096)
+
+
 def test_a_server_whose_every_connection_is_busy_says_so(monkeypatch):
     with _served(5, monkeypatch, head=60) as server:
         for _ in range(5):
-            server.connect(b"GET /slow HTTP/1.1\r\nHost: x\r\n\r\n")
+            server.connect(_asks("/slow", "bob"))
         time.sleep(0.3)
         assert _get(server) == 503
         server.go.set()
@@ -169,6 +193,39 @@ def test_a_participant_has_so_many_open_and_its_newest_are_the_ones_kept(hub, ex
     assert _connections(hub) == paced.OPEN
     assert hub.ask("GET", "/rooms").status_code == 200
     assert hub.ask("GET", "/rooms", token=hub.cfg.host_token).status_code == 200
+
+
+@pytest.fixture()
+def small(tmp_path, monkeypatch):
+    """A real hub with 1,024 descriptors and no more: it keeps 256 connections."""
+    spawn = subprocess.Popen
+    monkeypatch.setattr(subprocess, "Popen", lambda *a, **k: spawn(
+        *a, preexec_fn=lambda: resource.setrlimit(resource.RLIMIT_NOFILE, (1024, 1024)), **k))
+    for name in ("COLLAB_HOME", "COLLAB_PEERS_DIR"):
+        monkeypatch.setenv(name, str(tmp_path / name))
+    monkeypatch.setenv("COLLAB_CONFIG", str(tmp_path / "config.json"))
+    h = Hub(tmp_path)
+    yield h
+    h.close()
+
+
+@pytest.mark.parametrize("path, kind", [("/a2a", "application/json"), (f"{V1}/files", "multipart/form-data; boundary=b"),
+                                        (f"{V1}/files/by-id", "multipart/form-data; boundary=b"),
+                                        ("/rest/message:stream", "application/json"), (f"{V1}/join", "application/json")])
+def test_strangers_with_unfinished_requests_keep_nobody_out(small, path, kind):
+    """Review R10Q-1, run: 261 of them, and bob and the host had 503 for as long as they stayed."""
+    head = "".join(f"{k}: {v}\r\n" for k, v in {**HEADERS, "Host": "x", "Content-Type": kind, "Content-Length": 5000}.items())
+    for _ in range(300):
+        s = socket.create_connection(("127.0.0.1", small.cfg.port), timeout=10)
+        s.sendall(f"POST {path} HTTP/1.1\r\n{head}\r\n{{".encode())
+        small.sockets.append(s)
+    for token in ("bob-token", small.cfg.host_token):
+        began = time.monotonic()
+        assert small.ask("GET", "/rooms", token=token).status_code == 200 and time.monotonic() - began < 5
+    until = time.monotonic() + paced.STRANGER + 15
+    while _connections(small):
+        assert time.monotonic() < until, f"{_connections(small)} still there: a stranger's request has a time to arrive"
+        time.sleep(0.5)
 
 
 def test_a_real_hub_lets_go_of_whoever_says_nothing(hub):  # noqa: F811
