@@ -591,7 +591,8 @@ positional arguments:
     set              change the mode: your human approves it in collab's
                      approval window; nothing else can
     agents           whether agents may enter from other members' machines:
-                     the host's human approves it in collab's approval window
+                     they may until it is denied; a person approves either in
+                     collab's approval window
 
 options:
   -h, --help         show this help message and exit
@@ -618,8 +619,9 @@ options:
 usage: collab mode agents [-h] {allow,deny}
 
 positional arguments:
-  {allow,deny}  allow: one agent for each launch a member's machine carries
-                out; deny (as it is at first): none
+  {allow,deny}  allow (as it is at first): one agent for each launch a
+                member's machine carries out; only the host's human allows it
+                again. deny: none
 
 options:
   -h, --help    show this help message and exit

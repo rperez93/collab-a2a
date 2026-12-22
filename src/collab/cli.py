@@ -10252,10 +10252,12 @@ def build_parser() -> argparse.ArgumentParser:
                         help="single mode only: who orchestrates (default: you)")
     md_agents = md_sub.add_parser("agents",
                                   help="whether agents may enter from other members' machines:"
-                                       " the host's human approves it in collab's approval window")
+                                       " they may until it is denied; a person approves either in collab's"
+                                       " approval window")
     md_agents.add_argument("admit", choices=["allow", "deny"],
-                           help="allow: one agent for each launch a member's machine carries out;"
-                                " deny (as it is at first): none")
+                           help="allow (as it is at first): one agent for each launch a member's"
+                                " machine carries out; only the host's human allows it again."
+                                " deny: none")
     add_session_flag(md)
     md.set_defaults(func=cmd_mode)
 
