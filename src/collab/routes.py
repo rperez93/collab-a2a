@@ -7,7 +7,6 @@ certificate; local HTTP is selected only from this user's private registry.
 """
 from __future__ import annotations
 
-import asyncio
 import ipaddress
 from itertools import islice
 import json
@@ -311,6 +310,7 @@ def join_route(raw, original, invite):
 
 
 def _synchronous(operation):
+    import asyncio
     try:
         asyncio.get_running_loop()
     except RuntimeError:
@@ -352,6 +352,7 @@ def for_resume(profile):
 
 async def healthy(candidate, session_id, *, verify=True, timeout=LOCAL_DEADLINE):
     """Probe without credentials; TLS authenticates the channel before health."""
+    import asyncio
     import httpx
     from .compatibility import request_headers
     async def read():
@@ -381,6 +382,7 @@ async def healthy(candidate, session_id, *, verify=True, timeout=LOCAL_DEADLINE)
 
 async def _preferred_local(profile, state):
     # One 750ms budget for ALL local candidates, not 750ms per address.
+    import asyncio
     deadline = asyncio.get_running_loop().time() + LOCAL_DEADLINE
     local = trusted_local(profile.session_id)
     remaining = deadline - asyncio.get_running_loop().time()
@@ -402,6 +404,7 @@ async def _preferred_local(profile, state):
 
 async def select(profile):
     """Spend at most 750 ms on local probes, then 5 s on all public fallbacks."""
+    import asyncio
     state = load(profile)
     if not state:
         # A legacy profile still knows its session id. A reused port must not
@@ -476,6 +479,7 @@ def proved_at(where, session_id, known, *, timeout):
 
 
 async def _proved_at(where, session_id, known, token, timeout):
+    import asyncio
     import httpx
     from .compatibility import check_host
     from .peers import is_loopback

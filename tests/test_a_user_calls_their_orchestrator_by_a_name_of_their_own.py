@@ -123,6 +123,20 @@ def test_the_dashboard_finds_that_name_by_its_own_poll(me, ann, tmp_path):  # no
     assert "jarvis (ann)" in drawn and "jarvis (bob)" not in drawn, drawn
 
 
+def test_looking_for_the_name_loads_no_event_loop_into_the_dashboard(me, ann):  # noqa: F811
+    """The viewer draws for days within 45 MiB. To read one word it loaded asyncio, by way of `routes`: 2 MiB for good,
+    and with one more arena of Python's own the hour's growth of the plan's budget was past its 1 MiB (2026-12-22)."""
+    import subprocess
+    import sys
+    roster(me)
+    calls(ann, "jarvis")
+    code = ("import sys\nfrom collab.client import dashboard, orchestrator_name, tui\nfrom collab.config import SessionProfile\n"
+            "print(orchestrator_name.called(SessionProfile.load_from(sys.argv[1])), 'asyncio' in sys.modules)")
+    done = subprocess.run([sys.executable, "-c", code, str(me.dir)], capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.strip() == f"{{'{ANN}': 'jarvis'}} False"
+
+
 def test_nothing_that_goes_to_the_hub_is_made_with_it():
     """It would be a name a peer could learn, and take."""
     from pathlib import Path
