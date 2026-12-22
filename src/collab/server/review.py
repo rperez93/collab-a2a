@@ -81,6 +81,12 @@ just come back. That refusal is `presence_changed` and says who is selected
 now, so the daemon need not guess; `not_selected` is for one no presence would
 select.
 
+A CONFIRMED REVIEWER IS ONE WHILE IT REVIEWS: a member, present, its loop on
+(`_confirmed`). One that turned its loop off, with nobody to replace it, left
+everybody else's follow-ups `not_reviewer` and every new assignment
+`uncovered`, with no way out but removing it (review R7H-5). Until it is back or
+another is confirmed, its subject stands as one with no reviewer.
+
 A SELF-REVIEW HOLDS NOBODY BACK. A machine's one reviewer watches itself, and
 that must never be what keeps others from asking about it (R6-13): its subject
 stays open to anyone's follow-up, an issue it found or asked itself about can
@@ -181,21 +187,13 @@ def about(db: sqlite3.Connection, subject: str) -> str:
     return (task["owner_id"] if task is not None else None) or subject
 
 
-def _confirmed(db: sqlite3.Connection, who: str) -> str | None:
-    """The reviewer confirmed for a participant, itself included, if it is
-    still a member."""
-    row = db.execute("SELECT r.reviewer_id FROM review_assignments r JOIN participants p"
-                     " ON p.id = r.reviewer_id WHERE r.subject=? AND p.revoked=0",
-                     (who,)).fetchone()
-    return row["reviewer_id"] if row is not None else None
-
-
-def current_reviewer(db: sqlite3.Connection, subject: str) -> str | None:
-    """The confirmed reviewer of whoever `subject` is about, if there is one,
-    it is still a member, and it is somebody else (see the module)."""
-    who = about(db, subject)
-    reviewer = _confirmed(db, who)
-    return reviewer if reviewer != who else None
+def _confirmed(db: sqlite3.Connection, who: str, now: float,
+               presence: Callable[[str], bool | None] | None = None) -> str | None:
+    """The reviewer confirmed for a participant, itself included, while it
+    still reviews (see the module)."""
+    row = db.execute("SELECT reviewer_id FROM review_assignments WHERE subject=?", (who,)).fetchone()
+    seat = seats(db, now, presence).get(row["reviewer_id"]) if row is not None else None
+    return row["reviewer_id"] if seat is not None and seat.reviews else None
 
 
 class Seat(NamedTuple):
@@ -205,6 +203,10 @@ class Seat(NamedTuple):
     machine: str
     reads: bool         # reads operations at all
     periodic: bool      # its daemon says it runs the review loop
+
+    @property
+    def reviews(self) -> bool:
+        return self.reads and self.periodic and self.present
 
 
 def seats(db: sqlite3.Connection, now: float,
@@ -354,7 +356,8 @@ def end_subject(db: sqlite3.Connection, subject: str, now: float) -> None:
         _trim_resolved(db, "session")
 
 
-def resolve(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float) -> dict[str, Any]:
+def resolve(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float,
+            presence: Callable[[str], bool | None] | None = None) -> dict[str, Any]:
     """`review.resolve`: the condition is over. See the module for who may."""
     from .operations import Refused
     body = op["body"]
@@ -371,7 +374,7 @@ def resolve(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: flo
     if row["state"] != "open":
         return {"result": "already_resolved", **said}
     who = about(db, subject)
-    reviewer = _confirmed(db, who)
+    reviewer = _confirmed(db, who, now, presence)
     if issuer_id != reviewer and (issuer_id == who or reviewer not in (None, who)):
         raise Refused(403, "not_reviewer",
                       f"{subject}/{condition} is for its confirmed reviewer to resolve; with none, "
@@ -396,9 +399,13 @@ def apply(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float
     if op["kind"] == "review.assign":
         return assign(db, op, issuer_id, now, policy=policy, presence=presence)
     if op["kind"] == "review.resolve":
-        return resolve(db, op, issuer_id, now)
+        return resolve(db, op, issuer_id, now, presence)
     body = op["body"]
-    assigned = current_reviewer(db, body["subject"]) if op["kind"] == "followup.sent" else None
+    who = about(db, body["subject"])
+    reviewer = _confirmed(db, who, now, presence)
+    if reviewer == who:
+        reviewer = None                 # a self-review: see the module
+    assigned = reviewer if op["kind"] == "followup.sent" else None
     if assigned is not None and assigned != issuer_id:
         # THE SUBJECT HAS A CONFIRMED REVIEWER, and it is somebody else: a
         # follow-up is that reviewer's to send (HR2).
@@ -411,7 +418,6 @@ def apply(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float
     row = db.execute("SELECT * FROM issues WHERE audience=? AND family=? AND subject=? AND"
                      " condition=? ORDER BY evidence_revision DESC LIMIT 1",
                      (audience, family, subject, condition)).fetchone()
-    who, reviewer = about(db, subject), current_reviewer(db, subject)
     # GOT AHEAD OF BY SOMEBODY ELSE'S NUMBER, the reviewer takes its place.
     ahead = (row is not None and issuer_id == reviewer != row["handler_id"]
              and evidence < int(row["evidence_revision"]))
@@ -478,5 +484,5 @@ def apply(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float
 
 
 __all__ = ["KINDS", "MAX_ASSIGNMENTS", "MAX_OPEN_ISSUES", "MAX_RESOLVED_ISSUES", "SCHEMA", "Seat",
-           "about", "apply", "assign", "current_reviewer", "end_subject", "resolve",
+           "about", "apply", "assign", "end_subject", "resolve",
            "roster_generation", "rule_for", "seats"]

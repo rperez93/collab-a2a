@@ -376,7 +376,7 @@ What an assignment does:
 - A follow-up about that participant, or about a goal it holds or a task it owns, is then its reviewer's to send. Anyone else is refused `not_reviewer`; a former reviewer may keep checking locally, but cannot claim a new shared follow-up.
 - **A `self-review` closes nothing.** Any participant may still follow up on that one, may take over and ask again about an issue it raised or asked about itself, and may open again, on the same evidence, one it resolved itself.
 - The confirmed reviewer may take over an issue another participant found.
-- A reviewer removed from the session reviews nobody.
+- A confirmed reviewer counts only while it reviews. One that is removed, away, or has turned its loop off holds nobody back: until it returns or another is confirmed, its subject stands as one with no reviewer.
 - With no confirmed reviewer, any participant may follow up.
 
 The hub takes two things on trust: the machine a participant reports, and that a daemon publishing `review: periodic` does review.

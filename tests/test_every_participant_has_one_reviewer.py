@@ -365,6 +365,26 @@ def test_the_confirmed_reviewer_takes_a_finding_another_made(team):
     assert (taken["result"], taken["handler"], taken["generation"]) == ("asked", team.id(team.first), 2)
 
 
+@pytest.mark.parametrize("gone", ["off", "away"])
+def test_a_reviewer_that_stops_with_nobody_to_replace_it_holds_nobody_back(team, gone):
+    """Everybody's follow-ups were `not_reviewer` and a new assignment
+    `uncovered`, until somebody removed it (R7H-5)."""
+    for name in (team.second, "far"):
+        team.reviews(name, "off")
+    team.assign(team.first)
+    _refused(team.ask("far"), 409, "not_reviewer")
+    if gone == "off":
+        team.reviews(team.first, "off")
+    else:
+        team.present(team.first, False)
+    _refused(team.assign("far"), 409, "uncovered")
+    assert team.ask("far").status_code == 200
+    # Back, it is the reviewer again, with nothing to confirm.
+    team.reviews(team.first)
+    _refused(team.ask("far", evidence=2), 409, "not_reviewer")
+    assert team.ask(team.first, evidence=2).status_code == 200
+
+
 def test_a_removed_reviewer_reviews_nobody(team):
     team.assign(team.first)
     team.store.revoke(team.id(team.first))
