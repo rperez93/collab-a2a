@@ -35,8 +35,10 @@ callers, each with an answer let through whatever the total was, and the hub
 was at 989 MiB again (review R10P-1). Without a participant, its address – and
 then nothing is let through beyond the total: addresses cost nothing.
 
-Untouched: everything small, the event feed and file downloads, which are
-already sent in pieces that wait for their peer.
+EVERYTHING ELSE, small answers, the event feed and file downloads, goes out as it
+is made and waits for its peer – but no longer than `STALLED` for any one part.
+Without that, 300 small answers asked for on one connection and never read kept
+it busy for as long as their peer liked, with no token (review R10Q-3).
 """
 
 from __future__ import annotations
@@ -89,6 +91,7 @@ class PacedAnswers:
         if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
+        send = _timed(scope, send)
         member = getattr(scope.get("user"), "id", "")
         crowd = _crowd(scope)
         if crowd is not None and not crowd.admit(scope.get(CONNECTION), member, getattr(scope.get("user"), "is_host", False)):
@@ -231,6 +234,18 @@ async def _pieces(scope: Any, send: Any, message: dict[str, Any], body: bytes) -
         # ABORTED, not closed: a closed connection keeps its unsent bytes for as
         # long as the peer keeps it open. Only the server can (`connections`).
         _drop(scope, scope.get(CONNECTION))
+
+
+def _timed(scope: Any, send: Any) -> Any:
+    """`send`, whose connection ends when its peer has not taken this part in time.
+    A timer and no `wait_for`: this is every event of every feed."""
+    async def sent(message: dict[str, Any]) -> None:
+        timer = asyncio.get_running_loop().call_later(STALLED, _drop, scope, scope.get(CONNECTION))
+        try:
+            await send(message)
+        finally:
+            timer.cancel()
+    return sent
 
 
 def _crowd(scope: Any) -> Any:

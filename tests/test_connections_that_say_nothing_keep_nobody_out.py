@@ -267,6 +267,27 @@ def test_strangers_with_unfinished_requests_keep_nobody_out(small, path, kind):
         time.sleep(0.5)
 
 
+@pytest.mark.parametrize("who, path, asked", [("", "/openapi.json", 300), ("Bearer bob-token", f"{V1}/snapshot", 300)],
+                         ids=["a stranger", "a participant"])
+def test_small_answers_nobody_reads_end_too(hub, who, path, asked):  # noqa: F811
+    """Review R10Q-3, run: asked for many times on one connection, 5 of 5 were there after a minute."""
+    head = "".join(f"{k}: {v}\r\n" for k, v in {**HEADERS, "Host": "x", **({"Authorization": who} if who else {})}.items())
+    for _ in range(5):
+        s = socket.socket()
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+        s.connect(("127.0.0.1", hub.cfg.port))
+        s.settimeout(3)
+        with contextlib.suppress(OSError):              # the hub stops taking them, too
+            s.sendall(f"GET {path} HTTP/1.1\r\n{head}\r\n".encode() * asked)
+        hub.sockets.append(s)
+    time.sleep(1)
+    assert _connections(hub) == 5
+    until = time.monotonic() + paced.STALLED + 15
+    while _connections(hub):
+        assert time.monotonic() < until, f"{_connections(hub)} of 5 are still there"
+        time.sleep(0.5)
+
+
 def test_the_host_can_remove_those_who_took_every_connection(small):
     """Review R10Q-2, run: four participants with 64 feeds each, and the host had 503 for this too."""
     from collab.server.store import Store
