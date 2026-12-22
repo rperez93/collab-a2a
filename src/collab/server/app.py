@@ -1819,6 +1819,7 @@ def create_app(
     #: files are few; the bound is so that a directory somebody filled by hand
     #: costs a sweep a fixed amount and not a walk of it.
     ORPHAN_LOOK = 512
+    orphans = {"after": ""}
 
     def _unlink_what_no_record_keeps() -> None:
         """Bytes whose record already says they are gone.
@@ -1836,9 +1837,13 @@ def create_app(
             return
         try:
             names = sorted(entry.name for entry in os.scandir(files_dir)
-                           if entry.is_file() and "." not in entry.name)[:ORPHAN_LOOK]
+                           if entry.is_file() and "." not in entry.name)
         except OSError:
             return
+        # ON FROM WHERE THE LAST SWEEP STOPPED. Always the first ones, and beyond
+        # that many kept files a leftover was never reached (review R10H-11).
+        names = ([n for n in names if n > orphans["after"]] or names)[:ORPHAN_LOOK]
+        orphans["after"] = names[-1] if names else ""
         for name in names:
             record = store.get_file(name)
             if record is not None and record.get("state") != "available":

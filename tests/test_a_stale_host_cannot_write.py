@@ -557,6 +557,21 @@ def test_bytes_whose_record_says_they_are_gone_are_taken_away_at_the_next_sweep(
     assert not blob.exists() and stray.exists()
 
 
+def test_a_leftover_behind_many_kept_files_is_reached_too(session, client, monkeypatch):
+    """R10H-11: each sweep looked at the first 512 names and no others."""
+    from collab.server import policy
+    monkeypatch.setattr(policy, "INTAKE_REQUIRED_FOR_COMMITTED_GOALS", False)
+    host = _seed(session, client)
+    _, file_id = _goal_and_an_expired_file(session, client, host)
+    session["store"].mark_file(file_id, "expired")
+    files = Path(session["store"].path).parent / "files"
+    for n in range(600):
+        (files / f"0000{n:04d}").write_bytes(b"x")      # they sort before it, and are nobody's to remove
+    for _ in range(2):
+        assert client.get(f"{EXT_PREFIX}/files", headers=host).status_code == 200
+    assert not (files / file_id).exists() and len(list(files.glob("0000*"))) == 600
+
+
 def test_the_identity_route_does_not_wait_for_a_writer(session, client):
     """Every client asks `GET /identity` before it sends a token, and the route
     probe asks it of the public address. Reading the term from the file took
