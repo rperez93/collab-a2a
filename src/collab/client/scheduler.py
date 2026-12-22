@@ -19,7 +19,10 @@ THREE GROUPS OF REASONS, and any one of them keeps a participant out:
 
 The last two are NEVER TAKEN FOR ROOM: a reading that does not exist is not
 capacity. With nobody ranked, what to do – ask a human, or send with a small
-budget – is the caller's policy, not a guess made here.
+budget – is the caller's policy, not a guess made here. `Choice.unsure` names
+those kept out by NOTHING BUT a missing or old figure of quota or context, best
+first, for a caller whose policy says to go on without one: agents that have just
+started, and idle ones, whose reading is old because nothing uses their quota.
 
 WARNINGS keep nobody out and rank below everybody with none: whose account is not
 said, and which repository, where only a directory's name is known. As reasons
@@ -88,6 +91,9 @@ REASONS: dict[str, str] = {
     "skills_private": WITHHELD, "skills_stale": WITHHELD, "context_stale": WITHHELD, "quota_stale": WITHHELD,
 }
 
+#: Reasons that say only that a figure is missing or old (`Choice.unsure`).
+UNSURE = frozenset({"quota_unknown", "quota_stale", "context_unknown", "context_stale"})
+
 #: What a ranked participant may carry, with what is said of it. Closed too.
 WARNINGS: dict[str, str] = {
     "account_unknown": "account not said: its quota may be shared",
@@ -140,6 +146,9 @@ class Policy:
     quota_seconds: float = QUOTA_SECONDS
     context_seconds: float = CONTEXT_SECONDS
     targets: frozenset[str] | None = None   # who may be given work; None is everybody
+    #: Open goals one participant may hold: the hub's `concurrent_goals_per_agent`, which holds back what
+    #: is past it. With fewer it is not «busy», and comes after everybody who has fewer still.
+    goals: int = 3
 
 
 @dataclass(frozen=True)
@@ -157,12 +166,14 @@ class Row:
     quota_left: float | None = None  # points left in its tightest window, after the reserve and what is committed
     context_pct: float | None = None
     account: tuple[str, ...] = ()   # its group: rows with the same one share an allowance
+    open_goals: int = 0
 
 
 @dataclass(frozen=True)
 class Choice:
     ranked: tuple[Row, ...] = ()    # who can, best first
     others: tuple[Row, ...] = ()    # everybody else
+    unsure: tuple[Row, ...] = ()    # those of `others` kept out by a missing or old figure alone, best first
 
 
 def _number(value: Any) -> float | None:
@@ -336,19 +347,19 @@ def _others(person: Candidate, need: Need, policy: Policy, now: float) -> list[R
         None if person.thread or not need.needs_thread else
         Reason("no_thread" if person.thread is False else "thread_unknown"),
         Reason("busy", f"{person.open_goals} open goal{'' if person.open_goals == 1 else 's'}")
-        if person.open_goals > 0 else None,
+        if person.open_goals >= max(policy.goals, 1) else None,
         _context(person, policy, now),
     ]
     return [reason for reason in found if reason is not None]
 
 
 def _ranked(rows: list[Row], need: Need, machines: Mapping[str, str]) -> list[Row]:
-    """Nothing to warn about, then local, then most quota left, then lowest context; between equals the one
+    """Nothing to warn about, then fewest open goals, then local, then most quota left, then lowest context; between equals the one
     rendezvous hash everybody computes alike, so two askers never both prefer
     a different one."""
     def weight(row: Row) -> tuple:
         local = bool(need.machine) and machines[row.id] == need.machine
-        return (bool(row.warnings), not local, -round(row.quota_left or 0.0, 6), row.context_pct or 0.0)
+        return (bool(row.warnings), row.open_goals, not local, -round(row.quota_left or 0.0, 6), row.context_pct or 0.0)
     left, out = sorted(rows, key=weight), []
     while left:
         equals = [row.id for row in left if weight(row) == weight(left[0])]
@@ -381,12 +392,14 @@ def choose(need: Need, people: Iterable[Candidate], policy: Policy, now: float) 
             said.append(Reason("account_unknown", WARNINGS["account_unknown"]))
         reasons = tuple(reason for reason in said if reason.code in REASONS)
         warnings = tuple(reason for reason in said if reason.code in WARNINGS)
-        row = Row(pid, reasons, warnings, until, left, _percent(person.context_pct), account)
+        row = Row(pid, reasons, warnings, until, left, _percent(person.context_pct), account, max(person.open_goals, 0))
         (others if reasons else ranked).append(row)
     # Those nothing known rules out come first: a fresh reading may bring them back.
     others.sort(key=lambda row: (any(REASONS[reason.code] == CANNOT for reason in row.reasons), row.id))
-    return Choice(tuple(_ranked(ranked, need, {p.id: p.machine for p in roster.values()})), tuple(others))
+    machines = {p.id: p.machine for p in roster.values()}
+    unsure = [row for row in others if all(reason.code in UNSURE for reason in row.reasons)]
+    return Choice(tuple(_ranked(ranked, need, machines)), tuple(others), tuple(_ranked(unsure, need, machines)))
 
 
 __all__ = ["CANNOT", "CONTEXT_LIMIT", "CONTEXT_SECONDS", "Candidate", "Choice", "NOT_KNOWN", "Need", "Policy",
-           "QUOTA_SECONDS", "REASONS", "Reason", "Row", "WARNINGS", "WITHHELD", "choose"]
+           "QUOTA_SECONDS", "REASONS", "Reason", "Row", "UNSURE", "WARNINGS", "WITHHELD", "choose"]

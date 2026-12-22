@@ -22,7 +22,7 @@ API = "/ext/collab/v1"
 
 
 class Hub:
-    """HubClient's four reads over the test's own hub, as one participant; what else is asked fails."""
+    """HubClient's five reads over the test's own hub, as one participant; what else is asked fails."""
 
     def __init__(self, team, who="ann"):  # noqa: F811
         self.client, self.headers, self.asked = team.client, _h(team.people[who]["token"]), []
@@ -44,6 +44,9 @@ class Hub:
 
     def open_goals(self):
         return self._get("goals")
+
+    def policy(self):
+        return self._get("policy")
 
 
 def _reports(team, name, used=30, skills=("review",), **changes):  # noqa: F811
@@ -79,13 +82,23 @@ def _codes(row):
     return [reason.code for reason in row.reasons]
 
 
-def test_a_real_roster_gives_everybody_a_row_and_a_goal_makes_its_holder_busy(ready):
+def test_a_real_roster_gives_everybody_a_row_and_three_goals_make_their_holder_busy(ready):
     choice, rows, notes = _asked(ready)
     assert {n for n, r in rows.items() if not r.reasons} == {"ann", "bob", "cal", "far"} and notes == []
     assert not any(row.warnings for row in choice.ranked), choice.ranked
     assert _codes(rows["alice"]) and rows["alice"].id not in {r.id for r in choice.ranked}, "it has reported nothing"
-    assert ready.send("bob", _op("goal.set", {"goal_id": "g_1", "objective": "x"},
-                                 target={"participant": ready.id("bob")})).status_code == 200
+    for n in (1, 2, 3):
+        assert choice.ranked and (_codes(rows["bob"]), rows["bob"].open_goals) == ([], n - 1)
+        assert n == 1 or choice.ranked[-1].id == ready.id("bob"), "whoever has a goal comes after those with none"
+        assert ready.send("bob", _op("goal.set", {"goal_id": f"g_{n}", "objective": "x"},
+                                     target={"participant": ready.id("bob")})).status_code == 200
+        choice, rows, _ = _asked(ready)
+    assert _codes(rows["bob"]) == ["busy"]
+    # THE HUB'S OWN NUMBER, and its own count: one reported takes no place.
+    assert ready.send("bob", _op("goal.complete", {"goal_id": "g_1", "revision": 1,
+                                                   "evidence": [{"id": "e1", "kind": "test"}]})).status_code == 200
+    assert (_codes(rows["bob"]), _codes(_asked(ready)[1]["bob"])) == (["busy"], [])
+    ready.store.set_policy("shared", set_by="test", body={"policy": {"limits": {"concurrent_goals_per_agent": 2}}})
     assert _codes(_asked(ready)[1]["bob"]) == ["busy"]
 
 
@@ -194,11 +207,11 @@ def test_the_command_prints_the_answer_and_changes_nothing(ready, monkeypatch, c
     code, out = _run(ready, monkeypatch, capsys, hub, json=True)
     shown = json.loads(out.out)
     assert code == 0 and len(shown["ranked"]) == 4 and len(shown["others"]) == 1 and shown["cost_pct"] == W.COST_PCT
-    assert set(shown["ranked"][0]) == {"id", "name", "reasons", "warnings", "until", "quota_left", "context_pct",
+    assert set(shown["ranked"][0]) == {"id", "name", "reasons", "warnings", "until", "quota_left", "open_goals", "context_pct",
                                        "shares_account_with"}
     code, out = _run(ready, monkeypatch, capsys, hub)
     assert code == 0 and "who can take work needing «review»" in out.out
-    assert set(hub.asked) == {"participants", "capabilities", "participant-skills", "goals"}
+    assert set(hub.asked) == {"participants", "capabilities", "participant-skills", "goals", "policy"}
     assert contents() == before, "a command that shows wrote to the hub"
 
 

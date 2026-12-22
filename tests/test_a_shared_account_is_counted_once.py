@@ -189,7 +189,7 @@ def test_a_directory_name_matches_a_repository_with_a_warning_and_a_key_without(
 # --- what rules somebody out, and when it ends ------------------------------------------------
 
 def test_everybody_has_one_row_with_every_reason_that_applies():
-    worst = _agent("cal", 100, present=False, in_room=False, thread=False, open_goals=2, context_pct=94,
+    worst = _agent("cal", 100, present=False, in_room=False, thread=False, open_goals=3, context_pct=94,
                    skills_state="private", repo_name="x", account="")
     need = replace(NEED, skill="review", repo_name="billing", needs_thread=True)
     found = choose(need, [_agent("ann"), worst], Policy(targets=frozenset({"ann"})), NOW)
@@ -199,7 +199,7 @@ def test_everybody_has_one_row_with_every_reason_that_applies():
                                     "busy", "context_full", "quota_exhausted"]
     assert _warned(found, "cal") == ["repo_unknown", "account_unknown"]
     details = " ".join(r.detail for r in _row(found, "cal").reasons)
-    assert "2 open goals" in details and "94% used; suggest a handoff" in details
+    assert "3 open goals" in details and "94% used; suggest a handoff" in details
 
 
 def test_a_spent_quota_says_when_it_returns_only_if_that_is_known():
@@ -295,3 +295,23 @@ def test_the_reasons_and_the_warnings_are_closed_and_every_one_is_given_somewher
         assert source.count(f'"{code}"') >= 2, f"{code} is listed and never given"
     assert set(S.REASONS.values()) == {S.CANNOT, S.NOT_KNOWN, S.WITHHELD} and not set(S.REASONS) & set(S.WARNINGS)
     assert capacity.estimate_capacity is S.estimate_capacity
+
+
+def test_who_is_out_only_for_a_missing_or_old_figure_is_named_apart_and_never_called_free():
+    """An agent just started, or idle for ten minutes, had «cannot» beside it like one with nothing left."""
+    old = {"five_hour": _window(20, age=3600)}
+    people = [_agent("fresh", quotas={}), _agent("idle", quotas=old, context_at=NOW - 7200), _agent("spent", 100),
+              _agent("gone", quotas={}, present=False), _agent("full", quotas={}, open_goals=3),
+              _agent("one", quotas=old, open_goals=1)]
+    found = choose(NEED, people, Policy(), NOW)
+    assert found.ranked == () and [row.id for row in found.unsure][-1] == "one"
+    assert {row.id for row in found.unsure} == {"fresh", "idle", "one"} <= {row.id for row in found.others}
+    known = choose(NEED, [*people, _agent("read", 30)], Policy(), NOW)
+    assert _ids(known) == ["read"], "a figure that is not there was ranked beside one that is"
+
+
+def test_with_fewer_goals_first_and_at_the_policys_number_not_at_all():
+    two, none = _agent("two", 5, machine=HERE, open_goals=2), _agent("none", 60)
+    need = replace(NEED, machine=HERE)
+    assert _ids(choose(need, [two, none], Policy(), NOW)) == ["none", "two"], "the nearer one, though it has two already"
+    assert _codes(choose(need, [two, none], Policy(goals=2), NOW), "two") == ["busy"]

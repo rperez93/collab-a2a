@@ -119,9 +119,10 @@ collab goal verify G_ID --result verified --note 'ran it'  # not by whoever repo
 - Before you propose WHO should take a piece of work, look:
   `collab who-can <skill> [--repo NAME]` lists every participant that could
   take it, best first, and for each one that could not, the reason – no
-  skill by that name, busy with a goal, context nearly full, quota spent
+  skill by that name, busy with three goals, context nearly full, quota spent
   (and when it returns), or simply «not known»: a reading that is missing,
-  stale or withheld is its own answer and never read as room. It assigns
+  stale or withheld is its own answer and never read as room. Under «perhaps» are
+  those kept out by such a reading of quota or context alone. It assigns
   nothing and reserves nothing, so whoever you then ask may still say no.
 - When a thread goes round in circles, stop writing in it and put the question
   to somebody outside it: `collab dispute open --thread LABEL --question "…"

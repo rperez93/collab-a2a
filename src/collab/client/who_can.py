@@ -61,8 +61,9 @@ def candidates(roster: Any, capabilities: Any, skills: Any, goals: Iterable[Mapp
     held: dict[str, int] = {}
     for goal in goals:
         holder = _text(goal.get("holder"))
-        # A REPORTED goal is still its holder's: the hub hands it back if the check fails.
-        if holder:
+        # AS THE HUB COUNTS THEM (`place`), so that nobody it would let wait is taken for free: a goal
+        # reported, or said to be stopped, takes no place. A hub that does not say has every one counted.
+        if holder and (goal["place"] and goal.get("stage") not in ("stopped", "finished_anyway") if "place" in goal else True):
             held[holder] = held.get(holder, 0) + 1
     out = []
     for pid, person in _by_id(roster).items():
@@ -127,9 +128,17 @@ def read(hub: Any, *, page: int = 200, pages: int = 100) -> tuple[Any, list[Any]
 def ask(hub: Any, *, skill: str, repo: str = "", machine: str = "", cost_pct: float = COST_PCT,
         reserve_pct: float = 20.0, now: float | None = None) -> tuple[Choice, dict[str, str], list[str]]:
     """The choice, everybody's name by id, and what could not be read."""
+    from .hub_client import OpRefused
     roster, capabilities, skills, goals, notes = read(hub)
+    try:
+        each = goals_each(_dict(hub.policy()).get("policy"))
+    except OpRefused as exc:
+        if exc.status not in (403, 404):
+            raise
+        each = Policy.goals                 # an older hub, which holds nobody to a number either
     need = Need(key=f"{skill}\0{repo}", cost_pct=cost_pct, skill=skill, repo_name=repo, machine=machine)
-    choice = scheduler.choose(need, candidates(roster, capabilities, skills, goals), Policy(reserve_pct=reserve_pct),
+    choice = scheduler.choose(need, candidates(roster, capabilities, skills, goals),
+                              Policy(reserve_pct=reserve_pct, goals=each),
                               time.time() if now is None else now)
     people = _by_id(roster)
     names = {pid: _text(row.get("name")) or pid for pid, row in people.items()}
@@ -142,12 +151,21 @@ def ask(hub: Any, *, skill: str, repo: str = "", machine: str = "", cost_pct: fl
     return choice, names, notes
 
 
+def goals_each(policy: Any) -> int:
+    """How many open goals one agent may hold, by the session's policy as it was read; the default for one
+    that does not say."""
+    found = _dict(_dict(policy).get("limits")).get("concurrent_goals_per_agent")
+    return found if type(found) is int and found > 0 else Policy.goals
+
+
 def _facts(row: Row, now: float) -> str:
     bits = []
     if row.quota_left is not None and not row.reasons:
         bits.append(f"{row.quota_left:.0f} points of quota left after the reserve")
     if row.context_pct is not None and not row.reasons:
         bits.append(f"context {row.context_pct:.0f}%")
+    if row.open_goals and not any(r.code == "busy" for r in row.reasons):
+        bits.append(f"{row.open_goals} open goal{'' if row.open_goals == 1 else 's'} already")
     if row.until is not None:
         bits.append(f"returns {time.strftime('%H:%M', time.localtime(row.until))}")
     return " · ".join(bits)
@@ -170,9 +188,15 @@ def lines(choice: Choice, names: Mapping[str, str], notes: Iterable[str], *, ski
     for place, row in enumerate(choice.ranked, 1):
         out.append(f"  {place}. {display_line(names.get(row.id, row.id))[:64]}  {_facts(row, now)}".rstrip())
         out += [f"       but {told(warning)}" for warning in row.warnings]
-    if choice.others:
+    if choice.unsure:
+        out.append("perhaps: nothing known rules them out, and a figure is missing or old")
+    for row in choice.unsure:
+        out.append(f"  {display_line(names.get(row.id, row.id))[:64]}  " + "; ".join(map(told, row.reasons)))
+        out += [f"       and {told(warning)}" for warning in row.warnings]
+    unsure = {row.id for row in choice.unsure}
+    if len(choice.others) > len(unsure):
         out.append("not now:")
-    for row in choice.others:
+    for row in (r for r in choice.others if r.id not in unsure):
         facts = _facts(row, now)
         out.append(f"  {display_line(names.get(row.id, row.id))[:64]}  " + "; ".join(map(told, row.reasons))
                    + (f" · {facts}" if facts else ""))
@@ -189,10 +213,10 @@ def document(choice: Choice, names: Mapping[str, str], notes: Iterable[str], **a
         return {"id": row.id, "name": names.get(row.id, row.id),
                 "reasons": [{"code": r.code, "group": scheduler.REASONS[r.code], "detail": r.detail} for r in row.reasons],
                 "warnings": [{"code": w.code, "detail": w.detail} for w in row.warnings],
-                "until": row.until, "quota_left": row.quota_left, "context_pct": row.context_pct,
+                "until": row.until, "quota_left": row.quota_left, "context_pct": row.context_pct, "open_goals": row.open_goals,
                 "shares_account_with": sorted(other.id for other in rows if other.account == row.account and other.id != row.id)}
     return {**asked, "ranked": [one(row) for row in choice.ranked], "others": [one(row) for row in choice.others],
-            "notes": list(notes)}
+            "unsure": [row.id for row in choice.unsure], "notes": list(notes)}
 
 
 def add_parser(sub: Any, add_session_flag: Any, func: Any) -> None:
