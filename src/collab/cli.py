@@ -3653,7 +3653,7 @@ def cmd_sessions(args: argparse.Namespace) -> int:
 def cmd_resume(args: argparse.Namespace) -> int:
     """Resume exactly one saved session, preserving identity and working path."""
     from .saved_sessions import saved_sessions, working_directory
-    from .server.session import HubConfig
+    from .server.session import HubConfig, hub_listens
 
     home = (_home_from(args.home) if args.home else collab_home()).resolve()
     rows = saved_sessions(home)
@@ -3701,6 +3701,15 @@ def cmd_resume(args: argparse.Namespace) -> int:
     os.environ["COLLAB_HOME"] = str(home)
     try:
         os.chdir(directory)
+        # A HUB THAT ITS LISTENER HAS JUST BROUGHT BACK has the port on record, and does not listen yet for as long as its
+        # tunnel takes: the host's token went to whoever did (review R27b-3). One that ends meanwhile is started below.
+        # Not asked of the hub of an older collab, which writes nothing of it.
+        until = time.monotonic() + 45
+        while (cfg and cfg.ready_stamp and cfg.hub_stamp().alive() and not hub_listens(cfg)
+               and time.monotonic() < until):
+            time.sleep(0.2)
+            cfg = HubConfig.load(args.session_id, home) or cfg
+            cfg.home = str(home)
         if cfg and not cfg.hub_stamp().alive():
             host_args = build_parser().parse_args([
                 "host", "--resume", args.session_id, "--home", str(home),
@@ -3713,6 +3722,10 @@ def cmd_resume(args: argparse.Namespace) -> int:
                 *(["--no-daemon"] if args.no_daemon else []),
             ])
             return cmd_host(host_args)
+        ours = cfg is not None and hub_listens(cfg)
+        if cfg is not None and cfg.ready_stamp and not ours:
+            fail("the hub is starting and does not listen yet; try again in a moment")
+            return 1
         if profile is None:
             fail("saved session has no participant profile; cannot resume credentials")
             return 1
@@ -3721,9 +3734,9 @@ def cmd_resume(args: argparse.Namespace) -> int:
         from .client.daemon import saved_hub_address
         from .client.hub_client import HubClient
         from . import routes
-        address = saved_hub_address(profile, prefer_local=True) or profile.url
+        address = cfg.local_url if ours else saved_hub_address(profile, prefer_local=True) or profile.url
         try:
-            if routes.load(profile):
+            if routes.load(profile) and not ours:
                 # Reuse the daemon's credential-free, pinned-TLS selection and
                 # bounded public fallback for a saved multi-route session.
                 address = routes.for_resume(profile)
