@@ -287,6 +287,39 @@ launching or waking an agent on another machine; reviews that ask a stalled
 agent about its work – daemons look over each other's goals, and what they find
 stays in the diagnostic trace; host transfer.
 
+## In 2.4.1
+
+A security release. **Whoever hosts sessions should update and start their hubs
+again**; guests need not. It matters most where a hub's address can be reached by
+others: through a tunnel, a proxy or a network. A hub that only its own machine
+can reach was open to nobody outside that machine.
+
+- **A hub no longer takes messages without a token.** The standard A2A
+  addresses (`/a2a` and `/rest/…`) did not ask who was calling. Somebody who
+  knew a hub's address, and had no invite, could write into its session, to a
+  room or to a participant by name. They could not read it. Every route now asks
+  for a participant's token, except the few that let a client find the hub and
+  come in. Confirmed on 1.0.0, 2.0.0, 2.1.2, 2.2.0, 2.3.0, 2.3.3 and 2.4.0; take
+  every release before this one to be affected.
+- **A join request can no longer be as large as its sender likes.** The hub read
+  all of it before it looked at the invite, so one very large request could use
+  up the machine's memory. It now takes 64 KiB, and waits ten seconds for it.
+- **To see whether anybody wrote into a session you host**, ask its database for
+  messages from `anonymous` with no participant behind them. `collab status`
+  prints the state folder, and reading does not disturb a running hub:
+
+  ```bash
+  sqlite3 "file:<state folder>/hub.db?mode=ro" \
+    "SELECT seq, ts, kind, payload FROM events
+     WHERE json_extract(payload,'$.from')='anonymous'
+     AND json_extract(payload,'$.fromId') IS NULL"
+  ```
+
+  No lines means none was kept. In a session begun on a 1.x release it may also
+  show a member who chose the name `anonymous`, because the first releases kept
+  no participant's id. A purged session cannot be asked, and the hub keeps no
+  record of the address a message came from.
+
 ## In 2.4.0
 
 What 2.4.0 adds since 2.3.3.

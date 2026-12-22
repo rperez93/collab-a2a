@@ -261,7 +261,8 @@ def small(tmp_path, monkeypatch):
                                         (f"{V1}/files/by-id", "multipart/form-data; boundary=b"),
                                         ("/rest/message:stream", "application/json"), (f"{V1}/join", "application/json")])
 def test_strangers_with_unfinished_requests_keep_nobody_out(small, path, kind):
-    """Review R10Q-1, run: 261 of them, and bob and the host had 503 for as long as they stayed."""
+    """Review R10Q-1, run: 261 of them, and bob and the host had 503 for as long as they stayed. All but `/join`
+    are answered 401 now before their body is looked at (`app.TokenGate`); the time for a body is held below."""
     head = "".join(f"{k}: {v}\r\n" for k, v in {**HEADERS, "Host": "x", "Content-Type": kind, "Content-Length": 5000}.items())
     for _ in range(300):
         s = socket.create_connection(("127.0.0.1", small.cfg.port), timeout=10)
@@ -296,6 +297,37 @@ def test_small_answers_nobody_reads_end_too(hub, who, path, asked):  # noqa: F81
     while _connections(hub):
         assert time.monotonic() < until, f"{_connections(hub)} of 5 are still there"
         time.sleep(0.5)
+
+
+def test_a_strangers_body_has_a_time_on_a_route_that_waits_for_it(monkeypatch):
+    """In the layer itself, for the next public route with a body: `/join` keeps a time of its own."""
+    monkeypatch.setattr(paced, "STRANGER", 0.2)
+    said, seen = [], []
+
+    async def app(scope, receive, send):
+        while (message := await receive())["type"] == "http.request" and message.get("more_body"):
+            pass
+        seen.append(message["type"])
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": b"late"})
+
+    async def ask(**scope):
+        first = [{"type": "http.request", "body": b"{", "more_body": True}]
+
+        async def receive():
+            if first:
+                return first.pop()
+            await asyncio.sleep(1)
+            return {"type": "http.request", "body": b"}", "more_body": False}
+
+        async def send(message):
+            said.append(message.get("status"))
+        await paced.PacedAnswers(app)({"type": "http", "method": "POST", "headers": [], **scope}, receive, send)
+    asyncio.run(ask())
+    assert (said, seen) == ([408, None], ["http.disconnect"]), "one answer, and the route is told that nobody is there"
+    said.clear()
+    asyncio.run(ask(user=type("Member", (), {"id": "p_1"})()))
+    assert said == [200, None], "a participant's may be as slow as its line"
 
 
 def test_the_host_can_remove_those_who_took_every_connection(small):
