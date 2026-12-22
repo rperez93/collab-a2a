@@ -766,8 +766,8 @@ def _release_own_tunnel_for_the_proxy(previous: Any, mode: str, primary: bool,
 
 @_preserve_cwd()
 def cmd_host(args: argparse.Namespace) -> int:
-    from .server.session import (HubConfig, create_session,
-                                 hosted_sessions, join_line,
+    from .server.session import (STARTING, HubConfig, create_session,
+                                 hosted_sessions, hub_listens, join_line,
                                  resume_session, session_summary)
     from .config import host_domain, ngrok_domain, ngrok_domain_ignored
     from .server.tunnel import free_port, local_ip, ngrok_path, ngrok_version
@@ -891,6 +891,7 @@ def cmd_host(args: argparse.Namespace) -> int:
     # counts as the flag, as the README promises.
     cfg.no_tunnel = bool(args.no_tunnel) or os.environ.get("COLLAB_NO_TUNNEL") == "1"
     cfg.port_was, cfg.port_untold = 0, True             # see `port_moved`: nobody has been told this port yet
+    cfg.ready_stamp = STARTING                          # and what the hub before wrote proves nothing of the next
     cfg.save()
 
     # NAMED HERE OR NOT AT ALL. The hub is detached and reparented just as the
@@ -922,7 +923,7 @@ def cmd_host(args: argparse.Namespace) -> int:
             # then on nobody else can have the port. The session's id proves
             # nothing to a program that lies: the process list shows it to everybody
             # on this machine, and one that gave it back was sent the host token.
-            if not cfg.pid or cfg.ready_pid != cfg.pid:
+            if not hub_listens(cfg):
                 raise HubError("our hub does not listen yet")
             with HubClient(cfg.local_url, timeout=2.0) as probe:
                 # THIS SESSION'S HUB, and not whichever answers there: with another

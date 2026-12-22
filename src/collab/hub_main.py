@@ -21,7 +21,7 @@ from . import __version__, diagnostics, logcap, owner as ownership, peers
 from .client.daemon_files import DaemonPaths, capture_logging_into, setup_logging
 from .config import follow_agent_enabled
 from .server.app import create_app
-from .server.session import HubConfig, update_fields
+from .server.session import STARTING, HubConfig, update_fields
 from .server.store import Store
 from .config import repo_for_home
 from .server.tunnel import TunnelSupervisor
@@ -126,7 +126,7 @@ def claim_port(cfg: HubConfig):
 
 
 class _Server(uvicorn.Server):
-    """uvicorn's, and the word to `collab host` that it listens (`HubConfig.ready_pid`)."""
+    """uvicorn's, and the word to `collab host` that it listens (`HubConfig.ready_stamp`)."""
 
     def __init__(self, folder: Path, config: uvicorn.Config) -> None:
         super().__init__(config)
@@ -135,7 +135,9 @@ class _Server(uvicorn.Server):
     async def startup(self, sockets=None) -> None:
         await super().startup(sockets=sockets)
         if self.started:
-            update_fields(self.folder, ready_pid=os.getpid())
+            from .client import exclusive
+            mine = exclusive.stamp_for().encode()
+            update_fields(self.folder, pid=os.getpid(), pid_stamp=mine, ready_stamp=mine)
 
 
 class RegistryHeartbeat:
@@ -310,7 +312,7 @@ def main() -> int:
         logger.error("could not listen on %s:%s: %s", cfg.bind, cfg.port, exc)
         return 1
 
-    cfg.pid = os.getpid()
+    cfg.pid, cfg.ready_stamp = os.getpid(), STARTING
     # BOTH of the files this process and its children write to, capped while
     # they run. `ngrok.log` had no cap at all — ngrok's stdout, appended to for
     # as long as the tunnel stays up, 224 KB in a live session's first hour —

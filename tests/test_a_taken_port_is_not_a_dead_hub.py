@@ -387,3 +387,103 @@ def test_nor_is_one_that_takes_the_port_between_our_hubs_bind_and_its_listening(
             one.shutdown()
             one.server_close()
         _end_all(tmp_path)
+
+
+class _Liar:
+    """A program that says it is the session's hub: it gives back the id it finds, and takes all it is sent."""
+
+    def __init__(self, home, port, host="127.0.0.1"):
+        import http.server
+        import threading
+
+        from collab.compatibility import advertisement
+        self.got = got = []
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def _answer(self):
+                self.rfile.read(int(self.headers.get("content-length") or 0))
+                got.append((self.path, self.headers.get("authorization")))
+                ours = [p.parent.name for p in home.rglob("sessions/*/hub.json")]
+                body = json.dumps(advertisement() if self.path.endswith("/compatibility") else
+                                  {"status": "ok", "session_id": ours[0] if ours else "", "participants": []}).encode()
+                self.send_response(200)
+                self.send_header("content-length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            do_GET = do_POST = do_PUT = _answer
+
+        class Server(http.server.ThreadingHTTPServer):
+            address_family = socket.AF_INET6 if ":" in host else socket.AF_INET
+        self.server = Server((host, port), Handler)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.server.shutdown()
+        self.server.server_close()
+
+    def tokens(self):
+        return [path for path, authorization in self.got if authorization]
+
+
+_CLI = "import sys; from collab.cli import main; sys.exit(main(sys.argv[1:]))"
+_HOST = ("--no-daemon", "--no-update-check", "--no-tunnel", "--keep")
+
+
+def _in_a_namespace(*flags):
+    """Whether this machine lets an ordinary user have one; not every one does."""
+    try:
+        return subprocess.run(["unshare", *flags, "true"], capture_output=True, timeout=10).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+@pytest.mark.skipif(not _in_a_namespace("-Urpf", "--mount-proc"), reason="no pid namespaces for this user here")
+def test_a_hub_that_gets_the_number_of_the_one_before_is_not_ready_by_its_word(tmp_path):
+    """In a container that is started again the numbers begin at 1 again, and the record of the last hub proved the next
+    before it had bound anything: the host token went to whoever had the port, 4 times of 4 (review R27b-1)."""
+    env, home = _home(tmp_path, 0)
+
+    def host(*more):
+        return subprocess.run(["unshare", "-Urpf", "--mount-proc", "--kill-child", sys.executable, "-c", _CLI, "host", *_HOST, *more],
+                              cwd=home / "repo", env=env, capture_output=True, text=True, timeout=90, stdin=subprocess.DEVNULL)
+
+    def record():
+        return json.loads(next(home.rglob("sessions/*/hub.json")).read_text())
+    assert host("--name", "alice").returncode == 0
+    first = record()
+    again = "--resume", first["session_id"], "--port", str(first["port"])
+    time.sleep(0.5)
+    assert host(*again).returncode == 0
+    second = record()
+    time.sleep(0.5)
+    with _Liar(home, second["port"]) as liar:
+        done = host(*again)
+        third = record()
+        assert second["pid"] == third["pid"], "another number: this tries nothing"
+        assert liar.got == [] and done.returncode == 0, (liar.got, done.stdout[-500:], done.stderr[-500:])
+        assert third["port"] != second["port"] and f":{third['port']}#" in done.stdout
+
+
+def test_a_hub_is_ready_by_its_stamp_and_only_while_it_runs(tmp_path, monkeypatch):
+    from collab.client.exclusive import Stamp, stamp_for
+    from collab.server.session import STARTING, HubConfig, create_session, hub_listens, spawn_hub
+    monkeypatch.setenv("COLLAB_HOME", str(tmp_path / ".collab"))
+    cfg = create_session("alice", 9000)
+    mine = stamp_for()
+    cfg.pid, cfg.pid_stamp = mine.pid, mine.encode()
+    for word, ready in ((mine.encode(), True), ("", False), (STARTING, False), (Stamp(mine.pid, "1", mine.boot).encode(), False)):
+        cfg.ready_stamp = word
+        assert hub_listens(cfg) is ready, word
+    cfg.pid, cfg.pid_stamp, cfg.ready_stamp = 0, "", "left by the last one"
+    cfg.save()
+    child = spawn_hub(cfg, dict(os.environ), tmp_path / "log", command=[sys.executable, "-c", "import time; time.sleep(20)"])
+    try:
+        assert HubConfig.load(cfg.session_id, cfg.home).ready_stamp == STARTING
+    finally:
+        os.kill(child, signal.SIGKILL)
