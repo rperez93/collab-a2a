@@ -41,7 +41,7 @@ import struct
 import threading
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from fastapi import Request
 from fastapi.responses import Response
@@ -66,6 +66,15 @@ SNAPSHOTS_PER_MINUTE = 12
 #: Block and file requests a minute. At 4 MiB each this is 40 GB a minute: no
 #: limit on an honest round, an end to a loop that asks for nothing new.
 FETCHES_PER_MINUTE = 10_000
+
+#: Answers carrying the copy that may be under way to the standby at once. An
+#: honest round asks for one at a time; the second is for one whose connection
+#: broke and which the hub has not noticed yet. Each holds at most 4 MiB here.
+IN_FLIGHT = 2
+
+#: Seconds without the peer taking anything, and for one whole answer. 4 MiB in
+#: two minutes is 280 kbit/s: a link slower than that keeps no copy.
+STALLED, SENDING = 20.0, 120.0
 
 #: What the approver is told the copy contains. Said here once, shown in the
 #: approval window and on the page (docs/proxy-hosting.md).
@@ -178,6 +187,64 @@ def _operation(session_id: str, person, offer: dict[str, Any], host_public: str,
                         "session": session_id}}
 
 
+class Sending:
+    """The answers on their way to the standby: how many, and how to end them.
+
+    WHY COUNTED. The hub gave each answer to its connection whole. A standby that
+    asked and never read held 4 MiB of the HOST's memory a request, for as long
+    as it liked, and the limit on requests a minute allowed ten thousand: 240 of
+    them took a hub from 98 to 1,136 MiB, and removing the standby freed none of
+    it (review R10H-1). The peer is one machine the host's human approved; the
+    memory is everybody's."""
+
+    def __init__(self, drop: Callable[[Any], None]) -> None:
+        self.drop, self.now = drop, {}      # one answer's key -> its connection, None until it is being sent
+
+    def begin(self) -> object:
+        if len(self.now) >= IN_FLIGHT:
+            # REFUSED, not queued: a queue is the same memory with a delay.
+            raise Refused(429, "busy", "answers to this standby are still under way", retry_after=2)
+        key = object()
+        self.now[key] = None
+        return key
+
+    def over(self, key: object) -> None:
+        self.now.pop(key, None)
+
+    def end_all(self) -> None:
+        for client in [c for c in self.now.values() if c is not None]:
+            self.drop(client)
+
+
+class Paced(Response):
+    """A body sent piece by piece, each once the peer has taken the one before.
+
+    A peer that takes nothing for `STALLED` seconds, or is not done in `SENDING`,
+    loses the connection AND what was waiting in it. Merely closed, a connection
+    keeps its unsent bytes for as long as the peer keeps it open."""
+
+    PIECE = 64 * 1024
+
+    def __init__(self, body: bytes, sending: Sending, key: object, media_type: str) -> None:
+        super().__init__(body, media_type=media_type, headers={"Cache-Control": "no-store"})
+        self.sending, self.key = sending, key
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        client, until = scope.get("client"), time.monotonic() + SENDING
+        self.sending.now[self.key] = client
+        try:
+            await send({"type": "http.response.start", "status": self.status_code, "headers": self.raw_headers})
+            for at in range(0, max(1, len(self.body)), self.PIECE):
+                await asyncio.wait_for(send({
+                    "type": "http.response.body", "body": self.body[at:at + self.PIECE],
+                    "more_body": at + self.PIECE < len(self.body)}),
+                    max(0.0, min(STALLED, until - time.monotonic())))
+        except asyncio.TimeoutError:
+            self.sending.drop(client)
+        finally:
+            self.sending.over(self.key)
+
+
 def install(app, hub, store, session_id: str, require) -> None:
     from .auth import RateLimiter
     directory = Path(store.path).parent
@@ -190,6 +257,9 @@ def install(app, hub, store, session_id: str, require) -> None:
     current: dict[str, Snapshot | None] = {"snapshot": None}
     changing = asyncio.Lock()
     app.state.replica_current = lambda: current["snapshot"]
+    # Whoever runs the server can take a connection away (`hub_main`); without it
+    # one that stalled is left to its peer, and still counts for nothing here.
+    sending = Sending(lambda client: getattr(app.state, "drop_connection", lambda c: None)(client))
 
     def forget() -> None:
         held, current["snapshot"] = current["snapshot"], None
@@ -314,6 +384,7 @@ def install(app, hub, store, session_id: str, require) -> None:
                 raise Refused(404, "no_standby", "this session has no standby you may remove")
             # STOPPED FIRST, told after: nothing more leaves while it is said.
             await asyncio.to_thread(enrolment.end)
+            sending.end_all()
             await asyncio.to_thread(forget)
             person = await asyncio.to_thread(store.participant_by_id, found["participant"])
             name = person.name if person else found["participant"]
@@ -359,12 +430,21 @@ def install(app, hub, store, session_id: str, require) -> None:
         return await asyncio.to_thread(answer)
 
     @app.get(f"{EXT_PREFIX}/replica/manifest", tags=["collab"])
-    async def manifest(request: Request) -> dict[str, Any]:
+    async def manifest(request: Request) -> Response:
         """A new snapshot's list, sealed for the standby."""
         user = require(request)
         found = await asyncio.to_thread(standby_of, user)
         limited(snapshots, user)
+        key = sending.begin()
+        try:
+            made = await listed(user, found)
+            # Up to 4 MB for a session of 4 GiB: sent as the blocks are.
+            return Paced(json.dumps(made).encode(), sending, key, "application/json")
+        except BaseException:
+            sending.over(key)
+            raise
 
+    async def listed(user, found: dict[str, Any]) -> dict[str, Any]:
         def take() -> Snapshot:
             private, _ = enrolment.host_key()
             return source.take(private, found["public"])
@@ -395,13 +475,18 @@ def install(app, hub, store, session_id: str, require) -> None:
 
     async def sealed(make) -> Response:
         """Sealed pieces one after another, each behind its length."""
+        key = sending.begin()
         try:
             pieces = await asyncio.to_thread(make)
+            return Paced(b"".join(struct.pack(">I", len(p)) + p for p in pieces), sending, key,
+                         "application/octet-stream")
         except ReplicaError as exc:
+            sending.over(key)
             raise Refused({"file_gone": 410, "snapshot_moved": 409}.get(exc.code, 400),
                           exc.code, exc.detail) from None
-        return Response(b"".join(struct.pack(">I", len(p)) + p for p in pieces),
-                        media_type="application/octet-stream", headers={"Cache-Control": "no-store"})
+        except BaseException:
+            sending.over(key)
+            raise
 
     @app.get(f"{EXT_PREFIX}/replica/blocks", tags=["collab"])
     async def blocks(request: Request) -> Response:

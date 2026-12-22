@@ -485,6 +485,16 @@ def main() -> int:
         server = uvicorn.Server(uvicorn.Config(app, host=cfg.bind, port=cfg.port,
                                                log_level="warning", access_log=False,
                                                log_config=None))
+
+        def drop_connection(client: object) -> None:
+            """End one connection and what waits in it, for a peer that takes
+            nothing (`replica_routes.Paced`). ASGI has no word for it, and a
+            connection merely closed waits for its peer for good."""
+            for protocol in list(server.server_state.connections):
+                if getattr(protocol, "client", None) == client:
+                    protocol.transport.abort()
+
+        app.state.drop_connection = drop_connection
         server.run(sockets=[listener])
     except _GracefulStop:
         crashed = False
