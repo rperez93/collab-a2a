@@ -211,7 +211,7 @@ def classify(kind: str, payload: dict[str, Any], sender_id: str,
                 "subject": str(outcome.get("dispute", "")), "revision": 0,
                 "detail": {**detail, "opened_by": sender_id, "question": _short(op_body.get("question")),
                            "options": [_short(o) for o in op_body.get("options") or []][:4],
-                           "parties": list(op_body.get("parties") or [])[:2],
+                           "parties": list(outcome.get("parties") or [])[:16],
                            "thread": _short(op_body.get("thread"))}}
     if op_kind.startswith("decision."):
         # UNDER ITS GOAL (or, over a thread, its dispute), so the goal's history cites the decision and its

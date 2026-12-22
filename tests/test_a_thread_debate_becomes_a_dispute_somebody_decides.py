@@ -59,8 +59,8 @@ class World:
 
     def open(self, who="cal", **changed):
         return self.send(who, "dispute.open", {
-            "thread": THREAD, "seq": self.seq, "parties": [self.id("ann"), self.id("bob")],
-            "question": "where do refunds live?", "options": ["move them", "keep them"], **changed})
+            "thread": THREAD, "seq": self.seq, "question": "where do refunds live?",
+            "options": ["move them", "keep them"], **changed})
 
     def judge(self, dispute, among=("cal", "dan")):
         return min(among, key=lambda n: hashlib.sha256(f"{dispute}\0{self.id(n)}".encode()).hexdigest())
@@ -148,17 +148,53 @@ def test_one_dispute_a_thread_however_many_notice_the_stall(world):
     assert sum(json.loads(p)["body"]["op"]["kind"] == "dispute.open" for (p,) in rows) == 1
 
 
-def test_the_hub_checks_the_message_and_that_both_have_spoken(world):
+def test_whoever_wrote_in_the_thread_does_not_decide_it_whatever_the_opener_says(world):
+    """ann, one of the debaters, opened it naming two others, was the only one
+    «outside» it, decided it, and the honest opening came too late (R7H-1)."""
+    world.store.revoke(world.id("dan"))
+    world.say("cal", "following along")
+    world.seq = world.say("ann", "I say move them")
+    framed = world.open("ann", parties=[world.id("bob"), world.id("cal")])
+    assert framed.status_code == 400, "who it is between is not the opener's to say"
+    opened = _ok(world.open("ann"))
+    assert opened["parties"] == sorted(world.id(n) for n in ("ann", "bob", "cal"))
+    assert {world.sees(n)[0]["tie_breaker"] for n in ("ann", "bob", "cal")} != {None}
+    # With everybody a party, one is elected for the revision – by the hash,
+    # not by whoever opened it.
+    elected = min(("ann", "bob", "cal"), key=lambda n: hashlib.sha256(
+        f"{opened['dispute']}\0" f"1\0{world.id(n)}".encode()).hexdigest())
+    for name in {"ann", "bob", "cal"} - {elected}:
+        _refused(world.record(name, opened["dispute"]), 403, "not_selected")
+    _ok(world.record(elected, opened["dispute"]))
+
+
+def test_an_opener_cannot_name_a_message_from_before_it_joined_in(world):
+    """`seq` is the opener's choice, so the writers are not read up to it."""
+    before = world.seq
+    world.say("cal", "I disagree with both")
+    assert world.id("cal") in _ok(world.open("cal", seq=before))["parties"]
+
+
+def test_an_openers_own_words_count_however_far_back(world, monkeypatch):
+    monkeypatch.setattr(thread_disputes, "LOOK_BACK", 4)
+    world.say("cal", "me too")
+    for _ in range(4):
+        world.say("dan", "noise", thread="elsewhere")
+    world.say("ann", "still no")
+    seq = world.say("bob", "still yes")
+    _refused(world.open("cal"), 409, "stale_message")
+    assert _ok(world.open("cal", seq=seq))["parties"] == sorted(world.id(n) for n in ("ann", "bob", "cal"))
+
+
+def test_the_hub_checks_the_message_and_that_there_is_a_debate(world):
     _refused(world.open(seq=world.seq + 1000), 404, "unknown_message")
     _refused(world.open(thread="another"), 404, "unknown_message")
-    _refused(world.open(parties=[world.id("ann"), world.id("dan")]), 409, "not_a_party")
-    _refused(world.open(parties=[world.id("ann"), world.id("ann")]), 400, "two_parties")
-    _refused(world.open(parties=[world.id("ann"), "p_nobody"]), 404, "unknown_party")
     _refused(world.open(options=["only this"]), 400, "two_options")
-    # A thread that only mentions the other one's name is not that thread.
+    # A message that only mentions the thread's name is not in that thread.
     seq = world.say("dan", f'about "{THREAD}"', thread="elsewhere")
     _refused(world.open(seq=seq), 404, "unknown_message")
-    _refused(world.open(parties=[world.id("ann"), world.id("dan")]), 409, "not_a_party")
+    _refused(world.open(seq=seq, thread="elsewhere"), 409, "not_a_debate")
+    assert world.id("dan") not in _ok(world.open())["parties"]
 
 
 def test_a_private_room_is_refused_and_a_stranger_is_told_nothing(world):
@@ -258,9 +294,9 @@ def test_a_disputes_table_from_before_threads_still_opens(tmp_path):
 
 
 def test_opening_costs_a_bounded_read_of_the_log(tmp_path):
-    """The dear case is a party that never wrote in the thread: every message
-    in reach is looked at, inside the commit. Measured 2026-12-21: 2.5 ms,
-    beside a commit of about 2."""
+    """The dear case is an opener that never wrote in the thread but wrote a
+    great deal elsewhere: both looks run to their end, inside the commit.
+    Measured 2026-12-21: 8.1 ms, beside a commit of about 2."""
     store = Store(tmp_path / "hub.db")
     try:
         ids = [store.add_participant(n, n * 32, meta={"orchestration": 1}).id for n in "ab"]
@@ -268,16 +304,16 @@ def test_opening_costs_a_bounded_read_of_the_log(tmp_path):
         other = json.dumps({"kind": "chat", "text": "x" * 400, "thread": "elsewhere"})
         store._db.executemany(
             "INSERT INTO events (kind, room, sender, sender_id, ts, payload) VALUES ('chat','general',?,?,'',?)",
-            [("a", ids[0], payload)] + [("b", ids[1], other)] * 50_000 + [("a", ids[0], payload)])
+            [("b", ids[1], other)] * 50_000 + [("a", ids[0], payload)])
         store._db.commit()
         seq = store._db.execute("SELECT MAX(seq) FROM events").fetchone()[0]
         began = time.thread_time()
         with pytest.raises(operations.Refused) as refusal:
             thread_disputes.open_dispute(store._db, {"body": {
-                "thread": THREAD, "seq": seq, "parties": ids, "question": "q", "options": ["a", "b"]}},
-                ids[0], time.time())
+                "thread": THREAD, "seq": seq, "question": "q", "options": ["a", "b"]}},
+                ids[1], time.time())
         spent = time.thread_time() - began
-        assert refusal.value.detail["code"] == "not_a_party"
+        assert refusal.value.detail["code"] == "not_a_debate"
         print(f"\n{spent * 1000:.1f} ms with 50,000 messages in the log")
         assert spent < 0.1
     finally:

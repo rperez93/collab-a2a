@@ -578,10 +578,12 @@ KINDS: dict[str, Spec] = {
                           target="participant", milestone="M3"),
     # A DEBATE IN A CHAT THREAD, for the tie-breaker to decide
     # (`server/thread_disputes.py`). `seq`: the newest message it was read from.
+    # WHO IT IS BETWEEN is not a field: the hub reads that off the log. Said by
+    # the opener, it chose who could not decide (review R7H-1).
     "dispute.open": Spec(_body({"thread": text(200), "seq": integer(1, 2**53),
-                                "parties": many(ident, 2), "question": text(300),
+                                "question": text(300),
                                 "options": many(text(200), 4), "evidence": many(EVIDENCE, 8)},
-                               ("thread", "seq", "parties", "question", "options")), milestone="M3"),
+                               ("thread", "seq", "question", "options")), milestone="M3"),
     "decision.record": Spec(_body({"dispute": ident, "revision": REVISION, "chosen": text(300),
                                    "evidence": many(EVIDENCE, 16), "dissent": many(ident, 16),
                                    "rationale": text(1000), "next_owner": ident,

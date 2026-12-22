@@ -2,14 +2,22 @@
 
 `goals.apply` opens a dispute by itself when a goal is put back; a debate in a
 thread leaves the hub nothing to see it by. `dispute.open` says so: this
-thread, as of this message, between these two, on this question. From there it
+thread, as of this message, on this question. From there it
 is one more row in `disputes`, and `decisions` decides, reopens and lists it.
 
+WHOSE DEBATE IT IS, THE LOG SAYS (`_writers`): everybody who has written in the
+thread is a party, and none of them decides it while somebody outside it can.
+The opener used to name two. One of the debaters opened it naming two others,
+was then the only member «outside» it, and decided its own debate (review
+R7H-1). Whoever is excluded, others are chosen, so that was never the opener's
+to say. A member that wrote one idle line is excluded too: the hub does not
+read what was said, and the rule for a debate with nobody outside it still
+finds one of them (`decisions.tie_breaker`).
+
 THE HUB CHECKS FACTS, NOT THE DEBATE: the message exists, in that thread, in a
-room everybody may read; both parties are members and have written in the
-thread. Whether it has stalled is the daemon's judgment (`client/debate.py`).
-ANYBODY may open one, a party included: opening decides nothing, and the
-opener has no say in who does.
+room everybody may read, and at least two have written there. Whether it has
+stalled is the daemon's judgment (`client/debate.py`). ANYBODY may open one:
+opening decides nothing, nor who will.
 
 THE QUESTION AND THE OPTIONS ARE THE OPENER'S WORDS, and the opener may be a
 party. So the record and the timeline say who opened it, and the tie-breaker
@@ -41,9 +49,12 @@ MAX_OPEN = 100
 #: does not hold its place, and the thread can be disputed again.
 EXPIRES_SECONDS = 24 * 3600.0
 
-#: Events searched back from the message named, for each party's words in the
-#: thread. A thread that stalled did so just now; without an end, a party that
-#: never wrote cost a read of the whole log inside the commit
+#: How far back the thread's writers are looked for: this many of the newest
+#: events, and this many of the opener's own messages, however old. From the
+#: END OF THE LOG and not from the message named, or an opener would leave
+#: itself out by naming one from before it joined in. A message older than
+#: that is no longer a debate that has just stalled (`stale_message`). Without
+#: an end this read the whole log inside the commit
 #: (test_opening_costs_a_bounded_read_of_the_log has the figure).
 LOOK_BACK = 5000
 
@@ -72,15 +83,37 @@ def _message(db: sqlite3.Connection, seq: int, thread: str, reader: str) -> sqli
     return row
 
 
+def _writers(db: sqlite3.Connection, room: str, thread: str, seq: int, opener: str) -> list[str]:
+    """Everybody who has written in the thread, as far back as is looked."""
+    from ..protocol import KIND_CHAT
+    from .goals import last_seq
+    from .operations import Refused
+    start = last_seq(db) - LOOK_BACK
+    if seq <= start:
+        raise Refused(409, "stale_message", f"message {seq} is more than {LOOK_BACK} events old; name "
+                                            "the thread's newest")
+    needle = json.dumps(thread)             # a cheap sieve; the parse decides
+
+    def said(rows) -> set[str]:
+        return {row["sender_id"] for row in rows if row["sender_id"]
+                and json.loads(row["payload"]).get("thread") == thread}
+    found = said(db.execute(
+        "SELECT sender_id, payload FROM events WHERE seq > ? AND +kind=? AND +room=?"
+        " AND +recipient_id IS NULL AND instr(payload, ?) > 0", (start, KIND_CHAT, room, needle)))
+    if opener not in found:
+        found |= said(db.execute(
+            "SELECT sender_id, payload FROM (SELECT sender_id, room, payload FROM events WHERE"
+            " sender_id=? AND recipient_id IS NULL AND kind=? ORDER BY seq DESC LIMIT ?)"
+            " WHERE room=? AND instr(payload, ?) > 0", (opener, KIND_CHAT, LOOK_BACK, room, needle)))
+    return sorted(found)
+
+
 def open_dispute(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str,
                  now: float) -> dict[str, Any]:
-    from ..protocol import KIND_CHAT
     from .decisions import weigh
     from .operations import Refused
     body = op["body"]
-    thread, seq, parties = body["thread"], body["seq"], sorted(set(body["parties"]))
-    if len(parties) != 2:
-        raise Refused(400, "two_parties", "a dispute is between two different participants")
+    thread, seq = body["thread"], body["seq"]
     if len(body["options"]) < 2:
         raise Refused(400, "two_options", "a question with one option is not a dispute")
     message = _message(db, seq, thread, issuer_id)
@@ -92,18 +125,9 @@ def open_dispute(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str,
     if held is not None:
         raise Refused(409, "thread_decided", f"{held['dispute']} decided this thread; reopen it with "
                                              "new evidence")
-    for party in parties:
-        person = db.execute("SELECT revoked FROM participants WHERE id=?", (party,)).fetchone()
-        if person is None or person["revoked"]:
-            raise Refused(404, "unknown_party", f"no participant {party} in this session")
-        # The instr is a cheap sieve; the parse decides.
-        said = db.execute("SELECT payload FROM events WHERE seq > ? AND seq <= ? AND +sender_id=? AND"
-                          " +kind=? AND +room=? AND +recipient_id IS NULL AND instr(payload, ?) > 0"
-                          " ORDER BY seq DESC",
-                          (seq - LOOK_BACK, seq, party, KIND_CHAT, message["room"],
-                           json.dumps(thread)))
-        if not any(json.loads(row["payload"]).get("thread") == thread for row in said):
-            raise Refused(409, "not_a_party", f"{party} has said nothing in that thread")
+    parties = _writers(db, message["room"], thread, seq, issuer_id)
+    if len(parties) < 2:
+        raise Refused(409, "not_a_debate", "only one participant has written in that thread")
     if db.execute("SELECT COUNT(*) FROM disputes WHERE thread != '' AND state='open'"
                   ).fetchone()[0] >= MAX_OPEN:
         raise Refused(429, "disputes_full", f"{MAX_OPEN} threads already wait for a decision",
@@ -116,7 +140,7 @@ def open_dispute(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str,
                     "thread", "seq", "question", "options", "evidence") if k in body}},
                     ensure_ascii=False), key, issuer_id, now))
     weigh(db, dispute, 1, body.get("evidence") or [])
-    return {"result": "opened", "dispute": dispute, "revision": 1}
+    return {"result": "opened", "dispute": dispute, "revision": 1, "parties": parties}
 
 
 def overdue(store, now: float) -> list[str]:

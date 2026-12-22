@@ -1141,7 +1141,7 @@ class Store:
                                             "by", "stage", "policy_revision", "notice",
                                             "intake_id", "self_refined", "executor", "state",
                                             "taken_over_from", "generation", "handler", "coverage",
-                                            "dispute")
+                                            "dispute", "parties")
                     if k in outcome}}
                 db.execute("UPDATE events SET payload=? WHERE seq=?",
                            (json.dumps(env.to_dict()), seq))
