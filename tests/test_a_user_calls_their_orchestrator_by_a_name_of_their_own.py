@@ -105,6 +105,24 @@ def test_a_person_reads_both_names_and_a_peers_dashboard_only_one():
     assert "a participant is called jarvis" in drawn("needs_you", own_names={ANN: "jarvis"})
 
 
+def test_the_dashboard_finds_that_name_by_its_own_poll(me, ann, tmp_path):  # noqa: F811
+    """The panel above is handed the names; here the viewer reads them, from the setting to the drawn row."""
+    import time
+
+    from collab.client import dashboard
+    from test_the_dashboard_survives_a_hostile_session import T, World
+    people = roster(me)
+    calls(ann, "jarvis")
+    viewer = T.Tui(World(tmp_path), view="dashboard")
+    viewer.model.profile, viewer.model.snapshot, viewer.model.events = me, {"participants": people}, []
+    dashboard.poll_goals(viewer)
+    until = time.monotonic() + 10
+    while viewer.dash.goals_busy and time.monotonic() < until:
+        time.sleep(0.02)
+    drawn = " | ".join(text for text, _ in panels.render("team", dashboard.context(viewer), 200, 20))
+    assert "jarvis (ann)" in drawn and "jarvis (bob)" not in drawn, drawn
+
+
 def test_nothing_that_goes_to_the_hub_is_made_with_it():
     """It would be a name a peer could learn, and take."""
     from pathlib import Path
