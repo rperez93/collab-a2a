@@ -9,11 +9,16 @@ from `turns.json`, the stop beside it, `worker.log`, and the hub's ledger if the
 answers. STATUS, FIGURES, KINDS AND CODES – never a reason or a text, which are not
 kept either.
 
-RESUMING IS THE OWNER AGREEING TO PAY AGAIN on an assumption that has just proved wrong:
-the allowance for the CLI's own prompt. So it takes the gesture that an agent cannot
-make for its person – a one-time code typed at a terminal opened by a person, outside
-the coding agent and outside tmux (`consent.request`) – with the figures of that turn
-in front of them, and only for the stop whose figures were shown.
+RESUMING IS AGREEING TO PAY AGAIN on an assumption that has just proved wrong: the allowance
+for the CLI's own prompt. So the figures of that turn are shown and a one-time code is typed
+back at a terminal (`consent.request`), and only the stop whose figures were shown is lifted.
+
+WHAT THE CODE IS AND IS NOT. It keeps an agent from going on by accident, or because a peer's
+message suggested it: an agent's own process, a script, a pipe and a tmux pane are refused. It
+does NOT stop a program running as you that sets out to: one that detached itself and opened a
+terminal of its own read the code and was accepted (review R13-1), and the stop is a file of
+yours. What it guards is money within the session's reasoning turns an hour, no more, so it is
+not made stronger than that.
 """
 from __future__ import annotations
 
