@@ -658,6 +658,8 @@ KINDS: dict[str, Spec] = {
 #: the first milestone: the hub refuses one whose target is another machine,
 #: because remote launch needs the policy and capability checks that arrive
 #: with shared orchestration.
+#: A KIND ADDED HERE needs its place first: `server/private_subjects.py` says which
+#: are told only in a private room, and `task.*` would have to be among them.
 ENABLED: frozenset[str] = frozenset({"launch.request", "launch.status",
                                      "wake.request", "wake.status",
                                      # S2.3: versioned goals (server/goals.py).

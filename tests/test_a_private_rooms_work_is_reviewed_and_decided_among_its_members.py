@@ -237,6 +237,18 @@ def test_whoever_was_taken_out_of_the_room_holds_nothing_there(world):
     assert (got["result"], got["handler"], got["generation"]) == ("asked", world.ids["ann"], found["generation"] + 1)
 
 
+def test_no_kind_is_accepted_whose_place_nobody_has_thought_of():
+    from collab.server import private_subjects
+    assert schema.ENABLED == private_subjects.PLACED | private_subjects.IN_NO_ROOM
+    assert not private_subjects.PLACED & private_subjects.IN_NO_ROOM
+    # And one that names a task or a dispute is not called one about nothing.
+    for kind in private_subjects.IN_NO_ROOM:
+        allowed = schema.KINDS[kind]
+        for field in ("task_id", "dispute", "subject_kind"):
+            with pytest.raises(schema.Invalid, match=field):
+                allowed.body({field: "T-1"}, "body")
+
+
 def test_an_assignment_names_whoever_holds_the_task(world):
     world.reviewing("ann")
     text = world.refused(409, "room_private", "ann", "review.assign", {

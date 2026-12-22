@@ -420,8 +420,8 @@ keep that from becoming «a teammate can run a command on my computer»:
   over its thread are told to its members only, and to anybody else that task or
   dispute does not exist. What somebody outside can still learn is that something
   was written, because the log's numbers have gaps for them, as with a direct
-  message; that a hundred disputes over threads are open, by being refused
-  another; and that some thread outside the open room has stalled, when a daemon
+  message; that a hundred disputes over threads or ten thousand issues are open,
+  by being refused another; and that some thread outside the open room has stalled, when a daemon
   says so: it names the thread by a digest and not its room. The host's machine holds the whole database, private rooms included.
 - **Goals and requests.** A goal is committed only from a request refined in
   private and settled, word for word. A requester may refine its own request,

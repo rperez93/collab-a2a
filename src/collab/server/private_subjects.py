@@ -14,8 +14,13 @@ AN ASSIGNMENT IS ABOUT A PARTICIPANT, not about the task it was thought of by: i
 is refused on a private task, and sent naming who holds it.
 
 WHAT SOMEBODY OUTSIDE STILL LEARNS: that the log grew, by the gaps in its numbers,
-as with a direct message; and that a hundred threads are disputed, on meeting
-that limit.
+as with a direct message; that a hundred threads are disputed, or ten thousand
+issues open, on meeting either limit (`thread_disputes.MAX_OPEN`,
+`review.MAX_OPEN_ISSUES`).
+
+EVERY KIND THE HUB ACCEPTS IS IN ONE OF THE TWO SETS BELOW, and a test holds it.
+`task.*` is not accepted today. Enabled without a place, each would tell the
+session the id and the words of a private room's task.
 """
 
 from __future__ import annotations
@@ -23,6 +28,20 @@ from __future__ import annotations
 import json
 import sqlite3
 from typing import Any
+
+
+#: Told in the room of what they are about, by `of_operation`.
+PLACED = frozenset({"review.finding", "review.resolve", "followup.sent", "recovery.attempt", "review.assign",
+                    "dispute.open", "decision.record", "decision.reopen"})
+
+#: About nothing that is in a room: a goal and a request are in none, and the rest
+#: are about participants, machines, budgets or the session itself.
+IN_NO_ROOM = frozenset({
+    "launch.request", "launch.status", "wake.request", "wake.status",
+    "goal.set", "goal.revise", "goal.cancel", "goal.ack", "goal.progress", "goal.complete", "goal.verify",
+    "goal.release", "checkpoint.promise", "budget.reserve", "budget.settle", "budget.release",
+    "assignments.pause", "assignments.resume",
+    "intake.create", "intake.claim", "intake.clarify", "intake.respond", "intake.ready", "intake.cancel"})
 
 
 def members(db: sqlite3.Connection, room: str) -> dict[str, int]:
@@ -71,4 +90,4 @@ def hidden(db: sqlite3.Connection, kind: str, subject: str, reader: str) -> bool
     return bool(room) and reader not in members(db, room)
 
 
-__all__ = ["hidden", "if_private", "members", "of", "of_dispute", "of_operation", "of_task"]
+__all__ = ["IN_NO_ROOM", "PLACED", "hidden", "if_private", "members", "of", "of_dispute", "of_operation", "of_task"]
