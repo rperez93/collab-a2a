@@ -9,6 +9,7 @@ useful immediately.
 from __future__ import annotations
 
 import contextlib
+import json
 import os
 import shlex
 import shutil
@@ -157,6 +158,35 @@ def _place(url: str) -> tuple[str, str, int, str] | None:
     return scheme, host, port, path
 
 
+def _saved() -> list[SessionProfile]:
+    """Every membership saved in this state folder, by the order of their folders."""
+    from ..config import session_dir
+    try:
+        return [p for path in sorted(session_dir("probe").parent.glob("*/profile.json")) if (p := SessionProfile.load_from(path.parent))]
+    except OSError:
+        return []
+
+
+def _skipped() -> str:
+    """The saved profiles that name no session, for the person who joins; "" for none."""
+    from ..config import session_dir
+    odd = []
+    for path in sorted(session_dir("probe").parent.glob("*/profile.json")):
+        with contextlib.suppress(OSError, ValueError):
+            data = json.loads(path.read_text())
+            if isinstance(data, dict) and not _is_id(data.get("session_id")):
+                odd.append(str(path.parent))
+    return (f"{len(odd)} saved profile(s) name no session collab could have made, and were passed over: "
+            + ", ".join(odd[:3]) + (" and others" if len(odd) > 3 else "")) if odd else ""
+
+
+def _is_id(session: Any) -> bool:
+    try:
+        return bool(check_session_id(session))
+    except ValueError:
+        return False
+
+
 def _recorded(profile: SessionProfile) -> list[str]:
     """The addresses this profile has on record for its session's hub: its own, which a join rewrites to the hub's
     local route, the one the person first joined by, and the hub's own in an authenticated answer."""
@@ -174,18 +204,11 @@ def _resume_token(base: str, session_id: str, name: str) -> str:
     saved here is that proof, and it is that member's whole credential. It went to ANY address whose link named the
     session: `https://stranger/?collab_session=ID#CODE`, with an id that the public agent card shows. So what a link
     says (`session_id`, "" for nothing) can only keep the token here, and never sends it."""
-    from ..config import session_dir
     here = _place(base)
     if here is None:
         return ""
-    try:
-        candidates = sorted(session_dir("probe").parent.glob("*/profile.json"))
-    except (OSError, ValueError):
-        return ""
-    for path in candidates:
-        profile = SessionProfile.load_from(path.parent)
-        if (profile is None or not profile.token or profile.name != name or profile.is_host
-                or session_id not in ("", profile.session_id)):
+    for profile in _saved():
+        if not profile.token or profile.name != name or profile.is_host or session_id not in ("", profile.session_id):
             continue
         if any(_place(address) == here for address in _recorded(profile)):
             return profile.token
@@ -252,9 +275,7 @@ def _keep_beside(base: str, session: str) -> str:
 def _hosted_there(client: HubClient) -> str:
     """The session this address says it serves, asked before a join only by somebody who hosts one; "" for none. Its
     word is not believed: the join's answer is looked at again."""
-    from ..config import session_dir
-    if not any((p := SessionProfile.load_from(path.parent)) and p.is_host
-               for path in session_dir("probe").parent.glob("*/profile.json")):
+    if not any(p.is_host for p in _saved()):
         return ""
     try:
         said = client.health()
@@ -365,8 +386,8 @@ def join_session(
     ensure(profile)
 
     status = ensure_daemon(profile, follow=follow) if start_daemon else {}
-    if kept:
-        status["kept_beside"] = kept
+    if notice := " · ".join(one for one in (kept, _skipped()) if one):
+        status["join_notice"] = notice
     if pending_goal:
         status["remote_goal_pending"] = pending_goal
     if goal_refusal or result.get('remote_goal_refusal'):
