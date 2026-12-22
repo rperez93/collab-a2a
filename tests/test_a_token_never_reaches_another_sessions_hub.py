@@ -507,13 +507,13 @@ def test_a_strangers_hub_that_claims_our_sessions_id_is_not_given_its_token(tmp_
     token went to any hub that named it: a stranger's, joined through its own link, answering
     /identity with the id of a session this person had joined under the same name – an id the
     public agent card shows. What a host says of itself is said without credentials; the
-    token goes back only to the address it was saved for. Nor is it joined as a newcomer: its
-    answer would be saved over our membership, so it is asked, without a word of who asks."""
+    token goes back only to the address it was saved for. The join itself still goes, with no
+    proof, and no question is even asked of a hub over plain http, which can sign no address."""
     hub = old_port(identity=MINE, health=MINE)              # a stranger, claiming to be MINE
     _guest(tmp_path, monkeypatch, "https://where-mine-really-is.example")
     with pytest.raises(H.HubError) as refused:
         _join(hub.url)
-    assert _joins(hub) == [] and "What is saved here stays as it was" in str(refused.value)
+    assert len(_joins(hub)) == 1, f"the join itself must still go: {refused.value} | {hub.raw}"
     assert hub.leaked() == [], hub.leaked()
     assert not any(b"who=" in r.split(b"\r\n")[0] for r in hub.raw)
 

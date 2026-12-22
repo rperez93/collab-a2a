@@ -190,20 +190,32 @@ def _folder(world):
 
 @pytest.mark.parametrize("name", ["bob", "carol"])
 @pytest.mark.parametrize("says, joins", [("s_test", 0), ("s_stranger", 1)])
-@pytest.mark.parametrize("hosted", [False, True])
-def test_a_strangers_hub_that_lets_us_in_does_not_replace_what_is_saved(world, says, joins, hosted, name):
-    """Its answer went over the profile of the session it named: the member's token was gone, or the host's own."""
-    if hosted:
-        world.profile.is_host = True
-        world.profile.save()
+def test_a_strangers_hub_is_never_saved_over_a_session_hosted_here(world, says, joins, name):
+    """Its answer went over the profile of the session it named, and the host's own token was gone from its disk."""
+    world.profile.is_host = True
+    world.profile.save()
     before = _folder(world)
     there, relay = _accepts(world, says, "s_test")
-    with pytest.raises(HubError) as refused:
+    with pytest.raises(HubError, match="you host from here.*stays as it was"):
         onboard.join_session(f"{there}/#{world.invite}", name=name, start_daemon=False)
-    assert "What is saved here stays as it was" in str(refused.value)
-    assert ("you host from here" in str(refused.value)) is hosted
     assert _folder(world) == before
     assert len([path for path, _ in relay.seen if path.endswith("/join")]) == joins
+
+
+@pytest.mark.parametrize("says", ["s_test", "s_stranger"])
+def test_a_members_profile_is_kept_beside_a_strangers(world, says):
+    routes = json.dumps({"session_id": "s_test", "original_user_url": "http://127.0.0.1:9", "public_url": "http://127.0.0.1:9"})
+    (world.profile.dir / "routes.json").write_text(routes)
+    before = _folder(world)
+    there, relay = _accepts(world, says, "s_test")
+    profile, _, status = onboard.join_session(f"{there}/#{world.invite}", name="bob", start_daemon=False)
+    assert not any(b"bob-token" in body for _, body in relay.seen)
+    (kept,) = world.profile.dir.glob("before-*")
+    assert {p.name: p.read_bytes() for p in kept.iterdir()} == {n: before[n] for n in ("profile.json", "routes.json")}
+    assert str(kept) in status["kept_beside"] and SessionProfile.load("s_test").token == profile.token != "bob-token"
+    for one in kept.iterdir():                                 # as it says
+        one.replace(world.profile.dir / one.name)
+    assert SessionProfile.load("s_test").token == "bob-token" and onboard._recorded(SessionProfile.load("s_test"))[0] == "http://127.0.0.1:9"
 
 
 @pytest.mark.parametrize("named", ["../../planted", "/no-such-root/planted", "..", "", "s test", 7, "s" * 81])
@@ -229,18 +241,30 @@ def test_every_path_made_of_a_sessions_id_asks_whether_it_is_one(world):
 
 
 def test_a_session_that_moved_is_joined_again_under_another_name(world, monkeypatch):
-    """Its host signs the new address. One that cannot is refused before anything is joined, and is a person's to allow."""
+    """Its host signs the new address, and it is the same place. One that cannot is joined too, and the old kept."""
     link = f"{world.hub}/#{world.invite}"
-    assert onboard.join_session(link, name="bob-two", start_daemon=False)[0].name == "bob-two"
+    profile, _, status = onboard.join_session(link, name="bob-two", start_daemon=False)
+    assert profile.name == "bob-two" and "kept_beside" not in status and not list(profile.dir.glob("before-*"))
     monkeypatch.setattr(succession, "nameable", lambda url: False)          # an older hub, or plain http
     moved = world.serve(lambda url: create_app(store=world.store, session_id="s_test", host_name="alice", public_url=url))
-    link, members = f"{moved}/#{world.invite}", len(world.store.participants())
-    with pytest.raises(HubError) as refused:
-        onboard.join_session(link, name="carol", start_daemon=False)
-    kept = world.profile.dir / "profile.json"
-    assert f"move {kept} away and join again" in str(refused.value) and len(world.store.participants()) == members
-    kept.rename(kept.with_name("profile.kept"))
-    assert onboard.join_session(link, name="carol", start_daemon=False)[0].name == "carol"
+    link = f"{moved}/#{world.invite}"
+    with pytest.raises(HubError, match="If that participant is you.*`collab kick bob`"):
+        onboard.join_session(link, name="bob", start_daemon=False)
+    assert SessionProfile.load("s_test").token == profile.token and not list(profile.dir.glob("before-*")), "refused changes nothing"
+    third, _, status = onboard.join_session(link, name="carol", start_daemon=False)
+    assert third.name == "carol" and "collab kick bob-two" in status["kept_beside"]
+
+
+@pytest.mark.parametrize("same", [True, False], ids=["the same place", "another address"])
+def test_the_listener_of_the_membership_before_is_stopped(world, monkeypatch, same):
+    """It has the token before in memory, and would have written that profile back."""
+    from collab.client import daemon
+    stopped = []
+    monkeypatch.setattr(daemon, "stop", lambda profile: stopped.append(profile.token) or True)
+    if not same:
+        monkeypatch.setattr(succession, "nameable", lambda url: False)
+    _, _, status = onboard.join_session(f"{world.hub}/#{world.invite}", name="carol", start_daemon=False)
+    assert stopped == ["bob-token"] and ("its listener was stopped" in status.get("kept_beside", "")) is not same
 
 
 def test_a_hub_on_this_machine_that_came_back_on_another_port_is_the_same_place(world, monkeypatch):

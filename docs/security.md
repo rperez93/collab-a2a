@@ -539,9 +539,10 @@ keep that from becoming «a teammate can run a command on my computer»:
   nothing. It works for `https://` addresses, and with hosts that sign one; with
   any other you join under another name, or the host's human frees yours.
   A hub that names a session you already have, from an address that is neither
-  on record nor signed for, is not joined at all: its answer would be saved over
-  your membership, or over the session you host. If the session did move there,
-  the refusal names the file to move away before you join again.
+  on record nor signed for, may be yours, moved, or a stranger's. You join it as
+  a newcomer, and your saved membership is kept beside the new one, in a folder
+  that the join names with the way back. A hub that names a session you HOST is
+  not joined at all.
 - **What that check cannot do.** A host is asked who it is and is believed: the
   session's id is not a secret, so in a session that never changed hosts a
   program at your saved address that claims it gets your token. And a hub that
