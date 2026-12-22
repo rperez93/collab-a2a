@@ -55,6 +55,7 @@ from __future__ import annotations
 
 import sqlite3
 import time
+from pathlib import Path
 from typing import Any
 
 ACTIVE, FROZEN, RELINQUISHED, STANDBY = "active", "frozen", "relinquished", "standby"
@@ -242,7 +243,48 @@ def adopt(db: sqlite3.Connection, term: int, now: float | None = None) -> dict[s
                  (ACTIVE, int(term), time.time() if now is None else now))
 
 
-__all__ = ["ACTIVE", "FROZEN", "RELINQUISHED", "STANDBY", "REFUSAL", "SCHEMA", "WrongState",
+#: What a copy is called while it is being received (H6.2). The name is part
+#: of the rule: only a file still under it can be made a standby, so the step
+#: below can never be pointed at a file a hub is serving.
+RECEIVING = ".receiving"
+
+
+def receive(db: sqlite3.Connection, live: Path | str | None,
+            now: float | None = None) -> dict[str, Any]:
+    """A copy just received → `standby`, BEFORE it has its final name (H6.2).
+
+    A snapshot of a host's file arrives saying what the host's said: `active`.
+    Renamed into place like that, it would be a second file that believes it
+    holds the session. So the receiver marks it while it is still called
+    `…​.receiving`, and renames it only afterwards; a half-received copy, or
+    one that was never marked, is never the replica.
+
+    Two refusals, each for its own reason: the NAME says what the file is for,
+    and `samefile` catches a link to the file this machine serves – marking
+    THAT a standby would freeze a live session with one write. A copy of a
+    `relinquished` file is refused too: that state is final, and such a file
+    is no longer the session. The term stays as it came; `adopt` requires a
+    later one.
+
+    Takes a plain connection, not a `Store`: opening a received copy as a
+    store would run the store's start-up writes against a file that still
+    says `active`.
+    """
+    listed = db.execute("PRAGMA database_list").fetchone()
+    here = Path(listed[2]) if listed is not None and listed[2] else None
+    if here is None or not here.name.endswith(RECEIVING):
+        raise WrongState("not_a_received_copy",
+                         "only a file still being received becomes a standby")
+    if live is not None and Path(live).exists() and here.exists() and here.samefile(live):
+        raise WrongState("live_file", "this is the hub's own session file")
+    install(db)                                 # a copy from before the fence gets it first
+    return _move(db, (ACTIVE, FROZEN), "not_receivable",
+                 "UPDATE authority SET state=?, grant_term=NULL, grant_target='', reason='',"
+                 " changed_at=?", (STANDBY, time.time() if now is None else now))
+
+
+__all__ = ["ACTIVE", "FROZEN", "RECEIVING", "RELINQUISHED", "STANDBY", "REFUSAL", "SCHEMA",
+           "WrongState", "receive",
            "adopt", "fence", "freeze", "install", "read", "refusal_passes", "refused", "relinquish",
            "tables",
            "thaw", "unfenced", "writable"]

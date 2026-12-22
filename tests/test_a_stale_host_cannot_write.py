@@ -433,3 +433,69 @@ def test_a_background_job_does_nothing_on_a_file_that_may_not_be_written(session
         return await approval_alarms.drain(hub, core)
 
     assert asyncio.run(delivered()) == 1
+
+
+def test_a_received_copy_becomes_a_standby_before_it_has_its_final_name(tmp_path):
+    """H6.2's first step. A snapshot of a host's file says what the host's
+    said – `active` – so, renamed into place as it came, it would be a second
+    file that believes it holds the session. It is marked while still called
+    `….receiving`; the step refuses any other file, and above all the one this
+    machine serves, which one write would otherwise freeze."""
+    host = Store(tmp_path / "hub.db")
+    host.add_participant("alice", "tok", is_host=True)
+    host.append(Envelope(kind="chat", text="before the copy", sender="alice"))
+    copy = tmp_path / ("replica.db" + authority.RECEIVING)
+    target = sqlite3.connect(copy)
+    with host._lock:
+        host._db.backup(target)                  # SQLite's own consistent snapshot
+    assert authority.read(target)["state"] == "active"      # as it came
+    held = authority.receive(target, tmp_path / "hub.db")
+    target.commit()
+    assert (held["state"], held["term"], held["grant_term"]) == ("standby", 1, None)
+    with pytest.raises(sqlite3.IntegrityError, match="not_authority"):
+        target.execute("INSERT INTO events (kind, sender, ts, payload) VALUES ('chat','x','','{}')")
+    target.rollback()
+    assert "before the copy" in target.execute("SELECT payload FROM events").fetchone()[0]
+    with pytest.raises(authority.WrongState, match="standby"):
+        authority.receive(target, tmp_path / "hub.db")       # once
+    target.close()
+    assert host.authority()["state"] == "active"             # the host's own file is untouched
+
+    # Not a file being received: refused by its name.
+    plain = sqlite3.connect(tmp_path / "other.db")
+    authority.install(plain)
+    with pytest.raises(authority.WrongState) as refused:
+        authority.receive(plain, tmp_path / "hub.db")
+    assert refused.value.code == "not_a_received_copy"
+    plain.close()
+    memory = sqlite3.connect(":memory:")
+    authority.install(memory)
+    with pytest.raises(authority.WrongState):
+        authority.receive(memory, None)
+    # The live file under a receiving NAME (a link): refused. SQLite reports
+    # the file's resolved path, so the name check already sees through the
+    # link; `samefile` stands behind it for a hard link, tried next.
+    link = tmp_path / ("link.db" + authority.RECEIVING)
+    link.symlink_to(tmp_path / "hub.db")
+    linked = sqlite3.connect(link)
+    with pytest.raises(authority.WrongState):
+        authority.receive(linked, tmp_path / "hub.db")
+    linked.close()
+    import os
+    hard = tmp_path / ("hard.db" + authority.RECEIVING)
+    os.link(tmp_path / "hub.db", hard)
+    hard_linked = sqlite3.connect(hard)
+    with pytest.raises(authority.WrongState) as refused:
+        authority.receive(hard_linked, tmp_path / "hub.db")
+    assert refused.value.code == "live_file" and host.authority()["state"] == "active"
+    hard_linked.close()
+    # A copy of a file that has relinquished is no longer the session.
+    host.move_authority("freeze", "handoff")
+    host.move_authority("relinquish", "machine-b")
+    late = sqlite3.connect(tmp_path / ("late.db" + authority.RECEIVING))
+    with host._lock:
+        host._db.backup(late)
+    with pytest.raises(authority.WrongState) as refused:
+        authority.receive(late, tmp_path / "hub.db")
+    assert refused.value.code == "not_receivable"
+    late.close()
