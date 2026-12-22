@@ -18,7 +18,7 @@ from typing import Any
 from urllib.parse import urlparse, urlunparse
 
 from .. import owner as ownership
-from ..config import SessionProfile, resolve_name, repo_for_home
+from ..config import SessionProfile, check_session_id, resolve_name, repo_for_home
 from ..protocol import DEFAULT_ROOM
 from . import context as ctx
 from . import exclusive
@@ -155,6 +155,15 @@ def _place(url: str) -> tuple[str, str, int, str] | None:
     return scheme, host, port, path
 
 
+def _recorded(profile: SessionProfile) -> list[str]:
+    """The addresses this profile has on record for its session's hub: its own, which a join rewrites to the hub's
+    local route, the one the person first joined by, and the hub's own in an authenticated answer."""
+    from .. import routes
+    known = routes.load(profile)
+    return [one for one in (profile.url, *(known.get(key) for key in (
+        "original_user_url", "public_url", "local_url", "secure_local_url"))) if one]
+
+
 def _resume_token(base: str, session_id: str, name: str) -> str:
     """This state's own token under `name`, if `base`, the address it is about to be sent to, is one that profile has
     ON RECORD for its session's hub; else "".
@@ -162,11 +171,7 @@ def _resume_token(base: str, session_id: str, name: str) -> str:
     The hub hands an offline participant's row back only to whoever proves to be them; the token a previous join
     saved here is that proof, and it is that member's whole credential. It went to ANY address whose link named the
     session: `https://stranger/?collab_session=ID#CODE`, with an id that the public agent card shows. So what a link
-    says (`session_id`, "" for nothing) can only keep the token here, and never sends it.
-
-    On record: the address in the profile, which a join rewrites to the hub's local route, and those in its route
-    record – the one the person first joined by, and the hub's own in an authenticated answer."""
-    from .. import routes
+    says (`session_id`, "" for nothing) can only keep the token here, and never sends it."""
     from ..config import session_dir
     here = _place(base)
     if here is None:
@@ -180,11 +185,49 @@ def _resume_token(base: str, session_id: str, name: str) -> str:
         if (profile is None or not profile.token or profile.name != name or profile.is_host
                 or session_id not in ("", profile.session_id)):
             continue
-        known = routes.load(profile)
-        if any(_place(address) == here for address in (profile.url, *(known.get(key) for key in (
-                "original_user_url", "public_url", "local_url", "secure_local_url")))):
+        if any(_place(address) == here for address in _recorded(profile)):
             return profile.token
     return ""
+
+
+def _keep_what_is_saved(base: str, session: str, undone: str = "joined") -> None:
+    """Refuse a join whose answer would be saved over another place's membership.
+
+    A profile's folder is its session's id, which the public agent card shows. A stranger's hub that let somebody in
+    and answered with it had its own token written over the member's, or over the HOST's, and so locked them out of
+    their own session. A place is the session's own if this profile has it on record, or if it is this machine's hub
+    by the private registry; one that moved needs a person's hand, once."""
+    from .. import routes
+    from ..config import session_dir
+    profile = SessionProfile.load_from(session_dir(session))
+    if profile is None or not profile.token:
+        return
+    here = _place(base)
+    if not profile.is_host and here is not None and here in {
+            _place(one) for one in (*_recorded(profile), routes.trusted_local(session)) if one}:
+        return
+    kept = profile.dir / "profile.json"
+    raise HubError(
+        f"nothing was {undone}: this address says it serves {session}, a session you "
+        + ("host from here, and nobody joins over that. What is saved here stays as it was" if profile.is_host else
+           "joined before at another address, and nothing proves that it is the same one. What is saved here stays as it "
+           f"was. If the session did move here, move {kept} away and join again; if your old name is refused then, "
+           f"ask the host to run `collab kick {shlex.quote(profile.name)}` first, or join under another name"))
+
+
+def _named_session(client: HubClient, base: str) -> str:
+    """The session this address says it serves, asked before a join only where something saved could be lost; "" for
+    none, and at a place already on record. Its word is not believed: the join's answer is looked at again."""
+    from ..config import session_dir
+    saved = [p for path in session_dir("probe").parent.glob("*/profile.json") if (p := SessionProfile.load_from(path.parent))]
+    here = _place(base)
+    if not saved or here is not None and any(_place(one) == here for p in saved for one in _recorded(p)):
+        return ""
+    try:
+        said = client.health()
+        return check_session_id(said.get("session_id") if isinstance(said, dict) else None)
+    except (HubError, ValueError):
+        return ""
 
 
 def receive_connection_goal(profile, result):
@@ -230,6 +273,8 @@ def join_session(
     resume = _resume_token(base, (hinted or {}).get("session_id", ""), wanted)
     try:
         with HubClient(base) as client:
+            if not resume and (named := _named_session(client, base)):
+                _keep_what_is_saved(base, named)
             result = client.join(invite, wanted, hello, resume_token=resume)
     except HubError as exc:
         # The commonest way here is one's own name: a tunnel that came back under
@@ -241,6 +286,10 @@ def join_session(
                        "again, or join under another name") from exc
     if hinted and result.get("session_id") != hinted["session_id"]:
         raise HubError("the join response belongs to a different session")
+    try:
+        _keep_what_is_saved(base, check_session_id(result.get("session_id")), "saved")
+    except ValueError as exc:
+        raise HubError(f"{exc}; nothing was saved") from exc
 
     profile = SessionProfile(
         session_id=result["session_id"],

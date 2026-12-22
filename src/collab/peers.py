@@ -287,7 +287,8 @@ def _record_path(session_id: str, pid: int | None = None) -> Path:
     in different checkouts is the common case — so keying on the session alone
     made each overwrite the other.
     """
-    return peers_dir() / f"{session_id}-{pid or os.getpid()}.json"
+    from .config import check_session_id
+    return peers_dir() / f"{check_session_id(session_id)}-{pid or os.getpid()}.json"
 
 
 def announce(*, session_id: str, name: str, role: str, url: str, repo: str,
@@ -343,7 +344,8 @@ def withdraw(session_id: str, pid: int | None = None) -> None:
         except OSError:
             pass
         return
-    for child in peers_dir().glob(f"{session_id}-*.json"):
+    from .config import check_session_id
+    for child in peers_dir().glob(f"{check_session_id(session_id)}-*.json"):
         peer = load(child)
         if peer is None or not peer.alive or peer.pid == os.getpid():
             try:

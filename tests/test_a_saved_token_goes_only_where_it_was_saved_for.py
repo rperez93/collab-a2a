@@ -69,7 +69,7 @@ def test_a_strangers_link_that_names_our_session_is_not_sent_our_token(tmp_path,
            public_url="https://where-it-is.example")
     with pytest.raises(HubError):
         onboard.join_session(link.format(base), name="ann", start_daemon=False)
-    assert [path for path, _ in seen if path.endswith("/join")], "the join itself still goes, as a newcomer's"
+    assert not [path for path, _ in seen if path.endswith("/join")], "nor is it joined as a newcomer: see test_a_join_..."
     assert not [path for path, sent in seen if SECRET.encode() in sent]
 
 
