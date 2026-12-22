@@ -135,7 +135,7 @@ def _run(pane, tmp_path, how: str, name: str) -> str:
 
 
 @pytest.mark.parametrize("how", ["foreground", "background"])
-def test_a_start_typed_at_a_bare_shell_arms_nothing_and_says_why_once(pane, profile, tmp_path, how):
+def test_a_start_typed_at_a_bare_shell_arms_nothing_and_says_why(pane, profile, tmp_path, how):
     """The reviewer's case: the agent exited, the pane is back at its shell,
     and `collab start` is typed there. It used to arm the wake on `sh` (in the
     background) or on python (in front); now it arms nothing and says why."""
@@ -144,7 +144,9 @@ def test_a_start_typed_at_a_bare_shell_arms_nothing_and_says_why_once(pane, prof
     said = _run(pane, tmp_path, how, "first")
     assert "NOT re-armed" in said and "agent CLI" in said and "sh" in said, said
     assert _armed(profile) == before, "the wake moved onto something that is not an agent"
-    assert _run(pane, tmp_path, how, "second") == "", "the same refusal was said twice"
+    # Said again at the next start (r4 B3). It was said once a profile, and an
+    # agent that started there later was told nothing, and got no goals.
+    assert _run(pane, tmp_path, how, "second") == said
 
 
 def test_an_agent_in_the_pane_rearms_on_itself(pane, profile, tmp_path):
@@ -287,3 +289,48 @@ def test_an_agent_that_is_the_panes_own_process_is_rearmed_though_it_shows_as_it
 ])
 def test_only_a_named_agent_cli_counts(comm, argv, name):
     assert thread_binding._agent_name(comm, argv) == name
+
+
+# -- a /proc that does not show everything (r4 B3) --------------------------------
+
+SHELL, AGENT_PID, TOOL, ME = 100, 200, 300, 400
+TREE = {ME: (TOOL, "python3", ["python3"]), TOOL: (AGENT_PID, "sh", ["sh"]),
+        AGENT_PID: (SHELL, "claude", ["claude"]), SHELL: (50, "bash", ["bash"]),
+        50: (1, "tmux: server", ["tmux"])}
+
+
+@pytest.mark.parametrize("hidden, exists, verdict", [
+    ([], True, "agent"),
+    ([TOOL], True, "unseen"),              # another user's process on the way
+    ([TOOL], False, "not_inside"),         # it has gone: we belong to nobody in the pane
+    ([AGENT_PID], True, "unseen"),
+    ([SHELL], True, "unseen"),             # the pane's own process, past an agent
+    (list(TREE), True, "unseen"),          # no /proc at all
+], ids=["all shown", "one hidden", "one gone", "the agent hidden", "the pane hidden", "none shown"])
+def test_a_process_that_is_hidden_is_not_called_a_stranger(monkeypatch, hidden, exists, verdict):
+    monkeypatch.setattr(thread_binding, "_process", lambda pid: None if pid in hidden else TREE.get(pid))
+    monkeypatch.setattr(thread_binding, "_running", lambda pid: exists)
+    assert thread_binding._agent_above(SHELL, ME)[0] == verdict
+
+
+@pytest.mark.parametrize("pane, shown, verdict", [
+    (999, True, "not_inside"),             # a pane we can see, and are not in
+    (999, False, "unseen"),                # a sandbox of its own: the pane is not in its /proc
+    (TOOL, True, "no_agent"),              # the agent is ABOVE the pane, so not in it
+])
+def test_not_inside_is_said_only_of_a_pane_that_can_be_seen(monkeypatch, pane, shown, verdict):
+    tree = {**TREE, **({999: (1, "bash", ["bash"])} if shown else {})}
+    monkeypatch.setattr(thread_binding, "_process", tree.get)
+    assert thread_binding._agent_above(pane, ME)[0] == verdict
+
+
+def test_what_could_not_be_read_is_said_as_that_and_arms_nothing(pane, profile, monkeypatch):
+    """«Not running inside that pane» was said by an agent that was, and «has
+    exited» of a process that may only be hidden."""
+    _arm(profile, pane, _dead_pid(), "claude")
+    before = _armed(profile)
+    monkeypatch.setattr(thread_binding, "_process", lambda pid: None)
+    said = thread_binding.rearm_if_replaced(profile, pane=pane.id, runner=pane.runner)
+    assert "cannot be read" in said and "NOT re-armed" in said and "collab wake set" in said, said
+    assert "not running inside" not in said and "has exited" not in said, said
+    assert _armed(profile) == before

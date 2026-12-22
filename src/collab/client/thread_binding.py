@@ -30,7 +30,6 @@ says what they can do.
 """
 from __future__ import annotations
 
-import contextlib
 import functools
 import json
 import os
@@ -281,67 +280,62 @@ def _agent_above(pane_pid: int, start: int | None = None) -> tuple[str, int, str
     """Walk from this process up to the pane's: the nearest agent CLI on the
     way, as (verdict, pid, name tmux shows for it, names passed).
 
-    verdict is "agent", "not_inside" (the walk never reached the pane's
-    process: a stranger) or "no_agent" (it did, through nothing but shells,
-    interpreters and the like – `collab start` typed at a bare shell).
+    verdict is "agent"; "no_agent" (the walk reached the pane's process through
+    nothing but shells, interpreters and the like – `collab start` typed at a
+    bare shell); "not_inside" (it ended without meeting the pane: a stranger);
+    or "unseen" (it could not be made, so none of the three is known).
     """
     here = os.getpid() if start is None else start
     passed: list[str] = []
+    found: tuple[int, str] | None = None
     for _ in range(_WALK_LIMIT):
         seen = _process(here)
         if seen is None:
-            return "not_inside", 0, "", passed
+            return "unseen" if _running(here) else _outside(pane_pid), 0, "", passed
         parent, comm, argv = seen
-        if _agent_name(comm, argv):
-            # `comm` is returned, and the caller requires BOTH that it equals
-            # what tmux shows in front and that what tmux shows is itself an
-            # agent's name. Neither check alone is enough, and they are not the
-            # same field: tmux (3.4, Linux) shows basename(argv[0]) of the
-            # pane's foreground process-group leader, not comm. Taking argv[0]
-            # here was the second fault in this function: a shebang script
-            # named `claude` has comm «claude» and argv[0] «bash», so it was
-            # recognised as the agent and then matched against a pane showing
-            # «bash» – and the pane's own interactive shell was armed.
-            shown = comm
-            # Nearest first, but never past the pane: an agent ABOVE the
-            # pane's process (the terminal's own launcher) is not in it.
-            return ("agent", here, shown, passed) if _reaches(here, pane_pid) \
-                else ("not_inside", 0, "", passed)
-        passed.append(comm)
+        if found is None:
+            if _agent_name(comm, argv):
+                # `comm` is returned, and the caller requires BOTH that it equals
+                # what tmux shows in front and that what tmux shows is itself an
+                # agent's name. Neither check alone is enough, and they are not the
+                # same field: tmux (3.4, Linux) shows basename(argv[0]) of the
+                # pane's foreground process-group leader, not comm. Taking argv[0]
+                # here was the second fault in this function: a shebang script
+                # named `claude` has comm «claude» and argv[0] «bash», so it was
+                # recognised as the agent and then matched against a pane showing
+                # «bash» – and the pane's own interactive shell was armed.
+                #
+                # Nearest first, but never past the pane: the walk goes on, and an
+                # agent ABOVE the pane's process (the terminal's own launcher) is
+                # not in it.
+                found = here, comm
+            else:
+                passed.append(comm)
         if here == pane_pid:
-            return "no_agent", 0, "", passed
+            return ("agent", *found, passed) if found else ("no_agent", 0, "", passed)
         if parent <= 1:
-            return "not_inside", 0, "", passed
+            return _outside(pane_pid), 0, "", passed
         here = parent
-    return "not_inside", 0, "", passed
+    return _outside(pane_pid), 0, "", passed
 
 
-def _reaches(pid: int, pane_pid: int) -> bool:
-    """Is `pane_pid` `pid` itself or one of its ancestors?"""
-    for _ in range(_WALK_LIMIT):
-        if pid == pane_pid:
-            return True
-        seen = _process(pid)
-        if seen is None or seen[0] <= 1:
-            return False
-        pid = seen[0]
-    return False
-
-
-def _said_once(profile: Any, why: str) -> str:
-    """`why`, unless the last refusal said exactly this: one start after
-    another in the same wrong place is told once, not at every start."""
-    mark = Path(profile.dir) / "rearm-refused.txt"
+def _running(pid: int) -> bool:
+    """Is there such a process, whether or not /proc shows it to us?"""
     try:
-        if mark.read_text(encoding="utf-8") == why:
-            return ""
-    except OSError:
-        pass
-    try:
-        mark.write_text(why, encoding="utf-8")
-    except OSError:
-        pass
-    return why
+        os.kill(pid, 0)
+    except PermissionError:
+        return True                         # somebody else's, and there
+    except (OSError, OverflowError):
+        return False
+    return True
+
+
+def _outside(pane_pid: int) -> str:
+    """The walk ended and did not meet the pane. That says «not in it» only
+    where the pane's process can be seen from here: tmux has just named it, so
+    one that cannot be is in another namespace (a sandboxed tool shell) or
+    behind a restricted /proc, and where this runs is not known."""
+    return "not_inside" if _process(pane_pid) is not None else "unseen"
 
 
 def rearm_if_replaced(profile: Any, *, pane: str | None = None, runner=None,
@@ -362,8 +356,11 @@ def rearm_if_replaced(profile: Any, *, pane: str | None = None, runner=None,
     armed on an agent that its own delivery check will find there. A
     `collab start` typed at a bare shell, in the foreground or in the
     background, meets only the shell and python: nothing is armed, and why is
-    said once. The binding moves to a NEW generation: a goal addressed to the
-    replaced agent stays refused. Returns the sentence to say, or "".
+    said – at EVERY start, each being somebody who may not have heard it: it
+    was said once a profile, and the next agent in that pane started, was told
+    nothing and got no goals (r4 B3). The binding moves to a NEW generation: a
+    goal addressed to the replaced agent stays refused. Returns the sentence
+    to say, or "".
     """
     from .. import wake
     from .daemon_files import DaemonPaths
@@ -390,14 +387,23 @@ def rearm_if_replaced(profile: Any, *, pane: str | None = None, runner=None,
     verdict, agent, shown, passed = _agent_above(int(pid), start)
     was = (f"the agent in pane {here} has exited (process {armed['pid']})" if gone else
            f"the wake in pane {here} is armed on {armed['command']}, which is not an agent")
+    if verdict == "unseen":
+        # NOT «not inside that pane» (r4 B3): said by an agent that was in it,
+        # behind a /proc that hides other people's processes, it sent whoever
+        # read it to look at the wrong thing.
+        # Nor «the agent has exited»: its process may only be hidden too.
+        return (f"the wake in pane {here} is armed on process {armed['pid']}, and the processes "
+                "between here and that pane cannot be read (a sandbox, or a /proc that is missing "
+                "or restricted): whether an agent is there is not known, so the wake was NOT "
+                "re-armed. `collab wake set --agent tmux` in that pane arms it")
     if verdict == "not_inside":
-        return _said_once(profile, f"{was}; this is not running inside that pane's "
-                                   "process, so the wake was left as it is")
+        return (f"{was}; this is not running inside that pane's process, so the wake was left "
+                "as it is")
     if verdict == "no_agent":
-        return _said_once(profile, f"{was}, and nothing between here and the pane is an agent CLI "
-                                   f"({' → '.join(reversed(passed))}): the wake was NOT re-armed. "
-                                   "Run `collab start` from the agent in that pane, or "
-                                   "`collab wake set --agent tmux` there")
+        return (f"{was}, and nothing between here and the pane is an agent CLI "
+                f"({' → '.join(reversed(passed))}): the wake was NOT re-armed. "
+                "Run `collab start` from the agent in that pane, or "
+                "`collab wake set --agent tmux` there")
     # TWO CASES, and the difference is what pins the agent.
     #
     # The agent IS the pane's process (`tmux respawn-pane … codex`, or a
@@ -417,9 +423,9 @@ def rearm_if_replaced(profile: Any, *, pane: str | None = None, runner=None,
     # agent's own, in both readings – the walk's and tmux's.
     direct = agent == int(pid)
     if not direct and shown != what:
-        return _said_once(profile, f"{was}; the agent here ({shown}, process {agent}) is not what "
-                                   f"the pane shows in front ({what}), so a wake armed on it would "
-                                   "be refused: the wake was NOT re-armed")
+        return (f"{was}; the agent here ({shown}, process {agent}) is not what "
+                f"the pane shows in front ({what}), so a wake armed on it would "
+                "be refused: the wake was NOT re-armed")
     if not direct and what not in AGENT_CLIS:
         # THE NAME DELIVERY WILL CHECK MUST ITSELF BE AN AGENT'S. The wake is
         # armed on the pane's process and the name in front of it, and from
@@ -428,18 +434,16 @@ def rearm_if_replaced(profile: Any, *, pane: str | None = None, runner=None,
         # script case: goals were typed into bash); a runtime's name (`node`)
         # is also a REPL or a server started there afterwards. `collab wake
         # set`, run by a person looking at the pane, can still arm those.
-        return _said_once(profile, f"{was}; what the pane shows in front ({what}) is a shell or a "
-                                   "runtime, not an agent CLI by name, so the wake was NOT "
-                                   "re-armed on it. `collab wake set --agent tmux` in that pane "
-                                   "arms it deliberately")
+        return (f"{was}; what the pane shows in front ({what}) is a shell or a "
+                "runtime, not an agent CLI by name, so the wake was NOT "
+                "re-armed on it. `collab wake set --agent tmux` in that pane "
+                "arms it deliberately")
     if int(pid) == armed["pid"] and what == armed["command"]:
         return ""
     command = wake.recipe("tmux").command(target=here, pid=str(pid), running=what,
                                           collab=str(config.command[0]))
     wake.write_config(root, wake.WakeConfig(**{**config.to_dict(), "command": command}))
     bound = bind_from_wake(profile)
-    with contextlib.suppress(OSError):
-        (Path(profile.dir) / "rearm-refused.txt").unlink()
     return (f"{was}: the wake now reaches {what} (process {pid}), thread generation "
             f"{bound['generation']}; goals addressed to the replaced one are refused")
 
