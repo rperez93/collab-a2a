@@ -61,6 +61,8 @@ class FollowUps:
         self._people: Mapping[str, Person] = {}
         self._pass = self._done = 0
         self._said: dict[tuple, str] = {}
+        #: Why each went to a person, and who could take it: for `with_a_person`.
+        self._why: dict[tuple, tuple[str, tuple[str, ...]]] = {}
 
     def take(self, found: Any, *, people: Mapping[str, Person], looked: frozenset[str]) -> None:
         """A pass that saw everything. `looked`: the threads it read, by subject."""
@@ -89,6 +91,16 @@ class FollowUps:
 
     def due(self) -> bool:
         return self._done != self._pass and bool(self._open())
+
+    @property
+    def passes(self) -> int:
+        """Whole passes taken in: a reader knows by it that there is news."""
+        return self._pass
+
+    def with_a_person(self) -> list[tuple[Finding, str, tuple[str, ...]]]:
+        """What stands and was put to a person: the finding, why, and who could take it, in the
+        scheduler's order. After a restart neither is known: that nobody answered is what is left."""
+        return [(f, *self._why.get(_key(f), ("no_answer", ()))) for f in self._standing() if HUMAN in self.taken.of(f)]
 
     def lines(self) -> list[str]:
         """What waits for the person at this machine, newest evidence first."""
@@ -127,7 +139,7 @@ class FollowUps:
             if step.do == ASK and not self.sender.can_send(now()):
                 continue                    # before it is remembered: the next pass asks
             if self.taken.take(finding, step.do, float(served)):
-                moved += self._do(finding, step, float(served))
+                moved += self._do(finding, step, float(served), self._able(finding, asked, float(served), step))
         return moved
 
     def _adopt(self, issues: list[dict[str, Any]]) -> None:
@@ -148,7 +160,7 @@ class FollowUps:
             step = next_step(finding, row, choice=self._choice(finding, candidates, now), **known)
         return step
 
-    def _do(self, finding: Finding, step: Step, now: float) -> list[str]:
+    def _do(self, finding: Finding, step: Step, now: float, able: tuple[str, ...] = ()) -> list[str]:
         if step.do == ASK:
             _, outcome = self.sender.submit("followup.sent", {
                 "subject": finding.subject, "subject_kind": finding.subject_kind, "condition": finding.condition,
@@ -164,6 +176,7 @@ class FollowUps:
         elif step.do == HUMAN:
             standing = {_key(f) for f in self._standing()}
             self._said = {**{k: v for k, v in self._said.items() if k in standing}, _key(finding): step.text}
+            self._why = {**{k: v for k, v in self._why.items() if k in standing}, _key(finding): (step.why, able)}
             logger.warning("%s", step.text)
             from ..orchestration_schema import new_op_id
             waited = now - min(self.taken.of(finding).values(), default=now)
@@ -172,6 +185,13 @@ class FollowUps:
         return []
 
     # -- who could take it -----------------------------------------------------------------
+
+    def _able(self, finding: Finding, asked: "_Once", now: float, step: Step) -> tuple[str, ...]:
+        """Of a goal put to a person: who could take it, if the scheduler was asked for it at all."""
+        if step.do != HUMAN or not asked.answered:
+            return ()
+        choice = self._choice(finding, asked(), now)
+        return tuple(row.id for row in choice.ranked if row.id != finding.about.holder)
 
     def _policy(self) -> Mapping[str, Any]:
         """The session's, or nothing: the ladder then keeps to its cautious defaults."""
@@ -211,6 +231,10 @@ class _Once:
 
     def __init__(self, ask: Callable[[], Any]) -> None:
         self._ask, self._asked, self._answer = ask, False, None
+
+    @property
+    def answered(self) -> bool:
+        return self._asked and self._answer is not None
 
     def __call__(self) -> Any:
         if not self._asked:

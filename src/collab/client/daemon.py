@@ -1712,7 +1712,9 @@ class Daemon:
         with contextlib.suppress(Exception):
             if self._review is not None:
                 out["review"] = self._review.figures(time.monotonic(), time.time(), self._review_sender.waiting)
-                if self._review.schedule.every and (lines := self._review_followups.lines()):
+                lines = [*self._review_turns.lines(),
+                         *(self._review_followups.lines() if self._review.schedule.every else ())]
+                if lines:
                     from .review_followup import LINES
                     out["review"] |= {"needs_person": lines[:LINES], "more": max(len(lines) - LINES, 0)}
         with contextlib.suppress(Exception):
@@ -4183,6 +4185,7 @@ class Daemon:
     #: And what tells the hub of it (`review_sender`), made with it.
     _review_sender: Any = None
     _review_followups: Any = None
+    _review_turns: Any = None
     #: Rounds of goal reads for it, at least this far apart. Each round is a client
     #: of its own, which asks the hub who it is first, and the hub answers that 60
     #: times a minute for one address: eight daemons on one machine reading at
@@ -4203,7 +4206,26 @@ class Daemon:
         self._review_sender = await asyncio.to_thread(ReviewSender, review.me, self.profile)
         from .review_followup import FollowUps
         self._review_followups = await asyncio.to_thread(FollowUps, self.profile, self._review_sender)
+        from .review_turns import ReviewTurns
+        self._review_turns = await asyncio.to_thread(functools.partial(
+            ReviewTurns, self.profile, self._review_followups, hub=self._hub_client))
         self._review = review
+
+    def _hub_client(self) -> Any:
+        from ..routes import options
+        from .hub_client import HubClient
+        return HubClient(self.profile.url, self.profile.token, session=getattr(self.profile, "session_id", ""),
+                         state_dir=getattr(self.profile, "dir", None), **options(self.profile))
+
+    #: Steps of a reasoning turn, at least this far apart; off, there are none.
+    REVIEW_TURNS_EVERY = 10.0
+
+    async def _review_turn(self) -> None:
+        from .hub_client import HubError
+        try:
+            await _on_its_own_thread(self._review_turns.round)
+        except (HubError, OSError, ValueError, sqlite3.Error) as exc:
+            logger.info("the reasoning turns wait (%s)", type(exc).__name__)
 
     def _beat_review(self) -> None:
         """On the beat: the setting as it is now, the records to read, the pass."""
@@ -4216,6 +4238,8 @@ class Daemon:
             # SAID AT ONCE. A daemon that stopped reviewing holds its subjects
             # for as long as its document says it does not.
             self._schedule_refresh("capabilities-review", self._publish_capabilities)
+        if self._review_turns.due():
+            self._schedule_refresh("review-turns", self._review_turn, interval=self.REVIEW_TURNS_EVERY)
         if not review.schedule.every:
             return                          # off: `_schedule_refresh` at 0 is every beat
         if self._http is not None and (review.list_due(now) or review.to_read(now)):
@@ -4692,6 +4716,11 @@ class Daemon:
             heartbeat.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await heartbeat
+            if (turns := self._review_turns) is not None:
+                # THE PROGRAM A TURN RUNS IS ENDED BY US, on the turn's own thread: a
+                # process that left at once would leave it running, and paid for.
+                turns.stop()
+                await asyncio.to_thread(turns.at_rest.wait, 3.0)
             service = getattr(self, "_conversation", None)
             if service is not None:
                 await service.stop()
