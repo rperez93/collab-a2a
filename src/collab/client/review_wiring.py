@@ -98,6 +98,8 @@ class ReviewWiring:
         #: The open goals as last read, and those something happened to since.
         self._goals: dict[str, dict[str, Any]] = {}
         self._moved: "OrderedDict[str, None]" = OrderedDict()
+        #: Those whose record is on its way: known to be behind until it is here.
+        self._reading: set[str] = set()
         self._listed_at: float | None = None        # monotonic
         self._threads: "OrderedDict[str, _Thread]" = OrderedDict()
         self._chars = 0
@@ -302,6 +304,7 @@ class ReviewWiring:
         news still. Blocking: a thread."""
         with self._lock:
             before, self._moved = self._moved, OrderedDict()
+            self._reading.update(before)
         try:
             answer = fetch()
             goals = {g["id"]: _kept(g) for g in answer["goals"]
@@ -309,10 +312,12 @@ class ReviewWiring:
         except BaseException:
             with self._lock:
                 self._moved = OrderedDict([*before.items(), *self._moved.items()])
+                self._reading.difference_update(before)
             raise
         self.note_clock({}, {"server_time": answer.get("served_at")}, wall())
         with self._lock:
             self._goals, self._listed_at = dict(list(goals.items())[:MAX_GOALS]), now()
+            self._reading.difference_update(before)
 
     def read(self, goal_ids: list[str], fetch: Callable[[str], dict[str, Any]], now: Callable[[], float],
              unreadable: tuple[type[BaseException], ...]) -> None:
@@ -322,6 +327,7 @@ class ReviewWiring:
         for goal_id in goal_ids:
             with self._lock:
                 self._moved.pop(goal_id, None)          # before: what comes meanwhile is news
+                self._reading.add(goal_id)
             self._reads.append(now())
             try:
                 record = fetch(goal_id)
@@ -330,8 +336,10 @@ class ReviewWiring:
             except BaseException:
                 with self._lock:
                     self._moved.setdefault(goal_id, None)
+                    self._reading.discard(goal_id)
                 raise
             with self._lock:
+                self._reading.discard(goal_id)
                 if record.get("state") in ("active", "reported"):
                     self._goals[goal_id] = _kept(record)
                 else:
@@ -373,9 +381,12 @@ class ReviewWiring:
             goals = list(self._goals.values())
             self.holders = {str(g.get("id")): holder for g in goals if (holder := self._holder(g))}
             # A GOAL OF OURS THAT MOVED AND HAS NOT BEEN READ SINCE: its report may
-            # be what we have not seen. One we know nothing of may be ours.
+            # be what we have not seen. One we know nothing of may be ours. BEING
+            # READ IS NOT READ: the marks are taken off as a read begins, and a
+            # pass on the same beat judged the old record – a holder that had just
+            # promised evidence was asked why it showed none (review R10C-4).
             if any(goal_id not in self._goals or self._concerns_us(self._goals[goal_id], mine, reviewers)
-                   for goal_id in self._moved):
+                   for goal_id in (*self._moved, *self._reading)):
                 complete = False
             if moved:
                 # OTHER PEOPLE TO WATCH OVER, or fewer to do it: a thread that

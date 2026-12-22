@@ -307,6 +307,36 @@ def test_what_happens_while_a_goal_is_read_is_news_still(tmp_path, how):
     assert found.incomplete, "raised from a record known to be behind"
 
 
+@pytest.mark.parametrize("fails", [False, True])
+@pytest.mark.parametrize("how", ["one goal", "the list"])
+def test_a_pass_during_the_read_does_not_judge_the_record_it_replaces(tmp_path, how, fails):
+    """The read and the pass begin on the same beat, so at each interval they
+    overlap. The holder had promised evidence, and was asked why it shows none."""
+    wiring, snapshot = _wiring(tmp_path, *TWO)
+    _list(wiring, _record("g_1"), at=59.0)
+    wiring.note(_op("checkpoint.promise", "g_1", "noted"))
+    during, promised = [], _record("g_1", promises=[
+        {"evidence_kind": "test", "due_at": 9000.0, "kept": False, "overdue": False}])
+
+    def fetch(goal="g_1"):
+        during.append(wiring.run(snapshot, live=True, now=60.0, wall=5000.0))
+        if fails:
+            raise OSError("no answer")
+        return promised if how == "one goal" else {"goals": [promised]}
+
+    try:
+        if how == "one goal":
+            wiring.read(["g_1"], fetch, lambda: 60.0, ())
+        else:
+            wiring.read_list(fetch, lambda: 60.0, lambda: 0.0)
+    except OSError:
+        assert fails
+    assert during[0].incomplete and not during[0].findings
+    assert wiring.reviewed_at is None and not wiring._reading
+    after = wiring.run(snapshot, live=True, now=61.0, wall=5000.0)
+    assert after.incomplete is fails and not after.findings
+
+
 def test_a_list_that_did_not_come_forgets_nothing_that_moved(tmp_path):
     wiring, _ = _wiring(tmp_path, *TWO)
     wiring.note(_op("goal.set", "g_1"))
