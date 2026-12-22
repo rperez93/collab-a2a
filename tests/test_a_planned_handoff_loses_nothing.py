@@ -32,7 +32,7 @@ from collab.client.daemon import Daemon
 from collab.client.exclusive import decode
 from collab.client.hub_client import HubClient, HubError
 from collab.config import SessionProfile
-from collab.server import authority, handoff
+from collab.server import authority, handoff, replica
 from collab.server.replica import ReplicaError
 from collab.server.session import HubConfig, stop_session
 from test_strong_approval_client import FakeHello, no_real_prompt  # noqa: F401  (fixture)
@@ -949,6 +949,65 @@ def test_a_file_only_the_host_has_is_not_offset_by_one_only_the_standby_has(worl
     assert world.store.authority()["state"] == "frozen", "it lacks a file that is there to be had"
     assert takeover.attempt(world.bob, CHOSEN) is True
     assert all((world.bob.dir / "files" / i).exists() for i in (first, second))
+
+
+def test_a_standby_of_the_host_before_can_be_the_new_hosts(world, monkeypatch):
+    """R9-8. Its file still named the old host's keys, and every round with the new one was refused."""
+    world.standby(serve=False)
+    old, new = succession.host_key(world.host_dir), succession.new_signing_key()
+    keys = standby.Keys(world.here)
+    sealing, theirs = json.loads(keys.path.read_text())["host"], replica.new_key()[1]
+    assert keys.hosts(sealing, old[1], proved=old[1]) == sealing
+    for said, signing, proved in ((theirs, new[1], ""), (theirs, new[1], old[1]), (theirs, old[1], old[1]),
+                                  (theirs, new[1], succession.new_signing_key()[1])):
+        with pytest.raises(ReplicaError) as refusal:
+            keys.hosts(said, signing, proved=proved)
+        assert refusal.value.code == "host_key_changed", "claimed, and not proved to this member"
+    assert keys.hosts(theirs, new[1], proved=new[1]) == theirs
+    assert keys.hosts(theirs, new[1]) == theirs, "and is the one known from then on"
+
+
+def test_nothing_of_an_ended_approval_reaches_the_new_host(world):
+    """Asked of the new host and of the bytes of its file: the command line and the folder that a member's
+    machine would have run something with, which its person never approved."""
+    secret = "ZQX-command-line-and-folder-ZQX"
+    world.standby()
+    core, now = world.app.state.approvals, int(time.time())
+    made = {}
+    with world.store._lock:
+        db = world.store._db
+        for name, state in (("waiting", "pending"), ("given", "approved")):
+            made[name] = f"ar_{name}"
+            db.execute("INSERT INTO approval_requests (id, session_id, requester_id, target_id, canonical, digest,"
+                       " subject, created_at, expires_at, state, receipt_hash, receipt_expires, kind)"
+                       " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,'remote-deliver')",
+                       (made[name], "s_test", world.ids["cal"], world.ids["alice"], secret.encode() * 40, "d" * 64,
+                        "remote", now, now + 3000, state, "h" * 64 if state == "approved" else None, now + 3000))
+        db.commit()
+    with world.client(world.cal) as hub:
+        reserved = {"request_id": "rq_1", "account": "a", "reason": "review.finding", "input_tokens": 100,
+                    "output_tokens": 10}
+        with world.store._lock:
+            world.store._db.execute("INSERT INTO turn_reservations VALUES (?,?,?,?,'reserved',?,?,NULL,NULL,?)", (
+                world.ids["cal"], reserved["request_id"], reserved["account"], reserved["reason"], 100, 10, time.time()))
+            world.store._db.commit()
+        hub.snapshot()
+    assert core is not None and world.run("alice", "handoff", "bob") == 0
+    _until(lambda: _try(lambda: world.ask("cal", "GET", "/health", base=world.new).status_code) == 200)
+    for name in made:
+        for step, body in (("challenge", {"credential_id": "x"}), ("approve", {})):
+            r = world.ask("alice", "POST", f"/approval/requests/{made[name]}/{step}", body, base=world.new)
+            assert r.status_code >= 400, (name, step, r.text)
+        assert secret not in world.ask("alice", "GET", f"/approval/requests/{made[name]}/review", base=world.new).text
+    for path in [p for p in world.bob.dir.rglob("*") if p.is_file()]:
+        assert secret.encode() not in path.read_bytes(), path
+    db = sqlite3.connect(world.bob.dir / "hub.db")
+    assert db.execute("SELECT state, used_input FROM turn_reservations").fetchone() == ("settled", None)
+    assert {r[0] for r in db.execute("SELECT state FROM approval_requests WHERE id LIKE 'ar_waiting' OR id='ar_given'")} \
+        <= {"declined"}
+    db.close()
+    budget = world.ask("cal", "GET", "/budget", base=world.new).json()
+    assert "rq_1" not in json.dumps(budget), "no open reservation of anybody's is left"
 
 
 def test_strangers_learn_nothing_of_who_was_handed_the_session(world, monkeypatch):

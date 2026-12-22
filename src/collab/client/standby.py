@@ -532,8 +532,14 @@ class Keys:
             doc.pop("host_signing", None)
             succession.write_private(self.path, doc)
 
-    def hosts(self, said: Any, signing: Any, signature: Any = "", session: str = "") -> str:
-        """The host's sealing key, once it is shown to be the known host's."""
+    def hosts(self, said: Any, signing: Any, signature: Any = "", session: str = "", *, proved: str = "") -> str:
+        """The host's sealing key, once it is shown to be the known host's.
+
+        `proved` is the signing key of the session's host as this MEMBER knows it
+        (`host_term`), which moves only along a chain of grants. A machine that
+        was the standby of the host before still had that one's keys here, and
+        refused the new host for good, with no command to clear it (review
+        R9-8). Another key under the same host is refused as before."""
         doc = self._read()
         known = (doc["host"], doc.get("host_signing")) if doc.get("host") else None
         if succession.key_bytes(said) is None or succession.key_bytes(signing) is None:
@@ -541,6 +547,8 @@ class Keys:
         if known and known[1] == signing and known[0] != said and succession.signed_by(
                 signing, "sealing", {"session": session, "key": said}, signature):
             known = None
+        if known and known[1] != signing and signing == proved:
+            known = None                        # the session has another host, and it proved that
         if known and known != (said, signing):
             raise ReplicaError("host_key_changed", "the host answers with another key than the one this "
                                                    "machine knows; compare the fingerprints with its owner")
@@ -641,8 +649,9 @@ def one_round(profile: Any, *, seconds: float = 600.0) -> Round:
     keys = Keys(directory)
     private, _ = keys.mine()
     status = _status(profile, seconds)
-    host = keys.hosts(status.get("host_key"), status.get("host_signing_key"),
-                      status.get("host_key_signature"), profile.session_id)
+    from . import host_term
+    host = keys.hosts(status.get("host_key"), status.get("host_signing_key"), status.get("host_key_signature"),
+                      profile.session_id, proved=host_term.known(profile.dir).key)
     source = HubSource(profile, deadline)
     done = Replica(directory, profile.session_id).round(
         source, private=private, host_public=host, live=Path(profile.dir) / "hub.db", deadline=deadline)
