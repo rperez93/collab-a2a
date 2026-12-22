@@ -195,6 +195,44 @@ def test_a_new_revision_starts_without_evidence(client, team):
     assert seen["evidence_at"] is None and seen["revision_at"] > seen["updated_at"] - 1
 
 
+def test_two_old_items_sent_in_turn_are_not_progress(client, team):
+    """Only the last ones sent were remembered, so a, b, a, b was an arrival
+    each time and a stalled goal seemed to move for ever (R7H-10)."""
+    goal = _goal(client, team)
+    seen = []
+    for item in ("a", "a", "b", "a", "b", "c", "a"):
+        _report(client, team, goal, (f"tr_{item}", "test"))
+        seen.append(_seen(client, team, goal)["evidence_seq"])
+    assert seen[0] == seen[1] < seen[2] == seen[3] == seen[4] < seen[5] == seen[6]
+    # The same id as another kind is another item, and an old one beside a new
+    # one does not hide it.
+    _report(client, team, goal, ("tr_a", "commit"), ("tr_a", "test"))
+    assert _seen(client, team, goal)["evidence_seq"] > seen[-1]
+
+
+def test_a_revision_remembers_a_bounded_number_of_items(tmp_path):
+    from collab.server import goals
+    from collab.server.store import Store
+    store = Store(tmp_path / "hub.db")
+    db = store._db
+
+    def pages():
+        db.commit()
+        return db.execute("PRAGMA page_count").fetchone()[0]
+    before = pages()
+    for n in range(goals.MAX_ITEMS_SHOWN + 50):
+        goals._arrived(db, "g_1", 1, [{"kind": "test", "id": f"{n:064d}"}], float(n))
+    assert db.execute("SELECT COUNT(*) FROM goal_evidence_shown").fetchone()[0] == goals.MAX_ITEMS_SHOWN
+    assert db.execute("SELECT at FROM goal_evidence_arrivals").fetchone()[0] == goals.MAX_ITEMS_SHOWN - 1, \
+        "past the bound an item is no arrival"
+    size = (pages() - before) * db.execute("PRAGMA page_size").fetchone()[0]
+    goals._arrived(db, "g_1", 2, [{"kind": "test", "id": "x"}], 1000.0)
+    assert db.execute("SELECT at FROM goal_evidence_arrivals WHERE revision=2").fetchone()[0] == 1000.0
+    store.close()
+    print(f"\n{size} bytes for a revision's items at their longest")
+    assert size < 60_000
+
+
 def test_evidence_costs_one_row_a_kind_however_often_it_is_reported(client, team):
     goal = _goal(client, team)
     for n in range(20):

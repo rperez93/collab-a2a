@@ -330,7 +330,7 @@ The rules:
 - Repeating the same promise is answered `already_promised` and writes no event. A new due time is a renewal; after 16 renewals the hub refuses another (`promise_renewals`), so the holder reports `blocked` instead.
 
 `GET /goals/{id}` lists the promises on the current revision. Each carries:
-- `kept`: evidence of the promised kind arrived after the promise was made, in the `evidence` of a `goal.progress` or a `goal.complete`. Evidence of another kind changes nothing, and neither does sending the same items again. A failed test run still keeps a `test` promise: the promise is that the evidence will exist;
+- `kept`: evidence of the promised kind arrived after the promise was made, in the `evidence` of a `goal.progress` or a `goal.complete`. Evidence of another kind changes nothing, and neither does an item this revision has already been shown; the hub remembers the first 256 of a revision, and later ones are not new evidence. A failed test run still keeps a `test` promise: the promise is that the evidence will exist;
 - `overdue`: the due time passed and the promise is not kept.
 
 The same answer gives the two times a stall is counted from:

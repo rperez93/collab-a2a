@@ -122,17 +122,22 @@ CREATE TABLE IF NOT EXISTS goal_promises (
     PRIMARY KEY (goal_id, revision, evidence_kind)
 );
 -- WHEN EVIDENCE OF EACH KIND LAST ARRIVED on a revision (R3.3): one row per
--- kind, so at most five a revision, however often its holder reports. `items`
--- is a digest of the ids that arrived, so that sending the same ones again is
--- not an arrival.
+-- kind, so at most five a revision, however often its holder reports.
 CREATE TABLE IF NOT EXISTS goal_evidence_arrivals (
     goal_id       TEXT NOT NULL,
     revision      INTEGER NOT NULL,
     evidence_kind TEXT NOT NULL,
-    items         TEXT NOT NULL,
     at            REAL NOT NULL,
     seq           INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (goal_id, revision, evidence_kind)
+) WITHOUT ROWID;
+-- WHICH items a revision has been shown, so that none arrives twice.
+CREATE TABLE IF NOT EXISTS goal_evidence_shown (
+    goal_id       TEXT NOT NULL,
+    revision      INTEGER NOT NULL,
+    evidence_kind TEXT NOT NULL,
+    evidence_id   TEXT NOT NULL,
+    PRIMARY KEY (goal_id, revision, evidence_kind, evidence_id)
 ) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS proposals (
     id           TEXT PRIMARY KEY,
@@ -292,18 +297,24 @@ def evidence_seq(db: sqlite3.Connection, goal_id: str) -> int | None:
 def _arrived(db, goal_id: str, revision: int, evidence: list[dict[str, Any]], now: float) -> None:
     """Note that a holder's report carried evidence, by kind.
 
-    The same items again are not an arrival: a holder that attaches one old
-    test run to every «working» would otherwise look as though it moved, which
-    is the fresh heartbeat in another field."""
-    kinds: dict[str, set[str]] = {}
-    for item in evidence:
-        kinds.setdefault(item["kind"], set()).add(item["id"])
-    for kind, ids in kinds.items():
-        items = hashlib.sha256("\0".join(sorted(ids)).encode()).hexdigest()
-        db.execute("INSERT INTO goal_evidence_arrivals (goal_id, revision, evidence_kind, items, at,"
-                   " seq) VALUES (?,?,?,?,?,?) ON CONFLICT(goal_id, revision, evidence_kind) DO UPDATE SET"
-                   " items=excluded.items, at=excluded.at, seq=excluded.seq WHERE items != excluded.items",
-                   (goal_id, revision, kind, items, now, last_seq(db)))
+    AN ITEM ARRIVES ONCE A REVISION. A holder that attaches one old test run to
+    every «working» would otherwise look as though it moved, which is the
+    fresh heartbeat in another field; and remembering only the last ones sent
+    let two old runs, sent in turn, do the same (review R7H-10)."""
+    shown = db.execute("SELECT COUNT(*) FROM goal_evidence_shown WHERE goal_id=? AND revision=?",
+                       (goal_id, revision)).fetchone()[0]
+    fresh = set()
+    for kind, item in dict.fromkeys((item["kind"], item["id"]) for item in evidence):
+        if shown >= MAX_ITEMS_SHOWN:
+            break
+        if db.execute("INSERT OR IGNORE INTO goal_evidence_shown (goal_id, revision, evidence_kind,"
+                      " evidence_id) VALUES (?,?,?,?)", (goal_id, revision, kind, item)).rowcount:
+            shown += 1
+            fresh.add(kind)
+    for kind in fresh:
+        db.execute("INSERT INTO goal_evidence_arrivals (goal_id, revision, evidence_kind, at, seq)"
+                   " VALUES (?,?,?,?,?) ON CONFLICT(goal_id, revision, evidence_kind) DO UPDATE SET"
+                   " at=excluded.at, seq=excluded.seq", (goal_id, revision, kind, now, last_seq(db)))
 
 
 def _assign(db, goal_id: str, assignee: str, revision: int, now: float) -> int:
@@ -322,6 +333,13 @@ def _assign(db, goal_id: str, assignee: str, revision: int, now: float) -> int:
 #: refused rather than an older one dropped: the first reports are the ones
 #: that say what was done before the hand-over.
 MAX_LATE_RESULTS_PER_GOAL = 64
+
+#: Evidence items one revision is remembered to have been shown. As many as the
+#: ordinary reports it may write events for (`report_budget`): past that, more
+#: items are a loop and no longer arrivals, so such a goal is seen to stall
+#: instead of seeming to move for ever. At their longest, 64 characters, they
+#: take 24 KB (test_a_revision_remembers_a_bounded_number_of_items).
+MAX_ITEMS_SHOWN = 256
 
 #: Stages a holder reports to say how work in flight ended after a cancel.
 RECONCILING = ("stopped", "finished_anyway", "uncertain")
