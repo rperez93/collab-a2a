@@ -318,6 +318,14 @@ class Deliveries:
                              (goal_id,)).fetchone()
             return dict(row) if row else None
 
+    def finished(self, goal_id: str, revision: int, reason: str) -> None:
+        """The work of `revision` is done: neither it nor an earlier one is
+        typed, or asked about. A later revision is new work, and is."""
+        with self._db() as db:
+            db.execute("UPDATE goals SET state='cancelled', reason=?, updated_at=? WHERE goal_id=?"
+                       f" AND revision<=? AND state IN {_WAITING}",
+                       (reason[:200], time.time(), goal_id, revision))
+
     def supersede(self, goal_id: str, revision: int) -> None:
         """Every undelivered revision below `revision` stops: never typed –
         nor retyped, if its delivery was uncertain (F10)."""
@@ -619,6 +627,11 @@ class Deliveries:
 #: daemon must still come up.
 CLEARED_PER_START = 1000
 
+#: Why a goal reported complete, or verified, is not typed after it.
+ALREADY_DONE = "already reported complete; not typed"
+#: The hub's answers to a completion report that stands.
+DONE = ("reported", "already_reported", "report_corrected")
+
 #: Why a goal given again to the thread that has it is not typed again, by the
 #: state it takes over: there, or perhaps there and its holder's to say.
 ALREADY_THERE = {"delivered": "this thread already has it",
@@ -803,6 +816,17 @@ def from_event(profile: Any, env: Any, outcome: Any = None) -> bool:
         if goal_id and box.path.exists() \
                 and str(body.get("issuer") or "") == str(getattr(profile, "participant_id", "")):
             box.let_go(goal_id, "released here before it was typed")
+        return False
+    if (kind == "goal.complete" and result.get("result") in DONE
+            and str(body.get("issuer") or "") == str(getattr(profile, "participant_id", ""))) \
+            or (kind == "goal.verify" and result.get("result") == "verified"):
+        # DONE WHILE IT WAITED (R7C-13): its holder read it with `collab goal
+        # show` – a paused session, a pane with no agent – did it and said so.
+        # Typed after that, it is an order to do it again.
+        goal_id = str((op.get("body") or {}).get("goal_id") or result.get("goal_id") or "")
+        revision = (op.get("body") or {}).get("revision")
+        if goal_id and type(revision) is int and box.path.exists():
+            box.finished(goal_id, revision, ALREADY_DONE)
         return False
     if kind not in ("goal.set", "goal.revise") or result.get("result") != "committed":
         return False
@@ -999,6 +1023,14 @@ def resolve_brief(profile: Any, row: dict[str, Any]) -> dict[str, Any] | None:
     if int(record.get("revision") or 0) != int(row["revision"]):
         box.move(row["goal_id"], row["revision"], frm="pending", to="cancelled",
                  reason="superseded by a later revision before it was typed")
+        return None
+    if record.get("state", "active") != "active":
+        # REPORTED COMPLETE, VERIFIED OR CANCELLED since (R7C-13): the revision
+        # and the holder were asked about here, and never whether there was
+        # still anything to do.
+        box.move(row["goal_id"], row["revision"], frm="pending", to="cancelled",
+                 reason=ALREADY_DONE if record["state"] in ("reported", "verified") else
+                 f"the hub has it as {str(record['state'])[:40]}; not typed")
         return None
     if not holds(record, str(getattr(profile, "participant_id", ""))):
         # THE HUB SAYS SOMEBODY ELSE HOLDS IT (F3): released here, given to
