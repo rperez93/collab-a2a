@@ -162,6 +162,20 @@ def test_a_verified_part_is_not_taken_back_and_other_words_under_its_key_are_a_n
     assert again["a"]["did"] == "made" and again["a"]["goal_id"] != a and goals.seen(a)["state"] == "verified"
 
 
+def test_with_a_verified_part_no_longer_named_one_revision_is_still_split_once(goals):
+    """That part stays at the revision it was cut from, and every further split of the new one was made: its holder and
+    whoever handled its request undid each other's parts, begun ones too (review R25-2)."""
+    whole = asked(goals)
+    a = goals.split(whole, part("a", to="ann"), part("b", to="ann"), who="cal")["a"]["goal_id"]
+    goals.done(a, "ann", "bob")
+    goals.revise(whole, 1, objective="ship more")
+    made = goals.split(whole, part("b"), part("c", to="ann"), revision=2, who="cal")
+    assert (made["b"]["did"], made["c"]["did"]) == ("kept", "made")
+    for who in ("bob", "cal"):
+        assert goals.split(whole, part("d"), part("e"), revision=2, want=409, who=who)["code"] == "already_split"
+    assert goals.seen(made["c"]["goal_id"])["state"] == "active"
+
+
 def test_the_whole_is_reported_when_no_part_is_open_and_then_verified_as_one(goals):
     whole = goals.set("bob")["goal_id"]
     parts = goals.split(whole, part("a", to="ann"), part("b", to="cal"))

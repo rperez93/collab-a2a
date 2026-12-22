@@ -170,7 +170,8 @@ def apply(db: sqlite3.Connection, op: dict[str, Any], row: sqlite3.Row, issuer_i
     before = {r["part"]: r for r in db.execute(
         "SELECT p.part, p.parent_revision, g.* FROM goal_parts p JOIN goals g ON g.goal_id=p.goal_id WHERE p.parent=?"
         " AND g.state!='cancelled' ORDER BY g.updated_at", (goal_id,))}
-    if before and all(int(r["parent_revision"]) == current for r in before.values()):
+    # ANY OF THEM, NOT ALL: a verified part that this revision no longer names stays at the one it was cut from.
+    if any(int(r["parent_revision"]) == current for r in before.values()):
         raise Refused(409, "already_split", f"{goal_id} is split at revision {current} already; it is split again when it has changed")
     had = db.execute("SELECT COUNT(*) FROM goal_parts WHERE parent=?", (goal_id,)).fetchone()[0]
 
