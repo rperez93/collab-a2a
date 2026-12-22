@@ -373,7 +373,9 @@ def test_a_step_opens_no_file():
 
 def test_a_reviewer_that_takes_over_repeats_no_question(client, session, monkeypatch, tmp_path):
     """The hub's own list drives it: what one reviewer asked, the next one waits on."""
+    import time
     from collab.server import policy
+    now_ = time.time()                  # the hub's clock: it says when the question was asked
     from test_a_stall_gets_one_follow_up import _h, _join, _op, _send
     session["store"].set_policy("shared", set_by="test")
     monkeypatch.setattr(policy, "INTAKE_REQUIRED_FOR_COMMITTED_GOALS", False)
@@ -391,12 +393,13 @@ def test_a_reviewer_that_takes_over_repeats_no_question(client, session, monkeyp
         rows = client.get("/ext/collab/v1/review", headers=_h(team[who]["token"])).json()["issues"]
         return next_step(finding, F.issue_of(finding, rows), me=ids[who], people=people, choice=FREE,
                          policy=POLICY, taken=Taken(tmp_path / who).of(finding), now=now)
-    ask = due("rev1", NOW)
+    ask = due("rev1", now_)
     assert (ask.do, ask.to) == ("ask", ids["bob"])
     sent = _send(client, team["rev1"], _op("followup.sent", {
         "subject": goal_id, "subject_kind": "goal", "condition": finding.condition,
         "evidence_revision": finding.evidence_revision, "question": ask.text}, target={"participant": ask.to}))
     assert sent.status_code == 200, sent.text
-    assert due("rev2", NOW).why == "not_ours"            # its handler is still here
+    assert due("rev2", now_).why == "not_ours"            # its handler is still here
     people[ids["rev1"]] = Person(removed=True)
-    assert due("rev2", NOW).why == "waiting"             # asked, on this evidence: not asked again
+    assert due("rev2", now_).why == "waiting"             # asked, on this evidence: not asked again
+    assert due("rev2", now_ + F.WAIT / 2).until <= now_ + F.WAIT + 60, "waited from the asking, not from the takeover"

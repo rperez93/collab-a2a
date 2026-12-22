@@ -136,6 +136,7 @@ CREATE TABLE IF NOT EXISTS review_issues (
     handler_id        TEXT NOT NULL,
     asked             INTEGER NOT NULL DEFAULT 0,
     at                REAL NOT NULL,
+    asked_at          REAL,
     PRIMARY KEY (audience, family, subject_kind, subject, condition)
 );
 CREATE INDEX IF NOT EXISTS review_issues_state ON review_issues(audience, state, at);
@@ -484,7 +485,8 @@ def listed(store, viewer_id: str,
                 "about": who if who in roster else None,
                 "reviewer": reviewer if counts(reviewer) else None, "condition": i["condition"],
                 "evidence_revision": i["evidence_revision"], "generation": i["generation"],
-                "state": "asked" if i["asked"] else "found", "handler": i["handler_id"], "at": i["at"]})
+                "state": "asked" if i["asked"] else "found", "handler": i["handler_id"], "at": i["at"],
+                "asked_at": _asked_at(i)})
     return {"assignments": [{"subject": r["subject"], "reviewer": r["reviewer_id"],
                              "coverage": r["coverage"], "generation": r["generation"], "at": r["at"],
                              "counts": counts(r["reviewer_id"])} for r in rows[:MAX_LISTED]],
@@ -496,6 +498,13 @@ def listed(store, viewer_id: str,
 def _family(kind: str) -> str:
     # A question is about a finding: they share an issue.
     return "recovery" if kind == "recovery.attempt" else "finding"
+
+
+def _asked_at(row: sqlite3.Row) -> float | None:
+    """When the question now standing was asked; None while it is only found, and
+    for one asked before this was kept – in a file that may not be written the
+    column itself can be missing (`authority.py`)."""
+    return row["asked_at"] if row["asked"] and "asked_at" in row.keys() else None
 
 
 def _asked_already(subject: str, condition: str, evidence: int) -> Exception:
@@ -564,9 +573,14 @@ def apply(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float
                                               "resolve some", retry_after=60)
         generation = (int(row["generation"]) if row is not None else 0) + 1
         asked = 1 if op["kind"] == "followup.sent" or was_asked else 0
+        # WHEN IT WAS ASKED, apart from `at`, which is when the issue was opened:
+        # whoever takes it over must know how long the question has waited. One
+        # that still stands from before keeps its own time.
+        asked_at = now if op["kind"] == "followup.sent" else _asked_at(row) if was_asked else None
         db.execute("INSERT INTO review_issues (audience, family, subject_kind, subject, condition,"
-                   " evidence_revision, generation, state, handler_id, asked, at)"
-                   " VALUES (?,?,?,?,?,?,?,'open',?,?,?)", (*key, evidence, generation, issuer_id, asked, now))
+                   " evidence_revision, generation, state, handler_id, asked, at, asked_at)"
+                   " VALUES (?,?,?,?,?,?,?,'open',?,?,?,?)",
+                   (*key, evidence, generation, issuer_id, asked, now, asked_at))
         return {"result": "asked" if op["kind"] == "followup.sent" else "recorded", "generation": generation,
                 "handler": issuer_id}
     if row["state"] != "open":
@@ -593,8 +607,8 @@ def apply(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float
         # the asker, versioned.
         generation += 1
         handler = issuer_id
-    db.execute("UPDATE review_issues SET asked=1, handler_id=?, generation=? WHERE " + _KEY,
-               (handler, generation, *key))
+    db.execute("UPDATE review_issues SET asked=1, asked_at=?, handler_id=?, generation=? WHERE " + _KEY,
+               (now, handler, generation, *key))
     return {"result": "asked", "generation": generation, "handler": handler}
 
 

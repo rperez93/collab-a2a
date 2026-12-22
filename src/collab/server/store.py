@@ -637,6 +637,8 @@ class Store:
         missing pieces are added and backfilled rather than the session being
         written off.
         """
+        if "asked_at" not in self._columns("review_issues"):
+            self._db.execute("ALTER TABLE review_issues ADD COLUMN asked_at REAL")
         columns = self._columns("task_prs")
         for field in ("reviewed_sha", "tested_sha", "head_sha", "reviewed_by", "tested_by", "head_observed_by"):
             if field not in columns:

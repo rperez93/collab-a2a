@@ -204,6 +204,8 @@ def test_a_reader_that_saw_none_of_the_events_learns_who_reviews_whom_and_what_i
     world.send("ann", "review.finding", key)
     (issue,) = world.get("ann", "/review")["issues"]
     assert (issue["state"], issue["handler"], issue["generation"]) == ("found", world.id("ann"), 1)
+    assert issue["asked_at"] is None
+    found_at, asking = issue["at"], time.time()
     world.send("cal", "followup.sent", {**key, "question": "what is blocking it?"},
                target={"participant": world.id("bob")})
     before = time.time()
@@ -215,9 +217,37 @@ def test_a_reader_that_saw_none_of_the_events_learns_who_reviews_whom_and_what_i
         (world.id("bob"), world.id("cal"), "local", True)
     assert (issue["subject"], issue["about"], issue["reviewer"], issue["state"], issue["handler"]) == \
         (goal, world.id("bob"), world.id("cal"), "asked", world.id("cal"))
-    assert {k: issue[k] for k in key} == key and issue["at"] <= seen["served_at"]
+    assert {k: issue[k] for k in key} == key and issue["at"] == found_at
+    assert asking <= issue["asked_at"] <= seen["served_at"], "how long the question has waited"
+    world.send("ann", "review.finding", key)
+    assert world.get("ann", "/review")["issues"][0]["asked_at"] == issue["asked_at"], "found again, not asked again"
     world.send("cal", "review.resolve", key)
     assert world.get("ann", "/review")["issues"] == [], "an ended one is not open"
+
+
+def test_a_question_outlives_being_set_aside_with_the_time_it_was_asked(world):
+    """And a file from before the time was kept answers without it, written or not."""
+    bob = world.id("bob")
+    _reviewing(world, "cal")
+    _assign(world, "cal", bob)
+    key = {"subject": bob, "condition": "x", "evidence_revision": 1}
+    world.send("cal", "followup.sent", {**key, "question": "?"}, target={"participant": bob})
+    (first,) = world.get("ann", "/review")["issues"]
+    with world.store._lock:
+        world.store._db.execute("UPDATE review_issues SET state='set_aside'")
+        world.store._db.commit()
+    world.send("cal", "review.finding", key)
+    (again,) = world.get("ann", "/review")["issues"]
+    assert (again["state"], again["asked_at"]) == ("asked", first["asked_at"]) and again["at"] > first["at"]
+    with world.store._lock:
+        world.store._db.execute("ALTER TABLE review_issues DROP COLUMN asked_at")
+        world.store._db.commit()
+    (older,) = world.get("ann", "/review")["issues"]
+    assert older["state"] == "asked" and older["asked_at"] is None
+    with world.store._lock:
+        world.store._migrate()
+        world.store._db.commit()
+    assert world.get("ann", "/review")["issues"][0]["asked_at"] is None
 
 
 def test_a_reviewer_that_stopped_is_listed_and_does_not_count(world):
