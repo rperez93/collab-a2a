@@ -35,7 +35,7 @@ import json
 import sqlite3
 import time
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any, Callable, Iterator
 
 #: The most of the objective and of each check put in the line that is typed.
 #: The schema bounds them at 2,000 and 300 characters; the line must also fit
@@ -644,7 +644,8 @@ STORE_UNREADABLE = "store_unreadable"
 ACCOUNT_FOR = 50
 
 
-def unaccounted(profile: Any, events: list[Any], known: set[tuple[str, int]]) -> list[dict[str, Any]]:
+def unaccounted(profile: Any, events: list[Any], known: set[tuple[str, int]], asked: set[str],
+                more: Callable[[], bool]) -> tuple[list[dict[str, Any]], bool]:
     """The goals given to this participant that never reached its thread, when
     the store that would say so cannot be read: (goal_id, revision) rows.
 
@@ -654,9 +655,14 @@ def unaccounted(profile: Any, events: list[Any], known: set[tuple[str, int]]) ->
     submitted or started is with its agent and is left alone. `known` rows are
     in a store that reads. Raises `HubError` when the hub does not answer –
     nothing is then known, and nothing said. Blocking: a thread.
+
+    AS FAR AS THERE IS TIME (R7C-12): `more()` is asked before each read, and
+    the second answer is whether every goal was looked at. Those that were are
+    in `asked`, for the next pass to leave out. Fifty reads of up to 15 s each
+    were one pass, which a stop waited out.
     """
     from ..routes import options
-    from .hub_client import AnswerTooLarge, HubClient, MalformedAnswer, OpRefused
+    from .hub_client import AnswerTooLarge, HubClient, HubError, MalformedAnswer, OpRefused
     me = str(getattr(profile, "participant_id", "") or "")
     ids: dict[str, None] = {}
     for env in reversed(events):
@@ -667,21 +673,29 @@ def unaccounted(profile: Any, events: list[Any], known: set[tuple[str, int]]) ->
         if op.get("kind") in ("goal.set", "goal.revise") and me and target.get("participant") == me \
                 and outcome.get("result") == "committed" and outcome.get("goal_id"):
             ids[str(outcome["goal_id"])] = None
-    out = []
+    out: list[dict[str, Any]] = []
     with HubClient(profile.url, profile.token, session=getattr(profile, "session_id", ""),
                    state_dir=getattr(profile, "dir", None), **options(profile)) as hub:
-        for goal_id in list(ids)[:ACCOUNT_FOR]:
+        for goal_id in [g for g in list(ids)[:ACCOUNT_FOR] if g not in asked]:
+            if not more():
+                return out, False
             try:
                 record = hub.goal(goal_id)
             except (OpRefused, AnswerTooLarge, MalformedAnswer):
+                asked.add(goal_id)
                 continue                    # not ours to read, or never readable
+            except HubError:
+                if out:
+                    return out, False       # what was learned before it is told
+                raise
+            asked.add(goal_id)
             revision = record.get("revision")
             if type(revision) is int and (goal_id, revision) not in known \
                     and record.get("state") == "active" and holds(record, me) \
                     and record.get("stage") in ("", "stored", None) \
                     and isinstance(record.get("intake"), dict):
                 out.append({"goal_id": goal_id, "revision": revision})
-    return out
+    return out, True
 
 
 def provably_corrupt(exc: BaseException, path: Path) -> bool:

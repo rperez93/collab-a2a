@@ -241,7 +241,7 @@ def test_a_goal_not_yet_noted_is_not_counted_among_the_lost(daemon, monkeypatch)
     pages = [[SimpleNamespace(seq=n, body={"op": {"kind": "goal.set"}}) for n in (3, 5, 8)], []]
     daemon._inbox = SimpleNamespace(after=lambda *a, **k: pages.pop(0))
     monkeypatch.setattr(goal_delivery, "unaccounted",
-                        lambda profile, events, known: seqs.extend(e.seq for e in events) or [])
+                        lambda profile, events, *a: seqs.extend(e.seq for e in events) or ([], True))
     daemon._goals_to_account = ("store_damaged", "x", 5)
 
     async def beat():
@@ -251,3 +251,71 @@ def test_a_goal_not_yet_noted_is_not_counted_among_the_lost(daemon, monkeypatch)
     import asyncio
     asyncio.run(beat())
     assert seqs == [3, 5] and daemon._goals_to_account is None
+
+
+def test_a_stop_does_not_wait_for_a_slow_hub_to_be_asked(world, monkeypatch):
+    """R7C-12: six goals and a hub that takes five seconds over each: the stop
+    returned after thirty, its pid file gone. Measured now: 0.0 s. What was
+    not asked by then is asked by the next daemon, and nobody is told twice."""
+    from collab.client.hub_client import HubClient
+    path = goal_delivery.Deliveries(world.profile.dir).path
+    goals, asked, real, stopped_at = [], [], HubClient.goal, []
+
+    def slow(self, goal_id):
+        asked.append(goal_id)
+        time.sleep(5)
+        return real(self, goal_id)
+
+    def meanwhile(daemon):
+        goals.extend(world.goal(f"goal {n}") for n in range(6))
+        until(lambda: all(_stage(world, g) == "stored" for g in goals), "the goals held")
+        time.sleep(d.OP_FORWARD_EVERY)          # past the feed's own second look at them
+        monkeypatch.setattr(HubClient, "goal", slow)
+        path.write_bytes(path.read_bytes()[:4096] + b"\xff" * 20000)
+        until(lambda: asked, "the hub asked", 30)
+        stopped_at.append(time.monotonic())
+
+    world.run(meanwhile, 90)
+    took = time.monotonic() - stopped_at[0]
+    print(f"stopped in {took:.3f} s, {len(asked)} asked")
+    assert took < 4 and len(asked) == 1
+    time.sleep(6)                               # the thread cut off with a real process
+    monkeypatch.setattr(HubClient, "goal", real)
+    world.run(lambda daemon: until(lambda: all(_said(world, g) for g in goals), "all told", 40))
+    assert [len(_said(world, g)) for g in goals] == [1] * 6
+
+
+def test_a_pass_goes_on_where_the_last_one_ended(profile, monkeypatch):
+    """Bounded in time, so it must not begin at the same goals again each time –
+    with a slow hub the last ones would never be asked about."""
+    from types import SimpleNamespace
+    from collab.client.hub_client import HubClient, HubError
+    from test_a_goal_arrives_once_without_approval import HELD_HERE
+    seen, down = [], set()
+
+    def goal(self, goal_id):
+        if goal_id in down:
+            raise HubError("no answer")
+        seen.append(goal_id)
+        return {"revision": 1, "state": "active", "stage": "stored", "intake": {"id": "in_1"}, **HELD_HERE}
+
+    monkeypatch.setattr(HubClient, "goal", goal)
+    events = [SimpleNamespace(seq=n, body={
+        "op": {"kind": "goal.set", "target": {"participant": "p_ann"}},
+        "outcome": {"result": "committed", "goal_id": f"g_{n}"}}) for n in range(5, 0, -1)]
+    asked, told = set(), []
+
+    def a_pass(reads):
+        left = iter([True] * reads)
+        rows, whole = goal_delivery.unaccounted(profile, events, set(), asked,
+                                                lambda: next(left, False))
+        told.extend(row["goal_id"] for row in rows)
+        return whole
+
+    assert a_pass(2) is False
+    down.add("g_4")
+    assert a_pass(9) is False and told == ["g_1", "g_2", "g_3"], "learned before the hub went"
+    with pytest.raises(HubError):
+        a_pass(9)
+    down.clear()
+    assert a_pass(9) is True and told == ["g_1", "g_2", "g_3", "g_4", "g_5"] == seen

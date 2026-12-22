@@ -22,7 +22,7 @@ import sys
 import threading
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 import httpx
 from httpx_sse import aconnect_sse
@@ -340,6 +340,29 @@ OP_FORWARD_EVERY = 15.0
 #: it again: not a reason to try the same goal event later.
 _THE_EVENTS_OWN = (sqlite3.IntegrityError, sqlite3.DataError, sqlite3.ProgrammingError,
                    sqlite3.NotSupportedError)
+
+
+async def _on_its_own_thread(work: Callable[[], Any]) -> Any:
+    """`asyncio.to_thread`, for work a stop must not wait for: a daemon thread,
+    cut off with the process. Only for what may be cut off anywhere."""
+    loop = asyncio.get_running_loop()
+    done = loop.create_future()
+
+    def settle(answer: Any, fault: BaseException | None) -> None:
+        if not done.done():
+            done.set_exception(fault) if fault is not None else done.set_result(answer)
+
+    def run() -> None:
+        answer, fault = None, None
+        try:
+            answer = work()
+        except Exception as exc:                              # noqa: BLE001
+            fault = exc
+        with contextlib.suppress(RuntimeError):               # the loop has closed
+            loop.call_soon_threadsafe(settle, answer, fault)
+
+    threading.Thread(target=run, daemon=True, name="goal-accounting").start()
+    return await done
 
 
 class _NotNow(Exception):
@@ -996,6 +1019,9 @@ class Daemon:
     STORE_SHUT_SAID_EVERY = 3600.0
     #: Between two tries at asking the hub, when it did not answer.
     ACCOUNT_AGAIN = 60.0
+    #: How long one pass begins new reads for; the goals left are for the next
+    #: beat. Under the five seconds `collab kill` gives a daemon before SIGKILL.
+    ACCOUNT_SECONDS = 3.0
 
     #: When the store was first found shut, in this process's clock, or None.
     _goals_shut_since: float | None = None
@@ -1012,6 +1038,8 @@ class Daemon:
     _goals_to_account: tuple[str, str, int] | None = None
     ACCOUNT_KEY = "goals_to_account"
     _goals_accounting: Any = None
+    #: Goals already looked at for what is being accounted for: (that, ids).
+    _goals_asked: tuple[Any, set[str]] = (None, set())
     _goals_account_at: float = 0.0
 
     def _goal_store_answered(self) -> None:
@@ -1061,14 +1089,25 @@ class Daemon:
 
     def _account_for_goals(self) -> None:
         """On the beat: report the goals whose rows could not be read. One pass
-        at a time, off the loop; a hub that does not answer is asked again."""
+        at a time, off the loop; a hub that does not answer is asked again.
+
+        ON A DAEMON THREAD, NOT THE LOOP'S OWN POOL (R7C-12). `asyncio.run` waits
+        for that pool, and a read under way can take 15 s: with six goals and a
+        slow hub a stopped daemon, its pid file gone, went on talking to the hub
+        for 30. This thread ends with the process, and loses nothing by it: what
+        is owed is on disk until the reports are.
+        """
         if self._goals_to_account is None or time.monotonic() < self._goals_account_at \
                 or (self._goals_accounting is not None and not self._goals_accounting.done()):
             return
         due = self._goals_to_account
         kind, why, upto = due
+        if self._goals_asked[0] is not due:
+            self._goals_asked = (due, set())
+        asked = self._goals_asked[1]
+        stop = getattr(self, "_stop", None)
 
-        def account() -> int:
+        def account() -> tuple[int, bool]:
             from .goal_delivery import STORE_DAMAGED, Deliveries, report_stopped, unaccounted
             events, after = [], 0
             while page := self.inbox.after(after, 200, only=KIND_OP):
@@ -1083,27 +1122,31 @@ class Daemon:
                 # What is in the FRESH store was not lost. A store that stays
                 # shut may well list its rows; they are the ones to report.
                 known = box.keys()
-            rows = unaccounted(self.profile, events, known)
+            until = time.monotonic() + self.ACCOUNT_SECONDS
+            rows, whole = unaccounted(
+                self.profile, events, known, asked,
+                lambda: time.monotonic() < until and not (stop is not None and stop.is_set()))
             if self._goals_to_account is not due:
-                return 0                    # the store opened meanwhile
+                return 0, True              # the store opened meanwhile
             for row in rows:
                 report_stopped(self.profile, row["goal_id"], row["revision"], f"{kind}: {why}")
             # Each is on disk in the outbox by now, and only then is this let go.
-            if kind == STORE_DAMAGED:
+            if kind == STORE_DAMAGED and whole:
                 self._keep_to_account(None)
-            return len(rows)
+            return len(rows), whole
 
         async def go() -> None:
             try:
-                told = await asyncio.to_thread(account)
+                told, whole = await _on_its_own_thread(account)
             except Exception as exc:                          # noqa: BLE001
                 self._goals_account_at = time.monotonic() + self.ACCOUNT_AGAIN
                 logger.warning("goals that could not be read are not reported yet (%s)",
                                type(exc).__name__)
                 return
-            if self._goals_to_account is due:
+            if whole and self._goals_to_account is due:
                 self._goals_to_account = None
-            logger.warning("%d goal(s) that could not be read reported stopped (%s)", told, kind)
+            if told or whole:
+                logger.warning("%d goal(s) that could not be read reported stopped (%s)", told, kind)
 
         self._goals_accounting = asyncio.get_running_loop().create_task(go())
 
