@@ -71,11 +71,12 @@ def claim_port(cfg: HubConfig):
     """Bind the hub's listening socket now: the recorded port, or — if it is
     taken — a fresh one, recorded in hub.json for `collab host` to follow.
 
-    ONE RETRY, AND IT CANNOT RACE. The fault was the gap between choosing a
-    port and binding it, in two processes. A port the kernel assigns on
-    `bind(port 0)` is held by this socket from that instant, so there is no
-    gap left to lose it in; a second retry could only meet the same answer.
-    Anything but «in use» (a bad address, no permission) is not retried.
+    ONE RETRY. The fault was the gap between choosing a port and binding it, in
+    two processes, and that gap is gone. NOT EVERY ONE IS: a port that is bound
+    is not yet held against others until it is listened on. Two hubs given one
+    port within an instant can both bind it; the second to listen dies and says
+    so (review R27-1). Anything but «in use» (a bad address, no permission) is
+    not retried.
     """
     import errno
     import socket as sockets
