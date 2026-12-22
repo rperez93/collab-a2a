@@ -325,6 +325,26 @@ def after_join(profile):
     return _synchronous(lambda: _preferred_local(profile, load(profile)))
 
 
+def for_a_newcomer(profile):
+    """An address of this session that a participant with nothing saved yet can join by, or "".
+
+    NOT THE ONE WE ARE SERVED AT: a listener on the host's own computer moves to the hub's local address,
+    whose certificate is pinned in OUR sidecar, and a join takes no certificate from a link (`hints`). So the
+    public address, or the one our own person joined with – each asked first whether it serves this session.
+    As in `select`, plain HTTP is trusted only where that person typed it, and the two share one budget."""
+    state = load(profile)
+    original = state.get("original_user_url") or url(profile.url)
+    public = state.get("public_url") or ""
+    viable = [one for one in dict.fromkeys((public if public.startswith("https://") else "", original)) if one]
+
+    async def choose():
+        for candidate in viable:
+            if await healthy(candidate, profile.session_id, timeout=PUBLIC_DEADLINE / len(viable)):
+                return candidate
+        return ""
+    return _synchronous(choose)
+
+
 def for_resume(profile):
     """Resume uses the same pinned route selection as a running listener."""
     return _synchronous(lambda: select(profile))

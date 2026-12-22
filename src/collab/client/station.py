@@ -258,7 +258,8 @@ class Station:
             return execute(self, request.get("operation"), str(request.get("issuer_id") or ""),
                            session_policy=policy if isinstance(policy, dict) else None,
                            hub_seq=seq if isinstance(seq, int) and not isinstance(seq, bool) else None,
-                           remote="remote" in request)
+                           remote="remote" in request,
+                           route=request.get("route") if isinstance(request.get("route"), dict) else None)
         if op == "adopt":
             return self.adopt(request)
         raise StationRefused(f"unknown request {str(op)[:40]!r}", "unknown_op")
@@ -531,15 +532,17 @@ CHILD_ENV = ("HOME", "PATH", "USER", "LOGNAME", "LANG", "LC_ALL", "LC_CTYPE", "S
 
 
 class _Outcome(Exception):
-    """A launch or wake that ended without the effect, with the state to report."""
+    """A launch or wake that ended without the effect, with the state to report. `needs_invite`: what
+    would have been started, if a member that is new to the session could enter from here."""
 
-    def __init__(self, state: str, error_class: str = "", detail: str = "") -> None:
+    def __init__(self, state: str, error_class: str = "", detail: str = "",
+                 needs_invite: dict[str, str] | None = None) -> None:
         super().__init__(detail)
-        self.state, self.error_class, self.detail = state, error_class, detail
+        self.state, self.error_class, self.detail, self.needs_invite = state, error_class, detail, needs_invite
 
 
 def _reply(op_id: str, receipt: dict[str, Any]) -> dict[str, Any]:
-    keep = ("state", "participant_id", "class", "detail", "slot", "name", "already_running")
+    keep = ("state", "participant_id", "class", "detail", "slot", "name", "already_running", "needs_invite")
     return {"op_id": op_id, **{k: receipt[k] for k in keep if receipt.get(k) not in (None, "")}}
 
 
@@ -631,7 +634,7 @@ def op_status(station: Station, op_id: str) -> dict[str, Any]:
 
 def execute(station: Station, operation: Any, issuer_id: str, *,
             session_policy: dict[str, Any] | None = None, hub_seq: int | None = None,
-            remote: bool = False) -> dict[str, Any]:
+            remote: bool = False, route: dict[str, Any] | None = None) -> dict[str, Any]:
     """Check, reserve, reply at once; carry the launch out on a worker.
 
     The reply is `reserved` (or the immediate answer when there is nothing to
@@ -729,7 +732,7 @@ def execute(station: Station, operation: Any, issuer_id: str, *,
                 return {"op_id": op_id, "state": "failed", "class": "other",
                         "detail": f"the station's journal cannot be written ({type(exc).__name__})"}
             try:
-                plan = (_launch_plan(station, op, progress, remote=remote) if op["kind"] == "launch.request"
+                plan = (_launch_plan(station, op, progress, remote=remote, route=route) if op["kind"] == "launch.request"
                         else _wake_plan(station, op, progress))
                 if "immediate" in plan:
                     receipt = plan["immediate"]
@@ -757,7 +760,8 @@ def execute(station: Station, operation: Any, issuer_id: str, *,
                     station._inflight[name] = op_id
             except _Outcome as outcome:
                 receipt = {"state": outcome.state, "class": outcome.error_class,
-                           "detail": outcome.detail[:200], "slot": progress["slot"]}
+                           "detail": outcome.detail[:200], "slot": progress["slot"],
+                           **({"needs_invite": outcome.needs_invite} if outcome.needs_invite else {})}
                 _settle(station, op_id, "failed", receipt, outcome.error_class or outcome.state)
                 # Traced only once the journal holds the ending (review a): a crash
                 # between the two must leave no failure on file for an op whose
@@ -1125,7 +1129,33 @@ def _open(station: Station, backend: Any, slot: str, argv: list[str], env: dict[
     return result.identity
 
 
-def _resolve(station: Station, slot: dict[str, Any]) -> dict[str, Any]:
+def _way_in(station: Station, slot: dict[str, Any], route: dict[str, Any] | None) -> tuple[str, str]:
+    """(join link, repository) for this slot's agent; no link for one that is a member already.
+
+    On the host's machine, its own record. ELSEWHERE THERE IS NONE, and a guest could start nothing: not a
+    new agent, nor one of its own that had stopped. A member needs no invite, only its own saved profile; a
+    new one needs the invite the hub gives for this launch (`station_forward.execute`), which comes with the
+    address our own participant is served at – never one that a peer wrote."""
+    from ..config import SessionProfile
+    try:
+        return _local_route(station.session_id)
+    except _Outcome as gone:
+        home = (station.slots.get(slot["slot"]) or {}).get("home")
+        known = SessionProfile.load_from(Path(home) / "sessions" / station.session_id) if home else None
+        if known is not None:
+            return "", str(known.working_path or "")
+        if route is None:
+            raise _Outcome(gone.state, gone.error_class, gone.detail,
+                           {"name": slot["slot"], "agent_kind": slot["agent"]}) from gone
+        url, invite, repo = (str(route.get(k) or "") for k in ("url", "invite", "repo"))
+        if not url.startswith(("https://", "http://")) or "#" in url or not invite:
+            raise _Outcome("unavailable", "network", "no usable way into the session was handed over") from gone
+        # WITH THE SESSION IT IS FOR: the join asks the address first, and gives
+        # the invite to nobody who serves another.
+        return f"{url}?collab_session={station.session_id}#{invite}", repo
+
+
+def _resolve(station: Station, slot: dict[str, Any], route: dict[str, Any] | None = None) -> dict[str, Any]:
     """Everything a launch needs, checked BEFORE any effect: argv from this
     machine's settings, an installed CLI, a drivable terminal, the local route."""
     import shutil
@@ -1142,7 +1172,7 @@ def _resolve(station: Station, slot: dict[str, Any]) -> dict[str, Any]:
     if not getattr(backend, "automation", False):
         raise _Outcome("needs_local_action", "",
                        f"no terminal the station can drive: {getattr(backend, 'reason', '')}"[:200])
-    link, repo = _local_route(station.session_id)
+    link, repo = _way_in(station, slot, route)
     cwd = os.path.expanduser(launch.get("cwd") or repo or str(Path.home()))
     if not os.path.isdir(cwd):
         raise _Outcome("unavailable", "other", f"the slot's working directory is gone: {cwd}")
@@ -1226,7 +1256,7 @@ def _start_slot(station: Station, plan: dict[str, Any], *, progress: dict[str, A
 
 
 def _launch_plan(station: Station, op: dict[str, Any], progress: dict[str, Any], *,
-                 remote: bool = False) -> dict[str, Any]:
+                 remote: bool = False, route: dict[str, Any] | None = None) -> dict[str, Any]:
     if remote and not _configured(station, op["body"]):
         # NOTHING STARTED INSTEAD (S2.6). A person here who names a kind gets an
         # agent of it in a slot made for that; from elsewhere, only what this
@@ -1248,7 +1278,7 @@ def _launch_plan(station: Station, op: dict[str, Any], progress: dict[str, Any],
     if slot["launch"] == "attach" and not station._inflight.get(slot["slot"]):
         raise _Outcome("needs_local_action", "",
                        f"slot {slot['slot']} is attach-only: start it yourself, then `collab start`")
-    return _resolve(station, slot)
+    return _resolve(station, slot, route)
 
 
 def _wake_plan(station: Station, op: dict[str, Any], progress: dict[str, Any]) -> dict[str, Any]:

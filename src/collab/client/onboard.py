@@ -277,6 +277,10 @@ def join_session(
     original = base
     base, hinted = routes.join_route(url, original, invite)
     hello = ctx.gather(focus, cwd=cwd)
+    if os.environ.get("COLLAB_AGENT_ID", "").startswith("station:") and os.environ.get("COLLAB_AGENT_KIND"):
+        # An invite given for one launch is for one kind of agent (S2.6), and the
+        # station that started this join is what knows it.
+        hello["agent_kind"] = os.environ["COLLAB_AGENT_KIND"]
     wanted = resolve_name(name)
 
     with HubClient(base) as client:

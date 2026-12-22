@@ -335,15 +335,50 @@ def forward(profile, op: dict[str, Any], issuer: str, *, hub_seq: int | None = N
     return hand_over(profile, op, issuer, hub_seq=hub_seq)
 
 
+def execute(profile, station: Any, op: dict[str, Any], **fields: Any) -> dict[str, Any]:
+    """`station.execute`, and once more with an invite where the agent is new to the session and this machine
+    does not host it (S2.6). Raises what `station.execute` does, and `StationError` for a hub that did not
+    answer: the request may be handed over again.
+
+    ONE OF US AT A TIME. The command that asked and the daemon that reads the same request off the feed both
+    come here, and an invite asked for a second time ends the first, which was being used."""
+    from .. import routes
+    from ..config import repo_for_home
+    from .hub_client import HubError, OpRefused
+    from .station_ipc import StationError
+    if not (result := station.execute(op, **fields)).get("needs_invite"):
+        return result
+    with (Path(profile.dir) / "launch-invite.lock").open("a") as lock:
+        with contextlib.suppress(ImportError, OSError):
+            import fcntl
+            fcntl.flock(lock, fcntl.LOCK_EX)
+        wanted = (result := station.execute(op, **fields)).get("needs_invite")
+        if not wanted:
+            return result
+        # THE ADDRESS FIRST: an invite nobody could use would be one of the three.
+        if not (address := routes.for_a_newcomer(profile)):
+            return {"op_id": op["op_id"], "slot": wanted["name"], "state": "unavailable", "class": "network",
+                    "detail": "no address of this session answers that a new agent could join by"}
+        try:
+            with _hub(profile) as hub:
+                given = hub.launch_invite(op["op_id"], wanted["name"], wanted["agent_kind"])
+        except OpRefused as no:
+            # THE HUB'S NO is the answer; what this machine lacks is only why it asked.
+            return {"op_id": op["op_id"], "slot": wanted["name"], "class": "denied", "detail": f"{no.code}: {no.detail}"[:200],
+                    "state": "needs_local_action" if no.code == "agents_not_admitted" else "unavailable"}
+        except HubError as exc:
+            raise StationError(f"the hub gave no invite for the launch ({type(exc).__name__})", "no_invite") from exc
+        return station.execute(op, **fields, route={"url": address, "invite": given, "repo": str(repo_for_home(profile.home))})
+
+
 def hand_over(profile, op: dict[str, Any], issuer: str, *, hub_seq: int | None = None,
               remote: bool = False) -> dict[str, Any] | None:
     """Give a request that IS this daemon's to carry out to the station; report; follow. Its answers
     are `forward`'s. `remote`: another machine asked, and the station asks its owner's setting."""
     from .station_ipc import StationClient, StationError, StationNotRunning, StationRefused
     try:
-        result = StationClient.connect(profile.session_id).execute(
-            op, issuer_id=issuer, session_policy=session_policy(profile), hub_seq=hub_seq,
-            **({"remote": True} if remote else {}))
+        result = execute(profile, StationClient.connect(profile.session_id), op, issuer_id=issuer,
+                         session_policy=session_policy(profile), hub_seq=hub_seq, **({"remote": True} if remote else {}))
     except StationNotRunning:
         return None
     except StationRefused as exc:

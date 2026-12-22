@@ -709,6 +709,16 @@ class HubClient:
     #: operation's answer does not fit it. 256 KiB does, with room.
     MAX_RECORD = 256 * 1024
 
+    def launch_invite(self, op_id: str, name: str, agent_kind: str) -> str:
+        """The invite for the one agent that launch brings in, to the participant the hub chose to carry
+        it out (POST /launches/{id}/invite). Raises `OpRefused` with the hub's code."""
+        from urllib.parse import quote
+        answer = self._coded("POST", f"{EXT_PREFIX}/launches/{quote(op_id, safe='')}/invite",
+                             {"name": name, "agent_kind": agent_kind})
+        if not isinstance(answer.get("invite"), str) or not answer["invite"]:
+            raise MalformedAnswer("the hub's answer holds no invite")
+        return answer["invite"]
+
     def goal(self, goal_id: str) -> dict[str, Any]:
         """One goal, whole (GET /goals/{id}), as far as this participant may
         read it: objective, checks, revision, holder.

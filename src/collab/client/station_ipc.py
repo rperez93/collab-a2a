@@ -606,7 +606,8 @@ class StationClient:
 
     def execute(self, op: dict[str, Any], *, issuer_id: str,
                 session_policy: dict[str, Any],
-                hub_seq: int | None = None, remote: bool = False) -> dict[str, Any]:
+                hub_seq: int | None = None, remote: bool = False,
+                route: dict[str, str] | None = None) -> dict[str, Any]:
         """`remote`: a member on another machine asked for it, and the station asks what this
         machine's owner allows (`remote_launch.admits`).
 
@@ -622,6 +623,8 @@ class StationClient:
             fields["hub_seq"] = hub_seq
         if remote:
             fields["remote"] = True
+        if route is not None:               # a way in for ONE new agent; it holds an invite
+            fields["route"] = route
         return self._call("execute", **fields)
 
     def adopt(self, slot: str, participant_id: str, stamp: str, *, name: str = "",
