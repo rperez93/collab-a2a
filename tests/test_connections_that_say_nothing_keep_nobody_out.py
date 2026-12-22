@@ -1,0 +1,169 @@
+"""How many connections the hub keeps open, and which it lets go (`server/connections.py`, `paced.OPEN`).
+
+Measured 2026-12-22 on a real hub: 300 connections that said nothing were all there after 30 s, 300 open feeds
+were 14 MiB (48 KiB each), and each of either was a descriptor. Out of descriptors, the hub answers nobody.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import resource
+import socket
+import threading
+import time
+
+import httpx
+import pytest
+import uvicorn
+
+from collab.server import connections, paced
+from test_a_member_that_reads_nothing_holds_little_of_the_hub import _ask_and_read_nothing, _send
+from test_a_standby_that_reads_nothing_holds_little_of_the_hub import (FORWARDED, HEADERS, V1, Hub,  # noqa: F401
+                                                                         _connections, hub, pytestmark)
+
+
+@contextlib.contextmanager
+def _served(most, monkeypatch, head=1.0):
+    """The protocol alone before an app that answers at once, and at `/slow` when told."""
+    monkeypatch.setattr(connections, "HEAD", head)
+    go = threading.Event()
+
+    async def app(scope, receive, send):
+        while scope["path"] == "/slow" and not go.is_set():
+            await asyncio.sleep(0.01)
+        await send({"type": "http.response.start", "status": 200, "headers": [(b"content-length", b"2")]})
+        await send({"type": "http.response.body", "body": b"ok"})
+    listener = socket.create_server(("127.0.0.1", 0), backlog=256)
+    server = uvicorn.Server(uvicorn.Config(app, interface="asgi3", lifespan="off", log_level="critical",
+                                           http=connections.bounded(most), limit_concurrency=most + 1))
+    thread = threading.Thread(target=server.run, kwargs={"sockets": [listener]}, daemon=True)
+    thread.start()
+    server.go, server.port, held = go, listener.getsockname()[1], []
+
+    def connect(say=b""):
+        s = socket.create_connection(("127.0.0.1", server.port), timeout=10)
+        s.sendall(say)
+        held.append(s)
+        return s
+    server.connect = connect
+    try:
+        yield server
+    finally:
+        go.set()
+        [s.close() for s in held]
+        server.should_exit = True
+        thread.join(20)
+
+
+def _get(server, path="/"):
+    return httpx.get(f"http://127.0.0.1:{server.port}{path}", timeout=10).status_code
+
+
+def _ended(s):
+    try:
+        return s.recv(1) == b""
+    except ConnectionResetError:
+        return True
+
+
+def test_the_one_that_waited_longest_without_a_request_makes_room(monkeypatch):
+    with _served(20, monkeypatch, head=60) as server:
+        first = server.connect()
+        time.sleep(0.1)
+        for _ in range(200):                    # ten times what there is room for, many in one turn of the loop
+            server.connect(b"GET / HT")
+        time.sleep(0.5)
+        assert _ended(first) and len(server.server_state.connections) <= 20
+        assert [_get(server) for _ in range(30)] == [200] * 30, "and nobody is kept out by them"
+
+
+def test_one_whose_request_is_being_answered_is_never_the_one(monkeypatch):
+    with _served(20, monkeypatch, head=60) as server:
+        slow = [server.connect(b"GET /slow HTTP/1.1\r\nHost: x\r\n\r\n") for _ in range(10)]
+        time.sleep(0.3)
+        for _ in range(100):
+            server.connect()
+        time.sleep(0.3)
+        server.go.set()
+        assert [s.recv(15) for s in slow] == [b"HTTP/1.1 200 OK"] * 10
+
+
+def test_a_server_whose_every_connection_is_busy_says_so(monkeypatch):
+    with _served(5, monkeypatch, head=60) as server:
+        for _ in range(5):
+            server.connect(b"GET /slow HTTP/1.1\r\nHost: x\r\n\r\n")
+        time.sleep(0.3)
+        assert _get(server) == 503
+        server.go.set()
+        time.sleep(0.5)
+        assert _get(server) == 200
+
+
+def test_a_request_has_its_time_to_be_said_and_an_answer_has_more(monkeypatch):
+    with _served(20, monkeypatch) as server:
+        silent, begun = server.connect(), server.connect(b"GET / HTTP/1.1\r\nHost: ")
+        slow = server.connect(b"GET /slow HTTP/1.1\r\nHost: x\r\n\r\n")
+        again = server.connect(b"GET / HTTP/1.1\r\nHost: x\r\n\r\n")
+        assert again.recv(4096).startswith(b"HTTP/1.1 200")
+        again.sendall(b"GET / HTTP/1.1\r\nHo")            # the second on it is never finished
+        began = time.monotonic()
+        assert _ended(silent) and _ended(begun)
+        assert 0.5 < time.monotonic() - began < 5
+        again.settimeout(10)
+        while again.recv(4096):
+            pass
+        assert time.monotonic() - began < 5
+        server.go.set()
+        assert slow.recv(15) == b"HTTP/1.1 200 OK", "one that is being answered is not timed"
+
+
+@pytest.mark.parametrize("soft, hard, asked, most", [
+    (1024, 1 << 20, 4096, 1000), (256, resource.RLIM_INFINITY, 4096, 1000), (1 << 20, 1 << 20, None, 1000),
+    (resource.RLIM_INFINITY, resource.RLIM_INFINITY, None, 1000), (1024, 1024, None, 256), (1024, 2048, 2000, 500)])
+def test_the_limit_leaves_descriptors_over(monkeypatch, soft, hard, asked, most):
+    """A connection through the hub's TLS listener is three of them. The system's own limit is asked up, never down."""
+    now = [soft]
+
+    def set_to(_, pair):
+        if hard != resource.RLIM_INFINITY and pair[0] > hard:
+            raise ValueError("over the hard limit")
+        now[0] = pair[0]
+    monkeypatch.setattr(resource, "getrlimit", lambda _: (now[0], hard))
+    monkeypatch.setattr(resource, "setrlimit", set_to)
+    assert connections.limit() == most and now[0] == (asked or soft)
+
+
+@pytest.mark.parametrize("extra", ["", FORWARDED], ids=["direct", "through a proxy"])
+def test_a_participant_has_so_many_open_and_its_newest_are_the_ones_kept(hub, extra):  # noqa: F811
+    """After a broken line the old ones are dead feeds: its daemon must get in, and nobody else notices."""
+    _ask_and_read_nothing(hub, paced.OPEN + 40, path="/events", extra=extra)
+    time.sleep(2)
+    assert _connections(hub) == paced.OPEN
+    hub.sockets[0].settimeout(5)
+    with contextlib.suppress(ConnectionResetError):
+        while hub.sockets[0].recv(65536):
+            pass                                          # the oldest was ended, and does not merely say nothing
+    for _ in range(paced.OPEN + 40):                      # uploads that never arrive are requests like any other
+        _send(hub, "/messages", "application/json", 1000, b"{")
+    time.sleep(2)
+    assert _connections(hub) == paced.OPEN
+    assert hub.ask("GET", "/rooms").status_code == 200
+    assert hub.ask("GET", "/rooms", token=hub.cfg.host_token).status_code == 200
+
+
+def test_a_real_hub_lets_go_of_whoever_says_nothing(hub):  # noqa: F811
+    """And of a join whose body does not come: nobody the hub knows, ten a minute from one address."""
+    for _ in range(200):
+        hub.sockets.append(socket.create_connection(("127.0.0.1", hub.cfg.port)))
+    s = socket.create_connection(("127.0.0.1", hub.cfg.port), timeout=connections.HEAD + 10)
+    head = "".join(f"{k}: {v}\r\n" for k, v in {**HEADERS, "Host": "x", "Content-Length": 1000,
+                                               "Content-Type": "application/json"}.items())
+    s.sendall(f"POST {V1}/join HTTP/1.1\r\n{head}\r\n{{".encode())
+    hub.sockets.append(s)
+    assert _connections(hub) == 201 and hub.ask("GET", "/rooms").status_code == 200
+    assert s.recv(12) == b"HTTP/1.1 408"
+    until = time.monotonic() + connections.HEAD + 5
+    while _connections(hub):
+        assert time.monotonic() < until
+        time.sleep(0.5)

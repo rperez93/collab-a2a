@@ -20,6 +20,7 @@ from typing import Any
 
 from ..names import validate_participant_name
 
+from anyio import fail_after
 from a2a.server.request_handlers import DefaultRequestHandler
 from a2a.server.routes import (
     add_a2a_routes_to_fastapi,
@@ -72,6 +73,7 @@ from ..protocol import RemoteRateLimited
 from .events import event_stream
 from .executor import CollabAgentExecutor, OneShotRequestHandler
 from .hub import Hub
+from .operations import BODY_SECONDS
 from .roster_transport import roster_response
 from .store import (ArchivedProject, PolicyChanged, Store, UnknownDependency,
                     UnknownProject, TaskClaimConflict)
@@ -541,7 +543,14 @@ def create_app(
         if not join_limiter.allow(client):
             raise HTTPException(status_code=429, detail="too many join attempts, slow down")
 
-        body = await request.json()
+        # WITHIN A TIME. Whoever sends no more than its beginning is nobody the hub
+        # knows, and kept a connection for as long as they liked: ten a minute for
+        # one address are all there are within two hours (`connections.MOST`).
+        try:
+            with fail_after(BODY_SECONDS):
+                body = await request.json()
+        except TimeoutError:
+            raise HTTPException(status_code=408, detail="the request did not arrive in time") from None
         from ..compatibility import incompatibility
         if reason := incompatibility(body, role="guest"):
             # Before consume_invite and before name lookup/rebinding. Refusing

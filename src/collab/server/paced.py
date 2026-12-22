@@ -61,6 +61,12 @@ CALLER, ALL = 32 * 1024 ** 2, 128 * 1024 ** 2
 #: twenty made at the same moment were 200 MiB before any could be refused.
 WORKED_ON = 4
 
+#: Requests of one participant open at once, feeds and uploads included. When there
+#: are more its OLDEST ends, and not the new one: after a broken line that is a
+#: feed whose other end is gone, and refusing would keep its daemon out until the
+#: system gave the dead ones up. A daemon has one feed and a few requests.
+OPEN = 64
+
 #: Seconds in which a peer must take something, and the slowest rate at which an
 #: answer is still sent, in bytes a second, after a minute's grace.
 STALLED, SLOWEST, GRACE = 20.0, 32 * 1024, 60.0
@@ -72,6 +78,7 @@ class PacedAnswers:
     def __init__(self, app: Any) -> None:
         self.app = app
         self.under_way: dict[str, int] = {}
+        self.open: dict[str, dict[object, Any]] = {}   # a member -> its open requests' connections, oldest first
         self.turns: dict[str, list[Any]] = {}     # a member -> [its turns, requests that hold or want one]
 
     async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
@@ -79,6 +86,21 @@ class PacedAnswers:
             await self.app(scope, receive, send)
             return
         member = getattr(scope.get("user"), "id", "")
+        if not member:
+            await self._answer(scope, receive, send, member, lambda: True)
+            return
+        mine, me = self.open.setdefault(member, {}), object()
+        mine[me] = scope.get(CONNECTION)
+        while len(mine) > OPEN:
+            _drop(scope, mine.pop(next(iter(mine))))
+        try:
+            await self._answer(scope, receive, send, member, lambda: me in mine)
+        finally:
+            mine.pop(me, None)
+            if not mine and self.open.get(member) is mine:
+                del self.open[member]
+
+    async def _answer(self, scope: Any, receive: Any, send: Any, member: str, wanted: Any) -> None:
         who = member or f"address {(scope.get('client') or ('',))[0]}"      # an id has no space in it
         started: list[dict[str, Any]] = []      # the head of a large answer, until its body is let through
         refused, reading = False, scope.get("method") in ("GET", "HEAD")
@@ -143,7 +165,8 @@ class PacedAnswers:
             try:
                 await turn[0].acquire()
                 holding = True
-                await self.app(scope, receive, counted)
+                if wanted():                    # it may have made room for another meanwhile
+                    await self.app(scope, receive, counted)
             finally:
                 let_go()
                 turn[1] -= 1
@@ -171,9 +194,13 @@ async def _pieces(scope: Any, send: Any, message: dict[str, Any], body: bytes) -
     except asyncio.TimeoutError:
         # ABORTED, not closed: a closed connection keeps its unsent bytes for as
         # long as the peer keeps it open. Only the server can (`connections`).
-        drop = getattr(getattr(scope.get("app"), "state", None), "drop_connection", None)
-        if drop is not None:
-            drop(scope.get(CONNECTION))
+        _drop(scope, scope.get(CONNECTION))
+
+
+def _drop(scope: Any, connection: Any) -> None:
+    drop = getattr(getattr(scope.get("app"), "state", None), "drop_connection", None)
+    if drop is not None:
+        drop(connection)
 
 
 async def _refuse(send: Any) -> None:
@@ -183,4 +210,4 @@ async def _refuse(send: Any) -> None:
     await send({"type": "http.response.body", "body": body})
 
 
-__all__ = ["ALL", "CALLER", "PIECE", "PacedAnswers", "STALLED", "WORKED_ON"]
+__all__ = ["ALL", "CALLER", "OPEN", "PIECE", "PacedAnswers", "STALLED", "WORKED_ON"]
