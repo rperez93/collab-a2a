@@ -32,6 +32,7 @@ Generated from the command parser by `scripts/gen-cli-reference.py`. Existing co
 - [unpause](#unpause)
 - [ask](#ask)
 - [who-can](#who-can)
+- [inquire](#inquire)
 - [dispute](#dispute)
 - [decide](#decide)
 - [standby](#standby)
@@ -858,6 +859,27 @@ options:
                      out
   --json             everybody, with each reason's code and detail
   --session SESSION  act on this session id instead of the current one
+```
+
+## inquire
+
+```text
+usage: collab inquire [-h] (--to NAME | --room ROOM) [--json]
+                      [--session SESSION]
+                      {status,presence,held,quota}
+
+positional arguments:
+  {status,presence,held,quota}
+                        status: «What are you working on?»; presence: «Are you
+                        there?»; held: «What goals do you hold?»; quota: «How
+                        much quota do you have left?»
+
+options:
+  -h, --help            show this help message and exit
+  --to NAME             one participant, privately
+  --room ROOM           everybody in a room; each may answer
+  --json                print what was sent as JSON
+  --session SESSION     act on this session id instead of the current one
 ```
 
 ## dispute

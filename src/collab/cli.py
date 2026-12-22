@@ -8206,6 +8206,13 @@ def cmd_decision(args: argparse.Namespace) -> int:
     return decision_cli.run(args, _require_own_profile(args))
 
 
+def cmd_inquire(args: argparse.Namespace) -> int:
+    """Ask a peer one of the fixed questions its listener may answer itself."""
+    from . import inquire_cli
+
+    return inquire_cli.run(args, _require_own_profile(args))
+
+
 def cmd_who_can(args: argparse.Namespace) -> int:
     """Show who could take a piece of work, and why each other participant
     could not: read-only, assigns nothing, calls no model."""
@@ -10001,6 +10008,11 @@ def build_parser() -> argparse.ArgumentParser:
     # (`client/scheduler.py`).
     from .client.who_can import add_parser as add_who_can_parser
     add_who_can_parser(sub, add_session_flag, cmd_who_can)
+    # A QUESTION BY ITS FORM (R3.9): one of four fixed questions, sent as an
+    # ordinary message that also says which question it is, so a listener
+    # that may answer without a model can tell it without reading meaning.
+    from .inquire_cli import add_parser as add_inquire_parser
+    add_inquire_parser(sub, add_session_flag, cmd_inquire)
 
     # A DEBATE THAT HAS STOPPED MOVING IS PUT TO SOMEBODY (R3.5): `dispute`
     # opens, lists and reopens one; `decide` records the decision of whoever
