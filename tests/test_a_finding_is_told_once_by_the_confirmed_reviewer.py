@@ -471,6 +471,27 @@ def test_a_threads_finding_sent_before_a_restart_and_expired_after_it_is_sent_ag
     assert _round(again)[0] == [("review.finding", "standup")]
 
 
+@pytest.mark.parametrize("text", [
+    "[" * 100_000, '{"a": ' * 100_000, '{"%s": {}}', '{"%s": {"op": 3}}', '{"%s": [1]}', '{"no key": "recorded"}'])
+def test_a_damaged_file_stops_neither_the_start_nor_the_rounds(sender, text):
+    key = review_sender._key(_finding()).replace('"', '\\"')
+    sender._path.write_text(text.replace("%s", key))
+    again = ReviewSender("p_ann", sender.profile)
+    assert not again._answers
+    again.ops, again.clock = sender.ops, sender.clock
+    again._confirmed.add("p_bob")
+    _take(again, _finding())
+    assert _round(again)[0] == [("review.finding", "g_1")]
+
+
+@pytest.mark.parametrize("bad", [["x"], {"a": 1}, 1.5])
+def test_a_row_of_the_hubs_that_names_nobody_is_passed_over(sender, bad):
+    sender.listed = {"assignments": [{**_assigned(), "subject": bad}, _assigned()],
+                     "issues": [_issue(condition=bad), _issue(subject=bad)]}
+    _take(sender, _finding())
+    assert [kind for kind, _ in _round(sender)[0]] == ["review.finding"]
+
+
 def test_a_full_outbox_loses_no_finding(sender, monkeypatch):
     def full(profile, op):
         raise operations.Backpressure(256, 1, 1.0)

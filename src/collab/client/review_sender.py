@@ -110,8 +110,8 @@ class ReviewSender:
     def _load(self) -> list[tuple[str, Any]]:
         try:
             data = json.loads(self._path.read_text(encoding="utf-8"))
-            return [(k, v) for k, v in data.items() if isinstance(v, (str, dict))][-KEPT:]
-        except (OSError, ValueError, AttributeError):
+            return [(k, v) for k, v in data.items() if _sound(k, v)][-KEPT:]
+        except (OSError, ValueError, AttributeError, RecursionError):
             return []
 
     def _save(self) -> None:
@@ -232,7 +232,11 @@ class ReviewSender:
     def _learn(self, answer: dict[str, Any]) -> None:
         def rows(name: str) -> list[dict[str, Any]]:
             found = answer.get(name)
-            return [row for row in found if isinstance(row, dict)] if isinstance(found, list) else []
+            # An id that is no string is no row of ours, and could not be looked up.
+            return [row for row in found if isinstance(row, dict) and all(
+                row.get(k) is None or isinstance(row[k], (str, int))
+                for k in ("subject", "issue", "subject_kind", "condition", "evidence_revision"))] \
+                if isinstance(found, list) else []
 
         with self._lock:
             for row in rows("assignments"):
@@ -368,6 +372,17 @@ class ReviewSender:
                 self._save()
         subject_kind, subject = json.loads(key)[1:3]
         return [subject] if state == "refused" and code in GOAL_MOVED and subject_kind == "goal" else []
+
+
+def _sound(key: str, value: Any) -> bool:
+    """A row this module wrote: a key of five, and a word or the operation it
+    waits for. One that is not raised at every round, and nothing was sent again."""
+    try:
+        parts = json.loads(key)
+    except (ValueError, RecursionError):
+        return False
+    return (isinstance(parts, list) and len(parts) == 5
+            and (isinstance(value, str) or (isinstance(value, dict) and isinstance(value.get("op"), str))))
 
 
 def _key(finding: Any) -> str:
