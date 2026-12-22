@@ -79,7 +79,7 @@ def holders(team, made):  # noqa: F811
 def test_three_daemons_that_each_think_themselves_the_one_to_choose_give_it_on_once(choosing, monkeypatch):
     # EACH OF THE THREE THINGS that leave it to one of them is taken away: the election, the word at the hub
     # of who raised it first, and that whoever was second sees a goal with a holder.
-    monkeypatch.setattr(review_loop, "lowest", lambda *a: Everybody())
+    monkeypatch.setattr(review_loop, "lowest_by_party", lambda *a: Everybody())
     issue = review_followup.issue_of
     monkeypatch.setattr(review_followup, "issue_of", lambda *a: (row := issue(*a)) and {**row, "handler": None})
     together, give = threading.Barrier(2), review_followup.FollowUps._give
