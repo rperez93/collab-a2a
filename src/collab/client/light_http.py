@@ -197,9 +197,17 @@ def _system_trust() -> Any:
     return _SYSTEM_TRUST[0]
 
 
+#: What `get_json` says of an answer with more than `marks`.
+TOO_MANY = "the hub's answer holds more values than this reads"
+
+
 def get_json(profile: Any, path: str, *, params: dict[str, Any] | None = None, maximum: int,
-             timeout: float = 5.0, deadline: float = 15.0, checked: bool = False) -> Any:
+             timeout: float = 5.0, deadline: float = 15.0, checked: bool = False, marks: int | None = None) -> Any:
     """GET `path` on this profile's hub, as JSON. Raises `LightError`, never anything else.
+
+    `marks`: refuse an answer with more commas and opening brackets than this BEFORE it is parsed.
+    A value of JSON has one of them before it, so there are no more values than that; and parsed,
+    small values take many times the memory of their text, which `maximum` bounds.
 
     BEFORE THE TOKEN LEAVES, the host is asked – without it – whether it is a
     compatible Collab hub and whether it answers for this profile's session
@@ -211,7 +219,14 @@ def get_json(profile: Any, path: str, *, params: dict[str, Any] | None = None, m
     until = time.monotonic() + deadline
     term = check(profile, timeout=timeout, deadline=deadline) if token and not checked else None
     answer = _get(profile, path, params=params, maximum=maximum, token=token,
-                  timeout=timeout, deadline=until - time.monotonic())
+                  timeout=timeout, deadline=until - time.monotonic(), raw=marks is not None)
+    if marks is not None:
+        if sum(map(answer.count, (b",", b"[", b"{"))) > marks:
+            raise LightError(TOO_MANY)
+        try:
+            answer = json.loads(answer)
+        except (ValueError, RecursionError):
+            raise LightError("the hub's answer is not JSON") from None
     if term:
         from . import host_term             # after the token was accepted, never before
         host_term.remember(getattr(profile, "dir", None), term, str(getattr(profile, "url", "") or ""))

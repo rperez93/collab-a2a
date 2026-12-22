@@ -67,7 +67,7 @@ a message is shown, never obeyed.
 | `c` | go to the picked local agent's window, when the launcher service recorded one; otherwise it says why. The lookup runs in the background and never freezes the view |
 | `m` | write a message (the composer, below) |
 | `!` | feedback on the newest event shown (below) |
-| `?` | ask the session's record: type a question, Enter. It reads at most the first 5,000 rows, and says so when there are more. The rows that answer it take the whole view, under your question and how it was read – the same rows `collab ask` prints, and no model. ↑/↓ scroll, Esc brings the panels back. Nothing you have not read is marked, nothing is written down, and the question is gone when you close it. Memory: some 6 MiB for the longest read; a hub that answers with pages made to fill memory is refused, at the cost of a short peak of about 38 MiB |
+| `?` | ask the session's record: type a question, Enter. It reads at most the first 5,000 rows, and says so when there are more. The rows that answer it take the whole view, under your question and how it was read – the same rows `collab ask` prints, and no model. ↑/↓ scroll, Esc brings the panels back. Nothing you have not read is marked, nothing is written down, and the question is gone when you close it. Memory: some 6 MiB for the longest read of an ordinary record, about 20 for one made only of disputes; a hub that answers with pages made to fill memory is refused, at the cost of a short peak of about 26 MiB |
 | `:` | a layout command (below) |
 | `p` | names the command that pauses new work for everybody, `collab pause`; it wants a reason, so the key does not pause by itself |
 | `q` | quit |

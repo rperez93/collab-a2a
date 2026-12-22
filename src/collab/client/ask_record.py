@@ -19,14 +19,19 @@ import curses
 import threading
 from typing import Any
 
-#: Pages read for a question, of 500 rows each: some 6 MiB, of the 10 between what the
+#: Pages read for a question, of 500 ordinary rows each: some 6 MiB, of the 10 between what the
 #: viewer weighs and its bound (tests/test_the_plans_budgets_hold_together.py: 35 of 45).
 PAGES = 10
 
-#: Values held for a question, of all its pages. THE CEILING ON A PAGE IS ON ITS TEXT, and
-#: small values take many times their text once parsed: within it, ten pages of empty lists
-#: took a bare process from 25 to 199 MiB and 1.2 s of CPU; with this, to 63 and 0.2, and
-#: back to 30 when it is refused. The heaviest rows the hub's builder makes, sixteen
+#: Commas and brackets on a page, counted BEFORE it is parsed (`light_http.get_json`). THE CEILING
+#: ON A PAGE IS ON ITS TEXT, and small values take many times their text once parsed: one page of
+#: `{"a":0}` rows took a bare process from 20 to 76 MiB before it could be counted (R13-9). Now it is
+#: refused with nothing parsed, and what stays under takes 22 to 26 MiB more, for a moment. The
+#: heaviest honest record, nothing but disputes with every list full, takes 20 (2026-12-22).
+PAGE_MARKS = 120_000
+
+#: Values held for a question, of all its pages: each may be under its own ceiling, and ten
+#: such pages took 199 MiB. The heaviest rows the hub's builder makes, sixteen
 #: dissents and sixteen pieces of evidence in every one, come to 275,000 (2026-12-22).
 VALUES = 300_000
 
@@ -44,6 +49,9 @@ def _values(found: Any, most: int) -> int:
     return count
 
 
+MORE = "it holds more than this view may read – `collab ask` reads further"
+
+
 class _Reader:
     """What `memory_cli.read_rows` needs of a `HubClient`, without one."""
 
@@ -53,24 +61,25 @@ class _Reader:
     def memory_timeline(self, after: int = 0, limit: int = 500) -> dict[str, Any]:
         from .light_http import LightError, get_json
         found = get_json(self.profile, "/ext/collab/v1/memory/timeline", params={"after": int(after), "limit": int(limit)},
-                         maximum=1024 * 1024, deadline=PAGE_SECONDS, checked=self.checked)
+                         maximum=1024 * 1024, deadline=PAGE_SECONDS, checked=self.checked, marks=PAGE_MARKS)
         self.checked = True                                 # the host, before the first page: not before each
         if not isinstance(found, dict):
             raise LightError("the hub's record is malformed")
         self.room -= _values(found, self.room)
         if self.room < 0:
-            raise LightError("it holds more than this view may read – `collab ask` reads further")
+            raise LightError(MORE)
         return found
 
 
 def _read(profile: Any, question: str) -> dict[str, Any]:
     from .. import memory_cli
-    from .light_http import LightError
+    from .light_http import TOO_MANY, LightError
     try:
         read = memory_cli.read_rows(_Reader(profile), pages=PAGES)
         found = memory_cli.answer(question, read)
     except LightError as exc:
-        why = "this hub keeps no record to ask" if exc.status == 404 else f"the record could not be read: {exc}"
+        why = ("this hub keeps no record to ask" if exc.status == 404 else
+               f"the record could not be read: {MORE if str(exc) == TOO_MANY else exc}")
         return {"question": question, "head": why, "lines": [], "notes": []}
     except (TypeError, ValueError, KeyError, AttributeError, RecursionError):
         return {"question": question, "head": "the record could not be read: the hub's answer is malformed", "lines": [], "notes": []}

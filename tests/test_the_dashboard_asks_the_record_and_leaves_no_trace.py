@@ -229,6 +229,21 @@ def test_a_page_of_very_many_small_values_is_refused_and_the_heaviest_honest_rec
     assert "holds more than this view may read" in refused["head"] and refused["lines"] == []
 
 
+def test_a_page_of_small_values_is_refused_before_it_is_parsed(world, monkeypatch):  # noqa: F811
+    """Counted after, one page of `{"a":0}` had already cost its 50 MiB (R13-9)."""
+    parsed, loads = [], json.loads
+    monkeypatch.setattr(light_http, "json", SimpleNamespace(loads=lambda text: parsed.append(len(text)) or loads(text)))
+    base, close = _standing(_json(b'{"rows":[' + b",".join([b'{"a":0}'] * 125_000) + b'],"cursor":1}'))
+    try:
+        viewer = _viewer(world.profile, base)
+        _type(viewer, "?" + WHY)
+        _settled(viewer)
+        assert any("holds more than this view may read" in x for x in _screen(viewer))
+        assert parsed and max(parsed) < 100_000, "parsed, and then counted"
+    finally:
+        close()
+
+
 @pytest.mark.parametrize("answer,part", [
     (lambda conn: time.sleep(3), "could not be read"), (_flood, "could not be read"), (_json(b"[]"), "could not be read"),
     (_json(b'{"rows": 3, "cursor": "x"}'), "malformed"), (_json(b'{"rows": [{"kind": 1}], "cursor": 0}'), "nothing in the record"),
