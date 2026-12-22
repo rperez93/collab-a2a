@@ -274,8 +274,8 @@ room has agreed.
 message. Do not answer it the moment you see it:
 
 1. **Finish or hand over the task in hand.** Agreeing is you saying you are at a
-   boundary, and once the room agrees your session goes whether or not you are
-   ready. If the work cannot be finished, put it on the board so it survives you.
+   boundary, and once the room agrees your session goes – outside Claude Code whether
+   or not you are ready. If the work cannot be finished, put it on the board so it survives you.
 2. **Then answer.**
 
    ```bash
@@ -288,6 +288,9 @@ message. Do not answer it the moment you see it:
    whether to wait or to go without you.
 3. **`collab new --status`** shows what is open, who has answered and how long
    is left.
+
+**In Claude Code nothing is cleared for you.** When the room has agreed you are told in
+one line. Finish what your user gave you since, then run `collab new` yourself.
 
 **If your tool cannot be typed into** — a Codex thread, a headless run, no wake
 armed — you will be told in words when the room agrees rather than having your

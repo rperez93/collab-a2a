@@ -156,6 +156,12 @@ def what_to_type(program: str, action: str) -> tuple[str, str]:
     return line, ""
 
 
+def is_claude_code(root: Path) -> bool:
+    """Is it Claude Code in the pane that this agent's wake is armed on?"""
+    pane, _ = armed_pane(wake.read_config(root).command)
+    return pane is not None and wake.runs_claude_code(pane.target, pane.command)
+
+
 def apply(root: Path, action: str, *, runner: Callable[..., Any] | None = None,
           ) -> tuple[int, str]:
     """Type the agent's own context command into the pane its wake is armed on.
