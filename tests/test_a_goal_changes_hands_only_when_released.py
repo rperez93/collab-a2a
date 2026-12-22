@@ -356,3 +356,22 @@ def test_a_goal_its_holder_released_may_still_be_given_back(client, team):
     goal = _assign(client, team)
     _ok(_send(client, team["bob"], _op("goal.release", {"goal_id": goal, "revision": 1})))
     assert _ok(_move(client, team, goal, 1, "bob"))["result"] == "committed"
+
+
+def test_a_revision_that_changes_nothing_is_none(client, team):
+    """Naming nobody it was committed, and took back the holder's report
+    (R8H-7)."""
+    goal = _assign(client, team)
+    _ok(_send(client, team["bob"], _op("goal.complete", {"goal_id": goal, "revision": 1,
+                                                         "evidence": [{"id": "tr_1", "kind": "test"}]})))
+
+    def revise(**body):
+        return _send(client, team["ann"], _op("goal.revise", {"goal_id": goal, **body}, expected_revision=1))
+    for body in ({}, {"objective": "ship it"}, {"reason": "just because"}, {"evidence": []}):
+        _refused(revise(**body), 409, "nothing_changed")
+    with team["store"]._lock:
+        row = team["store"]._db.execute("SELECT revision, state FROM goals WHERE goal_id=?", (goal,)).fetchone()
+    assert tuple(row) == (1, "reported")
+    assert _ok(revise(evidence=[{"id": "tr_2", "kind": "test"}]))["revision"] == 2
+    assert _ok(_send(client, team["ann"], _op("goal.revise", {"goal_id": goal, "acceptance": ["green"]},
+                                              expected_revision=2)))["revision"] == 3

@@ -299,7 +299,7 @@ The `state` the hub serves is one of four:
   - it sent `goal.release` for the current revision, or
   - it was removed from the session.
 
-  Until then the revision is refused `not_released`. Naming the participant that already holds the goal, and changing nothing else, is refused `already_holder` and makes no revision. Naming another thread or generation of that participant is a change, and is accepted. Silence is never a release: an agent that has gone quiet may still be writing.
+  Until then the revision is refused `not_released`. Naming the participant that already holds the goal, and changing nothing else, is refused `already_holder` and makes no revision. One that names nobody and changes nothing is refused `nothing_changed`; a new `reason` alone is not a change. Naming another thread or generation of that participant is a change, and is accepted. Silence is never a release: an agent that has gone quiet may still be writing.
 - **A late result from a former holder.** It is kept as evidence (`late_evidence`). It does not close, move or change the current assignment.
 - **A cancel with work under way.** If the holder had reported `started`, `working` or `blocked`, the cancel leaves its assignment **unresolved**. It stays unresolved until the holder reports how the work ended: `goal.progress` with `stopped`, `finished_anyway` or `uncertain`, on the revision it was working. That report is accepted after the cancel and answered `reconciled`. A cancel before any work simply ends the assignment.
 - **Verification is per revision.** A report made against an older revision cannot be verified as the current one: a revision clears the report, and a `goal.verify` naming the old revision is refused `stale_revision`.
