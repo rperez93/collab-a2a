@@ -344,8 +344,11 @@ keep that from becoming «a teammate can run a command on my computer»:
   - the session is told before it enters, with who asked and on whose machine;
   - it carries a mark that says whose it is, on the roster, in `collab who-can`
     and on the dashboard, and cannot take it off;
-  - all that a machine brought in, and all that those bring in, count together
-    against the limit, those removed again included;
+  - an agent counts against the limit of the member that asked for it, on
+    whichever machine it was started, and whatever that agent asks for counts
+    there too, those removed again included. So nobody uses up another member's
+    sixteen. If you let others start agents on your machine, each of them has
+    sixteen an hour there: how many run at once is held by your own limits;
   - it is nobody independent of the member that brought it in: it may not verify
     or review that member's work or break its ties, and in everybody else's ties
     and reviews its whole party is drawn as one;

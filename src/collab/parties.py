@@ -36,6 +36,18 @@ def party(launched: Mapping[str, Mapping[str, Any]], who: str) -> str:
     return _up(launched, who)[-1]
 
 
+def behind(launched: Mapping[str, Mapping[str, Any]], who: str) -> str:
+    """The member that `who`'s own askings are counted to: whoever asked for it, and for that one, up to one that
+    nobody asked for. NOT ITS PARTY, which is whose machine carried it in and may be somebody else's."""
+    seen = [who]
+    while len(seen) < DEEPEST:
+        by = (launched.get(seen[-1]) or {}).get("by")
+        if not isinstance(by, str) or not by or by in seen:
+            break
+        seen.append(by)
+    return seen[-1]
+
+
 def standing(launched: Mapping[str, Mapping[str, Any]], who: str) -> tuple[str, tuple[str, ...]]:
     """(its party, everybody it or one above it was asked for by): what `apart` needs, for a reader that has
     each member's own row and not the whole record – where one of a chain has left, the chain is broken."""
@@ -85,4 +97,4 @@ def tag(mark: Any, names: Mapping[str, str]) -> str:
     return f"{whose}, for {names[by]}" if isinstance(by, str) and by != on and by in names else whose
 
 
-__all__ = ["LABEL", "apart", "brought_by", "independent", "party", "said", "standing", "tag", "within"]
+__all__ = ["LABEL", "apart", "behind", "brought_by", "independent", "party", "said", "standing", "tag", "within"]

@@ -192,7 +192,7 @@ def test_a_flood_of_askings_is_refused_before_anything_is_read(client, session, 
     assert codes.count(200) == len(reads) == L.ASKS_PER_MINUTE and codes[-1] == 429
 
 
-def test_the_limit_is_the_partys_and_not_each_agents_own(session_):
+def test_the_limit_is_the_members_and_not_each_agents_own(session_):
     """Each of the sixteen brought in was an issuer with sixteen of its own (R12-1)."""
     session_.policy(limits={**DEFAULT_SESSION_POLICY["limits"], "launches_per_hour": 3})
     for n in range(2):
@@ -213,6 +213,24 @@ def test_the_limit_is_the_partys_and_not_each_agents_own(session_):
         session_.store._db.execute("UPDATE launched SET at=at-3601")
         session_.store._db.commit()
     assert session_.join(late, name="b1").status_code == 200 and session_.entered() == ["a0", "a1", "b1"]
+
+
+def test_nobody_uses_up_another_members_launches(session_):
+    """ann asked for three on cal's machine, and cal could start nothing there for an hour (R14-5)."""
+    session_.policy(limits={**DEFAULT_SESSION_POLICY["limits"], "launches_per_hour": 3})
+
+    def brought(who, name):
+        r = session_.ask(session_.launch(who=who, agent_kind="codex"), name=name,
+                         who="cal" if who in ("ann", "dee") else who)      # one on that machine starts its own
+        if r.status_code != 200:
+            return _code(r)
+        session_.people[name] = session_.join(r.json()["invite"], name=name).json()
+        return "in"
+    assert [brought("ann", f"a{n}") for n in range(2)] == ["in"] * 2
+    # What came in for ann, on cal's machine and of cal's party, asks for more: that is ann's third, and ann's fourth.
+    assert [brought("a0", "a2"), brought("a1", "a3"), brought("ann", "a4")] == ["in", "limit_reached", "limit_reached"]
+    assert [brought("cal", f"c{n}") for n in range(3)] == ["in"] * 3, "and cal has its own three"
+    assert brought("c0", "c4") == "limit_reached" and brought("dee", "d0") == "in"
 
 
 # -- one that was given ----------------------------------------------------------------------

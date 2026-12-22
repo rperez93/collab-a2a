@@ -4,7 +4,7 @@ A station brings an agent in with its host's own invite, and a guest's machine h
 `unavailable`, its owner's own `collab bring` included. So the hub gives the EXECUTOR of a recorded launch an
 invite for it – one use, two minutes – unless the session's policy says no (`agents_from_other_machines: false`).
 ABSENT IS YES: any member may bring agents in from its own machine, and what holds it is not a permission but what
-follows here – announced before it enters, marked, counted by party, never independent of whoever brought it in, and
+follows here – announced before it enters, marked, counted to whoever asked, never independent of whoever brought it in, and
 removable with it. The host's human closes it, and opens it again, with the enrolled key.
 
 WHAT IT IS BOUND TO is on its row: the launch, the executor, the machine, the agent's kind and one name. A joiner
@@ -97,15 +97,18 @@ def _allowed_by(store) -> tuple[Any, Callable[[str], bool], int | None]:
             env["limits"].get("launches_per_hour"))
 
 
-def _entered(db: sqlite3.Connection, caller: str, since: float) -> int:
-    """How many agents the caller's whole PARTY has brought in after `since`, those removed again included.
+def _entered(db: sqlite3.Connection, asker: str, since: float) -> int:
+    """How many agents have come in after `since` because of the MEMBER BEHIND `asker`, those removed again included.
 
-    BY PARTY, and not by who asked: `launches_per_hour` counts the operations of one issuer, and everybody
-    brought in is an issuer. Sixteen brought in by one member brought in sixteen each (R12-1)."""
-    launched = marks(db)
-    ours = launched.get(caller, {}).get("party", caller)
-    return sum(1 for row in db.execute("SELECT participant_id FROM launched WHERE at>?", (since,))
-               if launched[row["participant_id"]]["party"] == ours)
+    `launches_per_hour` counts the operations of one issuer, and everybody brought in is an issuer: sixteen brought
+    in by one member brought in sixteen each (R12-1). So an agent's askings are its asker's, all the way up.
+    WHOEVER ASKED, and not whose machine it was: counted there, one member used up another's sixteen by asking for
+    sixteen on its machine, and that one could start nothing of its own for an hour (R14-5)."""
+    from ..parties import behind
+    everybody = {**host_marks(db), **marks(db)}
+    ours = behind(everybody, asker)
+    return sum(1 for row in db.execute("SELECT asked_by FROM launched WHERE at>?", (since,))
+               if behind(everybody, row["asked_by"]) == ours)
 
 
 def _stands(db: sqlite3.Connection, op_id: str, caller: str, policy: Any, may_ask: Callable[[str], bool],
@@ -137,9 +140,9 @@ def _stands(db: sqlite3.Connection, op_id: str, caller: str, policy: Any, may_as
         if (not isinstance(station, dict) or station.get("remote_launch") not in OPEN or granted is None
                 or granted["mode"] != station["remote_launch"]):
             raise _refused(403, "remote_not_enabled", "that machine's owner no longer lets others start agents there")
-    if an_hour is not None and _entered(db, caller, now - 3600) >= an_hour:
-        raise _refused(429, "limit_reached", f"that member's machine, with every agent it brought in, has brought in "
-                                             f"{an_hour} in the last hour, which is the session's limit")
+    if an_hour is not None and _entered(db, row["issuer_id"], now - 3600) >= an_hour:
+        raise _refused(429, "limit_reached", f"whoever asked for this agent has had, with every agent that came in for "
+                                             f"them, {an_hour} brought in in the last hour, which is the session's limit")
     event = db.execute("SELECT payload FROM events WHERE seq=?", (row["seq"],)).fetchone()
     op = ((json.loads(event["payload"]).get("body") or {}).get("op") or {}) if event is not None else {}
     asked = op.get("body") if isinstance(op.get("body"), dict) else {}
