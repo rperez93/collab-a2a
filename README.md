@@ -1107,6 +1107,18 @@ collab config new_at 92         # start over at 92%...
 collab config new_when idle     # ...and only while this agent is idle
 ```
 
+**In Claude Code collab never starts a fresh session on its own.** At `new_at` the agent
+is told in one line, once each time the percentage is crossed; it finishes what it is
+doing and runs `collab new`. `collab status` says that one is due. The reason is that
+collab cannot see work you gave the agent a moment ago: `/clear` waited behind it, and
+took it (measured 2026-12-22). Other programs are typed to as before, and were not
+measured. `compact_at` is typed in Claude Code too, into an empty prompt only: it keeps
+a summary.
+
+**`collab new` is somebody's decision now**, and is typed at once, behind a turn that is
+running too: by the agent itself, by you, or with `--agent NAME` by anything that runs as
+you on this machine, another agent of yours among them.
+
 **The moment matters more than the number.** A summary taken mid-turn throws
 away the reasoning the agent is holding *right now* to finish what it is doing;
 a summary taken at a task boundary loses nothing still needed, because the work
@@ -2900,7 +2912,7 @@ collab config --json              # the same table, for an agent to read
 | `compact_at` | compact your agent's context when its own reported share of the window reaches this percent; `0` never does. Needs `compact` on, and the tool to report that share | — | `0` |
 | `compact_when` | `task` takes that automatic summary only when this agent is about to start a task, `always` whenever the share is crossed | — | `task` |
 | `new` | let collab start your agent a fresh session — needed by `collab new` and by the percent below. It keeps nothing | — | `on` |
-| `new_at` | start your agent a fresh session when its own reported share of the window reaches this percent; `0` never does. Needs `new` on, and the tool to report that share | — | `0` |
+| `new_at` | start your agent a fresh session when its own reported share of the window reaches this percent; `0` never does. In Claude Code it tells the agent, which runs `collab new` itself, and types nothing. Needs `new` on, and the tool to report that share | — | `0` |
 | `new_when` | `idle` starts that fresh session only while this agent is not working, `task` when it is about to start one, `always` whatever it is doing | — | `idle` |
 | `new_consensus` | how many must agree to a swarm-wide fresh session: `all` of the other participants that were connected, or `majority` | — | `all` |
 | `new_consensus_minutes` | how long such a proposal stands before it expires | — | `10` |

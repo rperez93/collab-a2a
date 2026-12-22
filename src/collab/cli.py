@@ -4882,7 +4882,7 @@ def _wake_deliver(args: argparse.Namespace, wk) -> int:
         about = ("your standing reminder"
                  if os.environ.get("COLLAB_WAKE_KIND") == "reminder"
                  else "a conversation worker needs input" if os.environ.get("COLLAB_WAKE_KIND") == "worker"
-                 else "the room agreed on a fresh session" if os.environ.get("COLLAB_WAKE_KIND") == "fresh"
+                 else "a fresh session is due" if os.environ.get("COLLAB_WAKE_KIND") == "fresh"
                  else "messages arrived")
         code, detail = wk.deliver_to_tmux(
             target, where, expect_pid=args.expect_pid or "",
@@ -5696,6 +5696,9 @@ def cmd_status(args: argparse.Namespace) -> int:
     # happens while nobody is watching.
     print(f"  {'wake':<16} {payload['wake']}")
     print(f"  {'reminder':<16} {payload['reminder']}")
+    if type(due := status.get("context_new_due")) is int:
+        print(f"  {'context':<16} at {due}%, so a fresh session is due. Collab types none into Claude Code by itself:"
+              " it waits for the agent, or you, to run `collab new`")
     if figures := payload.get("learnings"):
         said_parts = []
         if held := int(figures.get("pending") or 0):

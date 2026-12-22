@@ -466,7 +466,8 @@ at, because a wrong slash command is a line of prose submitted as a turn.
 
 `collab config compact_at 85` has the daemon do it without being asked, once
 the agent's own reported share of its window reaches that percent, and
-`collab config new_at 92` does the same for a fresh session. Each needs its own
+`collab config new_at 92` does the same for a fresh session, except in Claude Code:
+there the agent is told, and runs `collab new` itself. Each needs its own
 switch on as well — the percent is when, the switch is whether — and both need
 that figure to be reported at all, which means a status line or a
 `stats_command`. The switches ship on and the percentages off, because neither act
