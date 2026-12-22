@@ -10,6 +10,7 @@ messages read; a dashboard that costs more idle than the plan allows.
 """
 from __future__ import annotations
 
+import gc
 import json
 import os
 from pathlib import Path
@@ -18,6 +19,7 @@ import shutil
 import subprocess
 import sys
 import time
+import weakref
 
 import pytest
 
@@ -410,6 +412,30 @@ def test_the_one_second_refresh_of_unchanged_files_builds_no_frame(tmp_path, mon
     model.paths.snapshot.write_text(json.dumps(dict(SNAPSHOT, title="renamed-session")))
     model.refresh_side()
     assert "renamed-session" in _paint(viewer, 120, 40, now=now)
+
+
+def test_a_snapshot_at_a_reused_address_is_not_taken_for_the_one_drawn(tmp_path):
+    """Another view is open: the snapshot is replaced every second and no dashboard is drawn. The
+    key held its `id()`, and an address comes back once its object is gone, so the way back could
+    show the old frame for up to 30 s (a loop that waited for the address met it in 4 runs of 6).
+    Tested by its cause, which is the same every run: what the key refers to stays alive for as
+    long as it does, and is let go when a newer one is drawn."""
+    class Snapshot(dict):
+        """A dict that can be watched."""
+    model = FakeModel(tmp_path / "me")
+    model.snapshot = Snapshot(SNAPSHOT)
+    viewer = T.Tui(model, view="dashboard")
+    viewer.dash.local_machine = HERE
+    viewer.dash.goals_at = time.monotonic() + 3600
+    now = time.time()
+    _paint(viewer, 120, 40, now=now)
+    drawn = weakref.ref(model.snapshot)
+    model.snapshot = Snapshot(SNAPSHOT, title="renamed")
+    gc.collect()
+    assert drawn() is not None, "its address is free for the next snapshot, and the key would match it"
+    assert "renamed" in _paint(viewer, 120, 40, now=now)
+    gc.collect()
+    assert drawn() is None, "one old snapshot is kept, never two"
 
 
 def test_what_moves_by_itself_is_drawn_while_every_file_stands_still(tmp_path, monkeypatch):

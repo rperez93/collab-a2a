@@ -488,6 +488,27 @@ def _moving_key(status: Any, now: float) -> tuple:
     return (left, *(own.get(k) for k in ("recording", "lost", "queue_dropped", "cap_dropped", "last_error")))
 
 
+class _Same:
+    """An object in the frame key, equal only to itself – and kept alive by it.
+
+    NOT ITS `id()`. An address is free again once its object is collected, and
+    while another view is open the snapshot is replaced over and over with no
+    dashboard drawn to notice: of 99 replacements in a row, 49 had the address
+    of the one last drawn (review R7C-15), and coming back to the dashboard
+    showed the old frame until something else moved, up to 30 s. An object the
+    key still holds cannot give its address away."""
+
+    __slots__ = ("held",)
+
+    def __init__(self, held: Any) -> None:
+        self.held = held
+
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, _Same) and self.held is other.held
+
+    __hash__ = None                         # type: ignore[assignment]
+
+
 def _frame_key(tui, width: int, height: int, now: float | None) -> tuple:
     """Everything a frame is built from, cheaply. Equal keys, equal frames.
 
@@ -504,15 +525,15 @@ def _frame_key(tui, width: int, height: int, now: float | None) -> tuple:
     now = time.time() if now is None else now
     scene = "scene" in layout.panels_in(tree(dash))
     return (width, height, dash.focus, dash.zoom, dash.blocked_only, dash.selected, dash.notice,
-            id(model.snapshot), id(getattr(model, "own_stats", None)), id(dash.recap),
+            _Same(model.snapshot), _Same(getattr(model, "own_stats", None)), _Same(dash.recap),
             # The daemon's status.json figures the panels draw, BY CONTENT: the
             # viewer re-reads that file every refresh into a new dict, so its
             # identity would rebuild every frame. Four small values; the
-            # station's dict is replaced only when it changed, so its id serves.
-            _status_key(getattr(model, "status", None)), id(dash.station), id(dash.intakes),
-            id(dash.held_goals), _moving_key(getattr(model, "status", None), now),
+            # station's dict is replaced only when it changed, so its identity serves.
+            _status_key(getattr(model, "status", None)), _Same(dash.station), _Same(dash.intakes),
+            _Same(dash.held_goals), _moving_key(getattr(model, "status", None), now),
             events[-1].seq if events else None, len(events),
-            repr(load_config().get("dashboard_layout")), id(dash.override), dash.prompt, dash.prompt_kind,
+            repr(load_config().get("dashboard_layout")), _Same(dash.override), dash.prompt, dash.prompt_kind,
             model.state() if hasattr(model, "state") else "", int(now // 30),
             frame_tick(time.monotonic(), 2, dash.started) if scene else 0)
 
