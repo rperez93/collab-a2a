@@ -905,7 +905,7 @@ def cmd_host(args: argparse.Namespace) -> int:
 
     from .server.session import spawn_hub
     log = DaemonPaths(cfg.dir).root / "hub.log"   # named again below if the hub does not come up
-    spawn_hub(cfg, env, log)
+    started = exclusive.stamp_for(child) if (child := spawn_hub(cfg, env, log)) else None
 
     ok(f"session {c(cfg.session_id, '36')} starting as {c(name, '1')}")
     _name_source_note()
@@ -934,9 +934,11 @@ def cmd_host(args: argparse.Namespace) -> int:
             break
         except HubError:
             # A HUB THAT HAS ENDED WILL NOT ANSWER LATER: `--port 80` cost the
-            # whole 45 seconds and then no reason. By the process on record, with
-            # its start time, so that a number used again is not taken for it.
-            if cfg.pid and not cfg.hub_stamp().alive():
+            # whole 45 seconds and then no reason. THE ONE STARTED HERE, by its
+            # start time as well: the record may still name the hub before it. And
+            # only if no other runs: a listener may have brought one back meanwhile,
+            # and ours then left the session to it.
+            if started is not None and not started.alive() and not cfg.hub_stamp().alive():
                 exited = True
                 break
             time.sleep(0.4)
