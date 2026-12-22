@@ -10299,11 +10299,10 @@ def build_parser() -> argparse.ArgumentParser:
     from .handoff_cli import add_parser as add_handoff_parser
     add_handoff_parser(sub, add_session_flag, cmd_handoff)
     # WHETHER ANOTHER MACHINE MAY START AN AGENT HERE (S2.6). Off by default; a
-    # request names a configured slot and never a command. Opening it asks for
-    # a one-time code at a terminal, which keeps an agent from doing so by
-    # accident or at a peer's suggestion and does NOT stop a program running
-    # as the owner that sets out to (review R13-1: a detached process with a
-    # terminal of its own was accepted) – it is to move to the enrolled key.
+    # request names a configured slot and never a command. Opening it needs the
+    # owner's enrolled key, in the approval window, and the hub keeps that it
+    # was given: a one-time code at a terminal stood here before, and a detached
+    # process with a terminal of its own was accepted (R13-1).
     from .remote_launch_cli import add_parser as add_remote_launch_parser
     add_remote_launch_parser(sub, add_session_flag, cmd_remote_launch)
 
