@@ -215,6 +215,26 @@ def _resume_token(base: str, session_id: str, name: str) -> str:
     return ""
 
 
+def _kept_token(base: str, session_id: str, name: str) -> tuple[str, Path | None]:
+    """The token of a membership KEPT BESIDE by an earlier join (`_keep_beside`), and the folder it is in: by the rule
+    of `_resume_token`, with that membership's own record. So a member who joined a stranger's hub by mistake comes
+    back by the link of its own session, and need move nothing by hand."""
+    from types import SimpleNamespace
+    here = _place(base)
+    if here is None:
+        return "", None
+    for profile in _saved():
+        for kept in sorted(filter(_is_kept, profile.dir.iterdir()), reverse=True):
+            one = SessionProfile.load_from(kept)
+            if (one is None or one.session_id != profile.session_id or not one.token or one.name != name or one.is_host
+                    or session_id not in ("", one.session_id)):
+                continue
+            place = SimpleNamespace(dir=kept, session_id=one.session_id, url=one.url)      # its record is in there
+            if any(_place(address) == here for address in _recorded(place)):
+                return one.token, kept
+    return "", None
+
+
 #: Earlier memberships of one session kept beside the present one; the oldest go.
 KEPT = 3
 
@@ -290,7 +310,7 @@ def _stopped(profile: SessionProfile) -> bool:
                    "would write that membership back over a new one. End it, then join again")
 
 
-def _keep_beside(base: str, session: str) -> str:
+def _keep_beside(base: str, session: str, back: Path | None = None) -> str:
     """Keep a member's saved membership when a join from ANOTHER ADDRESS is about to take its place; what to tell the
     person, "" where there is nothing to keep.
 
@@ -302,10 +322,14 @@ def _keep_beside(base: str, session: str) -> str:
     really moved gives its history again.
 
     ITS LISTENER IS STOPPED FIRST. It holds the old membership in memory: nothing would have listened for the new
-    one, and at its next save it would have written the old one back over it."""
+    one, and at its next save it would have written the old one back over it.
+
+    `back`: the membership kept earlier that this join was made with (`_kept_token`). It is put in place whole, its
+    history and its queue with it, and the join is saved over its profile like any other return."""
     from ..config import session_dir
     from ..worker import Store
-    profile, where = _elsewhere(base, session), session_dir(session)
+    where = session_dir(session)
+    profile = _elsewhere(base, session) or (SessionProfile.load_from(where) if back is not None else None)
     if profile is None:
         return ""
     address, stopped = _recorded(profile)[0], _stopped(profile)
@@ -324,20 +348,30 @@ def _keep_beside(base: str, session: str) -> str:
             n += 1
     try:
         _move_all(where, kept)
+        if back is not None:
+            try:
+                _move_all(back, where)
+            except OSError:
+                _move_all(kept, where)
+                raise
+            back.rmdir()
     except OSError as exc:
         with contextlib.suppress(OSError):
             kept.rmdir()
         raise HubError(f"nothing was saved: the membership in {where} could not be kept beside the new one ({exc})") from exc
-    if silent:
+    if silent and back is None:
         Store(where).stay_off()                         # the one setting that is carried: nobody is given a worker back
     for old in sorted(filter(_is_kept, where.iterdir()), key=lambda p: p.stat().st_mtime_ns)[:-KEPT]:
         shutil.rmtree(old, ignore_errors=True)
+    if back is not None:
+        return (f"The membership kept in {back.name} was put back, with its history and what was not yet sent. The one saved "
+                f"from {address} was kept in {kept}" + ("; its listener was stopped" if stopped else ""))
     waiting = f"{unsent} message{'' if unsent == 1 else 's'} not yet sent, " if unsent else ""
     return (f"The membership you had in this session, saved from {address}, was kept in {kept}, with {waiting}its history "
             "and its worker's settings" + ("; its listener was stopped" if stopped else "")
             + ". Nothing of it was sent here. If the session moved here, nothing more is needed; "
             f"to get your old name back, ask the host to run `collab kick {shlex.quote(profile.name)}` and join again as "
-            f"that name. If this is NOT your session: `collab daemon stop`, move everything in {where} but the `before-` folders "
+            f"that name. If this is NOT your session, join again by your own session's link, and collab puts it back. By hand: `collab daemon stop`, move everything in {where} but the `before-` folders "
             f"away, move what is in {kept.name} there, and `collab daemon start`")
 
 
@@ -398,7 +432,9 @@ def join_session(
     hello = ctx.gather(focus, cwd=cwd)
     wanted = resolve_name(name)
 
-    resume = _resume_token(base, (hinted or {}).get("session_id", ""), wanted)
+    claimed, back = (hinted or {}).get("session_id", ""), None
+    if not (resume := _resume_token(base, claimed, wanted)):
+        resume, back = _kept_token(base, claimed, wanted)
     try:
         with HubClient(base) as client:
             if not resume:
@@ -419,7 +455,7 @@ def join_session(
     except ValueError as exc:
         raise HubError(f"{exc}; nothing was saved") from exc
     _not_over_a_host(session, "saved")
-    kept = _keep_beside(base, session)
+    kept = _keep_beside(base, session, back if back is not None and back.parent.name == session else None)
 
     profile = SessionProfile(
         session_id=result["session_id"],

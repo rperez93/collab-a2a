@@ -397,3 +397,57 @@ def test_what_was_queued_for_our_hub_goes_to_no_other_and_put_back_it_hears_ever
             daemon.stop(profile)
         for hub in hubs:
             hub.close()
+
+
+def test_after_a_mistaken_join_a_members_own_link_brings_it_back(home, tmp_path, monkeypatch):
+    """It was refused its own name, with «nothing saved here is for this address», while the folder beside had it."""
+    from collab.client import daemon
+    from collab.client.inbox import Inbox
+    monkeypatch.setenv("COLLAB_NO_WORKER", "1")
+    ours, other = _Hub(tmp_path / "ours"), _Hub(tmp_path / "other", events=60)
+    profile = None
+    try:
+        profile, _, _ = onboard.join_session(f"{ours.url}/#{'i' * 32}", name="ann")
+        ours.say("before")
+        _until(lambda: "before" in [e.text for e in Inbox(profile.dir).after(0, 200)])
+        onboard.join_session(f"{other.url}/#{'i' * 32}", name="ann")
+        ours.say("while away")
+        back, _, status = onboard.join_session(f"{ours.url}/#{'i' * 32}", name="ann")
+        assert back.participant_id == profile.participant_id and status["state"] == "live"
+        assert "was put back, with its history" in status["join_notice"]
+        _until(lambda: "while away" in [e.text for e in Inbox(profile.dir).after(0, 200)])
+        heard = [e.text for e in Inbox(profile.dir).after(0, 200)]
+        assert "before" in heard and not [t for t in heard if t.startswith("other")]
+        (kept,) = profile.dir.glob("before-*")
+        assert json.loads((kept / "profile.json").read_text())["url"] == other.url, "and the stranger's is the one beside now"
+    finally:
+        if profile is not None:
+            daemon.stop(profile)
+        ours.close()
+        other.close()
+
+
+def test_a_kept_membership_is_offered_only_at_its_own_address_and_by_its_own_name(home, stranger):
+    _member()
+    stranger.health = stranger.join = MINE
+    _join(stranger, "another")
+    assert onboard._kept_token("https://old.example", "", "ann")[0] == "tok-mine"
+    for base, session, name in ((stranger.url, "", "ann"), ("https://old.example:8443", "", "ann"), ("https://old.example/x", "", "ann"),
+                                ("https://old.example", "s_other", "ann"), ("https://old.example", "", "another")):
+        assert onboard._kept_token(base, session, name) == ("", None), (base, session, name)
+
+
+def test_put_back_over_another_name_of_the_same_place_neither_is_lost(home, stranger):
+    """Back at its own hub under a new name first, and then by the old one."""
+    mine = _member(stranger.url)
+    (mine.dir / "inbox.db").write_bytes(b"history of ann")
+    kept = mine.dir / "before-20261222-120000"
+    kept.mkdir()
+    for one in ("profile.json", "routes.json", "inbox.db"):
+        (mine.dir / one).replace(kept / one)
+    SessionProfile(MINE, stranger.url, "x", "alice", "tok-x").save()
+    stranger.health = stranger.join = MINE
+    _, _, status = _join(stranger)
+    assert "was put back" in status["join_notice"] and (mine.dir / "inbox.db").read_bytes() == b"history of ann"
+    (now,) = mine.dir.glob("before-*")
+    assert json.loads((now / "profile.json").read_text())["token"] == "tok-x"
