@@ -1029,7 +1029,11 @@ def create_app(
             raise _policy_changed(exc) from None
         except TaskClaimConflict as conflict:
             raise HTTPException(status_code=409, detail=str(conflict))
-        others = [p for p in store.participants() if p.id != user.id]
+        from ..parties import independent
+        from .launch_invites import brought
+        launched = await asyncio.to_thread(brought, store)
+        # Those who MAY verify it: an agent of the reporter's own is not one (R12-7).
+        others = [p for p in store.participants() if independent(launched, p.id, user.id)]
         await hub.publish(Envelope(
             kind=KIND_TASK, sender=user.name, sender_id=user.id,
             room=existing.get("room") or DEFAULT_ROOM, text=existing["title"],

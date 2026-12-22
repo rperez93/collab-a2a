@@ -473,6 +473,19 @@ def test_in_a_private_room_the_agent_of_one_side_breaks_no_tie_either(private_ro
     room.send("cal", "decision.record", {"dispute": second, **record})
 
 
+def test_a_report_counts_only_those_who_may_verify_it(session_):
+    """cal, with nobody but its own agent, was told that somebody could (R12-7)."""
+    session_.people["builder"] = session_.join(session_.invited(session_.launch())).json()
+
+    def report(who):
+        ask = lambda **kw: session_.client.post(f"{V1}/tasks", headers=_headers(session_.people[who]["token"]), json=kw).json()
+        task = ask(action="propose", title="t")["task"]["id"]
+        ask(action="claim", id=task)
+        return ask(action="complete", id=task, evidence=[])["independent_reviewers"]
+    # Five members, the host among them: all but cal and its agent; for ann, all but ann and the agent it asked for.
+    assert (report("cal"), report("ann"), report("dee"), report("builder")) == (3, 3, 4, 3)
+
+
 # -- a removal ---------------------------------------------------------------------------------
 
 @pytest.mark.parametrize("with_them", [False, True])
