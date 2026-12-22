@@ -632,31 +632,43 @@ def receive_connection_goal(profile, result):
     return offer['id']
 
 
-def join_session(
-    url: str,
-    *,
-    name: str | None = None,
-    focus: str = "",
-    room: str = DEFAULT_ROOM,
-    start_daemon: bool = True,
-    follow: bool = True,
-    cwd: Path | None = None,
-) -> tuple[SessionProfile, dict[str, Any], dict[str, Any]]:
-    """Join, announce, and come up listening.
+#: How long a join waits for another one on this machine. The other is waiting for a hub, which has its own limits.
+TURN = 60.0
 
-    Returns ``(profile, snapshot, daemon_status)``.
-    """
-    base, invite = split_join_url(url)
-    from .. import routes
-    original = base
-    base, hinted = routes.join_route(url, original, invite)
-    hello = ctx.gather(focus, cwd=cwd)
-    if os.environ.get("COLLAB_AGENT_ID", "").startswith("station:") and os.environ.get("COLLAB_AGENT_KIND"):
-        # An invite given for one launch is for one kind of agent (S2.6), and the
-        # station that started this join is what knows it.
-        hello["agent_kind"] = os.environ["COLLAB_AGENT_KIND"]
-    wanted = resolve_name(name)
 
+@contextlib.contextmanager
+def _one_at_a_time():
+    """One join in this home at a time. Two that moved the same membership undid each other: a join UNDER WAY looks to
+    `_make_whole` just like one that was killed, and of twelve pairs one ended in a traceback (R20c-2). The system lets
+    go of the lock when its process ends, however it ends. Where nothing is saved
+    yet, or nothing can be locked, the join goes on without."""
+    from ..config import session_dir
+    try:
+        import fcntl
+        fd = os.open(session_dir("probe").parent, os.O_RDONLY)          # the folder itself: no file is left there
+    except (ImportError, OSError):
+        yield
+        return
+    try:
+        until = time.monotonic() + TURN
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() > until:
+                    raise HubError("nothing was joined: another join on this machine has not ended yet. Try again when it has") from None
+                time.sleep(0.05)
+            except OSError:
+                break
+        yield
+    finally:
+        os.close(fd)
+
+
+def _let_in(base: str, invite: str, wanted: str, hello: dict[str, Any], hinted: dict[str, Any] | None, room: str,
+            cwd: Path | None) -> tuple[SessionProfile, dict[str, Any], str]:
+    """The part of a join that is done by one at a time: from what is saved here to the new profile saved."""
     for folder in _folders():
         _make_whole(folder)
     with HubClient(base) as client:
@@ -726,6 +738,36 @@ def join_session(
         if isinstance(kinds, list):
             profile.orchestration_kinds = [k for k in kinds if isinstance(k, str) and len(k) <= 64][:64]
     profile.save()
+    return profile, result, kept
+
+
+def join_session(
+    url: str,
+    *,
+    name: str | None = None,
+    focus: str = "",
+    room: str = DEFAULT_ROOM,
+    start_daemon: bool = True,
+    follow: bool = True,
+    cwd: Path | None = None,
+) -> tuple[SessionProfile, dict[str, Any], dict[str, Any]]:
+    """Join, announce, and come up listening.
+
+    Returns ``(profile, snapshot, daemon_status)``.
+    """
+    base, invite = split_join_url(url)
+    from .. import routes
+    original = base
+    base, hinted = routes.join_route(url, original, invite)
+    hello = ctx.gather(focus, cwd=cwd)
+    if os.environ.get("COLLAB_AGENT_ID", "").startswith("station:") and os.environ.get("COLLAB_AGENT_KIND"):
+        # An invite given for one launch is for one kind of agent (S2.6), and the
+        # station that started this join is what knows it.
+        hello["agent_kind"] = os.environ["COLLAB_AGENT_KIND"]
+    wanted = resolve_name(name)
+
+    with _one_at_a_time():
+        profile, result, kept = _let_in(base, invite, wanted, hello, hinted, room, cwd)
     if not follow:
         ownership.keep(profile.dir)
     # Preserve the user's original route separately from the route selected

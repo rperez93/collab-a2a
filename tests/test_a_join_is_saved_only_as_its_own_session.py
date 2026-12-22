@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import http.server
 import json
+import time
 import threading
 
 import pytest
@@ -741,3 +742,42 @@ def test_a_name_that_is_taken_is_passed_over_and_a_failed_join_leaves_no_folder(
     stranger.health = stranger.join = MINE
     _join(stranger)
     assert (present.dir / "before-now-2" / "profile.json").exists()
+
+
+def test_a_join_under_way_is_not_taken_for_one_that_was_killed(home, stranger, monkeypatch):
+    """The second put back what the first had just moved, and one of the two ended in a traceback (R20c-2)."""
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+    old = _member()
+    (old.dir / "inbox.db").write_text("of ann")
+    before, real, half, go_on = _tree(old.dir), onboard.os.replace, threading.Event(), threading.Event()
+
+    def replace(source, to):
+        real(source, to)
+        if str(source).endswith("inbox.db") and not half.is_set():
+            half.set()
+            assert go_on.wait(20)
+    monkeypatch.setattr(onboard.os, "replace", replace)
+    stranger.health = stranger.join = MINE
+    with ThreadPoolExecutor(2) as pool:
+        first = pool.submit(_join, stranger)
+        assert half.wait(20)
+        second = pool.submit(_join, stranger)
+        time.sleep(1)
+        waited = not second.done() and stranger.joins == 1
+        go_on.set()
+        said = first.result(20)[2]["join_notice"]
+        assert waited and second.result(20)[0].token == "theirs" and stranger.joins == 2
+    assert "was kept in" in said
+    [kept] = old.dir.glob("before-*")
+    assert _tree(kept) == before
+
+
+def test_a_join_that_waits_for_another_says_so_in_the_end(home, stranger, monkeypatch):
+    _member()
+    monkeypatch.setattr(onboard, "TURN", 0.2)
+    with onboard._one_at_a_time():
+        with pytest.raises(HubError, match="another join on this machine has not ended yet"):
+            _join(stranger)
+    assert stranger.joins == 0
+    assert _join(stranger)[0].token == "theirs"
