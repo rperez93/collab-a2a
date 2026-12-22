@@ -9,6 +9,7 @@ from __future__ import annotations
 
 
 import json
+import threading
 import time
 from types import SimpleNamespace
 
@@ -227,6 +228,30 @@ def _hand(st, op):
     return st.handle({"op": "execute", "operation": op, "issuer_id": "p_far", "session_policy": {"legacy": True}, "remote": True})
 
 
+def test_what_the_station_has_begun_goes_on_when_the_machine_is_turned_off(world, monkeypatch, capsys):
+    """As the page and the command say (R14-7): `off` closes the door and calls nobody back."""
+    from collab.client import station as st
+    begun, go_on = threading.Event(), threading.Event()
+    real = st._start_slot
+
+    def slow(*args, **kwargs):
+        begun.set()
+        assert go_on.wait(20)
+        return real(*args, **kwargs)
+    monkeypatch.setattr(st, "_start_slot", slow)
+
+    def meanwhile(daemon):
+        _open(world, "allow")
+        first = world.ask({"slot": "builder"})
+        assert begun.wait(20)
+        assert _run("off", world.profile) == 0 and "being started already is not stopped" in capsys.readouterr().out
+        go_on.set()
+        until(lambda: world.states(first)[-1:] == ["joined"], "the one that had begun", 30)
+
+    world.run(meanwhile)
+    assert world.opened() == ["builder"]
+
+
 def test_the_station_asks_the_setting_itself_whoever_hands_it_over(station, monkeypatch):  # noqa: F811
     op, shown = _op(), {"mode": "ask", "approved": {}}
     monkeypatch.setattr(remote, "proof", lambda session, **kw: shown)
@@ -388,6 +413,8 @@ def test_off_closes_the_machine_with_the_hub_away_and_says_what_is_left(world, c
     assert _run("off", world.profile) == 0 and remote.setting("s_test")["mode"] == "off"
     said = capsys.readouterr().out
     assert "could not be told" in said and "run this again" in said
+    assert "being started already is not stopped" in said
+    assert _run("off", world.profile) == 0 and "is not stopped" not in capsys.readouterr().out, "it was off"
     remote.set_mode("s_test", "allow", world.people["cal"].id, str(world.profile.home))
     path = world.profile.dir / "profile.json"
     path.write_text(json.dumps({**json.loads(path.read_text()), "url": "http://127.0.0.1:9"}))

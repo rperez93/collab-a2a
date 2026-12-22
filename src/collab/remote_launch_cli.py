@@ -10,7 +10,8 @@ THE OWNER'S TO SAY, with the enrolled key, in the approval window (`collab conse
 The hub keeps that it was said, and the station believes its own setting only as far as that record goes: a
 file that a program wrote, whatever it says, opens nothing (`client/remote_launch.py`). There is no other way
 in: with no key enrolled it is refused, and a code typed at a terminal is not asked for instead. With the hub
-away nothing starts for another machine. `off` closes the machine from anywhere, at once, and needs no key.
+away nothing starts for another machine. `off` closes the machine from anywhere, at once, and needs no key. It closes
+the door and calls nobody back (review R14-7): a launch the station has already begun goes on (`BEGUN`).
 
 WHAT IT DOES NOT STOP (`LIMIT`, said before each approval): a program running as you can start agents here itself.
 
@@ -55,6 +56,9 @@ def _asked_for(row: dict[str, Any]) -> str:
     slot, kind = row.get("slot"), row.get("agent_kind")
     return f"slot {slot}" if slot else f"an agent of the kind {kind}"
 
+
+#: What `off` does not do, said to whoever turns it off.
+BEGUN = ". One that is being started already is not stopped: close its window for that"
 
 NEXT = {
     "no_approval_surface": "",
@@ -139,8 +143,8 @@ def run(args: Any, profile: Any) -> int:
             if now["mode"] == "off":
                 return answer("off", f"remote launches: off; {MEANS['off']}")
             return answer("off", f"remote launches: off; {MEANS['off']}. The hub could not be told ({type(exc).__name__}): "
-                                 "its record of your approval stands until you run this again", hub_told=False)
-        return answer("off", f"remote launches: off; {MEANS['off']}")
+                                 "its record of your approval stands until you run this again" + BEGUN, hub_told=False)
+        return answer("off", f"remote launches: off; {MEANS['off']}{BEGUN if now['mode'] != 'off' else ''}")
     if not profile.participant_id:
         return answer("no_participant", "this participant has no id in the session yet; start its listener first", 1)
     from . import orchestration_schema as schema, peers

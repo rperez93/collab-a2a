@@ -297,7 +297,14 @@ keep that from becoming «a teammate can run a command on my computer»:
   `collab remote-launch ask` (you approve each one, with `collab remote-launch
   approve OP`) or `allow`. Each of these needs your enrolled key, in the
   approval window; with no key enrolled it is refused, and nothing else is
-  asked for instead. `off` is the default and works from anywhere. **What the
+  asked for instead. `off` is the default and works from anywhere. **What `off`
+  ends:** every request not yet begun, those you had approved one by one too, and
+  the invite of an agent that another member asked for and that has not come into
+  the session yet: its window opens and it is refused at the door. **What it does
+  not end:** a launch your station has already begun, and agents that are in.
+  Close their windows, and remove them with `collab kick`. Run on another machine,
+  `off` ends the hub's record alone, and a station that had asked for it in the
+  three seconds before still starts that one. **What the
   key is for:** the setting is a file of yours, and any program running as you
   can write it. So the hub keeps what your key approved; it sends your machine
   no launch without that record, and your station asks for it again before it
