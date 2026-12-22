@@ -555,7 +555,8 @@ HERE = Path(__file__).stem
 #: `file::test`, or None with the reason in NOT_MEASURED.
 BUDGETS: dict[str, tuple[str, ...] | None] = {
     "dashboard idle CPU, at most 1.0%": (f"{HERE}::test_the_idle_dashboard_takes_at_most_one_percent_of_a_core",),
-    "dashboard RSS, at most 45 MiB": (f"{HERE}::test_the_dashboard_holds_at_most_45_mib",),
+    "dashboard RSS, at most 45 MiB": (f"{HERE}::test_the_dashboard_holds_at_most_45_mib",
+        f"{HERE}::test_a_question_to_the_record_fits_in_what_the_dashboard_may_hold",),
     "dashboard growth, under 1 MiB an hour (an hour's work, done at once)": (
         f"{HERE}::test_an_hour_of_the_dashboards_work_grows_it_by_under_a_mebibyte",),
     "daemon RSS, at most 60 MB, the review loop on": (
@@ -604,7 +605,7 @@ NOT_MEASURED = {
         "poll, and not one that needs time, a terminal or agents to show",
     "24 h soak": "a day; it needs a machine left alone and belongs before a release, not in a suite",
     "orchestration, 12 turns an hour per account":
-        "nothing calls a model yet, so there is no turn to count; the hub's ledger of reservations is "
+        "nothing calls a model by itself yet, so there is no hour of turns to count; the hub's ledger of reservations is "
         "tested in test_an_exhausted_budget_loses_no_message",
     "no-action share of model turns": "the same: it is a share of turns that do not exist yet",
     "hub under active traffic, a custom plugin, a replica backlog":
