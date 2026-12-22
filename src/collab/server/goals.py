@@ -481,7 +481,12 @@ def apply(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float
 
             def words(content: dict[str, Any]) -> dict[str, Any]:
                 return {k: v for k, v in _content(content).items() if k != "target"}
-            if not elsewhere and words(new) == words(record):
+            # …and it BRINGS nothing either. A revision that names the present
+            # holder and adds evidence was accepted before this refusal existed
+            # and was then refused with it, its evidence thrown away (review
+            # R8H-7, run on both builds): evidence is a change to the record,
+            # whoever the goal stays with.
+            if not elsewhere and words(new) == words(record) and not (body.get("evidence") or []):
                 raise Refused(409, "already_holder",
                               f"{goal_id} is already held by {wanted}, and this changes nothing else")
         digest = _digest(_content(new))

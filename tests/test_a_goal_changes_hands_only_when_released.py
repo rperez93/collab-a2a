@@ -333,6 +333,25 @@ def test_a_goal_given_to_whoever_already_holds_it_is_no_handover(client, team):
     assert [a[2] for a in _assignments(team, goal)] == ["active"], "one holder throughout"
 
 
+def test_evidence_brought_to_a_goal_is_kept_though_its_holder_stays(client, team):
+    """Review R8H-7: the refusal above also caught a revision that names the
+    present holder and ADDS EVIDENCE – accepted before it existed, then
+    refused, the evidence not kept. Evidence is a change to the record."""
+    holder = {"participant": team["bob"]["id"]}
+    goal = _ok(_send(client, team["ann"], _op("goal.set", {"objective": "ship it"}, target=holder)))["goal_id"]
+    brought = _send(client, team["ann"], _op("goal.revise", {
+        "goal_id": goal, "evidence": [{"kind": "test", "id": "tr_88"}]},
+        expected_revision=1, target=holder))
+    assert _ok(brought)["revision"] == 2
+    with team["store"]._lock:
+        kept = [row[0] for row in team["store"]._db.execute(
+            "SELECT evidence_id FROM goal_evidence WHERE goal_id=?", (goal,))]
+    assert kept == ["tr_88"]
+    # With nothing brought, it is still no handover.
+    _refused(_send(client, team["ann"], _op("goal.revise", {"goal_id": goal},
+                                            expected_revision=2, target=holder)), 409, "already_holder")
+
+
 def test_a_goal_its_holder_released_may_still_be_given_back(client, team):
     goal = _assign(client, team)
     _ok(_send(client, team["bob"], _op("goal.release", {"goal_id": goal, "revision": 1})))
