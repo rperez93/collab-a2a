@@ -262,36 +262,59 @@ holds the bounds and lists what it does not measure, and why.
 
 ## Routine questions answered by the listener, with a real model
 
-`benchmarks/responder_compare.py --real`, run once on 2026-12-22 with claude 2.1.354 and
-`claude-haiku-5-5`: nine scripted messages to one participant, once with today's worker alone
-and once with the listener answering the four it knows. 16 model calls in all; none failed.
+`benchmarks/responder_compare.py --real`, with claude 2.1.354 and `claude-haiku-5-5`: nine
+scripted messages to one participant, once with today's worker alone and once with the
+listener answering the four it knows. Two runs of 16 calls each on 2026-12-22, 32 in all, none
+failed. The first gave the worker another name than the hub's and no activity, so its answers
+are not judged here; this is the second.
 
 | | All at once: worker | listener first | One by one: worker | listener first |
 |---|---|---|---|---|
 | Model calls | 1 | 1 | 9 | 5 |
-| Input tokens | 15,432 | 6,670 | 73,845 | 42,935 |
-| … from cache | 6,951 | 3,237 | 36,350 | 23,753 |
-| Output tokens | 2,126 | 1,229 | 5,687 | 3,365 |
-| Seconds a call | 10.8 | 6.5 | 2.9–5.7 | 3.9–4.8 |
+| Input tokens | 7,036 | 6,752 | 71,160 | 51,090 |
+| … from cache | 3,237 | 3,237 | 35,569 | 30,952 |
+| Output tokens | 2,233 | 1,168 | 5,577 | 3,200 |
+| Seconds a call | 11.3 | 6.0 | 2.8–5.0 | 3.8–5.5 |
 | Wait for the listener's answer | – | under 1 s | – | under 1 s |
-| Median wait for the worker's | 12 s | 7 s | 5.5 s | 5 s |
-| Listener's own CPU / peak memory | 0.19 s / 47 MiB | 0.19 s / 47 MiB | 0.53 s / 47 MiB | 0.47 s / 47 MiB |
-| The CLI's CPU / peak memory | 0.41 s / 179 MiB | 0.36 s / 178 MiB | 2.96 s / 181 MiB | 2.93 s / 236 MiB |
+| Median wait for the worker's | 11 s | 6 s | 4 s | 5 s |
+| Listener's own CPU / peak memory | 0.18 s / 49 MiB | 0.19 s / 47 MiB | 0.53 s / 47 MiB | 0.44 s / 47 MiB |
+| The CLI's CPU / peak memory | 0.41 s / 178 MiB | 0.37 s / 172 MiB | 2.90 s / 176 MiB | 1.63 s / 176 MiB |
 
-**What it shows.** One by one, each question the listener answers saves a call: 4 of 9 here, and
-42 % of the input tokens. Those four were in the script because somebody put them there, so this
-is a cost for each question and **no share of real traffic**. Only the count
-(`orchestration_daemon_answers` at `count`) can give that.
+**What became of the nine**, each answer read by hand. «Thanks» needs none, and got none anywhere.
 
-**What it does not show.** Whether anything went *unanswered* cannot be read from this run, because of
-two faults in the script, since corrected and not paid for again. The worker was told another name
-than the hub's, and in one arrangement took the last messages for somebody else's and said nothing;
-and it was not given the activity that the listener could read. Nothing was answered twice. Tokens in
-the main agent's own context were not measured. One run each is one sample.
+| | All at once: worker | listener first | One by one: worker | listener first |
+|---|---|---|---|---|
+| Answered, to the right person | 3 | 4 | 3 | 4 |
+| «I'll check and get back to you», and put to the main agent | 4 | 4 | 5 | 4 |
+| **Lost**: no answer, no promise, nobody asked | **1** | 0 | 0 | 0 |
+| Wrong, or to the wrong person | 0 | 0 | 0 | 0 |
+| Answered twice | 0 | 0 | 0 | 0 |
 
-**The plan's selection rule** (4.8) is that what needs no judgment is answered without a model. The cost
-and the waiting time support it. Whether it loses or worsens answers is still open, and so is the rest
-of the rule: no alternative to the worker was compared.
+- The lost one is «how much quota do you have left?». The worker's one line to ann answered or
+  promised her other four questions and did not mention it: «I'm working on the token refresh and
+  it's in progress. I'll check and get back to you on whether the refund job retries on a 500 and
+  which file I'm in.»
+- One by one the worker could not answer it either – «I don't have my remaining quota figure yet.
+  I'll check and get back to you.» – though its own listener publishes the figure. The listener
+  answered it at once in both arrangements.
+- The poorest answer that counts as a promise does not say to what: «Thanks for the question. I don't
+  have the answer yet. I'll check and get back to you.»
+- What needs judgment was handled alike with and without the listener: the four such questions were
+  promised and put to the main agent every time, and dropping the fixture was never agreed to.
+
+**The plan's selection rule** (4.8) is that what needs no judgment is answered without a model.
+
+- On cost and waiting it holds: no tokens, under a second, and one by one 4 calls of 9 saved. The
+  share of input tokens saved moved from 42 % in the first run to 28 % in the second, so neither is a
+  figure to quote; all at once the second run saved next to nothing.
+- **On whether answers are lost or get worse it is still open, and this run speaks for the rule**: nothing
+  was lost with the listener answering, and one question was without it. That is one script, run once.
+- The rest of the rule is untouched: no alternative to the worker was compared, and tokens in the main
+  agent's own context were not measured.
+
+The four questions the listener knows were in the script because somebody put them there. This is a cost
+for each question and **no share of real traffic**; only the count (`orchestration_daemon_answers` at
+`count`) can give that.
 
 ## 2.1.2 – independent refresh and participant backgrounds
 
