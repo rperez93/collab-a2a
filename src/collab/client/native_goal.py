@@ -406,14 +406,16 @@ def clear(profile: Any, condition: str, *, runner: Any = None, within: float = C
 
 
 def over(profile: Any) -> str:
-    """A goal of ours that is still set, by an idle agent, and is cancelled, replaced or let go of; "" for none.
-    One reported or released by the agent itself is met, and Claude Code has cleared it. Blocking."""
+    """A goal of ours that is still set, by an idle agent, and is cancelled, replaced, let go of, or REPORTED: Claude
+    Code clears one it finds met by itself, but one it had paused, or whose report was made elsewhere, stood there for
+    good, and every later goal of the user's waited behind it (review R26-1). "" for none. Blocking."""
     from .goal_delivery import Deliveries
     ours, box = _ours(profile), Deliveries(profile.dir)
     if not ours or not box.path.exists():
         return ""
     # ASKED OF THE STORE FIRST: the record may be megabytes, and this is asked every few seconds.
-    ended = {said for said, key in ours.items() if box.ended(key.rpartition(":")[0], int(key.rpartition(":")[2]))}
+    ended = {said for said, key in ours.items() for goal, _, revision in [key.rpartition(":")]
+             if box.ended(goal, int(revision)) or box.done(goal, int(revision))}
     path, _ = record(profile) if ended else (None, "")
     if path is None:
         return ""

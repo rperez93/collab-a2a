@@ -459,6 +459,40 @@ async def test_the_daemon_gives_it_once_and_acknowledges_what_the_record_shows(d
     assert not await daemon.beat() and not native_goal._ours(me), "nothing is left to look for"
 
 
+@pytest.mark.parametrize("verified", [False, True])
+async def test_a_goal_that_is_reported_makes_room_for_the_next_though_the_cli_never_called_it_met(daemon, me, record, pane, verified):
+    """Paused after nine checks, reported by its agent, even verified: it stood there, and the user's next goals waited
+    behind it without an end. Only a cancel or a release let them through."""
+    pane()
+    assert await daemon.beat()
+    box = Deliveries(me.dir)
+    box.note(goal_id="g_2", revision=1, handle="th_1", generation=1, seq=2, issuer="p_ann", intake={"id": "in_2", "revision": 1},
+             objective="next", checks=["c"], op_id="op_2")
+    assert not await daemon.beat() and "goes first" in daemon._wake_note
+    for _ in range(1 + verified):
+        box.finished("g_1", 1, "reported")
+    record_before = record.path.read_text()
+    record.path.write_text(record_before + json.dumps(ASSISTANT) + "\n")
+    assert not await daemon.beat() and not native_goal.state(record.path)["met"], "not in the middle of the turn that reports it"
+    record.path.write_text(record_before)
+    for _ in range(3):
+        await daemon.beat()
+    assert box.get("g_2", 1)["state"] == "delivered" and '"next"' in native_goal.state(record.path)["goal"]
+
+
+async def test_a_report_that_was_sent_back_is_not_the_end_of_a_goal(me, record):
+    _noted(me)
+    text = native_goal.text(ROW, VOICE)
+    native_goal.note(me, "g_1", 1, "native", said=text)
+    record(goal(text), END)
+    box = Deliveries(me.dir)
+    box.begin_typing("g_1", 1)
+    box.move("g_1", 1, frm="typing", to="delivered")
+    box.finished("g_1", 1, "reported")
+    box.sent_back("g_1", 1)
+    assert native_goal.over(me) == "" and box.get("g_1", 1)["state"] == "delivered"
+
+
 async def test_typed_and_not_seen_is_held_as_uncertain_and_never_typed_again(daemon, me, pane, monkeypatch):
     pane(mode="deaf")
     monkeypatch.setattr(native_goal.give, "__kwdefaults__", {"runner": None, "within": 0.5})

@@ -360,6 +360,12 @@ class Deliveries:
         with self._db() as db:
             return self._ended(db, goal_id, revision)
 
+    def done(self, goal_id: str, revision: int) -> bool:
+        """Was the work of this revision reported, or verified, and not sent back since?"""
+        with self._db() as db:
+            return db.execute("SELECT 1 FROM reported WHERE goal_id=? AND revision>=? LIMIT 1",
+                              (goal_id, revision)).fetchone() is not None
+
     def latest(self, goal_id: str) -> dict[str, Any] | None:
         with self._db() as db:
             row = db.execute("SELECT * FROM goals WHERE goal_id=? ORDER BY revision DESC LIMIT 1",
@@ -371,9 +377,9 @@ class Deliveries:
         typed, or asked about. A later revision is new work, and is. What it was
         is kept: a report is not the end until somebody verifies it."""
         with self._db() as db:
-            db.execute("INSERT OR REPLACE INTO reported (goal_id, revision, was) SELECT goal_id,"
-                       f" revision, state FROM goals WHERE goal_id=? AND revision=? AND state IN {_WAITING}",
-                       (goal_id, revision))
+            # ONE THAT WAS TYPED TOO: its agent may have it as its own `/goal` still (`done`).
+            db.execute("INSERT OR IGNORE INTO reported (goal_id, revision, was) SELECT goal_id,"
+                       " revision, state FROM goals WHERE goal_id=? AND revision=?", (goal_id, revision))
             db.execute("UPDATE goals SET state='cancelled', reason=?, updated_at=? WHERE goal_id=?"
                        f" AND revision<=? AND state IN {_WAITING}",
                        (reason[:200], time.time(), goal_id, revision))
