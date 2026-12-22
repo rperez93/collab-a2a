@@ -78,7 +78,12 @@ def _reviews(ctx: Context) -> list[Line]:
         for row in (found.get("issues") or [])[:2]:
             if isinstance(row, dict):
                 state = "unreachable" if row.get("issue") == "recovery" else "asked" if row.get("state") == "asked" else "not asked"
-                out.append((f"  {_name(ctx, row.get('subject'))} {str(row.get('condition') or '?')[:40]} ({state})", "text"))
+                # WHAT IT IS, where it is not a participant: a goal and a task may
+                # carry the same id, and are two issues.
+                kind = row.get("subject_kind")
+                subject = _name(ctx, row.get("subject")) if kind in (None, "participant") else \
+                    f"{str(kind)[:12]} {str(row.get('subject') or '')[:40]}"
+                out.append((f"  {subject} {str(row.get('condition') or '?')[:40]} ({state})", "text"))
     count = whole((ctx.disputes or {}).get("open"))
     if count:
         yours = sum(1 for row in ctx.disputes.get("rows") or [] if isinstance(row, dict) and row.get("yours"))

@@ -68,7 +68,9 @@ def test_the_poll_follows_the_hub_step_by_step(team, tmp_path, monkeypatch):  # 
                                 target={"participant": bob})).status_code == 200
     goal = team.client.get("/ext/collab/v1/goals/g_1", headers=_h(team.people["far"]["token"])).json()["goal"]
     assert _finding(team, team.first, "g_1", evidence=goal["evidence_seq"]).status_code == 200
-    assert _poll(viewer).reviews["open"] == 1
+    seen = _poll(viewer).reviews
+    assert seen["open"] == 1 and seen["issues"][0]["subject_kind"] == "goal"
+    assert any(line.startswith("  goal g_1 no_progress") for line in _panel(viewer, "health"))
     done = team.send("bob", _op("goal.cancel", {"goal_id": "g_1", "reason": "over"}, expected_revision=1))
     assert done.status_code == 200, done.text
     last = _poll(viewer).reviews
@@ -154,13 +156,14 @@ def test_the_panel_says_when_nobody_is_assigned_instead_of_drawing_nothing(tmp_p
 def test_health_names_the_newest_issues_and_counts_the_rest(tmp_path):
     viewer = _viewer(tmp_path)
     viewer.dash.reviews = {"issues": [
-        {"issue": "finding", "subject": "p_codex", "condition": "no_progress", "state": "asked"},
-        {"issue": "recovery", "subject": "g_1\x1b[2J", "condition": "vanished", "state": "found"}],
+        {"issue": "finding", "subject_kind": "participant", "subject": "p_codex", "condition": "no_progress",
+         "state": "asked"},
+        {"issue": "recovery", "subject_kind": "goal", "subject": "g_1\x1b[2J", "condition": "vanished", "state": "found"}],
         "open": 5}
     lines = _panel(viewer, "health")
     at = lines.index("open issues: 5, the newest:")
     assert lines[at + 1] == "  codex-1 no_progress (asked)", lines
-    assert lines[at + 2].startswith("  g_1") and lines[at + 2].endswith("vanished (unreachable)"), lines
+    assert lines[at + 2].startswith("  goal g_1") and lines[at + 2].endswith("vanished (unreachable)"), lines
     assert "\x1b" not in "".join(lines)
     viewer.dash.reviews["more_open"] = True
     assert "open issues: 5+, the newest:" in _panel(viewer, "health")

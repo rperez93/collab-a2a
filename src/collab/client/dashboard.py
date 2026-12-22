@@ -203,7 +203,7 @@ def _listed_reviews(profile: Any) -> dict[str, Any]:
                                "counts": r.get("counts") is True} for r in rows("assignments")}
     issues, more = rows("issues"), answer.get("more") if isinstance(answer.get("more"), dict) else {}
     return {"assigned": assigned, "open": len(issues),
-            "issues": [{k: r.get(k) for k in ("issue", "subject", "condition", "state")}
+            "issues": [{k: r.get(k) for k in ("issue", "subject_kind", "subject", "condition", "state")}
                        for r in issues[:ISSUES_KEEP]],
             # SAID, not left blank: no reviewer and no issue drawn reads as «all is
             # well» where nobody is looking.
