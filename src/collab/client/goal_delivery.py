@@ -233,6 +233,10 @@ class Deliveries:
             # holder having said it never arrived.
             db.execute("CREATE TABLE IF NOT EXISTS typed (goal_id TEXT NOT NULL, revision INTEGER"
                        " NOT NULL, void INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (goal_id, revision))")
+            # What a delivery ended by its holder's REPORT was, in case the report is
+            # sent back (R8C-3).
+            db.execute("CREATE TABLE IF NOT EXISTS reported (goal_id TEXT NOT NULL, revision INTEGER"
+                       " NOT NULL, was TEXT NOT NULL, PRIMARY KEY (goal_id, revision))")
             # THE LAST EVENT APPLIED TO EACH GOAL, by its hub seq (R8C-2). A
             # release or a cancel acts on the goal as it is NOW, so one read
             # again after what followed it undoes what followed it.
@@ -340,11 +344,31 @@ class Deliveries:
 
     def finished(self, goal_id: str, revision: int, reason: str) -> None:
         """The work of `revision` is done: neither it nor an earlier one is
-        typed, or asked about. A later revision is new work, and is."""
+        typed, or asked about. A later revision is new work, and is. What it was
+        is kept: a report is not the end until somebody verifies it."""
         with self._db() as db:
+            db.execute("INSERT OR REPLACE INTO reported (goal_id, revision, was) SELECT goal_id,"
+                       f" revision, state FROM goals WHERE goal_id=? AND revision=? AND state IN {_WAITING}",
+                       (goal_id, revision))
             db.execute("UPDATE goals SET state='cancelled', reason=?, updated_at=? WHERE goal_id=?"
                        f" AND revision<=? AND state IN {_WAITING}",
                        (reason[:200], time.time(), goal_id, revision))
+
+    def sent_back(self, goal_id: str, revision: int) -> bool:
+        """The report on `revision` was REJECTED: the goal is open again, at the
+        same revision, and its delivery is what it was before the report –
+        waiting to be typed, or its holder's to say. True if there was one.
+        Nothing to undo when the goal has ended otherwise since."""
+        with self._db() as db:
+            row = db.execute("SELECT was FROM reported WHERE goal_id=? AND revision=?",
+                             (goal_id, revision)).fetchone()
+            db.execute("DELETE FROM reported WHERE goal_id=? AND revision=?", (goal_id, revision))
+            if row is None or self._ended(db, goal_id, revision):
+                return False
+            return db.execute("UPDATE goals SET state=?, reason='its report was rejected; the work is"
+                              " open again', updated_at=? WHERE goal_id=? AND revision=? AND"
+                              " state='cancelled'",
+                              (row["was"], time.time(), goal_id, revision)).rowcount == 1
 
     def supersede(self, goal_id: str, revision: int) -> None:
         """Every undelivered revision below `revision` stops: never typed –
@@ -594,7 +618,7 @@ class Deliveries:
                     f" updated_at<?{settled} ORDER BY updated_at LIMIT ?", (now - KEEP_AT_LEAST, over + len(gone)))
                     if tuple(r) not in gone][:over]
             tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-            for table in ("goals", *({"goal_ops", "try_runs", "tries", "told", "typed"} & tables)):
+            for table in ("goals", *({"goal_ops", "try_runs", "tries", "told", "typed", "reported"} & tables)):
                 db.executemany(f"DELETE FROM {table} WHERE goal_id=? AND revision=?",
                                [tuple(r) for r in rows])
             db.execute("DELETE FROM applied WHERE NOT EXISTS (SELECT 1 FROM goals WHERE"
@@ -876,6 +900,15 @@ def _apply_event(profile: Any, env: Any, outcome: Any = None) -> bool | str:
         if goal_id and type(revision) is int and box.path.exists():
             box.finished(goal_id, revision, ALREADY_DONE)
         return False
+    if kind == "goal.verify" and result.get("result") == "rejected":
+        # AND IF THE WORK IS SENT BACK, the thread is given it after all (R8C-3):
+        # the hub makes the goal active again at the same revision, with no
+        # new event to deliver it by.
+        goal_id = str((op.get("body") or {}).get("goal_id") or result.get("goal_id") or "")
+        revision = (op.get("body") or {}).get("revision")
+        if goal_id and type(revision) is int and box.path.exists():
+            box.sent_back(goal_id, revision)
+        return False
     if kind not in ("goal.set", "goal.revise") or result.get("result") != "committed":
         return False
     target = op.get("target") if isinstance(op.get("target"), dict) else {}
@@ -1076,9 +1109,11 @@ def resolve_brief(profile: Any, row: dict[str, Any]) -> dict[str, Any] | None:
         # REPORTED COMPLETE, VERIFIED OR CANCELLED since (R7C-13): the revision
         # and the holder were asked about here, and never whether there was
         # still anything to do.
-        box.move(row["goal_id"], row["revision"], frm="pending", to="cancelled",
-                 reason=ALREADY_DONE if record["state"] in ("reported", "verified") else
-                 f"the hub has it as {str(record['state'])[:40]}; not typed")
+        if record["state"] in ("reported", "verified"):
+            box.finished(row["goal_id"], int(row["revision"]), ALREADY_DONE)
+        else:
+            box.move(row["goal_id"], row["revision"], frm="pending", to="cancelled",
+                     reason=f"the hub has it as {str(record['state'])[:40]}; not typed")
         return None
     if not holds(record, str(getattr(profile, "participant_id", ""))):
         # THE HUB SAYS SOMEBODY ELSE HOLDS IT (F3): released here, given to
