@@ -94,6 +94,8 @@ class HubConfig:
     #: hear; empty when there was no refusal.
     proxy_claim_refused: str = ""
     pid: int = 0
+    #: The pid of the hub that listens on `port`, written by it once it does; another than `pid` until then.
+    ready_pid: int = 0
     #: The port this session was on before its hub came back on another, that one being taken; 0 where it never moved.
     #: For whoever has a tunnel of their own or a firewall's rule to it (`port_moved`). Each `collab host` begins anew.
     port_was: int = 0
