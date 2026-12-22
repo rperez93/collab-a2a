@@ -230,6 +230,16 @@ from types import SimpleNamespace
 from collab.client import light_http as L
 def peak():
     return next(int(r.split()[1]) for r in open('/proc/self/status') if r.startswith('VmHWM')) / 1024
+real = L._Clocked.readinto
+alone = int(sys.argv[2])
+def readinto(self, buffer):                        # what came first by itself, and then all there is, waiting
+    if not alone:
+        return real(self, buffer)
+    if self.taken < alone:
+        return real(self, memoryview(buffer)[:alone - self.taken])
+    time.sleep(0.2)
+    return real(self, buffer)
+L._Clocked.readinto = readinto
 before, cpu, began = peak(), time.process_time(), time.monotonic()
 try:
     said = L.get_json(SimpleNamespace(url=sys.argv[1], token='', dir=None), '/x', maximum=4096)
@@ -241,25 +251,28 @@ print(json.dumps([str(said), peak() - before, time.process_time() - cpu, time.mo
 
 @pytest.mark.skipif(not Path("/proc/self/status").exists(), reason="no /proc to read a peak from")
 @pytest.mark.parametrize("first, again, words", [
-    (HEAD, b"X-A: " + b"h" * 65000 + b"\r\n", "headers are over"),
-    (HEAD + b"X-A: ", b"h" * 65536, "headers are over"),
-    (HEAD + b"Transfer-Encoding: chunked\r\n\r\n", b"1;" + b"e" * 60000 + b"\r\n1\r\n", "on the wire"),
-    (HEAD + b"\r\n", b"x" * 65536, "over 4 KiB"),
+    (HEAD, b"X-A: " + b"h" * 65000 + b"\r\n", ("headers are over",)),
+    (HEAD + b"X-A: ", b"h" * 65536, ("headers are over",)),
+    (HEAD + b"Transfer-Encoding: chunked\r\n\r\n", b"1;" + b"e" * 60000 + b"\r\n1\r\n", ("on the wire",)),
+    # EITHER BOUND. One read takes up to 64 KiB, and the wire's is that, the head included: where the
+    # head came alone and that much was waiting behind it, it is passed before the body is counted.
+    (HEAD + b"\r\n", b"x" * 65536, ("over 4 KiB", "on the wire")),
 ], ids=["header lines", "one header", "chunk extensions", "body"])
-def test_a_flood_anywhere_is_refused_small_and_at_once(first, again, words):
+@pytest.mark.parametrize("alone", [False, True], ids=["as it comes", "the head alone, then all of it"])
+def test_a_flood_anywhere_is_refused_small_and_at_once(first, again, words, alone):
     """In a process of its own, so the peak is this read's. Measured (WSL2, 2026-12-21):
     2.3-2.4 MiB added, 0.006-0.007 s of CPU; 98 such header lines added 50 MiB before."""
     url, _, server = _peer(first, again, every=0)
     try:
-        done = subprocess.run([sys.executable, "-c", FLOOD, url], capture_output=True, text=True, timeout=60,
+        done = subprocess.run([sys.executable, "-c", FLOOD, url, str(len(first) if alone else 0)], capture_output=True, text=True, timeout=60,
                               env={"PYTHONPATH": str(SRC), "PATH": "/usr/bin:/bin"})
     finally:
         hang_up(server)
     assert done.returncode == 0, done.stderr
     import json
     said, added, cpu, took = json.loads(done.stdout)
-    print(f"\n{words}: +{added:.1f} MiB, {cpu:.3f} s CPU, {took:.2f} s")
-    assert words in said, said
+    print(f"\n{said}{', the head alone' if alone else ''}: +{added:.1f} MiB, {cpu:.3f} s CPU, {took:.2f} s")
+    assert any(one in said for one in words), said
     assert added < 12 and cpu < 1 and took < 10, (added, cpu, took)
 
 
