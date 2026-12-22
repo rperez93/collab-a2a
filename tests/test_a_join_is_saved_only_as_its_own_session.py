@@ -56,6 +56,28 @@ def stranger():
     server.server_close()
 
 
+@pytest.fixture(autouse=True)
+def _no_listener_is_left(monkeypatch):
+    """Every one a test starts has ended when it ends, however it ends. Asked for by its profile, one that had not
+    written its number yet, or that a join had started and then failed, was found by nobody and lived on."""
+    started, real = [], onboard.subprocess.Popen
+
+    def popen(*args, **kwargs):
+        started.append(real(*args, **kwargs))
+        return started[-1]
+    monkeypatch.setattr(onboard.subprocess, "Popen", popen)
+    yield
+    listeners = [p for p in started if "collab.daemon_main" in p.args]
+    for one in listeners:
+        one.terminate()
+    for one in listeners:
+        try:
+            one.wait(20)
+        except onboard.subprocess.TimeoutExpired:
+            one.kill()
+            one.wait()
+
+
 @pytest.fixture
 def home(tmp_path, monkeypatch):
     monkeypatch.setenv("COLLAB_HOME", str(tmp_path / "state" / "home"))
@@ -654,3 +676,68 @@ def test_two_memberships_are_not_taken_for_halves_of_one(home, stranger):
     before = _tree(present.dir)
     onboard._make_whole(present.dir)
     assert _tree(present.dir) == before
+
+
+@pytest.mark.parametrize("way", ["its own link", "a new address"])
+def test_a_folder_that_nothing_can_be_made_in_is_asked_before_the_hub_is(home, stranger, way):
+    """After the answer the kept token was spent and the new one had no place: a traceback, and then a name that belongs
+    to somebody offline (R20c-1). And a newcomer left its name behind at the hub."""
+    present, kept = _kept_one(home, stranger.url if way == "its own link" else "https://old.example", history="of ann")
+    stranger.health = stranger.join = MINE
+    before = _tree(present.dir)
+    present.dir.chmod(0o500)
+    try:
+        with pytest.raises(HubError, match="could not be kept beside the new one.*Permission denied"):
+            _join(stranger)
+    finally:
+        present.dir.chmod(0o700)
+    assert stranger.joins == 0 and _tree(present.dir) == before
+    assert _join(stranger)[0].token == "theirs"
+    assert (present.dir / "history").exists() is (way == "its own link")
+
+
+def test_one_that_stops_being_so_while_the_hub_answers_loses_no_token(home, stranger, monkeypatch):
+    present, kept = _kept_one(home, stranger.url, history="of ann")
+    stranger.health = stranger.join = MINE
+    real = onboard.HubClient.join
+
+    def join(self, *args, **kwargs):
+        answer = real(self, *args, **kwargs)
+        present.dir.chmod(0o500)
+        return answer
+    monkeypatch.setattr(onboard.HubClient, "join", join)
+    try:
+        with pytest.raises(HubError, match="let you in as 'ann'.*join again by the same link"):
+            _join(stranger)
+    finally:
+        present.dir.chmod(0o700)
+    assert json.loads((kept / "profile.json").read_text())["token"] == "theirs"
+    monkeypatch.undo()
+    monkeypatch.setenv("COLLAB_HOME", str(home))
+    _join(stranger)
+    assert (present.dir / "history").read_text() == "of ann" and SessionProfile.load(MINE).token == "theirs"
+
+
+@pytest.mark.parametrize("there", ["a file", "a link to nothing", "a folder"])
+def test_a_name_that_is_taken_is_passed_over_and_a_failed_join_leaves_no_folder(home, stranger, monkeypatch, there):
+    present, kept = _kept_one(home, stranger.url)
+    real = onboard.time.strftime
+    monkeypatch.setattr(onboard.time, "strftime", lambda f, *a: "before-now" if f.startswith("before-") else real(f, *a))
+    taken = present.dir / "before-now"
+    {"a file": lambda: taken.write_text("mine"), "a link to nothing": lambda: taken.symlink_to("nowhere"), "a folder": taken.mkdir}[there]()
+    if there == "a folder":
+        (taken / "working-path.json").write_text('"mine"')       # as every membership has
+    before = _tree(present.dir)
+
+    def refuses(self, *args, **kwargs):
+        raise HubError("away")
+    with monkeypatch.context() as m:
+        m.setattr(onboard.HubClient, "join", refuses)
+        with pytest.raises(HubError, match="away"):
+            _join(stranger)
+    assert _tree(present.dir) == before
+    _join(stranger)                                                 # another session is there now
+    assert _tree(present.dir) == before
+    stranger.health = stranger.join = MINE
+    _join(stranger)
+    assert (present.dir / "before-now-2" / "profile.json").exists()
