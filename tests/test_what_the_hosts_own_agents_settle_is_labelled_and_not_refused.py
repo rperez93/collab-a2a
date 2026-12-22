@@ -160,3 +160,21 @@ def test_the_hosts_own_bring_ends_with_the_mark_on_the_roster(tmp_path):
     finally:
         world.collab("kill", "--all", home=home)
         assert world.teardown() == []
+
+
+def test_the_hosts_agents_are_drawn_as_one_when_it_is_said_who_reviews_whom(team):
+    """One by one, a host with three agents reviewed more than its share of everybody; the page says they are one party
+    in this draw too. Nothing is refused them for it: each may still review the others."""
+    from collections import Counter
+
+    from collab.review_rule import LOCAL, assignments, Member
+    from collab.server.review import seats
+    ids = {n: p["id"] for n, p in team.people.items()}
+    seen = seats(team.store._db, 0.0)
+    assert {n for n, one in ids.items() if seen[one].counted == ids["host"]} == {"a", "b", "c"}
+    assert {seen[ids[n]].party for n in "abc"} == {""}, "what refuses"
+    team_ = [Member(one, "m", True, seen[one].party, seen[one].asked, seen[one].counted) for one in (ids[n] for n in ("host", "a", "b", "c", "ann"))]
+    drawn = Counter(assignments([*team_, Member(f"p{n}", "m")])[f"p{n}"].reviewer == ids["ann"] for n in range(600))
+    assert 240 < drawn[True] < 360, "ann is one of two, not one of five"
+    found = assignments(team_[1:4])
+    assert all(a.kind == LOCAL and a.reviewer != s for s, a in found.items())

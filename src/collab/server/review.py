@@ -259,6 +259,7 @@ class Seat(NamedTuple):
     periodic: bool      # its daemon says it runs the review loop
     party: str = ""     # see `parties.standing`; "" and () for one nobody brought in
     asked: tuple[str, ...] = ()
+    counted: str = ""   # see `review_rule.Member.counted`
 
     @property
     def reviews(self) -> bool:
@@ -286,8 +287,8 @@ def seats(db: sqlite3.Connection, now: float,
         except ValueError:
             return {}
         return value if isinstance(value, dict) else {}
-    from .launch_invites import marks
-    out, launched = {}, marks(db)
+    from .launch_invites import host_marks, marks
+    out, launched, own = {}, marks(db), host_marks(db)
     for row in db.execute("SELECT p.id, p.meta, c.doc, c.updated_at FROM participants p LEFT JOIN"
                           " capabilities c ON c.participant_id = p.id WHERE p.revoked = 0"):
         meta = parsed(row["meta"])
@@ -295,7 +296,8 @@ def seats(db: sqlite3.Connection, now: float,
         out[row["id"]] = Seat(is_present(feed, row["updated_at"], now), str(meta.get("machine_id") or ""),
                               supports_orchestration(meta),
                               parsed(row["doc"]).get("review") == "periodic",
-                              *((mark["party"], tuple(mark["asked"])) if (mark := launched.get(row["id"])) else ()))
+                              *((mark["party"], tuple(mark["asked"])) if (mark := launched.get(row["id"])) else ("", ())),
+                              own.get(row["id"], {}).get("counted_with") or "")
     return out
 
 
@@ -304,7 +306,7 @@ def rule_for(roster: dict[str, Seat], subject: str, policy: Any,
     """What the shared rule says of `subject` on this roster (`seats`); with
     `only`, what it would say if that one alone were present."""
     members = [review_rule.Member(pid, seat.machine, seat.reads and seat.periodic and
-                                  (seat.present if only is None else pid == only), seat.party, seat.asked)
+                                  (seat.present if only is None else pid == only), seat.party, seat.asked, seat.counted)
                for pid, seat in roster.items()]
     return review_rule.reviewer_of(subject, members, mode=policy.mode,
                                    orchestrator=policy.orchestrator_id)

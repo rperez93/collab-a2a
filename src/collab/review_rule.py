@@ -85,6 +85,13 @@ class Member:
     #: for a member that nobody brought in, which is a party of its own.
     party: str = ""
     asked: tuple[str, ...] = ()
+    #: Whom it is DRAWN with, where the hub names that apart from `party` (`counted_with`): the host's own agents, whom
+    #: no rule refuses anything. Drawn one by one they reviewed nearly everybody.
+    counted: str = ""
+
+    @property
+    def ticket(self) -> str:
+        return self.party or self.counted
 
 
 def _apart(reviewer: Member, subject: Member) -> bool:
@@ -134,7 +141,7 @@ def assignments(members: Iterable[Member], *, mode: str = "shared",
         return [rid for rid in candidates if _apart(roster[rid], member)]
 
     def drawn(candidates: list[str], member: Member) -> str | None:
-        return lowest_by_party(candidates, lambda rid: roster[rid].party, member.id)
+        return lowest_by_party(candidates, lambda rid: roster[rid].ticket, member.id)
     for machine, people in by_machine.items():
         after = bisect_right(staffed, machine)
         for member in people:
