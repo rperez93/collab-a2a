@@ -108,7 +108,12 @@ def test_every_address_on_record_is_one_it_may_go_to(tmp_path, where):
     ("https://h.test", "https://h.test:8443", False), ("https://h.test:8443", "https://h.test", False),
     ("https://h.test:7000", "http://h.test:7000", False), ("https://h.test/a", "https://h.test/x/../a", False),
     ("https://h.test", "https://h.test ", False), ("https://h.test/a;b", "https://h.test/a;b", False),
-    ("https://h.test/%61", "https://h.test/%61", False), ("https://h.test", "http://h.test", False), ("https://h.test", "https://h.test.evil.test", False), ("", "", False)])
+    ("https://h.test/%61", "https://h.test/%61", False), ("https://h.test", "https://h.test:0", False), ("https://h.test:0", "https://h.test:0", False),
+    ("https://h.test/a", "https://h.test/a#", False), ("https://h.test/a", "https://h.test/a?", False),
+    # Its own address, with what is sent as it is written, and the same with one thing apart.
+    *((f"https://h.test/{own}", f"https://h.test/{own}", True) for own in ("a+b", "@team", "a:b", "a,b=c", "a!$&'()*b", "~me/-_.x")),
+    ("https://h.test/a+b", "https://h.test/a%2Bb", False), ("https://h.test/a+b", "https://h.test/a b", False),
+    ("https://h.test/a+b", "https://h.test/ab", False), ("https://h.test/a:b", "https://h.test/a:c", False), ("https://h.test", "http://h.test", False), ("https://h.test", "https://h.test.evil.test", False), ("", "", False)])
 def test_an_address_is_compared_whole_as_it_is_connected_to(tmp_path, saved, link, goes):
     _saved(tmp_path, saved or "https://x.test", original_user_url=saved or "https://x.test")
     assert onboard._resume_token(link, MINE, "ann") == (SECRET if goes else "")

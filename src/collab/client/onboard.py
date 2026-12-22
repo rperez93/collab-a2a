@@ -139,21 +139,23 @@ def _place(url: str) -> tuple[str, str, int, str] | None:
     One host may serve many hubs, one under each path, and which paths those are is not ours to know. READ BY httpx,
     which is what sends: two readers differ (a port with a space after it was none to `urlsplit`, and so 443). A path
     that is not sent as it is written, or that a proxy may read otherwise – `..`, `//`, a percent sign, `;` – is no
-    place: then the token is only not sent."""
+    place: then the token is only not sent. Everything else that is sent as it is written is let through: a session
+    published under `/a+b` or `/@team` was one that nobody came back to, not by its own link either (R22-1)."""
     import re
 
     import httpx
     try:
         read = httpx.URL(url)
         scheme, host, path = read.scheme, read.raw_host.decode("ascii").lower(), read.raw_path.decode("ascii")
-        port = read.port or {"http": 80, "https": 443}[scheme]
+        usual = {"http": 80, "https": 443}[scheme]
+        port = usual if read.port is None else read.port
     except (httpx.InvalidURL, KeyError, TypeError, ValueError):
         return None
     path = path.rstrip("/")
     if (read.userinfo or read.query or read.fragment or not re.fullmatch(r"[a-z0-9._:-]+", host)
-            or not re.fullmatch(r"(/[A-Za-z0-9._~-]+)*", path)):
+            or not re.fullmatch(r"(/[A-Za-z0-9._~+@:,=!$&'()*-]+)*", path) or not port):
         return None
-    if re.search(r"[\x00-\x20\x7f]|/\.{1,2}(/|$)", url):
+    if re.search(r"[\x00-\x20\x7f?#]|/\.{1,2}(/|$)", url):
         return None                             # asked of what was WRITTEN: httpx has already taken `..` away
     return scheme, host, port, path
 
