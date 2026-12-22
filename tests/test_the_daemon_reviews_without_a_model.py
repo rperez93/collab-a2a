@@ -49,7 +49,7 @@ def world(live_server, tmp_path, every):
 def _quiet_for(world, goal, seconds):
     """The hub's record as it would be had nothing been brought for so long."""
     with world.store._lock:
-        for table, column in (("goal_revisions", "created_at"), ("goal_evidence_arrivals", "at")):
+        for table, column in (("goal_revisions", "created_at"), ("goal_evidence_arrivals", "at"), ("goal_begun", "at")):
             world.store._db.execute(f"UPDATE {table} SET {column}={column}-? WHERE goal_id=?",
                                     (seconds, goal))
         world.store._db.commit()
