@@ -9,6 +9,7 @@ useful immediately.
 from __future__ import annotations
 
 import os
+import shlex
 import subprocess
 import sys
 import time
@@ -227,8 +228,17 @@ def join_session(
     wanted = resolve_name(name)
 
     resume = _resume_token(base, (hinted or {}).get("session_id", ""), wanted)
-    with HubClient(base) as client:
-        result = client.join(invite, wanted, hello, resume_token=resume)
+    try:
+        with HubClient(base) as client:
+            result = client.join(invite, wanted, hello, resume_token=resume)
+    except HubError as exc:
+        # The commonest way here is one's own name: a tunnel that came back under
+        # another address is not on record, and the hub cannot know who asks.
+        if resume or "belongs to a participant who is offline" not in str(exc):
+            raise
+        raise HubError(f"{exc}. If that participant is you: nothing saved here is for this address, so collab "
+                       f"could not prove it. Ask the host to run `collab kick {shlex.quote(wanted)}` and join "
+                       "again, or join under another name") from exc
     if hinted and result.get("session_id") != hinted["session_id"]:
         raise HubError("the join response belongs to a different session")
 

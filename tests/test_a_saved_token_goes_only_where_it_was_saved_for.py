@@ -110,6 +110,22 @@ def test_an_address_is_compared_whole_as_it_is_connected_to(tmp_path, saved, lin
     assert onboard._resume_token(link, MINE, "ann") == (SECRET if goes else "")
 
 
+@pytest.mark.parametrize("saved", ["at another address", "nowhere"])
+def test_a_member_whose_name_is_not_given_back_is_told_what_to_do(tmp_path, live_server, saved):
+    """A free tunnel that came back under another address: told the name is taken, by itself."""
+    live_server["store"].add_participant("ann", SECRET)
+    if saved == "at another address":
+        _saved(tmp_path, "https://old.example")
+    link = f"{live_server['base']}/#{live_server['invite']}"
+    with pytest.raises(HubError) as refused:
+        onboard.join_session(link, name="ann", start_daemon=False)
+    said = str(refused.value)
+    assert "Ask the host to run `collab kick ann` and join again, or join under another name" in said and SECRET not in said
+    # And it is so: removed, the name is free.
+    live_server["store"].revoke(live_server["store"].resolve_name("ann"))
+    assert onboard.join_session(link, name="ann", start_daemon=False)[0].name == "ann"
+
+
 def test_a_moved_session_is_not_followed_and_a_hosts_token_never_goes(tmp_path):
     """After a move the member joins under another name, or the host removes the old one first."""
     _saved(tmp_path, "https://old.example")
