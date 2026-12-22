@@ -1749,6 +1749,13 @@ class Daemon:
             # under the lower threshold is under the higher one too.
             for key in self._under_since:
                 self._under_since[key] = self._under_since[key] or now
+            # AND WHAT THE STATUS SAYS OF IT ENDS where no line is reached any more, or no pane is typed into: it went
+            # on saying that nothing was typed after the wake was off, and after the context had been cleared.
+            from .. import compaction
+            from ..config import compact_at, compact_enabled, new_at, new_enabled
+            lines = [at for on, at in ((compact_enabled(), compact_at()), (new_enabled(), new_at())) if on and at]
+            if share < min(lines, default=101) or not compaction.withheld(self.paths.root):
+                self._withheld = ""
             return
         if (now - self._tried_at[act_name]) < COMPACT_RETRY:
             # A failed attempt must not become a `tmux display-message` every
