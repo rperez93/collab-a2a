@@ -450,6 +450,8 @@ class _Daemon:
     _note_task_boundary = d.Daemon._note_task_boundary
     _compact_before_the_turn = d.Daemon._compact_before_the_turn
     _wake_once = d.Daemon._wake_once
+    _note_the_typing = d.Daemon._note_the_typing
+    _put_off = frozenset()
 
     def __init__(self, profile, share):
         self.profile = profile
@@ -507,6 +509,35 @@ def _beat(daemon, now):
         asyncio.run(daemon._maybe_type_at_the_agent())
     finally:
         mod.time.time = real
+
+
+@pytest.mark.parametrize("ends", ["typed", "the share fell"])
+def test_a_percentage_that_cannot_be_typed_is_logged_when_it_begins_and_when_it_ends(acting, monkeypatch, caplog, ends):
+    """A WARNING every minute for as long as a question stood open (review R21d-5)."""
+    daemon, share = acting
+    cfg.setting("compact_at").write(50)
+    share["pct"], why = 90.0, [wake.QUESTION_OPEN]
+    monkeypatch.setattr(compaction, "apply", lambda root, action, **kw: (1, why[0]) if why else (0, "typed into %3"))
+    caplog.set_level("INFO", logger=d.logger.name)
+    for minute in range(1, 61):
+        _beat(daemon, 1000.0 + 61 * minute)
+        asyncio.run(daemon._compact_before_the_turn())
+    [line] = [r for r in caplog.records if "compact" in r.getMessage()]
+    assert line.levelname == "WARNING" and wake.QUESTION_OPEN in line.getMessage()
+    caplog.clear()
+    if ends == "typed":
+        why.clear()
+    else:
+        share["pct"] = 10.0
+    _beat(daemon, 9000.0)
+    _beat(daemon, 9100.0)
+    [line] = [r for r in caplog.records if r.name == d.logger.name]
+    assert line.levelname == "INFO" and ("typed into" if ends == "typed" else "never typed") in line.getMessage()
+    share["pct"] = 90.0
+    why[:] = [wake.QUESTION_OPEN]
+    _beat(daemon, 20000.0)
+    if ends == "the share fell":
+        assert [r.levelname for r in caplog.records][-1] == "WARNING", "the next one is said again"
 
 
 def test_nothing_happens_at_all_with_both_thresholds_off(acting):
