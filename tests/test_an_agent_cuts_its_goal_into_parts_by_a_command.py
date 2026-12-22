@@ -104,6 +104,25 @@ def test_a_holder_whose_goal_somebody_else_split_is_told_once_and_one_who_did_it
     assert f'Collab check: "hal" split goal {kept["a"]}, which you hold, into parts' in line and "you report it when every part" in line
 
 
+@here_only
+def test_a_part_that_waits_is_let_go_with_the_whole_and_whoever_waits_for_it_is_told(team, monkeypatch, capsys):  # noqa: F811
+    """The cancel names the whole, which ann's daemon had never heard of: the part stayed «pending» there for good."""
+    def life(daemons):
+        whole = goal(team, "bob", "do it all")
+        team.until(lambda: team.handed("bob", f"Collab goal {whole}"), "the whole before bob")
+        assert split(team, "bob", whole, PARTS, monkeypatch) == 0, said(capsys)
+        ui, box = ids(team)["ui"], G.Deliveries(team.profiles["ann"].dir)
+        team.until(lambda: box.path.exists() and box.get(ui, 1), "the third part noted at ann's")
+        assert box.get(ui, 1)["state"] == "pending"
+        made = goal(team, "bob", "after the page", ui)
+        team.op("bob", "goal.cancel", {"goal_id": whole}, expected_revision=1)
+        team.until(lambda: box.get(ui, 1)["state"] == "cancelled", "the part let go")
+        team.until(lambda: team.lines("hal", "Collab check: "), "the word before hal")
+        assert any(f"cancelled goal {ui}, and goal {made}, which you set" in line for line in team.lines("hal", "Collab check: "))
+
+    team.live_with(life, 300)
+
+
 # --- the command's own check, before anything is sent ---------------------------------------------
 
 @pytest.mark.parametrize("raw,wrong", [
@@ -138,7 +157,11 @@ def test_only_what_has_the_shape_of_a_part_is_taken_for_one():
     for bad in ({**good, "goal_id": "../x"}, {**good, "goal_id": 7}, {**good, "revision": "1"}, {**good, "did": "kept"},
                 {**good, "did": "run this"}, {**good, "to": ""}, {**good, "to": 3}, "x", None):
         assert G.of_a_split(event(bad)) == [], bad
-    assert G.of_a_split(event(good, result="conflict")) == [] and len(G.of_a_split(event(*[good] * 99))) == 32
+    assert G.of_a_split(event(good, result="conflict")) == [] and len(G.of_a_split(event(*[good] * 99))) == 64
+    gone = event({**good, "did": "cancelled"}, good, result="cancelled")
+    gone.body["op"]["kind"] = "goal.cancel"
+    assert [(one.body["op"]["kind"], one.body["outcome"]["goal_id"]) for one in G.of_a_split(gone)] == [("goal.cancel", "g_1")]
+    assert "split" not in op_line(gone.body)
 
 
 def test_everybody_reads_how_many_parts_and_the_panel_how_many_are_verified():

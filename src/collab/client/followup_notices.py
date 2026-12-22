@@ -162,14 +162,15 @@ def _was_split(env: Any, me: str) -> str:
     return goal if (me and outcome.get("holder") == me and env.sender_id != me and isinstance(goal, str) and followup._ID.match(goal)) else ""
 
 
-def _leaves_waiting(env: Any, me: str) -> list[str]:
-    """The goals of OURS that wait for the one this event cancelled, as the hub names them."""
+def _leaves_waiting(env: Any, me: str) -> list[tuple[str, str]]:
+    """The goals of OURS that wait for one this event cancelled, each with that one, as the hub names them. A cancel
+    ends a goal's parts with it, and a split drops parts: then it is the part that is waited for."""
     body = env.body if env.kind == KIND_OP and isinstance(env.body, dict) else {}
     op, outcome = body.get("op"), body.get("outcome")
-    if not (isinstance(op, dict) and op.get("kind") == "goal.cancel" and isinstance(outcome, dict)):
+    if not (isinstance(op, dict) and op.get("kind") in ("goal.cancel", "goal.split") and isinstance(outcome, dict)):
         return []
-    left = outcome.get("left_waiting")
-    return [w["goal"] for w in (left if isinstance(left, list) else []) if isinstance(w, dict) and me and w.get("setter") == me
+    left, whole = outcome.get("left_waiting"), _goal_op(env)[1]
+    return [(w["goal"], w["for"] if isinstance(w.get("for"), str) and followup._ID.match(w["for"]) else whole) for w in (left if isinstance(left, list) else []) if isinstance(w, dict) and me and w.get("setter") == me
             and isinstance(w.get("goal"), str) and followup._ID.match(w["goal"])][:8]
 
 
@@ -232,9 +233,9 @@ def note(profile: Any, inbox: Any) -> bool:
         while page := inbox.after(at, PAGE, only=KIND_OP):
             for env in page:
                 at = int(env.seq)
-                for goal in _leaves_waiting(env, str(profile.participant_id or "")):
+                for goal, other in _leaves_waiting(env, str(profile.participant_id or "")):
                     data["rows"].setdefault(f"{LEFT}:{goal}:{at}", {
-                        "kind": LEFT, "subject": goal, "condition": "cancelled", "evidence": at, "waited_for": _goal_op(env)[1],
+                        "kind": LEFT, "subject": goal, "condition": "cancelled", "evidence": at, "waited_for": other,
                         "seq": at, "at": time.time()})
                 me = str(profile.participant_id or "")
                 for kind, goal in ((MOVED, _moved(env, me)), (SPLIT, _was_split(env, me))):

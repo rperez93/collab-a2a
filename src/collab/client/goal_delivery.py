@@ -882,6 +882,9 @@ def of_a_split(env: Any, outcome: Any = None) -> list[Any]:
     """A `goal.split` as the events a holder's daemon knows (R3.12 D): for each part that was made or changed for
     somebody, that it was given to them; for each that is no longer wanted, its cancel. [] for any other event.
 
+    THE CANCEL OF A GOAL IN PARTS TOO, which ends the parts with it: the event names the whole, and a part that was
+    waiting to be typed stayed so, for nothing.
+
     SO EVERY GUARD THERE IS HOLDS for a part too: typed once, not after a cancel, not into another's thread. One that
     was `kept` is no news. The hub's words are held to their shape: an id, a revision, a closed word."""
     from ..protocol import KIND_OP, Envelope
@@ -889,17 +892,17 @@ def of_a_split(env: Any, outcome: Any = None) -> list[Any]:
     body = env.body if isinstance(getattr(env, "body", None), dict) else {}
     op = body.get("op") if isinstance(body.get("op"), dict) else {}
     said = outcome if isinstance(outcome, dict) else body.get("outcome")
-    if op.get("kind") != "goal.split" or not isinstance(said, dict) or said.get("result") != "split":
+    if not isinstance(said, dict) or (op.get("kind"), said.get("result")) not in (("goal.split", "split"), ("goal.cancel", "cancelled")):
         return []
     out = []
-    for part in (said.get("parts") if isinstance(said.get("parts"), list) else [])[:2 * PARTS_AT_ONCE]:
+    for part in (said.get("parts") if isinstance(said.get("parts"), list) else [])[:PARTS_IN_ALL]:
         if not (isinstance(part, dict) and isinstance(part.get("goal_id"), str) and _ID.match(part["goal_id"])
                 and type(part.get("revision")) is int):
             continue
         one = {"goal_id": part["goal_id"], "revision": part["revision"]}
         if part.get("did") == "cancelled":
             kind, more, done = "goal.cancel", {}, {**one, "result": "cancelled"}
-        elif part.get("did") in ("made", "changed") and isinstance(part.get("to"), str) and part["to"]:
+        elif op["kind"] == "goal.split" and part.get("did") in ("made", "changed") and isinstance(part.get("to"), str) and part["to"]:
             kind, more = "goal.revise", {"target": {"participant": part["to"]}}
             done = {**one, "result": "committed", "waits_for": part.get("waits_for"),
                     "part": {"of": str(said.get("goal_id") or ""), "did": part["did"]}}
@@ -911,8 +914,8 @@ def of_a_split(env: Any, outcome: Any = None) -> list[Any]:
     return out
 
 
-#: Parts one split may name, as the hub holds it to (the operation's schema); it may cancel as many of an earlier one.
-PARTS_AT_ONCE = 16
+#: Parts a goal may have had in all, as the hub holds it to (`goal_parts.MAX_PARTS`): one event names no more.
+PARTS_IN_ALL = 64
 
 
 def _stored_later(profile: Any, goal_id: str, revision: int) -> None:
@@ -943,7 +946,8 @@ def from_event(profile: Any, env: Any, outcome: Any = None) -> bool | str:
                 _stored_later(profile, done["goal_id"], done["revision"])
             elif noted == "unsupported":
                 report_unsupported(profile, done["goal_id"], done["revision"])
-        return False                        # told here, each by its own id: the event's is the parent's
+        if ((env.body.get("op") or {}).get("kind")) == "goal.split":
+            return False                    # told here, each by its own id: the event's is the parent's
     body = env.body if isinstance(getattr(env, "body", None), dict) else {}
     op = body.get("op") if isinstance(body.get("op"), dict) else {}
     result = outcome if isinstance(outcome, dict) else body.get("outcome")
