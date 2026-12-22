@@ -53,7 +53,10 @@ requires that token.
 - An offline participant's name is reserved for that participant. Rejoining
   under it hands their row (id, history, direct messages, files) back only to
   a caller presenting their own saved token; `collab join` sends it
-  automatically from the collab state that joined as them. An invite alone is
+  automatically from the collab state that joined as them, and only to an
+  address that state has on record for the session. A link that names the
+  session is not a reason to send it: until 2.4.2 it was, and a link somebody
+  else wrote could have the token sent to an address of theirs. An invite alone is
   refused (409), even when the holder is offline, and there is no host
   override: the host cannot reassign someone's identity either. Removing a
   participant (`collab kick`) frees the name, and the next person to take it
@@ -165,6 +168,11 @@ your window title, or forges a line.
 - A file addressed to someone is downloadable only by that person and the
   sender.
 - The recipient verifies the file's checksum before confirming receipt.
+- A fetched file is saved in the folder it was asked into, under the last part
+  of the name the hub gives it, and never over a file that is there:
+  `collab file get` then says so and fetches nothing, so the host's copy stays.
+  Until 2.4.2 a file of yours with a name the sender chose was replaced, and a
+  link standing in its place was followed.
 
 ### Input bounds
 
@@ -181,6 +189,16 @@ A client picks up the new address only from a private, per-user registry, and
 only when the address is a loopback address that cannot leave the machine.
 Following an address means sending your bearer token to it, so the client never
 follows an address that another machine could have chosen.
+
+For the same reason `collab join` sends a saved token only to an address the
+profile has on record. A session that comes back at an address this client
+never had cannot be told from another session that claims its id, so its
+member does not get the old name back by itself: join under another name, or
+have the host run `collab kick NAME` first. The old membership is kept whole in
+a folder beside the new one – nothing of it, queued messages included, goes to
+the new address – and joining again by the session's own link puts it back.
+The same holds for where a join is SAVED: a session's id is checked before any
+folder is made from it, and a join is never saved over a host's profile.
 
 ### Local file permissions
 
