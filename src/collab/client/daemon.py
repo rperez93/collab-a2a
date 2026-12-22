@@ -4385,7 +4385,7 @@ class Daemon:
                 async with httpx.AsyncClient(
                         timeout=httpx.Timeout(10.0, read=READ_TIMEOUT),
                         limits=httpx.Limits(max_connections=8, max_keepalive_connections=2),
-                        **routes.options(self.profile)) as client:
+                        **{"verify": routes.shared_trust(), **routes.options(self.profile)}) as client:
                     # Persisted v1 profiles skip /join entirely. Check the
                     # running host before heartbeat/worker code can use a token.
                     # And refuse one the session has moved away from: it names a

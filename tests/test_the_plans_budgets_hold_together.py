@@ -284,18 +284,16 @@ def test_the_dashboard_holds_at_most_45_mib(session8):
 
 def test_each_guests_daemon_holds_at_most_60_mb(session8):
     """Plan: at most 60 MB WITH the review loop. The daemon does not run that
-    loop yet, so this holds the daemon as it is, a minute old. Measured: 55.8-57.5 MB,
-    loaded up to 58.9."""
+    loop yet, so this holds the daemon as it is, a minute old. Measured: 52.7-53.1 MB; 55.8-57.5
+    before its clients shared one set of CA roots."""
     assert max(session8.rss["daemon"][1:]) <= 60_000_000, [r / 1e6 for r in session8.rss["daemon"]]
 
 
-@pytest.mark.xfail(strict=False, reason="OVER THE PLAN'S BUDGET: the host's own daemon holds 60.5-61.2 MB, "
-                                        "about 5 MB of private memory more than a guest's, before it runs the review loop")
 def test_the_hosts_own_daemon_holds_at_most_60_mb(session8):
-    """The same bound, NOT MET, and kept here so that it is said on every run and
-    not forgotten. It loads the same modules as a guest's and maps the same
-    files; the difference is its heap. Not strict only because the figure
-    crosses the line within its first minute. Measured: 60.5-60.9 MB, loaded 61.2."""
+    """The same bound, for the daemon that keeps the hub. Measured: 53.0 MB, as a
+    guest's. It was over,
+    60.5-61.2 MB: every client it made loaded the public CA roots again
+    (test_a_client_does_not_load_the_ca_roots_again), and a host makes more."""
     assert session8.rss["daemon"][0] <= 60_000_000, session8.rss["daemon"][0] / 1e6
 
 
@@ -475,7 +473,7 @@ BUDGETS: dict[str, tuple[str, ...] | None] = {
     "dashboard RSS, at most 45 MiB": (f"{HERE}::test_the_dashboard_holds_at_most_45_mib",),
     "dashboard growth, under 1 MiB an hour (an hour's work, done at once)": (
         f"{HERE}::test_an_hour_of_the_dashboards_work_grows_it_by_under_a_mebibyte",),
-    "daemon RSS, at most 60 MB (as it runs today; the host's is over)": (
+    "daemon RSS, at most 60 MB (as it runs today)": (
         f"{HERE}::test_each_guests_daemon_holds_at_most_60_mb",
         f"{HERE}::test_the_hosts_own_daemon_holds_at_most_60_mb"),
     "review pass, under 20 ms and no model call (the pass alone)": (

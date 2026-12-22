@@ -249,7 +249,10 @@ async def test_new_secure_metadata_replaces_a_public_daemon_pool(profile, tmp_pa
         await asyncio.wait_for(task, 2)
         assert cancelled.is_set() and clients[0].is_closed
         assert len(clients) == 2 and profile.token == token
-        assert "verify" not in options[0] and isinstance(options[1]["verify"], ssl.SSLContext)
+        # The public roots first, then the pin and nothing beside it.
+        assert options[0]["verify"] is routes.shared_trust()
+        assert isinstance(options[1]["verify"], ssl.SSLContext)
+        assert options[1]["verify"].cert_store_stats()["x509"] == 1
     finally:
         daemon._stop.set()
         task.cancel()

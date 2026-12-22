@@ -217,7 +217,9 @@ class HubClient:
         self._term_offered = None
         import httpx
 
-        self._client = httpx.Client(timeout=timeout, follow_redirects=True, verify=verify)
+        from ..routes import shared_trust
+        self._client = httpx.Client(timeout=timeout, follow_redirects=True,
+                                    verify=shared_trust(verify))
 
     def close(self) -> None:
         self._client.close()
