@@ -67,4 +67,12 @@ def said(mark: Any, names: Mapping[str, str]) -> str:
     return whose if by == on or not isinstance(by, str) else f"{whose}, asked for by {names.get(by) or 'somebody who has left'}"
 
 
-__all__ = ["apart", "brought_by", "independent", "party", "said", "standing"]
+def tag(mark: Any, names: Mapping[str, str]) -> str:
+    """`said`, in the few words a roster row has room for: «cal's agent, for ann»."""
+    if not isinstance(mark, Mapping) or not isinstance(on := mark.get("on"), str):
+        return ""
+    by, whose = mark.get("by"), f"{names[on]}'s agent" if on in names else "agent of somebody who left"
+    return f"{whose}, for {names[by]}" if isinstance(by, str) and by != on and by in names else whose
+
+
+__all__ = ["apart", "brought_by", "independent", "party", "said", "standing", "tag"]

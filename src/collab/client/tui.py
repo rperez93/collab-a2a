@@ -57,7 +57,7 @@ from ..protocol import (
 # reported how many were still to collect, which is the exact disagreement
 # `protocol.file_outcome` exists to prevent.
 from ..protocol import file_outcome
-from .. import activity, peers
+from .. import activity, parties, peers
 from .. import themes
 from ..config import watch_roster_settings, watch_status_settings
 from ..stats import is_stale, read_stats, reported_age
@@ -1919,7 +1919,7 @@ def _worker_pending_alert(worker: dict[str, Any], width: int, *, online: bool) -
 def _participant_card(person: dict[str, Any], width: int, *, who: str,
                       state: str, online: bool, selected: bool,
                       fields: list[str] | tuple[str, ...], detailed: bool,
-                      doing: str = "") -> list[Row]:
+                      doing: str = "", origin: str = "") -> list[Row]:
     """Use the pane's width, keeping identity and connection state visible.
 
     Main and worker measurements occupy independent columns when both fit.
@@ -1989,6 +1989,11 @@ def _participant_card(person: dict[str, Any], width: int, *, who: str,
         rows.append(Row(_clip(indent + text, width), C_ACCENT if heading else C_TEXT,
                         curses.A_BOLD if heading else 0, participant=ident))
 
+    if origin:
+        # The compact row keeps the name and drops every tag; whose agent this is
+        # is for whoever opens the card to decide something about it (S2.6).
+        for part in _wrap(origin, max(usable, 4)):
+            add(part)
     if state != short_state:
         add(_clip(state, usable))
     if doing:
@@ -2052,6 +2057,7 @@ def roster_rows(model: Model, width: int, *,
     me = model.profile.name
     known = model.roster_is_current()
     stale_for = model.snapshot_age()
+    names = {p["id"]: str(p.get("name") or "?") for p in model.participants() if isinstance(p.get("id"), str)}
     for person in model.participants():
         online = person.get("connected") and known
         name = person.get("name", "?")
@@ -2076,6 +2082,8 @@ def roster_rows(model: Model, width: int, *,
             tags.append("you")
         elif peers.same_machine(person):
             tags.append("same machine")
+        if whose := parties.tag(person.get("launched"), names):
+            tags.append(whose)          # brought in from a member's machine (S2.6)
         suffix = f" ({', '.join(tags)})" if tags else ""
 
         # Say the state rather than only colouring a dot, and for someone who
@@ -2105,6 +2113,7 @@ def roster_rows(model: Model, width: int, *,
                 person, width, who=who, state=state, online=bool(online),
                 selected=person_id == selected, fields=fields,
                 detailed=person_id in (opened or set()),
+                origin=parties.said(person.get("launched"), names),
                 doing=(activity.describe(doing, width=max(width, 4)) if online else "")
                       or person.get("focus") or ""))
             continue
