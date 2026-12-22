@@ -546,6 +546,18 @@ async def test_a_goal_taken_back_is_cleared_in_the_middle_of_the_work(daemon, me
     assert not await daemon.beat() and native_goal.state(record.path)["met"]
 
 
+@pytest.mark.parametrize("into", [0, 1, 40, "all but one"])
+def test_a_goal_that_lies_across_the_mark_is_seen(record, monkeypatch, into):
+    """The part before the mark was read up to it, and the first line after it left out: the entry was in neither, and
+    a person's own goal in it would have been replaced (review R26-4)."""
+    entry = json.dumps(goal("the person's own")) + "\n"
+    into = len(entry) - 1 if into == "all but one" else into
+    after = (json.dumps(END) + "\n") * 40
+    record.path.write_text((json.dumps(ASSISTANT) + "\n") * 30 + entry + after)
+    monkeypatch.setattr(native_goal, "TAIL", len(after) + len(entry) - into)
+    assert native_goal.state(record.path) == {"idle": True, "goal": "the person's own", "met": False}
+
+
 async def test_typed_and_not_seen_is_held_as_uncertain_and_never_typed_again(daemon, me, pane, monkeypatch):
     pane(mode="deaf")
     monkeypatch.setattr(native_goal.give, "__kwdefaults__", {"runner": None, "within": 0.5})

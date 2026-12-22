@@ -159,14 +159,14 @@ def state(path: Path) -> dict[str, Any]:
             raise OSError("the record is too long to look through")
         if size > TAIL:
             out["idle"] = False
-            before = size - TAIL
-            while before > 0 and (line := file.readline(min(before, LINE))):
-                before -= len(line)
+            # TO THE END OF THE LINE THAT LIES ACROSS THE MARK. Read up to the mark alone it was half a line here and
+            # left out below as the other half: a person's goal in it was not seen, and ours was set over it.
+            line = b"\n"
+            while (file.tell() < size - TAIL or not line.endswith(b"\n")) and (line := file.readline(LINE)):
                 if b'"goal_status"' in line:
                     out.update(_goal_in(_row(line)) or {})
-            file.seek(size - TAIL)
         lines = file.read(TAIL).split(b"\n")
-    for line in lines[1 if size > TAIL else 0:]:
+    for line in lines:
         row = _row(line)
         if not row or row.get("isSidechain") is True:
             continue                                        # an agent's own helper is not its turn
