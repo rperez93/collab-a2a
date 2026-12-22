@@ -52,13 +52,24 @@ CHOICE_TTL = 120
 
 
 def assign_here() -> str:
-    """This machine's own setting for goals nobody holds. A build whose settings do not know it leaves them
-    to a person: nobody could turn it off there."""
+    """This machine's own setting for goals nobody holds: `session` (as its policy says), or a word of its
+    own. A build whose settings do not know it leaves them to a person: nobody could turn it off there."""
     from ..runtime_settings import get
     try:
         return str(get("orchestration_assign"))
     except (KeyError, ValueError):
         return "off"
+
+
+def assigning(session: Any, here: str) -> str:
+    """What this daemon does about a goal nobody holds: `off`, `running` or `start`.
+
+    OFF UNTIL SOMEBODY SWITCHES IT ON, the owner's word of 2026-12-22: the session for everybody, or one
+    machine for what its own daemon does. An `off` that was SAID, by either, is stronger than any `on`; of two
+    that say how far, the narrower counts."""
+    from ..server.policy import ASSIGN
+    said = [word for word in (session, here) if word in ASSIGN]
+    return min(said, key=ASSIGN.index) if said else "off"
 
 
 class FollowUps:
@@ -243,7 +254,7 @@ class FollowUps:
         from .station_forward import session_policy
         doc = session_policy(self.profile).get("doc")
         doc = doc if isinstance(doc, dict) else {}
-        return {**doc, "assign": "off" if "off" in (doc.get("assign"), assign_here()) else "running"}
+        return {**doc, "assign": assigning(doc.get("assign"), assign_here())}
 
     def _candidates(self) -> list[Any] | None:
         from ..routes import options

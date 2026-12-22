@@ -108,7 +108,7 @@ def test_three_daemons_that_each_think_themselves_the_one_to_choose_give_it_on_o
     assert team.rows("SELECT * FROM proposals") == []
 
 
-@pytest.mark.parametrize("why", ["nothing: the control", "off here", "off for the session", "paused", "still held"])
+@pytest.mark.parametrize("why", ["nothing: the control", "off here", "off for the session", "switched on by nobody", "paused", "still held"])
 def test_nobody_is_chosen_where_it_is_not_to_be(choosing, why):
     team, kept = choosing, {}  # noqa: F811
 
@@ -118,8 +118,8 @@ def test_nobody_is_chosen_where_it_is_not_to_be(choosing, why):
             team.until(lambda: team.lines("bob", "do A"), "the goal before bob")
         else:
             kept["made"] = made = released(team, "do A")
-        if why == "off here":
-            team.here = "off"
+        if why in ("off here", "switched on by nobody"):
+            team.here = "off" if why == "off here" else "session"
         elif why != "still held" and not why.startswith("nothing"):
             team.stands(**({"assign": "off"} if why.startswith("off") else {"paused": True}))
         rounds(team, daemons)

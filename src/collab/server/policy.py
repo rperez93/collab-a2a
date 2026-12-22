@@ -95,7 +95,7 @@ _LAYER = record({
                         "on_unknown_capacity": choice("ask_human", "small_budget")}),
     "stop": many(choice(*STOP_CONDITIONS), len(STOP_CONDITIONS)),
     # What the daemons do about a goal nobody holds (R3.12 E): leave it to a person, choose among the
-    # agents here, or start one too. A layer that says nothing restricts nothing.
+    # agents here, or start one too. Not said, nobody has switched it on (`review_followup.assigning`).
     "assign": choice(*ASSIGN),
     "paused": flag,
     # May a standby's copy hold this session's private rooms (H6.2)? It cannot
