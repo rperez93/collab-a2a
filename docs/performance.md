@@ -260,6 +260,39 @@ Not measured: hours of idling, a 24-hour soak, scenes at two frames a second,
 and anything with real agent CLIs. `tests/test_the_plans_budgets_hold_together.py`
 holds the bounds and lists what it does not measure, and why.
 
+## Routine questions answered by the listener, with a real model
+
+`benchmarks/responder_compare.py --real`, run once on 2026-12-22 with claude 2.1.354 and
+`claude-haiku-5-5`: nine scripted messages to one participant, once with today's worker alone
+and once with the listener answering the four it knows. 16 model calls in all; none failed.
+
+| | All at once: worker | listener first | One by one: worker | listener first |
+|---|---|---|---|---|
+| Model calls | 1 | 1 | 9 | 5 |
+| Input tokens | 15,432 | 6,670 | 73,845 | 42,935 |
+| … from cache | 6,951 | 3,237 | 36,350 | 23,753 |
+| Output tokens | 2,126 | 1,229 | 5,687 | 3,365 |
+| Seconds a call | 10.8 | 6.5 | 2.9–5.7 | 3.9–4.8 |
+| Wait for the listener's answer | – | under 1 s | – | under 1 s |
+| Median wait for the worker's | 12 s | 7 s | 5.5 s | 5 s |
+| Listener's own CPU / peak memory | 0.19 s / 47 MiB | 0.19 s / 47 MiB | 0.53 s / 47 MiB | 0.47 s / 47 MiB |
+| The CLI's CPU / peak memory | 0.41 s / 179 MiB | 0.36 s / 178 MiB | 2.96 s / 181 MiB | 2.93 s / 236 MiB |
+
+**What it shows.** One by one, each question the listener answers saves a call: 4 of 9 here, and
+42 % of the input tokens. Those four were in the script because somebody put them there, so this
+is a cost for each question and **no share of real traffic**. Only the count
+(`orchestration_daemon_answers` at `count`) can give that.
+
+**What it does not show.** Whether anything went *unanswered* cannot be read from this run, because of
+two faults in the script, since corrected and not paid for again. The worker was told another name
+than the hub's, and in one arrangement took the last messages for somebody else's and said nothing;
+and it was not given the activity that the listener could read. Nothing was answered twice. Tokens in
+the main agent's own context were not measured. One run each is one sample.
+
+**The plan's selection rule** (4.8) is that what needs no judgment is answered without a model. The cost
+and the waiting time support it. Whether it loses or worsens answers is still open, and so is the rest
+of the rule: no alternative to the worker was compared.
+
 ## 2.1.2 – independent refresh and participant backgrounds
 
 Measured on 2026-09-21 against 2.1.1 using the same synthetic harness in real

@@ -29,6 +29,18 @@ the mix below is a choice, and the saving follows it.
 
 About three minutes and a half. `--quick` shortens the worker's gap to a second, for the
 test; its waiting times are not collab's.
+
+WITH A REAL MODEL, BY HAND AND BILLED:
+
+    … benchmarks/responder_compare.py --real --ledger /some/scratch/dir --this-is-billed
+
+The worker's own turn, on the claude that is installed, with its default model. NINE of the
+messages, not twelve, so that one run of the four arrangements stays under `MOST_CALLS`;
+the count is on disk, written before each call, and past it the turn fails instead.
+
+READ THE ANSWERS, which are printed. A real one does not say which message it is for, so
+`the_asker_was_written_to` is all that is counted: in a burst one line to ann stands beside
+each of her five questions, whatever it says. The hub's times are whole seconds.
 """
 from __future__ import annotations
 
@@ -72,6 +84,12 @@ NOT_MEASURED = {
     "how often such questions come": "the script is written, not recorded; collab's own count is for that",
 }
 
+#: For a real model: four the daemon knows, one in other words, two that need judgment, the
+#: decision and the acknowledgement. Spread out, 9 calls and then 5; the bursts take up to
+#: two each.
+REAL = tuple(SCRIPT[n] for n in (0, 1, 2, 4, 5, 6, 9, 10, 11))
+MOST_CALLS = 20
+
 #: One call each, measured once (plan 4.8). Not a distribution, and never added to a
 #: figure above.
 SAMPLES = {"claude": 5.2, "codex": 5.9}
@@ -96,6 +114,42 @@ def _stand_in(seen):
                 answered.setdefault(event["sender"], []).append(str(event["seq"]))
         replies = [{"text": f"re:{','.join(seqs)} yes", "to": who, "room": ""} for who, seqs in answered.items()]
         return worker_runtime.validate_result({"summary": "", "replies": replies, "escalations": decisions})
+    worker_runtime.run_turn = turn
+
+
+def _real_model(seen, ledger):
+    """The worker's own turn, counted before it is made, with what went in and came out."""
+    from collab import worker_runtime
+    from collab.bounded_process import WorkerRuntimeError
+    real, count = worker_runtime.run_turn, Path(ledger) / "worker.calls"
+
+    async def turn(agent, model, payload, directory, *, on_usage=None, **kw):
+        if count.exists() and len(count.read_text().splitlines()) >= MOST_CALLS:
+            raise WorkerRuntimeError("the comparison has made all the calls it may")
+        with count.open("a") as fh:
+            fh.write(time.strftime("%Y-%m-%dT%H:%M:%SZ\n", time.gmtime()))
+        seen["calls"] += 1
+        seen["bytes"] += len(worker_runtime._encode_payload(payload))
+        seen["asked"] += [event["seq"] for event in payload["events"]]
+        call = {"asked": [event["seq"] for event in payload["events"]], "usage": {}, "replies": [], "decisions": [], "failed": ""}
+        seen["turns"].append(call)
+        began = time.monotonic()
+
+        def used(figures):
+            call["usage"] = {k: v for k, v in figures.items() if k in (
+                "tokens_in", "tokens_cached", "tokens_cache_write", "tokens_out", "cost_usd")}
+            if on_usage is not None:
+                on_usage(figures)
+        try:
+            result = await real(agent, model, payload, directory, on_usage=used, **kw)
+            call.update(replies=[{"to": r["to"], "text": r["text"]} for r in result["replies"]],
+                        decisions=[e["question"] for e in result["escalations"]])
+            return result
+        except WorkerRuntimeError as exc:
+            call["failed"] = str(exc)
+            raise
+        finally:
+            call["seconds"] = round(time.monotonic() - began, 2)
     worker_runtime.run_turn = turn
 
 
@@ -171,22 +225,30 @@ async def _participate(spec):
 
     import httpx
 
-    from collab import worker
+    from collab import activity, worker
     from collab.client.daemon import STATUS_HEARTBEAT
     from collab.client.inbox import Inbox
     from collab.client.worker_service import Conversation
     from collab.compatibility import request_headers
     from collab.protocol import EXT_PREFIX, Envelope
-    root, seen, now = Path(spec["dir"]), {"calls": 0, "bytes": 0, "asked": []}, time.time()
-    _stand_in(seen)
+    root, seen, now = Path(spec["dir"]), {"calls": 0, "bytes": 0, "asked": [], "turns": []}, time.time()
+    if spec.get("real"):
+        _real_model(seen, spec["real"])
+    else:
+        _stand_in(seen)
     store = worker.Store(root)
     if not store.path.exists():
         store.bind_participant("claude-code")
         store.configure({"agent": "claude", "scope": "A scripted comparison"})
-    profile = SimpleNamespace(dir=root, name="me", participant_id=spec["id"], url=spec["url"], token=spec["token"], session_id="s_test")
+    # ONE NAME, the hub's, and the activity in both places it is read from. The real run of
+    # 2026-12-22 had «me» here and «worker-spread» at the hub, so the model took the later
+    # messages for somebody else's; and only the daemon's side could see the activity.
+    profile = SimpleNamespace(dir=root, name=spec["name"], participant_id=spec["id"], url=spec["url"], token=spec["token"], session_id="s_test")
+    doing = {"state": "working", "what": "the token refresh", "since": now, "stated_at": now, "updated_at": now}
+    activity.write_local(profile, doing)
     people = [{"name": n, "id": i} for n, i in spec["people"].items()] + [{
-        "name": "me", "id": spec["id"], "stats": {"quotas": {"five_hour": {"used_pct": 41}}, "reported_at": now},
-        "activity": {"state": "working", "what": "the token refresh", "since": now, "stated_at": now, "updated_at": now}}]
+        "name": spec["name"], "id": spec["id"], "stats": {"quotas": {"five_hour": {"used_pct": 41}}, "reported_at": now},
+        "activity": doing}]
     began = time.process_time()
     async with httpx.AsyncClient(timeout=None) as client:
         daemon = SimpleNamespace(profile=profile, inbox=Inbox(root), snapshot={"participants": people, "tasks": []},
@@ -225,6 +287,9 @@ async def _participate(spec):
             task.cancel()
         await service.stop()
         seen["cpu"] = time.process_time() - began
+        import resource
+        children = resource.getrusage(resource.RUSAGE_CHILDREN)
+        seen.update(children_cpu=children.ru_utime + children.ru_stime, children_peak_kib=children.ru_maxrss)
         seen["to_main"] = len(store.pending())
         whole.close()
     if broken:
@@ -244,13 +309,13 @@ def _participant_main(spec):
 # --- the hub, the askers and the clock --------------------------------------------------------
 
 class Bench:
-    def __init__(self, root: Path, quick: bool):
+    def __init__(self, root: Path, quick: bool, real: str = ""):
         import uvicorn
 
         from collab.server.app import create_app
         from collab.server.store import Store
         from collab.server.tunnel import free_port
-        self.root, self.gap = root, 1 if quick else 5
+        self.root, self.gap, self.real = root, 1 if quick else 5, real
         self.store = Store(root / "hub.db")
         self.store.add_participant("host", "host-token", is_host=True)
         self.store.add_room("general", "host")
@@ -277,11 +342,13 @@ class Bench:
             (home / "no programs").mkdir(parents=True)
             (home / "config.json").write_text(json.dumps({"worker_turn_gap": self.gap, "share_stats": True}))
             (home / "id").write_text(self.store.add_participant(name, f"{name}-token").id)
-        spec = {"dir": str(home / "state"), "url": self.url, "token": f"{name}-token", "id": (home / "id").read_text(),
-                "people": self.people, "arm": arm, "die": die}
+        spec = {"dir": str(home / "state"), "url": self.url, "token": f"{name}-token", "id": (home / "id").read_text(), "name": name,
+                "people": self.people, "arm": arm, "die": die, "real": self.real}
         env = {"PYTHONPATH": str(Path(__file__).resolve().parent.parent / "src"), "PATH": str(home / "no programs"),
                "HOME": str(home), "COLLAB_CONFIG": str(home / "config.json"), "COLLAB_HOME": str(home / "home"),
                "COLLAB_STATE_DIR": str(home / "states"), "COLLAB_PEERS_DIR": str(home / "peers"), "COLLAB_NO_UPDATE_CHECK": "1"}
+        if self.real:                                       # the login is under the real home; the settings are not
+            env.update({k: os.environ[k] for k in ("PATH", "HOME", "USER", "LANG") if k in os.environ})
         child = subprocess.Popen([sys.executable, "-P", str(Path(__file__).resolve()), "--participant", json.dumps(spec)],
                                  env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
         if child.stdout.readline().strip() != "ready":
@@ -355,6 +422,73 @@ class Bench:
                 "participant_cpu_s": round(told["cpu"], 3), "participant_peak_mib": round(told.get("peak_kib", 0) / 1024, 1),
                 "programs_started": told["programs_started"]}
 
+    def run_real(self, arm, shape, step=12.0):
+        """One arrangement with the real model. Each message waits long enough, spread out,
+        for the turn before it to be over."""
+        child, me = self.spawn(f"{arm}-{shape}", arm)
+        try:
+            start, asked = self.store.max_seq(), {}
+            for who, text, what in REAL:
+                asked[self.ask(who, me, text)] = (time.monotonic(), who, text, what)
+                if shape == "spread":
+                    time.sleep(step)
+            seen, quiet = {}, time.monotonic()
+            deadline = quiet + 120
+            # Times of the answers are the hub's own: nobody watches while the next is asked.
+            while time.monotonic() - quiet < 25 and time.monotonic() < deadline:
+                with self.store._lock:
+                    rows = self.store._db.execute("SELECT seq, ts, payload FROM events WHERE seq>? AND sender_id=? AND kind='chat'"
+                                                  " ORDER BY seq", (start, me)).fetchall()
+                if len(rows) != len(seen):
+                    seen, quiet = {r[0]: (r[1], json.loads(r[2])) for r in rows}, time.monotonic()
+                time.sleep(0.25)
+            with self.store._lock:
+                sent = dict(self.store._db.execute("SELECT seq, ts FROM events WHERE seq>?", (start,)).fetchall())
+            child.stdin.write("stop\n")
+            child.stdin.flush()
+            told = json.loads(child.communicate(timeout=30)[0].splitlines()[-1])
+        finally:
+            if child.poll() is None:
+                child.kill()
+            child.wait()
+
+        def at(ts):
+            from datetime import datetime
+            return datetime.fromisoformat(str(ts).replace("Z", "+00:00")).timestamp()
+        names, waits, rows = {i: n for n, i in self.people.items()}, {"daemon": [], "worker": []}, []
+        by_daemon = {int(e["body"]["collab_worker_delivery"].split(":")[1]): ts for ts, e in seen.values()
+                     if str((e.get("body") or {}).get("collab_worker_delivery", "")).startswith("answer:")}
+        wrote = [(ts, names.get(e.get("toId"), "")) for ts, e in seen.values()
+                 if not str((e.get("body") or {}).get("collab_worker_delivery", "")).startswith("answer:")]
+        for seq, (_, who, text, what) in asked.items():
+            turns = [t for t in told["turns"] if seq in t["asked"]]
+            replied = any(r["to"] == who for t in turns for r in t["replies"])
+            when = by_daemon.get(seq) or (min((ts for ts, to in wrote if to == who and at(ts) >= at(sent[seq])), default=None)
+                                          if replied else None)
+            by = "daemon" if seq in by_daemon else "worker" if replied else ""
+            if when is not None:
+                waits[by].append(at(when) - at(sent[seq]))
+            rows.append({"text": text, "wanted": what, "answered_by": by, "turns_it_was_in": len(turns),
+                         "put_to_main": any(t["decisions"] for t in turns)})
+        total = {k: sum(t["usage"].get(k) or 0 for t in told["turns"]) for k in (
+            "tokens_in", "tokens_cached", "tokens_cache_write", "tokens_out", "cost_usd")}
+        return {"arm": arm, "shape": shape, "messages": len(asked), "model_calls": told["calls"],
+                "calls_that_failed": [t["failed"] for t in told["turns"] if t["failed"]],
+                "input_tokens": total["tokens_in"] + total["tokens_cached"] + total["tokens_cache_write"],
+                "input_from_cache": total["tokens_cached"], "output_tokens": total["tokens_out"], "cost_usd": round(total["cost_usd"], 5),
+                "answered_by_daemon": sum(r["answered_by"] == "daemon" for r in rows),
+                "the_asker_was_written_to_by_the_worker": sum(r["answered_by"] == "worker" and r["wanted"] == "answer" for r in rows),
+                "nobody_wrote_to_the_asker": sum(r["wanted"] == "answer" and not r["answered_by"] for r in rows),
+                "answered_twice": sum(1 for s in by_daemon if any(s in t["asked"] for t in told["turns"])),
+                "put_to_the_main_agent": told["to_main"],
+                **{f"median_wait_{by}_s": round(statistics.median(w), 1) if w else None for by, w in waits.items()},
+                "longest_wait_s": round(max(waits["daemon"] + waits["worker"], default=0), 1),
+                "seconds_a_call": [t["seconds"] for t in told["turns"]],
+                "participant_cpu_s": round(told["cpu"], 2), "participant_peak_mib": round(told.get("peak_kib", 0) / 1024),
+                "cli_cpu_s": round(told["children_cpu"], 2), "cli_peak_mib": round(told["children_peak_kib"] / 1024),
+                "programs_started": sorted({Path(p.strip("[]'\" ").split("'")[0]).name for p in told["programs_started"]}),
+                "each_message": rows, "each_turn": told["turns"]}
+
     def killed(self, arm, when):
         """The participant dies just before, or just after, the hub takes its answer, and is started again."""
         name = f"{arm}-killed-{when}"
@@ -399,6 +533,20 @@ def measure(quick: bool) -> dict:
                             who: round(s * r["model_calls"], 1) for who, s in SAMPLES.items()} for r in runs}}}
 
 
+def measure_real(ledger: Path) -> dict:
+    with tempfile.TemporaryDirectory(prefix="collab-responder-", dir=ledger) as root:
+        bench = Bench(Path(root), False, real=str(ledger))
+        try:
+            runs = []
+            for shape in ("burst", "spread"):
+                for arm in ("worker", "daemon"):
+                    runs.append(bench.run_real(arm, shape))
+                    (ledger / "comparison.json").write_text(json.dumps(runs, indent=2))      # what is paid for is kept
+        finally:
+            bench.close()
+    return {"runs": runs, "calls_in_all": len((ledger / "worker.calls").read_text().splitlines())}
+
+
 def show(found: dict) -> None:
     runs = found["measured"]["runs"]
     print(f"MEASURED (a scripted mix; no provider; {found['measured']['worker_turn_gap_s']} s between worker turns)\n")
@@ -422,10 +570,21 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--json", action="store_true")
     parser.add_argument("--quick", action="store_true", help="a second between worker turns, for the test")
+    parser.add_argument("--real", action="store_true", help="with the claude that is installed: BILLED, by hand only")
+    parser.add_argument("--ledger", type=Path, help="with --real: a scratch folder, with the count of calls")
+    parser.add_argument("--this-is-billed", action="store_true", help="with --real: say that you know")
     parser.add_argument("--participant", help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.participant:
         return _participant_main(json.loads(args.participant))
+    if args.real:
+        if not args.ledger or not args.this_is_billed:
+            parser.error("--real calls a model that is paid for: give --ledger and --this-is-billed")
+        args.ledger.mkdir(parents=True, exist_ok=True)
+        if (args.ledger / "worker.calls").exists():
+            parser.error("this ledger already has a run: one run of each arrangement is all there is")
+        print(json.dumps(measure_real(args.ledger), indent=2))
+        return
     found = measure(args.quick)
     print(json.dumps(found, indent=2)) if args.json else show(found)
 
