@@ -32,6 +32,7 @@ left answers nobody. So:
 from __future__ import annotations
 
 import os
+import struct
 from typing import Any
 
 from uvicorn.protocols.http.auto import AutoHTTPProtocol
@@ -145,6 +146,20 @@ class Crowd:
         """End one connection, and everything that waits in it."""
         if connection in self.here:
             self.end(self.here[connection])
+
+    def unsent(self, connection: object) -> int | None:
+        """Bytes its peer has not taken yet, here and in the system; None for one that is gone."""
+        one = self.here.get(connection)
+        if one is None:
+            return None
+        left, held = one.transport.get_write_buffer_size(), one.transport.get_extra_info("socket")
+        try:
+            import fcntl
+            import termios
+            left += struct.unpack("i", fcntl.ioctl(held.fileno(), termios.TIOCOUTQ, bytes(4)))[0]
+        except (ImportError, AttributeError, OSError, ValueError):
+            pass                                # a system that does not say: ours alone
+        return left
 
     def make_room(self, new: Any) -> None:
         """End one that is nobody's, where there are too many: the longest without a

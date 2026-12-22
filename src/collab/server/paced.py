@@ -229,7 +229,7 @@ async def _pieces(scope: Any, send: Any, message: dict[str, Any], body: bytes) -
         for at in range(0, len(body), PIECE):
             more = at + PIECE < len(body) or bool(message.get("more_body"))
             await asyncio.wait_for(send({"type": "http.response.body", "body": body[at:at + PIECE], "more_body": more}),
-                                   max(0.0, min(STALLED, until - time.monotonic())))
+                                   max(0.0, until - time.monotonic()))
     except asyncio.TimeoutError:
         # ABORTED, not closed: a closed connection keeps its unsent bytes for as
         # long as the peer keeps it open. Only the server can (`connections`).
@@ -237,10 +237,27 @@ async def _pieces(scope: Any, send: Any, message: dict[str, Any], body: bytes) -
 
 
 def _timed(scope: Any, send: Any) -> Any:
-    """`send`, whose connection ends when its peer has not taken this part in time.
-    A timer and no `wait_for`: this is every event of every feed."""
+    """`send`, whose connection ends when its peer takes NOTHING for `STALLED` seconds.
+    A timer and no `wait_for`: this is every event of every feed.
+
+    ASKED OF THE SOCKET when the time is up. That there is no room yet for the next
+    part does not say it: Linux says «room» when a third of what it holds is gone,
+    it held 3.6 MB, and a file read without a pause at 45 KB/s was cut off (R10R-1)."""
+    crowd, connection = _crowd(scope), scope.get(CONNECTION)
+    if crowd is None:
+        return send                             # nobody could end it
+
     async def sent(message: dict[str, Any]) -> None:
-        timer = asyncio.get_running_loop().call_later(STALLED, _drop, scope, scope.get(CONNECTION))
+        loop, left = asyncio.get_running_loop(), None
+
+        def look() -> None:
+            nonlocal timer, left
+            now = crowd.unsent(connection)
+            if now is None or (left is not None and now >= left):
+                crowd.drop(connection)
+                return
+            left, timer = now, loop.call_later(STALLED, look)
+        timer = loop.call_later(1.0, look)      # how much there is to begin with
         try:
             await send(message)
         finally:

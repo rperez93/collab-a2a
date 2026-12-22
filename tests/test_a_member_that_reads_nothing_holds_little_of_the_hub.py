@@ -133,6 +133,41 @@ def test_the_forwarded_address_is_still_who_is_counted(hub):  # noqa: F811
     assert tries("203.0.113.10") != 429
 
 
+def _shared(hub, megabytes):  # noqa: F811
+    r = httpx.post(f"{hub.cfg.local_url}{V1}/files", files={"file": ("big.bin", b"z" * megabytes * 10 ** 6)}, timeout=60,
+                   headers={**HEADERS, "Authorization": "Bearer bob-token"})
+    assert r.status_code == 200, r.text
+    return r.json().get("id") or r.json()["file"]["id"]
+
+
+@pytest.mark.parametrize("rate", [45_000, 12_000])
+def test_a_reader_that_is_only_slow_is_never_taken_for_one_that_reads_nothing(hub, rate):  # noqa: F811
+    """Review R10R-1: with 1 MiB of room of its own it was cut between 20 and 40 s, reading without a pause."""
+    path = f"{V1}/files/{_shared(hub, 10)}/content"
+    with socket.socket() as s:
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1 << 20)
+        s.connect(("127.0.0.1", hub.cfg.port))
+        s.settimeout(30)
+        head = "".join(f"{k}: {v}\r\n" for k, v in {**HEADERS, "Authorization": "Bearer bob-token", "Host": "x"}.items())
+        s.sendall(f"GET {path} HTTP/1.1\r\n{head}\r\n".encode())
+        began, got = time.monotonic(), 0
+        while (now := time.monotonic() - began) < 2.5 * paced.STALLED:
+            if got < rate * now:
+                piece = s.recv(4096)
+                assert piece, f"cut off after {now:.0f} s, with {got / 1e6:.1f} MB taken"
+                got += len(piece)
+            else:
+                time.sleep(0.02)
+        # And what was still held for it comes too: nobody hung up behind that.
+        s.settimeout(5)
+        rest = 0
+        while rest < 6 * 10 ** 6:
+            piece = s.recv(1 << 20)
+            assert piece, f"cut off meanwhile: {rest / 1e6:.1f} MB more were there"
+            rest += len(piece)
+    print(f"\n{rate} B/s: {got / 1e6:.1f} MB in {now:.0f} s, and the rest at once")
+
+
 def test_a_large_answer_arrives_whole_and_the_same(full):
     pages = [full.ask("GET", "/history", limit=500) for _ in range(2)]
     assert all(p.status_code == 200 and len(p.content) == int(p.headers["Content-Length"]) > 11 * 10 ** 6 for p in pages)

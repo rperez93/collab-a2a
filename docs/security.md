@@ -375,7 +375,8 @@ keep that from becoming «a teammate can run a command on my computer»:
   taken, and its connection is ended when the peer takes nothing for 20 seconds,
   or when the whole takes longer than a minute plus its size at 32 KiB a second:
   an 11.8 MB page has about seven minutes. Any other answer, an event of a feed
-  or a part of a file, has 20 seconds to be taken. One participant has at most 32 MiB
+  or a part of a file, is waited for as long as its peer takes any of it, and
+  no longer than 20 seconds when it takes nothing. One participant has at most 32 MiB
   under way and four reads worked on at a time; all together have 128 MiB, beyond
   which a participant with nothing under way is still given one answer. A read
   past these is answered `429` with `Retry-After`, and `collab` asks again; a
