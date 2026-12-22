@@ -168,6 +168,30 @@ def held(ctx: Context) -> list[str]:
     return out
 
 
+def offers(ctx: Context) -> list[str]:
+    """Remote requests waiting for this person's approval, the soonest to expire first.
+
+    IDS AND KINDS ONLY. What the sender wrote, and what it calls itself, are
+    read in `collab remote show`, beside the digest that is approved."""
+    from ...protocol import scrub
+    found = ctx.offers if isinstance(ctx.offers, dict) else {}
+    out = []
+    for row in found.get("waiting") or []:
+        if not isinstance(row, dict) or not isinstance(row.get("id"), str):
+            continue
+        until = row.get("expires_at")
+        if type(until) in (int, float) and until <= ctx.now:
+            continue                                # over since it was read
+        offer, kind, sender = (" ".join(scrub(str(row.get(k) or "")).split())[:40]
+                               for k in ("id", "kind", "sender_id"))
+        out.append(f"remote {kind or 'request'} {offer} from {sender or 'unknown'} waits for your approval"
+                   f" · collab remote show {offer}")
+    more = whole(found.get("more"))
+    if out and more:
+        out.append(f"{more} more remote request{'' if more == 1 else 's'} waiting · collab remote pending")
+    return out
+
+
 def items(ctx: Context) -> list[str]:
     found = [line for line in (paused(ctx),) if line]
     stats = (ctx.own_stats or {}).get("worker")
@@ -180,6 +204,7 @@ def items(ctx: Context) -> list[str]:
         found.append(f"{_plural(pending, 'worker decision')} pending · collab worker decisions")
     found += intakes(ctx)
     found += held(ctx)
+    found += offers(ctx)
     found += [line for line in (outbox(ctx), worker(ctx)) if line]
     return found
 

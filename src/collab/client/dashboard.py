@@ -99,6 +99,9 @@ class State:
         #: Goals held on this machine (`goal_delivery.figures`), read OFF the UI
         #: thread every GOALS_EVERY seconds; see `poll_goals`.
         self.held_goals: dict[str, Any] = {}
+        #: Remote requests waiting for this person's approval, by id and kind;
+        #: read by the same poll as the goals held here (`waiting_offers`).
+        self.offers: dict[str, Any] = {}
         self.goals_at = float("-inf")
         self.goals_busy = False
         self.goals_every = GOALS_EVERY
@@ -236,6 +239,10 @@ GOALS_MAX_EVERY = 160.0
 #: What is kept of each kind: the panel draws four.
 GOALS_KEEP = 4
 
+#: Remote requests kept of those waiting, the soonest to expire first; how many
+#: more there are is said.
+OFFERS_KEEP = 4
+
 #: The kinds NEEDS YOU draws (`needs_you.held`). The counts beside them in
 #: `figures` (pending, delivered, refused) are on no panel, so they are not
 #: kept: a delivery that only moved a count would repaint the same frame.
@@ -244,6 +251,27 @@ GOALS_DRAWN = ("uncertain", "unsupported", "held")
 #: What HEALTH draws of the station's status (`health._station`); the rest –
 #: slots, terminal, refused connections – is left out for the same reason.
 STATION_DRAWN = ("journal_error", "listener_left")
+
+
+def waiting_offers(profile: Any) -> dict[str, Any]:
+    """Remote requests waiting HERE for the person: `{"waiting": [...], "more": n}`.
+
+    Ids, kinds and times – `remote_requests.Inbox.waiting`, which leaves the
+    sender's words out. Only `collab remote` showed one: with no wake armed, a
+    person learnt nothing of an offer until it had expired (S2.7).
+
+    ONLY WHERE THERE IS A STORE. Opening the inbox makes its directory and its
+    file, takes its write lock and lets what is overdue expire, as `collab
+    remote` does; a viewer must not make one for a session never sent anything."""
+    from ..remote_requests import Inbox
+    box = Inbox(profile.dir)
+    waiting = getattr(box, "waiting", None)
+    if waiting is None or not box.path.exists():
+        return {}
+    rows = [{k: row.get(k) for k in ("id", "sender_id", "kind", "expires_at")}
+            for row in waiting() if isinstance(row, dict)]
+    rows.sort(key=lambda row: (row["expires_at"] if type(row["expires_at"]) in (int, float) else 0, str(row["id"])))
+    return {"waiting": rows[:OFFERS_KEEP], "more": max(len(rows) - OFFERS_KEEP, 0)}
 
 
 def poll_goals(tui) -> None:
@@ -271,6 +299,10 @@ def poll_goals(tui) -> None:
                 dash.held_goals = _drawn(dash.held_goals, {
                     k: found[k][:GOALS_KEEP] for k in GOALS_DRAWN if isinstance(found.get(k), list)})
         except Exception:  # noqa: BLE001 – a store that cannot be read draws nothing new
+            pass
+        try:
+            dash.offers = _drawn(dash.offers, waiting_offers(profile))
+        except Exception:  # noqa: BLE001 – the same: busy or damaged, what was last read stays
             pass
         finally:
             dash.goals_busy = False
@@ -385,7 +417,8 @@ def context(tui, *, now: float | None = None) -> panels.Context:
         recap=dash.recap, conversation=conversation,
         tick=frame_tick(time.monotonic(), 2, dash.started), reduced_motion=reduced,
         selected=dash.selected, scene_cache=dash.scene_cache, diagnostics=diag,
-        station=dict(dash.station), intakes=dash.intakes, held_goals=dash.held_goals)
+        station=dict(dash.station), intakes=dash.intakes, held_goals=dash.held_goals,
+        offers=dash.offers)
 
 
 def frame(tui, width: int, height: int, *, now: float | None = None) -> list[tuple[int, int, str, str]]:
@@ -532,7 +565,7 @@ def _frame_key(tui, width: int, height: int, now: float | None) -> tuple:
             # identity would rebuild every frame. Four small values; the
             # station's dict is replaced only when it changed, so its identity serves.
             _status_key(getattr(model, "status", None)), _Same(dash.station), _Same(dash.intakes),
-            _Same(dash.held_goals), _moving_key(getattr(model, "status", None), now),
+            _Same(dash.held_goals), _Same(dash.offers), _moving_key(getattr(model, "status", None), now),
             events[-1].seq if events else None, len(events),
             repr(load_config().get("dashboard_layout")), _Same(dash.override), dash.prompt, dash.prompt_kind,
             model.state() if hasattr(model, "state") else "", int(now // 30),

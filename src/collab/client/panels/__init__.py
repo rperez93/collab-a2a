@@ -69,6 +69,9 @@ class Context:
     #: pending count, uncertain and unsupported rows by id and revision. Read off
     #: the UI thread; empty until read.
     held_goals: dict[str, Any] = field(default_factory=dict)
+    #: Remote requests waiting on this machine for this person's approval:
+    #: `{"waiting": [{id, sender_id, kind, expires_at}], "more": n}`, no words.
+    offers: dict[str, Any] = field(default_factory=dict)
 
 
 def private_to_others(env: Any, ctx: Context) -> bool:
