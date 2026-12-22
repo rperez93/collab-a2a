@@ -34,6 +34,7 @@ from collab.compatibility import advertisement
 from collab.config import SessionProfile
 from collab.client import hub_client as H
 from collab.client import light_http, operations
+from stand_in import hang_up
 
 TOKEN = "tok-L8-" + "z" * 24
 MINE, OTHER = "s_mine0001", "s_other002"
@@ -103,12 +104,12 @@ class StandIn:
 
     def close(self):
         self.alive = False
-        # SHUT DOWN, and only then closed: closing a listening socket does not wake a
-        # thread that waits in `accept` on Linux. Without it these two files left 79
-        # threads behind, and tests that count or read the threads of the whole run failed.
-        with contextlib.suppress(OSError):
-            self.sock.shutdown(socket.SHUT_RDWR)
-        self.sock.close()
+        # SHUT DOWN, and only then closed (`stand_in.hang_up`): closing a listening
+        # socket does not wake a thread that waits in `accept` on Linux. Without it these
+        # two files left 79 threads behind, and tests that count or read the threads of
+        # the whole run failed. Then WAITED FOR: a close that returns while the thread
+        # still serves is the same leak, only later.
+        hang_up(self.sock)
         self.serving.join(timeout=5)
         assert not self.serving.is_alive(), "the stand-in still serves after it was closed"
 

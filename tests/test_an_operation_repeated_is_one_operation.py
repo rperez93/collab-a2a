@@ -38,6 +38,7 @@ import collab
 from collab import orchestration_schema as schema
 from collab.client.dispatch_journal import (AlreadyClaimed, BadMove, DigestMismatch,
                                             DispatchJournal, JournalFull)
+from stand_in import hang_up
 from collab.client.hub_client import HubClient, HubError, OpRefused
 from collab.protocol import (ALL_KINDS, CLIENT_KINDS, KIND_OP, ORCHESTRATION_VERSION,
                              Envelope)
@@ -502,7 +503,7 @@ class _FakeHub(threading.Thread):
 
     def stop(self) -> None:
         self.done.set()
-        self.sock.close()
+        hang_up(self.sock)
 
 
 @pytest.mark.parametrize("mode", ["flood", "silent"])

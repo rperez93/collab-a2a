@@ -29,6 +29,7 @@ from types import SimpleNamespace
 import pytest
 
 from collab.client import light_http as L
+from stand_in import hang_up
 
 SRC = Path(__file__).resolve().parents[1] / "src"
 
@@ -183,7 +184,7 @@ def test_one_clock_covers_every_byte_of_the_answer(where):
             time.sleep(0.02)
         assert any(fate), "the connection was left open behind the error"
     finally:
-        server.close()
+        hang_up(server)
 
 
 def test_the_same_clock_runs_under_tls(tmp_path, monkeypatch):
@@ -201,7 +202,7 @@ def test_the_same_clock_runs_under_tls(tmp_path, monkeypatch):
             L.get_json(_profile(drip), "/x", maximum=1024, timeout=5, deadline=0.6)
         assert time.monotonic() - began < 3
     finally:
-        first.close(), second.close()
+        hang_up(first), hang_up(second)
 
 
 def test_the_question_and_the_read_share_one_deadline():
@@ -253,7 +254,7 @@ def test_a_flood_anywhere_is_refused_small_and_at_once(first, again, words):
         done = subprocess.run([sys.executable, "-c", FLOOD, url], capture_output=True, text=True, timeout=60,
                               env={"PYTHONPATH": str(SRC), "PATH": "/usr/bin:/bin"})
     finally:
-        server.close()
+        hang_up(server)
     assert done.returncode == 0, done.stderr
     import json
     said, added, cpu, took = json.loads(done.stdout)
@@ -313,7 +314,7 @@ def test_polling_a_plain_hub_builds_no_tls_context_and_does_not_grow_the_viewer(
                               capture_output=True, text=True, timeout=60,
                               env={"PYTHONPATH": str(SRC), "PATH": "/usr/bin:/bin"})
     finally:
-        server.close()
+        hang_up(server)
     assert done.returncode == 0, done.stderr
     grew, contexts = done.stdout.split()
     print(f"\n200 polls: {float(grew):+.2f} MiB, {contexts} TLS contexts")

@@ -27,6 +27,7 @@ from collab.protocol import KIND_CHAT, Envelope
 from collab.server import authority, replica, replica_routes
 from collab.server.policy import DEFAULT_SESSION_POLICY
 from collab.server.replica import ReplicaError
+from stand_in import hang_up
 from test_approval_store import proof, signer, spki  # noqa: F401
 
 V1 = "/ext/collab/v1"
@@ -411,7 +412,10 @@ class Rogue:
         threading.Thread(target=self._run, daemon=True).start()
 
     def _run(self):
-        conn, _ = self.server.accept()
+        try:
+            conn, _ = self.server.accept()
+        except OSError:
+            return
         with conn:
             conn.recv(65536)
             try:
@@ -433,9 +437,9 @@ class Rogue:
     ("silent", 1.5), ("a flood", 20.0), ("an endless head", 20.0), ("one byte at a time", 1.5)])
 def test_a_hub_that_floods_or_says_nothing_costs_a_bounded_amount(rogue, seconds):
     ok = b"HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\n\r\n"
-    made = {"silent": Rogue(), "a flood": Rogue(ok, b"x" * 65536),
-            "an endless head": Rogue(b"HTTP/1.1 200 OK\r\n", b"X-A: " + b"y" * 1000 + b"\r\n"),
-            "one byte at a time": Rogue(ok, b"\0")}[rogue]
+    made = Rogue(*{"silent": (), "a flood": (ok, b"x" * 65536),
+                   "an endless head": (b"HTTP/1.1 200 OK\r\n", b"X-A: " + b"y" * 1000 + b"\r\n"),
+                   "one byte at a time": (ok, b"\0")}[rogue])
     before = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
     began, cpu = time.monotonic(), time.thread_time()
     source = standby.HubSource(made.profile, time.monotonic() + seconds)
@@ -444,6 +448,7 @@ def test_a_hub_that_floods_or_says_nothing_costs_a_bounded_amount(rogue, seconds
     wall, spent = time.monotonic() - began, time.thread_time() - cpu
     grown = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss - before
     made.stop.set()
+    hang_up(made.server)
     print(f"\n{rogue}: {wall:.2f} s wall, {spent:.3f} s CPU, +{grown // 1024} MiB")
     assert wall < seconds + 1.5 and grown < 40 * 1024
     assert spent < 1.0

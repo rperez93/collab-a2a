@@ -361,7 +361,9 @@ async def _on_its_own_thread(work: Callable[[], Any]) -> Any:
         with contextlib.suppress(RuntimeError):               # the loop has closed
             loop.call_soon_threadsafe(settle, answer, fault)
 
-    threading.Thread(target=run, daemon=True, name="own-thread").start()
+    # Named by the work, so that one left running can be told from another.
+    named = getattr(getattr(work, "func", work), "__name__", "work")
+    threading.Thread(target=run, daemon=True, name=f"collab-own-{named}").start()
     return await done
 
 

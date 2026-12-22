@@ -41,6 +41,7 @@ from pathlib import Path
 
 import pytest
 
+from stand_in import hang_up
 from test_a_deleted_summary_is_rebuilt_the_same import story, team  # noqa: F401 – fixtures
 from test_an_agent_that_starts_collab_appears_once import World
 
@@ -261,7 +262,7 @@ def session8(tmp_path_factory):
                                env=world.env, capture_output=True, timeout=30)
         world.collab("kill", "--all", home=homes[0])
         if relay is not None:
-            relay.server.close()
+            hang_up(relay.server)
         left = world.teardown()
         assert not left, f"processes outlived the test: {left}"
 

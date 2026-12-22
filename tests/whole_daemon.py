@@ -106,7 +106,8 @@ class World:
             threading.Thread(target=drive, daemon=True).start()
             await asyncio.gather(*(dm.run() for dm in daemons.values()))
 
-        asyncio.run(life())
+        with nothing_left_running():
+            asyncio.run(life())
         if failed:
             raise failed[0]
 
@@ -132,9 +133,37 @@ class World:
             threading.Thread(target=drive, daemon=True).start()
             await daemon.run()
 
-        asyncio.run(life())
+        with nothing_left_running():
+            asyncio.run(life())
         if failed:
             raise failed[0]
+
+
+#: How long what a stopped daemon started may take to end. A real stop does not
+#: wait for it – those are daemon threads, cut off with the process – and here
+#: the process goes on: a thread left would go on reading files and asking a hub
+#: of a test that is over. Each of them is one bounded piece of work.
+ENDED_WITHIN = 5.0
+
+
+@contextlib.contextmanager
+def nothing_left_running():
+    before = set(threading.enumerate())
+    yield
+    deadline = time.monotonic() + ENDED_WITHIN
+    left = [t for t in threading.enumerate() if t not in before and _the_daemons(t)]
+    for thread in left:
+        thread.join(max(0.0, deadline - time.monotonic()))
+    if left := sorted(t.name for t in left if t.is_alive()):
+        raise AssertionError(f"still running {ENDED_WITHIN:.0f} s after the daemon stopped: {', '.join(left)}")
+
+
+def _the_daemons(thread):
+    """Not a hub's worker, which this process also runs, nor the writers of the
+    log and the diagnostics, which are the process's and end with it."""
+    target = getattr(thread, "_target", None)
+    module = getattr(target, "__module__", "") or ""
+    return module == __name__ or module.startswith("collab.client.")
 
 
 def until(ready, what, seconds=30):
