@@ -7305,11 +7305,20 @@ def _show_the_proposal(args: argparse.Namespace) -> int:
     print(f"  proposed by      {said(standing['by'])}")
     if standing["reason"]:
         print(f"  reason           {said(standing['reason'])}")
-    print(f"  time left        {_ago_seconds(left)}" if left
-          else "  time left        expired")
     # EVERYBODY WHO IS HERE, and what each has said. The ones who have not
     # answered are the point of the listing: a proposal waits on them.
     people = _roster_now(profile)
+    # AND WHERE NOBODY IS WAITED FOR ANY MORE IT SAYS SO: it went on counting down over one that was settled.
+    from .config import CONSENSUS_ALL, new_consensus
+    told = {who: vote[0] for who, vote in standing["votes"].items()}
+    others = [str(p.get("id") or "") for p in people if str(p.get("id") or "") != standing["by_id"]]
+    if new_consensus() == CONSENSUS_ALL and "decline" in told.values():
+        print("  settled          declined: nobody starts fresh for it")
+    elif others and all(told.get(who) == "agree" for who in others):
+        print("  settled          everybody here has agreed: each agent was told, or typed to")
+    else:
+        print(f"  time left        {_ago_seconds(left)}" if left
+              else "  time left        expired")
     for person in people:
         who = str(person.get("id") or "")
         name = said(str(person.get("name") or ""))
