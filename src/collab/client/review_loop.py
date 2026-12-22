@@ -101,6 +101,31 @@ class View:
 
 
 @dataclass(frozen=True)
+class About:
+    """Who a finding is about, for whoever acts on it (`followup.next_step`).
+    Ids and numbers: a thread's label and its messages are somebody's words."""
+
+    #: Of a goal: who holds it now; "" when nobody does.
+    holder: str = ""
+    #: Of a goal: its assignment's generation, 1 for the first holder.
+    generation: int = 0
+    #: Of a thread: who the stall is between, who is waited for, and the
+    #: newest message it was read from.
+    parties: tuple[str, ...] = ()
+    waiting_for: str = ""
+    seq: int = 0
+    #: A thread outside the open room: its name here is a digest, and only
+    #: that room's members may be asked about it.
+    private: bool = False
+
+
+#: The name `review_wiring.thread_label` gives a thread outside the open room.
+#: An open thread that was CALLED this is taken for one too: nobody is asked
+#: about it, which is the safe way to be wrong.
+_OUTSIDE = re.compile(r"t_[0-9a-f]{24}\Z")
+
+
+@dataclass(frozen=True)
 class Finding:
     #: `review.finding`, or `recovery.attempt` for a holder that cannot be
     #: reached – a different family on the hub, so «gone» is never coalesced
@@ -118,6 +143,9 @@ class Finding:
     #: «thread», or «unheld» for a goal nobody holds. A self-review finding is progress monitoring of oneself
     #: and is marked so all the way to whoever reads it.
     coverage: str
+    #: NOT PART OF WHAT MAKES TWO FINDINGS THE SAME: a thread's newest message
+    #: moves with each «as I said», and the finding is the one it was.
+    about: About = field(default=About(), compare=False)
 
 
 @dataclass(frozen=True)
@@ -137,6 +165,12 @@ class Findings:
     #: The earliest time anything here deserves another look; a promised long
     #: test puts this at its due time and not at the next interval.
     next_look: float = 0.0
+
+
+def _generation(goal: dict[str, Any]) -> int:
+    assignment = goal.get("assignment")
+    found = assignment.get("generation") if isinstance(assignment, dict) else None
+    return found if type(found) is int and found > 0 else 0
 
 
 def one_pass(view: View, *, now: float, every: float = DEFAULT_INTERVAL,
@@ -190,7 +224,8 @@ def one_pass(view: View, *, now: float, every: float = DEFAULT_INTERVAL,
             continue
         found.append(Finding(
             "recovery.attempt" if progress.kind == checkpoints.UNREACHABLE else "review.finding",
-            subject, "goal", progress.condition, revision, coverage))
+            subject, "goal", progress.condition, revision, coverage,
+            About(holder=holder if isinstance(holder, str) else "", generation=_generation(goal))))
 
     # A THREAD HAS ONE REVIEWER TOO, or every daemon that can read a room
     # would raise the same stall. Among the participants that review, one
@@ -208,7 +243,9 @@ def one_pass(view: View, *, now: float, every: float = DEFAULT_INTERVAL,
                 unkeyed += 1
                 continue
             found.append(Finding("review.finding", thread_subject(label), "thread",
-                                 stall.condition, stall.evidence_seq, "thread"))
+                                 stall.condition, stall.evidence_seq, "thread",
+                                 About(parties=stall.parties, waiting_for=stall.waiting_for, seq=stall.seq,
+                                       private=bool(_OUTSIDE.match(label)))))
 
     found.sort(key=lambda f: (f.subject, f.condition))
     return Findings(tuple(found[:MAX_FINDINGS]), watched=len(mine), uncovered=uncovered,
@@ -264,5 +301,5 @@ class Schedule:
         return "periodic" if self.every else "off"
 
 
-__all__ = ["DEFAULT_INTERVAL", "Finding", "Findings", "MAX_FINDINGS", "MAX_INTERVAL",
+__all__ = ["About", "DEFAULT_INTERVAL", "Finding", "Findings", "MAX_FINDINGS", "MAX_INTERVAL",
            "MIN_INTERVAL", "Schedule", "View", "interval", "one_pass", "thread_subject"]

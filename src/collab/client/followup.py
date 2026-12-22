@@ -1,0 +1,281 @@
+"""What to do about a finding: one step, and why (R3.4, plan 4.4).
+
+«Follow-up, in order, stopping at the first that resolves it»: one targeted
+question; help from a teammate; a handoff, only with the owner's release or its
+removal; a human. `next_step` gives the ONE step that is due now, or `nothing`
+with the reason. It is asked again at each review pass, and each step is taken
+once for a finding's key: the subject, its condition and its evidence revision.
+New evidence is a new key, and the ladder starts again.
+
+SILENCE NEVER AUTHORISES A SECOND WRITER. A handoff comes out of one place, for
+a goal nobody holds or whose holder was REMOVED from the session. However long
+a holder says nothing, and whether or not it can be reached, its goal stays its
+own: a person is told instead. Being absent from the roster is not being
+removed: the caller says `removed`, or it is not so.
+
+THE QUESTION IS A FIXED SENTENCE, one for each condition, all in `SENTENCES`.
+A fixed sentence or a model's is the OWNER'S DECISION and is still open; it is a
+table so that the answer changes a table. They carry ids and numbers and no
+peer's words: what a thread or a goal says could otherwise speak to an agent in
+the reviewer's name.
+
+PURE. No clock, no disk, no network, no settings and no model. What was already
+done is handed in (`taken`; `followup_taken.Taken` keeps it), because the hub
+records only that a question was asked: without it an offer would be made again
+at every pass.
+
+WHAT IT LEAVES TO OTHERS. A debate that goes round in circles is for a summary
+and a dispute (R3.5). A ready task is offered to an idle agent by its own
+machine (`task_pickup`).
+"""
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from typing import Any, Iterable, Mapping
+
+from ..rendezvous import lowest
+from . import checkpoints, debate
+from .review_loop import Finding
+from .scheduler import Choice
+
+NOTHING, ASK, OFFER, HANDOFF, HUMAN = "nothing", "ask", "offer", "handoff", "human"
+STEPS = (NOTHING, ASK, OFFER, HANDOFF, HUMAN)
+
+#: In `taken`: when somebody else's question was first SEEN on the hub's issue,
+#: for a hub that does not say when it was asked.
+SEEN = "seen"
+
+#: How long a step is given before the next. The time a goal may be silent
+#: before it is called stalled, for the same reason: an answer is work too.
+WAIT = checkpoints.STALL_AFTER
+
+#: Every reason there is. CLOSED: a reader maps each to words of its own.
+WHY = {
+    # nothing
+    "not_ours": "another participant is its reviewer, or handles it",
+    "behind": "the issue rests on newer evidence than this finding",
+    "waiting": "a step was taken and has not had its time",
+    "done": "every step was taken on this evidence",
+    "private_thread": "a thread outside the open room: its members are not asked from here",
+    "debate": "a debate goes to a summary and a dispute",
+    "unknown_condition": "a condition this version has no step for",
+    "choice_needed": "the scheduler has to be asked who could take it",
+    # a step
+    "first_question": "nobody has asked about this evidence",
+    "no_answer": "the last step changed nothing",
+    "unheld": "nobody holds it",
+    "holder_removed": "its holder was removed from the session",
+    # a human, and no other step
+    "unreachable": "whom it is about cannot be reached",
+    "nobody_to_ask": "there is nobody to ask",
+    "nobody_can": "nobody could take it",
+    "capacity_unknown": "the first choice's account is not known, and the policy says to ask",
+    "reassigned_enough": "it changed hands as often as the policy allows",
+}
+
+#: The steps for each condition, in order. A condition is a key here, or it is
+#: one of `debate.CONDITIONS`.
+_HELP, _TELL = (ASK, OFFER, HUMAN), (ASK, HUMAN)
+LADDER: dict[str, tuple[str, ...]] = {
+    "no_evidence": _HELP, "promise_overdue": _HELP, "record_incomplete": _HELP, "holder_blocked": _HELP,
+    "holder_stopped": _TELL, "report_unverified": _TELL, debate.UNANSWERED: _TELL,
+    "holder_unreachable": (HUMAN,), "goal_unheld": (HANDOFF, HUMAN),
+}
+
+#: What is said, by step and condition; "" for a step that says one thing.
+SENTENCES: dict[tuple[str, str], str] = {
+    (ASK, "no_evidence"): "{subject} has shown no new evidence for a while. Is it being worked on, blocked, or "
+                          "finished? `collab goal progress {subject} working` or `blocked` records it.",
+    (ASK, "promise_overdue"): "The evidence promised for {subject} is overdue. Is it still coming? `collab goal "
+                              "progress {subject} working` or `blocked` records where it stands.",
+    (ASK, "record_incomplete"): "The record of {subject} does not say how it stands. `collab goal progress {subject} "
+                                "working` or `blocked` records it.",
+    (ASK, "holder_blocked"): "{subject} is reported blocked. What does it wait for, and who could settle that?",
+    (ASK, "holder_stopped"): "Work on {subject} is reported stopped. If it will not go on with you, `collab goal "
+                             "release {subject}` lets somebody else take it.",
+    (ASK, "report_unverified"): "{subject} is reported complete and nobody has verified it. Can you check its "
+                                "evidence? `collab goal verify {subject} --result verified` or `rejected` records it.",
+    (ASK, debate.UNANSWERED): "Message {seq} asks a question and waits for your answer.",
+    (OFFER, ""): "{holder} holds {subject}, and it is not moving ({condition}). Can you help? It stays {holder}'s: "
+                 "ask what is needed before changing anything.",
+    (HANDOFF, ""): "Nobody holds {subject}. Could you take it? Nothing is assigned: whoever sets goals gives it "
+                   "with `collab goal give {subject} --to NAME`.",
+    (HUMAN, ""): "{subject} needs a person: {condition}. {reason}.",
+}
+
+_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}\Z")
+
+#: How many participants a line for a person names with their reasons.
+NAMED = 8
+
+
+@dataclass(frozen=True)
+class Person:
+    """One participant, as far as the caller knows."""
+
+    present: bool | None = None         # None: cannot tell
+    removed: bool = False               # removed from the session, known and not guessed
+    reviews: bool = False
+
+
+@dataclass(frozen=True)
+class Step:
+    do: str                             # one of STEPS
+    why: str                            # one of WHY
+    to: str = ""                        # whom it is put to; "" for a person or for nothing
+    text: str = ""
+    until: float | None = None          # with `waiting`: when to look again
+
+
+def ladder(condition: str) -> tuple[str, ...]:
+    """The steps for a condition; `promise_overdue.test` is `promise_overdue`."""
+    return LADDER.get(condition.partition(".")[0], ())
+
+
+def issue_of(finding: Finding, issues: Iterable[Mapping[str, Any]]) -> Mapping[str, Any] | None:
+    """This finding's row in the hub's `GET /review`."""
+    family = "recovery" if finding.kind == "recovery.attempt" else "finding"
+    key = (family, finding.subject_kind, finding.subject, finding.condition)
+    return next((i for i in issues if tuple(i.get(k) for k in ("issue", "subject_kind", "subject", "condition"))
+                 == key), None)
+
+
+def _time(value: Any, now: float) -> float | None:
+    """A time that can be counted from. One further ahead than a whole wait is a
+    clock that was wrong when it was written: counted from, it would hold the
+    ladder until that day came."""
+    number = checkpoints._number(value)
+    return None if number is None or number > now + WAIT else number
+
+
+def _say(do: str, finding: Finding, *, reason: str = "") -> str:
+    base = finding.condition.partition(".")[0]
+    sentence = SENTENCES.get((do, base)) or SENTENCES[(do, "")]
+
+    def name(value: str) -> str:
+        return value if _ID.match(value) else "somebody"
+    return sentence.format(subject=name(finding.subject), holder=name(finding.about.holder),
+                           condition=base.replace("_", " "), seq=finding.about.seq, reason=reason)
+
+
+def _who_cannot(choice: Choice | None) -> str:
+    rows = choice.others if choice is not None else ()
+    named = [f"{row.id} ({', '.join(dict.fromkeys(r.code for r in row.reasons))})" for row in rows[:NAMED]
+             if _ID.match(row.id)]
+    more = len(rows) - len(named)
+    return "; ".join(named) + (f"; and {more} more" if more and named else "")
+
+
+def next_step(finding: Finding, issue: Mapping[str, Any] | None, *, me: str, people: Mapping[str, Person],
+              choice: Choice | None, policy: Mapping[str, Any], taken: Mapping[str, float], now: float) -> Step:
+    """The one step due on `finding` at the hub's time `now`.
+
+    `issue` is `issue_of(finding, …)`; `people` the roster, with whoever is known
+    to have been removed; `choice` the scheduler's answer, or None if it was not
+    asked – `choice_needed` says when it has to be, so that most passes do not;
+    `policy` the session's; `taken` the steps taken for this key, with their times."""
+    about, steps = finding.about, ladder(finding.condition)
+    if finding.condition in debate.CONDITIONS and not steps:
+        return Step(NOTHING, "debate")
+    if not steps:
+        return Step(NOTHING, "unknown_condition")
+    if about.private:
+        return Step(NOTHING, "private_thread")
+
+    # WHOSE IT IS, as the hub decides it (`server/review.py`): asked otherwise,
+    # it would refuse the same question at every pass.
+    row = issue or {}
+    subject = about.holder or row.get("about")
+    reviewer, handler, revision = row.get("reviewer"), row.get("handler"), row.get("evidence_revision")
+    if reviewer and reviewer not in (me, subject):
+        return Step(NOTHING, "not_ours")
+    same = type(revision) is int and revision == finding.evidence_revision
+    if type(revision) is int and revision > finding.evidence_revision:
+        if finding.subject_kind == "goal" or not reviewer == me != handler:
+            return Step(NOTHING, "behind")
+    # What the one it is about did with its own issue holds nobody else back.
+    own = bool(handler) and handler == subject and handler != me
+    if (same and handler and handler != me and not own and reviewer != me
+            and not people.get(handler, Person()).removed):
+        return Step(NOTHING, "not_ours")
+
+    removed = finding.subject_kind == "goal" and people.get(about.holder, Person()).removed
+    if removed and finding.condition != "report_unverified":
+        steps = LADDER["goal_unheld"]
+    free = removed or (finding.condition == "goal_unheld" and not about.holder)
+
+    done = {step: _time(taken[step], now) for step in STEPS if step in taken}
+    if same and row.get("state") == "asked" and not own and ASK not in done:
+        asked = _time(row.get("asked_at"), now) or _time(taken.get(SEEN), now)
+        # NOBODY KNOWS WHEN: from now, and the caller notes it as `SEEN`.
+        done[ASK] = now if asked is None and SEEN not in taken else asked
+    if HUMAN in done:
+        return Step(NOTHING, "done")        # a person has it: nothing goes on behind their back
+    last = max((at for at in done.values() if at is not None), default=None)
+    if last is not None and now - last < WAIT:
+        return Step(NOTHING, "waiting", until=last + WAIT)
+
+    absent = removed or people.get(about.holder, Person()).present is False
+    escalate = policy.get("escalate") if isinstance(policy.get("escalate"), Mapping) else {}
+    instead = ""                            # why the steps before a person were passed over
+    for step in steps:
+        if step in done:
+            continue
+        if step == ASK:
+            to = _whom(finding, people)
+            if to:
+                return Step(ASK, "first_question", to, _say(ASK, finding))
+            somebody = about.waiting_for if finding.subject_kind == "thread" else about.holder
+            instead = "unreachable" if somebody and finding.condition != "report_unverified" else "nobody_to_ask"
+        elif step == OFFER and (absent or not about.holder):
+            instead = instead or "nobody_to_ask"        # help for somebody who is not there
+        elif step in (OFFER, HANDOFF):
+            if step == HANDOFF:
+                if not free:
+                    instead = "nobody_can"
+                    continue
+                limit = escalate.get("after_failed_reassignments", 2)
+                if type(limit) is int and about.generation > limit:
+                    # The first holder is not a reassignment; each one after it
+                    # is there because the one before did not finish.
+                    instead = "reassigned_enough"
+                    continue
+            if choice is None:
+                return Step(NOTHING, "choice_needed")
+            best = next((r for r in choice.ranked if r.id != about.holder), None)
+            if best is None:
+                instead = "nobody_can"
+            elif (any(w.code == "account_unknown" for w in best.warnings)
+                    and escalate.get("on_unknown_capacity") != "small_budget"):
+                instead = "capacity_unknown"
+            else:
+                why = "no_answer" if step == OFFER else "holder_removed" if removed else "unheld"
+                return Step(step, why, best.id, _say(step, finding))
+        else:
+            if choice is None and finding.condition == "holder_unreachable":
+                return Step(NOTHING, "choice_needed")   # who else there is belongs in what the person reads
+            why = "unreachable" if finding.condition == "holder_unreachable" else instead or "no_answer"
+            who = _who_cannot(choice)
+            could = [r.id for r in choice.ranked if r.id != about.holder and _ID.match(r.id)][:NAMED] if choice else []
+            reason = WHY[why][0].upper() + WHY[why][1:] + (f". Could take it: {', '.join(could)}" if could else "")
+            return Step(HUMAN, why, text=_say(HUMAN, finding, reason=reason + (f". Could not: {who}" if who else "")))
+    return Step(NOTHING, "done")
+
+
+def _whom(finding: Finding, people: Mapping[str, Person]) -> str:
+    """Whom the question is put to: nobody who is known to be away or gone, since
+    a question that is not read is not one step taken."""
+    about = finding.about
+    if finding.condition == "report_unverified":
+        # Somebody else than its holder, the same one whichever reviewer asks.
+        others = [pid for pid, one in people.items()
+                  if pid != about.holder and one.present is True and one.reviews and not one.removed]
+        return lowest(others, finding.subject) or ""
+    to = about.waiting_for if finding.subject_kind == "thread" else about.holder
+    one = people.get(to, Person())
+    return "" if one.removed or one.present is False else to
+
+
+__all__ = ["ASK", "HANDOFF", "HUMAN", "LADDER", "NOTHING", "OFFER", "Person", "SEEN", "SENTENCES", "STEPS", "Step",
+           "WAIT", "WHY", "issue_of", "ladder", "next_step"]
