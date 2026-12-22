@@ -356,6 +356,7 @@ def test_main_send_while_worker_enabled_is_queued_not_posted(tmp_path, monkeypat
         def __enter__(self): return self
         def __exit__(self, *exc): return False
         def participants(self): return {'participants': [{'name': 'alice'}, {'name': 'bob'}]}
+        def rooms(self): return ['general', 'ops']
         def resolve_recipient(self, name):
             if name != 'bob':
                 raise cli.HubError('unknown synthetic recipient')
