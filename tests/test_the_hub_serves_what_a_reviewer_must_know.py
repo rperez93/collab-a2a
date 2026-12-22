@@ -264,17 +264,31 @@ def test_a_reviewer_that_stopped_is_listed_and_does_not_count(world):
     assert seen["assignments"] == [] and seen["issues"][0]["about"] is None, "nobody reviews who has left"
 
 
-def test_a_private_rooms_task_is_an_issue_for_its_members_alone(world, session):
+def test_a_private_rooms_task_is_reviewed_nowhere_and_told_to_nobody(world, session):
+    """R10H-7. `/review` hid the issue from who is not in the room, and the operation's own event told them the
+    task's id and the words of the note."""
     made = world.client.post(f"{V1}/rooms", headers=_h(world.people["ann"]["token"]),
                              json={"name": "secret", "private": True, "members": ["bob"]})
     assert made.status_code == 200, made.text
     for action in ("propose", "claim"):
         r = world.client.post(f"{V1}/tasks", headers=_h(world.people["ann"]["token"]), json={
-            "action": action, "id": "T-1", "title": "x", "room": "secret"})
+            "action": action, "id": "T-merger", "title": "x", "room": "secret"})
         assert r.status_code == 200, r.text
-    world.send("ann", "review.finding", {"subject": "T-1", "condition": "x", "evidence_revision": 1})
-    (issue,) = world.get("bob", "/review")["issues"]
-    assert (issue["subject_kind"], issue["subject"], issue["about"]) == ("task", "T-1", world.id("ann"))
+    for who, status, code in (("ann", 409, "room_private"), ("bob", 409, "room_private"), ("cal", 404, "unknown_subject")):
+        r = world.client.post(f"{V1}/ops", headers=_h(world.people[who]["token"]), json={
+            "op_id": schema.new_op_id(), "kind": "review.finding", "session": "s_test", "body": {
+                "subject": "T-merger", "subject_kind": "task", "condition": "x", "evidence_revision": 1,
+                "note": "the merger is on friday"}})
+        assert (r.status_code, r.json()["detail"]["code"]) == (status, code), r.text
+    feed = world.client.get(f"{V1}/ops/feed?after=0", headers=_h(world.people["cal"]["token"])).text
+    assert "merger" not in feed
+    # One recorded before this stays hidden from everybody outside.
+    with world.store._lock:
+        world.store._db.execute("INSERT INTO review_issues (audience, family, subject_kind, subject, condition,"
+                                " evidence_revision, generation, state, handler_id, asked, at) VALUES"
+                                " ('session','finding','task','T-merger','x',1,1,'open',?,0,1)", (world.id("ann"),))
+        world.store._db.commit()
+    assert world.get("bob", "/review")["issues"][0]["subject"] == "T-merger"
     assert world.get("cal", "/review")["issues"] == []
     assert world.get("", "/review", session["host_token"])["issues"] == [], "a client that reads no operations"
 

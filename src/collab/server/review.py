@@ -207,6 +207,14 @@ def _must_exist(db: sqlite3.Connection, kind: str, subject: str, reader: str) ->
     elif kind == "task":
         there = (not _hidden_task(db, subject, reader)
                  and db.execute("SELECT 1 FROM tasks WHERE id=?", (subject,)).fetchone())
+        if there and db.execute("SELECT 1 FROM tasks t JOIN rooms r ON r.name=t.room AND r.private=1"
+                                " WHERE t.id=?", (subject,)).fetchone():
+            # OPERATIONS GO TO THE WHOLE SESSION: a member's finding told everybody
+            # the task's id and the words of the note, although the issue itself
+            # was hidden from them (review R10H-7). Refused until an operation
+            # can be addressed to a room, as a private thread's dispute is.
+            raise Refused(409, "room_private", "a task in a private room cannot be reviewed here yet: the "
+                                               "whole session would be told of it")
     elif kind == "dispute":
         there = decisions.find(db, subject)
     else:
