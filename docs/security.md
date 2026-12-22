@@ -403,6 +403,10 @@ keep that from becoming «a teammate can run a command on my computer»:
   host; the label tells everybody else what such a check was worth. When the
   session is handed to another host, the agents of the one before become an
   ordinary member's: refused that member's work, and counted against its limit.
+  **A known limit:** an agent that YOU, a guest, asked the host's machine for is
+  one of the host's, so it may verify your work too, though it was brought in to
+  do it. The result is labelled the same way: read the label before you count it
+  as somebody else's word.
 - **A name is somebody's words.** The hub takes any 64 visible characters for a
   participant's name. In a line that Collab itself makes for an agent a name
   stands in quotation marks, which nothing in the name can close, so what is
