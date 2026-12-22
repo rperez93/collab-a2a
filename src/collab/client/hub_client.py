@@ -1187,14 +1187,30 @@ class HubClient:
                 if r.status_code >= 400:
                     r.read()
                     raise HubError(f"download failed ({r.status_code}): {r.text}")
-                name = _filename_from(r.headers) or file_id
+                # A PEER CHOSE THE NAME, and this is a folder of the person's: it wrote over whatever was there, a
+                # `.envrc` among them, and an id with `../` in it went a folder up where the hub named no file. The
+                # last part of either, and NEVER OVER A FILE: made here (`x` follows no link either), or not at all.
+                name = _last_part(_filename_from(r.headers)) or _last_part(file_id)
+                if not name:
+                    raise HubError("download refused: neither the hub's name for that file nor its id can be a file's name")
                 dest_dir.mkdir(parents=True, exist_ok=True)
                 dest = dest_dir / name
                 digest = hashlib.sha256()
-                with dest.open("wb") as out:
-                    for chunk in r.iter_bytes():
-                        digest.update(chunk)
-                        out.write(chunk)
+                try:
+                    out = dest.open("xb")
+                except FileExistsError:
+                    raise HubError(f"{dest} is already there and was not touched; nothing was fetched. Move it away, or fetch "
+                                   "into another folder with `--output DIR`") from None
+                except OSError as exc:
+                    raise HubError(f"the file could not be saved as {dest}: {exc}") from exc
+                try:
+                    with out:
+                        for chunk in r.iter_bytes():
+                            digest.update(chunk)
+                            out.write(chunk)
+                except BaseException:
+                    dest.unlink(missing_ok=True)        # half a file would be in the way of the next try
+                    raise
                 return dest, digest.hexdigest()
         except httpx.HTTPError as exc:
             raise HubError(f"download failed: {exc}") from exc
@@ -1220,6 +1236,12 @@ class HubClient:
         Read `server/card.py` for what the card carries.
         """
         return self._request("GET", "/.well-known/agent-card.json")
+
+
+def _last_part(name: str | None) -> str:
+    """The last part of a name somebody else chose, by either kind of slash; "" for what is no file's name."""
+    last = re.split(r"[/\\]", name or "")[-1].strip()
+    return "" if last in ("", ".", "..") or any(ord(c) < 32 or ord(c) == 127 for c in last) else last
 
 
 def _filename_from(headers: Any) -> str | None:
