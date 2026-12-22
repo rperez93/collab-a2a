@@ -61,7 +61,9 @@ class _Daemon:
     _start_a_fresh_session = d.Daemon._start_a_fresh_session
     _say_in_the_room = d.Daemon._say_in_the_room
     _tell_of_a_fresh_session = d.Daemon._tell_of_a_fresh_session
-    _fresh_notice = ""
+    _heed_a_late_decline = d.Daemon._heed_a_late_decline
+    _the_notice_stands = d.Daemon._the_notice_stands
+    _fresh_notice, _notice_of = "", None
 
     def __init__(self, profile, me, others, *, pane=True):
         self.profile = profile
@@ -625,6 +627,27 @@ def test_nothing_is_typed_into_claude_code_for_an_agreement_not_even_at_an_empty
     from collab import wake
     assert wake._bare("a fresh session is due") in wake._ABOUT, "left in the prompt, it is known for a line of ours"
     assert path.name == "fresh-session.txt" and path.read_text() == told, "not framed as the standing reminder"
+
+
+@pytest.mark.parametrize("then, stands", [
+    ("nothing", True), ("its agent declines", False), ("another declines", True), ("its agent declines another", True),
+    ("`new` is off", False), ("eleven minutes go by", False), ("nine minutes go by", True)])
+def test_word_that_waits_is_dropped_when_it_is_true_no_more(claude, monkeypatch, then, stands):
+    """It waited behind a draft or a question, and was then told to a conversation that had begun since (R21e-5)."""
+    for env in (_proposal(), _vote("p_bob"), _vote("p_carol", seq=3)):
+        claude._note_fresh_session(env)
+    _settle(claude)
+    assert claude._the_notice_stands()
+    if "declines" in then:
+        claude._heed_a_late_decline(_vote("p_carol" if then.startswith("another") else "p_bob", vote="decline",
+                                          pid="fs_other" if then.endswith("another") else "fs_1", seq=4))
+    elif then == "`new` is off":
+        cfg.setting("new").write(False)
+    elif then != "nothing":
+        real = time.time
+        later = 660 if then.startswith("eleven") else 540
+        monkeypatch.setattr(d.time, "time", lambda: real() + later)
+    assert claude._the_notice_stands() is stands
 
 
 def test_the_word_goes_by_the_wake_until_it_has_arrived_and_by_a_monitor_where_one_follows(claude, monkeypatch):

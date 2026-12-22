@@ -1117,7 +1117,8 @@ a summary.
 
 **`collab new` is somebody's decision now**, and is typed at once, behind a turn that is
 running too: by the agent itself, by you, or with `--agent NAME` by anything that runs as
-you on this machine, another agent of yours among them.
+you on this machine, another agent of yours among them. Typed behind anything you have
+queued, too: that is answered first, and then gone with the rest.
 
 **The moment matters more than the number.** A summary taken mid-turn throws
 away the reasoning the agent is holding *right now* to finish what it is doing;
@@ -1186,7 +1187,10 @@ right price.
 
 **A Claude Code agent is told and not cleared**: its daemon types nothing for an
 agreement. The agent gets one line, finishes whatever it was given since, and runs
-`collab new` itself; the room reads that it was told. Any other agent is typed to as
+`collab new` itself; the room reads that it is told. The line waits while its prompt is
+not free, and is dropped if the agent declines after all, `new` is turned off, or as
+much time has gone since the room settled as a proposal stands. It is held in memory: a listener that is started again before it
+was typed tells nobody. Any other agent is typed to as
 before. When it was, its daemon publishes `idle` and says in the room that the command
 was typed, and that it is not known whether it started. Where there is no pane to type into — a Codex thread, a headless
 recipe, no wake armed — it says that the agent kept its session, and puts the outcome
