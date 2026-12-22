@@ -26,7 +26,7 @@ PAGES = 10
 #: Commas and brackets on a page, counted BEFORE it is parsed (`light_http.get_json`). THE CEILING
 #: ON A PAGE IS ON ITS TEXT, and small values take many times their text once parsed: one page of
 #: `{"a":0}` rows took a bare process from 20 to 76 MiB before it could be counted (R13-9). Now it is
-#: refused with nothing parsed, and what stays under takes 22 to 26 MiB more, for a moment. The
+#: refused with nothing parsed, and what stays under takes 22 to 29 MiB more, for a moment (the most: a page of short names). The
 #: heaviest honest record, nothing but disputes with every list full, takes 20 (2026-12-22).
 PAGE_MARKS = 120_000
 

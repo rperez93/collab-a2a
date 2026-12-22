@@ -259,8 +259,10 @@ def _held(hub: Any, intake_id: str, me: str) -> dict[str, Any] | None:
     from .hub_client import OpRefused
     try:
         row = hub.intake(intake_id)
-    except OpRefused:
-        return None
+    except OpRefused as exc:
+        if exc.status in (403, 404):
+            return None
+        raise                                               # «not now» is not «not yours»
     return row if me and row.get("handler_id") == me and row.get("state") not in FINAL else None
 
 

@@ -71,6 +71,24 @@ def test_the_hub_refuses_a_goal_before_the_request_is_ready_and_nothing_is_dispa
     assert intake.show(ann, made["id"])["state"] == "awaiting_clarification"
 
 
+@pytest.mark.parametrize("status,said", [(429, "cannot list open requests"), (500, "cannot list open requests"),
+                                         (404, "not open to claim"), (403, "not open to claim")])
+def test_a_refusal_for_the_moment_is_not_read_as_somebody_elses_request(pair, monkeypatch, status, said):
+    """A handler was told that its OWN request is «not open to claim», of a hub that had said «ask
+    again in a minute» (R13b-3)."""
+    from collab.client.hub_client import HubClient, OpRefused
+    ann, hal = pair["ann"], pair["hal"]
+    made = intake.create(ann, "please fix the q3 report", to=hal.participant_id)["id"]
+    intake.claim(hal, made)
+    assert intake.claim(hal, made)["result"] == "already_claimed"
+
+    def refused(self, intake_id):
+        raise OpRefused(status, "x", "not now")
+    monkeypatch.setattr(HubClient, "intake", refused)
+    with pytest.raises(intake.IntakeError, match=said):
+        intake.claim(hal, made)
+
+
 def test_only_the_requester_answers_and_a_cancelled_request_stays_cancelled(pair):
     ann, hal = pair["ann"], pair["hal"]
     made = intake.create(ann, "rename the flag", to=hal.participant_id)
