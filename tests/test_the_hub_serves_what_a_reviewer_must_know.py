@@ -14,6 +14,7 @@ import pytest
 from collab import orchestration_schema as schema
 from collab import review_rule
 from collab.server import goals
+from review_subjects import said
 
 V1 = "/ext/collab/v1"
 
@@ -43,7 +44,7 @@ class World:
 
     def send(self, who, kind, body, **extra):
         r = self.client.post(f"{V1}/ops", headers=_h(self.people[who]["token"]), json={
-            "op_id": schema.new_op_id(), "kind": kind, "session": "s_test", "body": body, **extra})
+            "op_id": schema.new_op_id(), "kind": kind, "session": "s_test", "body": said(kind, body), **extra})
         assert r.status_code == 200, r.text
         return r.json()["operation"]
 
@@ -243,7 +244,7 @@ def test_a_private_rooms_task_is_an_issue_for_its_members_alone(world, session):
         assert r.status_code == 200, r.text
     world.send("ann", "review.finding", {"subject": "T-1", "condition": "x", "evidence_revision": 1})
     (issue,) = world.get("bob", "/review")["issues"]
-    assert (issue["subject"], issue["about"]) == ("T-1", world.id("ann"))
+    assert (issue["subject_kind"], issue["subject"], issue["about"]) == ("task", "T-1", world.id("ann"))
     assert world.get("cal", "/review")["issues"] == []
     assert world.get("", "/review", session["host_token"])["issues"] == [], "a client that reads no operations"
 
@@ -259,9 +260,10 @@ def test_reading_the_review_state_at_its_caps_is_cheap(world, monkeypatch):
         db.executemany("INSERT INTO tasks (id,title,state,room,created_by,created_at,updated_at)"
                        " VALUES (?,'x','working','secret','ann',0,0)",
                        ((f"T-{n}",) for n in range(review.MAX_OPEN_ISSUES // 2)))
-        db.executemany("INSERT INTO issues (audience, family, subject, condition, evidence_revision,"
-                       " generation, state, handler_id, at) VALUES ('session','finding',?,'x',1,1,'open',?,?)",
-                       ((f"T-{n}" if n < review.MAX_OPEN_ISSUES // 2 else f"th_{n}", world.id("bob"),
+        db.executemany("INSERT INTO review_issues (audience, family, subject_kind, subject, condition, evidence_revision,"
+                       " generation, state, handler_id, at) VALUES ('session','finding',?,?,'x',1,1,'open',?,?)",
+                       ((*(("task", f"T-{n}") if n < review.MAX_OPEN_ISSUES // 2 else ("thread", f"th_{n}")),
+                         world.id("bob"),
                          float(-n)) for n in range(review.MAX_OPEN_ISSUES)))
         db.executemany("INSERT INTO participants (id,name,token_hash,is_host,joined_at,last_seen,meta)"
                        " VALUES (?,?,?,0,0,0,'{}')", ((f"p_{n}", f"n{n}", f"h{n}") for n in range(200)))

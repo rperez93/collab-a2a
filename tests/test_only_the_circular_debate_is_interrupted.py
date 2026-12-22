@@ -75,8 +75,8 @@ class World:
     def confirm(self, who, reviewer):
         roster = self.client.get("/ext/collab/v1/capabilities",
                                  headers=_h(self.people[who]["token"])).json()["roster_rev"]
-        return self.send(who, "review.assign", {"subject": self.dispute, "reviewer": self.id(reviewer),
-                                                "roster_generation": roster, "scope": "thread"})
+        return self.send(who, "review.assign", {"subject": self.dispute, "subject_kind": "dispute",
+                                                "reviewer": self.id(reviewer), "roster_generation": roster})
 
     def ranked(self, among=NEUTRAL, *key):
         """`among` in the order the rule selects them, by the hash written out

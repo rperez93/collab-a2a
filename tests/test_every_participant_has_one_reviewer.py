@@ -17,6 +17,7 @@ import pytest
 from collab import orchestration_schema as schema
 from collab.rendezvous import lowest
 from collab.server import review
+from review_subjects import said
 
 OPS = "/ext/collab/v1/ops"
 HERE, THERE = "m_00000000000000aa", "m_00000000000000bb"
@@ -35,7 +36,8 @@ def _join(client, session, name, machine=HERE):
 
 
 def _op(kind, body, **extra):
-    return {"op_id": schema.new_op_id(), "kind": kind, "session": "s_test", "body": body, **extra}
+    return {"op_id": schema.new_op_id(), "kind": kind, "session": "s_test", "body": said(kind, body),
+            **extra}
 
 
 class Team:
@@ -220,28 +222,56 @@ def _task(team, who, **body):
     return team.client.post("/ext/collab/v1/tasks", headers=_h(team.people[who]["token"]), json=body)
 
 
-def test_a_task_cannot_be_proposed_under_the_id_of_something_else(team):
-    """far proposed one under bob's participant id and claimed it, and every
-    issue about bob was then far's (R7H-2)."""
-    for taken in (team.id("bob"), "p_nobody_yet", "g_1", "d_1", "pr_1"):
+def test_a_task_cannot_be_proposed_under_an_id_that_reads_as_somebodys_or_a_goals(team):
+    for taken in (team.id("bob"), "p_nobody_yet", "g_1"):
         r = _task(team, "far", action="propose", id=taken, title="x")
         assert r.status_code == 400 and "another kind" in r.json()["detail"], (taken, r.text)
         r = team.client.post("/ext/collab/v1/projects", headers=_h(team.people["far"]["token"]),
                              json={"action": "propose", "id": taken, "title": "x"})
         assert r.status_code == 400, (taken, r.text)
-    assert _task(team, "far", action="propose", id="T-mine", title="x").status_code == 200
+    assert _task(team, "far", action="propose", id="pr_239", title="x").status_code == 200
 
 
-def test_a_task_that_already_has_a_participants_id_speaks_for_nobody(team):
-    """A session from before the refusal may hold one."""
-    bob = team.id("bob")
-    assert _made(team.assign(team.first))[0] == "assigned"
-    team.store.upsert_task(bob, title="x", state="working", owner="far", owner_id=team.id("far"),
-                           room="general", created_by="far")
-    assert review.about(team.store._db, bob) == bob
-    _refused(team.ask("far"), 409, "not_reviewer")
-    assert _made(team.assign(team.first))[0] == "already_assigned"
-    assert team.ask(team.first).status_code == 200
+@pytest.mark.parametrize("kind, subject", [("participant", None), ("machine", HERE),
+                                           ("thread", "refunds-thread"), ("goal", "g_1")])
+def test_a_task_speaks_for_nothing_else_that_has_its_id(team, kind, subject):
+    """bob proposed a task under a machine's id, or a thread's label, claimed
+    it, and everybody's follow-up on that subject was refused but his own
+    reviewer's (R8H-1; R7H-2 for a participant's). Here the task is put there
+    directly, so no list of forbidden ids has a part in it."""
+    if kind == "goal":
+        team.send("far", _op("goal.set", {"goal_id": "g_1", "objective": "x"},
+                             target={"participant": team.id("far")}))
+    subject = subject or team.id("ann")
+    team.assign(team.first)                                  # bob has a reviewer
+    team.store.upsert_task(subject, title="x", state="working", owner="bob", owner_id=team.id("bob"),
+                           room="general", created_by="bob")
+    body = {"subject": subject, "subject_kind": kind, "condition": "no_progress",
+            "evidence_revision": team.evidence("g_1") if kind == "goal" else 1}
+    asked = team.send("far", _op("followup.sent", {**body, "question": "well?"},
+                                 target={"participant": team.id("bob")}))
+    assert asked.status_code == 200, asked.text
+    # The task itself is bob's, and an issue about it is another issue.
+    _refused(team.send("far", _op("followup.sent", {**body, "subject_kind": "task", "evidence_revision": 1,
+                                                    "question": "well?"},
+                                  target={"participant": team.id("bob")})), 409, "not_reviewer")
+    with team.store._lock:
+        assert review.about(team.store._db, "task", subject) == team.id("bob")
+        assert review.about(team.store._db, kind, subject) != team.id("bob")
+
+
+@pytest.mark.parametrize("kind", ["participant", "goal", "task", "dispute"])
+def test_a_subject_of_a_kind_that_has_no_such_thing_is_refused(team, kind):
+    """The id is real, as something else."""
+    team.send("far", _op("goal.set", {"goal_id": "g_1", "objective": "x"},
+                         target={"participant": team.id("far")}))
+    subject = "g_1" if kind != "goal" else team.id("bob")
+    for op, extra in (("review.finding", {}), ("review.resolve", {}), ("recovery.attempt", {})):
+        _refused(team.send("ann", _op(op, {"subject": subject, "subject_kind": kind, "condition": "x",
+                                           "evidence_revision": 1, **extra})), 404, "unknown_subject")
+    assert team.send("ann", _op("review.finding", {"subject": subject, "condition": "x",
+                                                   "evidence_revision": 1, "subject_kind": "shoe"})
+                     ).status_code == 400
 
 
 def test_an_outsider_learns_nothing_of_a_private_rooms_task(team):
@@ -254,8 +284,14 @@ def test_an_outsider_learns_nothing_of_a_private_rooms_task(team):
     assert _task(team, "bob", action="claim", id="T-1").status_code == 200
     for named in ("far", team.first, "bob"):
         hidden, none = (team.assign("far", named=named, subject=s) for s in ("T-1", "T-2"))
-        assert hidden.status_code == none.status_code == 409
+        assert hidden.status_code == none.status_code == 404
         assert hidden.text.replace("T-1", "T-2") == none.text and team.id("bob") not in hidden.text
+    # Nor by anything else that can be said about it.
+    for op in ("review.finding", "review.resolve", "recovery.attempt", "followup.sent"):
+        hidden, none = (team.send("far", _op(op, {"subject": s, "condition": "x", "evidence_revision": 1},
+                                             **({"target": {"participant": team.id("bob")}}
+                                                if op == "followup.sent" else {}))) for s in ("T-1", "T-2"))
+        assert hidden.status_code == 404 and hidden.text.replace("T-1", "T-2") == none.text
     # Inside the room it is bob's task, with bob's reviewer.
     assert _made(team.assign(team.first, subject="T-1")) == ("assigned", 1, "local")
 

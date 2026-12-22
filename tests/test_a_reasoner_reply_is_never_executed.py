@@ -38,7 +38,7 @@ import pytest
 from collab.client import reasoner as R
 from collab.orchestration_schema import Invalid
 
-ASK = {"action_id": "a1", "kind": "followup.sent", "subject": "g_1", "condition": "no_progress",
+ASK = {"action_id": "a1", "kind": "followup.sent", "subject": "g_1", "subject_kind": "goal", "condition": "no_progress",
        "evidence_revision": 1, "question": "what is blocking g_1?"}
 
 
@@ -88,7 +88,7 @@ def test_text_in_a_reply_is_data_never_run(tmp_path):
     ('{"v":1,"type":"result","request_id":"{rid}","actions":[{"action_id":"a","kind":"rm -rf"}]}\n',
      "an action outside the spec"),
     ('{"v":1,"type":"result","request_id":"{rid}","actions":[{"action_id":"a","kind":"followup.sent",'
-     '"subject":"g","condition":"c","evidence_revision":1,"command":"rm -rf /"}]}\n', "an unknown field"),
+     '"subject":"g","subject_kind":"goal","condition":"c","evidence_revision":1,"command":"rm -rf /"}]}\n', "an unknown field"),
     pytest.param("[" * 60_000 + "\n", "exhausts the parser inside the line cap", id="nested"),
     ('{"v":1,"type":"hello","request_id":"{rid}"}\n', "not an answer"),
 ])
@@ -103,7 +103,7 @@ def test_more_than_four_actions_is_malformed():
 
 
 def test_one_action_outside_what_was_allowed_fails_the_whole_turn():
-    finding = {"action_id": "a2", "kind": "review.finding", "subject": "g_1",
+    finding = {"action_id": "a2", "kind": "review.finding", "subject": "g_1", "subject_kind": "goal",
                "condition": "no_progress", "evidence_revision": 1}
     out = R.FakeReasoner([R.answer([ASK, finding])]).run(_turn(allowed=("followup.sent",)))
     assert out.status == R.MALFORMED and out.actions == () and "review.finding" in out.detail

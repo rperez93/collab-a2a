@@ -272,7 +272,7 @@ def test_a_finding_is_keyed_by_the_goals_own_evidence_not_by_the_feed(client, te
 
     def finding():
         return _send(client, team["cal"], _op("review.finding", {
-            "subject": goal, "condition": "no_evidence",
+            "subject": goal, "subject_kind": "goal", "condition": "no_evidence",
             "evidence_revision": _seen(client, team, goal)["evidence_seq"]}))
     assert [finding().json()["operation"]["result"] for _ in range(3)] == \
         ["recorded", "coalesced", "coalesced"]
@@ -294,7 +294,7 @@ def test_evidence_in_a_report_past_its_budget_can_still_key_a_finding(client, te
 
     def finding(evidence):
         return _send(client, team["cal"], _op("review.finding", {
-            "subject": goal, "condition": "no_evidence", "evidence_revision": evidence}))
+            "subject": goal, "subject_kind": "goal", "condition": "no_evidence", "evidence_revision": evidence}))
     assert finding(seen).status_code == 200
     assert finding(seen + 50).json()["detail"]["code"] == "unknown_evidence"
 

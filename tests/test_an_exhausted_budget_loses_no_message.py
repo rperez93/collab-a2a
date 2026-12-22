@@ -194,7 +194,7 @@ def test_with_the_budget_spent_everything_else_still_goes_through(world):
     history = world.client.get("/ext/collab/v1/history", headers=_h(world.people["bob"]["token"])).json()
     assert any(e.get("text") == "still here" for e in history["events"])
     for kind in ("review.finding", "recovery.attempt"):
-        _ok(world.send("ann", kind, subject="g_1", condition="no_evidence", evidence_revision=1))
+        _ok(world.send("ann", kind, subject="th_1", subject_kind="thread", condition="no_evidence", evidence_revision=1))
     _ok(world.send("ann", "assignments.pause", reason="budget spent"))
 
 

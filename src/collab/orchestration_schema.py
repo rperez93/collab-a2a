@@ -465,6 +465,13 @@ _STATUS = _body({"of": op_ref, "state": choice(*LAUNCH_STATES), "participant": i
 TURN_INPUT_TOKENS = 8_000
 TURN_OUTPUT_TOKENS = 1_000
 
+#: WHAT KIND OF THING an issue or an assignment is about. Said by the sender and
+#: looked up in that kind's own table: guessed from which table happened to
+#: hold the id, a task proposed under a participant's id, a machine's, or a
+#: thread's label spoke for that one (reviews R7H-2 and R8H-1).
+SUBJECT_KINDS = ("participant", "goal", "task", "thread", "machine", "dispute")
+SUBJECT = {"subject": ident, "subject_kind": choice(*SUBJECT_KINDS)}
+
 KINDS: dict[str, Spec] = {
     # ---- launch and wake: the only kinds a first build executes ------------
     # The peer names WHO and WHY. Which program, with which arguments, in which
@@ -560,21 +567,21 @@ KINDS: dict[str, Spec] = {
                                       "due_in_seconds": integer(30, 86_400), "note": text(300)},
                                      ("goal_id", "revision", "evidence_kind", "due_in_seconds")),
                                actor="target", milestone="M3"),
-    "review.assign": Spec(_body({"subject": ident, "reviewer": ident,
-                                 "roster_generation": GENERATION, "scope": choice("participant", "thread")},
-                                ("subject", "reviewer", "roster_generation")), milestone="M3"),
-    "review.finding": Spec(_body({"subject": ident, "condition": ident, "evidence_revision": REVISION,
+    "review.assign": Spec(_body({**SUBJECT, "reviewer": ident, "roster_generation": GENERATION},
+                                ("subject", "subject_kind", "reviewer", "roster_generation")),
+                          milestone="M3"),
+    "review.finding": Spec(_body({**SUBJECT, "condition": ident, "evidence_revision": REVISION,
                                   "severity": choice("info", "attention", "blocker"),
                                   "note": text(500), "evidence": many(EVIDENCE, 8)},
-                                 ("subject", "condition", "evidence_revision")), milestone="M3"),
+                                 ("subject", "subject_kind", "condition", "evidence_revision")), milestone="M3"),
     # THE END OF AN ISSUE (review R6-11): the plan's «a resolved condition»
     # had no operation that resolved it.
-    "review.resolve": Spec(_body({"subject": ident, "condition": ident, "evidence_revision": REVISION,
+    "review.resolve": Spec(_body({**SUBJECT, "condition": ident, "evidence_revision": REVISION,
                                   "issue": choice("finding", "recovery"), "reason": text(300),
                                   "evidence": many(EVIDENCE, 8)},
-                                 ("subject", "condition", "evidence_revision")), milestone="M3"),
-    "followup.sent": Spec(_body({"subject": ident, "condition": ident, "evidence_revision": REVISION,
-                                 "question": text(500)}, ("subject", "condition", "evidence_revision")),
+                                 ("subject", "subject_kind", "condition", "evidence_revision")), milestone="M3"),
+    "followup.sent": Spec(_body({**SUBJECT, "condition": ident, "evidence_revision": REVISION,
+                                 "question": text(500)}, ("subject", "subject_kind", "condition", "evidence_revision")),
                           target="participant", milestone="M3"),
     # A DEBATE IN A CHAT THREAD, for the tie-breaker to decide
     # (`server/thread_disputes.py`). `seq`: the newest message it was read from.
@@ -636,9 +643,9 @@ KINDS: dict[str, Spec] = {
                                   ("of", "state")), actor="target", milestone="M3"),
     "delegate.cancel": Spec(_body({"of": op_ref, "reason": text(300)}, ("of",)),
                             target="participant", milestone="M3"),
-    "recovery.attempt": Spec(_body({"subject": ident, "condition": ident,
+    "recovery.attempt": Spec(_body({**SUBJECT, "condition": ident,
                                     "evidence_revision": REVISION, "note": text(500)},
-                                   ("subject", "condition", "evidence_revision")), milestone="M3"),
+                                   ("subject", "subject_kind", "condition", "evidence_revision")), milestone="M3"),
     # A layout is one user's own. This kind carries a PROPOSAL to that user's
     # dashboard; it changes nothing until they apply it locally.
     "layout.propose": Spec(_body({"layout": text(4000), "note": text(300)}, ("layout",)),

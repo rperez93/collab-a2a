@@ -296,16 +296,16 @@ class AuthorityGate:
         await self.app(scope, receive, send)
 
 
-#: How the hub's own ids begin that name something other than a task or a
-#: project: a participant, a goal, a dispute over a thread, a kept-aside edit.
-_OTHER_IDS = ("p_", "g_", "d_", "pr_")
+#: How a participant's id and a goal's begin. Not a protection: what an
+#: operation is about carries its kind (`orchestration_schema.SUBJECT_KINDS`).
+#: These two are refused because people and agents read ids, and a task that
+#: looks like somebody is a trap for them.
+_OTHER_IDS = ("p_", "g_")
 
 
 def _free_id(store: Store, wanted: str) -> None:
-    """Refuse a task or project id that is, or could become, the id of
-    something else. What an operation is ABOUT is one id with no kind beside
-    it, so an id that is two things lets its owner speak for the other one
-    (review R7H-2). Ids minted by the hub begin T and P."""
+    """Refuse a task or project id that reads as a participant's or a goal's.
+    Ids minted by the hub begin T and P."""
     if wanted and (wanted.startswith(_OTHER_IDS) or store.participant_by_id(wanted) is not None):
         raise HTTPException(status_code=400, detail=(
             f"{wanted} is an id of another kind; propose without an id to get a fresh one"))

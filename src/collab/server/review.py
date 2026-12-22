@@ -11,8 +11,8 @@ question per condition digest»). Plan 4.2, «Separate issue identity»:
     generation. A matching text hash alone cannot suppress an intentional
     second request.
 
-THE KEY is (audience, subject, condition, evidence_revision) — the text of a
-note or a question is never part of it. The audience of these kinds is the
+THE KEY is (audience, subject and its kind, condition, evidence_revision) — the
+text of a note or a question is never part of it. The audience of these kinds is the
 session today (their contract `Spec`), so the audience part is «session».
 
 * `review.finding` — the first for a key opens the issue (generation 1, the
@@ -66,6 +66,14 @@ selects from the roster as it is inside the commit; it used to be whatever was
 sent, so a member could appoint itself reviewer of anybody, or of itself (6h,
 R6-13). A reviewer in that roster publishes `review: periodic` AND is present.
 
+WHAT KIND A SUBJECT IS, ITS SENDER SAYS (`subject_kind`), and only that kind's
+table is asked. Guessed from the id, a task proposed under a participant's id,
+under a machine's, or under a thread's label took that one's issues over
+(reviews R7H-2, R8H-1); no list of forbidden ids closes the last, since a label
+looks like nothing in particular. A participant, goal, task or dispute that
+does not exist is `unknown_subject` – and so is a task in a private room to
+somebody outside it. A thread and a machine are taken as named.
+
 WHOEVER HOLDS THE WORK is whom a goal or a task comes down to (`about`): its
 reviewer is its holder's, one assignment under the holder's id, so it changes
 with the holder and there is no second one to keep in step. A dispute's
@@ -115,9 +123,11 @@ from typing import Any, Callable, NamedTuple
 from .. import review_rule
 
 SCHEMA = """
-CREATE TABLE IF NOT EXISTS issues (
+-- (`issues`, without the kind, is a development build's; nothing reads it.)
+CREATE TABLE IF NOT EXISTS review_issues (
     audience          TEXT NOT NULL,
     family            TEXT NOT NULL,
+    subject_kind      TEXT NOT NULL,
     subject           TEXT NOT NULL,
     condition         TEXT NOT NULL,
     evidence_revision INTEGER NOT NULL,
@@ -126,9 +136,9 @@ CREATE TABLE IF NOT EXISTS issues (
     handler_id        TEXT NOT NULL,
     asked             INTEGER NOT NULL DEFAULT 0,
     at                REAL NOT NULL,
-    PRIMARY KEY (audience, family, subject, condition, evidence_revision)
+    PRIMARY KEY (audience, family, subject_kind, subject, condition)
 );
-CREATE INDEX IF NOT EXISTS issues_state ON issues(audience, state, at);
+CREATE INDEX IF NOT EXISTS review_issues_state ON review_issues(audience, state, at);
 -- WHO REVIEWS WHOM (R3.2, the hub half): one current reviewer per subject, by
 -- generation, confirmed against the roster generation it was computed from.
 CREATE TABLE IF NOT EXISTS review_assignments (
@@ -169,23 +179,39 @@ def roster_generation(db: sqlite3.Connection) -> int:
     return int(db.execute("SELECT COALESCE(MAX(rev), 0) FROM capabilities").fetchone()[0])
 
 
-def about(db: sqlite3.Connection, subject: str) -> str:
-    """The participant an issue's subject comes down to: itself if it is one, a
-    goal's holder, a task's owner; anything else, the subject as it is.
-
-    A PARTICIPANT IS A PARTICIPANT, whatever else carries its id. Goals and
-    tasks were looked up first, and a task may be proposed under an id its
-    proposer names: one proposed under bob's id, and claimed, made every issue
-    about bob its claimant's (review R7H-2). Such an id is refused now
-    (`app._free_id`); a session from before that may still hold one."""
-    if db.execute("SELECT 1 FROM participants WHERE id=?", (subject,)).fetchone():
+def about(db: sqlite3.Connection, kind: str, subject: str) -> str | None:
+    """The participant a subject comes down to: itself if it is one, a goal's
+    holder, a task's owner; None for anything else, or for work nobody holds."""
+    if kind == "participant":
         return subject
-    goal = db.execute("SELECT record FROM goals WHERE goal_id=?", (subject,)).fetchone()
-    if goal is not None:
+    if kind == "goal":
+        goal = db.execute("SELECT record FROM goals WHERE goal_id=?", (subject,)).fetchone()
+        if goal is None:
+            return None
         from .goals import owner
-        return owner(db, subject, json.loads(goal["record"])) or subject
-    task = db.execute("SELECT owner_id FROM tasks WHERE id=?", (subject,)).fetchone()
-    return (task["owner_id"] if task is not None else None) or subject
+        return owner(db, subject, json.loads(goal["record"])) or None
+    if kind == "task":
+        task = db.execute("SELECT owner_id FROM tasks WHERE id=?", (subject,)).fetchone()
+        return (task["owner_id"] or None) if task is not None else None
+    return None
+
+
+def _must_exist(db: sqlite3.Connection, kind: str, subject: str, reader: str) -> None:
+    from . import decisions
+    from .operations import Refused
+    if kind == "participant":
+        there = db.execute("SELECT 1 FROM participants WHERE id=?", (subject,)).fetchone()
+    elif kind == "goal":
+        there = db.execute("SELECT 1 FROM goals WHERE goal_id=?", (subject,)).fetchone()
+    elif kind == "task":
+        there = (not _hidden_task(db, subject, reader)
+                 and db.execute("SELECT 1 FROM tasks WHERE id=?", (subject,)).fetchone())
+    elif kind == "dispute":
+        there = decisions.find(db, subject)
+    else:
+        return
+    if not there:
+        raise Refused(404, "unknown_subject", f"no {kind} {subject} in this session")
 
 
 #: A task in a private room its reader (the parameter) is not in, by `{0}`, the
@@ -199,7 +225,7 @@ def _hidden_task(db: sqlite3.Connection, subject: str, reader: str) -> bool:
     return db.execute(_HIDDEN.format("?"), (subject, reader)).fetchone() is not None
 
 
-def _confirmed(db: sqlite3.Connection, who: str, now: float,
+def _confirmed(db: sqlite3.Connection, who: str | None, now: float,
                presence: Callable[[str], bool | None] | None = None) -> str | None:
     """The reviewer confirmed for a participant, itself included, while it
     still reviews (see the module)."""
@@ -288,26 +314,26 @@ def assign(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: floa
         raise Refused(409, "stale_roster",
                       f"computed from roster generation {body['roster_generation']}; it is "
                       f"{current} now — recompute and send again")
-    subject, reviewer = body["subject"], body["reviewer"]
+    kind, subject, reviewer = body["subject_kind"], body["subject"], body["reviewer"]
+    _must_exist(db, kind, subject, issuer_id)
     person = db.execute("SELECT revoked FROM participants WHERE id=?", (reviewer,)).fetchone()
     if person is None or person["revoked"]:
         raise Refused(404, "unknown_reviewer", f"no participant {reviewer} in this session")
-    dispute = decisions.find(db, subject)
-    if dispute is not None:
-        choice = decisions.tie_breaker(db, subject, dispute, policy, now, presence)
+    if kind == "dispute":
+        choice = decisions.tie_breaker(db, subject, decisions.find(db, subject), policy, now, presence)
         coverage = "tie-breaker"
     else:
-        # A TASK IN A PRIVATE ROOM is, to somebody outside it, a subject the hub
-        # does not know: the refusal used to name its owner (review R7H-11).
-        if not _hidden_task(db, subject, issuer_id):
-            subject = about(db, subject)
+        subject = about(db, kind, subject)
+        if subject is None:
+            raise Refused(409, "uncovered", f"nobody reviews {body['subject']}: a {kind} has a reviewer "
+                                            "through whoever holds it, and nobody does")
         roster = seats(db, now, presence)
         found = rule_for(roster, subject, policy)
         choice, coverage = found.reviewer, found.kind
         if coverage == review_rule.UNCOVERED:
             raise Refused(409, "uncovered",
-                          f"nobody reviews {subject}: it is not a participant here, or no daemon "
-                          "that could review it is running its review loop")
+                          f"nobody reviews {subject}: it has left, or no daemon that could review it is "
+                          "running its review loop")
         if reviewer not in (choice, subject) and \
                 rule_for(roster, subject, policy, only=reviewer).reviewer == reviewer:
             refusal = Refused(409, "presence_changed",
@@ -336,13 +362,13 @@ def assign(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: floa
     return {"result": "assigned", **said}
 
 
-def _known_evidence(db: sqlite3.Connection, subject: str, evidence: int) -> bool:
+def _known_evidence(db: sqlite3.Connection, kind: str, subject: str, evidence: int) -> bool:
     """Refuse evidence the hub knows to be wrong; True when the subject is a
     goal, whose number it knows exactly. See the module."""
     from .operations import Refused
     from .goals import evidence_seq, last_seq
-    own = evidence_seq(db, subject)
-    if own is not None:
+    if kind == "goal":
+        own = evidence_seq(db, subject) or 0
         if evidence != own:
             raise Refused(409, "stale_evidence" if evidence < own else "unknown_evidence",
                           f"{subject}'s evidence is at {own or 'no event the hub kept'} "
@@ -356,22 +382,25 @@ def _known_evidence(db: sqlite3.Connection, subject: str, evidence: int) -> bool
     return False
 
 
+_KEY = "audience=? AND family=? AND subject_kind=? AND subject=? AND condition=?"
+
+
 def _trim_resolved(db: sqlite3.Connection, audience: str) -> None:
-    extra = db.execute("SELECT COUNT(*) FROM issues WHERE audience=? AND"
+    extra = db.execute("SELECT COUNT(*) FROM review_issues WHERE audience=? AND"
                        " state IN ('resolved','set_aside')",
                        (audience,)).fetchone()[0] - MAX_RESOLVED_ISSUES
     if extra > 0:
-        db.execute("DELETE FROM issues WHERE rowid IN (SELECT rowid FROM issues WHERE audience=?"
+        db.execute("DELETE FROM review_issues WHERE rowid IN (SELECT rowid FROM review_issues WHERE audience=?"
                    " AND state IN ('resolved','set_aside') ORDER BY at LIMIT ?)", (audience, extra))
 
 
-def end_subject(db: sqlite3.Connection, subject: str, now: float) -> None:
+def end_subject(db: sqlite3.Connection, kind: str, subject: str, now: float) -> None:
     """End every open issue about a subject that is itself over: a cancelled or
     verified goal has nothing left to follow up, and nobody would come back to
     resolve it."""
-    if db.execute("UPDATE issues SET state='resolved', at=? WHERE audience='session' AND"
-                  " family IN ('finding','recovery') AND subject=? AND state='open'",
-                  (now, subject)).rowcount:
+    if db.execute("UPDATE review_issues SET state='resolved', at=? WHERE audience='session' AND"
+                  " family IN ('finding','recovery') AND subject_kind=? AND subject=? AND state='open'",
+                  (now, kind, subject)).rowcount:
         _trim_resolved(db, "session")
 
 
@@ -380,9 +409,11 @@ def resolve(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: flo
     """`review.resolve`: the condition is over. See the module for who may."""
     from .operations import Refused
     body = op["body"]
-    subject, condition, evidence = body["subject"], body["condition"], int(body["evidence_revision"])
-    row = db.execute("SELECT * FROM issues WHERE audience='session' AND family=? AND subject=? AND"
-                     " condition=?", (body.get("issue", "finding"), subject, condition)).fetchone()
+    kind, subject, condition = body["subject_kind"], body["subject"], body["condition"]
+    evidence = int(body["evidence_revision"])
+    _must_exist(db, kind, subject, issuer_id)
+    key = ("session", body.get("issue", "finding"), kind, subject, condition)
+    row = db.execute("SELECT * FROM review_issues WHERE " + _KEY, key).fetchone()
     if row is None:
         raise Refused(404, "unknown_issue", f"no issue {subject}/{condition}")
     if evidence != int(row["evidence_revision"]):
@@ -392,17 +423,15 @@ def resolve(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: flo
     said = {"generation": int(row["generation"]), "handler": row["handler_id"]}
     if row["state"] != "open":
         return {"result": "already_resolved", **said}
-    who = about(db, subject)
+    who = about(db, kind, subject)
     reviewer = _confirmed(db, who, now, presence)
     if issuer_id != reviewer and (issuer_id == who or reviewer not in (None, who)):
         raise Refused(403, "not_reviewer",
                       f"{subject}/{condition} is for its confirmed reviewer to resolve; with none, "
                       "for anybody but the one it is about")
     # Its handler from here on is WHO ENDED IT.
-    db.execute("UPDATE issues SET state=?, at=?, handler_id=? WHERE rowid=(SELECT rowid FROM"
-               " issues WHERE audience='session' AND family=? AND subject=? AND condition=?)",
-               ("resolved" if issuer_id == reviewer != who else "set_aside", now, issuer_id,
-                row["family"], subject, condition))
+    db.execute("UPDATE review_issues SET state=?, at=?, handler_id=? WHERE " + _KEY,
+               ("resolved" if issuer_id == reviewer != who else "set_aside", now, issuer_id, *key))
     _trim_resolved(db, "session")
     return {"result": "resolved", "generation": said["generation"], "handler": issuer_id}
 
@@ -439,8 +468,8 @@ def listed(store, viewer_id: str,
             "SELECT subject, reviewer_id FROM review_assignments WHERE subject IN"
             " (SELECT id FROM participants WHERE revoked=0)")}
         found = db.execute(
-            "SELECT i.* FROM issues i WHERE i.audience='session' AND i.state='open' AND NOT EXISTS ("
-            + _HIDDEN.format("i.subject") + ") ORDER BY i.at DESC, i.subject LIMIT ?",
+            "SELECT i.* FROM review_issues i WHERE i.audience='session' AND i.state='open' AND NOT"
+            " (i.subject_kind='task' AND EXISTS (" + _HIDDEN.format("i.subject") + ")) ORDER BY i.at DESC, i.subject LIMIT ?",
             (viewer_id, MAX_LISTED + 1)).fetchall()
 
         def counts(reviewer: str | None) -> bool:
@@ -448,10 +477,11 @@ def listed(store, viewer_id: str,
             return seat is not None and seat.reviews
         issues = []
         for i in found[:MAX_LISTED]:
-            who = about(db, i["subject"])
+            who = about(db, i["subject_kind"], i["subject"])
             reviewer = reviewers.get(who)
             issues.append({
-                "issue": i["family"], "subject": i["subject"], "about": who if who in roster else None,
+                "issue": i["family"], "subject_kind": i["subject_kind"], "subject": i["subject"],
+                "about": who if who in roster else None,
                 "reviewer": reviewer if counts(reviewer) else None, "condition": i["condition"],
                 "evidence_revision": i["evidence_revision"], "generation": i["generation"],
                 "state": "asked" if i["asked"] else "found", "handler": i["handler_id"], "at": i["at"]})
@@ -476,7 +506,10 @@ def apply(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float
     if op["kind"] == "review.resolve":
         return resolve(db, op, issuer_id, now, presence)
     body = op["body"]
-    who = about(db, body["subject"])
+    kind, subject, condition = body["subject_kind"], body["subject"], body["condition"]
+    evidence = int(body["evidence_revision"])
+    _must_exist(db, kind, subject, issuer_id)
+    who = about(db, kind, subject)
     reviewer = _confirmed(db, who, now, presence)
     if reviewer == who:
         reviewer = None                 # a self-review: see the module
@@ -487,12 +520,10 @@ def apply(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float
         raise Refused(409, "not_reviewer",
                       f"{body['subject']} is reviewed by another participant now; a follow-up "
                       "is theirs to send")
-    audience, family = "session", _family(op["kind"])
-    subject, condition, evidence = body["subject"], body["condition"], int(body["evidence_revision"])
-    exact = _known_evidence(db, subject, evidence)
-    row = db.execute("SELECT * FROM issues WHERE audience=? AND family=? AND subject=? AND"
-                     " condition=? ORDER BY evidence_revision DESC LIMIT 1",
-                     (audience, family, subject, condition)).fetchone()
+    audience = "session"
+    key = (audience, _family(op["kind"]), kind, subject, condition)
+    exact = _known_evidence(db, kind, subject, evidence)
+    row = db.execute("SELECT * FROM review_issues WHERE " + _KEY, key).fetchone()
     # GOT AHEAD OF BY SOMEBODY ELSE'S NUMBER, the reviewer takes its place.
     ahead = (row is not None and issuer_id == reviewer != row["handler_id"]
              and evidence < int(row["evidence_revision"]))
@@ -512,18 +543,16 @@ def apply(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float
         # A NEW KEY. It takes the place of the condition's older one, BEFORE
         # the cap is asked: replacing an open issue adds none, and asked first
         # the cap refused new evidence on an issue already open (R6-11).
-        db.execute("DELETE FROM issues WHERE audience=? AND family=? AND subject=? AND condition=?",
-                   (audience, family, subject, condition))
-        if db.execute("SELECT COUNT(*) FROM issues WHERE audience=? AND state='open'",
+        db.execute("DELETE FROM review_issues WHERE " + _KEY, key)
+        if db.execute("SELECT COUNT(*) FROM review_issues WHERE audience=? AND state='open'",
                       (audience,)).fetchone()[0] >= MAX_OPEN_ISSUES:
             raise Refused(429, "issues_full", "the session holds as many open issues as it keeps; "
                                               "resolve some", retry_after=60)
         generation = (int(row["generation"]) if row is not None else 0) + 1
         asked = 1 if op["kind"] == "followup.sent" else 0
-        db.execute("INSERT INTO issues (audience, family, subject, condition, evidence_revision,"
-                   " generation, state, handler_id, asked, at) VALUES (?,?,?,?,?,?,?,?,?,?)",
-                   (audience, family, subject, condition, evidence, generation, "open",
-                    issuer_id, asked, now))
+        db.execute("INSERT INTO review_issues (audience, family, subject_kind, subject, condition,"
+                   " evidence_revision, generation, state, handler_id, asked, at)"
+                   " VALUES (?,?,?,?,?,?,?,'open',?,?,?)", (*key, evidence, generation, issuer_id, asked, now))
         return {"result": "asked" if asked else "recorded", "generation": generation,
                 "handler": issuer_id}
     if row["state"] != "open":
@@ -552,9 +581,8 @@ def apply(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float
         # the asker, versioned.
         generation += 1
         handler = issuer_id
-    db.execute("UPDATE issues SET asked=1, handler_id=?, generation=? WHERE audience=? AND"
-               " family=? AND subject=? AND condition=? AND evidence_revision=?",
-               (handler, generation, audience, family, subject, condition, evidence))
+    db.execute("UPDATE review_issues SET asked=1, handler_id=?, generation=? WHERE " + _KEY,
+               (handler, generation, *key))
     return {"result": "asked", "generation": generation, "handler": handler}
 
 

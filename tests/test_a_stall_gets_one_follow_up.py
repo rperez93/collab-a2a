@@ -18,6 +18,7 @@ import pytest
 
 from collab import orchestration_schema as schema
 from collab.server import goals, review
+from review_subjects import said
 
 OPS = "/ext/collab/v1/ops"
 
@@ -43,21 +44,22 @@ def team(client, session, monkeypatch):
 
 
 def _op(kind, body, **extra):
-    return {"op_id": schema.new_op_id(), "kind": kind, "session": "s_test", "body": body, **extra}
+    return {"op_id": schema.new_op_id(), "kind": kind, "session": "s_test", "body": said(kind, body),
+            **extra}
 
 
 def _send(client, who, op):
     return client.post(OPS, headers=_h(who["token"]), json=op)
 
 
-def _finding(evidence=1, note="no commit in 40 min", condition="no_progress"):
-    return _op("review.finding", {"subject": "g_1", "condition": condition,
+def _finding(evidence=1, note="no commit in 40 min", condition="no_progress", subject="th_1"):
+    return _op("review.finding", {"subject": subject, "condition": condition,
                                   "evidence_revision": evidence, "note": note})
 
 
 def _ask(team, evidence=1):
-    return _op("followup.sent", {"subject": "g_1", "condition": "no_progress",
-                                 "evidence_revision": evidence, "question": "what is blocking g_1?"},
+    return _op("followup.sent", {"subject": "th_1", "condition": "no_progress",
+                                 "evidence_revision": evidence, "question": "what is blocking it?"},
                target={"participant": team["bob"]["id"]})
 
 
@@ -112,14 +114,14 @@ def test_the_key_stays_one_indexed_lookup_on_a_large_table(team):
     policy = store.policy()
     with store._lock:
         store._db.executemany(
-            "INSERT INTO issues (audience, family, subject, condition, evidence_revision, generation,"
-            " state, handler_id, asked, at) VALUES ('session','finding',?,?,1,1,?, 'p',0,0)",
+            "INSERT INTO review_issues (audience, family, subject_kind, subject, condition, evidence_revision, generation,"
+            " state, handler_id, asked, at) VALUES ('session','finding','thread',?,?,1,1,?, 'p',0,0)",
             [(f"g_{n}", f"c_{n % 7}", "open" if n % 20 == 0 else "superseded") for n in range(100_000)])
         store._db.commit()
         began = time.perf_counter()
         store._db.execute("BEGIN IMMEDIATE")
         out = review.apply(store._db, {"kind": "review.finding", "body": {
-            "subject": "g_new", "condition": "no_progress", "evidence_revision": 1}}, "p", 0.0, policy=policy)
+            "subject": "th_new", "subject_kind": "thread", "condition": "no_progress", "evidence_revision": 1}}, "p", 0.0, policy=policy)
         store._db.rollback()
         took = time.perf_counter() - began
     assert out["result"] == "recorded"
@@ -134,7 +136,7 @@ def test_open_issues_are_capped_per_session(client, team, monkeypatch):
     assert full.status_code == 429 and full.json()["detail"]["code"] == "issues_full"
 
 
-def _resolve(evidence=1, subject="g_1", **extra):
+def _resolve(evidence=1, subject="th_1", **extra):
     return _op("review.resolve", {"subject": subject, "condition": "no_progress",
                                   "evidence_revision": evidence, **extra})
 
@@ -177,7 +179,7 @@ def test_with_no_reviewer_anybody_but_the_one_it_is_about_ends_an_issue(client, 
     _send(client, team["rev1"], _finding())
     assert _result(_send(client, team["rev2"], _resolve())) == "resolved"
     assert _code(_send(client, team["rev1"], _finding())) == (409, "issue_resolved")
-    assert _code(_send(client, team["rev2"], _resolve(subject="g_none"))) == (404, "unknown_issue")
+    assert _code(_send(client, team["rev2"], _resolve(subject="th_none"))) == (404, "unknown_issue")
 
 
 def test_nobody_resolves_the_issue_about_itself(client, team):
@@ -205,7 +207,7 @@ def test_a_goal_that_is_over_ends_its_issues(client, team, monkeypatch, ending):
     def now():
         with team["store"]._lock:
             return goals.evidence_seq(team["store"]._db, "g_1")
-    _result(_send(client, team["rev1"], _finding(evidence=now())))
+    _result(_send(client, team["rev1"], _finding(evidence=now(), subject="g_1")))
     if ending == "goal.cancel":
         _result(_send(client, team["rev2"], _op(ending, {"goal_id": "g_1"}, expected_revision=1)))
     else:
@@ -214,21 +216,21 @@ def test_a_goal_that_is_over_ends_its_issues(client, team, monkeypatch, ending):
         rejected = {"goal_id": "g_1", "revision": 1, "result": "rejected"}
         assert _result(_send(client, team["rev2"], _op(ending, rejected))) == "rejected"
         # The report brought new evidence, and the rejection leaves work to follow.
-        assert _result(_send(client, team["rev2"], _finding(evidence=now()))) == "recorded"
+        assert _result(_send(client, team["rev2"], _finding(evidence=now(), subject="g_1"))) == "recorded"
         _send(client, team["bob"], _op("goal.complete", {
             "goal_id": "g_1", "revision": 1, "evidence": [{"id": "tr_2", "kind": "test"}]}))
-        assert _result(_send(client, team["rev2"], _finding(evidence=now()))) == "recorded"
+        assert _result(_send(client, team["rev2"], _finding(evidence=now(), subject="g_1"))) == "recorded"
         assert _result(_send(client, team["rev2"], _op(ending, {**rejected, "result": "verified"}))) \
             == "verified"
     with team["store"]._lock:
-        states = {r[0] for r in team["store"]._db.execute("SELECT state FROM issues WHERE subject='g_1'")}
+        states = {r[0] for r in team["store"]._db.execute("SELECT state FROM review_issues WHERE subject='g_1'")}
     assert states == {"resolved"}, "nothing is left open about it"
 
 
 @pytest.mark.parametrize("kind", ["review.finding", "recovery.attempt", "followup.sent"])
 def test_evidence_from_past_the_end_of_the_log_is_refused(client, team, kind):
     """One finding at 2**31-1 made every real one after it stale for good (R6-12)."""
-    far = _ask(team) if kind == "followup.sent" else _op(kind, {"subject": "g_1", "condition": "no_progress"})
+    far = _ask(team) if kind == "followup.sent" else _op(kind, {"subject": "th_1", "condition": "no_progress"})
     far["body"]["evidence_revision"] = 2**31 - 1
     assert _code(_send(client, team["rev1"], far)) == (409, "unknown_evidence")
     assert _result(_send(client, team["rev2"], _finding())) == "recorded"
@@ -238,11 +240,11 @@ def test_the_oldest_ended_issues_are_forgotten_first(client, team, monkeypatch):
     monkeypatch.setattr(review, "MAX_RESOLVED_ISSUES", 2)
     for n in range(3):
         _send(client, team["rev1"], _op("review.finding", {
-            "subject": f"g_{n}", "condition": "no_progress", "evidence_revision": 1}))
-        assert _result(_send(client, team["rev1"], _resolve(subject=f"g_{n}"))) == "resolved"
+            "subject": f"th_{n}", "condition": "no_progress", "evidence_revision": 1}))
+        assert _result(_send(client, team["rev1"], _resolve(subject=f"th_{n}"))) == "resolved"
     with team["store"]._lock:
-        kept = [r[0] for r in team["store"]._db.execute("SELECT subject FROM issues ORDER BY subject")]
-    assert kept == ["g_1", "g_2"]
+        kept = [r[0] for r in team["store"]._db.execute("SELECT subject FROM review_issues ORDER BY subject")]
+    assert kept == ["th_1", "th_2"]
 
 
 def test_the_issue_table_costs_what_its_caps_were_set_against(tmp_path):
@@ -251,8 +253,8 @@ def test_the_issue_table_costs_what_its_caps_were_set_against(tmp_path):
     before = store._db.execute("PRAGMA page_count").fetchone()[0]
     rows = review.MAX_OPEN_ISSUES + review.MAX_RESOLVED_ISSUES
     store._db.executemany(
-        "INSERT INTO issues (audience, family, subject, condition, evidence_revision, generation,"
-        " state, handler_id, asked, at) VALUES ('session','finding',?,'no_progress',?,1,?,?,1,?)",
+        "INSERT INTO review_issues (audience, family, subject_kind, subject, condition, evidence_revision, generation,"
+        " state, handler_id, asked, at) VALUES ('session','finding','goal',?,'no_progress',?,1,?,?,1,?)",
         [(f"g_{n:08x}", n, "open" if n % 2 else "resolved", f"p_{n % 9:012x}", 1.7e9 + n)
          for n in range(rows)])
     store._db.commit()

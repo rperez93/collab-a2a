@@ -421,7 +421,7 @@ def apply(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float
             record = {**record, "revision": current + 1}
             _commit(db, goal_id, current + 1, "cancelled", record, author_id=issuer_id,
                     op_id=op["op_id"], now=now, closed_by=issuer_id)
-            end_subject(db, goal_id, now)
+            end_subject(db, "goal", goal_id, now)
             held = _assignment(db, goal_id)
             if held is not None and held["state"] == "active":
                 # WORK IN FLIGHT IS NOT UNDONE BY A RECORD (4.5): if the holder
@@ -633,7 +633,7 @@ def apply(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float
                    ("verified" if verified else "active", issuer_id if verified else "",
                     row["reported_by"] if verified else "", now, goal_id))
         if verified:
-            end_subject(db, goal_id, now)
+            end_subject(db, "goal", goal_id, now)
         return {"goal_id": goal_id, "revision": current,
                 "result": "verified" if verified else "rejected"}
 
