@@ -451,3 +451,36 @@ def test_put_back_over_another_name_of_the_same_place_neither_is_lost(home, stra
     assert "was put back" in status["join_notice"] and (mine.dir / "inbox.db").read_bytes() == b"history of ann"
     (now,) = mine.dir.glob("before-*")
     assert json.loads((now / "profile.json").read_text())["token"] == "tok-x"
+
+
+@pytest.mark.parametrize("left", ["nothing there", "somebody else's there"])
+def test_a_state_folder_that_was_moved_is_looked_at_where_it_is(tmp_path, stranger, monkeypatch, left):
+    """A repository renamed with its `.collab` in it: every join of another session ended in a traceback, for the folder
+    that is written in the profile (R20b-1)."""
+    old, new = tmp_path / "old" / ".collab", tmp_path / "new" / ".collab"
+    monkeypatch.setenv("COLLAB_HOME", str(old))
+    _member()
+    stranger.health = stranger.join = MINE
+    _join(stranger, "another")                                  # and one is kept beside
+    new.parent.mkdir()
+    old.rename(new)
+    if left != "nothing there":
+        other = SessionProfile(MINE, "https://other.example", "ann", "x", "tok-other", home=str(old))
+        other.save()
+        (other.dir / "before-20990101-000000").mkdir()
+        (other.dir / "profile.json").replace(other.dir / "before-20990101-000000" / "profile.json")
+    there = _tree(old) if old.exists() else None
+    monkeypatch.setenv("COLLAB_HOME", str(new))
+    stranger.health = stranger.join = "s_theirs"
+    assert _join(stranger)[0].dir == new / "sessions" / "s_theirs"
+    assert onboard._kept_token("https://old.example", "", "ann")[1].parent == new / "sessions" / MINE
+    assert onboard._kept_token("https://other.example", "", "ann") == ("", None)
+    # And the membership in it is kept where it is, by the next join from elsewhere.
+    SessionProfile(MINE, "https://third.example", "ann", "x", "tok-3", home=str(old)).save()
+    saved = (old / "sessions" / MINE / "profile.json").read_bytes()
+    (new / "sessions" / MINE / "profile.json").write_bytes(saved)       # one that says it lives in the old folder
+    (new / "sessions" / MINE / "routes.json").unlink()
+    stranger.health = stranger.join = MINE
+    assert str(new) in _join(stranger)[2]["join_notice"]
+    assert (old / "sessions" / MINE / "profile.json").read_bytes() == saved
+    assert there is None or {k: v for k, v in _tree(old).items() if "before-" in k} == {k: v for k, v in there.items() if "before-" in k}
