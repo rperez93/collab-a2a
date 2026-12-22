@@ -343,7 +343,9 @@ NEXT = {
 
 
 def _explained(code: str, detail: str, goal: str) -> str:
-    hint = NEXT.get(code, "")
+    # OF A SPLIT it is a part that is held, and the hub's words name it: the hint would name the whole, and send its
+    # holder to let go of the wrong goal.
+    hint = "" if code == "not_released" and detail.startswith("part ") else NEXT.get(code, "")
     said = f"{code}: {detail}" if detail else code
     return f"{said} – {hint.format(goal=goal)}" if hint else said
 
@@ -503,7 +505,7 @@ def _split(done: dict[str, Any], names: dict[str, str]) -> list[str]:
     """What became of each part, for whoever split the goal."""
     from .names import label
     names = {pid: label(name) for pid, name in names.items()}      # their owners' words, as in `_show`
-    does = {"made": "made", "kept": "kept as it was", "changed": "changed", "cancelled": "cancelled: no longer named"}
+    does = {"made": "made", "kept": "kept as it was", "changed": "changed", "given": "given on", "cancelled": "cancelled: no longer named"}
     return [f"{p.get('part')}: {p.get('goal_id')} {does.get(str(p.get('did')), p.get('did'))}"
             + (f", for {names.get(p['to']) or label(p['to'])}" if p.get("to") else "" if p.get("did") == "cancelled"
                else f", with nobody: `collab goal give {p.get('goal_id')} --to NAME`")

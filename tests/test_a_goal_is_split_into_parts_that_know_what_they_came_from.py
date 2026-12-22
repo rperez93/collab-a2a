@@ -176,6 +176,18 @@ def test_with_a_verified_part_no_longer_named_one_revision_is_still_split_once(g
     assert goals.seen(made["c"]["goal_id"])["state"] == "active"
 
 
+def test_a_part_that_was_let_go_is_given_with_its_new_words_to_whom_the_second_split_names(goals):
+    whole = goals.set("bob")["goal_id"]
+    first = goals.split(whole, part("a"), part("c", to="cal"))
+    goals.send("cal", "goal.release", {"goal_id": first["c"]["goal_id"], "revision": 1})
+    goals.revise(whole, 1, objective="ship more")
+    again = goals.split(whole, part("a", to="ann"), {**part("c", to="ann"), "objective": "do c otherwise"}, revision=2)
+    ann = goals.team["ann"]["id"]
+    assert {k: (p["did"], p["revision"], p["to"]) for k, p in again.items()} == {"a": ("given", 2, ann), "c": ("given", 2, ann)}
+    seen = goals.seen(again["c"]["goal_id"])
+    assert (seen["assignment"]["assignee"], seen["assignment"]["generation"], seen["objective"]) == (ann, 2, "do c otherwise")
+
+
 def test_the_whole_is_reported_when_no_part_is_open_and_then_verified_as_one(goals):
     whole = goals.set("bob")["goal_id"]
     parts = goals.split(whole, part("a", to="ann"), part("b", to="cal"))
@@ -374,7 +386,7 @@ def test_whom_a_part_that_is_there_already_is_given_to_is_not_passed_over(goals)
     assert no["code"] == "not_released" and goals.seen(parts["b"]["goal_id"])["revision"] == 1, "all of it, or none"
     done = goals.split(whole, *again, revision=2)
     assert {n: (p["did"], p["to"]) for n, p in done.items()} == {
-        "a": ("kept", goals.team["cal"]["id"]), "b": ("changed", goals.team["ann"]["id"]), "c": ("kept", goals.team["cal"]["id"])}
+        "a": ("kept", goals.team["cal"]["id"]), "b": ("given", goals.team["ann"]["id"]), "c": ("kept", goals.team["cal"]["id"])}
     assert goals.seen(parts["b"]["goal_id"])["assignment"]["assignee"] == goals.team["ann"]["id"]
 
 

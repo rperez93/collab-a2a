@@ -9,7 +9,8 @@ one is made.
   that nobody has begun waits (`parent_moved`), until the parent is split again. One that is begun is not stopped. A
   revision that only gives the parent to somebody else changes no words, and moves no part.
 * SPLIT AGAIN, by the same names: a part with the same words is kept, with its holder and whatever was done; one with
-  other words is revised; one that is no longer named is cancelled; a new one is made. A verified part is never taken
+  other words is revised; one that is no longer named is cancelled; a new one is made. One that nobody holds is given
+  to whom this split names; where somebody else holds it the split is refused. A verified part is never taken
   back: with other words under its name a new goal is made beside it.
 * THE PARENT IS NOT DONE BY ITS PARTS. It is reported by its holder when none of them is open, and verified as a whole.
 * ONE LEVEL. A part is not split.
@@ -204,9 +205,10 @@ def apply(db: sqlite3.Connection, op: dict[str, Any], row: sqlite3.Row, issuer_i
                 if holder:
                     db.execute("UPDATE goal_assignments SET state='ended', updated_at=? WHERE goal_id=? AND generation=?",
                                (now, old["goal_id"], has["generation"]))
+                # AS A NEW REVISION, though its words be the same: a goal is typed once for each.
                 goals._assign(db, old["goal_id"], part["to"], new["revision"], now + len(said) / 1e6)
             db.execute("UPDATE goal_parts SET parent_revision=? WHERE goal_id=?", (current, old["goal_id"]))
-            said.append(_said(db, part["part"], old["goal_id"], new["revision"], "changed"))
+            said.append(_said(db, part["part"], old["goal_id"], new["revision"], "given" if given else "changed"))
             continue
         if had >= MAX_PARTS:
             raise Refused(409, "too_many_parts", f"{goal_id} has had {MAX_PARTS} parts; set a new goal for what is left")

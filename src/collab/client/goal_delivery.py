@@ -896,7 +896,7 @@ def set_aside(root: Path | str) -> tuple[str, list[dict[str, Any]], bool]:
 
 
 def of_a_split(env: Any, outcome: Any = None) -> list[Any]:
-    """A `goal.split` as the events a holder's daemon knows (R3.12 D): for each part that was made or changed for
+    """A `goal.split` as the events a holder's daemon knows (R3.12 D): for each part that was made, changed or given for
     somebody, that it was given to them; for each that is no longer wanted, its cancel. [] for any other event.
 
     THE CANCEL OF A GOAL IN PARTS TOO, which ends the parts with it: the event names the whole, and a part that was
@@ -919,7 +919,7 @@ def of_a_split(env: Any, outcome: Any = None) -> list[Any]:
         one = {"goal_id": part["goal_id"], "revision": part["revision"]}
         if part.get("did") == "cancelled":
             kind, more, done = "goal.cancel", {}, {**one, "result": "cancelled"}
-        elif op["kind"] == "goal.split" and part.get("did") in ("made", "changed") and isinstance(part.get("to"), str) and part["to"]:
+        elif op["kind"] == "goal.split" and part.get("did") in ("made", "changed", "given") and isinstance(part.get("to"), str) and part["to"]:
             kind, more = "goal.revise", {"target": {"participant": part["to"]}}
             done = {**one, "result": "committed", "waits_for": part.get("waits_for"),
                     "part": {"of": str(said.get("goal_id") or ""), "did": part["did"]}}

@@ -123,6 +123,40 @@ def test_a_part_that_waits_is_let_go_with_the_whole_and_whoever_waits_for_it_is_
     team.live_with(life, 300)
 
 
+@here_only
+def test_a_part_given_by_a_second_split_is_typed_to_whoever_was_named(team, monkeypatch, capsys):  # noqa: F811
+    """A part that nobody held went on lying there, though the second split named somebody (review R25-4)."""
+    kept = {}
+
+    def life(daemons):
+        kept["whole"] = whole = goal(team, "bob", "do it all")
+        parts = [{**PARTS[0], "to": "ann"}, {k: v for k, v in PARTS[1].items() if k not in ("to", "after")}]
+        assert split(team, "bob", whole, parts, monkeypatch) == 0
+        assert "with nobody: `collab goal give" in said(capsys)
+        kept.update(ids(team))
+        team.until(lambda: team.handed("ann", f"Collab goal {kept['db']}"), "the first before ann")
+        from collab.client import intake
+        made = team.rows(f"SELECT intake_id FROM intake_goals WHERE goal_id='{whole}'")[0][0]
+        intake.change(team.profiles["ann"], made, "please do it all, and well")
+        intake.claim(team.profiles["hal"], made)
+        intake.ready(team.profiles["hal"], made, "do it all well", ["c"])
+        assert goal_cli.run(SimpleNamespace(goal_action="set", intake=made, to="", json=False), team.profiles["hal"]) == 0
+        said(capsys)
+        assert split(team, "bob", whole, [{**parts[0], "to": "hal"}, {**parts[1], "to": "hal"}], monkeypatch) == 1
+        told = said(capsys)
+        assert f"part db ({kept['db']}) is held by" in told and f"release {whole}" not in told and f"{whole} is still held" not in told
+        assert team.rows("SELECT MAX(parent_revision) FROM goal_parts") == [(1,)], "all of it, or none"
+        assert split(team, "bob", whole, [parts[0], {**parts[1], "to": "hal"}], monkeypatch) == 0
+        told = said(capsys)
+        assert f"db: {kept['db']} kept as it was, for ann" in told
+        assert f"api: {kept['api']} given on, for hal" in told
+        team.until(lambda: team.handed("hal", f"Collab goal {kept['api']}"), "the second before hal")
+        team.pass_time(daemons, 300, 30)
+    team.live_with(life, 300)
+    [line] = team.handed("hal", f"Collab goal {kept['api']}")
+    assert "replaces any earlier" not in line and team.handed("hal", kept["db"]) == []
+
+
 # --- the command's own check, before anything is sent ---------------------------------------------
 
 @pytest.mark.parametrize("raw,wrong", [
