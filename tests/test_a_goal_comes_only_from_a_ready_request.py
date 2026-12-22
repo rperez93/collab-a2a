@@ -99,6 +99,17 @@ def test_a_goal_without_a_ready_intake_is_refused(client, team):
     assert unready.status_code == 409 and unready.json()["detail"]["code"] == "intake_not_ready"
 
 
+def test_a_request_of_somebody_removed_becomes_no_goal(client, team):
+    """Review R13b-2: settled, then its requester removed, then committed."""
+    ref = _ready_intake(client, team)
+    team["store"].revoke(team["ann"]["id"])
+    r = _send(client, team["hal"], _goal(ref))
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "requester_gone", r.text
+    seen = client.get(f"/ext/collab/v1/intakes/{ref['id']}", headers=_headers(team["hal"]["token"])).json()["intake"]
+    assert seen["state"] == "ready" and not seen["goal_id"], "and nothing was used up"
+    assert client.get("/ext/collab/v1/goals", headers=_headers(team["hal"]["token"])).json()["goals"] == []
+
+
 def test_a_goal_carries_the_brief_its_intake_settled(client, team):
     ref = _ready_intake(client, team)
     rewritten = _send(client, team["hal"], _goal(ref, objective="something else entirely"))

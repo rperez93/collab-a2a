@@ -367,6 +367,14 @@ def committed_goal(db: sqlite3.Connection, intake: dict[str, Any], goal: dict[st
                       f"{intake['id']} revision {intake['revision']} is not ready")
     if issuer_id != row["handler_id"]:
         raise Refused(403, "not_handler", "the request's handler commits the goal it settled")
+    asker = db.execute("SELECT revoked FROM participants WHERE id=?", (row["requester_id"],)).fetchone()
+    if asker is None or asker["revoked"]:
+        # A REMOVED PARTICIPANT ASKS FOR NOTHING MORE (review R13b-2): settled before
+        # it was removed and committed after, its words still became work. In the
+        # commit, because the removal can land while the handler is sending.
+        raise Refused(409, "requester_gone",
+                      f"whoever asked for {intake['id']} has been removed from the session; if the work is "
+                      "still wanted, somebody here asks for it")
     brief = json.loads(row["brief"] or "{}")
     if goal.get("batch") is not None:
         # A BATCH IS NOT SETTLED BY A REQUEST (review r3 F4): the brief has no

@@ -192,6 +192,7 @@ while the body streams, and waits at most 5 seconds for it.
 | 4xx with a code | Refused | Never sends that operation again |
 | 403 `orchestration_not_advertised` | The participant joined with a client whose hello did not say it reads operations – it would never be shown what became of its request | Rejoins with collab 2.5 or later |
 | 403 `no_ready_intake` | A goal set or revised without naming a ready intake | Refines the request first |
+| 409 `requester_gone` | Whoever made the named request has been removed from the session: no goal is set or revised from it | If the work is still wanted, makes a request of its own |
 | 409 `intake_not_ready`, `intake_mismatch`, `intake_used`, `goal_without_intake` | The named intake revision is not ready; the goal does not carry its brief unchanged; a goal already came from it; a launch names a goal that did not come from an intake | Refines or re-reads the request |
 | 409 `version_not_negotiated` | The operation's contract version is above the one this participant negotiated at join | Re-joins with a client that offers that version |
 | 409 `revision_cap` | The goal already has 1,000 revisions | Sets a new goal |
