@@ -254,11 +254,14 @@ the hub stamps on the envelope.
 
 **Nobody's proposal acts on its own.** A proposal is a message; what acts is
 each daemon's own reading of the votes against `new_consensus`, and under the
-default every other participant that was connected has to have agreed. A single
-decline ends it. **And no daemon starts its agent fresh without that agent's own
+default every other participant that was connected when it arrived has to have
+agreed, by a roster read after it did. A single decline ends it, also from
+somebody who has left since. **And no daemon starts its agent fresh without that agent's own
 «agree»**, or its own proposal: not by a majority of the others, not where the
 roster shows nobody else, and not for a proposal that had expired before it
-arrived.
+arrived; its time runs from when it was sent. A proposer who is alone in the room
+starts its own agent fresh, and says so. A dishonest host can invent votes, this
+agent's own among them: it can do worse with what it already holds.
 
 **A daemon only ever acts on its own agent.** There is no mechanism here for one
 participant to type into another's terminal: each daemon reaches the pane its
