@@ -2117,6 +2117,11 @@ class Daemon:
                                [-160:] or "not deliverable just now; will retry")
             logger.info("wake deferred: %s", self._wake_note)
             self._log_wake("deferred", "", batch, reminder)
+            # BUT AN HOUR OF IT IS (`wake.DEFERRED_TOO_LONG`): a pane left in copy
+            # mode, a question nobody answers, a draft forgotten in the prompt.
+            # The hour was counted, and nobody asked for it: the room never knew.
+            if batch is not None:
+                await self._wake_is_broken(self._wake_note)
         else:
             self.waker.failed(batch)
             tail = (out or b"").decode(errors="replace").strip()[-200:]
@@ -2560,7 +2565,14 @@ class Daemon:
         if not self.waker.broken or self.waker.alarmed:
             return
         self.waker.alarm_raised()
-        self._wake_note = (f"the wake command has failed {self.waker.failures}"
+        put_off = self.waker.deferred_for > wake.DEFERRED_TOO_LONG
+        # WHAT IS IN THE WAY, IN COLLAB'S OWN WORDS, never what the pane shows.
+        why = ("a question is open there that only its person can answer" if wake.QUESTION_OPEN in detail
+               else "something is written in its prompt, or a suggestion stands there without its colour" if wake.DRAFT_THERE in detail
+               else "collab does not know what its pane shows" if wake.NOT_FREE in detail
+               else "its pane was in copy mode, or showed something else than the agent")
+        self._wake_note = (f"nothing could be typed for over an hour — nothing is reaching me. {detail[:120]}" if put_off else
+                           f"the wake command has failed {self.waker.failures}"
                            f" times — nothing is reaching me. {detail[:120]}")
         logger.error("%s", self._wake_note)
         try:
@@ -2568,6 +2580,10 @@ class Daemon:
                 f"{self.profile.url}{EXT_PREFIX}/messages",
                 headers=request_headers(self.profile.token),
                 json={"kind": KIND_CHAT, "text":
+                      "my agent is not being reached — for over an hour nothing"
+                      f" could be typed to it: {why}. Messages are reaching my"
+                      " machine and going unread. Assume I have not seen"
+                      " anything since." if put_off else
                       "my agent is not being reached — the wake command has"
                       f" failed {self.waker.failures} times, so messages are"
                       " reaching my machine and going unread. Assume I have not"
