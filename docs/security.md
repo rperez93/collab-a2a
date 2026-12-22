@@ -321,6 +321,16 @@ keep that from becoming «a teammate can run a command on my computer»:
   address still reaches this session. The session id is already in the public
   agent card; the route adds no roster, room or participant. A matching answer
   is a routing check, never a reason to trust the address.
+- **What handing a session over adds.** `/health` now also says, to anybody,
+  whether this host still holds the session. A standby's address
+  (`collab standby serve`) is public before it hosts anything: it answers whose
+  machine it is, signed, and 503 to everything else, and a stranger can make it
+  ask its host at most every two seconds whether a handoff is under way.
+  `GET /ext/collab/v1/handoff/finish` gives the session away although it is a
+  GET. It needs the standby's token, a signature by the key the host's human
+  approved, and a host already frozen by that human's gesture; asked again it
+  returns the same grant. The private halves of both hosts' signing keys stay in
+  files on their own machines and are in no copy.
 - **Goals and requests.** A goal is committed only from a request refined in
   private and settled, word for word. A requester may refine its own request,
   so the gate guarantees a settled brief, not a second person's agreement. A

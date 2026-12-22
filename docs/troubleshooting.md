@@ -408,7 +408,7 @@ A session that is handed to another host gets a higher **term**, and this
 machine remembers the highest one it was served under. The host at the saved
 address named a lower one, or none, so it was sent nothing.
 
-No command hands a session over yet. If yours never changed hosts, then the
+If your session never changed hosts (`collab handoff`), then the
 higher term was proved by somebody who holds a copy of the session, at this
 machine's first contact with it. The message names when, from which address, and
 the file that keeps it, `host-term.json`. Delete that file, then join again with
@@ -427,6 +427,21 @@ The hub answered, and its file is not the one that may be written now; «the
 session is being handed to another host» is the same while a handoff runs.
 Nothing was recorded and the request waits. See
 [Which host may write a session](state-storage.md#which-host-may-write-a-session).
+
+## A handoff stopped half way
+
+- **«The handoff was not finished»**, or «not finished in time»: the old host
+  holds the session again and nothing written was lost. Approvals that were
+  waiting have to be asked for again. Look at
+  `standby/serve.log` in the session's directory on the standby's machine for
+  the reason, then run `collab handoff NAME` again.
+- **Nobody can write and the old host says it no longer holds the session**, but
+  the new one does not serve: start `collab standby serve` on the standby's
+  machine again. If the old host's machine is off, turn it on and run
+  `collab host --resume` there: it comes back only to hand over the grant, and
+  ends by itself afterwards.
+- **A member stayed behind.** Give them a fresh link from `collab url` on the new
+  host's machine.
 
 ## The dashboard says «nobody reviews» or «reviews: nobody is assigned any»
 

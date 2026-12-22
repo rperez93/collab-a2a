@@ -290,6 +290,7 @@ def install(app, hub, store, session_id: str, require) -> None:
     # one that stalled is left to its peer, and still counts for nothing here.
     sending = Sending(lambda client: getattr(app.state, "drop_connection", lambda c: None)(client))
     app.state.replica_touched = 0.0
+    app.state.replica_forget = lambda: forget()
     app.state.replica_standby_of = lambda user: standby_of(user)
 
     def forget() -> None:

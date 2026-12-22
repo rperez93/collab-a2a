@@ -70,14 +70,16 @@ def attempt(profile: Any, chosen: dict[str, Any], *, seconds: float = 600.0) -> 
         if (said.get("state") not in (authority.FROZEN, authority.RELINQUISHED)
                 or said.get("participant") != profile.participant_id):
             return False
-        copy = standby.Replica(directory, profile.session_id)
-        state = copy.state()
+        # BEFORE THE HOST GIVES ANYTHING UP. Found after it, a session file in
+        # the way left the session with no host at all.
+        _may_replace(Path(profile.dir) / "hub.db", int(said.get("term") or 0) + 1)
+        # THE LAST ROUND, whatever is held: «frozen» in our own record may be
+        # of a handoff that was given up since. Once relinquished the host has
+        # nothing newer, and the grant names the snapshot it was given for.
+        state = (standby.one_round(profile, seconds=seconds).state if said["state"] == authority.FROZEN
+                 else standby.Replica(directory, profile.session_id).state())
         if state.authority != authority.FROZEN:
-            # THE LAST ROUND. Once relinquished the host has nothing newer than
-            # the frozen snapshot, and the grant names the one it was given for.
-            state = standby.one_round(profile, seconds=seconds).state
-        if state.authority != authority.FROZEN:
-            raise ReplicaError("not_the_last_round", "the copy is not of the frozen session yet")
+            raise ReplicaError("not_the_last_round", "the copy is not of the frozen session")
         keys, holds = standby.Keys(directory), {"session": profile.session_id, "snapshot": state.snapshot,
                                                 "missing": len(state.missing)}
         link = _ask(profile, "/handoff/finish", {
@@ -108,6 +110,14 @@ def _term_of(path: Path) -> tuple[str, int]:
     return held.get("state", ""), int(held.get("term") or 0)
 
 
+def _may_replace(live: Path, term: int) -> None:
+    """Refuse unless nothing is under the name a hub opens, or a file that says
+    itself that it no longer holds the session."""
+    state, held = _term_of(live)
+    if live.exists() and (state not in (authority.RELINQUISHED, authority.STANDBY) or held >= term):
+        raise ReplicaError("live_file", f"{live} still holds a session; it was not replaced")
+
+
 def finish(profile: Any) -> None:
     """From a grant on this disk to a session ready to be served. Any part of it
     may have been done already."""
@@ -116,6 +126,7 @@ def finish(profile: Any) -> None:
     grant = doc["link"]["grant"]
     term, copy, live = int(grant["term"]), directory / standby.NAME, home / "hub.db"
     if copy.exists():
+        _may_replace(live, term)                    # asked before too; nothing here is worth a session
         if _term_of(copy)[0] == authority.STANDBY:
             _adopt(copy, doc, profile)
         if _term_of(copy) != (authority.ACTIVE, term):
@@ -125,9 +136,6 @@ def finish(profile: Any) -> None:
         private, public = standby.Keys(directory).signing()
         succession.write_private(home / succession.FILE, {"private": private, "public": public})
         _move_files(directory / "files", home / "files")
-        state, held = _term_of(live)
-        if live.exists() and (state not in (authority.RELINQUISHED, authority.STANDBY) or held >= term):
-            raise ReplicaError("live_file", f"{live} still holds a session; it was not replaced")
         for name in ("hub.db-wal", "hub.db-shm"):       # of the file about to go
             (home / name).unlink(missing_ok=True)
         os.replace(copy, live)
@@ -204,7 +212,10 @@ def _settle(profile: Any, doc: dict[str, Any]) -> None:
     from ..server.tunnel import free_port
     serve = doc["serve"]
     cfg = HubConfig.load(profile.session_id, profile.home)
-    if cfg is None or cfg.invite != doc["invite"]:
+    # ONCE, and that it was done is kept with the grant: from then on `hub.json`
+    # is a running hub's, whose link its host may have rotated. The one from an
+    # earlier time as host looks no different, so it is not asked.
+    if cfg is None or not doc.get("settled"):
         cfg = HubConfig(
             session_id=profile.session_id, host_name=profile.name, home=str(profile.home),
             port=int(serve.get("port") or 0) or free_port(), bind=str(serve.get("bind") or "127.0.0.1"),
@@ -214,14 +225,22 @@ def _settle(profile: Any, doc: dict[str, Any]) -> None:
             tunnel_mode="own" if serve.get("domain") else "", no_tunnel=not serve.get("domain"),
             fixed_url=str(serve.get("url") or ""))
         cfg.save()
+        succession.write_private(Path(profile.dir) / "standby" / PENDING, {**doc, "settled": True})
     profile.is_host, profile.url, profile.host_name = True, cfg.local_url, profile.name
     profile.save(make_current=False)
 
 
+#: Seconds to wait for the new hub to serve. `collab host` waits as long.
+READY = 45.0
+
+
 def start(profile: Any) -> int:
-    """Start the hub this machine now hosts, unless one runs. Its pid, or 0."""
+    """Start the hub this machine now hosts, unless one runs; its pid once it
+    SERVES, or 0. Until then the grant stays: a hub that died on its way up is
+    started again by whoever comes by next, and nobody else would."""
     from ..server.session import HubConfig, lock_holder, spawn_hub
     from .daemon_files import DaemonPaths
+    from .exclusive import stamp_for
     cfg = HubConfig.load(profile.session_id, profile.home)
     if cfg is None:
         return 0
@@ -229,6 +248,11 @@ def start(profile: Any) -> int:
         pid = spawn_hub(cfg, {**os.environ, "COLLAB_HOME": cfg.home}, DaemonPaths(cfg.dir).root / "hub.log")
     else:
         pid = running.pid
+    until = time.monotonic() + READY
+    while pid and (HubConfig.load(profile.session_id, profile.home) or cfg).ready_pid != pid:
+        if time.monotonic() >= until or not stamp_for(pid).started:
+            return 0
+        time.sleep(0.1)
     if pid:
         (Path(profile.dir) / "standby" / PENDING).unlink(missing_ok=True)
     return pid

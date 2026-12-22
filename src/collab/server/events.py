@@ -97,7 +97,9 @@ async def event_stream(request: Request, hub: Hub, participant: str,
                     reason = sub.close_reason or "revoked"
                     # Old clients treat `closed` as revocation; a distinct
                     # retry frame followed by EOF also makes them reconnect.
-                    yield {"event": "retry" if reason == "slow-consumer" else "closed",
+                    # So does a handoff: `closed` had every listener say that
+                    # it had been removed from the session.
+                    yield {"event": "retry" if reason in ("slow-consumer", "handed-over") else "closed",
                            "data": json.dumps({"reason": reason})}
                     break
                 if resume_from is not None and resume_from <= top and item.seq <= cursor:

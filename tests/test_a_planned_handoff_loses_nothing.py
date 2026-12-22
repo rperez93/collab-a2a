@@ -11,8 +11,12 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import os
+import signal
 import socket
 import sqlite3
+import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -23,6 +27,7 @@ import pytest
 from collab import cli, handoff_cli, routes, standby_cli, standby_main, succession
 from collab.client import approval as strong
 from collab.client import host_term, standby, takeover
+from collab.client.daemon import Daemon
 from collab.client.hub_client import HubClient, HubError
 from collab.config import SessionProfile
 from collab.server import authority, handoff
@@ -151,6 +156,59 @@ def _until(what, seconds=30):
 
 # --- the whole of it --------------------------------------------------------------------------------
 
+def _with_a_listener(profile, meanwhile):
+    """cal's whole daemon, connected, while `meanwhile(daemon)` runs; every state it was in."""
+    failed, states = [], []
+
+    async def life():
+        daemon, loop = Daemon(profile), asyncio.get_running_loop()
+
+        def drive():
+            try:
+                _until(lambda: daemon.state == "live")
+                meanwhile(daemon)
+            except BaseException as exc:                      # noqa: BLE001
+                failed.append(exc)
+            finally:
+                loop.call_soon_threadsafe(daemon._stop.set)
+
+        async def watch():
+            while True:
+                if not states or states[-1] != daemon.state:
+                    states.append(daemon.state)
+                await asyncio.sleep(0.005)
+        threading.Thread(target=drive, daemon=True).start()
+        watching = asyncio.create_task(watch())
+        await daemon.run()
+        watching.cancel()
+    asyncio.run(life())
+    if failed:
+        raise failed[0]
+    return states
+
+
+def test_a_listener_follows_the_session_to_its_new_host_by_itself(world, capsys):
+    """Told to people in as many words. It was never «removed from the session» on the way, which
+    is what a feed that merely closes means to a daemon."""
+    world.standby()
+    waited = []
+
+    def meanwhile(daemon):
+        _until(lambda: routes.load(world.cal).get("standby_url") == world.new)
+        _until(lambda: world.ids["cal"] in world.app.state.can_check_a_host)
+        assert world.run("alice", "handoff", "bob") == 0
+        began = time.monotonic()
+        _until(lambda: daemon.state == "live" and daemon.profile.url == world.new, 60)
+        waited.append(time.monotonic() - began)
+        assert world.say("bob", "from the new host", base=world.new)
+        _until(lambda: any("from the new host" in (m.text or "") for m in daemon.inbox.all_events(50)))
+    states = _with_a_listener(world.cal, meanwhile)
+    assert "everybody follows by themselves" in capsys.readouterr().out
+    assert "unauthorized" not in states, states
+    assert host_term.known(world.cal.dir) == 2
+    print(f"\nthe listener was back {waited[0]:.1f} s after the command ended; {states}")
+
+
 def test_a_handoff_keeps_every_acknowledged_write_and_leaves_one_host(world, capsys):
     world.standby()
     world.member_knows_the_way()
@@ -177,7 +235,7 @@ def test_a_handoff_keeps_every_acknowledged_write_and_leaves_one_host(world, cap
     writer.join(20)
     said = capsys.readouterr().out
     assert code == 0, said
-    assert "everybody follows by themselves" in said and world.new in said
+    assert "except: cal" in said and world.new in said, "cal has no listener here"
     assert "if its disk is lost the session cannot continue" in said, "before the gesture"
     assert "if its disk is lost the session cannot continue" in world.hello.windows[-1]["review_text"]
     assert kept and refused, "writing went on until the freeze, and was refused after it"
@@ -381,6 +439,147 @@ def test_a_grant_that_never_arrived_is_the_same_one_when_asked_again(world, monk
     assert world.store.authority() == held
 
 
+def _texts(path):
+    db = sqlite3.connect(path)
+    try:
+        return [json.loads(p).get("text") for (p,) in db.execute("SELECT payload FROM events ORDER BY seq")]
+    finally:
+        db.close()
+
+
+@pytest.mark.parametrize("change", ["a message", "a name, which is no event of its own"])
+def test_a_copy_from_a_handoff_that_was_given_up_is_not_enough_for_the_next(world, monkeypatch, change):
+    """Both sides had it on record as «frozen». The standby skipped its last round and the host, which still held
+    that snapshot, gave the session away for it: two events short, one of them acknowledged to cal."""
+    world.standby(serve=False)
+    _freeze(world, monkeypatch)
+    first = standby.one_round(world.bob).state
+    assert first.authority == "frozen"
+    world.store.move_authority("thaw")
+    if change == "a message":
+        assert world.say("cal", "in between")
+    else:
+        with world.store.edit_meta(world.ids["cal"]) as meta:
+            meta["focus"] = "in between"
+    _freeze(world, monkeypatch)
+    signature = succession.sign(standby.Keys(world.here).signing()[0], "holds", {
+        "session": "s_test", "snapshot": first.snapshot, "missing": 0})
+    r = world.ask("bob", "GET", "/handoff/finish", snapshot=first.snapshot, missing=0, signature=signature)
+    assert (r.status_code, r.json()["detail"]["code"]) == (409, "not_the_last_round"), "the host's own judgement"
+    assert world.store.authority()["state"] == "frozen"
+    assert takeover.attempt(world.bob, CHOSEN) is True, "and the standby brings the rest"
+    if change == "a message":
+        assert "in between" in _texts(world.bob.dir / "hub.db")
+    else:
+        db = sqlite3.connect(world.bob.dir / "hub.db")
+        assert "in between" in db.execute("SELECT meta FROM participants WHERE name='cal'").fetchone()[0]
+        db.close()
+
+
+def test_a_host_that_died_with_the_grant_unheard_hands_the_same_one_over_when_it_is_back(
+        world, monkeypatch, tmp_path):
+    """The one bad moment, and its way out: a new process on the relinquished file, and nothing in memory."""
+    world.standby(serve=False)
+    _freeze(world, monkeypatch)
+    with monkeypatch.context() as m:
+        m.setattr(takeover, "_check", lambda *a: (_ for _ in ()).throw(Crash()))
+        with pytest.raises(Crash):
+            takeover.attempt(world.bob, CHOSEN)
+    held = world.store.authority()
+    assert held["state"] == "relinquished"
+    home = tmp_path / "alice again"
+    (home / "sessions").mkdir(parents=True)
+    (home / "sessions" / "s_test").symlink_to(world.host_dir)
+    cfg = HubConfig(session_id="s_test", host_name="alice", port=_port(), bind="127.0.0.1", invite="i" * 32,
+                    host_token=world.tokens["alice"], no_tunnel=True, home=str(home))
+    cfg.save()
+    process = subprocess.Popen([sys.executable, "-m", "collab.hub_main", "s_test"], stdin=subprocess.DEVNULL,
+                               env={**os.environ, "COLLAB_HOME": str(home), "COLLAB_NO_TUNNEL": "1"})
+    try:
+        _until(lambda: HubConfig.load("s_test", home).ready_pid == process.pid)
+        world.bob.url = cfg.local_url
+        assert takeover.attempt(world.bob, CHOSEN) is True
+    finally:
+        process.terminate()
+        process.wait(timeout=20)
+    db = sqlite3.connect(world.bob.dir / "hub.db")
+    assert json.loads(held["grant"]) == json.loads(db.execute("SELECT link FROM succession").fetchone()[0])
+    db.close()
+
+
+def test_a_new_hub_that_dies_on_its_way_up_is_started_again(world, monkeypatch):
+    """The grant went once the hub was spawned, and with it the only thing that would have tried again."""
+    from collab.server import session
+    world.standby(serve=False)
+    _freeze(world, monkeypatch)
+    assert takeover.attempt(world.bob, CHOSEN)
+    real = session.spawn_hub
+    with monkeypatch.context() as m:
+        m.setattr(session, "spawn_hub", lambda cfg, env, log: real(cfg, env, log, command=[sys.executable, "-c", ""]))
+        assert takeover.start(world.bob) == 0
+    assert takeover.pending(world.here)
+    # Its host has rotated the link meanwhile, say: finishing again does not undo that.
+    cfg = HubConfig.load("s_test", world.bob.home)
+    fresh = session.rotate_invite(cfg).invite
+    takeover.finish(world.bob)
+    assert HubConfig.load("s_test", world.bob.home).invite == fresh
+    assert takeover.start(world.bob) and not takeover.pending(world.here)
+
+
+def test_the_tunnel_and_the_port_are_free_before_the_new_hub_takes_them(world, monkeypatch):
+    """The address members were told is the same domain, served by another process: a second ngrok on it is
+    refused while the first is up. A stand-in tunnel; no ngrok is started here."""
+    from collab.server import tunnel
+    from collab.server.session import HubConfig as Config
+    from collab.proxy_host import use_proxy
+    world.standby(serve=False)
+    _freeze(world, monkeypatch)
+    port, order = _port(), []
+
+    class Tunnel:
+        last_error, public_url = "", "https://team.example.app"
+
+        def __init__(self, at, *, log_path=None, domain=None):
+            order.append(("tunnel for", at, domain))
+
+        def start(self):
+            order.append("tunnel up")
+            return self.public_url
+
+        def ensure(self):
+            return self.public_url, False
+
+        def stop(self):
+            order.append("tunnel down")
+
+    def start(profile):
+        with socket.socket() as s:
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            s.bind(("127.0.0.1", port))
+        order.append("hub")
+        return 1
+    monkeypatch.setattr(tunnel, "TunnelSupervisor", Tunnel)
+    monkeypatch.setattr(takeover, "start", start)
+    monkeypatch.setenv("COLLAB_HOME", world.bob.home)
+    monkeypatch.setattr(sys, "argv", ["standby_main", "s_test"])
+    # `main` is a process's own: its log handlers and watcher thread are not this one's to start.
+    monkeypatch.setattr("collab.logcap.watch", lambda *paths: None)
+    monkeypatch.setattr("collab.client.daemon_files.setup_logging", lambda: None)
+    monkeypatch.setattr("collab.client.daemon_files.capture_logging_into", lambda path: None)
+    succession.write_private(world.here / standby_main.CHOSEN, {
+        "domain": "team.example.app", "url": "", "bind": "127.0.0.1", "port": port})
+    kept = {sig: signal.getsignal(sig) for sig in (signal.SIGTERM, signal.SIGINT)}
+    try:
+        assert standby_main.main() == 0
+    finally:
+        for sig, handler in kept.items():
+            signal.signal(sig, handler)
+    assert order == [("tunnel for", port, "team.example.app"), "tunnel up", "tunnel down", "hub"]
+    cfg = Config.load("s_test", world.bob.home)
+    assert (cfg.port, cfg.domain, cfg.no_tunnel, cfg.fixed_url) == (port, "team.example.app", False, "")
+    assert not use_proxy(cfg.tunnel_mode, "on"), "its own tunnel, whatever this machine's setting"
+
+
 STEPS = ["adopt", "adopted", "key", "files", "rename", "renamed", "forget", "settle", "settled"]
 
 
@@ -529,6 +728,7 @@ def test_a_machine_that_holds_a_session_file_does_not_lose_it(world, monkeypatch
     with pytest.raises(ReplicaError) as refusal:
         takeover.attempt(world.bob, CHOSEN)
     assert refusal.value.code == "live_file" and live.read_bytes() == before
+    assert world.store.authority()["state"] == "frozen", "found before the host gave the session up, not after"
 
 
 def test_the_session_can_come_back_to_a_machine_that_hosted_it_before(world, monkeypatch):
@@ -552,7 +752,7 @@ def test_the_session_can_come_back_to_a_machine_that_hosted_it_before(world, mon
     assert takeover.attempt(world.bob, CHOSEN)
     db = sqlite3.connect(live)
     assert (authority.read(db)["state"], authority.read(db)["term"]) == ("active", 2)
-    assert db.execute("SELECT payload FROM events WHERE seq=?", (last,)).fetchone()
+    assert "since it left" in db.execute("SELECT payload FROM events WHERE seq=?", (last,)).fetchone()[0]
     db.close()
     assert succession.host_key(world.bob.dir)[1] == standby.Keys(world.here).signing()[1]
     assert not (world.bob.dir / "replica" / "standby.json").exists()

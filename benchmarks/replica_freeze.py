@@ -15,8 +15,10 @@ What this does not say, on purpose:
 - BOTH ENDS ARE ONE MACHINE and one disk, with no network. ``over the wire``
   is the size of what a real link would carry in that pause; divide by the
   link's speed and add it.
-- A handoff has more steps than these: it asks, it relinquishes, its clients
-  find the new host. None of them exists yet, and none is in these figures.
+- A handoff has more steps than these: it asks, it relinquishes, a new hub
+  starts, its clients find it. None is in these figures. The whole of it, for
+  a session of a few messages on loopback, took 3.2 s
+  (``tests/test_a_planned_handoff_loses_nothing.py``).
 - The messages are of one size and arrive at the end of the log. Goals, tasks
   and approvals change blocks elsewhere in the file; more of them, for as many
   events.

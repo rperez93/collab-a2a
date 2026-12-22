@@ -131,12 +131,14 @@ def install(app: Any, hub: Any, store: Any, session_id: str, require: Any) -> No
         return person, found, route
 
     def fresh_links(standby_id: str) -> list[str]:
-        """Members who have not shown, since this hub started, that they can
-        check a new host: an older collab, or away. They need a fresh link once
-        this host is gone."""
-        seen = app.state.can_check_a_host
-        return sorted(p.name for p in store.participants()
-                      if not p.revoked and not p.is_host and p.id != standby_id and p.id not in seen)
+        """Members who cannot be counted on to follow. TWO THINGS ARE NEEDED: to
+        have shown, since this hub started, that they can check a new host (an
+        older collab never asks), and a listener that is here now, for it is the
+        listener that keeps the standby's address. Somebody who ran one command
+        and is away has the key and not the address."""
+        seen, here = app.state.can_check_a_host, hub.connected()
+        return sorted(p.name for p in store.participants() if not p.revoked and not p.is_host
+                      and p.id != standby_id and (p.id not in seen or p.id not in here))
 
     def operation(person: Any, found: dict[str, Any], route: dict[str, Any], links: list[str]) -> dict[str, Any]:
         return {"subject": "session.handoff", "destination": f"{person.name} on machine {found['machine']}",
@@ -207,6 +209,12 @@ def install(app: Any, hub: Any, store: Any, session_id: str, require: Any) -> No
                                 "there, and listeners follow by themselves. Approvals not used yet have to be asked "
                                 "for again",
                            body={"event": "handoff-started", "participant": person.id, "by": user.id})
+            # NO COPY FROM BEFORE THIS FREEZE COUNTS. A snapshot taken in an earlier
+            # handoff, given up since, also says «frozen»: kept here, it was
+            # accepted for this one, and what had been written in between – a
+            # message the host had acknowledged – would have been left behind.
+            # From here to the freeze a new one says «active».
+            await asyncio.to_thread(app.state.replica_forget)
             async with hub._publish_lock:
                 # TOLD, VOIDED AND FROZEN IN ONE TRANSACTION: `remember` runs
                 # after the event and is the last thing before the commit.
@@ -275,7 +283,7 @@ def install(app: Any, hub: Any, store: Any, session_id: str, require: Any) -> No
                 raise Refused(409, "not_frozen", "no handoff is under way")
             snapshot = app.state.replica_current()
             if (snapshot is None or snapshot.id != snapshot_id or snapshot.manifest["authority"] != authority.FROZEN
-                    or int(missing) > snapshot.lost):
+                    or snapshot.manifest["seq"] != store.max_seq() or int(missing) > snapshot.lost):
                 raise Refused(409, "not_the_last_round", "that is not a whole copy of the frozen session; "
                                                          "bring it up to date and ask again")
             private, _ = succession.host_key(directory)
