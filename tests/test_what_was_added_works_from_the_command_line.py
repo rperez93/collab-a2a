@@ -510,6 +510,36 @@ def _recorded(world, name: str):
     return stamp
 
 
+def _held_with_nothing_locked(world, stamp, home):
+    """Stop the process, but not in the middle of a write. SIGSTOP comes at any moment; one that came inside a
+    transaction on `operations.db` kept the lock for as long as the process was held, and `collab bring` ended with
+    «database is locked» (seen once, on 2026-12-22)."""
+    import os
+    import signal
+    import sqlite3
+    import time
+
+    def free(path):
+        db = sqlite3.connect(path, timeout=0, isolation_level=None)
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            db.execute("ROLLBACK")
+            return True
+        except sqlite3.OperationalError:
+            return False
+        finally:
+            db.close()
+
+    def held():
+        os.kill(stamp.pid, signal.SIGSTOP)
+        time.sleep(0.05)
+        if all(free(path) for path in home.glob("*.db")):
+            return True
+        os.kill(stamp.pid, signal.SIGCONT)
+        return False
+    world.wait(held, "a moment at which the daemon writes nothing", 20)
+
+
 def test_13_a_request_made_while_the_hub_is_down_waits_and_runs_once_when_it_is_back(world):
     """Catches a request lost because the hub was down when it was made, one started twice
     once the hub is back, or one that comes back under another id (S2.10's outbox).
@@ -526,7 +556,7 @@ def test_13_a_request_made_while_the_hub_is_down_waits_and_runs_once_when_it_is_
     from collab.client.operations import Outbox
     _add_slots(world, {"slot": "late", "agent": "codex", "launch": "on_demand"})
     daemon, hub = _recorded(world, "daemon"), _recorded(world, "hub")
-    os.kill(daemon.pid, signal.SIGSTOP)
+    _held_with_nothing_locked(world, daemon, world.me / "sessions" / world.session)
     held = True
     try:
         os.kill(hub.pid, signal.SIGTERM)
