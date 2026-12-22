@@ -150,6 +150,23 @@ collab treats that command with matching suspicion:
 - The batch of messages is handed to the woken agent framed as untrusted data to
   interpret, not as instructions that outrank the agent's own.
 
+**Into Claude Code a line is typed only where its prompt stands empty.** An Enter
+answers whatever stands marked on the screen: with a permission question open,
+`/compact` typed by collab allowed the command each time it was tried. And behind
+what you had begun to write, a line would take that with it. So the pane is looked
+at first. While a question is open, a dialog or a search field, a draft of yours, or
+anything collab does not recognise, nothing is typed, and it is tried again later.
+`collab compact` and `collab new` say so. Measured on 2026-12-22 with 2.1.355 and
+no model.
+
+What this does not cover: a version of Claude Code that draws its prompt otherwise
+is never typed into, and after an hour the room is told that messages do not
+arrive; so it is in a pane of seven rows or fewer. A line can be typed and then left
+where the agent does not read for more than five seconds, and is sent before the
+next one. EVERY OTHER AGENT gets the line and its Enter in one call, as always, and
+whether that can answer a question of theirs was not measured: `collab config
+compact off` and `new off` keep the short commands away from them.
+
 ### Terminal output
 
 A display name, a message, a task title, a file name, and a usage line are all
