@@ -10291,6 +10291,13 @@ def build_parser() -> argparse.ArgumentParser:
     ik_ready.add_argument("--objective", required=True, help="what is to be done")
     ik_ready.add_argument("--check", action="append", default=[],
                           help="what says it is done; repeat for several")
+    # A REQUEST SAID ANEW BY ITS REQUESTER. The hub took a changed request, and
+    # nothing sent one: no command, no line to its handler, no way to revise
+    # the goal it had become – a person could only cancel and ask again.
+    ik_change = iks.add_parser("change", help="say your own request anew (requester only); its handler is told and"
+                                              " settles it again")
+    ik_change.add_argument("id")
+    ik_change.add_argument("text", help="the whole request as it should read now")
     ik_cancel = iks.add_parser("cancel", help="withdraw a request")
     ik_cancel.add_argument("id")
     ik_cancel.add_argument("--reason", default="")

@@ -1145,10 +1145,10 @@ options:
 
 ```text
 usage: collab intake [-h] [--session SESSION]
-                     {new,list,show,claim,ask,answer,ready,cancel} ...
+                     {new,list,show,claim,ask,answer,ready,change,cancel} ...
 
 positional arguments:
-  {new,list,show,claim,ask,answer,ready,cancel}
+  {new,list,show,claim,ask,answer,ready,change,cancel}
     new                 ask for something; it is refined with you before it
                         starts
     list                your requests, and the ones open to claim
@@ -1159,6 +1159,8 @@ positional arguments:
     ready               mark the request ready with the brief it settled
                         (handler only); `collab goal set --intake ID` then
                         commits the goal
+    change              say your own request anew (requester only); its
+                        handler is told and settles it again
     cancel              withdraw a request
 
 options:
@@ -1256,6 +1258,19 @@ options:
   --objective OBJECTIVE
                         what is to be done
   --check CHECK         what says it is done; repeat for several
+```
+
+## intake change
+
+```text
+usage: collab intake change [-h] id text
+
+positional arguments:
+  id
+  text        the whole request as it should read now
+
+options:
+  -h, --help  show this help message and exit
 ```
 
 ## intake cancel
