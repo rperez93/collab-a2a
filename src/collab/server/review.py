@@ -72,7 +72,8 @@ under a machine's, or under a thread's label took that one's issues over
 (reviews R7H-2, R8H-1); no list of forbidden ids closes the last, since a label
 looks like nothing in particular. A participant, goal, task or dispute that
 does not exist is `unknown_subject` – and so is a task in a private room to
-somebody outside it. A thread and a machine are taken as named.
+somebody outside it; to somebody in it, it is `room_private`, because an
+operation is told to everybody. A thread and a machine are taken as named.
 
 WHOEVER HOLDS THE WORK is whom a goal or a task comes down to (`about`): its
 reviewer is its holder's, one assignment under the holder's id, so it changes

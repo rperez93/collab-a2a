@@ -292,8 +292,10 @@ def test_an_outsider_learns_nothing_of_a_private_rooms_task(team):
                                              **({"target": {"participant": team.id("bob")}}
                                                 if op == "followup.sent" else {}))) for s in ("T-1", "T-2"))
         assert hidden.status_code == 404 and hidden.text.replace("T-1", "T-2") == none.text
-    # Inside the room it is bob's task, with bob's reviewer.
-    assert _made(team.assign(team.first, subject="T-1")) == ("assigned", 1, "local")
+    # Nor by a member who reviews it: the operation would be told to the whole session (R10H-7).
+    _refused(team.assign(team.first, subject="T-1"), 409, "room_private")
+    # Bob himself is reviewed as anybody is.
+    assert _made(team.assign(team.first)) == ("assigned", 1, "local")
 
 
 def test_a_tasks_follow_ups_are_for_its_owners_reviewer(team):
