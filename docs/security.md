@@ -384,7 +384,8 @@ keep that from becoming «a teammate can run a command on my computer»:
   request, and the body of a join 5. The hub keeps 1,000 open, fewer where the
   system allows it few descriptors: when more come, the one that has waited
   longest without a request makes room, and when all are busy the new one is
-  answered `503`. One participant has 64 requests open, feeds included; beyond
+  answered `503`. An open event feed is a request being answered, however long it
+  has nothing to say: no number of strangers ends a member's feed. One participant has 64 requests open, feeds included; beyond
   them its oldest is ended. A flood of new connections every second can still
   delay others while it lasts (`server/connections.py`).
 - **Goals and requests.** A goal is committed only from a request refined in

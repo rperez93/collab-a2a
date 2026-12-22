@@ -30,8 +30,13 @@ def _served(most, monkeypatch, head=1.0):
     go = threading.Event()
 
     async def app(scope, receive, send):
-        while scope["path"] == "/slow" and not go.is_set():
+        if scope["path"] == "/feed":
+            await send({"type": "http.response.start", "status": 200, "headers": []})
+            await send({"type": "http.response.body", "body": b"first", "more_body": True})
+        while scope["path"] in ("/slow", "/feed") and not go.is_set():
             await asyncio.sleep(0.01)
+        if scope["path"] == "/feed":
+            return await send({"type": "http.response.body", "body": b"last"})
         await send({"type": "http.response.start", "status": 200, "headers": [(b"content-length", b"2")]})
         await send({"type": "http.response.body", "body": b"ok"})
     listener = socket.create_server(("127.0.0.1", 0), backlog=256)
@@ -87,6 +92,20 @@ def test_one_whose_request_is_being_answered_is_never_the_one(monkeypatch):
         time.sleep(0.3)
         server.go.set()
         assert [s.recv(15) for s in slow] == [b"HTTP/1.1 200 OK"] * 10
+
+
+def test_a_feed_with_nothing_to_say_is_not_ended_by_newer_strangers(monkeypatch):
+    """Nor by its own silence: it is older than all of them, and quiet for longer than a head may take."""
+    with _served(20, monkeypatch) as server:
+        feed = server.connect(b"GET /feed HTTP/1.1\r\nHost: x\r\n\r\n")
+        while b"first" not in feed.recv(4096):
+            pass
+        for _ in range(3):
+            for _ in range(100):
+                server.connect(b"GET / HT")
+            time.sleep(0.6)
+        server.go.set()
+        assert b"last" in feed.recv(4096)
 
 
 def test_a_server_whose_every_connection_is_busy_says_so(monkeypatch):
