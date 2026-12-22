@@ -223,8 +223,8 @@ def test_a_claimed_port_is_held_against_a_second_claimer(tmp_path):
     from collab import hub_main
     from collab.server.tunnel import free_port
     port = free_port()
-    first_cfg = SimpleNamespace(bind="127.0.0.1", port=port, dir=tmp_path)
-    second_cfg = SimpleNamespace(bind="127.0.0.1", port=port, dir=tmp_path)
+    first_cfg = SimpleNamespace(bind="127.0.0.1", port=port, dir=tmp_path, port_was=0)
+    second_cfg = SimpleNamespace(bind="127.0.0.1", port=port, dir=tmp_path, port_was=0)
     first = hub_main.claim_port(first_cfg)
     try:
         second = hub_main.claim_port(second_cfg)
