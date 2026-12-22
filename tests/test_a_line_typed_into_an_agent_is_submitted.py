@@ -217,6 +217,25 @@ def test_claude_code_showing_what_is_not_known_gets_nothing(pane):
 
 
 @needs_tmux
+@pytest.mark.parametrize("action, line", [("compact", "/compact"), ("clear", "/clear")])
+@pytest.mark.parametrize("how", ["", "asks"])
+def test_a_compaction_is_typed_into_claude_codes_empty_prompt_and_at_no_question(pane, tmp_path, monkeypatch, action, line, how):
+    """2.4.2 typed neither into Claude Code at all, since it could not see whether a question was open. That refusal
+    merged into this rule without a conflict, and would have stood over it: the page said that they are typed."""
+    from collab import compaction
+    pane(*how.split())
+    monkeypatch.setattr(wake, "pane_identity", lambda target, runner=None: ("900", "0", "claude"))
+    wake.write_config(tmp_path, wake.WakeConfig(command=wake.recipe("tmux").command(
+        target="a", pid="900", running="claude", collab="/usr/bin/collab")))
+    code, said = compaction.apply(tmp_path, action)
+    if how:
+        assert code != 0 and "a question is open" in said and pane.held(0.4) == [] and pane.submitted(0) == []
+    else:
+        assert code == 0, said
+        assert pane.submitted() == [line]
+
+
+@needs_tmux
 def test_a_question_that_opens_behind_the_line_gets_no_enter(pane, monkeypatch):
     monkeypatch.setattr(wake, "SEEN_WITHIN", 0.6)
     pane("asks-later")
