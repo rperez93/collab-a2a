@@ -1,7 +1,8 @@
 """`collab goal`: read a goal, commit one from a ready request, cancel it, verify it.
 
     collab goal show [ID]                        the current goal, or the one named
-    collab goal set --intake ID [--to NAME]      commit the goal a READY request settled
+    collab goal set --intake ID [--to NAME]      commit the goal a READY request settled, or
+                                                 change the goal it already became
     collab goal cancel ID [--reason TEXT]
     collab goal verify ID --result verified|rejected [--note TEXT]
 
@@ -403,6 +404,16 @@ def _from_intake(hub, args: Any, names: dict[str, str]) -> dict[str, Any]:
     note = ""
     if args.to:
         extra["target"], note = _target(hub, args.to, names)
+    # A REQUEST THAT WAS CHANGED CHANGES ITS GOAL: the hub takes no second one from it, and
+    # this command used to ask for one and be refused, with no other that could revise it.
+    # A cancelled goal is over, and the request may set a new one.
+    was = hub.goal(intake["goal_id"]) if intake.get("goal_id") else {}
+    if was.get("state") == "verified":
+        raise _Said(f"{was['id']}, the goal that request became, is done and verified: it is not changed any more – what comes "
+                    "next is a new request (`collab intake new`)")
+    if was and was.get("state") != "cancelled":
+        # Naming nobody, it stays with whoever holds it.
+        return _op("goal.revise", {"goal_id": was["id"], **intake["brief"]}, expected_revision=was["revision"], **extra), note
     # THE BRIEF, UNCHANGED: every field the request settled, nothing added.
     op = _op("goal.set", dict(intake["brief"]), **extra)
     return op, note
@@ -549,6 +560,9 @@ def _said(op: dict[str, Any], done: dict[str, Any]) -> str:
         return (f"{goal}: given on, unchanged, as revision {done.get('revision', '?')} – its new "
                 "holder's daemon types it into their thread; `collab goal show "
                 f"{goal}` says when it arrived")
+    if op["kind"] == "goal.revise" and result == "committed" and "intake" in op:
+        return (f"{goal}: changed to what its request settled, as revision {done.get('revision', '?')} – whoever holds it "
+                f"is told in their thread; a report on an earlier revision no longer counts")
     if result == "dispute":
         return (f"{goal}: not applied – it would put back an earlier version without new "
                 f"evidence; kept aside as {done.get('proposal_id')}. Send it again with "

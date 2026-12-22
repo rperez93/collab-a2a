@@ -141,7 +141,7 @@ operations, so one can claim it. No event carries a request's words: the
 `text_withheld: true`, and the words are served only by `GET /intakes/{id}`, to
 the requester and to the handler once it has claimed – so a participant a
 request is addressed to reads nothing of it until it claims. A material change is a new revision of the
-same intake (`supersedes`); a reply to an older revision is refused, a question
+same intake (`supersedes`; `collab intake change`), and its handler is told once; a reply to an older revision is refused, a question
 answered twice keeps its first answer, and a cancelled request never revives.
 A goal set before intakes were required stays: it can still be reported,
 verified and cancelled, but revising it needs a ready intake, because a

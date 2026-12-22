@@ -163,7 +163,7 @@ class Refining(Paid):
         """What the agent need not be told any more: that it came, and what was answered."""
         kept = intake.known(self.profile).get(intake_id, {})
         revision = int((row or kept).get("revision") or 1)
-        keys = {f"new:{n}" for n in range(1, revision + 1)} | {
+        keys = {f"{word}:{n}" for n in range(1, revision + 1) for word in ("new", "changed")} | {
             f"a:{revision}:{q.get('question_id')}" for q in (row or {}).get("questions") or [] if q.get("answer")}
         intake.remember(self.profile, intake_id, notified=sorted(set(kept.get("notified") or []) | keys | set(more)), **fields)
 

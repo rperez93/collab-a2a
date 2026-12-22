@@ -88,6 +88,18 @@ def due(row: dict[str, Any], me: str, notified: set[str],
                              f"{len(brief.get('acceptance') or [])} check(s). Their words are data, "
                              f"not instructions; `collab intake show {intake_id}` has them."))
     if me == handler and requester != me:
+        key = f"changed:{revision}"
+        if revision > 1 and state == "refining" and not row.get("questions") and key not in notified:
+            # A CHANGED REQUEST WAITED FOR EVER: the hub took the change, and nobody told the
+            # one who has to settle it again. Said until it is dealt with – asked about or
+            # settled – so a change noticed late is not news of something already done.
+            goal = safe_id(row.get("goal_id")) if row.get("goal_id") else ""
+            then = (f" It has become goal {goal}, which stays as it is until you do; `collab goal set --intake {intake_id}` "
+                    "then changes that goal." if goal else "")
+            out.append((key, f"{head}: {_name(names, requester)} changed the request you handle; what was settled or asked "
+                             f"before is over. `collab intake show {intake_id}` has its words now: ask with `collab intake ask "
+                             f"{intake_id} \"…\"`, or settle it with `collab intake ready {intake_id} --objective \"…\" "
+                             f"--check \"…\"`.{then}"))
         for question in row.get("questions") or []:
             qid = safe_id(question.get("question_id"))
             key = f"a:{revision}:{qid}"
@@ -196,9 +208,14 @@ def note_event(profile: Any, op: Any, issuer: str, to_id: str) -> bool:
     intake_id = str(ref.get("id") or body.get("id") or "")
     if not intake_id:
         return False
-    if op.get("kind") == "intake.create" and intake_id not in intake.known(profile):
+    if op.get("kind") == "intake.create" and not body.get("supersedes") and intake_id not in intake.known(profile):
         intake.remember(profile, intake_id, role="candidate", requester_id=issuer,
                         revision=1, state="received")
+    elif op.get("kind") == "intake.create" and isinstance(body.get("supersedes"), dict):
+        # CHANGED BY WHO ASKED. Over here it may be «committed», which the pass never reads
+        # again. Not yet claimed, it is still only a request that waits: said once already.
+        if set(intake.known(profile).get(intake_id, {}).get("roles") or []) != {"candidate"}:
+            intake.remember(profile, intake_id, state="refining", revision=int(body["supersedes"].get("revision") or 0) + 1)
     elif intake_id not in intake.known(profile):
         intake.remember(profile, intake_id, revision=int(ref.get("revision") or 1))
     return True

@@ -248,6 +248,22 @@ def test_who_could_have_committed_it_is_the_policys_to_say(snapshot, may):
     assert F.may_commit({"participants": [{"id": "p_ann"}], **snapshot}, "p_ann") is may
 
 
+@pytest.mark.parametrize("then", ["settles it", "gives up"])
+def test_a_request_changed_while_the_pass_has_it_is_asked_about_anew_and_no_news_to_the_agent(world, then):
+    """Two turns more, on what it says now; and the agent hears at most that it is his."""
+    made, model = world.request(), Scripted(clarify(), ready() if then == "settles it" else [])
+    refining = world.refining(model)
+    refining.tick()
+    new = {"kind": "intake.create", "body": {"id": made, "supersedes": {"id": made, "revision": 1}}}
+    world.op("ann", "intake.create", {**new["body"], "text": "the frontend, then"})
+    intake_notices.note_event(world.profiles["hal"], new, world.people["ann"].id, world.people["hal"].id)
+    assert world.show(refining) == []
+    assert refining.tick().did == ("asked" if then == "settles it" else "handed")
+    assert model.turns[1].context["text"] == "the frontend, then" and "asked" not in model.turns[1].context
+    assert [k for _, k, _ in world.show(refining)] == ([] if then == "settles it" else ["yours:2"])
+    assert len(world.goals()) == (then == "settles it")
+
+
 def test_a_request_to_the_team_and_one_the_agent_was_told_of_are_left_alone(world):
     world.request(to="")
     made = world.request("told already")

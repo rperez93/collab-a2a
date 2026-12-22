@@ -53,6 +53,7 @@ collab intake ask IN_ID 'Staging or production data?' --recommend 'staging'   # 
 collab intake answer IN_ID Q_ID 'Staging'                  # ONLY the requester
 collab intake ready IN_ID --objective 'q3 report passes on staging data' --check 'tests/test_q3.py passes'
 collab goal set --intake IN_ID --to codex-1                # ONLY the handler: commits the goal, names who does it
+collab intake change IN_ID 'Q3 and Q4, please'             # ONLY the requester: say it anew, refined again
 collab goal show                                           # what is agreed, who holds it
 collab goal verify G_ID --result verified --note 'ran it'  # not by whoever reported it
 ```
@@ -64,7 +65,11 @@ collab goal verify G_ID --result verified --note 'ran it'  # not by whoever repo
   checks. Only the handler can mark it ready, and only the handler can commit
   it; the requester's own `collab goal set --intake` is refused. A settled
   brief cannot be readied again with different content – that needs a new
-  revision of the request.
+  revision of the request, which its requester makes with `collab intake change`.
+- «NAME changed the request you handle» on an intake line: what was asked and
+  settled before is over. Read it, ask or mark it ready again, and run `collab
+  goal set --intake IN_ID`: a goal it had already become is changed, and stays
+  with whoever holds it. Until you do, that goal stands as it was.
 - «… it is claimed for you» on such a line: a first pass (`orchestration_refine`) took the
   request and did not settle it. `collab intake show` has its words; go on with `ask` or `ready`.
 - A request addressed to you arrives as one line – «Collab intake in_…: NAME
@@ -87,7 +92,9 @@ collab goal verify G_ID --result verified --note 'ran it'  # not by whoever repo
     refused while somebody still holds it;
   - `collab goal show G_ID` has its objective, checks and revision at any
     time. A report against a revision that has moved is refused: show the
-    goal again and report on the new revision.
+    goal again and report on the new revision. «It replaces any earlier revision of
+    this goal you were given» on a goal's line means just that: go on from
+    what it says now.
 - To learn why a goal changed, what is blocked or who holds what, run
   `collab ask "<question>"` before asking a person. It reads the session's
   record only, calls no model, and changes nothing – not even what you have

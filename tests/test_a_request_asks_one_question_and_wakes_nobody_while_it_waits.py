@@ -73,6 +73,12 @@ class Team(World):
         for name in CLOCKED:
             monkeypatch.setattr(importlib.import_module(f"collab.{name}"), "time", self.clock)
         monkeypatch.setattr(d, "STATUS_HEARTBEAT", 0.02)
+        started = wake.Waker.__init__
+
+        def waker(self, *args, **kw):
+            started(self, *args, **{"now": self_clock, **kw})
+        self_clock = self.clock.time
+        monkeypatch.setattr(wake.Waker, "__init__", waker)
         write, look = d.Daemon.write_status, intake_notices.pass_once
 
         def beat(daemon):
@@ -132,8 +138,6 @@ class Team(World):
 
     def live_with(self, meanwhile, seconds=120):
         def ready(daemons):
-            for daemon in daemons.values():
-                daemon.waker.now = self.clock.time
             with HubClient(self.live["base"], "hal-token") as hub:
                 self.until(lambda: goal_cli._binding(hub, self.people["hal"].id), "hal's thread published")
             meanwhile(daemons)

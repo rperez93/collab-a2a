@@ -7,6 +7,7 @@
     collab intake ask ID "question" [--known T] [--recommend T]
     collab intake answer ID QUESTION_ID "text"
     collab intake ready ID --objective T --check T [--check T …]
+    collab intake change ID "text"
     collab intake cancel ID [--reason T]
 
 The parser lines live in cli.py; this is `run(args, profile)`. Everything
@@ -65,6 +66,16 @@ def run(args: Any, profile: Any) -> int:
             ok(f"{done['id']} is ready (revision {done['revision']})")
             print(dim(f"  commit it with `collab goal set --intake {done['id']} --to NAME`"
                       " – the goal holds exactly this objective and these checks"))
+            return 0
+        if action == "change":
+            done = intake.change(profile, args.id, args.text)
+            if done["result"] == "unchanged":
+                ok(f"{done['id']} already says that (revision {done['revision']}) – nothing was sent")
+                return 0
+            ok(f"{done['id']} changed: revision {done['revision']}, and what was asked or settled before is over")
+            who = "its handler is told, and settles it again" if done["handler_id"] else "nobody handles it yet"
+            print(dim(f"  {who}" + (f"; {_said(done['goal_id'])}, the goal it became, stays as it is until then"
+                                    if done["goal_id"] else "")))
             return 0
         if action == "cancel":
             done = intake.cancel(profile, args.id, getattr(args, "reason", "") or "")

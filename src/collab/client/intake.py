@@ -214,6 +214,46 @@ def create(profile: Any, text: str, *, to: str = "", supersedes: dict[str, Any] 
     return {"id": intake_id, "revision": revision, "result": outcome.get("result")}
 
 
+def change(profile: Any, intake_id: str, text: str) -> dict[str, Any]:
+    """The requester's own request, said anew: its next revision, refined again by the same handler.
+
+    THE SAME WORDS AGAIN CHANGE NOTHING. With no answer the first time, the command typed again
+    would otherwise make a third revision of a request that was changed once, and take back
+    whatever its handler had settled meanwhile."""
+    row = _current(profile, intake_id)
+    ref = {"id": row["id"], "revision": int(row["revision"])}
+    if row.get("requester_id") != getattr(profile, "participant_id", ""):
+        raise IntakeError("only who made a request changes it")
+    if row.get("state") == "cancelled":
+        raise IntakeError(f"{intake_id} is cancelled, and does not come back – make a new one with `collab intake new`")
+    if row.get("text") == text:
+        return {**ref, "result": "unchanged", "goal_id": row.get("goal_id") or ""}
+    if row.get("goal_id") and _verified(profile, row["goal_id"]):
+        # THE HUB TAKES THE CHANGE and then no goal from it: a verified goal is not revised, and
+        # a request that produced one sets no other. Its handler would settle it for nothing.
+        raise IntakeError(f"{row['goal_id']}, the goal it became, is done and verified – ask for what comes next with "
+                          "`collab intake new`")
+    outcome = _submitted(profile, build(profile, "intake.create", {"id": ref["id"], "text": text, "supersedes": ref}))
+    revision = int(outcome.get("revision") or ref["revision"] + 1)
+    # `asked` GOES: it is the digest of the words the request was made with, and those words
+    # typed again are no longer this request.
+    remember(profile, intake_id, role="requester", revision=revision, asked="",
+             state="refining" if row.get("handler_id") else "received")
+    return {**ref, "revision": revision, "result": outcome.get("result"), "goal_id": row.get("goal_id") or "",
+            "handler_id": row.get("handler_id") or ""}
+
+
+def _verified(profile: Any, goal_id: str) -> bool:
+    from ..routes import options
+    from .hub_client import HubClient, HubError
+    try:
+        with HubClient(profile.url, profile.token, session=getattr(profile, "session_id", ""),
+                       state_dir=getattr(profile, "dir", None), **options(profile)) as hub:
+            return hub.goal(goal_id).get("state") == "verified"
+    except HubError:
+        return False                                        # not known: the hub decides
+
+
 def claim(profile: Any, intake_id: str, revision: int | None = None) -> dict[str, Any]:
     if revision is None:
         from ..routes import options
@@ -231,7 +271,9 @@ def claim(profile: Any, intake_id: str, revision: int | None = None) -> dict[str
         revision = int(row.get("revision") or 1)
     op = build(profile, "intake.claim", {"intake": {"id": intake_id, "revision": revision}})
     outcome = _submitted(profile, op)
-    remember(profile, intake_id, role="handler", revision=revision, state="refining")
+    # Whoever takes it at this revision reads it as it is: no word that it changed.
+    remember(profile, intake_id, role="handler", revision=revision, state="refining", notified=sorted(
+        set(known(profile).get(intake_id, {}).get("notified") or []) | ({f"changed:{revision}"} if revision > 1 else set())))
     return {"id": intake_id, "revision": revision, "result": outcome.get("result")}
 
 
@@ -311,5 +353,5 @@ def listing(profile: Any) -> dict[str, Any]:
     return {"open": open_rows, "mine": known(profile)}
 
 
-__all__ = ["IntakeError", "MAX_KEPT", "answer", "ask", "build", "cancel", "claim", "create",
+__all__ = ["IntakeError", "MAX_KEPT", "answer", "ask", "build", "cancel", "change", "claim", "create",
            "known", "listing", "new_id", "ready", "remember", "show"]
