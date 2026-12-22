@@ -361,7 +361,7 @@ async def _on_its_own_thread(work: Callable[[], Any]) -> Any:
         with contextlib.suppress(RuntimeError):               # the loop has closed
             loop.call_soon_threadsafe(settle, answer, fault)
 
-    threading.Thread(target=run, daemon=True, name="goal-accounting").start()
+    threading.Thread(target=run, daemon=True, name="own-thread").start()
     return await done
 
 
@@ -3860,6 +3860,7 @@ class Daemon:
                     self._retry_goal_notes()
                     self._account_for_goals()
                     self._beat_review()
+                    self._beat_standby()
                     self._schedule_refresh("goal-prune", self._prune_goals,
                                            interval=self.PRUNE_GOALS_EVERY)
                     if time.monotonic() - self._outbox_at >= OUTBOX_EVERY:
@@ -4030,6 +4031,36 @@ class Daemon:
             await asyncio.to_thread(capabilities.publish, self.profile, force=force)
         except (HubError, OSError, ValueError) as exc:
             logger.warning("publishing capabilities failed (%s)", type(exc).__name__)
+
+    #: How often this machine's copy of the session is brought up to date, if it
+    #: is the session's standby (H6.2). `standby.keep_up` paces itself: this is
+    #: only how often it is asked.
+    STANDBY_EVERY = 60.0
+    _standby_fault: str = ""
+
+    def _beat_standby(self) -> None:
+        """Only where a key was ever offered from here. Asked by a `stat`, before
+        `standby` is imported: it brings the cryptography and the hub's side of a
+        copy with it, and nearly no daemon is a standby."""
+        if (Path(self.profile.dir) / "standby" / "key.json").exists():
+            self._schedule_refresh("standby", self._keep_up_standby, interval=self.STANDBY_EVERY)
+
+    async def _keep_up_standby(self) -> None:
+        """One round if one is due. ON ITS OWN THREAD: it may take ten minutes, a
+        stop does not wait for it, and one cut off anywhere leaves the copy that
+        was there, and what had arrived for the next round."""
+        from . import standby
+        fault = ""
+        try:
+            await _on_its_own_thread(functools.partial(standby.keep_up, self.profile))
+        except Exception as exc:                              # noqa: BLE001
+            fault = str(getattr(exc, "code", "") or type(exc).__name__)
+        if fault != self._standby_fault:                      # said when it changes, not each minute
+            self._standby_fault = fault
+            if fault:
+                logger.warning("this machine's copy of the session is not being kept up (%s)", fault)
+            else:
+                logger.info("this machine's copy of the session is being kept up again")
 
     #: The review loop (R3.1, `review_wiring`), or None before `run` has made it.
     #: Class-level for `__new__` tests.
