@@ -233,6 +233,10 @@ class Deliveries:
             # holder having said it never arrived.
             db.execute("CREATE TABLE IF NOT EXISTS typed (goal_id TEXT NOT NULL, revision INTEGER"
                        " NOT NULL, void INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (goal_id, revision))")
+            # THE LAST EVENT APPLIED TO EACH GOAL, by its hub seq (R8C-2). A
+            # release or a cancel acts on the goal as it is NOW, so one read
+            # again after what followed it undoes what followed it.
+            db.execute("CREATE TABLE IF NOT EXISTS applied (goal_id TEXT PRIMARY KEY, seq INTEGER NOT NULL)")
             # EVERY READ ASKS FOR A STATE, in the order the goals came. An index,
             # unlike a column, leaves the older builds' INSERTs as they are.
             db.execute("CREATE INDEX IF NOT EXISTS goals_by_state ON goals (state, seq)")
@@ -294,6 +298,22 @@ class Deliveries:
                 db.execute("INSERT OR REPLACE INTO goal_ops (goal_id, revision, op_id) VALUES (?,?,?)",
                            (goal_id, revision, str(op_id)))
             return state in ("pending", "unsupported", "refused")
+
+    def applied(self, goal_id: str) -> int:
+        """The hub seq of the last event applied to this goal here; 0 for none."""
+        with self._db() as db:
+            row = db.execute("SELECT seq FROM applied WHERE goal_id=?", (goal_id,)).fetchone()
+            return int(row["seq"]) if row else 0
+
+    def applied_to(self, goal_id: str, seq: int) -> None:
+        """`seq` has been applied to a goal this store knows of; never back."""
+        with self._db() as db:
+            db.execute("INSERT INTO applied (goal_id, seq) SELECT ?, ? WHERE"
+                       " EXISTS (SELECT 1 FROM goals WHERE goal_id=?)"
+                       " OR EXISTS (SELECT 1 FROM cancelled WHERE goal_id=?)"
+                       " OR EXISTS (SELECT 1 FROM let_go WHERE goal_id=?)"
+                       " ON CONFLICT(goal_id) DO UPDATE SET seq=MAX(seq, excluded.seq)",
+                       (goal_id, seq, goal_id, goal_id, goal_id))
 
     def let_go(self, goal_id: str, reason: str) -> None:
         """This agent no longer holds `goal_id`: what is pending here is not
@@ -577,6 +597,10 @@ class Deliveries:
             for table in ("goals", *({"goal_ops", "try_runs", "tries", "told", "typed"} & tables)):
                 db.executemany(f"DELETE FROM {table} WHERE goal_id=? AND revision=?",
                                [tuple(r) for r in rows])
+            db.execute("DELETE FROM applied WHERE NOT EXISTS (SELECT 1 FROM goals WHERE"
+                       " goal_id=applied.goal_id) AND NOT EXISTS (SELECT 1 FROM cancelled WHERE"
+                       " goal_id=applied.goal_id) AND NOT EXISTS (SELECT 1 FROM let_go WHERE"
+                       " goal_id=applied.goal_id)")
             for table in ("cancelled", "let_go"):
                 db.execute(f"DELETE FROM {table} WHERE at<? AND rowid IN (SELECT rowid FROM {table}"
                            f" WHERE at<? AND NOT EXISTS (SELECT 1 FROM goals WHERE"
@@ -794,9 +818,33 @@ def set_aside(root: Path | str) -> tuple[str, list[dict[str, Any]], bool]:
     return aside.name, held, readable
 
 
-def from_event(profile: Any, env: Any, outcome: Any = None) -> bool:
+def from_event(profile: Any, env: Any, outcome: Any = None) -> bool | str:
     """Record a goal from the feed if it is addressed to THIS agent's bound
-    handle, or a cancel of one. True when something new needs delivering."""
+    handle, or a cancel of one. True when something new needs delivering.
+
+    AN EVENT AT OR BEFORE THE LAST ONE APPLIED TO ITS GOAL CHANGES NOTHING
+    (R8C-2), whichever path it comes by. Marked as applied AFTER it has been: a
+    daemon that dies between the two applies the goal's latest event twice,
+    which is harmless, where the other order would lose it.
+    """
+    body = env.body if isinstance(getattr(env, "body", None), dict) else {}
+    op = body.get("op") if isinstance(body.get("op"), dict) else {}
+    result = outcome if isinstance(outcome, dict) else body.get("outcome")
+    named = (result or {}).get("goal_id") if isinstance(result, dict) else None
+    goal_id = str(named or (op.get("body") or {}).get("goal_id") or "")
+    seq = int(getattr(env, "seq", 0) or 0)
+    if not str(op.get("kind") or "").startswith("goal.") or not goal_id or not seq:
+        return _apply_event(profile, env, outcome)
+    box = Deliveries(profile.dir)
+    if box.path.exists() and box.applied(goal_id) >= seq:
+        return "replayed" if op.get("kind") in ("goal.set", "goal.revise") else False
+    noted = _apply_event(profile, env, outcome)
+    if box.path.exists():
+        box.applied_to(goal_id, seq)
+    return noted
+
+
+def _apply_event(profile: Any, env: Any, outcome: Any = None) -> bool | str:
     from . import thread_binding
     body = env.body if isinstance(getattr(env, "body", None), dict) else {}
     op = body.get("op") if isinstance(body.get("op"), dict) else {}

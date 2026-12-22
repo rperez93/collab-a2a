@@ -605,6 +605,14 @@ class Inbox:
             ).fetchall()
         return [Envelope.from_dict(json.loads(r["payload"])) for r in reversed(rows)]
 
+    def missed(self, seq: int) -> bool:
+        """Did the live feed pass over this event? Its cursor is beyond it and
+        it is not here. One that is still to come is not missed."""
+        with self._lock:
+            last = self._db.execute("SELECT value FROM meta WHERE key='last_seq'").fetchone()
+            return last is not None and int(last["value"]) > seq and self._db.execute(
+                "SELECT 1 FROM inbox WHERE seq=?", (seq,)).fetchone() is None
+
     def before(self, seq: int, limit: int = 200, *, exclude: tuple[str, ...] = (),
                only: str = "") -> list[Envelope]:
         """The ``limit`` events immediately before ``seq``, oldest first; of the

@@ -32,6 +32,7 @@ import contextlib
 import hashlib
 import json
 import logging
+import sqlite3
 import threading
 import time
 from pathlib import Path
@@ -459,6 +460,7 @@ def catch_up_from_feed(profile, hub) -> dict[str, int]:
     from ..protocol import Envelope
     from .hub_client import InvalidCursor
     counts = {"pages": 0, "operations": 0, "pruned": 0}
+    missed = _missed_live(profile)
     for _ in range(FEED_PAGES_PER_PASS):
         after = cursor(profile)
         try:
@@ -484,9 +486,19 @@ def catch_up_from_feed(profile, hub) -> dict[str, int]:
             if item.get("outcome") is None and env.seq is not None:
                 skip.add(env.seq)
                 counts["pruned"] += 1
-            elif isinstance(env.body, dict) and str((env.body.get("op") or {}).get("kind", "")).startswith("goal."):
+            elif isinstance(env.body, dict) and str((env.body.get("op") or {}).get("kind", "")).startswith("goal.") \
+                    and missed(env.seq):
                 # S2.5: a goal for this agent's bound thread, or its cancel —
                 # found here too, so one missed on the live feed is not lost.
+                #
+                # ONLY ONE THAT WAS MISSED (R8C-2). THE GOAL CURSOR decides what
+                # is new for goals (`Daemon._note_goal_once`), over the inbox;
+                # this pass has the station's cursor, which waits for requests
+                # of ours and lags by whole histories. Every goal event past it
+                # was applied again here, to the goal as it had become: an old
+                # release cancelled a goal given back since, a delivered one was
+                # typed again. What the inbox has is noted from there, in turn,
+                # once; what it has yet to receive, likewise.
                 with contextlib.suppress(Exception):
                     from .goal_delivery import (ack_stored, from_event, report_other_thread,
                                                 report_unsupported)
@@ -506,6 +518,30 @@ def catch_up_from_feed(profile, hub) -> dict[str, int]:
         if page["cursor"] <= after:
             break                       # the end of the committed log
     return counts
+
+
+def _missed_live(profile) -> Any:
+    """`missed(seq)`: is this an event the live feed passed over (`Inbox.missed`)?
+    With no inbox to ask, or one that will not say, none is: nothing shows that
+    it was, and the live feed brings whatever was not."""
+    from .inbox import Inbox
+    asked: dict[int, bool] = {}
+
+    def missed(seq: int | None) -> bool:
+        if seq is None:
+            return False
+        if seq not in asked:
+            try:
+                inbox = Inbox(Path(profile.dir), readonly=True)
+                try:
+                    asked[seq] = inbox.missed(seq)
+                finally:
+                    inbox.close()
+            except (sqlite3.Error, OSError, ValueError):
+                asked[seq] = False
+        return asked[seq]
+
+    return missed
 
 
 def _reset_cursor(profile) -> None:
