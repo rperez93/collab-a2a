@@ -60,6 +60,8 @@ class _Daemon:
     _settle_any_proposal = d.Daemon._settle_any_proposal
     _start_a_fresh_session = d.Daemon._start_a_fresh_session
     _say_in_the_room = d.Daemon._say_in_the_room
+    _tell_of_a_fresh_session = d.Daemon._tell_of_a_fresh_session
+    _fresh_notice = ""
 
     def __init__(self, profile, me, others, *, pane=True):
         self.profile = profile
@@ -95,6 +97,10 @@ class _Daemon:
 class _Waker:
     def __init__(self, into):
         self._into = into
+
+    def config(self):
+        from types import SimpleNamespace
+        return SimpleNamespace(enabled=False)
 
     def offer_reminder(self, text):
         self._into.append(text)
@@ -558,32 +564,71 @@ def test_an_agent_with_no_pane_is_told_what_to_do(profile, monkeypatch):
 
 
     assert agent.said == [
-        "the room agreed to start fresh, but this agent kept its session: collab could not type at it. It was told how to start again itself"]
+        "the room agreed to start fresh, but this agent kept its session: collab could not type at it. It is told how to start again itself"]
 
 
-@pytest.mark.parametrize("why, said", [("QUESTION_OPEN", "a question is open there"), ("DRAFT_THERE", "something is written in its prompt"),
-                                       ("NOT_FREE", "does not know what its pane shows")])
-def test_nobody_reads_that_it_started_where_nothing_was_typed_and_it_is_not_typed_later(swarm, monkeypatch, why, said):
-    """«starting a fresh session» went to the room before anything was tried (review R21d-1). AND NO SECOND TRY: a prompt is
-    freed by its person, who has just sent what they were writing, and `/clear` would take that with it."""
-    from collab import compaction, wake
-    refused, tries = [f"{getattr(wake, why)} in %3"], []
+@pytest.fixture
+def claude(profile, monkeypatch):
+    """bob in Claude Code, its prompt recognised and empty: every line that is tried goes in."""
+    from collab import wake
+    agent, typed = _Daemon(profile, "p_bob", ["p_alice", "p_carol"]), []
+    wake.write_config(agent.paths.root, wake.WakeConfig(command=[
+        "collab", "wake", "deliver", "--to", "tmux", "--target", "%3", "--expect-pid", "7", "--expect-command", "claude"]))
+    monkeypatch.setattr(wake, "pane_holds_an_agent", lambda *a, **kw: (True, "claude"))
+    monkeypatch.setattr(wake, "send_keys", lambda target, line, **kw: (typed.append(line), (0, "typed"))[1])
+    agent.waker = wake.Waker(agent.paths.root, "s")
+    agent.typed = typed
+    return agent
 
-    def apply(root, action, **_kw):
-        tries.append(action)
-        return (1, refused[0]) if refused else (0, "typed /clear into %3")
-    monkeypatch.setattr(compaction, "apply", apply)
-    for env in (_proposal(), _vote("p_carol"), _vote("p_bob")):
-        swarm._note_fresh_session(env)
-    _settle(swarm)
-    refused.clear()
-    for env in (_vote("p_carol"), _vote("p_bob"), _proposal()):
-        swarm._note_fresh_session(env)
-        for _ in range(5):
-            _settle(swarm)
-    [line] = swarm.said
-    assert tries == ["clear"] and said in line and "kept its session" in line and "%3" not in line
-    assert swarm.published == [] and len(swarm.reminded) == 1 and "given something to do since" in swarm.reminded[0]
+
+@pytest.mark.parametrize("alone", [False, True])
+def test_nothing_is_typed_into_claude_code_for_an_agreement_not_even_at_an_empty_prompt(claude, alone):
+    """bob agreed, his person gave him a job, carol agreed: `/clear` waited behind the running turn and took the job with
+    it, up to ten minutes after the word it was typed on (measured with the real CLI, 2026-12-22)."""
+    if alone:
+        claude.snapshot = {"participants": _people(bob=True)}
+        claude.hub_says = claude.snapshot["participants"]
+    for env in (_proposal(by="p_bob"),) if alone else (_proposal(), _vote("p_bob"), _vote("p_carol", seq=3)):
+        claude._note_fresh_session(env)
+    for _ in range(3):
+        _settle(claude)
+    assert claude.typed == [] and claude.published == []
+    [line] = claude.said
+    assert "starts fresh itself once it has finished what it is doing" in line and "started a fresh" not in line and "question" not in line
+    told = claude._fresh_notice
+    assert "given something to do since, finish that first" in told and "`collab new`" in told
+    path = claude.waker.write_prompt(None, told)
+    from collab import wake
+    assert wake._bare("the room agreed on a fresh session") in wake._ABOUT, "left in the prompt, it is known for a line of ours"
+    assert path.name == "fresh-session.txt" and path.read_text() == told, "not framed as the standing reminder"
+
+
+def test_the_word_goes_by_the_wake_until_it_has_arrived_and_by_a_monitor_where_one_follows(claude, monkeypatch):
+    """It was left for a monitor alone, and an agent that is reached through its pane was never told."""
+    from collab.client.daemon import Daemon
+    claude._waking, claude.lines, arrives = None, [], [False, True]
+
+    async def _wake(batch, text):
+        claude.lines.append(text)
+        if arrives.pop(0):
+            claude.waker.succeeded(batch)
+    claude._wake = _wake
+    for name in ("_maybe_task_pickup", "_deliver_fresh_notice"):
+        monkeypatch.setattr(_Daemon, name, getattr(Daemon, name), raising=False)
+    claude._tell_of_a_fresh_session("the room agreed")
+
+    async def beat():
+        claude.waker._set(attempted_at=0.0, failed_at=0.0)
+        await claude._maybe_task_pickup()
+        if claude._waking is not None:
+            await claude._waking
+            claude._waking = None
+    for _ in range(4):
+        asyncio.run(beat())
+    assert claude.lines == ["Collab fresh session: the room agreed"] * 2 and claude._fresh_notice == ""
+    monkeypatch.setattr(d, "watchers", lambda profile: [4242])
+    claude._tell_of_a_fresh_session("the room agreed")
+    assert claude._fresh_notice == "" and "the room agreed" in claude.waker.reminder_drop.read_text()
 
 
 def test_an_agent_with_the_switch_off_says_so_rather_than_going_quiet(swarm):

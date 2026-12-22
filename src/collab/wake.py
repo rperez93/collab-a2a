@@ -557,7 +557,7 @@ _PASTED = re.compile(r"\[Pastedtext#\d+(?:\+\d+lines)?\]")
 SHORT = 64
 
 #: What a wake's line says it is about (`cli.WAKE_ABOUT`), `_bare`.
-_ABOUT = frozenset({"messagesarrived", "yourstandingreminder", "aconversationworkerneedsinput", "aprivaterequestneedsyou",
+_ABOUT = frozenset({"messagesarrived", "theroomagreedonafreshsession", "yourstandingreminder", "aconversationworkerneedsinput", "aprivaterequestneedsyou",
                     "agoalarrivedforyou", "arequestofyourswasnotrun,ormaynothavebeen", "areviewerasksaboutworkofyours", "somethingaboutagoalofyoursneedsalook"})
 _POINTS = re.compile("collab: .+? \u2014 read (?P<folder>/.*)/[^/]+ at the next safe task boundary")
 
@@ -928,6 +928,9 @@ def write_config(root: Path, config: WakeConfig) -> Path:
         path.chmod(0o600)
     return path
 
+
+#: How the word begins that a room agreed to start fresh. No standing reminder, and not framed as one.
+FRESH_NOTICE = "Collab fresh session: "
 
 #: What the woken agent is told before it sees a single message.
 WAKE_PROMPT = """\
@@ -1777,7 +1780,7 @@ class Waker:
         """
         # Worker decisions use this delivery route, but are not periodic
         # instructions and must not claim that nobody needs an answer.
-        if batch is None and reminder.startswith("Collab worker: "):
+        if batch is None and reminder.startswith(("Collab worker: ", FRESH_NOTICE)):
             return reminder
         parts = []
         if batch is not None:
@@ -1854,6 +1857,7 @@ class Waker:
         self.ensure()
         path = (self.home / f"prompt-{batch.path.stem}.txt" if batch is not None
                 else self.home / ("worker-notice.txt" if reminder.startswith("Collab worker: ")
+                                  else "fresh-session.txt" if reminder.startswith(FRESH_NOTICE)
                                   else "reminder.txt"))
         # A TEMPORARY NAME NOBODY ELSE HOLDS. `path.with_suffix(".writing")`
         # was derived from the destination, which is unique for a batch and

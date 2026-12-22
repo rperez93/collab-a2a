@@ -4882,6 +4882,7 @@ def _wake_deliver(args: argparse.Namespace, wk) -> int:
         about = ("your standing reminder"
                  if os.environ.get("COLLAB_WAKE_KIND") == "reminder"
                  else "a conversation worker needs input" if os.environ.get("COLLAB_WAKE_KIND") == "worker"
+                 else "the room agreed on a fresh session" if os.environ.get("COLLAB_WAKE_KIND") == "fresh"
                  else "messages arrived")
         code, detail = wk.deliver_to_tmux(
             target, where, expect_pid=args.expect_pid or "",
