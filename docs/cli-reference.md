@@ -758,7 +758,8 @@ options:
 ## goal release
 
 ```text
-usage: collab goal release [-h] [--reason TEXT] [--json] [--session SESSION]
+usage: collab goal release [-h] [--reason TEXT] [--leave] [--json]
+                           [--session SESSION]
                            ID
 
 positional arguments:
@@ -767,6 +768,8 @@ positional arguments:
 options:
   -h, --help         show this help message and exit
   --reason TEXT
+  --leave            leave it for a person to give on: no daemon chooses who
+                     has it next
   --json             print the answer as JSON
   --session SESSION  act on this session id instead of the current one
 ```
