@@ -193,9 +193,18 @@ started: by `collab host --resume`, or by the daemon that revives it.
   and it ends by itself once the new host serves.
 - A `frozen` file with no hub running is a handoff that was never finished. The
   host holds the session again and members are told.
-- A disk put back from an old backup says `active`. The question to the
-  standby's address catches it, unless the backup is older than that address
-  too. Members who have met the new host refuse the old one in any case.
+- A disk put back from a backup made before the handoff says `active`. Its hub
+  asks the standby's address before it starts and goes on asking while it runs:
+  every 5 seconds or so while nobody answers there, and every 5 minutes while
+  the standby says it is still waiting. Once the new host proves that it holds the session,
+  the old hub takes no more writes, records that in its file and ends.
+
+**What a restored backup can still do:** until the new host answers it, two hosts
+take writes. If the new host never answers, or the backup is older than the
+standby's address, this does not end by itself. Members who have met the new host
+refuse the old one. A member who has not cannot tell them apart, and what they
+write there stays in the old host's file and never reaches the session. So do not
+start a restored host while the new one is off.
 
 ### How a member knows the host
 

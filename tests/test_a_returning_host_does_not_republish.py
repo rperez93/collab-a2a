@@ -125,6 +125,7 @@ def test_a_host_whose_session_moved_starts_nothing_and_becomes_a_member(machine,
         machine.store(*HANDED)
     p = machine.start()
     assert p.wait(timeout=20) == 0
+    assert machine.store()["state"] == "relinquished", "and the file says so from here on, whatever it said"
     now = machine.now()
     assert now.stopped["why"] == "handed_over" and not now.ready_pid and not machine.tunnelled
     profile = json.loads((machine.cfg.dir / "profile.json").read_text())
@@ -207,6 +208,59 @@ def test_a_relinquished_hub_ends_once_the_new_host_serves(machine, monkeypatch):
         assert not watch.is_alive()
     finally:
         watch.quit.set()
+        store.close()
+
+
+@pytest.mark.parametrize("backup", ["active", "frozen"])
+def test_a_restored_host_that_met_silence_goes_on_asking_and_then_lets_go_for_good(machine, backup):
+    """R9-10, with a real hub. It was asked about once, at its start; both hosts then acknowledged writes for
+    as long as they ran. And what it learnt is in the file: the next start does not depend on an answer."""
+    if backup == "frozen":
+        machine.store(("freeze", "handoff"))
+    new = machine.moves_to_a_new_host()
+    proves, new.key = new.key, None                     # it claims a term and proves nothing: as good as silent
+    p = machine.start()
+    say = lambda: httpx.post(f"{machine.now().local_url}/ext/collab/v1/messages", timeout=10,  # noqa: E731
+                             json={"text": "x", "room": "general"}, headers={
+        "Collab-Protocol-Major": "2", "Collab-Version": "2.5.0",
+        "Authorization": f"Bearer {machine.cfg.host_token}"}).status_code
+    assert p.poll() is None and say() == 200, "a host nobody contradicts goes on"
+    new.key = proves
+    began = time.monotonic()
+    assert p.wait(timeout=60) == 0
+    print(f"\nended {time.monotonic() - began:.0f} s after its successor could be heard")
+    held = machine.store()
+    assert (held["state"], held["term"], held["grant_target"]) == ("relinquished", 1, proves[1])
+    assert machine.now().stopped["why"] == "handed_over"
+    # The new one silent again, and somebody starts this one: it takes nothing more.
+    new.key = None
+    assert machine.start().poll() is None
+    assert say() == 503 and machine.ask("/snapshot").status_code == 200
+
+
+def test_how_often_a_host_asks_depends_on_what_it_heard(machine, monkeypatch):
+    """A standby that says it is waiting is asked twelve times an hour, and silence four times a minute."""
+    monkeypatch.setattr(host_role, "WATCH", 0.02)
+    monkeypatch.setattr(host_role, "UNSURE", 0.1)
+    monkeypatch.setattr(host_role, "WAITING", 30.0)
+    machine.had_a_standby_at(f"http://127.0.0.1:{free_port()}")
+    asked, heard = [], [False]
+    monkeypatch.setattr(host_role, "successor", lambda cfg, term: asked.append(time.monotonic()) or ("", 0))
+    monkeypatch.setattr(host_role, "still_waiting", lambda cfg: heard[0])
+    store = Store(machine.cfg.db_path)
+    watch = host_role.Watch(machine.cfg, store, lambda: pytest.fail("ended"))
+    watch.start()
+    try:
+        time.sleep(1.0)
+        assert 5 <= len(asked) <= 11
+        heard[0] = True
+        time.sleep(0.3)
+        since = len(asked)
+        time.sleep(0.7)
+        assert len(asked) == since
+    finally:
+        watch.quit.set()
+        watch.join(5)
         store.close()
 
 

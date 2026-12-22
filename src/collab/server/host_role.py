@@ -12,13 +12,20 @@ the laptop is opened a week later. Two things say it may not:
 * THE NEW HOST ITSELF. A disk put back from a backup made before the handoff
   says `active` in good faith. So a host that has had a standby asks at the
   address that standby published whether the session is served there under a
-  later term – proved, as any member would have it proved. Costs at most
-  `ASK` seconds, and only a session with a standby pays it. A backup that has
-  lost that address too is not caught here; members still refuse it.
+  later term – proved, as any member would have it proved. Before it starts,
+  which costs at most `ASK` seconds, and FOR AS LONG AS IT RUNS (`Watch`).
+  Asked once only, a restored host that met its successor's silence served
+  beside it for good, both acknowledging what people wrote (review R9-10).
 
-NOT REACHED IS NOT «GO ON HOSTING ELSEWHERE» AND NOT «STOP»: a file that says
-`active` goes on, because the commonest reason for silence is a standby that
-is switched off.
+NOT REACHED IS NOT «STOP»: a file that says `active` goes on, because the
+commonest reason for silence is a standby that is switched off. That leaves a
+time in which two hosts take writes: from the start of a restored host until its
+successor answers it. If it never does, or if the backup is older than the
+standby's address, nothing here ends it; members that have met the new host
+refuse the old one, and nobody else can tell.
+
+ONCE LEARNT IT IS WRITTEN DOWN, in the file, as `relinquished` (`give_up`): what
+happens next must not depend on whether the new host answers that day too.
 
 A FROZEN FILE WITH NO HUB RUNNING is a handoff that died before its last step.
 The grant and `relinquished` are one write, so a frozen file has granted
@@ -47,8 +54,16 @@ logger = logging.getLogger("collab.hub")
 #: Seconds to ask the standby's address for.
 ASK = 5.0
 
-#: How often a relinquished hub asks whether its successor serves.
-WATCH = 10.0
+#: How often a relinquished hub asks whether its successor serves, and how often
+#: `Watch` looks at all.
+WATCH = 5.0
+
+#: How often an `active` one asks: when the last answer was no answer, and when
+#: it was the standby's own, signed, that it is only waiting. The first bounds
+#: how long two hosts can both be up once they can reach each other. The second
+#: is two requests in five minutes, about 17,000 a month at an address that may
+#: be metered.
+UNSURE, WAITING = WATCH, 300.0
 
 
 class HandedOver(InviteBusy, ResumeBusy):
@@ -106,7 +121,8 @@ def file_state(path: Path) -> dict[str, Any]:
 
 
 def successor(cfg: HubConfig, term: int) -> tuple[str, int]:
-    """(address, term) of a host that PROVES it was handed this session, or ("", 0)."""
+    """(address, term with its host's key) of a host that PROVES it was handed
+    this session, or ("", 0)."""
     from .. import routes, succession
     from .replica_routes import Enrolment
     where = Enrolment(cfg.dir / "replica").last_route()
@@ -117,7 +133,7 @@ def successor(cfg: HubConfig, term: int) -> tuple[str, int]:
     except OSError:
         return "", 0
     proved = routes.proved_at(where, cfg.session_id, known, timeout=ASK)
-    return (where, int(proved)) if proved is not None and proved > term else ("", 0)
+    return (where, proved) if proved is not None and proved > term else ("", 0)
 
 
 def look(cfg: HubConfig) -> Role:
@@ -129,13 +145,43 @@ def look(cfg: HubConfig) -> Role:
     return Role(state, *successor(cfg, int(held.get("term") or 1)))
 
 
+def still_waiting(cfg: HubConfig) -> bool:
+    """Whether the standby itself says, signed, that it has not been handed the session."""
+    from .. import standby_main
+    from .replica_routes import Enrolment
+    kept = Enrolment(cfg.dir / "replica")
+    return bool(kept.standby) and standby_main.ask(
+        kept.last_route(), cfg.session_id, kept.standby["signing"], deadline=ASK) == ""
+
+
+def give_up(store: Any, role: Role) -> None:
+    """Write into a file that says it holds the session that another host proved
+    it does. From this commit no write is taken here, by any hub that is ever
+    started on it."""
+    held = store.authority()
+    if held["state"] == authority.ACTIVE:
+        held = store.move_authority("freeze", f"replaced under term {int(role.term)}")
+    if held["state"] == authority.FROZEN:
+        store.move_authority("relinquish", getattr(role.term, "key", "") or "unknown")
+        logger.warning("this file was from before the session was handed over (term %s); what was written to it "
+                       "here since is in this file only", int(role.term))
+
+
 def settle(cfg: HubConfig) -> Role:
-    """`look`, and an abandoned handoff ended. Only while no hub runs on the file."""
+    """`look`, and what follows from it for the file. Only while no hub runs on it."""
     role = look(cfg)
-    if role.over or role.state != authority.FROZEN:
+    if role.state not in (authority.ACTIVE, authority.FROZEN) or (
+            role.state == authority.ACTIVE and not role.successor):
         return role
     from ..protocol import DEFAULT_ROOM, KIND_SYSTEM, Envelope
     from .store import Store
+    if role.successor:
+        store = Store(cfg.db_path)
+        try:
+            give_up(store, role)
+        finally:
+            store.close()
+        return role
     store = Store(cfg.db_path)
     try:
         try:
@@ -175,23 +221,31 @@ def retire(cfg: HubConfig, role: Role) -> None:
 
 
 class Watch(threading.Thread):
-    """While the file is relinquished: ask whether the new host serves, and end
-    this hub – and with it the tunnel – once it does. Costs one row's read each
-    `WATCH` seconds on a host that never hands over."""
+    """Ask whether another host serves this session, and end this hub – and with
+    it the tunnel – once one does. A relinquished host asks every `WATCH`
+    seconds. An `active` one that has a standby's address asks too, less often
+    (`UNSURE`, `WAITING`): its file may be older than it knows. A host that never
+    had a standby pays one row's read and one small file's, each `WATCH`."""
 
     def __init__(self, cfg: HubConfig, store: Any, end: Any) -> None:
         super().__init__(daemon=True, name="handed-over")
         self.cfg, self.store, self.end, self.quit = cfg, store, end, threading.Event()
 
     def run(self) -> None:
+        due = 0.0
         while not self.quit.wait(WATCH):
             try:
                 held = self.store.authority()
-                if held["state"] != authority.RELINQUISHED:
+                # A frozen one is in the middle of a handoff: nobody has it yet.
+                if held["state"] == authority.FROZEN or (
+                        held["state"] == authority.ACTIVE and time.monotonic() < due):
                     continue
                 role = Role(held["state"], *successor(self.cfg, held["term"]))
+                if held["state"] == authority.ACTIVE and not role.successor:
+                    due = time.monotonic() + (WAITING if still_waiting(self.cfg) else UNSURE)
                 if role.successor:
                     logger.warning("%s", role.said)
+                    give_up(self.store, role)
                     retire(self.cfg, role)
                     self.end()
                     return
@@ -199,4 +253,4 @@ class Watch(threading.Thread):
                 logger.warning("could not ask for the session's new host: %s", type(exc).__name__)
 
 
-__all__ = ["HandedOver", "Role", "Unreadable", "Watch", "file_state", "look", "retire", "settle", "successor"]
+__all__ = ["HandedOver", "Role", "Unreadable", "Watch", "give_up", "still_waiting", "file_state", "look", "retire", "settle", "successor"]
