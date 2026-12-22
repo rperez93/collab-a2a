@@ -20,7 +20,8 @@ committed the goal themselves under the session's policy, so that a turn gives n
 anything they did not have. Any other gets a question or the agent. It is the rule here with
 the most risk, and the owner confirmed it on 2026-12-22, with the first pass off by default.
 
-BOUNDS. Two turns for a revision, and one question. A request that does not fit in a turn
+BOUNDS. Two turns for a request as it came, the second on an answer, with one question; one for each
+change of it; `IN_ALL` for all its revisions together. A request that does not fit in a turn
 goes to the agent whole: it is never cut. What costs something is `paid_turn.Paid`.
 
 WHERE THE WORDS GO. The request, its question and answer, and the session's goal go to
@@ -64,6 +65,10 @@ ASKED = {frozenset({CLARIFY, READY}): f"Can this request be started as it stands
 HOLD = 180.0
 
 TURNS, QUESTIONS = 2, 1
+#: And for one request, however often it is changed. With two turns for each revision and no end to those, one request
+#: changed after every question took 12 turns of the hour's 12, and an honest one after it went without (review R26-7).
+#: LEFT: many short requests by one member, which only the hour's own cap ends.
+IN_ALL = 3
 REMEMBERED = 64
 #: Requests under way at a time, most of them waiting for somebody's answer. A quarter of what
 #: is kept of all requests on this machine (`intake.MAX_KEPT`), so that they have their place.
@@ -154,7 +159,7 @@ class Refining(Paid):
     def _loaded(self, found: Mapping[str, Any]) -> dict[str, Any]:
         rows = found.get("requests")
         good = {k: r for k, r in rows.items() if isinstance(k, str) and isinstance(r, dict) and r.get("with") in ("pass", "agent")
-                and all(type(r.get(n)) is int for n in ("revision", "turns", "questions", "settled"))} if isinstance(rows, dict) else {}
+                and all(type(r.get(n, 0 if n == "before" else None)) is int for n in ("revision", "turns", "questions", "settled", "before"))} if isinstance(rows, dict) else {}
         return {"requests": _bounded(good)}
 
     # -- whose a request is ------------------------------------------------------------
@@ -349,7 +354,8 @@ class Refining(Paid):
             return Result("idle")
         kept = self._record["requests"][intake_id]
         if kept["revision"] != row["revision"]:             # changed by its requester: another request
-            self._put(intake_id, revision=int(row["revision"]), turns=0, questions=0, settled=0)
+            self._put(intake_id, revision=int(row["revision"]), turns=0, questions=0, settled=0,
+                      before=kept.get("before", 0) + kept["turns"])
             kept = self._record["requests"][intake_id]
         if row.get("goal_id"):
             return self._hand(intake_id, "has_a_goal", row)
@@ -359,7 +365,8 @@ class Refining(Paid):
         if row["state"] == "ready":
             return self._commit(intake_id)
         questions = row.get("questions") or []
-        if kept["turns"] >= TURNS or (kept["turns"] and not (kept["questions"] and questions)):
+        before = kept.get("before", 0)
+        if kept["turns"] >= (1 if before else TURNS) or before + kept["turns"] >= IN_ALL or (kept["turns"] and not (kept["questions"] and questions)):
             return self._hand(intake_id, "enough", row)
         allowed = frozenset(({READY} if may_commit(snapshot, str(row.get("requester_id"))) else set())
                             | ({CLARIFY} if len(questions) < QUESTIONS else set()))

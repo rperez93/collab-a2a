@@ -276,6 +276,41 @@ def test_a_request_changed_while_the_pass_has_it_is_asked_about_anew_and_no_news
     assert len(world.goals()) == (then == "settles it")
 
 
+def test_one_request_changed_again_and_again_does_not_take_the_hour(world):
+    """Two turns for each revision, and as many revisions as one likes: one requester took 12 turns of 12, and the next
+    member's honest request had none (review R26-7)."""
+    world.policy(turns=12)
+    made, model = world.request(), Scripted(*[clarify() for _ in range(12)])
+    refining, told = world.refining(model), []
+    for revision in range(1, 9):
+        for _ in range(3):
+            refining.tick()
+            told += [k.partition(":")[0] for _, k, _ in world.show(refining)]
+        new = {"kind": "intake.create", "body": {"id": made, "supersedes": {"id": made, "revision": revision}}}
+        world.op("ann", "intake.create", {**new["body"], "text": f"no, number {revision}"})
+        intake_notices.note_event(world.profiles["hal"], new, world.people["ann"].id, world.people["hal"].id)
+    assert len(model.turns) == F.IN_ALL == 3 and refining._record["requests"][made]["with"] == "agent"
+    assert told[0] == "yours" and set(told[1:]) == {"changed"}, "the agent has it, and its later changes"
+    model.steps = [ready()]
+    world.request("an honest one", who="bob")
+    assert refining.tick() == PT.Result("asked", "goal.set") and len(world.goals()) == 1
+
+
+def test_the_answer_to_a_question_about_a_changed_request_goes_to_the_agent(world):
+    """One turn for a change: the question may be asked, and its answer is the agent's to read."""
+    made, model = world.request(), Scripted(clarify(), clarify(), ready())
+    refining = world.refining(model)
+    refining.tick()
+    new = {"kind": "intake.create", "body": {"id": made, "supersedes": {"id": made, "revision": 1}}}
+    world.op("ann", "intake.create", {**new["body"], "text": "the frontend, then"})
+    intake_notices.note_event(world.profiles["hal"], new, world.people["ann"].id, world.people["hal"].id)
+    assert refining.tick() == PT.Result("asked", "intake.clarify")
+    asked = world.row(made)["questions"][-1]["question_id"]
+    world.op("ann", "intake.respond", {"intake": {"id": made, "revision": 2}, "question_id": asked, "answer": "all of it"})
+    world.show(refining)
+    assert refining.tick() == PT.Result("handed", "enough") and len(model.turns) == 2 and world.goals() == []
+
+
 def test_a_request_to_the_team_and_one_the_agent_was_told_of_are_left_alone(world):
     world.request(to="")
     made = world.request("told already")

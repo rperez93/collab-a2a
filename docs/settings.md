@@ -235,9 +235,11 @@ set that goal.
 
 One reasoning turn reads the request and may do one of two things: ask its requester **one**
 question, or settle it as an objective and its checks. Collab then commits the goal, unchanged,
-for your own agent, which reads in the goal's line who asked for it and that a model wrote the brief. The model names nobody, launches nothing and changes nothing else; an answer
-that does more is thrown away. A request takes two turns at the most, the second after an
-answer. **Whatever is not settled goes to your agent**, with one line that says so.
+for your own agent, which reads in the goal's line who asked for it and that a model wrote the
+brief. The model names nobody, launches nothing and changes nothing else; an answer that does more
+is thrown away. A request takes two turns at the most, the second after an answer; each time its
+requester changes it, one more, and three in all. **Whatever is not settled goes to your agent**,
+with one line that says so.
 
 **What goes where.** The request's text, its question and answer, and the session's goal go to
 **your own provider**, the one your coding agent uses. None of it is kept: `worker.log` has
