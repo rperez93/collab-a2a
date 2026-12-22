@@ -539,6 +539,28 @@ def test_a_policy_changed_after_the_last_look_and_before_the_goal_leaves_no_goal
     assert refining.tick().did == "idle" and world.goals() == []
 
 
+def test_a_requester_removed_after_the_last_look_leaves_no_goal_and_a_line_that_can_be_followed(world, monkeypatch, capsys):
+    from collab import goal_cli
+    made, submit = world.request(), F.Refining._submit
+
+    def then(self, kind, *a, **kw):
+        if kind == "goal.set":
+            world.store.revoke(world.people["ann"].id)
+        return submit(self, kind, *a, **kw)
+    monkeypatch.setattr(F.Refining, "_submit", then)
+    refining = world.refining(Scripted())
+    assert refining.tick() == PT.Result("handed", "requester_gone") and world.goals() == []
+    with HubClient(world.live["base"], "hal-token") as hub:
+        here = {p["id"]: p["name"] for p in hub.bounded_snapshot()["participants"]}
+        [(_, key, line)] = [x for x in intake_notices.pass_once(world.profiles["hal"], hub, here) if x[0] == made]
+    assert key == "yours:1" and "has left the session" in line and "collab goal set" not in line, line
+    # An agent that tries all the same reads what happened, and what can be done.
+    assert goal_cli.run(SimpleNamespace(goal_action="set", intake=made, to=None, json=False), world.profiles["hal"]) == 1
+    said = capsys.readouterr()
+    said = " ".join((said.out + said.err).split())
+    assert "requester_gone" in said and "has been removed from the session" in said and "collab intake show ID" in said
+
+
 def test_a_request_changed_between_its_brief_and_its_goal_is_begun_anew(world, monkeypatch):
     """It has no brief then, and that came out of the tick as a TypeError."""
     made, commit, once = world.request(), F.Refining._commit, []

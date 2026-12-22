@@ -446,7 +446,8 @@ class Refining(Paid):
         EVERYTHING IS READ AGAIN, for this is what runs: whether its requester could still set it –
         the hub has nothing to object to an operation that is the handler's own – and whether the
         brief is the one settled here, and not one its agent settled, perhaps for somebody else.
-        LEFT: a requester removed between this and the hub's commit, which the hub does not see."""
+        What changes after this the hub refuses in its own commit: another policy, by its number, a
+        request changed or cancelled, and a requester who was removed."""
         from ..goal_cli import _binding
         from .hub_client import HubError
         try:
@@ -469,8 +470,9 @@ class Refining(Paid):
         try:
             self._submit("goal.set", dict(row["brief"]), target=target, intake={"id": intake_id, "revision": row["revision"]},
                          **({"policy_revision": policy} if type(policy) is int else {}))
-        except intake.IntakeError:
-            return self._hand(intake_id, "not_committed", row)
+        except intake.IntakeError as exc:
+            # ITS REQUESTER WAS REMOVED after the look above: nobody's to settle now, and said so.
+            return self._hand(intake_id, "requester_gone" if "requester_gone" in str(exc) else "not_committed", row)
         self._over(intake_id, row, state="committed")
         return Result("asked", "goal.set")
 

@@ -312,6 +312,9 @@ NEXT = {
                    "change to it starts as a new revision of the request",
     "intake_not_ready": "the request is not settled yet – its handler marks it with "
                         "`collab intake ready ID --objective … --check …`",
+    "requester_gone": "no goal comes from it any more. The request is kept, its words with it: "
+                      "`collab intake show ID` has them for whoever here asks again with "
+                      "`collab intake new`, and `collab intake cancel ID` closes this one",
     "target_needs_participant": "a goal is held by a participant – name one with `--to NAME`",
 }
 

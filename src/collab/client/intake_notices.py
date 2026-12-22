@@ -131,8 +131,13 @@ def handed_over(row: dict[str, Any], me: str, local: dict[str, Any], names: dict
     if local.get("handed") != revision or row.get("handler_id") != me or row.get("state") not in ("refining", "ready"):
         return None
     intake_id = safe_id(row.get("id"))
+    # THE ROSTER as this daemon has it; with none read yet nobody is called gone.
+    here = not names or row.get("requester_id") in names
     then = (f"It is settled and has no goal yet: `collab goal set --intake {intake_id} --to NAME` makes one."
-            if row["state"] == "ready" else f"Ask with `collab intake ask {intake_id} \"…\"`, or settle it with "
+            if row["state"] == "ready" and here else
+            f"Whoever asked has left the session, so no goal comes from it: if the work is still wanted, somebody here asks "
+            f"again with `collab intake new`; `collab intake cancel {intake_id}` closes this one."
+            if not here else f"Ask with `collab intake ask {intake_id} \"…\"`, or settle it with "
             f"`collab intake ready {intake_id} --objective \"…\" --check \"…\"`.")
     return (f"yours:{revision}", f"Collab intake {intake_id} (revision {revision}): {_name(names, row.get('requester_id'))} "
                                  f"asks you to handle a request, and it is claimed for you. `collab intake show {intake_id}` "
