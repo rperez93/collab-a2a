@@ -269,6 +269,21 @@ def test_a_figure_that_is_not_given_whole_is_left_out(stubs, agent, given, wante
     assert reasoner.run(_turn()).usage == wanted
 
 
+def test_half_a_character_is_neither_sent_nor_taken(stubs):
+    """A lone surrogate is a string to Python and to the contract's text check, and no UTF-8: in
+    an objective it was raised out of `run`, and in a reason it was taken (R10C-8)."""
+    reasoner = stubs.on("codex")
+    stubs.plays(said=SAID)
+    found = reasoner.run(_turn(objective="a\ud800b"))
+    assert (found.status, found.sent) == (R.MALFORMED, False) and stubs.seen is None, found
+    question = {**ASK, "question": "why\ud800?"}
+    for said in ({"reason": "\ud800", "actions": []},
+                 {"reason": "x", "actions": [{"kind": "followup.sent", "body": json.dumps(question)}]}):
+        stubs.plays(said=said)
+        found = reasoner.run(_turn())
+        assert (found.status, found.sent, found.actions) == (R.MALFORMED, True, ()), found
+
+
 def test_a_turn_that_cannot_be_asked_is_not_sent(stubs):
     reasoner = stubs.on("claude")
     stubs.plays(said=SAID)

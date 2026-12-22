@@ -69,6 +69,11 @@ def test_the_objective_is_cut_and_cleaned():
     assert made([case(goal={**GOAL, "objective": ["x"]})]).turn.context["findings"][0]["goal"]["objective"] == ""
 
 
+def test_an_objective_with_half_a_character_costs_nobody_a_turn():
+    said = made([case(goal={**GOAL, "objective": "move\ud800 it"})]).turn.context["findings"][0]["goal"]["objective"]
+    assert said == "move\ufffd it" and prompt(made([case(goal={**GOAL, "objective": "a\ud800"})]).turn).encode()
+
+
 def test_a_handoff_may_be_proposed_only_where_there_is_a_task_and_somebody_for_it():
     assert made([case()]).turn.allowed == {T.FOLLOWUP, T.HANDOFF} == set(FIELDS)
     for less in ({"tasks": ()}, {"candidates": ()}):

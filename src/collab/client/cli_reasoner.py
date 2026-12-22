@@ -139,6 +139,8 @@ def answer(turn: Turn, said: object) -> Outcome:
         message = {"v": REASONER_VERSION, "type": "result", "request_id": turn.request_id, "actions": actions}
         if said["reason"] != "":
             message["reason"] = said["reason"]
+        # A string that is no UTF-8 passes every check of a text, and breaks whoever writes it down.
+        json.dumps(message, ensure_ascii=False).encode()
         return _classify(validate_reasoner_message(message), turn) or Outcome(MALFORMED)
     except (ValueError, Invalid, RecursionError) as exc:
         return Outcome(MALFORMED, detail=str(exc)[:200])
@@ -232,9 +234,10 @@ class CliReasoner:
             return not_sent(MALFORMED, f"no fields are written down for {', '.join(sorted(unknown))}")
         try:
             text = prompt(turn)
+            size = len(text.encode())                       # strict: half a character is a ValueError, here
         except (Invalid, TypeError, ValueError) as exc:
             return not_sent(MALFORMED, str(exc)[:200])
-        if len(text.encode("utf-8", "replace")) > MAX_REASONER_LINE:
+        if size > MAX_REASONER_LINE:
             return not_sent(OVERSIZED, f"the turn is over {MAX_REASONER_LINE} bytes; it was not sent")
         agent, why = self.cli()
         if not agent:

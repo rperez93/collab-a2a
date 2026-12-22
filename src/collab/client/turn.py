@@ -97,6 +97,11 @@ def worth_a_turn(finding: Finding, do: str) -> bool:
     return do == HUMAN and finding.subject_kind == "goal" and not finding.about.private
 
 
+def _whole(text: str) -> str:
+    """With a mark for each half of a character, which the hub takes in a text and nobody can send."""
+    return "".join("\ufffd" if "\ud800" <= ch <= "\udfff" else ch for ch in text)
+
+
 def _said(case: Case) -> dict[str, Any]:
     goal, found = case.goal, case.finding
     report = goal.get("report") if isinstance(goal.get("report"), Mapping) else {}
@@ -105,7 +110,7 @@ def _said(case: Case) -> dict[str, Any]:
     words = goal.get("objective")
     return {"goal": {"id": found.subject, "revision": goal.get("revision"), "state": goal.get("state"),
                      "stage": goal.get("stage") or "", "holder": goal.get("holder") or "",
-                     "objective": scrub(words)[:OBJECTIVE_MAX] if isinstance(words, str) else ""},
+                     "objective": _whole(scrub(words)[:OBJECTIVE_MAX]) if isinstance(words, str) else ""},
             "condition": found.condition, "evidence_revision": found.evidence_revision, "why": case.why,
             "evidence": evidence[-EVIDENCE_MAX:], "candidates": list(case.candidates[:CANDIDATES_MAX]),
             # NO REVISION OF A TASK. Its is the time it last changed, a number with a fraction,
