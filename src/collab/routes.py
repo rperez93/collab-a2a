@@ -15,6 +15,7 @@ import os
 import re
 import ssl
 import stat
+import time
 from urllib.parse import parse_qs, urlsplit, urlunsplit
 
 from .atomic import discard, scratch
@@ -150,9 +151,19 @@ def load(profile):
         normalized["secure_local_url"] = secure_local(data.get("secure_local_url"))
         pem = data.get("local_certificate")
         normalized["local_certificate"] = pem if isinstance(pem, str) and len(pem) <= 8192 else ""
+        normalized.update(_standby(data))
         return normalized if normalized["original_user_url"] else {}
     except (OSError, ValueError, RecursionError, AttributeError, TypeError):
         return {}
+
+
+def _standby(metadata):
+    """Where the hub said the session would go in a handoff, and until when that
+    holds; {} for neither. Absent from the hub's answer, it is forgotten."""
+    where, until = url(metadata.get("standby_url")), metadata.get("standby_until")
+    if not where or type(until) is not int or not 0 < until < 2 ** 40:
+        return {}
+    return {"standby_url": where, "standby_until": until}
 
 
 def remember(profile, metadata, *, original_url=None, expected=None):
@@ -168,6 +179,7 @@ def remember(profile, metadata, *, original_url=None, expected=None):
     saved = {"session_id": profile.session_id, "original_user_url": original}
     for name in ("local_url", "secure_local_url", "public_url"):
         saved[name] = url(metadata.get(name))
+    saved.update(_standby(metadata))
     pem = metadata.get("local_certificate", "")
     try:
         tls_context(pem)
@@ -400,4 +412,32 @@ async def select(profile):
         timeout = remaining / (len(viable) - index)
         if await healthy(candidate, profile.session_id, timeout=timeout):
             return candidate
-    return ""
+    return await _successor(profile, state)
+
+
+async def _successor(profile, state):
+    """The standby's address, if the session is served there NOW; else "".
+
+    THE LAST RESORT, and never on being reachable alone (H6.4). A standby that
+    has not taken the session over answers 503. One that says it has must prove
+    a term the host known here handed on (`collab.succession`), and the token
+    leaves only after that. A profile with no host's key kept has nothing to
+    check it by, and needs a fresh link."""
+    import httpx
+    from .client import host_term
+    from .compatibility import check_host
+    from .peers import is_loopback
+    where, known = state.get("standby_url", ""), host_term.known(getattr(profile, "dir", None))
+    if (not where or state["standby_until"] <= time.time() or not known
+            or not (where.startswith("https://") or is_loopback(where))):
+        return ""
+    try:
+        async with httpx.AsyncClient(timeout=PUBLIC_DEADLINE, verify=shared_trust(), limits=httpx.Limits(
+                max_connections=2, max_keepalive_connections=1)) as client:
+            proved = await asyncio.wait_for(check_host(
+                client, where, profile.session_id, known, token=profile.token or ""), PUBLIC_DEADLINE)
+    except (httpx.HTTPError, asyncio.TimeoutError, OSError, RuntimeError, ValueError):
+        return ""
+    # ABOVE 1, not above the one known: a command may have kept the new term
+    # before the daemon that asks here has been served at the new address.
+    return where if proved is not None and proved > 1 else ""

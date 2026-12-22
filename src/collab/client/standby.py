@@ -531,8 +531,11 @@ def keep_up(profile: Any, *, seconds: float = 600.0,
         if age < max(LEAST_GAP, copy.path.stat().st_size / DISK_RATE):
             return None
     found = _status(profile, seconds).get("standby")
-    if (not isinstance(found, dict) or found.get("participant") != profile.participant_id
-            or found.get("state") in ("excluded", "removed")):
+    if not isinstance(found, dict) or found.get("participant") != profile.participant_id:
+        from .. import standby_main
+        standby_main.stop(directory)            # no longer the standby: no address to hold open
+        return None
+    if found.get("state") in ("excluded", "removed"):
         return None
     if age is not None and found.get("behind") == 0 and age < REFRESH:
         return None

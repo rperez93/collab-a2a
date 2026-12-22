@@ -336,10 +336,15 @@ def create_app(
     stable_local_url = public_url if local_url is None else local_url
     secure = {"url": "", "certificate": ""}
 
-    def routes() -> dict[str, str]:
-        return {"session_id": session_id, "local_url": stable_local_url,
-                "secure_local_url": secure["url"], "public_url": live_url(),
-                "local_certificate": secure["certificate"]}
+    def routes() -> dict[str, Any]:
+        said: dict[str, Any] = {
+            "session_id": session_id, "local_url": stable_local_url,
+            "secure_local_url": secure["url"], "public_url": live_url(),
+            "local_certificate": secure["certificate"]}
+        # Where the session would go in a handoff (H6.4), while that is known.
+        if standby := app.state.replica_enrolment.route(time.time()):
+            said.update(standby_url=standby["url"], standby_until=standby["until"])
+        return said
 
     if len(stable_local_url) > 2048 or len(public_url) > 2048:
         raise ValueError("session route exceeds 2048 characters")
@@ -403,6 +408,7 @@ def create_app(
     install_policy_routes(app, hub, store, session_id, _require)
     # A standby's copy (H6.2), enrolled by the same gesture.
     from .replica_routes import install as install_replica_routes
+    app.state.public_url = live_url
     install_replica_routes(app, hub, store, session_id, _require)
     from .approval_alarms import install as install_approval_alarms
     app.state.approval_alarm_wake = install_approval_alarms(app, hub, app.state.approvals)

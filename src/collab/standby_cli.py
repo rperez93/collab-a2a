@@ -4,6 +4,7 @@
     collab standby offer           this machine would keep one (a member, not the host)
     collab standby approve NAME    the host's human lets NAME's machine keep it
     collab standby sync            the standby: bring the copy up to date now
+    collab standby serve …         the standby: keep the address it would take the session over at
     collab standby remove          the host or the standby: end it
 
 WHAT IT IS NOT. A copy cannot become the session yet, so nothing here says
@@ -41,6 +42,10 @@ NEXT = {
     "human_required": "ask the host's human to run `collab standby approve NAME` on their machine",
     "standby_exists": "`collab standby status` says who; `collab standby remove` ends that one first",
     "no_offer": "its owner runs `collab standby offer` on that machine; an offer lasts a day",
+    "bad_route": "give an https:// address that leads to this machine, or a reserved domain with `--domain`",
+    "route_not_reached": "check that the address leads to this machine's port, then run it again",
+    "bad_signature": "run `collab standby remove`, then offer this machine again",
+    "not_serving": "`collab standby serve --domain D`, or `--url URL`, starts it",
     "no_standby": "`collab standby status` says who it is; the host or that member can end it",
     "not_the_standby": "offer this machine with `collab standby offer`; the host's human approves it",
     "private_rooms_not_replicated": "the host's human would have to let private rooms be copied "
@@ -89,11 +94,19 @@ def add_parser(sub: Any, add_session_flag: Any, func: Any) -> None:
                                                " in the approval window")
     approve.add_argument("name", metavar="NAME", help="the member whose machine it is")
     sync = s_sub.add_parser("sync", help="the standby: bring its copy up to date now")
+    serve = s_sub.add_parser("serve", help="the standby: keep open the address the session would move to,"
+                                           " and have members told of it")
+    where = serve.add_mutually_exclusive_group(required=True)
+    where.add_argument("--domain", metavar="D", help="a reserved ngrok domain of this machine's account")
+    where.add_argument("--url", metavar="URL", help="an https:// address you already lead to this port")
+    where.add_argument("--stop", action="store_true", help="stop serving it")
+    serve.add_argument("--port", type=int, default=0, metavar="N", help="the local port (default: a free one)")
+    serve.add_argument("--bind", default="127.0.0.1", metavar="HOST", help="the local address to listen on")
     remove = s_sub.add_parser("remove", help="the host or the standby: end it; what was copied stays"
                                              " where it is")
-    for p in (status, offer, approve, sync, remove):
+    for p in (status, offer, approve, sync, serve, remove):
         p.add_argument("--json", action="store_true", help="print the answer as JSON")
-    for p in (s, status, offer, approve, sync, remove):
+    for p in (s, status, offer, approve, sync, serve, remove):
         add_session_flag(p)
     s.set_defaults(func=func)
 
@@ -118,6 +131,8 @@ def run(args: Any, profile: Any) -> int:
                 done = _sync(profile)
             elif action == "status":
                 done = _status(hub, profile)
+            elif action == "serve":
+                done = _serve(hub, args, profile)
             elif action == "approve":
                 done = _approve(hub, args.name, profile, say)
             else:
@@ -183,9 +198,50 @@ def _offer(hub: Any, profile: Any) -> dict[str, Any]:
 
 def _remove(hub: Any, profile: Any) -> dict[str, Any]:
     done = hub.standby("remove")
+    if done.get("participant") == profile.participant_id:
+        from . import standby_main
+        standby_main.stop(_directory(profile))
     path = _directory(profile) / "replica.db"
     return {**done, "name": _names(hub).get(done.get("participant") or "", done.get("participant")),
             "copy": str(path) if done.get("participant") == profile.participant_id and path.exists() else None}
+
+
+#: How long `serve` waits to hear that the host reached the address: a tunnel
+#: takes a few seconds to come up and the host asks for at most five.
+SERVE_WAIT = 45.0
+
+
+def _serve(hub: Any, args: Any, profile: Any) -> dict[str, Any]:
+    from . import routes, standby_main
+    from .server.tunnel import free_port
+    from .succession import write_private
+    directory = _directory(profile)
+    if args.stop:
+        if not standby_main.running(directory):
+            raise _Said("not_serving", "this machine serves no standby address")
+        if not standby_main.stop(directory):
+            raise _Said("not_stopped", "the process did not stop in 10 s; run it again")
+        return {"state": "stopped"}
+    found = hub.standby().get("standby")
+    if not found or found.get("participant") != profile.participant_id:
+        raise _Said("not_the_standby", "this machine is not the session's standby; nothing was started")
+    if args.url and not routes.url(args.url):
+        raise _Said("bad_route", f"{args.url!r} is not an address with nothing after its path")
+    if not standby_main.stop(directory):
+        raise _Said("not_stopped", "the process that served the address before did not stop in 10 s; run it again")
+    write_private(directory / standby_main.CHOSEN, {
+        "domain": args.domain or "", "url": routes.url(args.url) if args.url else "",
+        "bind": args.bind, "port": args.port or free_port()})
+    (directory / standby_main.RUNNING).unlink(missing_ok=True)
+    standby_main.spawn(profile)
+    until, said = time.monotonic() + SERVE_WAIT, {}
+    while time.monotonic() < until and said.get("state") not in ("published", "not published", "no tunnel", "failed"):
+        time.sleep(0.1)
+        said = standby_main.last_said(directory)
+    if said.get("state") != "published":
+        raise _Said("route_not_reached", f"the address is not published: {said.get('why') or 'no answer yet'}"
+                    + ("; it goes on trying" if standby_main.running(directory) else ""))
+    return {"state": "published", "url": said["url"], "until": said["until"]}
 
 
 def _status(hub: Any, profile: Any) -> dict[str, Any]:
@@ -315,6 +371,12 @@ def _print(action: str, done: dict[str, Any], ok: Any, dim: Any) -> None:
         also("it receives the copy when it runs `collab standby sync`, which shows this host's key there: "
              f"{done['host_fingerprint']}")
         also(NOT_YET)
+    elif action == "serve":
+        if done["state"] == "stopped":
+            ok("stopped; members look for the session there no longer than until the route ends")
+        else:
+            ok(f"the host reached this machine at {done['url']}; members have been told of it")
+            also("it holds for a day and renews itself while this machine runs; it lets nobody in by itself")
     elif action == "remove":
         ok(f"{done['name']}'s machine is no longer the standby and is sent nothing more")
         also(f"the copy is still here: {done['copy']} – delete it yourself if it should go"
@@ -338,6 +400,8 @@ def _print_status(done: dict[str, Any], ok: Any, also: Any) -> None:
     if found:
         ok(f"{found['name']}'s machine keeps a copy: {found['state']}"
            + (f" – {found['why']}" if found.get("why") else ""))
+        if route := found.get("route"):
+            also(f"members would look for the session at {route['url']} (until {when(route['until'])})")
         if found.get("copied_at"):
             also(f"last copied {when(found['copied_at'])}")
         also(NOT_YET)

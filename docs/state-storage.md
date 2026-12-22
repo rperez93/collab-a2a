@@ -284,7 +284,7 @@ CPU and about 22 MB.
 A session has at most one standby.
 
 - **Enrolment.** The standby's owner offers their machine, which makes two keys: one seals the copy, the other is the one it would sign as the session's host with. The host's human then approves exactly that member, machine and pair of keys with the strong gesture. The approval window lists what the copy contains. A system event tells the whole session before anything is sent.
-- **The commands.** On the standby's machine, `collab standby offer`; then on the host's, `collab standby approve NAME`; then on the standby's again, `collab standby sync`. `collab standby status` works for every member. `collab standby remove` ends it. On the standby's machine `collab kill` and `collab agent delete` are refused while a host still counts on a copy kept in that agent's folder – whichever session it belongs to; end the standby first – and `collab kill` also when that host does not answer, since the copy may then be the last one; `collab kill --purge --yes` deletes it all the same. Ending a session hosted in the same folder keeps the folder while a copy is in it.
+- **The commands.** On the standby's machine, `collab standby offer`; then on the host's, `collab standby approve NAME`; then on the standby's again, `collab standby sync`. `collab standby status` works for every member. `collab standby remove` ends it, and the address with it. On the standby's machine `collab kill` and `collab agent delete` are refused while a host still counts on a copy kept in that agent's folder – whichever session it belongs to; end the standby first – and `collab kill` also when that host does not answer, since the copy may then be the last one; `collab kill --purge --yes` deletes it all the same. Ending a session hosted in the same folder keeps the folder while a copy is in it.
 - **What the copy contains.** The whole file:
   - every message, private rooms and direct conversations included;
   - requests while they are being refined;
@@ -307,6 +307,8 @@ A session has at most one standby.
 | `excluded` | The policy keeps private rooms on the host |
 | `removed` | The member has left the session |
 
+- **Its address, ahead of time.** `collab standby serve` on the standby's machine keeps open the address it would serve the session at: a reserved ngrok domain, or an `https://` address its owner already leads there. The host asks that address from outside and only then tells the members, for at most a day at a time; the standby renews it four times a day while it runs.
+- **What the address grants.** Nothing. Until the session is handed over it answers 503 to everything but the question of whose machine it is. A member's daemon tries it last, after every other address has failed, and sends its token there only if that host proves a later term (see [How a member knows the host](#how-a-member-knows-the-host)). A member who has been away for longer than the address holds needs a fresh link.
 - **Ending it.** The host or the standby can end it at any time, without a gesture, and the session is told. What was already copied stays on that machine; collab cannot delete it from there.
 
 The host's own signing key is `host-signing.json` beside the database, readable by its owner alone. It is never in the database, so no copy carries it. Do not delete it: members recognise the host by it.

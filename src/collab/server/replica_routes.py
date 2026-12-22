@@ -13,6 +13,11 @@ everybody. One standby a session.
    the copy can read every private room in it.
 3. THE SESSION IS TOLD, in a system event, BEFORE the first block can leave –
    the enrolment is written after the event – and again when it ends.
+   The standby may then publish the ADDRESS it would serve the session at
+   (`POST /replica/route`, H6.4). The host asks it from outside and tells
+   members of it, with an end date, in the routes of their snapshot. Reaching
+   it grants nothing: a member goes there last, and believes only a host that
+   proves a later term (`collab.succession`).
 4. The standby fetches (`GET /replica/manifest`, `/blocks`, `/file`). Every one
    asks again whether it is still the standby, still a member, and whether the
    session's policy still allows it.
@@ -47,7 +52,7 @@ from fastapi.responses import Response
 
 from ..protocol import DEFAULT_ROOM, EXT_PREFIX, KIND_SYSTEM, Envelope
 from ..succession import host_key as signing_key
-from ..succession import key_bytes, sign, write_private
+from ..succession import key_bytes, sign, signed_by, write_private
 from .operations import Refused, read_body
 from .permissions import Actor, allowed
 from .policy_routes import _token
@@ -74,6 +79,13 @@ IN_FLIGHT = 2
 #: Seconds without the peer taking anything, and for one whole answer. 4 MiB in
 #: two minutes is 280 kbit/s: a link slower than that keeps no copy.
 STALLED, SENDING = 20.0, 120.0
+
+#: Routes a standby may publish in a minute; each makes the host ask an address.
+ROUTES_PER_MINUTE = 6
+
+#: How far ahead a route may be dated: `standby_main.HOLDS`, and clocks that
+#: disagree by five minutes.
+ROUTE_HOLDS = 24 * 3600.0 + 300
 
 #: What the approver is told the copy contains. Said here once, shown in the
 #: approval window and on the page (docs/proxy-hosting.md).
@@ -105,7 +117,7 @@ class Enrolment:
             # UNREADABLE IS NOBODY: no block leaves on the word of a file that
             # cannot be read. The host enrols again.
             pass
-        return {"host": None, "standby": None, "offers": {}, "held": None}
+        return {"host": None, "standby": None, "offers": {}, "held": None, "route": None}
 
     def _save(self) -> None:
         # SYNCED: one that came back empty after a power cut says that nobody is
@@ -128,6 +140,19 @@ class Enrolment:
     def held(self) -> dict[str, Any] | None:
         return self._doc["held"]
 
+    def route(self, now: float) -> dict[str, Any] | None:
+        """Where members may look for the standby, while that holds."""
+        found = self._doc.get("route")
+        return found if self._doc["standby"] and found and found["until"] > now else None
+
+    def publish(self, participant: str, url: str, until: float) -> bool:
+        with self._lock:
+            if not self._doc["standby"] or self._doc["standby"]["participant"] != participant:
+                return False            # removed while its address was being asked
+            self._doc["route"] = {"url": url, "until": until}
+            self._save()
+            return True
+
     def offers(self, now: float) -> dict[str, dict[str, Any]]:
         with self._lock:
             return {pid: o for pid, o in self._doc["offers"].items() if o["at"] > now - OFFER_SECONDS}
@@ -147,12 +172,13 @@ class Enrolment:
             self._doc["standby"] = {"participant": participant, "public": offer["public"],
                                     "signing": offer["signing"], "machine": offer["machine"], "at": now}
             self._doc["offers"].pop(participant, None)
-            self._doc["held"] = None
+            self._doc["held"] = self._doc["route"] = None
             self._save()
 
     def end(self) -> dict[str, Any] | None:
         with self._lock:
             was, self._doc["standby"], self._doc["held"] = self._doc["standby"], None, None
+            self._doc["route"] = None
             self._save()
             return was
 
@@ -249,6 +275,7 @@ def install(app, hub, store, session_id: str, require) -> None:
     app.state.replica_enrolment = enrolment
     snapshots = RateLimiter(limit=SNAPSHOTS_PER_MINUTE, window=60)
     fetches = RateLimiter(limit=FETCHES_PER_MINUTE, window=60)
+    routed = RateLimiter(limit=ROUTES_PER_MINUTE, window=60)
     #: The snapshot being handed over. One: a new round's replaces it.
     current: dict[str, Snapshot | None] = {"snapshot": None}
     changing = asyncio.Lock()
@@ -376,6 +403,37 @@ def install(app, hub, store, session_id: str, require) -> None:
             await asyncio.to_thread(enrolment.enrol, person.id, found, time.time())
         return {"state": "enrolled", "participant": person.id}
 
+    @app.post(f"{EXT_PREFIX}/replica/route", tags=["collab"])
+    async def route(request: Request) -> dict[str, Any]:
+        """The standby's address, told to members once it has been asked."""
+        from .. import routes, standby_main
+        from ..peers import is_loopback
+        user = require(request)
+        raw = await read_body(request, limit=8192)
+        found = enrolment.standby
+        if found is None or found["participant"] != user.id:
+            raise Refused(403, "not_the_standby", "only the session's enrolled standby publishes its address")
+        limited(routed, user)
+        raw = raw if isinstance(raw, dict) else {}
+        address, until, now = routes.url(raw.get("url")), raw.get("until"), time.time()
+        # A member's token goes to whatever this leads to, once that has proved
+        # itself: over TLS, or not at all. Plain loopback only for a session
+        # that is itself on loopback.
+        if not address or not (address.startswith("https://") or (
+                is_loopback(address) and is_loopback(app.state.public_url()))):
+            raise Refused(400, "bad_route", "a standby's address is an https:// one, with no query")
+        if type(until) is not int or not now < until <= now + ROUTE_HOLDS:
+            raise Refused(400, "bad_route", "a route holds until a time within the next day")
+        if not signed_by(found["signing"], "route", {"session": session_id, "url": address, "until": until},
+                         raw.get("signature")):
+            raise Refused(403, "bad_signature", "the route is not signed with the key the host approved")
+        why = await asyncio.to_thread(standby_main.ask, address, session_id, found["signing"])
+        if why:
+            raise Refused(409, "route_not_reached", f"asked from the host, {why}; members were not told of it")
+        if not await asyncio.to_thread(enrolment.publish, user.id, address, until):
+            raise Refused(403, "not_the_standby", "this machine is no longer the session's standby")
+        return {"state": "published", "until": until}
+
     @app.post(f"{EXT_PREFIX}/replica/remove", tags=["collab"])
     async def remove(request: Request) -> dict[str, Any]:
         user = require(request)
@@ -418,7 +476,8 @@ def install(app, hub, store, session_id: str, require) -> None:
                     ("behind", f"{behind} events since its copy") if behind else ("ready", ""))
                 out["standby"] = {"participant": found["participant"], "enrolled_at": found["at"],
                                   "state": state, "why": why, "behind": behind,
-                                  "copied_at": held["at"] if held else None}
+                                  "copied_at": held["at"] if held else None,
+                                  "route": enrolment.route(now)}
                 if found["participant"] == user.id:
                     public, signing = enrolment.host_key()[1], signing_key(directory)[1]
                     out["host_key"], out["host_signing_key"] = public, signing

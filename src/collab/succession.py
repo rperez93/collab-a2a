@@ -119,6 +119,12 @@ def signed_by(public: Any, what: str, doc: dict[str, Any], signature: Any) -> bo
         return False
 
 
+def nonce_in(query: bytes) -> str:
+    """The nonce of a raw query string, or ""."""
+    found = re.search(rb"(?:^|&)nonce=([0-9a-f]{32})(?:&|$)", query[:4096])
+    return found.group(1).decode() if found else ""
+
+
 # --- what the host answers --------------------------------------------------------
 
 def who(token_hash: str) -> str:
@@ -256,4 +262,4 @@ def _host_key(path: Path) -> tuple[str, str]:
 
 
 __all__ = ["FILE", "MAX_LINKS", "Question", "Term", "answer", "encode", "follow", "host_key", "key_bytes",
-           "new_signing_key", "sign", "signed_by", "who", "write_private"]
+           "new_signing_key", "nonce_in", "sign", "signed_by", "who", "write_private"]
