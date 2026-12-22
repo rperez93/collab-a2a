@@ -329,18 +329,6 @@ def stop_orphans(home: Path | str, keep: str | None = None) -> list[str]:
     return stopped
 
 
-def _typing_is_withheld(daemon: Any, share: float) -> bool:
-    """Is what is now due one of the lines that are not typed into this program? Logged once, and kept for the
-    status: it is due at every beat from here on."""
-    from .. import compaction
-
-    why = compaction.withheld(daemon.paths.root)
-    if why and not getattr(daemon, "_withheld", ""):
-        logger.info("context at %.0f%% of the window; %s", share, why)
-    daemon._withheld = why
-    return bool(why)
-
-
 class Daemon:
     def __init__(self, profile: SessionProfile, *, bridge_port: int = 0) -> None:
         self.profile = profile
@@ -473,9 +461,6 @@ class Daemon:
 
     # --- status ---------------------------------------------------------------
 
-    #: Why the daemon types no compaction or fresh session into this agent, once one was due.
-    _withheld: str = ""
-
     def write_status(self) -> None:
         """The status line reads only this file — never the network."""
         people = self.snapshot.get("participants", [])
@@ -553,8 +538,6 @@ class Daemon:
             # «shorter» and «gone» are not the same news.
             "context_compacted_at": self._acted_at["compact"] or None,
             "context_new_at": self._acted_at["new"] or None,
-            # Why neither is typed though its percent was reached (`compaction.withheld`).
-            "context_withheld": self._withheld or None,
             "participant_refresh": {"fetched_at": self.snapshot.get("fetched_at"),
                                     "error": getattr(self, "_snapshot_error", "")},
             "heartbeat": time.time(),
@@ -1410,8 +1393,6 @@ class Daemon:
             return
         from .. import compaction
 
-        if _typing_is_withheld(self, share):
-            return
         code, detail = await asyncio.to_thread(
             compaction.apply, self.paths.root, "compact")
         diagnostics.log("context_compact", outcome="typed" if code == 0 else "refused",
@@ -1658,15 +1639,6 @@ class Daemon:
             return
         from .. import compaction
 
-        if why := compaction.withheld(self.paths.root):
-            # SAID BEFORE ANYTHING ELSE IS, since nothing is going to start.
-            logger.info("%s; %s", how, why)
-            await self._say_in_the_room(f"{how}, but collab does not type that into this agent's"
-                                        " prompt, so its person has to")
-            self.waker.offer_reminder(
-                f"{how}, and collab does not type the command for it into"
-                " your prompt. Ask your person to type it, once your work is at a boundary.")
-            return
         await self._publish_activity(act.sanitise({"state": act.IDLE}))
         await self._say_in_the_room(f"starting a fresh session: {how}")
         code, detail = await asyncio.to_thread(
@@ -1749,13 +1721,6 @@ class Daemon:
             # under the lower threshold is under the higher one too.
             for key in self._under_since:
                 self._under_since[key] = self._under_since[key] or now
-            # AND WHAT THE STATUS SAYS OF IT ENDS where no line is reached any more, or no pane is typed into: it went
-            # on saying that nothing was typed after the wake was off, and after the context had been cleared.
-            from .. import compaction
-            from ..config import compact_at, compact_enabled, new_at, new_enabled
-            lines = [at for on, at in ((compact_enabled(), compact_at()), (new_enabled(), new_at())) if on and at]
-            if share < min(lines, default=101) or not compaction.withheld(self.paths.root):
-                self._withheld = ""
             return
         if (now - self._tried_at[act_name]) < COMPACT_RETRY:
             # A failed attempt must not become a `tmux display-message` every
@@ -1768,8 +1733,6 @@ class Daemon:
             return
         from .. import compaction
 
-        if _typing_is_withheld(self, share):
-            return
         typed = "compact" if act_name == "compact" else "clear"
         self._tried_at[act_name] = now
         code, detail = await asyncio.to_thread(
