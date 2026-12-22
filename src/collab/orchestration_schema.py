@@ -890,11 +890,21 @@ def validate_action(action: Any) -> dict[str, Any]:
     spec = KINDS.get(action["kind"]) if type(action["kind"]) is str else None
     if spec is None:
         raise Invalid("unknown_kind", str(action["kind"])[:40])
-    body = {name: value for name, value in action.items() if name not in _ACTION_ENVELOPE}
+    # `intake` IS ENVELOPE FOR EVERY KIND BUT THE INTAKE'S OWN. An action that
+    # comes of a request names it beside its body; `intake.clarify` and
+    # `intake.ready` ARE about the request and carry it IN their body. It was
+    # taken out for all of them, so those two failed «missing_field:
+    # action.intake» whatever a reasoner wrote: the contract had the reason
+    # `intake.refine` and no answer to it could be valid (found on the first
+    # code that tried, 2026-12-22 – as the task revision was by the first paid
+    # turn). A test goes over every kind, so that the next body field named
+    # like an envelope field is caught when it is added.
+    own = {"intake"} if action["kind"].startswith("intake.") else set()
+    body = {name: value for name, value in action.items() if name not in _ACTION_ENVELOPE - own}
     clean: dict[str, Any] = {"action_id": ident(action["action_id"], "action_id"),
                              "kind": action["kind"], "body": spec.body(body, "action")}
     for name, check in (("target", TARGET), ("expected_revision", REVISION), ("intake", INTAKE)):
-        if name in action:
+        if name in action and name not in own:
             clean[name] = check(action[name], name)
     return clean
 

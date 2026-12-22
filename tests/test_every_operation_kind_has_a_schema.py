@@ -510,3 +510,58 @@ def test_the_rule_is_stable_over_three_hundred_thousand_strings():
         except schema.Invalid:
             refused += 1
     assert (unstable, refused) == (0, 0)
+
+
+_REQUEST = {"id": "in_1", "revision": 1}
+
+
+def test_a_reasoner_can_answer_about_a_request_with_the_request_in_its_action():
+    """`intake` was taken out of every proposed action as envelope, and the two
+    actions that ARE about a request carry it in their body: both failed
+    «missing_field: action.intake» whatever was written, so the contract named a
+    reason, `intake.refine`, that no answer could satisfy. Found by the first
+    code that tried to use it."""
+    asked = schema.validate_action({"action_id": "a_1", "kind": "intake.clarify", "intake": _REQUEST,
+                                    "question_id": "q_1", "question": "which branch?"})
+    assert asked["body"]["intake"] == _REQUEST and "intake" not in {k for k in asked if k != "body"}
+    for kind in ("intake.clarify", "intake.ready"):
+        with pytest.raises(schema.Invalid) as refused:
+            schema.validate_action({"action_id": "a_1", "kind": kind})
+        assert refused.value.code == "missing_field" and "intake" in refused.value.detail, \
+            "still required: an action about a request must say which"
+
+
+@pytest.mark.parametrize("kind", sorted(schema.KINDS))
+def test_the_request_an_action_comes_of_is_envelope_for_every_kind_but_the_intakes_own(kind):
+    """Over EVERY kind, so that the next one whose body needs a field named
+    like an envelope field is caught when it is added, not by whoever first
+    calls it. For a kind that is not the intake's, `intake` beside the body
+    never enters the body (it would be an unknown field there, or a silent
+    second meaning); for the intake's own it is never called missing."""
+    action = {"action_id": "a_1", "kind": kind, "intake": _REQUEST}
+    try:
+        clean = schema.validate_action(action)
+    except schema.Invalid as refused:
+        said = (refused.code, refused.detail)
+        if kind.startswith("intake."):
+            assert not (refused.code == "missing_field" and refused.detail.endswith("intake")), said
+        else:
+            assert "intake" not in refused.detail, said        # refused for its OWN missing fields only
+        return
+    if kind.startswith("intake."):
+        assert clean["body"]["intake"] == _REQUEST and "intake" not in clean
+    else:
+        assert clean["intake"] == _REQUEST and "intake" not in clean["body"]
+
+
+def test_an_action_about_a_request_takes_no_target_and_no_revision_it_has_no_field_for():
+    """The exception is `intake` and nothing else: a target or an expected
+    revision beside an intake action stays envelope, checked as such, and does
+    not reach the body as a field of the request's operation."""
+    clean = schema.validate_action({"action_id": "a_1", "kind": "intake.clarify", "intake": _REQUEST,
+                                    "question_id": "q_1", "question": "which branch?",
+                                    "expected_revision": 3})
+    assert clean["expected_revision"] == 3 and "expected_revision" not in clean["body"]
+    with pytest.raises(schema.Invalid):
+        schema.validate_action({"action_id": "a_1", "kind": "intake.clarify", "intake": _REQUEST,
+                                "question_id": "q_1", "question": "which branch?", "command": "rm -rf /"})
