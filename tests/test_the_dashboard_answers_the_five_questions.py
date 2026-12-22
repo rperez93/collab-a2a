@@ -452,10 +452,12 @@ def test_an_idle_dashboard_with_eight_participants_stays_inside_the_plans_budget
     """By execution: 120×40, eight participants, nothing happening, for ten seconds.
 
     Plan 4.13 targets: at most 1.0% of a core idle and 45 MiB resident.
-    Measured here (WSL2, 2026-12-17, demo model, its one-second refresh
-    stubbed): 8 clock ticks in 20 s (0.4% of a core) and 27.8 MiB – before
-    frame caching the same harness took 18 ticks (0.9%). The bounds below
-    are the plan's.
+    Measured here (WSL2, 2026-12-21, demo model, its one-second refresh
+    stubbed), five runs: 3 to 5 clock ticks in 10 s (0.3-0.5% of a core) and
+    34.6-39.1 MiB, four of the five within 34.6-34.8. It was 27.8 MiB on
+    2026-12-17, before the viewer read anything from a hub by itself. Before
+    frame caching the same harness took 0.9% of a core. The bounds below are
+    the plan's.
     """
     harness = tmp_path / "dash.py"
     harness.write_text(

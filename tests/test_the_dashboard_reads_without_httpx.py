@@ -167,7 +167,7 @@ def _peer(first: bytes, again: bytes, *, every: float = 0.05, tls=None):
 @pytest.mark.parametrize("where", DRIPS)
 def test_one_clock_covers_every_byte_of_the_answer(where):
     """Deadline 0.6 s against a peer that would go on for 20: measured 0.60 s in every place,
-    0.00-0.01 s of CPU. Before, only «a body» was cut in time."""
+    0.005-0.016 s of CPU over three runs. Before, only «a body» was cut in time."""
     url, fate, server = _peer(*DRIPS[where])
     before, began = time.thread_time(), time.monotonic()
     try:
