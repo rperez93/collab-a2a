@@ -131,7 +131,15 @@ def ask(hub: Any, *, skill: str, repo: str = "", machine: str = "", cost_pct: fl
     need = Need(key=f"{skill}\0{repo}", cost_pct=cost_pct, skill=skill, repo_name=repo, machine=machine)
     choice = scheduler.choose(need, candidates(roster, capabilities, skills, goals), Policy(reserve_pct=reserve_pct),
                               time.time() if now is None else now)
-    return choice, {pid: _text(row.get("name")) or pid for pid, row in _by_id(roster).items()}, notes
+    people = _by_id(roster)
+    names = {pid: _text(row.get("name")) or pid for pid, row in people.items()}
+    # SAID TO WHOEVER CHOOSES (S2.6): an agent that came in from a member's machine
+    # is no somebody else to that member, nor to whoever asked for it.
+    from ..parties import said
+    from ..terminal_text import display_line
+    notes += [display_line(f"{names[pid]} was {mark}")[:200] for pid, row in people.items()
+              if (mark := said(row.get("launched"), names))]
+    return choice, names, notes
 
 
 def _facts(row: Row, now: float) -> str:

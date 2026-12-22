@@ -36,14 +36,21 @@ def party(launched: Mapping[str, Mapping[str, Any]], who: str) -> str:
     return _up(launched, who)[-1]
 
 
+def standing(launched: Mapping[str, Mapping[str, Any]], who: str) -> tuple[str, tuple[str, ...]]:
+    """(its party, everybody it or one above it was asked for by): what `apart` needs, for a reader that has
+    each member's own row and not the whole record – where one of a chain has left, the chain is broken."""
+    chain = _up(launched, who)
+    return chain[-1], tuple(sorted({by for one in chain if isinstance(by := (launched.get(one) or {}).get("by"), str) and by}))
+
+
+def apart(checker: str, checkers: tuple[str, tuple[str, ...]], of: str, ofs: tuple[str, tuple[str, ...]]) -> bool:
+    """`independent`, from two standings."""
+    return checker != of and of not in checkers[1] and checkers[0] != ofs[0]
+
+
 def independent(launched: Mapping[str, Mapping[str, Any]], checker: str, of: str) -> bool:
     """May `checker` check what `of` did, as somebody else?"""
-    if checker == of:
-        return False
-    chain = _up(launched, checker)
-    if of in ((launched.get(one) or {}).get("by") for one in chain):
-        return False
-    return chain[-1] != party(launched, of)
+    return apart(checker, standing(launched, checker), of, standing(launched, of))
 
 
 def brought_by(launched: Mapping[str, Mapping[str, Any]], who: str) -> list[str]:
@@ -51,4 +58,13 @@ def brought_by(launched: Mapping[str, Mapping[str, Any]], who: str) -> list[str]
     return sorted(one for one in launched if who in _up(launched, one)[1:])
 
 
-__all__ = ["brought_by", "independent", "party"]
+def said(mark: Any, names: Mapping[str, str]) -> str:
+    """How a roster row's mark reads to a person who decides about that member; "" for one with none."""
+    if not isinstance(mark, Mapping) or not isinstance(on := mark.get("on"), str):
+        return ""
+    by = mark.get("by")
+    whose = f"brought in from {names[on]}'s machine" if on in names else "brought in from the machine of somebody who has left"
+    return whose if by == on or not isinstance(by, str) else f"{whose}, asked for by {names.get(by) or 'somebody who has left'}"
+
+
+__all__ = ["apart", "brought_by", "independent", "party", "said", "standing"]

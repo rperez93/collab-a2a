@@ -214,10 +214,19 @@ class Entry:
 
 
 def brought(store) -> dict[str, dict[str, Any]]:
-    """Who was brought in, by whom: participant id → `{"op", "by", "on"}` (who asked, whose machine carried it out)."""
     with store._lock:
-        return {r["participant_id"]: {"op": r["op_id"], "by": r["asked_by"], "on": r["executor_id"]}
-                for r in store._db.execute("SELECT * FROM launched")}
+        return marks(store._db)
+
+
+def marks(db: sqlite3.Connection) -> dict[str, dict[str, Any]]:
+    """Who was brought in, by whom: participant id → `{"op", "by", "on", "party", "asked"}`: who asked, whose machine
+    carried it out, and its `parties.standing`, which a reader of the roster could not work out once one has left."""
+    from ..parties import standing
+    out = {r["participant_id"]: {"op": r["op_id"], "by": r["asked_by"], "on": r["executor_id"]}
+           for r in db.execute("SELECT * FROM launched")}
+    for one, (party, asked) in {one: standing(out, one) for one in out}.items():
+        out[one].update(party=party, asked=list(asked))
+    return out
 
 
 def install(app, store, require) -> None:
@@ -241,4 +250,4 @@ def install(app, store, require) -> None:
                                        str(raw.get("agent_kind") or ""))
 
 
-__all__ = ["ASKS", "Entry", "LIVES", "SCHEMA", "brought", "found", "install", "issue"]
+__all__ = ["ASKS", "Entry", "LIVES", "SCHEMA", "brought", "found", "install", "issue", "marks"]

@@ -95,7 +95,8 @@ def test_one_launch_brings_one_agent_in_and_the_room_is_told_first(session_):
     assert told[0]["text"].startswith("ann asked for an agent on cal's machine (") and "joins as builder" in told[0]["text"]
     roster = session_.client.get(f"{V1}/participants", headers=_headers(session_.people["dee"]["token"])).json()["participants"]
     marks = {p["name"]: p.get("launched") for p in roster}
-    assert marks["builder"] == {"op": op, "by": session_.people["ann"]["id"], "on": session_.people["cal"]["id"]}
+    ann, cal = session_.people["ann"]["id"], session_.people["cal"]["id"]
+    assert marks["builder"] == {"op": op, "by": ann, "on": cal, "party": cal, "asked": [ann]}
     assert marks["cal"] is None and not next(p for p in roster if p["name"] == "builder")["is_host"]
 
 
@@ -298,6 +299,30 @@ LAUNCHED = {"b1": {"by": "ann", "on": "cal"}, "b2": {"by": "ann", "on": "cal"}, 
     ("b1", "dee", True)])
 def test_an_agent_is_no_somebody_else_to_whom_it_was_brought_in_by_or_for(checker, of, may):
     assert parties.independent(LAUNCHED, checker, of) is may
+
+
+def test_the_mark_says_enough_when_one_of_the_chain_has_left():
+    """b3 is cal's by way of b1. With b1 gone from the roster, the rows that are left still say so."""
+    b3, b2 = parties.standing(LAUNCHED, "b3"), parties.standing(LAUNCHED, "b2")
+    assert b3 == ("cal", ("ann", "dee")) and not parties.apart("b3", b3, "b2", b2)
+
+
+def test_a_person_who_chooses_is_told_whose_agent_it_is(session_):
+    from collab.client.who_can import ask
+    from types import SimpleNamespace as S
+    session_.join(session_.invited(session_.launch()))
+    get = lambda path: session_.client.get(f"{V1}/{path}", headers=_headers(session_.people["dee"]["token"])).json()
+    hub = S(participants=lambda: get("participants"), capabilities=lambda since=0, limit=50: get(f"capabilities?since={since}&limit={limit}"),
+            participant_skills=lambda: get("participant-skills"), open_goals=lambda: get("goals"))
+    _, _, notes = ask(hub, skill="review")
+    assert notes == ["builder was brought in from cal's machine, asked for by ann"]
+
+
+@pytest.mark.parametrize("mark, words", [
+    (None, ""), ({"by": 3}, ""), ({"on": "c", "by": "c"}, "brought in from cal's machine"),
+    ({"on": "x", "by": "y"}, "brought in from the machine of somebody who has left, asked for by somebody who has left")])
+def test_the_mark_in_words(mark, words):
+    assert parties.said(mark, {"c": "cal"}) == words
 
 
 def test_a_record_that_goes_round_still_ends():
