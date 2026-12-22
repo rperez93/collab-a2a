@@ -253,3 +253,53 @@ def test_an_idle_look_is_cheap(conversation, mode):  # noqa: F811
         service._recognise(state, snapshot)
     spent = time.process_time() - began
     assert spent < 1.0, spent
+
+
+@pytest.mark.asyncio
+async def test_a_round_of_thanks_costs_what_the_messages_themselves_cost(conversation, mode):  # noqa: F811
+    """Each «thanks» read the last 200 messages whole, on the event loop. Behind 200 with a
+    1 MB body, one round of 24 stood still for 6.8 s here and took 377 MiB more (review R10C-6).
+    2026-12-22, since it is remembered instead: 0.03 s, the loop's longest wait 0.015 s, no more memory."""
+    import resource
+    service, state = conversation
+    _look(service, state)
+    for seq in range(1, 201):
+        _say(service, seq, "x", who="p_a" if seq % 2 else "p_b", to="p_b" if seq % 2 else "p_a", blob="z" * 1_000_000)
+    with state._db() as db:                                 # those were counted; only the thanks are new
+        row = state._state(db)
+        state._save(db, {**row, "recognised_to": 200, "cursor": 200})
+    for seq in range(201, 225):
+        _say(service, seq, "thanks")
+    longest, last, stop = 0.0, time.perf_counter(), asyncio.Event()
+
+    async def beat():
+        nonlocal longest, last
+        while not stop.is_set():
+            now = time.perf_counter()
+            longest, last = max(longest, now - last), now
+            await asyncio.sleep(0.001)
+    beating = asyncio.create_task(beat())
+    await asyncio.sleep(0.01)
+    longest, before = 0.0, resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    service.next_at = time.time() + 3600                    # no turn: the count alone
+    began = time.perf_counter()
+    await service.tick()
+    took = time.perf_counter() - began
+    await asyncio.sleep(0.01)
+    stop.set()
+    await beating
+    grown = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss - before
+    assert sum(r["messages"] for r in _lines(service)) == 24
+    assert took < 1.0 and longest < 0.5 and grown < 32 * 1024, (took, longest, grown)
+
+
+def test_whether_we_had_asked_is_not_known_after_a_restart(conversation, mode):  # noqa: F811
+    """It is remembered and not read back; not known, an «ok» may be an answer."""
+    service, state = conversation
+    _look(service, state)
+    _say(service, 1, "it is done.", who="p_a", to="p_b")
+    _look(service, state)
+    again = Conversation(service.daemon)
+    _say(service, 2, "ok")
+    _look(again, state)
+    assert _total(service, "to_worker") == {"may_be_an_answer": 1}

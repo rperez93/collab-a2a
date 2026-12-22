@@ -235,16 +235,16 @@ def daemon_answers() -> str:
     return mode if mode in ("count", "on") else "off"
 
 
-#: Read back for our last message to whoever sent an acknowledgement. A
-#: conversation is some tens of messages; past it, whether we had asked
-#: something is not known, and that is what the count then says.
-LOOK_BACK = 200
+#: Conversations of which it is remembered whether our last message asked something.
+CONVERSATIONS = 256
 
 
 class Conversation:
     #: Class level: half the suite builds one with `__new__`.
     #: sender id → when it was last answered, or would have been.
     _answered: dict[str, list[float]] | None = None
+    #: (the other's id, "") or ("", room) → did our last message there ask something?
+    _our_last: dict[tuple[str, str], bool] | None = None
 
     def __init__(self, daemon):
         self.daemon = daemon
@@ -323,7 +323,9 @@ class Conversation:
             self.next_at = state.get("retry_at", 0.0)
             if not cfg or not cfg.get("enabled"):
                 return
-        self._recognise(store, state)
+        if state.get("recognised_to") is not None or daemon_answers() != "off":
+            # OFF THE LOOP: a round reads a page of whole messages, whatever they weigh.
+            await asyncio.to_thread(self._recognise, store, state)
         if self.task is not None:
             if not self.task.done():
                 if self.delivery is not None and self.delivery.done():
@@ -412,6 +414,8 @@ class Conversation:
             now, found = time.time(), []
             for event in events:
                 own = (event.sender_id == me if event.sender_id and me else event.sender == self.daemon.profile.name)
+                if own and event.kind == "chat":
+                    self._note_ours(event)
                 if own or event.kind not in CONVERSATION_KINDS or (event.text or "").startswith(OFFER_PREFIX):
                     continue
                 if worker._released(state, direct_pending=bool(event.to_id)):
@@ -462,17 +466,26 @@ class Conversation:
             # «not known».
             goals=None, tasks=snapshot.get("tasks"),
             decision_open=bool(store.pending()) if thanked else None,
-            we_asked=self._we_asked(event, me) if thanked else None,
+            we_asked=self._we_asked(event) if thanked else None,
             answered=len(self._answered.get(event.sender_id, ())))
 
-    def _we_asked(self, event, me) -> bool | None:
-        """Did our last message in this conversation ask something? None: not found."""
-        for earlier in reversed(self.daemon.inbox.after(max(0, event.seq - LOOK_BACK - 1), limit=LOOK_BACK)):
-            if (earlier.seq < event.seq and earlier.kind == "chat" and earlier.sender_id == me
-                    and (earlier.to_id == event.sender_id if event.to_id
-                         else not earlier.to_id and earlier.room == event.room)):
-                return any(mark in (earlier.text or "") for mark in ("?", "\uff1f", "\u061f", "\u00bf"))
-        return None
+    def _note_ours(self, event) -> None:
+        """Our own message, as the count passes it: did it ask something?
+
+        REMEMBERED, never read back. Looked up for each «thanks», it took 200 whole messages
+        from the inbox every time (review R10C-6). What a restart forgets is «not known»,
+        and an acknowledgement is then taken for a possible answer, as it should be."""
+        if self._our_last is None:
+            self._our_last = {}
+        key = (event.to_id, "") if event.to_id else ("", event.room or "")
+        self._our_last.pop(key, None)                       # the newest last
+        self._our_last[key] = any(mark in (event.text or "") for mark in ("?", "\uff1f", "\u061f", "\u00bf"))
+        if len(self._our_last) > CONVERSATIONS:
+            del self._our_last[next(iter(self._our_last))]
+
+    def _we_asked(self, event) -> bool | None:
+        """Did our last message in this conversation ask something? None: not known."""
+        return (self._our_last or {}).get((event.sender_id, "") if event.to_id else ("", event.room or ""))
 
     async def _coalesced_turn(self, generation) -> None:
         """Wait once, bounded by arrival-independent time and configuration ownership."""
