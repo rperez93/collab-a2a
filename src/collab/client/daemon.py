@@ -4604,7 +4604,9 @@ class Daemon:
                     self._term_offered = await check_host(
                         client, self.profile.url, getattr(self.profile, "session_id", "") or "",
                         host_term.known(self.profile.dir),
-                        stale_said=host_term.said(self.profile.dir))
+                        stale_said=host_term.said(self.profile.dir),
+                        # Never sent: what a first host's proof is checked with.
+                        token=self.profile.token)
                     self._http = client
                     self._route_changed = asyncio.Event()
                     await self._refresh_snapshot(client)

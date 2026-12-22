@@ -92,6 +92,38 @@ def test_the_real_hub_is_served_as_before_and_its_term_kept(live_server, tmp_pat
     assert host_term.known(world.profile.dir) == 1
 
 
+def test_the_daemons_own_check_proves_a_first_host_and_sends_it_no_token(live_server, tmp_path, monkeypatch):
+    """The proof of a first contact is checked with the token, which this check
+    did not have: the daemon could keep a term only when another client of the same
+    profile had, and until then a former host was as good as the real one."""
+    offered, remember = [], d.Daemon._remember_term
+
+    async def note(self, response):
+        offered.append(self._term_offered)
+        await remember(self, response)
+
+    monkeypatch.setattr(d.Daemon, "_remember_term", note)
+    asked, check = [], d.check_host
+
+    async def watched(client, *args, **kw):
+        async def sent(request):
+            asked.append((request.url.path, "authorization" in request.headers, str(request.url)))
+        client.event_hooks["request"].append(sent)
+        try:
+            return await check(client, *args, **kw)
+        finally:
+            client.event_hooks["request"].remove(sent)
+
+    monkeypatch.setattr(d, "check_host", watched)
+    # Alone: another client of this profile, first to the hub, leaves its key here.
+    monkeypatch.setattr(host_term, "remember", lambda *a, **kw: None)
+    world = World(live_server, tmp_path / "cal")
+    world.run(lambda daemon: None)
+    assert offered[0] == 1 and offered[0].key, "the daemon's check learnt nothing"
+    assert {path.rsplit("/", 1)[-1] for path, _, _ in asked} == {"compatibility", "identity"}
+    assert not any(bearer or world.profile.token in url for _, bearer, url in asked)
+
+
 def test_the_refusal_names_the_file_and_the_address_the_term_came_from(
         live_server, tmp_path, host, caplog):
     """R8C-8: the daemon kept the term with no address, so whoever was refused
