@@ -179,3 +179,40 @@ def test_when_a_person_overrules_a_choice_the_agent_that_read_the_goal_is_told_t
     assert len(team.handed("hal", f"Collab goal {made}")) == len(stops) == (0 if read == "never typed" else 1)
     assert all(f'goal {made} is no longer yours: "bob" gave it to somebody else. STOP WORK ON IT' in line for line in stops)
     assert not [kind for kind, _ in team.typed("ann") if kind == "check"] and holders(team, made)[-1] == (team.people["ann"].id, "active")
+
+
+@pytest.mark.parametrize("comes", [True, False], ids=["published after the first refusal", "never published"])
+def test_a_choice_refused_before_the_hub_has_heard_of_the_setting_is_made_again(choosing, monkeypatch, comes):
+    """A person switches it on, and the hub goes by what the machine has PUBLISHED, which is up to 15 s behind. The hub
+    refuses here itself; only the publishing is held up. One refusal used up the one choice this goal gets."""
+    from collab.client import capabilities
+    from collab.client.daemon_files import read_status
+    team, kept, publish = choosing, {}, capabilities.publish  # noqa: F811
+    team.here = "session"
+
+    def late(profile, **kw):
+        if team.here == "running" and not (comes and team.sent):
+            return None                     # still on its way
+        return publish(profile, **kw)
+    monkeypatch.setattr(capabilities, "publish", late)
+
+    def life(daemons):
+        kept["made"] = made = goal(team, "bob", "do A")
+        team.until(lambda: team.handed("bob", "do A"), "the goal before bob")
+        team.here = "running"
+        team.op("bob", "goal.release", {"goal_id": made, "revision": 1})
+        rounds(team, daemons)
+        kept["held"] = holders(team, made)
+        kept["told"] = [line for n in daemons for line in (read_status(team.profiles[n]).get("review") or {}).get("needs_person") or []]
+
+    team.live_with(life, 400)
+    codes = [code for _, code in team.sent]
+    assert codes[0] == "assigning_off", codes
+    if not comes:
+        assert set(codes) == {"assigning_off"} and 2 <= len(codes) <= 3 and len(kept["held"]) == 1, codes
+        [line] = kept["told"]
+        assert "The hub takes no choice from this machine" in line
+        return
+    assert codes == ["assigning_off", "recorded"] and len({who for who, _ in team.sent}) == 1 and kept["told"] == [], (codes, kept["told"])
+    new = next(n for n, person in team.people.items() if person.id == kept["held"][-1][0])
+    assert new != "bob" and len(team.handed(new, f"Collab goal {kept['made']}")) == 1
