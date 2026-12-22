@@ -35,6 +35,11 @@ def test_real_process_sample_survives_daemon_http_hub_and_dashboard(live_server,
     instance = daemon.Daemon(profile)
     # Sample only this explicitly owned process, not a user's other services.
     monkeypatch.setattr(resources, 'own_roots', lambda profile: {'daemon': [stamp_for()]})
+    # The sampler gives up after 100 ms on the clock and says «unknown», as it should
+    # on a busy machine (load average 30, once): what that does has its own tests
+    # (test_resources). This one is about a figure that WAS read reaching the
+    # roster, so it is given the time to read it.
+    monkeypatch.setattr(resources, 'SAMPLE_SECONDS', 30)
     monkeypatch.setattr(daemon, 'share_stats_enabled', lambda: True)
     monkeypatch.setattr(daemon.peers, 'identity', lambda: {})
     async def no_skills():
