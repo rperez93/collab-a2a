@@ -147,7 +147,8 @@ def _leaves_waiting(env: Any, me: str) -> list[str]:
 
 def _sent_back(inbox: Any, env: Any, me: str) -> dict[str, Any] | None:
     """The row of a rejection, if the report it is about was ours; with how often the reports
-    on this revision have been rejected, by what this inbox holds."""
+    on this revision have been rejected, by what this inbox holds. A report further back than
+    `BACK` is not found: the row then says `whose`, for `note` to ask the hub."""
     goal, revision = _goal_op(env)[1], (env.body["op"].get("body") or {}).get("revision")
     if not followup._ID.match(goal) or type(revision) is not int:
         return None
@@ -162,13 +163,28 @@ def _sent_back(inbox: Any, env: Any, me: str) -> dict[str, Any] | None:
         if kind == "goal.complete" and ours is None and (old.body.get("outcome") or {}).get("result") in REPORTED:
             ours = old.sender_id == me
         times += _rejects(old)
+    whose = {"whose": ""} if ours is None else {}
     # THE HUB COUNTS, for whoever holds it; an older one does not, and then it is what this inbox has.
     counted = env.body["outcome"].get("sent_back")
     if isinstance(counted, dict) and type(counted.get("times")) is int and type(counted.get("allowed")) is int:
         return {"kind": SENT_BACK, "subject": goal, "condition": "rejected", "evidence": int(env.seq), "revision": revision,
-                "times": counted["times"], "allowed": counted["allowed"], "seq": int(env.seq), "at": time.time()} if ours else None
+                "times": counted["times"], "allowed": counted["allowed"], "seq": int(env.seq), "at": time.time(), **whose} if ours is not False else None
     return {"kind": SENT_BACK, "subject": goal, "condition": "rejected", "evidence": int(env.seq), "revision": revision,
-            "times": times, "seq": int(env.seq), "at": time.time()} if ours else None
+            "times": times, "seq": int(env.seq), "at": time.time(), **whose} if ours is not False else None
+
+
+def _whose(profile: Any, goal: str, revision: int) -> str:
+    """Who made the last report on this revision, as the hub has it; "" where it does not say."""
+    from ..routes import options
+    from .hub_client import HubClient, HubError
+    try:
+        with HubClient(profile.url, profile.token, session=getattr(profile, "session_id", ""), state_dir=profile.dir,
+                       **options(profile)) as hub:
+            found = hub.goal(goal)
+    except (HubError, OSError, ValueError):
+        return ""
+    report = found.get("report") if isinstance(found, dict) and found.get("revision") == revision else None
+    return report["by"] if isinstance(report, dict) and isinstance(report.get("by"), str) else ""
 
 
 def _allowed(profile: Any) -> int | None:
@@ -205,6 +221,18 @@ def note(profile: Any, inbox: Any) -> bool:
             del data["rows"][key]
         waits = any(not r.get("shown") for r in data["rows"].values())
         unknown = any(r.get("kind") == SENT_BACK and "allowed" not in r for r in data["rows"].values())
+        asked = {k: (r["subject"], r["revision"]) for k, r in data["rows"].items() if r.get("whose") == "" and not r.get("shown")}
+    if asked:
+        # ASKED OF THE HUB, not under the lock, and once. A rejection of a report a thousand operations back
+        # was told to nobody (R16-4). What the hub does not say either is said to be not known.
+        found = {k: _whose(profile, *about) or "?" for k, about in list(asked.items())[:8]}
+        with _rows(profile) as data:
+            for key, who in found.items():
+                if key in data["rows"]:
+                    data["rows"][key]["whose"] = who
+                    if who not in ("?", str(profile.participant_id or "")):
+                        del data["rows"][key]
+            waits = any(not r.get("shown") for r in data["rows"].values())
     if unknown:
         # NOT UNDER THE LOCK: the policy may be asked of the hub, and `collab listen` waits for it.
         allowed = _allowed(profile)
@@ -253,7 +281,7 @@ def next_line(profile: Any, inbox: Any = None) -> tuple[str, str] | None:
         waiting = sorted((k for k, r in data["rows"].items() if not r.get("shown")), key=lambda k: _at(data["rows"][k]))
         for key in waiting:
             row = data["rows"][key]
-            if row.get("kind") == SENT_BACK and "allowed" not in row:
+            if row.get("kind") == SENT_BACK and ("allowed" not in row or row.get("whose") == ""):
                 continue                    # `note` is about to say
             standing, seq = _stands(profile, inbox, row)
             if standing is None:
@@ -300,6 +328,9 @@ def _sent_back_line(profile: Any, inbox: Any, row: dict[str, Any]) -> str:
             if who_speaks.rejection(speaker, str(env.body["op"].get("op_id") or ""), str(goal), int(row["revision"]), str(note or "")):
                 by = who_speaks.voice(speaker.name)
                 why = f" Their words: {_quoted(note)}." if note else " They gave no reason."
+    if row.get("whose") == "?":
+        return (f"Collab check: a report on goal {goal} (revision {row['revision']}) was rejected, and collab could not find out whether it "
+                f"was yours. `collab goal show {goal}` says who holds it: if that is you, its work is open again.")
     allowed, times = row.get("allowed"), row["times"]
     if type(allowed) is not int:
         then = "How many retries the session's policy allows could not be read."

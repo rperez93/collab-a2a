@@ -227,3 +227,34 @@ def test_a_word_that_changed_nothing_does_not_take_the_notice_away(team, word): 
         assert (done["result"] == "late_evidence") == word.startswith("late")
     team.live_with(team.quiet, 200)
     assert len(team.lines("hal", "Collab check: ")) == (0 if word.startswith("the holder's") else 1)
+
+
+@pytest.mark.parametrize("hub", ["says whose it was", "does not say"])
+def test_a_rejection_of_a_report_too_far_back_to_be_found_is_told_all_the_same(team, monkeypatch, hub):  # noqa: F811
+    """Behind a thousand operations its report was not found, so it was nobody's, and nobody was told (R16-4)."""
+    monkeypatch.setattr(N, "BACK", 3)
+    team.join("cal", machine_id=peers.machine_id())
+    asked, whose = [], N._whose
+
+    def ask(profile, *about):
+        asked.append(profile.name)
+        return whose(profile, *about) if hub == "says whose it was" else ""
+    monkeypatch.setattr(N, "_whose", ask)
+
+    def life(daemons):
+        goal = _goal(team)
+        _report(team, goal)
+        for n in range(3):                              # operations that everybody's inbox has
+            team.goal(f"another {n}")
+        _reject(team, goal)
+        team.until(lambda: team.lines("hal", f"goal {goal}"), "the rejection before whose work it is")
+        team.quiet(daemons)
+
+    team.live_with(life, 200)
+    assert "hal" in asked, "found without the hub: this proves nothing of one too far back"
+    [line] = [text for text in team.lines("hal", "Collab check: ") if "a report" in text or "your report" in text]
+    if hub == "does not say":
+        assert "could not find out whether it was yours" in line and NOTE not in line
+    else:
+        assert "bob rejected your report" in line
+        assert team.lines("ann", "Collab check: ") == team.lines("bob", "Collab check: ") == [], "told to one whose it was not"
