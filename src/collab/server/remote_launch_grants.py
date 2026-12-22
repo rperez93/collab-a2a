@@ -50,6 +50,25 @@ YES_LIVES = 3600.0
 _DIGEST = re.compile(r"[0-9a-f]{64}\Z")
 
 
+def _starts(db: sqlite3.Connection, seq: int) -> tuple[str, str]:
+    """What the recorded request starts, in words made HERE, and the digest the station will hold it to.
+
+    THE WINDOW SHOWS WHAT THE DIGEST COVERS. The program that asked for the approval used to say what it was
+    for: it could ask a yes to one request and describe another, and the person had read the other words."""
+    from .. import orchestration_schema as schema
+    event = db.execute("SELECT payload FROM events WHERE seq=?", (seq,)).fetchone()
+    op = ((json.loads(event["payload"]).get("body") or {}).get("op") or {}) if event is not None else {}
+    body = op.get("body") if isinstance(op.get("body"), dict) else {}
+    try:
+        # As the machine queues it (`client/remote_launch._asked`): its brief is not for the station.
+        op = schema.validate({**op, "body": {k: v for k, v in body.items() if k != "brief"}}, enabled_only=True)
+    except schema.Invalid:
+        return "", ""
+    slot, kind = op["body"].get("slot"), op["body"].get("agent_kind")
+    named = f"slot {slot}" + (f" ({kind})" if kind else "") if slot else f"an agent of the kind {kind}"
+    return f"{named}, once, by this machine's own setting for it", schema.digest(op)
+
+
 def _wanted(db: sqlite3.Connection, raw: Any, user: Any, session_id: str) -> dict[str, Any]:
     """What is asked for, as the approval's operation; the same for the same ask, so that the receipt covers it."""
     from ..privacy import machine_label
@@ -65,15 +84,18 @@ def _wanted(db: sqlite3.Connection, raw: Any, user: Any, session_id: str) -> dic
         authority = f"lets other machines start agents on this one: {raw['mode']}"
     else:
         op_id, digest = raw.get("op_id"), raw.get("digest")
-        row = db.execute("SELECT o.executor_id, o.machine_id, p.name FROM operations o LEFT JOIN participants p ON"
+        row = db.execute("SELECT o.executor_id, o.machine_id, o.seq, p.name FROM operations o LEFT JOIN participants p ON"
                          " p.id=o.issuer_id WHERE o.op_id=? AND o.kind='launch.request' AND o.expires_at>?",
                          (str(op_id), time.time())).fetchone()
         if row is None or row["executor_id"] != user.id or row["machine_id"] != machine:
             raise Refused(409, "not_waiting", "no request with that id waits for this machine")
         if not isinstance(digest, str) or not _DIGEST.match(digest):
             raise Refused(400, "bad_digest", "the digest of what this machine would start")
-        what = {"op_id": op_id, "digest": digest, "asked_by": row["name"] or "",
-                "starts": str(raw.get("starts") or "")[:200]}
+        starts, recorded = _starts(db, row["seq"])
+        if recorded != digest:
+            raise Refused(409, "another_request", "that is not the digest of the request with that id")
+        what = {"op_id": op_id, "digest": digest, "starts": starts,
+                "asked_by": f"{row['name'] or 'somebody who has left'} (the hub's word)"}
         authority = "starts one agent on this machine, once"
     return {"subject": SUBJECT, "destination": f"machine {machine_label(machine)}", "authority": authority,
             "payload": {"session": session_id, "machine": machine, **what}}

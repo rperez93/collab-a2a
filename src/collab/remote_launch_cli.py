@@ -63,7 +63,12 @@ NEXT = {
 }
 
 
-def _granted(hub: Any, profile: Any, wanted: dict[str, Any], say: Any) -> dict[str, Any]:
+def _slot_of(payload: dict[str, Any]) -> str:
+    """The slot or kind that the reviewed words name, as `_asked_for` says it; "" for a setting."""
+    return str(payload.get("starts") or "").split(",", 1)[0].split(" (", 1)[0]
+
+
+def _granted(hub: Any, profile: Any, wanted: dict[str, Any], say: Any, starts: str = "") -> dict[str, Any]:
     """The hub's record once the person approved exactly `wanted` in the window; else it raises."""
     from .standby_cli import gesture
     from .client.hub_client import OpRefused
@@ -75,7 +80,7 @@ def _granted(hub: Any, profile: Any, wanted: dict[str, Any], say: Any) -> dict[s
             raise _Said("not_supported", "this session's host runs a collab that keeps no approval of remote launches, so "
                                          "this machine stays closed to them; its owner updates it with `collab update`") from None
         raise
-    names = [k for k in ("machine", "mode", "op_id", "digest", "starts") if k in wanted]
+    names = [k for k in ("machine", "mode", "op_id", "digest") if k in wanted]
 
     def show(payload: dict[str, Any]) -> None:
         for key, label in (("means", "what that means"), ("until", "until"), ("asked_by", "asked by"), ("starts", "starts")):
@@ -83,7 +88,7 @@ def _granted(hub: Any, profile: Any, wanted: dict[str, Any], say: Any) -> dict[s
                 say(f"{label}: {payload[key]}")
         say(f"what your key does not stop: {LIMIT}")
         say("the approval window is open: read it there, and approve or decline it yourself")
-    request_id, receipt = gesture(hub, prepared, "remote-launch", lambda p: all(p[k] == wanted[k] for k in names),
+    request_id, receipt = gesture(hub, prepared, "remote-launch", lambda p: all(p[k] == wanted[k] for k in names) and _slot_of(p) == starts,
                                   show, profile, "nothing was changed")
     return hub.remote_launch("grant", {**wanted, "approval_request_id": request_id, "receipt": receipt})
 
@@ -148,8 +153,10 @@ def run(args: Any, profile: Any) -> int:
         with c._client(profile) as hub:
             if action == "approve":
                 op, digest = row["op"], schema.digest(row["op"])
-                _granted(hub, profile, {"machine": peers.machine_id(), "op_id": op["op_id"], "digest": digest,
-                                        "starts": f"{_asked_for(op['body'])}, once, by this machine's own setting for it"}, say)
+                # WHAT IT STARTS IS THE HUB'S TO SAY, from the request it recorded, and it is held here to the
+                # one queued on this machine: neither side can put other words before the person.
+                _granted(hub, profile, {"machine": peers.machine_id(), "op_id": op["op_id"], "digest": digest}, say,
+                         starts=_asked_for(op["body"]))
                 if not remote.approve(session, op["op_id"], digest):
                     return answer("changed", "not approved: this machine no longer asks; look again with `collab remote-launch`", 1)
                 return answer("approved", "approved; the listener starts it within seconds")

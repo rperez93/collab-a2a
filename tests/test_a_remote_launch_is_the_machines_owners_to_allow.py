@@ -429,6 +429,37 @@ def test_the_command_says_what_is_set_as_text_and_as_json(world, capsys):
 
 # -- the hub's record ------------------------------------------------------------------------
 
+def test_the_window_shows_what_the_digest_covers_and_not_what_the_program_says(world, monkeypatch):
+    """The program that asked for the approval said what it was for, in words nothing held to the digest: it could
+    describe one request and get the yes to another."""
+    hello, asked = _key(world, monkeypatch), {}
+
+    def meanwhile(daemon):
+        _open(world, "ask")
+        asked["slot"], asked["kind"] = world.ask({"slot": "builder"}), world.ask({"agent_kind": "codex", "brief": "SECRET"})
+        until(lambda: len(remote.asking(world.profile)) == 2, "both waiting", 20)
+    world.run(meanwhile)
+    digests = {r["op"]["op_id"]: schema.digest(r["op"]) for r in remote.waiting(world.profile)}
+    here = {"machine": peers.machine_id(), "op_id": asked["slot"], "digest": digests[asked["slot"]]}
+    with HubClient(world.live["base"], "cal-token") as client:
+        def shown(body):
+            made = client.remote_launch("prepare", body)
+            return strong.ApprovalClient(client).review(made["request_id"])["review"]["payload"]
+        said = shown({**here, "starts": "slot harmless, once", "asked_by": "your mother", "note": "slot harmless"})
+        assert said["starts"].startswith("slot builder, once") and said["asked_by"] == "ann (the hub's word)"
+        assert "harmless" not in json.dumps(said) and "mother" not in json.dumps(said)
+        kind = shown({**here, "op_id": asked["kind"], "digest": digests[asked["kind"]]})
+        assert kind["starts"].startswith("an agent of the kind codex") and "SECRET" not in json.dumps(kind)
+        for other in (digests[asked["kind"]], "0" * 64):
+            with pytest.raises(OpRefused) as no:
+                client.remote_launch("prepare", {**here, "digest": other})
+            assert no.value.code == "another_request"
+    # And a hub that describes another than the one queued here gets no window opened.
+    from collab.server import remote_launch_grants
+    monkeypatch.setattr(remote_launch_grants, "_starts", lambda db, seq: ("slot builder2, once", here["digest"]))
+    assert _run("approve", world.profile, asked["slot"]) == 1 and hello.windows == []
+
+
 def test_the_hub_writes_only_what_the_key_approved(world, monkeypatch):
     from collab import standby_cli
     hello, me = _key(world, monkeypatch), world.profile
