@@ -2324,8 +2324,30 @@ def cmd_listen(args: argparse.Namespace) -> int:
                 inbox.mark_read([env.seq])
 
 
+#: What a JSON line may not hand a terminal as it is: the C1 controls (U+009B is
+#: a CSI on terminals that honour eight-bit controls), the marks and overrides
+#: that reorder a line, the two line separators and the byte-order mark.
+_JSON_NOT_AS_IT_IS = re.compile("[\u0080-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069\ufeff]")
+
+
+def _json_line(row: Any) -> str:
+    """One JSON line of the listen stream, readable and inert.
+
+    `ensure_ascii=False` keeps a peer's words readable in a monitor – and with
+    them it let U+009B and the bidi overrides out exactly as sent, while the
+    plain line beside it dropped both (review R16-6): JSON escapes ESC and the
+    C0 range itself, and nothing above it. Those few are written as JSON's own
+    escapes instead. Nothing is lost: a parser reads back the very string
+    that was sent, and the terminal is shown six harmless characters. They can
+    only stand inside a string, since everything `json.dumps` writes outside
+    one is ASCII, so the line is still the same JSON.
+    """
+    return _JSON_NOT_AS_IT_IS.sub(lambda found: f"\\u{ord(found.group()):04x}",
+                                  json.dumps(row, ensure_ascii=False))
+
+
 def _format(env: Envelope, as_json: bool) -> str:
-    return json.dumps(env.to_dict(), ensure_ascii=False) if as_json else env.render_line()
+    return _json_line(env.to_dict()) if as_json else env.render_line()
 
 
 #: How often a followed stream looks for a reminder the daemon has left. Not
@@ -2343,7 +2365,7 @@ def _format_reminder(drop: dict[str, Any], as_json: bool) -> str:
     with `Envelope.from_dict` gets a message that nobody sent.
     """
     if as_json:
-        return json.dumps(wake.reminder_row(drop), ensure_ascii=False)
+        return _json_line(wake.reminder_row(drop))
     return wake.reminder_line(drop)
 
 
