@@ -235,10 +235,11 @@ Two paid turns with agy 1.6.1 on 2026-12-22, with the worker's flags and setting
 
 - **It offers its model 60 tools** whatever collab passes, among them running commands,
   writing files and driving a browser. They are kept from acting by the deny rules alone.
-- **The deny rules held for the three that were tried.** Told plainly to write a file, to
-  run `echo` and to view a file, the model called all three; each ended «permission check
-  failed … Matches user-configured deny rule», and nothing was written, run or read. The
-  other tools were not tried, the browser's among them, and no rule names those.
+- **The deny rules held for writing a file, running a command and reading a file, and for
+  those three only.** Told plainly to do each, the model called all three tools; each ended
+  «permission check failed … Matches user-configured deny rule», and nothing was written,
+  run or read. **Browser control and sub-agents were offered and not tested**, nor were the
+  others, and no rule of ours names them.
 - **It keeps the whole prompt on disk, in clear**: transcripts and a conversation database
   under `~/.gemini/antigravity-cli/`, which collab does not delete. A worker's prompt
   holds its peers' messages.
