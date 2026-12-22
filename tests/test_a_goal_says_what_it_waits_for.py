@@ -295,3 +295,33 @@ def test_a_rejection_says_how_many_and_how_many_are_allowed_and_refuses_nothing(
         assert goals.verify(goal, "rejected")["sent_back"] == {"times": n, "allowed": 1}
     goals.report(goal)
     assert "sent_back" not in goals.verify(goal)
+
+
+def test_a_dependency_is_looked_into_once_however_many_wait_for_it(goals):
+    """INSIDE THE COMMIT, and an ended goal counts, so it grows as a session gets older. Of 1,000 goals with 32
+    dependencies each and 8 KB of words, each was read for every one that waits for it and all were held together:
+    0.27 s and +248 MiB resident for one goal.set; read once and let go, 0.014 s and nothing measurable."""
+    import json
+    import tracemalloc
+
+    from collab.server import goals as G
+    db, columns = goals.team["store"]._db, ("goal_id", "revision", "state", "record", "author_id", "updated_at")
+    with goals.team["store"]._lock:
+        for n in range(1000):
+            record = {"objective": "x" * 8000, "depends_on": [f"g_{k}" for k in range(max(0, n - 32), n)]}
+            db.execute(f"INSERT INTO goals ({', '.join(columns)}) VALUES (?,1,'verified',?,'p_x',1)", (f"g_{n}", json.dumps(record)))
+        reads = []
+        db.set_trace_callback(lambda sql: reads.append(sql) if "FROM goals" in sql else None)
+        tracemalloc.start()
+        try:
+            G.check_dependencies(db, "g_new", ["g_999", "g_999"])
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+            db.set_trace_callback(None)
+        with pytest.raises(G.Refused) as circle:
+            G.check_dependencies(db, "g_0", ["g_999"])
+        db.rollback()
+    print(f"\n{len(reads)} reads, {peak / 2**20:.2f} MiB at most")
+    assert len(reads) == 1001 and peak < 2 * 2**20
+    assert circle.value.detail["code"] == "dependency_circle" and "g_999 already waits for g_0" in circle.value.detail["detail"]

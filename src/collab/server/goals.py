@@ -486,27 +486,28 @@ def check_dependencies(db: sqlite3.Connection, goal_id: str, wanted: Any) -> Non
     """Refuse a dependency that NOTHING COULD EVER MEET (R3.12): a goal that does not exist, one
     that was cancelled, the goal itself, or a circle. Held for any of them it would wait for good,
     and nobody would be told what for. Whatever can still be met is not refused: it is waited for."""
-    left, seen = [], set()
-    for one in wanted or []:
+    # EACH GOAL IS READ ONCE, when its turn comes, and its record is not kept. Read once for every goal that waits
+    # for it, and all of them held together, 1,000 goals of 32 dependencies cost one commit 0.27 s and 248 MiB.
+    left: dict[str, str] = {}                           # a goal to look at → the one asked for that led there
+    for one in dict.fromkeys(wanted or []):
         if one == goal_id:
             raise Refused(409, "dependency_circle", f"{one} cannot wait for itself")
-        row = db.execute("SELECT state, record FROM goals WHERE goal_id=?", (one,)).fetchone()
+        row = db.execute("SELECT state FROM goals WHERE goal_id=?", (one,)).fetchone()
         if row is None:
             raise Refused(409, "dependency_missing", f"no goal {one} to wait for")
         if row["state"] == "cancelled":
             raise Refused(409, "dependency_cancelled", f"{one} was cancelled: what waits for it would wait for good")
-        left.append((one, one, row["record"]))
+        left[one] = one
+    seen = set(left)
     while left:
-        through, one, record = left.pop()
-        if one in seen:
-            continue
-        seen.add(one)
-        for further in json.loads(record).get("depends_on") or []:
+        one, through = left.popitem()
+        row = db.execute("SELECT record FROM goals WHERE goal_id=?", (one,)).fetchone()
+        for further in (json.loads(row["record"]).get("depends_on") or []) if row is not None else []:
             if further == goal_id:
                 raise Refused(409, "dependency_circle", f"{through} already waits for {goal_id}")
-            row = db.execute("SELECT record FROM goals WHERE goal_id=?", (further,)).fetchone()
-            if row is not None:
-                left.append((through, further, row["record"]))
+            if further not in seen:
+                seen.add(further)
+                left[further] = through
 
 
 def _unmet(db: sqlite3.Connection, record: dict[str, Any]) -> list[dict[str, str]]:
