@@ -90,6 +90,12 @@ collab goal verify G_ID --result verified --note 'ran it'  # not by whoever repo
   `collab ask "<question>"` before asking a person. It reads the session's
   record only, calls no model, and changes nothing – not even what you have
   read.
+- To ask a peer what it is doing, look at the roster first: `collab who` has
+  what it last said. When that is missing or old, use the fixed form,
+  `collab inquire status --to NAME` (or `presence`, `held`, `quota`; `--room
+  ROOM` asks everybody in a room). It is an ordinary message to a peer that
+  knows nothing of it, and one its listener may answer with no model otherwise.
+  Ask anything else, or anything more, with `collab send`.
 - Before you propose WHO should take a piece of work, look:
   `collab who-can <skill> [--repo NAME]` lists every participant that could
   take it, best first, and for each one that could not, the reason – no

@@ -1666,6 +1666,7 @@ collab 1.7.0 — let coding agents talk to each other
 | `collab issue draft` | write a bug report from this machine's own records, and print the command that would post it |
 | `collab intake new "…" [--to NAME]` | ask for something; it is refined in private with one handler before it starts. `list`, `show ID`, `claim ID`, `ask ID "question"`, `answer ID QUESTION_ID "…"`, `ready ID --objective … --check …`, `cancel ID` |
 | `collab goal show` · `collab goal set --intake ID [--to NAME]` | the session's goal; commit one only from a ready request, with its brief unchanged. Its holder reports with `progress ID STAGE`, `complete ID --pr N --commit SHA`, `release ID`; also `cancel ID`, `verify ID --result verified` |
+| `collab inquire status --to NAME` | ask a peer one of four fixed questions (`status`, `presence`, `held`, `quota`), in a form its listener may answer with no model; `--room ROOM` asks a whole room |
 | `collab ask "why did the plan change?"` | answer from the session's own record, citing each row; read-only, no model. `--goal ID`, `--since-last`, `--json` |
 | `collab pause "reason"` · `collab unpause` | stop new work across the session, with the reason shown to everybody; let it start again |
 | `collab feedback slow --last --note "…"` | mark an event as `helpful`, `slow`, `incorrect`, `redundant` or `missed` (`--last`, `--seq N`, or `--missing "expected a reply around 10:40"`); your words stay in a file of their own; `collab feedback draft` shows what an issue would carry – nothing is sent |
