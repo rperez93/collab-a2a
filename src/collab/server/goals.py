@@ -455,7 +455,8 @@ def unheld(db: sqlite3.Connection, goal_id: str) -> dict[str, Any] | None:
 
 
 def held_before(db: sqlite3.Connection, goal_id: str) -> list[str]:
-    """Everybody who held it and does not now, the last first: each let it go, or was removed."""
+    """Everybody who held it and does not now, the last first: each let it go, was removed, or was chosen by a
+    daemon and overruled by a person. No daemon chooses any of them for this goal again; a person may."""
     return list(dict.fromkeys(row["assignee_id"] for row in db.execute(
         "SELECT a.assignee_id FROM goal_assignments a WHERE a.goal_id=? AND NOT (a.state='active' AND a.generation="
         "(SELECT MAX(generation) FROM goal_assignments WHERE goal_id=a.goal_id)) ORDER BY a.generation DESC", (goal_id,))))
@@ -507,7 +508,7 @@ def _may_be_chosen(db: sqlite3.Connection, op: dict[str, Any], row: sqlite3.Row,
         raise Refused(409, "left_to_a_person", f"{goal_id} was released a moment ago, and a person may be giving it on",
                       retry_after=int(CHOICE_WAIT - (now - free["since"])) + 1)
     if wanted in held_before(db, goal_id):
-        raise Refused(409, "held_before", f"{wanted} held {goal_id} and let it go")
+        raise Refused(409, "held_before", f"{wanted} held {goal_id} before, and a person decides whether they have it again")
     said = db.execute("SELECT doc FROM capabilities WHERE participant_id=?", (wanted,)).fetchone()
     doc = json.loads(said["doc"] or "{}") if said is not None else {}
     if isinstance(doc, dict) and doc.get("assign") == "off":
