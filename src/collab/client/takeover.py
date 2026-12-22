@@ -19,8 +19,9 @@ missing, and the file goes last. Two rules hold between the steps:
 EVERY STEP IS ON THE DISK, name and bytes, before the next one leans on it.
 
 WHAT IS CHECKED. The grant must follow, by its signature, from the host this
-machine enrolled with; name this machine's key; and name the very snapshot held
-here. One that does not is not kept.
+machine enrolled with; name this machine's key; and, in the details that come
+with it, the very snapshot held here and the claim it was asked with. One that
+does not is not kept.
 """
 
 from __future__ import annotations
@@ -60,7 +61,9 @@ def _ask(profile: Any, path: str, params: dict[str, Any] | None = None) -> dict[
     try:
         said = get_json(profile, f"{EXT_PREFIX}{path}", params=params, maximum=64 * 1024, timeout=15.0, deadline=30.0)
     except LightError as exc:
-        raise ReplicaError("unreachable", str(exc)[:300]) from None
+        code = next((known for known in ("granted_to_another", "not_the_last_round", "not_the_standby", "not_frozen",
+                                         "bad_signature") if exc.status and f'"{known}"' in str(exc)), "unreachable")
+        raise ReplicaError(code, str(exc)[:300]) from None
     return said if isinstance(said, dict) else {}
 
 
@@ -81,28 +84,52 @@ def attempt(profile: Any, chosen: dict[str, Any], *, seconds: float = 600.0) -> 
         # nothing newer, and the grant names the snapshot it was given for.
         state = (standby.one_round(profile, seconds=seconds).state if said["state"] == authority.FROZEN
                  else standby.Replica(directory, profile.session_id).state())
+        if state.authority != authority.FROZEN and said["state"] == authority.RELINQUISHED:
+            # A host lets go only for a copy of the frozen session, and says it
+            # to one machine. This one holds no such copy: it was another.
+            raise ReplicaError("granted_to_another", "the host gave the session to a machine that holds its last "
+                                                     "round; this one does not")
         if state.authority != authority.FROZEN:
             raise ReplicaError("not_the_last_round", "the copy is not of the frozen session")
-        keys, holds = standby.Keys(directory), {"session": profile.session_id, "snapshot": state.snapshot,
-                                                "missing": len(state.missing)}
-        link = _ask(profile, "/handoff/finish", {
-            "snapshot": state.snapshot, "missing": len(state.missing),
-            "signature": succession.sign(keys.signing()[0], "holds", holds)}).get("link")
-        _check(link, profile, state, keys)
+        keys = standby.Keys(directory)
+        holds = {"snapshot": state.snapshot, "missing": len(state.owed), "claim": _claim(directory, state.snapshot)}
+        said = _ask(profile, "/handoff/finish", {**holds, "signature": succession.sign(
+            keys.signing()[0], "holds", {**holds, "session": profile.session_id})})
+        _check(said, profile, state, keys, holds["claim"])
         from ..server.auth import new_secret
         succession.write_private(directory / PENDING, {
-            "link": link, "invite": new_secret(), "serve": {
+            "link": said["link"], "title": str(said["details"].get("title") or "")[:200], "invite": new_secret(), "serve": {
                 k: chosen.get(k) or "" for k in ("domain", "url", "bind", "port")}})
     finish(profile)
     return True
 
 
-def _check(link: Any, profile: Any, state: standby.State, keys: standby.Keys) -> None:
+def _claim(directory: Path, snapshot: str) -> str:
+    """What this machine, and no copy of it made before now, asks with: made up
+    once for one snapshot and on the disk before the host hears it. A second
+    claim after a crash would be refused as another machine's."""
+    path = directory / "claim.json"
+    try:
+        doc = json.loads(path.read_text())
+        if doc["snapshot"] == snapshot and type(doc["claim"]) is str:
+            return doc["claim"]
+    except FileNotFoundError:
+        pass
+    except (ValueError, KeyError, TypeError) as exc:
+        raise ReplicaError("damaged", f"{path} cannot be read ({exc})") from None
+    claim = os.urandom(24).hex()
+    succession.write_private(path, {"snapshot": snapshot, "claim": claim})
+    return claim
+
+
+def _check(said: dict[str, Any], profile: Any, state: standby.State, keys: standby.Keys, claim: str) -> None:
+    link, details = said.get("link"), said.get("details")
     known = succession.Term(state.term, keys.host_signing())
     reached = succession.follow(profile.session_id, known, [link])
-    grant = link["grant"] if reached > known else {}
     if (int(reached), getattr(reached, "key", "")) != (state.term + 1, keys.signing()[1]) \
-            or grant.get("participant") != profile.participant_id or grant.get("snapshot") != state.snapshot:
+            or not isinstance(details, dict) or link["grant"].get("details") != succession.digest(details) \
+            or details.get("participant") != profile.participant_id \
+            or details.get("snapshot") != state.snapshot or details.get("claim") != claim:
         raise ReplicaError("bad_grant", "the host's answer does not hand this session, as copied here, to "
                                         "this machine")
 
@@ -163,7 +190,8 @@ def _finish(profile: Any) -> None:
     # An enrolment from when this machine hosted the session before, and what
     # this one knew of its own host: neither is true any more.
     (home / "replica" / "standby.json").unlink(missing_ok=True)
-    (directory / "replica.json").unlink(missing_ok=True)
+    for name in ("replica.json", "claim.json"):
+        (directory / name).unlink(missing_ok=True)
     standby.Keys(directory).forget_host()
     _settle(profile, doc)
 
@@ -228,6 +256,7 @@ def _settle(profile: Any, doc: dict[str, Any]) -> None:
     if cfg is None or not doc.get("settled"):
         cfg = HubConfig(
             session_id=profile.session_id, host_name=profile.name, home=str(profile.home),
+            title=str(doc.get("title") or ""),
             port=int(serve.get("port") or 0) or free_port(), bind=str(serve.get("bind") or "127.0.0.1"),
             invite=doc["invite"], host_token=profile.token, working_path=getattr(profile, "working_path", "") or "",
             # THE ADDRESS MEMBERS WERE TOLD, by the means it was served by.

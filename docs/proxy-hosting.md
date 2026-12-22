@@ -176,8 +176,8 @@ could write to once every machine was back.
 the session cannot continue. The old host gives the session away in one write
 that also holds the only grant, and hands that grant to the standby in the same
 answer. If the answer never arrives, nobody can write until the old host is back
-and hands the same grant over again. If its disk is gone by then, the session
-can only be started again as a separate one, from the copy. The host's human
+and hands the same grant over again. If its disk is gone by then, only the copy
+is left, and no command starts a session from it. The host's human
 reads this before approving a handoff. How to hand a session over is in
 [state-storage.md](state-storage.md).
 

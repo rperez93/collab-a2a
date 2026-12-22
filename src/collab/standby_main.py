@@ -274,6 +274,10 @@ class Publisher(threading.Thread):
         try:
             self.took = takeover.attempt(profile, _read(self.directory / CHOSEN))
         except Exception as exc:                               # noqa: BLE001
+            if getattr(exc, "code", "") == "granted_to_another":
+                forget_choice(self.directory)
+                self.ended("another machine with this one's keys was handed the session")
+                return
             self.gap = WAKE_GAP if self.gap >= POLL else min(self.gap * 2, POLL)
             if str(exc) != self.said:                   # a hub that is away says one thing all night
                 self.said = str(exc)

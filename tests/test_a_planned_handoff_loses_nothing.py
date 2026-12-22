@@ -301,9 +301,11 @@ def test_a_shared_file_and_a_used_approval_move_and_an_unused_one_does_not(world
 
 def test_the_new_host_is_a_host_and_its_link_lets_a_newcomer_in(world):
     world.standby()
+    world.app.state.hub.title = "the release"               # kept in no table of the session (R9-9)
     assert world.run("alice", "handoff", "bob") == 0
     cfg = HubConfig.load("s_test", world.bob.home)
     assert (cfg.host_name, cfg.host_token, cfg.public_url) == ("bob", world.tokens["bob"], world.new)
+    assert cfg.title == "the release"
     joined = httpx.post(f"{world.new}{V1}/join", timeout=10, json={
         "protocol_major": 2, "version": "2.5.0", "invite": cfg.invite, "name": "dan", "hello": {"orchestration": 1}})
     assert joined.status_code == 200, joined.text
@@ -344,7 +346,7 @@ def test_what_cannot_be_finished_is_not_begun(world, capsys):
     enrolment.publish(world.ids["bob"], f"http://127.0.0.1:{_port()}", time.time() + 60)
     refused("route_not_reached")
     held = enrolment.held
-    enrolment._doc["held"] = {**held, "missing": 2, "lost": 1}
+    enrolment._doc["held"] = {**held, "missing": 1}
     refused("copy_incomplete")
     enrolment._doc["held"] = None
     refused("no_copy")
@@ -386,6 +388,7 @@ def _freeze(world, monkeypatch):
     assert world.store.authority()["state"] == "frozen"
 
 
+CLAIM = "c" * 48
 CHOSEN = {"url": "http://127.0.0.1:9", "bind": "127.0.0.1"}
 
 
@@ -436,7 +439,7 @@ def test_a_grant_that_never_arrived_is_the_same_one_when_asked_again(world, monk
     assert world.say("cal", "nobody can write now") is None
     assert takeover.attempt(world.bob, CHOSEN) is True
     db = sqlite3.connect(world.bob.dir / "hub.db")
-    assert json.loads(held["grant"]) == json.loads(db.execute("SELECT link FROM succession").fetchone()[0])
+    assert json.loads(held["grant"])["link"] == json.loads(db.execute("SELECT link FROM succession").fetchone()[0])
     db.close()
     assert world.store.authority() == held
 
@@ -465,8 +468,9 @@ def test_a_copy_from_a_handoff_that_was_given_up_is_not_enough_for_the_next(worl
             meta["focus"] = "in between"
     _freeze(world, monkeypatch)
     signature = succession.sign(standby.Keys(world.here).signing()[0], "holds", {
-        "session": "s_test", "snapshot": first.snapshot, "missing": 0})
-    r = world.ask("bob", "GET", "/handoff/finish", snapshot=first.snapshot, missing=0, signature=signature)
+        "session": "s_test", "snapshot": first.snapshot, "missing": 0, "claim": CLAIM})
+    r = world.ask("bob", "GET", "/handoff/finish", snapshot=first.snapshot, missing=0, claim=CLAIM,
+                  signature=signature)
     assert (r.status_code, r.json()["detail"]["code"]) == (409, "not_the_last_round"), "the host's own judgement"
     assert world.store.authority()["state"] == "frozen"
     assert takeover.attempt(world.bob, CHOSEN) is True, "and the standby brings the rest"
@@ -505,7 +509,7 @@ def test_a_host_that_died_with_the_grant_unheard_hands_the_same_one_over_when_it
         process.terminate()
         process.wait(timeout=20)
     db = sqlite3.connect(world.bob.dir / "hub.db")
-    assert json.loads(held["grant"]) == json.loads(db.execute("SELECT link FROM succession").fetchone()[0])
+    assert json.loads(held["grant"])["link"] == json.loads(db.execute("SELECT link FROM succession").fetchone()[0])
     db.close()
 
 
@@ -697,7 +701,7 @@ def test_a_host_whose_enrolment_was_lost_still_knows_whom_it_gave_the_session_to
             takeover.attempt(world.bob, CHOSEN)
     world.app.state.replica_enrolment._doc["standby"] = None
     assert world.ask("cal", "GET", "/handoff").json()["participant"] == world.ids["bob"]
-    r = world.ask("cal", "GET", "/handoff/finish", snapshot="x", missing=0, signature="s")
+    r = world.ask("cal", "GET", "/handoff/finish", snapshot="x", missing=0, claim=CLAIM, signature="s")
     assert (r.status_code, r.json()["detail"]["code"]) == (403, "not_the_standby")
     assert takeover.attempt(world.bob, CHOSEN) is True
 
@@ -851,9 +855,9 @@ def test_only_the_approved_key_is_given_the_session_and_only_for_the_frozen_copy
     key = standby.Keys(world.here).signing()[0]
     state = standby.Replica(world.here, "s_test").state()
 
-    def finish(who="bob", snapshot=state.snapshot, missing=0, by=key, signed=None):
-        doc = {"session": "s_test", "snapshot": snapshot, "missing": missing, **(signed or {})}
-        r = world.ask(who, "GET", "/handoff/finish", snapshot=snapshot, missing=missing,
+    def finish(who="bob", snapshot=state.snapshot, missing=0, by=key, signed=None, claim=CLAIM):
+        doc = {"session": "s_test", "snapshot": snapshot, "missing": missing, "claim": claim, **(signed or {})}
+        r = world.ask(who, "GET", "/handoff/finish", snapshot=snapshot, missing=missing, claim=claim,
                       signature=succession.sign(by, "holds", doc))
         return r.status_code, r.json().get("detail", {}).get("code")
     assert finish() == (409, "not_frozen")
@@ -865,7 +869,10 @@ def test_only_the_approved_key_is_given_the_session_and_only_for_the_frozen_copy
     state = standby.one_round(world.bob).state
     assert finish(snapshot=state.snapshot, missing=3) == (409, "not_the_last_round")
     assert world.store.authority()["state"] == "frozen"
+    assert finish(claim="short") == (400, "bad_request")
     assert finish(snapshot=state.snapshot) == (200, None)
+    assert finish(snapshot=state.snapshot) == (200, None), "the same one asks again"
+    assert finish(snapshot=state.snapshot, claim="d" * 48) == (409, "granted_to_another")
 
 
 def test_a_grant_for_another_machine_or_another_copy_is_not_kept(world, monkeypatch):
@@ -874,24 +881,84 @@ def test_a_grant_for_another_machine_or_another_copy_is_not_kept(world, monkeypa
     real, other = takeover._ask, succession.new_signing_key()
     host = succession.host_key(world.host_dir)
 
-    def lying(**changed):
+    def lying(by=host, digest=None, details=None, **changed):
         def ask(profile, path, params=None):
-            said = real(profile, path, params) if not path.endswith("finish") else {"link": None}
-            if path.endswith("finish"):
-                grant = {"v": 1, "session": "s_test", "term": 2, "key": standby.Keys(world.here).signing()[1],
-                         "participant": world.ids["bob"], "snapshot": params["snapshot"], **changed}
-                said = {"link": {"grant": grant, "signature": succession.sign(
-                    changed.pop("by", host)[0], "grant", {k: v for k, v in grant.items() if k != "by"})}}
-                said["link"]["grant"].pop("by", None)
-            return said
+            if not path.endswith("finish"):
+                return real(profile, path, params)
+            private = {"participant": world.ids["bob"], "snapshot": params["snapshot"], "claim": params["claim"],
+                       **(details or {})}
+            grant = {"v": 1, "session": "s_test", "term": 2, "key": standby.Keys(world.here).signing()[1],
+                     "details": digest or succession.digest(private), **changed}
+            return {"link": {"grant": grant, "signature": succession.sign(by[0], "grant", grant)}, "details": private}
         return ask
-    for changed in ({"key": other[1]}, {"term": 3}, {"snapshot": "0" * 64}, {"participant": "p_cal"},
-                    {"session": "s_other"}, {"by": other}):
-        monkeypatch.setattr(takeover, "_ask", lying(**changed))
+    for lie in ({"key": other[1]}, {"term": 3}, {"session": "s_other"}, {"by": other}, {"digest": "0" * 64},
+                {"details": {"snapshot": "0" * 64}}, {"details": {"participant": "p_cal"}}, {"details": {"claim": "x"}}):
+        monkeypatch.setattr(takeover, "_ask", lying(**lie))
         with pytest.raises(ReplicaError) as refusal:
             takeover.attempt(world.bob, CHOSEN)
-        assert refusal.value.code == "bad_grant", changed
+        assert refusal.value.code == "bad_grant", lie
         assert takeover.pending(world.here) == {} and not (world.bob.dir / "hub.db").exists()
+
+
+@pytest.mark.parametrize("cloned", ["before the last round", "after it"])
+def test_of_two_machines_with_the_same_keys_one_is_given_the_session(world, monkeypatch, tmp_path, cloned):
+    """R9-4. A restored home or a cloned machine has the token, the key and the copy. Both became the host at
+    term 2, and members could tell neither from the other."""
+    import dataclasses
+    import shutil
+    world.standby(serve=False)
+    twin = dataclasses.replace(world.bob, home=str(tmp_path / "twin"))
+    twin.dir.parent.mkdir(parents=True)
+    if cloned == "after it":
+        _freeze(world, monkeypatch)
+        standby.one_round(world.bob)
+    shutil.copytree(world.bob.dir, twin.dir)
+    if cloned != "after it":
+        _freeze(world, monkeypatch)
+    assert takeover.attempt(twin, CHOSEN) is True, "the first that asks"
+    with pytest.raises(ReplicaError) as refusal:
+        takeover.attempt(world.bob, CHOSEN)
+    assert refusal.value.code == "granted_to_another"
+    ended = []
+    publisher = standby_main.Publisher("s_test", world.here, "", None, ended.append)
+    monkeypatch.setenv("COLLAB_HOME", world.bob.home)
+    publisher.take_over()
+    assert len(ended) == 1 and not publisher.took, "and it stops asking"
+    assert takeover.pending(world.here) == {} and not (world.bob.dir / "hub.db").exists()
+
+
+def test_a_file_only_the_host_has_is_not_offset_by_one_only_the_standby_has(world, monkeypatch):
+    """R9-7: one missing on each side made the counts equal, and the host's file stayed where nobody could
+    fetch it any more."""
+    def share(name):
+        up = httpx.post(f"{world.old}{V1}/files", files={"file": (name, name.encode() * 50)}, timeout=20, headers={
+            "Collab-Protocol-Major": "2", "Collab-Version": "2.5.0",
+            "Authorization": f"Bearer {world.tokens['cal']}"}).json()
+        return up["file"]["id"] if "file" in up else up["id"]
+    first = share("first")
+    world.standby(serve=False)
+    _freeze(world, monkeypatch)
+    world.store.move_authority("thaw")
+    second = share("second")
+    (world.host_dir / "files" / first).unlink()             # the host lost what the standby has
+    _freeze(world, monkeypatch)
+    with monkeypatch.context() as m:
+        m.setattr(standby.Replica, "_file", lambda *a: False)
+        with pytest.raises(ReplicaError):
+            takeover.attempt(world.bob, CHOSEN)
+    assert world.store.authority()["state"] == "frozen", "it lacks a file that is there to be had"
+    assert takeover.attempt(world.bob, CHOSEN) is True
+    assert all((world.bob.dir / "files" / i).exists() for i in (first, second))
+
+
+def test_strangers_learn_nothing_of_who_was_handed_the_session(world, monkeypatch):
+    """R9-11. Whoever asks a host for its proof is shown the grants that led to it."""
+    world.standby()
+    assert world.run("alice", "handoff", "bob") == 0
+    said = httpx.get(f"{world.new}{V1}/identity", params={"nonce": "0" * 32}, timeout=10).json()
+    (link,) = said["links"]
+    assert set(link["grant"]) == {"v", "session", "from", "term", "key", "details"}
+    assert not any(secret in json.dumps(said) for secret in (*NAMES.values(), *world.ids.values()))
 
 
 def test_a_machine_that_holds_a_session_file_does_not_lose_it(world, monkeypatch):

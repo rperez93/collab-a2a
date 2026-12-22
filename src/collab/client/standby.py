@@ -73,6 +73,15 @@ class State:
     received_at: float = 0.0
     authority: str = ""             # what the host's file said of itself
     missing: list[str] = field(default_factory=list)
+    #: Of all its files, those the HOST itself no longer had: no round brings them.
+    lost: list[str] = field(default_factory=list)
+
+    @property
+    def owed(self) -> list[str]:
+        """The files the host has and this machine lacks. BY NAME: as two counts,
+        a file only the host had passed for one only the standby had, and stayed
+        behind where no member could fetch it any more (review R9-7)."""
+        return sorted(set(self.missing) - set(self.lost))
 
     @property
     def ready(self) -> bool:
@@ -195,7 +204,8 @@ class Replica:
             self._install(manifest, hashes, live)
         state = State(snapshot=manifest["id"], term=manifest["term"], seq=manifest["seq"],
                       taken_at=float(manifest["taken_at"]), received_at=time.time(),
-                      authority=manifest["authority"], missing=[f["id"] for f in manifest["files"]])
+                      authority=manifest["authority"], missing=[f["id"] for f in manifest["files"]],
+                      lost=[f["id"] for f in manifest["files"] if f["state"] != "present"])
         self._keep(state)           # the copy is in place; its files are not yet
         state.missing = self._files(source, seal, manifest, on_time)
         self._keep(state)
@@ -456,7 +466,7 @@ class HubSource:
         say so takes nothing from the copy."""
         from .light_http import get_json
         try:
-            self._ask(get_json, "/held", {"snapshot": state.snapshot, "missing": len(state.missing)}, 4096)
+            self._ask(get_json, "/held", {"snapshot": state.snapshot, "missing": len(state.owed)}, 4096)
         except ReplicaError:
             pass
 

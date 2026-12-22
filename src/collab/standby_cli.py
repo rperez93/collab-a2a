@@ -56,6 +56,8 @@ NEXT = {
     "behind": "the host may have been put back from an older backup; ask its owner before anything "
               "else – the copy here was left as it is",
     "hosted_here": "`collab status` shows it; there is nothing to copy",
+    "granted_to_another": "a copy of this machine, or of its state directory, took the session over; use that one, and "
+                          "delete `standby/key.json` here",
     "not_finished": "look at `standby/serve.log` in the session's directory, then run it again",
     "round_running": "nothing to do: wait for it, then `collab standby status`",
     "too_slow": "run `collab standby sync` again; it asks only for what is still missing",

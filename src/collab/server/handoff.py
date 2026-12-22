@@ -14,8 +14,21 @@ steps. In order:
 3. LAST ROUND: the standby copies the frozen file as it copies any other.
 4. RELINQUISH (`GET /handoff/finish`): the standby says, signed, which snapshot
    it holds. If it is the frozen one, the file becomes `relinquished` and keeps
-   the grant, in one write, and the grant is the answer. Asked again, by
-   whoever holds the approved key, it gives the same one.
+   the grant, in one write, and the grant is the answer. Asked again by the same
+   standby, it gives the same one.
+
+ONE MACHINE, NOT ONE KEY. A copy of the standby's directory – a restored home, a
+cloned machine – holds its key, its token and the session's copy, and both were
+given the grant and became the host under one term, with proofs nobody can tell
+apart (review R9-4). So whoever asks says a CLAIM it made up and kept for this,
+and the grant is for the first one: another machine with the same key made up
+another. A clone taken after that moment holds the claim too, and nothing here
+can tell those two apart (docs/state-storage.md).
+
+WHAT A GRANT SHOWS. Anybody may ask a host for the grants that led to it
+(`/identity`), so they name the session, the term and the next host's public
+key. Whom it was for, which machine and which copy are in the DETAILS, which
+only the two machines have; the grant carries their digest.
 
 WHY A GET GIVES THE SESSION AWAY. A frozen host refuses everything that is not
 one (`app.AuthorityGate`), and that rule has no exceptions so that nobody has
@@ -38,6 +51,7 @@ import asyncio
 import contextlib
 import json
 import logging
+import os
 import sqlite3
 import time
 from pathlib import Path
@@ -65,7 +79,8 @@ LONGEST = 600.0
 
 #: The sentence the approval window, the command and docs/proxy-hosting.md share.
 IF_THE_DISK_IS_LOST = ("Relinquished, grant not received: if its disk is lost the session cannot continue. "
-                       "It could only be started again as a separate session, from the copy.")
+                       "Only the standby's copy is left then, and collab has no command that starts a session "
+                       "from it.")
 
 
 def void(db: sqlite3.Connection, now: float) -> None:
@@ -123,9 +138,8 @@ def install(app: Any, hub: Any, store: Any, session_id: str, require: Any) -> No
         held, route = enrolment.held, enrolment.route(now)
         if held is None:
             raise Refused(409, "no_copy", "the standby holds no copy yet")
-        if held["missing"] > held.get("lost", 0):
-            raise Refused(409, "copy_incomplete", f"the standby lacks {held['missing'] - held.get('lost', 0)} "
-                                                  "shared files this host has")
+        if held["missing"]:
+            raise Refused(409, "copy_incomplete", f"the standby lacks {held['missing']} shared files this host has")
         if route is None:
             raise Refused(409, "no_route", "the standby has published no address, or it has ended")
         return person, found, route
@@ -259,7 +273,7 @@ def install(app: Any, hub: Any, store: Any, session_id: str, require: Any) -> No
         held, found = await asyncio.to_thread(store.authority), enrolment.standby
         to = found["participant"] if held["state"] == authority.FROZEN and found else None
         if held["state"] == authority.RELINQUISHED and held["grant"]:
-            to = json.loads(held["grant"])["grant"]["participant"]
+            to = json.loads(held["grant"])["details"]["participant"]
         return {"state": held["state"], "term": held["term"], "participant": to}
 
     @app.get(f"{EXT_PREFIX}/handoff/finish", tags=["collab"])
@@ -270,49 +284,58 @@ def install(app: Any, hub: Any, store: Any, session_id: str, require: Any) -> No
         if held["state"] == authority.RELINQUISHED and held["grant"]:
             # WHOSE IT IS STANDS IN THE GRANT, in the session's own file. Who is
             # enrolled, or what a policy says, has no more part in it.
-            granted = json.loads(held["grant"])["grant"]
-            if granted["participant"] != user.id:
+            granted = json.loads(held["grant"])
+            if granted["details"]["participant"] != user.id:
                 raise Refused(403, "not_the_standby", "this session was handed to another member's machine")
-            found = {"signing": granted["key"]}
+            found = {"signing": granted["link"]["grant"]["key"]}
         else:
             found = await asyncio.to_thread(app.state.replica_standby_of, user)
         snapshot_id, missing = asked_for.get("snapshot") or "", asked_for.get("missing") or ""
-        if len(snapshot_id) > 128 or not missing.isascii() or not missing.isdigit() or len(missing) > 9:
-            raise Refused(400, "bad_request", "snapshot and missing")
+        claim = asked_for.get("claim") or ""
+        if (len(snapshot_id) > 128 or not missing.isascii() or not missing.isdigit() or len(missing) > 9
+                or not 32 <= len(claim) <= 128):
+            raise Refused(400, "bad_request", "snapshot, missing and claim")
         if not succession.signed_by(found["signing"], "holds", {
-                "session": session_id, "snapshot": snapshot_id, "missing": int(missing)}, asked_for.get("signature")):
+                "session": session_id, "snapshot": snapshot_id, "missing": int(missing), "claim": claim}, asked_for.get("signature")):
             raise Refused(403, "bad_signature", "this is not signed with the key the host approved")
 
         def give() -> dict[str, Any]:
             held = store.authority()
             if held["state"] == authority.RELINQUISHED:
-                if held["grant_target"] != found["signing"] or not held["grant"]:
-                    raise Refused(409, "granted_to_another", "this session was handed to another machine")
-                return json.loads(held["grant"])
+                given = json.loads(held["grant"]) if held["grant"] else {}
+                if held["grant_target"] != found["signing"] or not given or given["details"]["claim"] != claim:
+                    raise Refused(409, "granted_to_another", "this session was handed to another machine; one with "
+                                                             "the same key and token asked for it first")
+                return given
             if held["state"] != authority.FROZEN:
                 raise Refused(409, "not_frozen", "no handoff is under way")
             snapshot = app.state.replica_current()
             if (snapshot is None or snapshot.id != snapshot_id or snapshot.manifest["authority"] != authority.FROZEN
-                    or snapshot.manifest["seq"] != store.max_seq() or int(missing) > snapshot.lost):
+                    or snapshot.manifest["seq"] != store.max_seq() or int(missing)):
                 raise Refused(409, "not_the_last_round", "that is not a whole copy of the frozen session; "
                                                          "bring it up to date and ask again")
             private, _ = succession.host_key(directory)
+            details = {"salt": succession.encode(os.urandom(16)), "participant": found["participant"],
+                       "machine": found["machine"], "snapshot": snapshot_id, "claim": claim,
+                       "seq": snapshot.manifest["seq"], "at": int(time.time()),
+                       # Kept in no table: it is this hub's own record (`hub.json`).
+                       "title": str(hub.title or "")[:200]}
             grant = {"v": 1, "session": session_id, "from": held["term"], "term": held["term"] + 1,
-                     "key": found["signing"], "machine": found["machine"], "participant": found["participant"],
-                     "snapshot": snapshot_id, "seq": snapshot.manifest["seq"], "at": int(time.time())}
-            link = {"grant": grant, "signature": succession.sign(private, "grant", grant)}
+                     "key": found["signing"], "details": succession.digest(details)}
+            given = {"link": {"grant": grant, "signature": succession.sign(private, "grant", grant)},
+                     "details": details}
             try:
-                store.move_authority("relinquish", found["signing"], None, json.dumps(link))
+                store.move_authority("relinquish", found["signing"], None, json.dumps(given))
             except authority.WrongState as exc:
                 raise Refused(409, exc.code, "the handoff ended before this arrived") from None
             logger.warning("the session was handed to %s under term %s", found["participant"], grant["term"])
-            return link
+            return given
         async with changing:
-            link = await asyncio.to_thread(give)
+            given = await asyncio.to_thread(give)
         # EVERY FEED ENDS, so that each listener looks for the session again
         # and finds it at its new host instead of reading here for ever.
         await _end_feeds(hub)
-        return {"link": link}
+        return given
 
 
 async def _end_feeds(hub: Any) -> None:

@@ -415,7 +415,7 @@ def test_a_host_that_may_not_write_serves_reads_it_never_served_while_active(ses
         store.move_authority("freeze", "handoff")
         if state == "relinquished":
             store.move_authority("relinquish", "key", None, json.dumps({
-                "grant": {"participant": "p_bob", "key": "key"}, "signature": "s"}))
+                "link": {"grant": {"key": "key"}}, "details": {"participant": "p_bob"}}))
     before = _contents(store)
     paths = sorted({route.path for route in session["app"].routes
                     if "GET" in (getattr(route, "methods", None) or set())

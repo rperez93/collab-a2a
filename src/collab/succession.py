@@ -192,6 +192,12 @@ class Question:
         return Term(term, key) if signed_by(key, "identity", asked, said.get("signature")) else None
 
 
+def digest(private: dict[str, Any]) -> str:
+    """What a grant says in public of the part only its two machines read. The
+    part carries a random salt, so that nobody finds it by trying names."""
+    return hashlib.sha256(_message("details", private)).hexdigest()
+
+
 def follow(session: str, known: int, links: Any) -> int:
     """The furthest term, with its key, that grants lead to from the one kept.
 
@@ -261,5 +267,5 @@ def _host_key(path: Path) -> tuple[str, str]:
         raise OSError(f"{path} does not hold this session's signing key ({exc})") from None
 
 
-__all__ = ["FILE", "MAX_LINKS", "Question", "Term", "answer", "encode", "follow", "host_key", "key_bytes",
+__all__ = ["FILE", "MAX_LINKS", "Question", "Term", "answer", "digest", "encode", "follow", "host_key", "key_bytes",
            "new_signing_key", "nonce_in", "sign", "signed_by", "who", "write_private"]
