@@ -169,6 +169,10 @@ def test_it_gives_a_goal_on_and_changes_nothing_of_it(goals):
     goal = goals.released()
     for more in ({"objective": "mine now"}, {"reason": "because"}, {"depends_on": []}):
         assert goals.choose(goal, want=None, **more)["code"] in ("bad_choice", "no_ready_intake"), more
+    for more in ({"machine": "m_1"}, {"thread": "t_1", "generation": 1}):       # kept on its record as where it goes
+        refused = goals.send("ann", "goal.revise", {"goal_id": goal, "chosen": {"generation": 1, "why": "released"}}, None,
+                             expected_revision=1, target={"participant": goals.team["cal"]["id"], **more})
+        assert refused["code"] == "bad_choice", (more, refused)
     nobody = goals.send("ann", "goal.revise", {"goal_id": goal, "chosen": {"generation": 1, "why": "released"}}, None,
                         expected_revision=1)
     assert nobody["code"] in ("bad_choice", "no_ready_intake")

@@ -462,7 +462,7 @@ def _may_be_chosen(db: sqlite3.Connection, op: dict[str, Any], row: sqlite3.Row,
     limits the automation is asked here again, whatever the daemon that sent this had read."""
     goal_id, body, chosen = row["goal_id"], op["body"], op["body"]["chosen"]
     wanted = (op.get("target") or {}).get("participant")
-    if not wanted or "intake" in op or set(body) - {"goal_id", "chosen"}:
+    if not wanted or "intake" in op or set(body) - {"goal_id", "chosen"} or set(op["target"]) != {"participant"}:
         raise Refused(400, "bad_choice", "a choice names who has the goal next, and changes nothing else of it")
     if _policy(db).get("assign") == "off":
         raise Refused(403, "assigning_off", "this session's policy leaves a goal nobody holds to a person")
