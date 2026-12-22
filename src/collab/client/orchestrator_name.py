@@ -20,7 +20,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Iterable, Mapping
 
-from ..names import NAME_MAX, key, validate_participant_name
+from ..names import NAME_MAX, alike, validate_participant_name
 
 SETTING = "orchestrator_name"
 
@@ -62,9 +62,9 @@ def _members(directory: Path) -> dict[str, dict[str, Any]]:
 
 
 def _same(one: Any, other: Any) -> bool:
-    """Do two names look the same? By `names.key`, and without capitals: to the hub «Jarvis» and «jarvis» are two
-    participants, and to a person who says the name they are one."""
-    return key(str(one or "")).casefold() == key(str(other or "")).casefold()
+    """Do two names look the same? By `names.alike`: to the hub «Jarvis», «jarvis» and one with a Cyrillic «а» are
+    three participants, and to a person who reads the name they are one."""
+    return alike(str(one or "")) == alike(str(other or ""))
 
 
 def _held_by(name: str, members: Mapping[str, Mapping[str, Any]], *, but: str = "") -> str:

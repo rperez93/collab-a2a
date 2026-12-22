@@ -70,8 +70,9 @@ def _own(path: Path, *, closed: bool = False) -> bool:
 
 
 def _session(profile: Any) -> tuple[str, str]:
-    """(mode, orchestrator id) from the roster the listener last wrote. The hub's word, and so it can only take a
-    voice away: a session with no mode, or one not known, has none."""
+    """(mode, orchestrator id) from the roster the listener last wrote. THE HUB'S WORD: a session with no mode, or one
+    not known, has no voice. A host that calls a `single` session `shared` gives it back to every agent of this user's
+    own on this machine, and to nobody else (review R23-9): the rest is asked of this machine's files."""
     found = json.loads((Path(profile.dir) / "snapshot.json").read_text(encoding="utf-8"))
     return str(found.get("mode") or ""), str(found.get("orchestrator_id") or "")
 
@@ -272,8 +273,8 @@ def passed_on(speaker: Speaker, text: str, me: Any, names: dict[str, str]) -> st
             row = box.latest(str(goal_id)) if box.path.exists() else None
             by = asked_by(speaker, str(json.loads(row["intake"]).get("id") or "")) if row else None
             if by and names.get(by):
-                from ..names import quoted
-                return f"It is for a goal settled from a request by {quoted(names[by])}, whose words it may hold. "
+                from .intake_notices import _name
+                return f"It is for a goal settled from a request by {_name(names, by)}, whose words it may hold. "
     except Exception:                                         # noqa: BLE001 – then nobody here knows
         pass
     return "Whether it passes on somebody else's words, this machine has no record of. "

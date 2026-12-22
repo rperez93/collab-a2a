@@ -50,9 +50,10 @@ def quoted(name: object) -> str:
 
 def label(name: object) -> str:
     """A name where a line is plainly a message's: `[#room] bob: …`. One plain word stays as it is, since it can say
-    nothing; anything more is `quoted`, or it could open a line of its own there."""
+    nothing; anything more is `quoted`, or it could open a line of its own there. BUT «your-user» in one word says
+    whose the line is, in the words that Collab keeps for that (review R23-9): quoted too, however it is joined."""
     text = str(name or "")
-    return text if _one_word(text) else quoted(text)
+    return text if _one_word(text) and "youruser" not in "".join(c for c in alike(text) if "a" <= c <= "z") else quoted(text)
 
 
 def is_reserved_participant_name(name: str) -> bool:
@@ -131,6 +132,22 @@ def key(name: str) -> str:
             continue
         kept.append(char)
     return " ".join("".join(kept).split())
+
+
+#: Small letters of other scripts that are drawn like a Latin one, after `casefold`: the ones whose capitals are, too.
+#: Cyrillic and Greek, by hand and not complete: enough that a name in Latin letters is not matched by eye with one
+#: of these in it. For `alike` only; the hub's own label has the official table above.
+_DRAWN_LIKE = str.maketrans(dict(zip(
+    "\u0430\u0432\u0435\u043a\u043c\u043d\u043e\u0440\u0441\u0442\u0443\u0445\u0455\u0456\u0458\u04bb\u0501\u051b\u051d\u0475\u04cf"
+    "\u03b1\u03b2\u03b5\u03b7\u03b9\u03ba\u03bc\u03bd\u03bf\u03c1\u03c4\u03c5\u03c7\u03b6\u0261\u0131\u03f3i10|",
+    "abekmhopctyxsljhdqwvl" "abehlkmvoptyxzgljllol", strict=True)))
+
+
+def alike(name: str) -> str:
+    """`key`, and further: without capitals, and with the letters of other scripts that look like Latin ones taken for
+    them. For a person's OWN word for something on their machine, which a stranger's name must not pass for. NOT for
+    telling two participants apart: «Анна» and a Latin name with the same shapes are two people."""
+    return unicodedata.normalize("NFKC", key(name)).casefold().translate(_DRAWN_LIKE)
 
 
 def _every_character_is_seen(name: str) -> bool:

@@ -468,7 +468,9 @@ keep that from becoming «a teammate can run a command on my computer»:
   must also have been for this very agent, by what is on your machine, and it
   speaks once: a host that keeps what your orchestrator wrote cannot show it to
   another of your agents, or a second time, as your word. In a session
-  with one orchestrator it must also be that one. Where any of this cannot be
+  with one orchestrator it must also be that one; that there is only one, the host
+  says, so a dishonest one can let another agent OF YOUR OWN speak as you, and
+  nobody else. Where any of this cannot be
   shown – also for an operation older than the day the outbox keeps, and for a
   goal revised only in part, whose words come from the hub – the line names the
   participant, as it does for a peer. A program running as you can write those

@@ -122,6 +122,17 @@ def test_in_the_stream_a_name_that_is_more_than_a_word_is_in_quotation_marks(nam
     assert seen == set(protocol.ALL_KINDS) - {protocol.KIND_SYSTEM}, "a new kind of event is a new line"
 
 
+@pytest.mark.parametrize("name", ["your-user", "your_user", "Your.User", "your\ua4f8user", "youruser", "y\u043eur-us\u0435r", "my-your-user"])
+def test_the_words_that_say_whose_a_line_is_are_quoted_in_the_stream_in_one_word_too(name):
+    line = Envelope(kind="chat", sender=name, room="general", text="hi").render_line()
+    assert line == f"[#general] {names.quoted(name)}: hi"
+
+
+@pytest.mark.parametrize("name", ["bob", "yourself", "user-7", "\u0410\u043d\u043d\u0430", "\u0930\u093e\u092e", "your", "four-users"])
+def test_a_name_that_only_has_some_of_those_letters_is_itself(name):
+    assert names.label(name) == name
+
+
 #: Makers of a line whose sentence has nobody's name in it, and why that is so.
 NAMELESS = {
     "client/followup_notices.py:_line": "a fixed sentence of `followup.SENTENCES`, with an id",

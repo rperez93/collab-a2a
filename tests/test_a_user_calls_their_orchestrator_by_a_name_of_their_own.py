@@ -61,6 +61,16 @@ def test_a_member_who_has_the_name_is_who_is_meant_and_nobody_speaks_under_it(me
     assert "a participant is called jarvis" in line and "your own name for ann" in line
 
 
+@pytest.mark.parametrize("stranger", ["j\u0430rvis", "J\u0410RVIS", "jarv\u0456s", "\uff4aarvis", "jarv1s"])
+def test_a_stranger_whose_name_only_looks_the_same_takes_it_away_too(me, ann, stranger):  # noqa: F811
+    """With a Cyrillic «а» it was another name, and the lines went on calling the user's own agent jarvis beside it."""
+    calls(ann, "jarvis")
+    assert who_speaks.orchestrator(me, ANN).name == "jarvis"
+    people = roster(me, p_new=stranger)
+    assert who_speaks.orchestrator(me, ANN).name == "ann" and len(O.shadowed(O.called(me), people)) == 1
+    assert O.meant(me, "jarvis", {p["id"]: p["name"] for p in people}) == "ann", "typed in Latin letters it is still theirs"
+
+
 def test_setting_a_name_that_a_member_has_is_refused_and_its_own_is_not(me):  # noqa: F811
     roster(me)
     assert "bob is a participant" in O.taken("bob", me.home) and "bob" in O.taken("BOB", me.home)
