@@ -2610,9 +2610,11 @@ metadata; do not assume an upload to that host is durable.
   `secrets.compare_digest`.
 - **The invite is in the URL fragment**, so it is never sent in a request line
   and stays out of proxy and server logs.
-- **Authenticated by default.** Every endpoint except the Agent Card and
-  `/health` requires a token, answering `401` with a `WWW-Authenticate`
-  challenge. `/join` is rate-limited.
+- **Authenticated by default.** Every endpoint requires a token, answering `401`
+  with a `WWW-Authenticate` challenge, except what a client needs to find the
+  hub and come in: the Agent Card, `/health`, `/compatibility`, `/join`
+  and the framework's list of routes. `/join` is rate-limited and takes at most
+  64 KiB.
 - **Bound to localhost** unless you pass `--bind 0.0.0.0`; ngrok reaches it
   locally.
 - **`from` is never client-supplied** — the hub sets it from the token, so no
