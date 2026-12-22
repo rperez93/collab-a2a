@@ -521,8 +521,10 @@ _PASTED = re.compile(r"\[Pastedtext#\d+(?:\+\d+lines)?\]")
 #: Below this many characters a line and its Enter in one call are keys to Claude Code, and from here on a paste.
 SHORT = 64
 
-#: A whole line of a wake's own, as it stands in a prompt without its blanks: it may be sent, whoever typed it.
-_WAKES = re.compile("collab:.+\u2014read/.+atthenextsafetaskboundary")
+#: What a wake's line says it is about (`cli.WAKE_ABOUT`), `_bare`.
+_ABOUT = frozenset({"messagesarrived", "yourstandingreminder", "aconversationworkerneedsinput", "aprivaterequestneedsyou",
+                    "agoalarrivedforyou", "arequestofyourswasnotrun,ormaynothavebeen", "areviewerasksaboutworkofyours", "somethingaboutagoalofyoursneedsalook"})
+_POINTS = re.compile("collab: .+? \u2014 read (?P<folder>/.*)/[^/]+ at the next safe task boundary")
 
 
 def _bare(text: str) -> str:
@@ -669,7 +671,7 @@ def send_keys(target: str, line: str, *, program: str = "", runner=None) -> tupl
     if was is None:
         return 1, "nothing typed: the pane cannot be seen"
     whole = _bare(line)
-    if was.shows == DRAFT and was.text != whole and _WAKES.fullmatch(was.text):
+    if was.shows == DRAFT and was.text != whole and _left_by_a_wake(was.text, line):
         code, said = _enter(target, was.text, runner)       # ours, and left there: it goes first, by itself
         was = _look(target, runner) if code == 0 else was
     if was is None or was.shows != EMPTY and not (was.shows == DRAFT and was.text == whole):
@@ -692,6 +694,22 @@ def send_keys(target: str, line: str, *, program: str = "", runner=None) -> tupl
             return 1, "typed, and the prompt shows something else with it: not submitted"
         whole = now.text
     return _enter(target, whole, runner)
+
+
+def _left_by_a_wake(text: str, line: str) -> bool:
+    """Is what stands in the prompt a whole line of a wake before this one, AS IT WAS TYPED? It may be sent then,
+    whoever left it. It has to name a file that is there, in the folder that this line names one of: any text between
+    the right first and last words used to do, and a line that a person had changed was sent without them."""
+    here = _POINTS.fullmatch(line)
+    if here is None:
+        return False
+    folder, last = here["folder"], "atthenextsafetaskboundary"
+    for about in _ABOUT:
+        first = f"collab:{about}\u2014read{_bare(folder)}/"
+        if text.startswith(first) and text.endswith(last):
+            name = text[len(first):-len(last)]
+            return "/" not in name and bool(name) and (Path(folder) / name).is_file()
+    return False
 
 
 def _is_ours_alone(text: str, whole: str, *, command: bool) -> bool:
