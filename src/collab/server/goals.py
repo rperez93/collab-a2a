@@ -657,7 +657,45 @@ def current_goal(store) -> dict[str, Any] | None:
                        for text in record.get("acceptance") or []]}
 
 
-def read(store, goal_id: str, viewer_id: str) -> dict[str, Any] | None:
+#: Goals one list answers with, and the bytes they may take: the newest first,
+#: and `more` says it was cut. A session works on a handful at once; two hundred
+#: open ones is a runaway, and a goal's text may be 16 KB.
+MAX_LISTED = 200
+MAX_LIST_BYTES = 1024 * 1024
+
+
+def listed(store, viewer_id: str) -> dict[str, Any]:
+    """The goals this viewer may read that have not ended, newest first, each
+    as `read` serves it – and by `read`, so there is one rule for who may.
+
+    A reviewer has to be able to ask what there is to review: a goal that has
+    produced no event on its own feed was one it could not learn of."""
+    import time as _time
+
+    from .memory import catch_up
+    catch_up(store)
+    with store._lock:
+        ids = [r[0] for r in store._db.execute(
+            "SELECT goal_id FROM goals WHERE state IN ('active','reported')"
+            " ORDER BY updated_at DESC, goal_id LIMIT ?", (MAX_LISTED + 1,))]
+    more, found, size = len(ids) > MAX_LISTED, [], 0
+    kept_aside = proposals_for(store, viewer_id)
+    for goal_id in ids[:MAX_LISTED]:
+        # The lock is taken per goal: a long list must not hold up live
+        # delivery. So one may have ended since the ids were read.
+        goal = read(store, goal_id, viewer_id, caught_up=True, kept_aside=kept_aside)
+        if goal is None or goal["state"] not in ("active", "reported"):
+            continue
+        size += len(encode(goal))
+        if found and size > MAX_LIST_BYTES:
+            more = True
+            break
+        found.append(goal)
+    return {"goals": found, "more": more, "served_at": _time.time()}
+
+
+def read(store, goal_id: str, viewer_id: str, *, caught_up: bool = False,
+         kept_aside: list[dict[str, Any]] | None = None) -> dict[str, Any] | None:
     """One goal, whole, for `collab goal show` — or None, the same answer for
     a goal that does not exist and one this viewer may not read.
 
@@ -666,10 +704,13 @@ def read(store, goal_id: str, viewer_id: str) -> dict[str, Any] | None:
     reader uses. A second rule here («participants who read operations»)
     would be right today and drift the first time goal events gained an
     audience — and an older client that negotiated no operations would read
-    through this route what the feed withholds from it."""
+    through this route what the feed withholds from it.
+
+    `caught_up` and `kept_aside` are for `listed`, which has done both once."""
     from ..protocol import KIND_OP
     from .memory import catch_up
-    catch_up(store)
+    if not caught_up:
+        catch_up(store)
     with store._lock:
         row = store._db.execute("SELECT * FROM goals WHERE goal_id=?", (goal_id,)).fetchone()
         first = store._db.execute("SELECT op_id FROM goal_revisions WHERE goal_id=? AND"
@@ -755,7 +796,8 @@ def read(store, goal_id: str, viewer_id: str) -> dict[str, Any] | None:
             # THE HOLDER'S PROMISES on this revision (R3.3), each with
             # `overdue` read off the record.
             "promises": promises,
-            "proposals": [p for p in proposals_for(store, viewer_id) if p["subject"] == goal_id]}
+            "proposals": [p for p in (proposals_for(store, viewer_id) if kept_aside is None
+                                      else kept_aside) if p["subject"] == goal_id]}
 
 
 #: Promises one holder may renew on one (goal revision, evidence kind) — one

@@ -275,6 +275,10 @@ A goal revision, as an operation and as the committed record the hub returns:
 `ownership.worktree` is a label the receiver resolves to a place of its own. It
 is not a path: the sender does not know, and may not choose, where work happens.
 
+### Reading goals
+
+`GET /ext/collab/v1/goals/{id}` gives one goal. `GET /ext/collab/v1/goals` lists, in the same shape, every goal the reader may read that has not ended (`active` or `reported`), newest first: `{goals, more, served_at}`. It holds at most 200 goals and 1 MiB; `more: true` says it was cut. Who may read a goal is the same in both. `served_at` is the hub's clock at that moment. Every time on a goal is the hub's too, so a reader compares them with it, not with its own clock.
+
 ### A goal's state
 
 The `state` the hub serves is one of four:
@@ -391,7 +395,7 @@ A revision that puts back an earlier version without new evidence opens a disput
 
 **Who decides.** The hub works it out when a decision arrives:
 - In single-orchestrator mode: the orchestrator.
-- In shared mode: of the members outside the dispute who are present, the one with the lowest hash of (dispute, participant). «Present» means its feed is open or closed less than 30 seconds ago. Where the hub has seen no feed of it, for example just after a restart, it means capabilities sent within the last 15 minutes.
+- In shared mode: of the members outside the dispute who are present, the one with the lowest hash of (dispute, participant). «Present» means its feed is open or closed less than 30 seconds ago. Where the hub has seen no feed of it, for example just after a restart, it means capabilities sent within the last 15 minutes. The hub serves its answer as `present` (see [Capabilities](#capabilities)).
 - If the session has no member outside the dispute: one of the two parties, by the lowest hash of (dispute, revision, participant).
 - If there are members outside it but none is present: nobody. The decision is refused `no_tie_breaker` and the dispute stays open.
 
@@ -503,6 +507,10 @@ What a participant says about itself at join, resume and reconnect, at most
  "skills": {"count": 41, "rev": 12, "page_size": 20},
  "share_threads": "work", "review": "periodic"}
 ```
+
+On `GET /ext/collab/v1/capabilities` each participant's row also carries `present`: whether the hub counts it as here, by the one rule that chooses reviewers and tie-breakers. It is not `connected`, which turns false the moment a feed drops. A daemon that computes a reviewer uses `present`.
+
+**A change of presence does not move the roster revision**, so a reader paging with `since` is not shown it. `present` is therefore on every participant of `GET /participants` and `GET /snapshot` as well, which are always whole. `served_at` on the capabilities page is the hub's clock at that moment; the snapshot already has `server_time`.
 
 `review` is `periodic` for a participant whose daemon runs the review loop and
 `off` otherwise; a document without it means `off`. It is what makes a

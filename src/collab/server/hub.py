@@ -652,6 +652,7 @@ class Hub:
         from ..remote_requests import event_visible_to_receiver
         from .capabilities import skills_state
         from . import goals
+        from .review import is_present
         connected = self.connected()
         cap_rows = self.store.capability_rows()
         now = time.time()
@@ -671,6 +672,8 @@ class Hub:
                 "is_host": p.is_host,
                 "remote_consent_version": p.meta.get("remote_consent_version", 0),
                 "connected": p.id in connected,
+                "present": is_present(self.presence(p.id),
+                                      (cap_rows.get(p.id) or {}).get("updated_at"), now),
                 "focus": p.meta.get("focus", ""),
                 "repo": p.meta.get("repo", ""),
                 "branch": p.meta.get("branch", ""),

@@ -206,7 +206,7 @@ def _confirmed(db: sqlite3.Connection, who: str, now: float,
 class Seat(NamedTuple):
     """One current member, as the rules that choose among members see it."""
 
-    present: bool       # see `seats`
+    present: bool       # see `is_present`
     machine: str
     reads: bool         # reads operations at all
     periodic: bool      # its daemon says it runs the review loop
@@ -216,14 +216,20 @@ class Seat(NamedTuple):
         return self.reads and self.periodic and self.present
 
 
+def is_present(feed: bool | None, updated_at: float | None, now: float) -> bool:
+    """THE PRESENCE RULE, for the rules that choose among members and for the
+    pages that say who is here: what a participant's feed says
+    (`Hub.presence`), and only where that says nothing – a hub just restarted,
+    a client that opens no feed – capabilities re-sent within `FRESH_SECONDS`.
+    `last_seen` would not do: only a join writes it."""
+    from .capabilities import FRESH_SECONDS
+    return feed if feed is not None else now - float(updated_at or 0) <= FRESH_SECONDS
+
+
 def seats(db: sqlite3.Connection, now: float,
           presence: Callable[[str], bool | None] | None = None) -> dict[str, Seat]:
-    """Every current member. PRESENT is what its feed says (`Hub.presence`),
-    and only where that says nothing – a hub just restarted, a client that
-    opens no feed – capabilities re-sent within `FRESH_SECONDS`. `last_seen`
-    would not do: only a join writes it."""
+    """Every current member, as the rules see it."""
     from ..protocol import supports_orchestration
-    from .capabilities import FRESH_SECONDS
 
     def parsed(text: str | None) -> dict[str, Any]:
         try:
@@ -235,10 +241,8 @@ def seats(db: sqlite3.Connection, now: float,
     for row in db.execute("SELECT p.id, p.meta, c.doc, c.updated_at FROM participants p LEFT JOIN"
                           " capabilities c ON c.participant_id = p.id WHERE p.revoked = 0"):
         meta = parsed(row["meta"])
-        here = presence(row["id"]) if presence is not None else None
-        if here is None:
-            here = now - float(row["updated_at"] or 0) <= FRESH_SECONDS
-        out[row["id"]] = Seat(bool(here), str(meta.get("machine_id") or ""),
+        feed = presence(row["id"]) if presence is not None else None
+        out[row["id"]] = Seat(is_present(feed, row["updated_at"], now), str(meta.get("machine_id") or ""),
                               supports_orchestration(meta),
                               parsed(row["doc"]).get("review") == "periodic")
     return out
@@ -494,5 +498,5 @@ def apply(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float
 
 
 __all__ = ["KINDS", "MAX_ASSIGNMENTS", "MAX_OPEN_ISSUES", "MAX_RESOLVED_ISSUES", "SCHEMA", "Seat",
-           "about", "apply", "assign", "end_subject", "resolve",
+           "about", "apply", "assign", "end_subject", "is_present", "resolve",
            "roster_generation", "rule_for", "seats"]

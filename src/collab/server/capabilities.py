@@ -157,11 +157,16 @@ def page(store, viewer_id: str, since: int, limit: int, entry) -> dict[str, Any]
             "participants": out,
             # The cursor for the next page: the last revision on this one.
             "next": rows[-1]["rev"] if more else None,
+            # WHEN THIS WAS TRUE, by the hub's clock: a reader takes the offset
+            # to its own from it, and every other time on these pages is the
+            # hub's.
+            "served_at": now,
             "untrusted": True}
 
 
 def install(app, hub, store, require) -> None:
     from .auth import RateLimiter
+    from .review import is_present
     puts = RateLimiter(limit=PUTS_PER_MINUTE, window=60)
 
     def cap_entry(person, row, viewer_id, viewer_meta, now, policy=None):
@@ -169,6 +174,12 @@ def install(app, hub, store, require) -> None:
                              connected=hub.is_connected(person.id), now=now)
         return {"id": person.id, "name": person.name, "rev": row["rev"] if row else 0,
                 "state": state, "updated_at": row["updated_at"] if row else None,
+                # THE HUB'S OWN PRESENCE RULE, the one that chooses reviewers
+                # and tie-breakers. `connected` is not it: for half a minute
+                # after a drop a daemon that went by that named somebody else
+                # and was refused `presence_changed`.
+                "present": not person.revoked and is_present(
+                    hub.presence(person.id), row["updated_at"] if row else None, now),
                 "capabilities": None if person.revoked else shown(
                     row.get("doc") if row else None,
                     with_binding=binding_visible(viewer_id, person.id, viewer_meta,

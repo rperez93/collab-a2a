@@ -28,7 +28,7 @@ while it is present, and a late decision from the former is `not_selected`.
 `review.assign` on a dispute therefore accepts only the participant this rule
 selects, as it does by its own rule for every other subject.
 
-PRESENT is `review.seats`' word: an open feed, or fresh capabilities.
+PRESENT is `review.is_present`: an open feed, or fresh capabilities.
 
 WHO SEES A DISPUTE (`readable`): its two parties, and whoever the rule selects
 at the moment of asking — a replacement as soon as it is one, the former

@@ -451,6 +451,16 @@ def install(app, hub, store, session_id: str, require) -> None:
 
     goal_reads = RateLimiter(limit=GOAL_READS_PER_MINUTE, window=60)
 
+    @app.get(f"{EXT_PREFIX}/goals", tags=["collab"])
+    async def list_goals(request: Request) -> dict[str, Any]:
+        """The goals this reader may read that have not ended, newest first."""
+        user = require(request)
+        if not goal_reads.allow(user.id):
+            wait = goal_reads.retry_after(user.id) or 60
+            raise Refused(429, "rate_limited", f"ask again in {wait} s", retry_after=wait)
+        from . import goals
+        return await asyncio.to_thread(goals.listed, store, user.id)
+
     @app.get(f"{EXT_PREFIX}/goals/{{goal_id}}", tags=["collab"])
     async def read_goal(request: Request, goal_id: str) -> dict[str, Any]:
         """One goal, to whoever may read the event that set it (`_reader`)."""
