@@ -631,10 +631,10 @@ options:
 
 ```text
 usage: collab goal [-h] [--session SESSION]
-                   {show,set,cancel,verify,progress,complete,release,give,retype,received} ...
+                   {show,set,cancel,verify,progress,complete,release,give,split,retype,received} ...
 
 positional arguments:
-  {show,set,cancel,verify,progress,complete,release,give,retype,received}
+  {show,set,cancel,verify,progress,complete,release,give,split,retype,received}
     show                the current goal, or the one named
     set                 commit the goal a READY request settled, unchanged
     cancel              cancel a goal; work under way is reconciled, not
@@ -647,6 +647,8 @@ positional arguments:
                         somebody else
     give                give a goal, unchanged, to somebody else – after its
                         holder released it or left
+    split               cut a goal you hold into parts, each a goal with a
+                        holder and checks of its own
     retype              a goal held here as uncertain never reached you: type
                         it again
     received            a goal held here as uncertain did reach you: stop
@@ -788,6 +790,24 @@ options:
   -h, --help         show this help message and exit
   --to NAME          who holds it from now on
   --reason TEXT
+  --json             print the answer as JSON
+  --session SESSION  act on this session id instead of the current one
+```
+
+## goal split
+
+```text
+usage: collab goal split [-h] --from FILE [--json] [--session SESSION] ID
+
+positional arguments:
+  ID
+
+options:
+  -h, --help         show this help message and exit
+  --from FILE        a JSON list of 2 to 16 parts, `-` for standard input:
+                     [{"part": "api", "objective": "…", "checks": ["…"], "to":
+                     "NAME", "after": ["other part or goal"], "subagents":
+                     true}, …]
   --json             print the answer as JSON
   --session SESSION  act on this session id instead of the current one
 ```
