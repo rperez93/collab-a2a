@@ -555,3 +555,28 @@ def test_bytes_whose_record_says_they_are_gone_are_taken_away_at_the_next_sweep(
     stray.write_bytes(b"left alone")
     assert client.get(f"{EXT_PREFIX}/files", headers=host).status_code == 200
     assert not blob.exists() and stray.exists()
+
+
+def test_the_identity_route_does_not_wait_for_a_writer(session, client):
+    """Every client asks `GET /identity` before it sends a token, and the route
+    probe asks it of the public address. Reading the term from the file took
+    the store's lock, so the answer waited behind any commit – 3.2 s and 2.7 s
+    behind a slow fsync in the budget suite. With the lock HELD for the whole
+    request, it still answers, and the term it gives follows the file."""
+    import threading
+    store = session["store"]
+    answered = {}
+
+    def ask():
+        answered["identity"] = client.get(f"{EXT_PREFIX}/identity").json()
+
+    with store._lock:                                   # a writer in the middle of a commit
+        asking = threading.Thread(target=ask)
+        asking.start()
+        asking.join(timeout=5)
+        assert not asking.is_alive(), "the identity route waited for the store's lock"
+    assert answered["identity"] == {"session_id": "s_test", "term": 1}
+    store._db.execute("UPDATE authority SET state='standby', term=3")
+    store._db.commit()
+    assert store.move_authority("adopt", 4)["term"] == 4
+    assert client.get(f"{EXT_PREFIX}/identity").json()["term"] == 4

@@ -2171,11 +2171,14 @@ def create_app(
         if not identity_limiter.allow(client):
             raise HTTPException(status_code=429, detail="too many identity checks, slow down")
         # THE TERM this file belongs to (H6.1): 1 for every session until a
-        # handoff moves it. Read from the file each time – it is one row – so
-        # a host that has relinquished never goes on answering with a term it
-        # read at start.
-        held = await asyncio.to_thread(store.authority)
-        return {"session_id": session_id, "term": held["term"]}
+        # handoff moves it. KEPT IN MEMORY by the store and never read from
+        # the file here: the read took the store's lock, so this route – which
+        # every client asks before it sends a token, and the route probe asks
+        # of the public address – waited behind any writer's commit: 3.2 s and
+        # 2.7 s behind a slow fsync, measured by the budget suite. A term only
+        # moves through `Store.move_authority`, in this process, which updates
+        # the kept value in the same step.
+        return {"session_id": session_id, "term": store.term}
 
     from .route_probe import Watcher
     app.state.route_check = Watcher()

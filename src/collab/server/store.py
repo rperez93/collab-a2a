@@ -499,6 +499,10 @@ class Participant:
 
 
 class Store:
+    #: For a store built with `__new__` by a test that sets only what its case
+    #: needs: every file is term 1 until a handoff moves it.
+    term = 1
+
     def __init__(self, path: Path | str) -> None:
         self.path = str(path)
         if self.path != ":memory:":
@@ -592,6 +596,10 @@ class Store:
             from . import authority
             authority.install(self._db)
             self._db.commit()
+            #: The file's term, kept for readers that must not wait on the
+            #: lock (`GET /identity`). Set here and in `move_authority`, the
+            #: only place it moves.
+            self.term = authority.read(self._db)["term"]
 
     def _migrate_and_backfill(self) -> None:
         self._migrate()
@@ -1748,6 +1756,7 @@ class Store:
             except Exception:
                 self._db.rollback()
                 raise
+            self.term = result["term"]
             return result
 
     def forget_refused_write(self) -> None:
