@@ -77,6 +77,9 @@ MATRIX: dict[str, tuple[str, str]] = {
     # Revoke a participant, rotate the invite
     "participant.revoke": ("host_human", "host_human"),
     "invite.rotate": ("host_human", "host_human"),
+    # Let agents enter from other members' machines, or no longer (S2.6): who may
+    # come in is the host's, whoever else may change the rest of the policy
+    "agents.admit": ("host_human", "host_human"),
     # Let another machine keep a copy of the whole session (4.11, H6.2)
     "standby.enrol": ("host_human", "host_human"),
     # Hand the whole session to that machine, both being there (4.11, H6.3)

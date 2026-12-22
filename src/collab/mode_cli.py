@@ -2,7 +2,8 @@
 
 `collab mode` prints the current policy revision, the mode and its orchestrator.
 `collab mode set shared|single [--orchestrator NAME]` changes it, in three steps
-and nowhere else (server/policy_routes.py):
+and nowhere else (server/policy_routes.py). `collab mode agents allow|deny` changes, the same way, whether
+agents may enter from other members' machines (`agents_from_other_machines`); «allow» is the host's human's.
 
 1. PREPARE. The hub checks the change and opens a strong-approval request
    addressed to this participant, carrying the exact operation and the policy
@@ -43,10 +44,14 @@ def run(args, profile) -> int:
         except (HubError, OpRefused) as exc:
             fail(f"could not read the session's policy: {exc}")
             return 1
-        if getattr(args, "mode_action", None) != "set":
+        action = getattr(args, "mode_action", None)
+        if action not in ("set", "agents"):
             return _show(current, hub, ok, dim)
         from .client import approval as strong
         try:
+            if action == "agents":
+                return _change({"kind": "policy.set", "body": {"agents_from_other_machines": args.admit == "allow"}},
+                               profile, hub, current, ok, fail, dim)
             return _set(args, profile, hub, current, ok, fail, dim)
         except (strong.Mismatch, strong.Uncertain) as exc:
             fail(f"{exc}; nothing was changed")
@@ -87,7 +92,6 @@ def _show(current: dict[str, Any], hub, ok, dim) -> int:
 
 
 def _set(args, profile, hub, current, ok, fail, dim) -> int:
-    from .client import approval as strong
     mode = args.mode
     body: dict[str, Any] = {"mode": mode}
     if mode == "single":
@@ -101,8 +105,14 @@ def _set(args, profile, hub, current, ok, fail, dim) -> int:
     elif getattr(args, "orchestrator", None):
         fail("shared mode has no orchestrator; leave out --orchestrator")
         return 1
-    op = {"op_id": new_op_id(), "kind": "mode.set", "session": profile.session_id,
-          "expected_revision": int(current.get("revision") or 0), "body": body}
+    return _change({"kind": "mode.set", "body": body}, profile, hub, current, ok, fail, dim)
+
+
+def _change(what: dict[str, Any], profile, hub, current, ok, fail, dim) -> int:
+    """Prepare, the window, commit: the one way to change the mode or the policy from here."""
+    from .client import approval as strong
+    op = {"op_id": new_op_id(), "session": profile.session_id,
+          "expected_revision": int(current.get("revision") or 0), **what}
 
     prepared = hub.policy_prepare(op)           # OpRefused no_approval_surface → its sentence
 
@@ -135,10 +145,10 @@ def _set(args, profile, hub, current, ok, fail, dim) -> int:
     choice = outcome.get("choice")
     if choice == "decline":
         api.decline(reviewed.request_id)
-        ok("declined: the mode is unchanged")
+        ok("declined: the mode is unchanged" if op["kind"] == "mode.set" else "declined: nothing was changed")
         return 0
     if choice != "approve":
-        fail(f"not approved ({choice or 'unknown'}); the mode is unchanged and the request "
+        fail(f"not approved ({choice or 'unknown'}); nothing was changed and the request "
              "stays pending until it expires")
         return 1
     if outcome.get("credential_id") != key["credential_id"] or outcome.get("method") != key["method"]:
@@ -152,6 +162,10 @@ def _set(args, profile, hub, current, ok, fail, dim) -> int:
         return 1
     written = hub.policy_commit(op, reviewed.request_id, receipt)["policy"]
     ok(f"{written['mode']} mode · policy revision {written['revision']}")
+    if "agents_from_other_machines" in op["body"]:
+        print(dim("  agents may now enter from members' own machines, one for each launch there"
+                  if op["body"]["agents_from_other_machines"] else
+                  "  no more agents may enter from members' own machines; those already here stay"))
     return 0
 
 

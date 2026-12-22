@@ -97,9 +97,19 @@ def _checked(op_raw: Any, session_id: str, store, user) -> tuple[dict[str, Any],
             raise Refused(403, "human_required",
                           "a session from before this build is upgraded by its host's human")
     else:
-        decision = allowed("policy.change", actor, current)
-        if not decision:
-            raise Refused(403, decision.code, decision.reason)
+        # WHO MAY COME IN is the host's human's to say (S2.6), as the invite is. In
+        # shared mode any member's human may change the policy, so the member whose
+        # machine would bring agents in could have allowed itself to. The host's
+        # human needs no other right for this one field; closing it is open to
+        # whoever may change the policy.
+        admits = op["body"].get("agents_from_other_machines") if op["kind"] == "policy.set" else None
+        by_host = allowed("agents.admit", actor, current)
+        if admits is True and not by_host:
+            raise Refused(403, by_host.code, "only the host's human may let agents in from other members' machines")
+        if not (by_host and set(op["body"]) == {"agents_from_other_machines"}):
+            decision = allowed("policy.change", actor, current)
+            if not decision:
+                raise Refused(403, decision.code, decision.reason)
     return op, current
 
 

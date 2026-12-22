@@ -69,6 +69,40 @@ def test_an_approved_change_lands_and_names_its_revision(world, capsys):
     assert (policy.mode, policy.orchestrator_id, policy.set_by) == ("single", world.bob.id, world.bob.id)
 
 
+def _agents(admit):
+    return SimpleNamespace(mode_action="agents", admit=admit)
+
+
+def _switch(w):
+    from collab.server.policy import narrowest, session_layer
+    return narrowest(session_layer(w.store))["agents_from_other_machines"]
+
+
+def test_a_member_who_is_not_the_host_lets_no_agents_in_though_a_human_approves(world, capsys):
+    """In shared mode any member's human may change the policy; the member whose machine would bring the agents
+    in could have allowed itself to."""
+    _enrol(world)
+    assert mode_cli.run(_agents("allow"), world.profile) == 1
+    said = capsys.readouterr()
+    assert "only the host's human" in said.out + said.err and world.hello.windows == [] and not _switch(world)
+
+
+@pytest.mark.parametrize("mode", ["shared", "single, set by another"])
+def test_the_hosts_human_lets_agents_in_and_ends_it(world, capsys, monkeypatch, mode):
+    if mode != "shared":
+        world.store.set_policy("single", orchestrator_id=world.bob.id, set_by="somebody else")
+    with world.store._lock:
+        world.store._db.execute("UPDATE participants SET is_host=(id=?)", (world.bob.id,))
+        world.store._db.commit()
+    _enrol(world)
+    before = world.store.policy()
+    assert mode_cli.run(_agents("allow"), world.profile) == 0 and _switch(world)
+    assert "agents_from_other_machines: null → true" in capsys.readouterr().out and len(world.hello.windows) == 1
+    after = world.store.policy()
+    assert (after.mode, after.orchestrator_id) == (before.mode, before.orchestrator_id), "and nothing else"
+    assert mode_cli.run(_agents("deny"), world.profile) == 0 and not _switch(world)
+
+
 def test_a_declined_window_changes_nothing(world, capsys):
     _enrol(world)
     world.hello.choice = "decline"

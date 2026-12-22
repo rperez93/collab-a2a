@@ -75,8 +75,8 @@ def _allowed_by(store) -> tuple[Any, Callable[[str], bool]]:
     from .policy import narrowest, session_layer
     policy, env = store.policy(), narrowest(session_layer(store))
     if policy.mode == "legacy" or not env["agents_from_other_machines"]:
-        raise _refused(403, "agents_not_admitted", "this session lets no agent enter from another member's machine; its "
-                                                   "host's human would have to allow it (`agents_from_other_machines`)")
+        raise _refused(403, "agents_not_admitted", "the host of this session has not allowed agents from other machines; "
+                                                   "the host's human can, with `collab mode agents allow`")
     if env["paused"]:
         raise _refused(409, "paused", "new work is paused; running work continues")
     if env["kinds"] is not None and "launch.request" not in env["kinds"]:
