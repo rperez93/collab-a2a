@@ -34,7 +34,7 @@ import json
 import sqlite3
 import time
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any, Callable, Iterator
 
 #: Unanswered operations one participant may have waiting. A person issues a
 #: handful a minute at most; 256 is an hour of a script at four a minute, and
@@ -50,6 +50,9 @@ MAX_QUEUED_BYTES = 1024 * 1024
 #: A finished row — recorded, refused, expired — is kept this long, so a
 #: `--request <id>` asked later still finds what the hub said. Then pruned.
 KEEP_FINISHED = 24 * 3600.0
+
+#: Reports owed at most (`Outbox.owe`), one a goal: twice what the outbox holds.
+MAX_OWED = 512
 
 #: Back-off between attempts for an op with no answer: 1, 2, 4 … 60 s. A hub
 #: that comes back is reached within a minute; one that is gone costs one
@@ -328,6 +331,51 @@ class Outbox:
             else:
                 db.execute("UPDATE ops SET attempts=?, next_at=?, lease_until=0 WHERE op_id=?",
                            (attempts, now + backoff(max(attempts, 1)), op_id))
+
+    # -- what a full outbox could not take -----------------------------------------
+
+    _OWED = ("CREATE TABLE IF NOT EXISTS owed (subject TEXT PRIMARY KEY, kind TEXT NOT NULL,"
+             " body TEXT NOT NULL, at REAL NOT NULL)")
+
+    def owe(self, subject: str, kind: str, body: dict[str, Any]) -> None:
+        """A report nobody is waiting beside to make again, refused for want of
+        room: kept until there is some (`pay`). ONE A SUBJECT, the latest: a
+        goal's reports are its state, and an older one made after a newer would
+        put it back."""
+        with self._db() as db:
+            db.execute(self._OWED)
+            db.execute("INSERT OR REPLACE INTO owed (subject, kind, body, at) VALUES (?,?,?,?)",
+                       (subject, kind, json.dumps(body), time.time()))
+            db.execute("DELETE FROM owed WHERE subject NOT IN (SELECT subject FROM owed ORDER BY at"
+                       " DESC LIMIT ?)", (MAX_OWED,))
+
+    def owe_no_more(self, subject: str) -> None:
+        """A later report on it was taken."""
+        with self._db() as db:
+            db.execute(self._OWED)
+            db.execute("DELETE FROM owed WHERE subject=?", (subject,))
+
+    def owed(self) -> list[tuple[str, str, dict[str, Any], float]]:
+        with self._db() as db:
+            db.execute(self._OWED)
+            return [(s, k, json.loads(b), at) for s, k, b, at in db.execute(
+                "SELECT subject, kind, body, at FROM owed ORDER BY at")]
+
+    def pay(self, build: Callable[[str, dict[str, Any]], dict[str, Any] | None]) -> int:
+        """Queue what is owed, the oldest first, as far as there is room; how
+        many. `build` makes the operation, or None for one that can never be."""
+        paid = 0
+        for subject, kind, body, at in self.owed():
+            op = build(kind, body)
+            if op is not None:
+                try:
+                    self.enqueue(op)
+                except Backpressure:
+                    break
+                paid += 1
+            with self._db() as db:          # unless a newer one was owed meanwhile
+                db.execute("DELETE FROM owed WHERE subject=? AND at=?", (subject, at))
+        return paid
 
     # -- reading -----------------------------------------------------------------
 

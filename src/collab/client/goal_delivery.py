@@ -1197,10 +1197,43 @@ def acknowledge(profile: Any, row: dict[str, Any], stage: str = "submitted") -> 
     """
     from .intake import build
     from .operations import Backpressure, submit
-    op = build(profile, "goal.ack", {"goal_id": row["goal_id"], "revision": int(row["revision"]),
-                                     "stage": stage})
-    with contextlib.suppress(Backpressure):
-        submit(profile, op)
+    body = {"goal_id": row["goal_id"], "revision": int(row["revision"]), "stage": stage}
+    try:
+        submit(profile, build(profile, "goal.ack", body))
+    except Backpressure:
+        _owe(profile, "goal.ack", body)
+    else:
+        _owe_no_more(profile, body["goal_id"])
+
+
+# --- a report the outbox had no room for ---------------------------------------------
+
+def _owe(profile: Any, kind: str, body: dict[str, Any]) -> None:
+    """Keep it for `pay_owed`. What the daemon says of a goal it says once, at
+    the moment it is so, and with the outbox full that once was lost: its
+    issuer went on reading whatever was said before."""
+    from .operations import Outbox
+    with contextlib.suppress(sqlite3.Error, OSError):
+        Outbox(profile.dir).owe(str(body["goal_id"]), kind, body)
+
+
+def _owe_no_more(profile: Any, goal_id: Any) -> None:
+    from .operations import Outbox
+    with contextlib.suppress(sqlite3.Error, OSError):
+        Outbox(profile.dir).owe_no_more(str(goal_id))
+
+
+def pay_owed(profile: Any) -> int:
+    """Queue the reports owed, as far as the outbox has room. Blocking: a thread."""
+    from .intake import IntakeError, build
+    from .operations import Outbox
+
+    def made(kind: str, body: dict[str, Any]) -> dict[str, Any] | None:
+        try:
+            return build(profile, kind, body)
+        except IntakeError:
+            return None
+    return Outbox(profile.dir).pay(made)
 
 
 # --- the holder's own answer to «uncertain» ------------------------------------------
@@ -1321,9 +1354,19 @@ def report_stopped(profile: Any, goal_id: str, revision: int, note: str) -> bool
     return True
 
 
+def say_stopped(profile: Any, goal_id: str, revision: int, note: str) -> None:
+    """`report_stopped`, and owed if the outbox has no room. (Who keeps a debt
+    of its own for the goal – a damaged store's – calls that and is told.)"""
+    if report_stopped(profile, goal_id, revision, note) is False:
+        _owe(profile, "goal.progress", {"goal_id": goal_id, "revision": int(revision),
+                                        "stage": "stopped", "note": str(note)[:500]})
+    else:
+        _owe_no_more(profile, goal_id)
+
+
 def report_unsupported(profile: Any, goal_id: str, revision: int) -> None:
     """`goal.progress` stage `stopped`, saying there is nowhere to type it."""
-    report_stopped(profile, goal_id, revision, UNSUPPORTED)
+    say_stopped(profile, goal_id, revision, UNSUPPORTED)
 
 
 #: A goal naming a thread that is not the one bound here (the binding file was
@@ -1332,7 +1375,7 @@ OTHER_THREAD = "stale_target: the goal names another thread than the one bound h
 
 
 def report_other_thread(profile: Any, goal_id: str, revision: int) -> None:
-    report_stopped(profile, goal_id, revision, OTHER_THREAD)
+    say_stopped(profile, goal_id, revision, OTHER_THREAD)
 
 
 def listen_line(row: dict[str, Any]) -> str:
@@ -1345,4 +1388,4 @@ def listen_line(row: dict[str, Any]) -> str:
 
 __all__ = ["Deliveries", "NotHeld", "UNSUPPORTED", "ack_stored", "acknowledge", "brief_line", "figures",
            "from_event", "listen_line", "received", "resolve_brief", "report_other_thread", "report_stopped",
-           "report_unsupported", "retype", "settle_unbound"]
+           "report_unsupported", "say_stopped", "pay_owed", "retype", "settle_unbound"]

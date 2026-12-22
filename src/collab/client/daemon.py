@@ -562,6 +562,8 @@ class Daemon:
             from ..routes import options
             from .hub_client import HubClient
             from .operations import send
+            from .goal_delivery import pay_owed
+            pay_owed(self.profile)          # what had no room, now that some may have gone
             due = box.due()
             if not due:
                 return 0
@@ -1275,9 +1277,9 @@ class Daemon:
         """A goal refused at delivery: `goal.progress` stage `stopped`, with its
         class and ITS OWN reason — a policy refusal used to be reported with
         the stale-thread sentence (review C16)."""
-        from .goal_delivery import report_stopped
-        report_stopped(self.profile, row["goal_id"], int(row["revision"]),
-                       f"{state}: {why}" if why else state)
+        from .goal_delivery import say_stopped
+        say_stopped(self.profile, row["goal_id"], int(row["revision"]),
+                    f"{state}: {why}" if why else state)
 
     def _note_intake(self, env: Envelope) -> None:
         """An intake op addressed to this participant: look at the hub's record."""
