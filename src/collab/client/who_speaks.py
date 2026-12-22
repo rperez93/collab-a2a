@@ -38,7 +38,7 @@ HOMES, OPS = 2000, 5000
 
 
 class Speaker(NamedTuple):
-    """This user's own orchestrator, as this machine knows it."""
+    """This user's own orchestrator, as this machine knows it. `name`: what the user calls it, or its own."""
 
     name: str
     profile: Any
@@ -93,6 +93,7 @@ def orchestrator(profile: Any, issuer: str) -> Speaker | None:
     """`issuer`, if it is a participant of this user's own on this machine that may speak for them (1, 3 and 4).
     Blocking."""
     from ..config import SessionProfile
+    from . import orchestrator_name
     session_id = str(getattr(profile, "session_id", "") or "")
     if not issuer or not session_id or issuer == getattr(profile, "participant_id", None):
         return None
@@ -109,7 +110,8 @@ def orchestrator(profile: Any, issuer: str) -> Speaker | None:
             if found is None or found.participant_id != issuer or found.session_id != session_id:
                 continue
             found.home = str(home)          # its outbox is the one in THIS home, whatever the file says
-            return None if _of_the_station(session_id, issuer, home) else Speaker(str(found.name or ""), found)
+            return None if _of_the_station(session_id, issuer, home) else Speaker(
+                orchestrator_name.spoken(profile, home, issuer, str(found.name or "")), found)
     except Exception:                                         # noqa: BLE001 – whatever it is, it is no proof
         return None
     return None

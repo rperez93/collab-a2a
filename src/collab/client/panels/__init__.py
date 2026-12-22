@@ -69,6 +69,9 @@ class Context:
     #: pending count, uncertain and unsupported rows by id and revision. Read off
     #: the UI thread; empty until read.
     held_goals: dict[str, Any] = field(default_factory=dict)
+    #: What this person calls their own agents here (`orchestrator_name.called`): id → name. Known on this
+    #: machine alone; drawn with the participant's own name beside it.
+    own_names: dict[str, str] = field(default_factory=dict)
     #: Remote requests waiting on this machine for this person's approval:
     #: `{"waiting": [{id, sender_id, kind, expires_at}], "more": n}`, no words.
     offers: dict[str, Any] = field(default_factory=dict)

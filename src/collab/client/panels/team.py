@@ -6,6 +6,7 @@ figure nobody reported is «?», never 0; a quota carries its age.
 from __future__ import annotations
 
 from ... import parties
+from .. import orchestrator_name
 from . import Context, Line
 
 
@@ -115,7 +116,7 @@ def _rows(ctx: Context, roster: list[dict], height: int) -> list[Line]:
     apart = any(reviews.values()) and height >= len(roster) * 2 + sum(map(bool, reviews.values()))
     for person in roster:
         dot, word, tone = _state(person, ctx)
-        name = str(person.get("name") or "?")
+        name = orchestrator_name.beside(str(person.get("name") or "?"), ctx.own_names.get(str(person.get("id")), ""))
         mark = "▸" if person.get("id") and person.get("id") == ctx.selected else " "
         you = " (you)" if person.get("id") == ctx.me_id else ""
         place = _place(person, ctx)

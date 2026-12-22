@@ -401,6 +401,14 @@ keep that from becoming «a teammate can run a command on my computer»:
   participant, as it does for a peer. A program running as you can write those
   files, and so can speak as you. An agent on another machine sees your
   orchestrator by name.
+- **What you call your orchestrator stays on your machine.** `collab config
+  orchestrator_name jarvis`, set in that agent, is a word of your own for it: your
+  other agents hear «your user through their orchestrator "jarvis"», your dashboard
+  shows «jarvis (ann)», and `--to jarvis` reaches it in commands typed here. It is
+  never sent to the hub, so nobody else in the session sees it or can take it, and it
+  proves nothing: who speaks for you is decided as above. A name that a participant
+  has is refused; if somebody comes later who has it, commands mean them, your agents
+  hear the orchestrator's own name again, and NEEDS YOU says so.
 - **Your machine has the last word.** A request allowed by the session is
   checked again at the station against the session's policy, the consent of
   the participant it concerns and this machine's own limits; the narrowest of

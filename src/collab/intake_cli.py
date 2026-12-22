@@ -104,9 +104,10 @@ def _quoted(text: Any) -> str:
 
 
 def _participant(profile: Any, name: str) -> str:
-    from .client import intake
+    from .client import intake, orchestrator_name
     from .client.hub_client import HubClient, HubError
     from .routes import options
+    name = orchestrator_name.meant_here(profile, name)
     try:
         with HubClient(profile.url, profile.token, session=getattr(profile, "session_id", ""),
                        state_dir=getattr(profile, "dir", None), **options(profile)) as hub:

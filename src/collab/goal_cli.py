@@ -179,6 +179,9 @@ def run(args: Any, profile: Any) -> int:
                              names, snapshot, ok, fail, dim)
             if (hub.policy().get("mode") or "legacy") == "legacy":
                 raise _Said(LEGACY)
+            if getattr(args, "to", None):
+                from .client import orchestrator_name
+                args.to = orchestrator_name.meant(profile, args.to, names)     # the user's own word for one of theirs
             if action == "set":
                 op, note = _from_intake(hub, args, names)
                 notes.append(note)

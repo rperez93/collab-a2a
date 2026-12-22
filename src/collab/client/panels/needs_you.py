@@ -50,6 +50,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from .. import orchestrator_name
 from . import Context, Line
 
 
@@ -285,6 +286,7 @@ def items(ctx: Context) -> list[str]:
         found.append(f"{_plural(pending, 'worker decision')} pending · collab worker pending")
     found += intakes(ctx)
     found += held(ctx)
+    found += orchestrator_name.shadowed(ctx.own_names, ctx.snapshot.get("participants") or [])[:2]
     found += past_the_policy(ctx)
     found += offers(ctx)
     found += launches(ctx)
