@@ -146,8 +146,16 @@ def roster_generation(db: sqlite3.Connection) -> int:
 
 
 def about(db: sqlite3.Connection, subject: str) -> str:
-    """The participant an issue's subject comes down to: a goal's holder, a
-    task's owner, or the subject itself."""
+    """The participant an issue's subject comes down to: itself if it is one, a
+    goal's holder, a task's owner; anything else, the subject as it is.
+
+    A PARTICIPANT IS A PARTICIPANT, whatever else carries its id. Goals and
+    tasks were looked up first, and a task may be proposed under an id its
+    proposer names: one proposed under bob's id, and claimed, made every issue
+    about bob its claimant's (review R7H-2). Such an id is refused now
+    (`app._free_id`); a session from before that may still hold one."""
+    if db.execute("SELECT 1 FROM participants WHERE id=?", (subject,)).fetchone():
+        return subject
     goal = db.execute("SELECT record FROM goals WHERE goal_id=?", (subject,)).fetchone()
     if goal is not None:
         from .goals import owner

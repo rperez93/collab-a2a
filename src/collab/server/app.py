@@ -296,6 +296,21 @@ class AuthorityGate:
         await self.app(scope, receive, send)
 
 
+#: How the hub's own ids begin that name something other than a task or a
+#: project: a participant, a goal, a dispute over a thread, a kept-aside edit.
+_OTHER_IDS = ("p_", "g_", "d_", "pr_")
+
+
+def _free_id(store: Store, wanted: str) -> None:
+    """Refuse a task or project id that is, or could become, the id of
+    something else. What an operation is ABOUT is one id with no kind beside
+    it, so an id that is two things lets its owner speak for the other one
+    (review R7H-2). Ids minted by the hub begin T and P."""
+    if wanted and (wanted.startswith(_OTHER_IDS) or store.participant_by_id(wanted) is not None):
+        raise HTTPException(status_code=400, detail=(
+            f"{wanted} is an id of another kind; propose without an id to get a fresh one"))
+
+
 def create_app(
     *,
     store: Store,
@@ -1054,6 +1069,7 @@ def create_app(
                             " get a fresh one, or act on that task with"
                             " claim/update/complete"),
                 )
+            _free_id(store, task_id)
             task_id = task_id or new_id("T")
             proposed_room = body.get("room") or DEFAULT_ROOM
             if not store.may_read_room(proposed_room, user.id):
@@ -1406,6 +1422,7 @@ def create_app(
                 raise HTTPException(
                     status_code=409,
                     detail=f"{project_id} already exists — use update or assign")
+            _free_id(store, project_id)
             project_id = project_id or new_id("P")
             title = clip(str(body.get("title") or ""), MAX_TITLE)
             if not title:

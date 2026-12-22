@@ -365,7 +365,7 @@ The answers:
 - Presence does not move the roster generation. Naming a reviewer that is not the one selected now, but would be if others were away, is refused `presence_changed`. The answer's `selected` names the one selected now; read who is present again and resend.
 - Naming anyone else is refused `not_selected`: somebody that does not review, or the participant itself where another could. For a dispute it is always this code; `GET /disputes` says who decides.
 - Any participant may send a correct assignment.
-- A goal or a task as the subject means whoever holds or owns it: it has that participant's reviewer, and one assignment covers both.
+- A goal or a task as the subject means whoever holds or owns it: it has that participant's reviewer, and one assignment covers both. A participant's id always means that participant. A task or project cannot be proposed under an id that begins `p_`, `g_`, `d_` or `pr_`, or under any participant's id.
 - A subject nobody can review is refused `uncovered`. That includes a chat thread, and a task nobody owns.
 - A confirmation says how the rule reached it, in `coverage`: `local`, `self-review`, `cross-machine`, or `tie-breaker` for a dispute.
 - The same assignment again is answered `already_assigned` and writes no event. A different reviewer opens the next generation.

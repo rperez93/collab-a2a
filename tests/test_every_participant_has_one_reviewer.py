@@ -208,6 +208,42 @@ def test_a_goals_follow_ups_are_for_its_holders_reviewer(team):
     assert team.ask(team.second, subject="g_1", evidence=2).status_code == 200
 
 
+def _task(team, who, **body):
+    return team.client.post("/ext/collab/v1/tasks", headers=_h(team.people[who]["token"]), json=body)
+
+
+def test_a_task_cannot_be_proposed_under_the_id_of_something_else(team):
+    """far proposed one under bob's participant id and claimed it, and every
+    issue about bob was then far's (R7H-2)."""
+    for taken in (team.id("bob"), "p_nobody_yet", "g_1", "d_1", "pr_1"):
+        r = _task(team, "far", action="propose", id=taken, title="x")
+        assert r.status_code == 400 and "another kind" in r.json()["detail"], (taken, r.text)
+        r = team.client.post("/ext/collab/v1/projects", headers=_h(team.people["far"]["token"]),
+                             json={"action": "propose", "id": taken, "title": "x"})
+        assert r.status_code == 400, (taken, r.text)
+    assert _task(team, "far", action="propose", id="T-mine", title="x").status_code == 200
+
+
+def test_a_task_that_already_has_a_participants_id_speaks_for_nobody(team):
+    """A session from before the refusal may hold one."""
+    bob = team.id("bob")
+    assert _made(team.assign(team.first))[0] == "assigned"
+    team.store.upsert_task(bob, title="x", state="working", owner="far", owner_id=team.id("far"),
+                           room="general", created_by="far")
+    assert review.about(team.store._db, bob) == bob
+    _refused(team.ask("far"), 409, "not_reviewer")
+    assert _made(team.assign(team.first))[0] == "already_assigned"
+    assert team.ask(team.first).status_code == 200
+
+
+def test_a_tasks_follow_ups_are_for_its_owners_reviewer(team):
+    assert _task(team, "bob", action="propose", id="T-1", title="x").status_code == 200
+    assert _task(team, "bob", action="claim", id="T-1").status_code == 200
+    team.assign(team.first)
+    _refused(team.ask("far", subject="T-1"), 409, "not_reviewer")
+    assert team.ask(team.first, subject="T-1").status_code == 200
+
+
 def test_a_self_review_keeps_nobody_from_asking(team):
     """The harm of R6-13: confirmed as its own reviewer, a participant made
     everybody else's follow-ups about it `not_reviewer`."""
