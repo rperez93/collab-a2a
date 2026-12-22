@@ -94,8 +94,10 @@ class HubConfig:
     #: hear; empty when there was no refusal.
     proxy_claim_refused: str = ""
     pid: int = 0
-    #: The pid of the hub that listens on `port`, written by it once it does; another than `pid` until then.
-    ready_pid: int = 0
+    #: The stamp of the hub that listens on `port`, written by it once it does. The same as `pid_stamp` then and only
+    #: then (`hub_listens`): by its number alone, one that got the last hub's was taken for ready before it had begun.
+    #: "" from a collab that does not write it.
+    ready_stamp: str = ""
     #: The port this session was on before its hub came back on another, that one being taken; 0 where it never moved.
     #: For whoever has a tunnel of their own or a firewall's rule to it (`port_moved`). Each `collab host` begins anew.
     port_was: int = 0
@@ -374,6 +376,15 @@ def session_summary(cfg: HubConfig) -> dict[str, int]:
         store.close()
 
 
+#: In `ready_stamp` while a hub of this build starts, so that its silence is not taken for an older one's.
+STARTING = "starting"
+
+
+def hub_listens(cfg: HubConfig) -> bool:
+    """Has the hub on record written down that it listens, and does it still run?"""
+    return bool(cfg.ready_stamp) and cfg.ready_stamp == cfg.pid_stamp and cfg.hub_stamp().alive()
+
+
 def port_moved(cfg: HubConfig) -> str:
     """What `collab status` and `collab url` say of a hub that is not on the port it was on; "" for one that is.
 
@@ -546,7 +557,7 @@ def spawn_hub(cfg: "HubConfig", env: dict[str, str], log_path: Path,
         return child.pid
     fresh = stamp_for(child.pid)
     if fresh.started:
-        update_fields(cfg.dir, pid=child.pid, pid_stamp=fresh.encode())
+        update_fields(cfg.dir, pid=child.pid, pid_stamp=fresh.encode(), ready_stamp=STARTING)
     else:
         update_fields(cfg.dir, pid=0, pid_stamp="")
     return child.pid
