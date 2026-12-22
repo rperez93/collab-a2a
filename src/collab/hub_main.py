@@ -125,6 +125,19 @@ def claim_port(cfg: HubConfig):
     return sock
 
 
+class _Server(uvicorn.Server):
+    """uvicorn's, and the word to `collab host` that it listens (`HubConfig.ready_pid`)."""
+
+    def __init__(self, folder: Path, config: uvicorn.Config) -> None:
+        super().__init__(config)
+        self.folder = folder
+
+    async def startup(self, sockets=None) -> None:
+        await super().startup(sockets=sockets)
+        if self.started:
+            update_fields(self.folder, ready_pid=os.getpid())
+
+
 class RegistryHeartbeat:
     """Keeps this hub's peer record fresh for as long as it is serving.
 
@@ -391,7 +404,7 @@ def main() -> int:
         # own stderr handlers, which write the log file directly and around
         # the write-time cap. Without one they propagate to the root logger,
         # which is behind the queue and the capped handler.
-        server = uvicorn.Server(uvicorn.Config(app, host=cfg.bind, port=cfg.port,
+        server = _Server(cfg.dir, uvicorn.Config(app, host=cfg.bind, port=cfg.port,
                                                log_level="warning", access_log=False,
                                                log_config=None))
         # AS `uvicorn.run` DID AROUND IT, which takes no socket: a Ctrl-C is a stop and

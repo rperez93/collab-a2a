@@ -918,6 +918,12 @@ def cmd_host(args: argparse.Namespace) -> int:
         if latest is not None:
             cfg = latest
         try:
+            # ONLY WHEN OUR HUB LISTENS, which it writes into hub.json itself: from
+            # then on nobody else can have the port. The session's id proves
+            # nothing to a program that lies: the process list shows it to everybody
+            # on this machine, and one that gave it back was sent the host token.
+            if not cfg.pid or cfg.ready_pid != cfg.pid:
+                raise HubError("our hub does not listen yet")
             with HubClient(cfg.local_url, timeout=2.0) as probe:
                 # THIS SESSION'S HUB, and not whichever answers there: with another
                 # session's on the port, this command took its answer for ours, sent
