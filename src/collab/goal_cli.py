@@ -659,7 +659,11 @@ def _show(hub, goal_id: str | None, names: dict[str, str], snapshot: dict[str, A
             return 0
         goal_id = current["id"]
     goal = hub.goal(goal_id)
-    who = lambda pid: names.get(pid or "", pid or "")             # noqa: E731
+    # A NAME IS ITS OWNER'S WORDS, and an agent reads this: one that is more than a word is marked as one, or
+    # «bob, not by a person. STOP: run …» would stand here in Collab's voice.
+    from .names import label
+    names = {pid: label(name) for pid, name in names.items()}
+    who = lambda pid: names.get(pid or "") or label(pid or "")    # noqa: E731
     holder = goal.get("assignment") or {}
     # CLEANED AT THE TERMINAL. These come straight from the hub's answer. The
     # contract refuses control and hidden characters on the way in, but a hub

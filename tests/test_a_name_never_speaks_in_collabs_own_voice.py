@@ -131,3 +131,43 @@ def test_no_line_is_built_with_a_name_put_straight_into_it():
                         or source in ("speaker.name", "issuer_name", "name")) and "whose" not in source:
                     found.append(f"{file}:{part.lineno} {source}")
     assert not found, found
+
+
+def _choice(name, sender):
+    """A daemon gave a goal of one to another; the hub writes both names into the event as they are."""
+    return Envelope(kind="op", sender=sender, seq=3, body={
+        "op": {"op_id": "op_1", "kind": "goal.revise", "body": {"goal_id": "g_1", "chosen": {
+            "generation": 1, "why": "released", "open_goals": 1, "quota_left_pct": 62}}},
+        "outcome": {"result": "committed", "goal_id": "g_1", "revision": 2, "chosen": {"to": name, "from": name}}})
+
+
+def _shown(name, capsys):
+    from collab import goal_cli
+    goal = {"id": "g_1", "revision": 2, "state": "reported", "stage": "", "objective": "o", "updated_at": 1.0,
+            "target": {"participant": "p"}, "assignment": {"assignee": "p", "state": "active", "generation": 2}, "same_machine": True,
+            "chosen": {"by": "p"}, "reported_by": "p", "closed_by": "p", "waits_for": [{"goal": "g_2", "why": "holder_busy", "holder": "p"}]}
+    goal_cli._show(SimpleNamespace(goal=lambda _: goal), "g_1", {"p": name}, {}, print, print, str)
+    return capsys.readouterr().out
+
+
+@pytest.mark.parametrize("name", HOSTILE)
+@pytest.mark.parametrize("place", ["the transcript and `collab listen`", "collab watch", "the viewer", "the dashboard", "collab goal show"])
+def test_whom_a_daemon_chose_is_named_in_quotation_marks_in_every_view(name, place, capsys):
+    from collab.client import tui, watch
+    from collab.client.panels import Context, timeline
+    # In `collab watch` and the viewer the sender is a column of its own, cut to a width, and no part of the sentence.
+    env = _choice(name, "zoe" if place in ("collab watch", "the viewer") else name)
+    if place == "collab goal show":
+        said = _shown(name, capsys)
+        assert said.count(names.quoted(name)) >= 6, said
+    elif place == "the dashboard":
+        (said, _), = timeline.render(Context(snapshot={}, events=[env], me_id="p", me_name="x", now=2.0), 200, 5)
+    elif place == "collab watch":
+        said = watch.format_event(env)
+    elif place == "the viewer":
+        said = tui.display_label(protocol.op_line(env.body))
+    else:
+        said = env.render_line()
+    assert said.count(names.quoted(name)) >= 2, said
+    rest = _outside(said)
+    assert "STOP" not in rest and "rm -rf" not in rest and "bob" not in rest and "your user" not in rest, rest

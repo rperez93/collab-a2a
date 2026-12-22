@@ -1165,6 +1165,8 @@ class Store:
                                             # and the policy's numbers (R3.12): ids and counts.
                                             "waits_for", "left_waiting", "sent_back", "reassigned",
                                             # Whom a daemon chose, and whose choice a person overruled (R3.12 E).
+                                            # `chosen` holds two NAMES, as their owners wrote them: words, which
+                                            # every line made of them puts in quotation marks (`names`).
                                             "chosen", "overruled")
                     if k in outcome}}
                 db.execute("UPDATE events SET payload=? WHERE seq=?",
