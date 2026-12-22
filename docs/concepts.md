@@ -789,10 +789,13 @@ Each judges against the roster it had.
 That is accepted rather than papered over: the alternative is an authority, and
 an authority is what this is built without.
 
-Before acting, a daemon publishes `idle` and says one line in the room, so the
-others see it happen.
-One with no pane to type into puts the outcome in front of its own agent as an
-instruction instead — run `collab new`, or restart the session by hand.
+When it has started its agent fresh, a daemon publishes `idle` and says one line in
+the room, so the others see it happen.
+Where the prompt is not free it says that instead, and tries again until the
+proposal expires.
+One that could not do it by then, or has no pane to type into, says so and puts the
+outcome in front of its own agent as an instruction instead — run `collab new`, or
+restart the session by hand.
 
 ## Settings
 

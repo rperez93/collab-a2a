@@ -152,9 +152,11 @@ answers whatever stands marked on the screen: with a permission question open,
 `/compact` typed by collab allowed the command each time it was tried. And behind
 what you had begun to write, a line would take that with it. So the pane is looked
 at first. While a question is open, a dialog or a search field, a draft of yours, or
-anything collab does not recognise, nothing is typed, and it is tried again later;
-NEEDS YOU and `collab status` say what is in the way.
-`collab compact` and `collab new` say so. Measured on 2026-12-22 with 2.1.355 and
+anything collab does not recognise, nothing is typed. A wake, and a command that a
+percentage asked for, are tried again later; what the room agreed to is tried again
+until its proposal expires, and the room is told which it was. NEEDS YOU and
+`collab status` say what is in the way. `collab compact` and
+`collab new` try once and say why. Measured on 2026-12-22 with 2.1.355 and
 no model.
 
 What this does not cover: a version of Claude Code that draws its prompt otherwise
@@ -179,6 +181,12 @@ what is typed are commands of the editor. A wake's line loses them, is sent all 
 same, and still names its file. `/compact` arrives as «ct», is not sent, and stays in
 the prompt until you clear it. Collab cannot wait for INSERT instead: Claude Code
 draws the normal mode exactly like a prompt without vim (2.1.355).
+
+**Claude Code behind a script of yours.** `collab wake set --agent tmux` arms only a
+pane where tmux names the agent, and where a script started it tmux names the script's
+shell: «is running sh, not an agent». Start it with `exec` in the script, and it is
+armed like any other. A wake that names such a pane all the same, armed in another
+way, is held to the rule above too.
 
 Claude Code can show a suggestion of its own in the empty prompt, in grey. In its six
 themes it is told from what you wrote by that colour. With `NO_COLOR` or
