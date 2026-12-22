@@ -157,7 +157,8 @@ def past_the_policy(ctx: Context) -> list[str]:
         if not isinstance(op, dict) or not isinstance(done, dict) or not isinstance(done.get("goal_id"), str):
             continue
         kind, goal = op.get("kind"), done["goal_id"]
-        if kind in ("goal.revise", "goal.cancel") or done.get("result") == "verified":
+        # DONE, and not only asked for: an edit kept aside took the line away and left the goal as it was.
+        if kind in ("goal.revise", "goal.cancel") and done.get("result") in ("committed", "cancelled") or done.get("result") == "verified":
             found.pop(goal, None)
         for name, what in (("reassigned", "given on"), ("sent_back", "sent back")):
             count = done.get(name)

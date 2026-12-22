@@ -203,3 +203,27 @@ def test_a_former_holders_late_report_does_not_take_the_rejection_of_the_holders
     [line] = team.lines("hal", "Collab check: ")
     assert f"cal rejected your report on goal {kept['goal']} (revision 2)" in line
     assert team.lines("bob", "Collab check: ") == [], "told that a goal it let go is still its own"
+
+
+@pytest.mark.parametrize("word", ["late working", "a cancel kept aside", "the holder's own working"])
+def test_a_word_that_changed_nothing_does_not_take_the_notice_away(team, word):  # noqa: F811
+    """hal's report is rejected while hal is away. What a former holder sends then moves nothing, and was
+    taken for something done about it: hal was told nothing (R16-3). Nor does a cancel the hub kept aside."""
+    kept = {}
+
+    def before(daemons):
+        kept["goal"] = goal = _given_on(team)
+        _report(team, goal, "hal", revision=2)
+        team.quiet(daemons)
+
+    team.live_with(before, 200)
+    goal = kept["goal"]
+    team.op("ann", "goal.verify", {"goal_id": goal, "revision": 2, "result": "rejected"})
+    if word == "a cancel kept aside":
+        done = team.op("ann", "goal.cancel", {"goal_id": goal}, expected_revision=1)
+        assert done["result"] == "conflict"
+    else:
+        done = team.op("bob" if word.startswith("late") else "hal", "goal.progress", {"goal_id": goal, "revision": 2, "stage": "working"})
+        assert (done["result"] == "late_evidence") == word.startswith("late")
+    team.live_with(team.quiet, 200)
+    assert len(team.lines("hal", "Collab check: ")) == (0 if word.startswith("the holder's") else 1)

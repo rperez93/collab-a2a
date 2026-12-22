@@ -197,6 +197,8 @@ def test_past_the_policys_numbers_every_dashboard_says_so_until_it_is_dealt_with
                 _event(3, "goal.revise", "g_1", result="committed")):
         assert shown(rejected, end) == []
     assert shown(rejected, _event(3, "goal.progress", "g_1", result="noted")) == [line]
+    for aside in ("goal.revise", "goal.cancel"):
+        assert shown(rejected, _event(3, aside, "g_1", result="conflict")) == [line], "gone for an edit that was not made"
     assert shown(_event(1, "goal.verify", "g_1", result="rejected", sent_back={"times": "2", "allowed": 1})) == []
 
 

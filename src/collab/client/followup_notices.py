@@ -61,6 +61,11 @@ LEFT = "left_waiting"
 _NO_ANSWER = ("goal.ack",)
 
 
+#: What the hub answers one that left the goal as it was: a former holder's word, kept as late evidence, and an
+#: edit it kept aside. NONE OF THEM IS «something was done about it»: after a former holder's late `working`
+#: nobody was told of a rejection, nor asked a reviewer's question (R16-3).
+CHANGED_NOTHING = frozenset({"late_evidence", "conflict", "dispute", "already_cancelled"})
+
 #: What the hub answers a report that it takes for the holder's.
 REPORTED = ("reported", "report_corrected")
 
@@ -332,13 +337,15 @@ def _ops_after(inbox: Any, seq: int) -> Iterator[Any]:
 
 
 def _goal_op(env: Any) -> tuple[str, str]:
-    """(kind, goal id) of an operation on a goal; ("", "") of any other."""
+    """(kind, goal id) of an operation that did something to a goal; ("", "") of any other."""
     body = env.body if isinstance(env.body, dict) else {}
     op = body.get("op") if isinstance(body.get("op"), dict) else {}
     kind = str(op.get("kind") or "")
     if not (kind.startswith("goal.") or kind == "checkpoint.promise"):
         return "", ""
     outcome = body.get("outcome") if isinstance(body.get("outcome"), dict) else {}
+    if outcome.get("result") in CHANGED_NOTHING:
+        return "", ""
     named = op.get("body") if isinstance(op.get("body"), dict) else {}
     return kind, str(outcome.get("goal_id") or named.get("goal_id") or "")
 

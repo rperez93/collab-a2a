@@ -200,3 +200,15 @@ def test_a_feed_page_of_the_wrong_shape_ends_the_read():
         def ops_feed(self, after=0, *, limit=100):
             return {"operations": [], "cursor": 5, "committed_seq": "lots"}
     E.from_feed(Odd(), G, 1)
+
+
+def test_a_former_holders_late_word_is_not_the_goals_progress():
+    """The dashboard said «blocked» of a goal whose holder was at work on it: somebody who had let it go said so."""
+    from collab import goal_evidence
+
+    def event(seq, stage, result, by):
+        return {"kind": "op", "seq": seq, "from": by, "ts": 1.0, "body": {
+            "op": {"kind": "goal.progress", "body": {"goal_id": "g_1", "revision": 2, "stage": stage}},
+            "outcome": {"goal_id": "g_1", "revision": 2, "result": result}}}
+    found = goal_evidence.facts([event(5, "working", "noted", "hal"), event(6, "blocked", "late_evidence", "bob")], "g_1")
+    assert (found["progress"]["stage"], found["progress"]["by"]) == ("working", "hal")

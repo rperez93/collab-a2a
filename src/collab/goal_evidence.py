@@ -103,7 +103,7 @@ def facts(events: Iterable[Any], goal_id: str, revision: int | None = None) -> d
                 target = op["target"]
         elif kind == "goal.ack" and inner.get("stage") in ("stored", "submitted"):
             found[inner["stage"]] = seen
-        elif kind == "goal.progress" and inner.get("stage") in STAGES:
+        elif kind == "goal.progress" and inner.get("stage") in STAGES and result != "late_evidence":
             note = str(inner.get("note") or "")
             head = note.split(":", 1)[0].strip()
             found["progress"] = {**seen, "stage": inner["stage"],
