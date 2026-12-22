@@ -38,8 +38,9 @@ import logging
 import threading
 import time
 from collections import OrderedDict, deque
+from dataclasses import replace
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterable
 
 from ..protocol import EXT_PREFIX
 
@@ -83,6 +84,9 @@ class ReviewSender:
         #: Findings to be sent, by key; a thread's stay until they are, since the
         #: thread is not read again for them.
         self._waiting: "OrderedDict[str, Any]" = OrderedDict()
+        #: Threads' findings as they were sent, for one whose sending expires: the
+        #: key alone does not say who the stall is between, or how it is keyed.
+        self._threads: "OrderedDict[str, Any]" = OrderedDict()
         #: Key → the hub's word (`recorded`, a refusal's code) or {"op": id} while
         #: there is none yet.
         self._answers: "OrderedDict[str, Any]" = OrderedDict(self._load())
@@ -143,6 +147,8 @@ class ReviewSender:
             for key, finding in now.items():
                 if key not in self._answers:
                     self._waiting.setdefault(key, finding)
+                elif finding.subject_kind == "thread" and isinstance(self._answers[key], dict):
+                    self._threads[key] = finding    # sent before a restart, and may yet expire
             while len(self._waiting) > KEPT:
                 self._waiting.popitem(last=False)
 
@@ -194,6 +200,8 @@ class ReviewSender:
         with self._lock:
             ready = self._to_send()
         for key, finding in ready:
+            if finding.about.floor_keyed and self._answer is None:
+                continue                    # the hub may hold it under another number: ask first
             if not self._room(now()):
                 break
             goals += self._send(key, finding)
@@ -240,6 +248,12 @@ class ReviewSender:
                        i.get("evidence_revision")): i for i in rows("issues")}
             known = False
             for key, f in list(self._waiting.items()):
+                if (one := adopted(f, issues.values())) is not f:
+                    # THE HUB'S KEY FOR IT, and so its issue: said already.
+                    del self._waiting[key]
+                    self._answers[key] = self._answers[_key(one)] = "recorded"
+                    known = True
+                    continue
                 row = issues.get(("recovery" if f.kind == "recovery.attempt" else "finding",
                                   f.subject_kind, f.subject, f.condition, f.evidence_revision))
                 # WHAT THE ONE IT IS ABOUT recorded of itself is not our word: the
@@ -326,6 +340,10 @@ class ReviewSender:
             return []
         with self._lock:
             self._waiting.pop(key, None)
+            if finding.subject_kind == "thread":
+                self._threads[key] = finding
+                while len(self._threads) > KEPT:
+                    self._threads.popitem(last=False)
         return self._answered(key, op_id, outcome)
 
     def _answered(self, key: str, op_id: str, outcome: dict[str, Any]) -> list[str]:
@@ -342,7 +360,7 @@ class ReviewSender:
                 # finds a goal's again, if it is still so; a thread is read once,
                 # so that one goes back to be sent.
                 self._answers.pop(key, None)
-                if '"thread"' in key and (again := _finding(key)).subject_kind == "thread":
+                if (again := self._threads.pop(key, None)) is not None:
                     self._waiting[key] = again
             else:
                 self._answers[key] = {"op": op_id}
@@ -357,10 +375,21 @@ def _key(finding: Any) -> str:
                        finding.evidence_revision])
 
 
-def _finding(key: str) -> Any:
-    from .review_loop import Finding
-    kind, subject_kind, subject, condition, evidence = json.loads(key)
-    return Finding(kind, subject, subject_kind, condition, evidence, "thread")
+def adopted(finding: Any, issues: Iterable[dict[str, Any]]) -> Any:
+    """This finding under the HUB'S evidence revision, where ours is only where
+    our record of the thread begins (`About.floor_keyed`) and the hub holds an
+    open issue for the same thread and condition: another reviewer's, or our own
+    from before a restart whose record begins later. Under our number it was new
+    evidence to the hub, and the same stall was raised again (review R10C-2)."""
+    if not finding.about.floor_keyed:
+        return finding
+    for row in issues:
+        if (row.get("issue") == "finding" and row.get("subject_kind") == finding.subject_kind
+                and row.get("subject") == finding.subject and row.get("condition") == finding.condition):
+            held = row.get("evidence_revision")
+            if type(held) is int and held > 0 and held != finding.evidence_revision:
+                return replace(finding, evidence_revision=held)
+    return finding
 
 
 def _known(box: Any, op_id: str) -> dict[str, Any]:

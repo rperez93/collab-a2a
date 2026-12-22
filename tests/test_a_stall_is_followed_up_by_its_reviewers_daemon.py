@@ -13,13 +13,15 @@ from pathlib import Path
 import pytest
 
 from collab import peers
-from collab.client import (daemon as d, followup, followup_taken, light_http, operations,
-                           review_followup)
+from collab.client import (daemon as d, debate, followup, followup_taken, light_http, operations,
+                           review_followup, review_wiring)
 from collab.client.daemon import DaemonPaths
 from collab.client.followup import Person
+from collab.client.hub_client import HubClient
 from collab.client.review_followup import FollowUps
 from collab.client.review_loop import About, Finding, Findings
 from collab.client.review_sender import ReviewSender
+from collab.protocol import KIND_CHAT, Envelope
 from collab.server import operations as server_operations
 from test_a_finding_is_told_once_by_the_confirmed_reviewer import _ops, _passes, world  # noqa: F401  (fixture)
 from test_the_daemon_reviews_without_a_model import _quiet_for, every  # noqa: F401  (fixture)
@@ -115,6 +117,61 @@ def test_a_question_nobody_answers_comes_to_the_person_and_nothing_else_is_sent(
 
     world.run(meanwhile, 120)
     assert steps[0] == "ask" and steps.count("ask") == 1 and steps.count("human") == 1
+
+
+def _talk(world, lines, thread="standup", between=("ann", "hal")):
+    for n, line in enumerate(lines):
+        with HubClient(world.live["base"], f"{between[n % 2]}-token") as hub:
+            hub.send(Envelope(kind=KIND_CHAT, text=line, sender="", thread=thread, room="general"))
+
+
+def _begins_later(monkeypatch, messages):
+    """A daemon started behind a long conversation reads back only its end."""
+    monkeypatch.setattr(review_wiring, "BACKLOG", messages)
+
+
+def test_a_thread_that_points_at_nothing_is_one_finding_for_every_record_of_it(world, tmp_path, monkeypatch):
+    """Its number is where the reader's record begins: another after a restart, and
+    another for the reviewer that takes over. Three findings, before."""
+    dee = world.member("dee", tmp_path / "dee", machine_id=peers.machine_id())
+    _talk(world, ["the refunds belong in the other table, I think", "no, they belong where they are now"] * 4)
+
+    def told():
+        return [(b["condition"], b["evidence_revision"]) for _, b, _ in _ops(world, "review.finding")]
+
+    def reviewed(daemon):
+        until(lambda: daemon._review.whole and daemon._review.last.findings == ()
+              or daemon._review.passes > 5, "the thread read", 30)
+        until(lambda: not daemon._review_sender.due(), "nothing left to say", 30)
+
+    world.run(lambda daemon: until(told, "the finding told", 30))
+    first = told()
+    assert len(set(first)) == len(first)
+    _begins_later(monkeypatch, 6)
+    world.run(reviewed)
+    assert told() == first, "raised again after a restart"
+    _begins_later(monkeypatch, 4)
+    world.profile = dee
+    world.run(reviewed)
+    assert told() == first, "raised again by the next reviewer"
+
+
+def test_a_question_left_open_is_asked_once_and_comes_to_the_person_across_a_restart(world, monkeypatch):
+    for module in (followup, followup_taken):
+        monkeypatch.setattr(module, "WAIT", 1.0)
+    monkeypatch.setitem(debate.scan.__kwdefaults__, "unanswered_after", 0.5)
+    _talk(world, ["shall we begin", "yes", "with the refunds", "good", "which table do they go to?"],
+          between=("ann", "cal"))
+
+    def person(daemon):
+        until(daemon._review_followups.lines, "a line for the person", 40)
+
+    world.run(person)
+    [(_, to, body)] = _questions(world)
+    assert to == world.people["cal"].id and body["condition"] == "debate_unanswered"
+    _begins_later(monkeypatch, 3)
+    world.run(person)
+    assert len(_questions(world)) == 1
 
 
 # -- piece by piece --------------------------------------------------------------------------
@@ -218,6 +275,32 @@ def test_a_threads_finding_stands_until_the_thread_is_read_again(ladder):
     assert len(ladder.lines()) == 1, "asked, and no answer for a whole wait"
     _pass(ladder, looked=["standup"])
     assert ladder.lines() == [], "answered"
+
+
+def test_the_steps_go_on_under_the_number_the_hub_holds(ladder, monkeypatch):
+    """No condition that is keyed so has steps today (a debate goes to a dispute);
+    one that gets them must not look for an issue the hub does not have."""
+    monkeypatch.setitem(followup.LADDER, "debate_repeated", (followup.ASK, followup.HUMAN))
+    ladder.answer = _answer(ladder, _row(subject_kind="thread", subject="standup", condition="debate_repeated",
+                                         about=None, reviewer=None, evidence_revision=5))
+    monkeypatch.setitem(followup.SENTENCES, ("ask", "debate_repeated"), "{subject}")
+    stall = Finding("review.finding", "standup", "thread", "debate_repeated", 9, "thread",
+                    About(waiting_for="p_bob", parties=("p_ann", "p_bob"), seq=41, floor_keyed=True))
+    assert _pass(ladder, stall, looked=["standup"])[0] == [("p_bob", "standup")]
+    assert ladder.ops[0]["body"]["evidence_revision"] == 5
+    # The thread moves and is read again: still the same stall, asked once.
+    assert _pass(ladder, stall, looked=["standup"], later=followup.WAIT + 1)[0] == []
+    assert len(ladder.lines()) == 1
+    _pass(ladder, stall, looked=["standup"])
+    assert len(ladder.lines()) == 1
+
+
+def test_a_goal_that_left_its_holder_since_the_pass_is_not_asked_about(ladder):
+    """Removed a moment ago, or given on: the hub's own list says so already."""
+    ladder.answer = _answer(ladder, _row(about=None))
+    assert _pass(ladder, _stall())[0] == [] and not ladder.taken.of(_stall())
+    ladder.answer = _answer(ladder, _row())
+    assert _pass(ladder, _stall())[0] == [("p_bob", "g_1")]
 
 
 def test_a_line_for_the_person_is_there_again_after_a_restart(ladder):

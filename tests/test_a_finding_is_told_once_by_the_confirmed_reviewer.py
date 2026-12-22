@@ -16,7 +16,7 @@ import pytest
 from collab import peers, runtime_settings
 from collab.client import daemon as d, light_http, operations, review_sender
 from collab.client.hub_client import HubClient, HubError, OpRefused
-from collab.client.review_loop import Finding, Findings
+from collab.client.review_loop import About, Finding, Findings
 from collab.client.review_sender import ReviewSender
 from test_the_daemon_reviews_without_a_model import _quiet_for, every  # noqa: F401  (fixture)
 from whole_daemon import World, until
@@ -418,6 +418,57 @@ def test_a_threads_finding_that_expired_with_the_hub_away_is_sent_again(sender):
     sender.hub = lambda op: {"state": "recorded"}
     assert _round(sender)[0] == [("review.finding", "standup")]
     assert not sender.due() and sender.ops[1]["op_id"] != sender.ops[0]["op_id"]
+
+
+def _floored(evidence, subject="standup"):
+    return Finding("review.finding", subject, "thread", "debate_repeated", evidence, "thread",
+                   About(parties=("p_ann", "p_bob"), seq=41, floor_keyed=True))
+
+
+def _open(evidence, **extra):
+    return {"issues": [_issue(subject_kind="thread", subject="standup", condition="debate_repeated", about=None,
+                              evidence_revision=evidence, **extra)]}
+
+
+@pytest.mark.parametrize("ours", [1, 9])
+def test_a_stall_the_hub_holds_under_another_number_is_the_same_stall(sender, ours):
+    """Ours says only where our record of the thread begins: later after a restart,
+    elsewhere for another reviewer. To the hub a higher one was new evidence."""
+    sender.listed = _open(5)
+    _take(sender, _floored(ours), mine=())
+    assert _round(sender)[0] == [] and not sender.due()
+    _take(sender, _floored(ours), mine=())
+    assert _round(sender)[0] == []
+    assert sender.told(_floored(5)), "the follow-up finds it under the hub's"
+
+
+def test_a_number_that_means_something_is_not_given_up_for_the_hubs(sender):
+    sender.listed = _open(5)
+    pointed = Finding(**{**_floored(9).__dict__, "about": About(seq=41)})
+    _take(sender, pointed, mine=())
+    assert _round(sender)[0] == [("review.finding", "standup")]
+
+
+def test_such_a_stall_waits_for_the_hubs_list_before_it_is_told(sender):
+    sender.listed = light_http.LightError("no answer")
+    _take(sender, _floored(9), _finding("pointed", kind="thread"), mine=())
+    assert _round(sender)[0] == [("review.finding", "pointed")] and sender.due()
+    sender.listed = {}
+    _take(sender, mine=())
+    assert _round(sender)[0] == [("review.finding", "standup")]
+
+
+def test_a_threads_finding_sent_before_a_restart_and_expired_after_it_is_sent_again(sender):
+    sender.hub = lambda op: {"state": "queued"}
+    _take(sender, _floored(9), mine=())
+    _round(sender)
+    again = ReviewSender("p_ann", sender.profile)
+    again.ops, again.clock, again.listed = sender.ops, sender.clock, {}
+    _take(again, _floored(9), mine=())
+    operations.Outbox(sender.profile.dir).settle(sender.ops[0]["op_id"], "expired", {"code": "expired_unsent"},
+                                                background=True)
+    sender.hub = lambda op: {"state": "recorded"}
+    assert _round(again)[0] == [("review.finding", "standup")]
 
 
 def test_a_full_outbox_loses_no_finding(sender, monkeypatch):

@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import logging
 from collections import OrderedDict
+from dataclasses import replace
 from typing import Any, Callable, Mapping
 
 from .. import diagnostics
@@ -35,7 +36,7 @@ from . import followup
 from .followup import ASK, HANDOFF, HUMAN, NOTHING, OFFER, SEEN, Person, Step, issue_of, next_step
 from .followup_taken import Taken
 from .review_loop import Finding
-from .review_sender import GOAL_MOVED, ReviewSender
+from .review_sender import GOAL_MOVED, ReviewSender, adopted
 
 logger = logging.getLogger(__name__)
 
@@ -64,8 +65,14 @@ class FollowUps:
     def take(self, found: Any, *, people: Mapping[str, Person], looked: frozenset[str]) -> None:
         """A pass that saw everything. `looked`: the threads it read, by subject."""
         threads = OrderedDict((s, f) for s, f in self._threads.items() if s not in looked)
+        # UNDER THE NUMBER THE HUB HAS, if that was learnt (`_adopt`): the pass
+        # gives ours again each time the thread moves.
+        held = {(f.subject, f.condition): f.evidence_revision for some in self._threads.values() for f in some
+                if f.about.floor_keyed}
         for one in found.findings:
             if one.subject_kind == "thread":
+                if one.about.floor_keyed and (one.subject, one.condition) in held:
+                    one = replace(one, evidence_revision=held[one.subject, one.condition])
                 threads[one.subject] = (*threads.get(one.subject, ()), one)
         while len(threads) > MAX_THREADS:
             threads.popitem(last=False)
@@ -104,6 +111,7 @@ class FollowUps:
         issues = [i for i in issues if isinstance(i, dict)]
         cut = answer.get("more") if isinstance(answer.get("more"), dict) else {}
         more = cut.get("issues") is not False
+        self._adopt(issues)
         self.taken.prune(issues, more=more, served_at=float(served))
         policy, asked = self._policy(), _Once(self._candidates)
         moved: list[str] = []
@@ -111,6 +119,8 @@ class FollowUps:
             row = issue_of(finding, issues)
             if row is None and not (more and self.sender.told(finding)):
                 continue
+            if row is not None and _changed_hands(finding, row):
+                continue                    # the next pass has it as it is now
             step = self._step(finding, row, policy, asked, float(served))
             if step.do == NOTHING:
                 continue
@@ -119,6 +129,12 @@ class FollowUps:
             if self.taken.take(finding, step.do, float(served)):
                 moved += self._do(finding, step, float(served))
         return moved
+
+    def _adopt(self, issues: list[dict[str, Any]]) -> None:
+        """The steps go on under the number the hub has (`review_sender.adopted`):
+        under our own the ladder found no issue, and stopped in silence."""
+        self._threads = OrderedDict((subject, tuple(adopted(f, issues) for f in some))
+                                    for subject, some in self._threads.items())
 
     def _step(self, finding: Finding, row: Mapping[str, Any] | None, policy: Mapping[str, Any],
               asked: "_Once", now: float) -> Step:
@@ -200,6 +216,13 @@ class _Once:
         if not self._asked:
             self._asked, self._answer = True, self._ask()
         return self._answer
+
+
+def _changed_hands(finding: Finding, row: Mapping[str, Any]) -> bool:
+    """Does the hub say, now, that this goal is not with whom our pass read? The
+    question would go to somebody who was removed a moment ago, or gave it on."""
+    return (finding.subject_kind == "goal" and bool(finding.about.holder) and not finding.about.gone
+            and "about" in row and row["about"] != finding.about.holder)
 
 
 def _key(finding: Finding) -> tuple:
