@@ -103,6 +103,14 @@ def build(profile: Any, *, skills_count: int | None = None, wake_armed: bool | N
     # what makes the participant a reviewer in the rule everybody computes.
     from .review_loop import interval
     doc["review"] = "periodic" if interval(get("orchestration_review_interval_seconds")) else "off"
+    # THIS MACHINE'S OWN WORD ON GOALS NOBODY HOLDS (E), only when its owner said
+    # one: left at `session` it publishes nothing, and the session's policy
+    # stands for it. A build whose settings do not know the name says nothing.
+    try:
+        if (own := get("orchestration_assign")) in ("off", "running", "start"):
+            doc["assign"] = own
+    except KeyError:
+        pass
     if wake_armed is None:
         try:
             from .. import wake

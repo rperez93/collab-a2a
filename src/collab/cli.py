@@ -5562,7 +5562,9 @@ WAKE_ABOUT = {
     # A report of this agent's that somebody rejected (R3.12): nobody told
     # its holder, who learned of it, if at all, from the review's general
     # question half an hour later.
-    "check": "a report of yours was rejected",
+    # ALSO SAID when a goal this agent waits for was cancelled (C): the one
+    # phrase has to be true of both, so it names neither.
+    "check": "something about a goal of yours needs a look",
 }
 
 
@@ -10362,6 +10364,8 @@ def build_parser() -> argparse.ArgumentParser:
                                               " `collab goal set --intake ID` then commits the goal")
     ik_ready.add_argument("id")
     ik_ready.add_argument("--objective", required=True, help="what is to be done")
+    ik_ready.add_argument("--after", action="append", default=[], metavar="GOAL",
+                          help="a goal it waits for: held until that is verified; repeat for several")
     ik_ready.add_argument("--check", action="append", default=[],
                           help="what says it is done; repeat for several")
     # A REQUEST SAID ANEW BY ITS REQUESTER. The hub took a changed request, and

@@ -1265,7 +1265,9 @@ options:
 ## intake ready
 
 ```text
-usage: collab intake ready [-h] --objective OBJECTIVE [--check CHECK] id
+usage: collab intake ready [-h] --objective OBJECTIVE [--after GOAL]
+                           [--check CHECK]
+                           id
 
 positional arguments:
   id
@@ -1274,6 +1276,8 @@ options:
   -h, --help            show this help message and exit
   --objective OBJECTIVE
                         what is to be done
+  --after GOAL          a goal it waits for: held until that is verified;
+                        repeat for several
   --check CHECK         what says it is done; repeat for several
 ```
 

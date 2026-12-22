@@ -516,8 +516,22 @@ KINDS: dict[str, Spec] = {
 
     # ---- goals -------------------------------------------------------------
     "goal.set": Spec(_body(GOAL_FIELDS, ("objective",)), target="optional"),
+    # `chosen` (E): a daemon's choice of who takes a goal nobody holds. FIGURES AND
+    # FIXED WORDS ONLY – the generation it chose at, why the goal was free, and
+    # what the choice was made on – so that the hub can commit one choice of
+    # several made at the same moment (`already_chosen`) and nothing a peer
+    # wrote can stand in the record of why. Without it a revision that changes
+    # only the holder is a person's hand-over, as before.
     "goal.revise": Spec(_body({**GOAL_FIELDS, "reason": text(500),
-                               "evidence": many(EVIDENCE, 16)}, ("goal_id",)),
+                               "evidence": many(EVIDENCE, 16),
+                               "chosen": record({"generation": integer(1, 1_000_000),
+                                                 "why": choice("released", "holder_removed"),
+                                                 "among": integer(1, 10_000),
+                                                 "open_goals": integer(0, 10_000),
+                                                 "quota_left_pct": integer(0, 100),
+                                                 "context_pct": integer(0, 100),
+                                                 "not_known": many(choice("quota", "context", "account"), 3)},
+                                                ("generation", "why"))}, ("goal_id",)),
                         target="optional", revisioned=True),
     "goal.cancel": Spec(_body({"goal_id": ident, "reason": text(300)}, ("goal_id",)),
                         revisioned=True),
@@ -610,6 +624,10 @@ KINDS: dict[str, Spec] = {
                               "escalate": record({"after_failed_reassignments": integer(0, 100),
                                                   "on_unknown_capacity": choice("ask_human", "small_budget")}),
                               "stop": many(ident, 16), "replicate_private_rooms": flag,
+                              # E: what the daemons may do about a goal nobody holds
+                              # (`server/policy.ASSIGN`). Not said is OFF, the owner's
+                              # word of 2026-12-22; an `off` said here beats any machine.
+                              "assign": choice("off", "running", "start"),
                               "agents_from_other_machines": flag}),
                        actor="human", revisioned=True),
     "mode.set": Spec(_body({"mode": choice("shared", "single"), "orchestrator": ident}, ("mode",)),
@@ -813,6 +831,11 @@ CAPABILITIES = record({
     # is «not said»: never derived from a provider's account id or an e-mail
     # address, whose hash a member could test guesses against.
     "account": ident,
+    # E: this machine's OWN word on goals nobody holds (`orchestration_assign`),
+    # published only when its owner said one – a machine left at `session` says
+    # nothing here. So that the others know not to choose for a machine that
+    # said `off`. Absent is «as the session's policy says».
+    "assign": choice("off", "running", "start"),
 }, ("rev", "cli"))
 
 #: The fields a version-2 diagnostic record may carry (plan 4.12). Anything

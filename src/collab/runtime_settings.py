@@ -122,6 +122,11 @@ def _refine(value):
         raise ValueError('expected off or first-pass')
     return value
 
+def _assign(value):
+    if value not in ('session', 'off', 'running', 'start'):
+        raise ValueError('expected session, off, running or start')
+    return value
+
 def _orchestration_mode(value):
     if value not in ('shared', 'single'):
         raise ValueError('expected shared or single')
@@ -260,7 +265,13 @@ SPECS = (
  # committed that goal themselves under the session's policy – so the turn
  # grants nobody anything – and that rule is the owner's still to confirm.
  # What no check catches: a model that misreads a clear request.
- ('orchestration_refine', 'off', _refine, 'whether a request addressed to this participant gets a first pass by a model before its agent is woken: off, or first-pass (short requests only – about 1,800 bytes on Claude Code; one question at most; needs orchestration_reasoner on; the request\'s text goes to this participant\'s own provider); applied live; off unless switched on; any program running as you can switch it on, and what it can then spend is bounded by the session\'s reasoning turns an hour'),
+ ('orchestration_refine', 'off', _refine, 'whether a request addressed to this participant gets a first pass by a model before its agent is woken: off, or first-pass (short requests only – about 1,800 bytes on Claude Code; one question at most; needs orchestration_reasoner on; the request\'s text goes to this participant\'s own provider); applied live; off unless switched on; any program running as you can switch it on, and what it can then spend is bounded by the session\'s reasoning turns an hour'), # WHO TAKES A GOAL NOBODY HOLDS (E). The owner's word of 2026-12-22 was «off
+ # until switched on», so the default is not a word of its own but «as the
+ # session says», and a session that says nothing is off. One limit is the
+ # lead's: a machine left at `session` follows a policy only as far as
+ # CHOOSING among agents already here. Starting one opens a CLI on somebody's
+ # subscription, and the host who writes the policy is not that somebody.
+ ('orchestration_assign', 'session', _assign, "what this daemon does about a goal nobody holds: session (as the session's policy says, and then at most choosing among agents already here), off, running (choose among them), or start (not built yet: acts as running). Off until somebody switches it on: a session whose policy says nothing does nothing, and an off said by either the session or this machine beats any on. No policy ever starts an agent on a machine that did not say start here itself"),
 )
 
 def get(name):
