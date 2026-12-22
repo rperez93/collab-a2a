@@ -83,6 +83,7 @@ CREATE TABLE IF NOT EXISTS goal_assignments (
     updated_at    REAL NOT NULL,
     PRIMARY KEY (goal_id, generation)
 );
+CREATE INDEX IF NOT EXISTS goal_assignments_assignee ON goal_assignments(assignee_id, state);
 -- A result from a FORMER holder: kept as evidence for review, never applied
 -- to the current assignment (4.5 «Late result from a previous owner»).
 CREATE TABLE IF NOT EXISTS goal_late_results (
@@ -139,6 +140,15 @@ CREATE TABLE IF NOT EXISTS goal_sent_back (
     revision   INTEGER NOT NULL,
     generation INTEGER NOT NULL,
     times      INTEGER NOT NULL,
+    at         REAL NOT NULL,
+    PRIMARY KEY (goal_id, revision, generation)
+) WITHOUT ROWID;
+-- WHEN a revision was first put before its holder's agent. A goal that was held
+-- begins then, and not when it was set (`waits_for`).
+CREATE TABLE IF NOT EXISTS goal_begun (
+    goal_id    TEXT NOT NULL,
+    revision   INTEGER NOT NULL,
+    generation INTEGER NOT NULL,
     at         REAL NOT NULL,
     PRIMARY KEY (goal_id, revision, generation)
 ) WITHOUT ROWID;
@@ -369,6 +379,109 @@ RECONCILING = ("stopped", "finished_anyway", "uncertain")
 IN_FLIGHT = ("started", "working", "blocked")
 
 
+#: Stages that say a goal was put before its agent, whatever became of it then.
+STARTED = ("submitted", "started", "working", "blocked", "stopped", "finished_anyway", "uncertain")
+
+
+def _limit(db: sqlite3.Connection, name: str) -> int:
+    """A limit of the session's policy as it stands inside this commit."""
+    from .policy import DEFAULT_SESSION_POLICY
+    row = db.execute("SELECT body FROM session_policy ORDER BY revision DESC LIMIT 1").fetchone()
+    body = json.loads(row["body"] or "{}") if row is not None else {}
+    doc = body.get("policy") if isinstance(body, dict) else None
+    limits = doc.get("limits") if isinstance(doc, dict) else None
+    found = limits.get(name) if isinstance(limits, dict) else None
+    return found if type(found) is int else DEFAULT_SESSION_POLICY["limits"][name]
+
+
+def check_dependencies(db: sqlite3.Connection, goal_id: str, wanted: Any) -> None:
+    """Refuse a dependency that NOTHING COULD EVER MEET (R3.12): a goal that does not exist, one
+    that was cancelled, the goal itself, or a circle. Held for any of them it would wait for good,
+    and nobody would be told what for. Whatever can still be met is not refused: it is waited for."""
+    left, seen = [], set()
+    for one in wanted or []:
+        if one == goal_id:
+            raise Refused(409, "dependency_circle", f"{one} cannot wait for itself")
+        row = db.execute("SELECT state, record FROM goals WHERE goal_id=?", (one,)).fetchone()
+        if row is None:
+            raise Refused(409, "dependency_missing", f"no goal {one} to wait for")
+        if row["state"] == "cancelled":
+            raise Refused(409, "dependency_cancelled", f"{one} was cancelled: what waits for it would wait for good")
+        left.append((one, one, row["record"]))
+    while left:
+        through, one, record = left.pop()
+        if one in seen:
+            continue
+        seen.add(one)
+        for further in json.loads(record).get("depends_on") or []:
+            if further == goal_id:
+                raise Refused(409, "dependency_circle", f"{through} already waits for {goal_id}")
+            row = db.execute("SELECT record FROM goals WHERE goal_id=?", (further,)).fetchone()
+            if row is not None:
+                left.append((through, further, row["record"]))
+
+
+def _unmet(db: sqlite3.Connection, record: dict[str, Any]) -> list[dict[str, str]]:
+    found = []
+    for one in dict.fromkeys(record.get("depends_on") or []):
+        row = db.execute("SELECT state FROM goals WHERE goal_id=?", (one,)).fetchone()
+        state = row["state"] if row is not None else "missing"
+        if state != "verified":
+            found.append({"goal": one, "why": "dependency", "state": state})
+    return found
+
+
+def waits_for(db: sqlite3.Connection, goal_id: str) -> list[dict[str, str]]:
+    """What this goal waits for before it is put before its agent; [] when nothing keeps it.
+
+    SAID, NOT DONE, HERE: the holder's daemon reads it and types nothing meanwhile. One of an older
+    release does not ask, and types the goal at once, as it always did.
+
+    * `dependency`: a goal it depends on is not VERIFIED yet. Cancelled later, it is still waited
+      for: what this goal needed was not done, and whoever set it is told.
+    * `holder_busy`: its holder has as many open goals as the policy allows one agent. A goal
+      stops counting when it is REPORTED, released or cancelled – not when it is verified, or an
+      agent would stand idle while somebody checks. SO A HOLDER CAN HAVE ONE MORE FOR A WHILE: the
+      next one began on its report, and the report was rejected.
+
+    A goal that was begun is never held again. Of those not begun, the one given first comes
+    first, and one that waits for a dependency takes nobody's place."""
+    row = db.execute("SELECT state, stage, record FROM goals WHERE goal_id=?", (goal_id,)).fetchone()
+    if row is None or row["state"] != "active" or row["stage"] in STARTED:
+        return []
+    if unmet := _unmet(db, json.loads(row["record"])):
+        return unmet
+    held = _assignment(db, goal_id)
+    if held is None or held["state"] != "active":
+        return []
+    mine, limit = (held["updated_at"], goal_id), max(_limit(db, "concurrent_goals_per_agent"), 1)
+    before: list[str] = []
+    for other in db.execute(
+        "SELECT g.goal_id, g.stage, g.record, a.updated_at FROM goal_assignments a JOIN goals g ON g.goal_id=a.goal_id"
+        " WHERE a.assignee_id=? AND a.state='active' AND g.state='active' AND g.goal_id!=? ORDER BY a.updated_at, g.goal_id",
+            (held["assignee_id"], goal_id)):
+        if other["stage"] in STARTED or ((other["updated_at"], other["goal_id"]) < mine
+                                         and not _unmet(db, json.loads(other["record"]))):
+            before.append(other["goal_id"])
+            if len(before) >= limit:
+                # NO FURTHER: 200 open goals of one holder, listed, were read 200 times each.
+                return [{"goal": one, "why": "holder_busy", "holder": held["assignee_id"]} for one in before]
+    return []
+
+
+def _left_waiting(db: sqlite3.Connection, goal_id: str) -> list[dict[str, str]]:
+    """The goals not begun that wait for one just cancelled, each with who set it last: to be told."""
+    return [{"goal": row["goal_id"], "setter": row["author_id"]} for row in db.execute(
+        "SELECT goal_id, author_id, record, stage FROM goals WHERE state='active' AND instr(record, ?) > 0",
+        (json.dumps(goal_id),)).fetchall()
+        if row["stage"] not in STARTED and goal_id in (json.loads(row["record"]).get("depends_on") or [])][:32]
+
+
+def _said_of_waiting(db: sqlite3.Connection, goal_id: str) -> dict[str, Any]:
+    waits = waits_for(db, goal_id)
+    return {"waits_for": waits} if waits else {}
+
+
 def apply(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float,
           *, may_change, may_verify) -> dict[str, Any]:
     """Apply a goal operation inside its commit; return what the outcome adds.
@@ -395,6 +508,7 @@ def apply(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float
             # once. Checked here, in the goal's own commit.
             from .intake import committed_goal
             committed_goal(db, op["intake"], body, goal_id, issuer_id, revising=False)
+        check_dependencies(db, goal_id, body.get("depends_on"))
         assignee = (op.get("target") or {}).get("participant")
         if not assignee:
             # THE SESSION GOAL is one shared record (S2.11): a second while one
@@ -416,7 +530,7 @@ def apply(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float
                     op["op_id"], issuer_id, now, last_seq(db)))
         if assignee:
             _assign(db, goal_id, assignee, 1, now)
-        return {"goal_id": goal_id, "revision": 1, "result": "committed"}
+        return {"goal_id": goal_id, "revision": 1, "result": "committed", **_said_of_waiting(db, goal_id)}
 
     row = _row(db, body["goal_id"])
     goal_id, current = row["goal_id"], int(row["revision"])
@@ -453,7 +567,8 @@ def apply(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float
                 db.execute("UPDATE goal_assignments SET state=?, updated_at=? WHERE goal_id=?"
                            " AND generation=?", ("unresolved" if in_flight else "ended", now,
                                                  goal_id, held["generation"]))
-            return {"goal_id": goal_id, "revision": current + 1, "result": "cancelled"}
+            left = _left_waiting(db, goal_id)
+            return {"goal_id": goal_id, "revision": current + 1, "result": "cancelled", **({"left_waiting": left} if left else {})}
         _check_target(db, op)
         wanted = (op.get("target") or {}).get("participant")
         held = _assignment(db, goal_id)
@@ -492,6 +607,7 @@ def apply(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float
                     new.pop(field, None)
         stays = not wanted or (held is not None and held["state"] == "active"
                                and held["assignee_id"] == wanted)
+        past: dict[str, Any] = {}
         if stays and "intake" not in op:
             # A REVISION CHANGES SOMETHING: what the goal says, who holds it,
             # where it goes, the evidence on its record, or the request it
@@ -543,15 +659,20 @@ def apply(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float
             # for could never be sent with it.
             from .intake import committed_goal
             committed_goal(db, op["intake"], new, goal_id, issuer_id, revising=True)
+        if (new.get("depends_on") or []) != (record.get("depends_on") or []):
+            check_dependencies(db, goal_id, new.get("depends_on"))
         _commit(db, goal_id, current + 1, "active", new, author_id=issuer_id,
                 op_id=op["op_id"], now=now, reported_by="")
         if wanted and (held is None or held["assignee_id"] != wanted
                        or held["state"] != "active"):
-            _assign(db, goal_id, wanted, current + 1, now)
+            again, allowed = _assign(db, goal_id, wanted, current + 1, now) - 1, _limit(db, "reassignments_per_task")
+            if again > allowed:
+                # IT GOES THROUGH, and a person is told: refusing would leave the goal with nobody.
+                past = {"reassigned": {"times": again, "allowed": allowed}}
         for eid in dict.fromkeys(cited):
             db.execute("INSERT OR IGNORE INTO goal_evidence (goal_id, evidence_id, revision)"
                        " VALUES (?,?,?)", (goal_id, eid, current + 1))
-        return {"goal_id": goal_id, "revision": current + 1, "result": "committed"}
+        return {"goal_id": goal_id, "revision": current + 1, "result": "committed", **past, **_said_of_waiting(db, goal_id)}
 
     holder = owner(db, goal_id, record)
     held = _assignment(db, goal_id)
@@ -637,6 +758,9 @@ def apply(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float
             return {"goal_id": goal_id, "revision": current, "result": "reported"}
         db.execute("UPDATE goals SET stage=?, updated_at=? WHERE goal_id=?",
                    (body["stage"], now, goal_id))
+        if body["stage"] in STARTED:
+            db.execute("INSERT OR IGNORE INTO goal_begun (goal_id, revision, generation, at) VALUES (?,?,?,?)",
+                       (goal_id, current, int(held["generation"]) if held is not None else 0, now))
         from .report_budget import spend
         subject = f"goal:{goal_id}:{current}"
         if kind == "goal.ack":
@@ -663,8 +787,13 @@ def apply(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float
             db.execute("INSERT INTO goal_sent_back (goal_id, revision, generation, times, at) VALUES (?,?,?,1,?)"
                        " ON CONFLICT(goal_id, revision, generation) DO UPDATE SET times=times+1, at=excluded.at",
                        (goal_id, current, int(held["generation"]) if held is not None else 0, now))
-        return {"goal_id": goal_id, "revision": current,
-                "result": "verified" if verified else "rejected"}
+        if verified:
+            return {"goal_id": goal_id, "revision": current, "result": "verified"}
+        # COUNTED AND SAID, never refused: the work may be good all the same.
+        times = db.execute("SELECT times FROM goal_sent_back WHERE goal_id=? AND revision=? AND generation=?", (
+            goal_id, current, int(held["generation"]) if held is not None else 0)).fetchone()[0]
+        return {"goal_id": goal_id, "revision": current, "result": "rejected",
+                "sent_back": {"times": int(times), "allowed": _limit(db, "retries_per_task")}}
 
     raise Refused(400, "kind_not_enabled", kind)
 
@@ -799,6 +928,10 @@ def read(store, goal_id: str, viewer_id: str, *, caught_up: bool = False,
         sent_back = store._db.execute(
             "SELECT times, at FROM goal_sent_back WHERE goal_id=? AND revision=? AND generation=?",
             (goal_id, int(row["revision"]), int(held["generation"]) if held is not None else 0)).fetchone()
+        waits = waits_for(store._db, goal_id)
+        begun = store._db.execute(
+            "SELECT at FROM goal_begun WHERE goal_id=? AND revision=? AND generation=?",
+            (goal_id, int(row["revision"]), int(held["generation"]) if held is not None else 0)).fetchone()
         keyed_by = evidence_seq(store._db, goal_id)
         from .launch_invites import within_the_host
         same_machine = bool(row["closed_by"]) and row["state"] == "verified" and within_the_host(
@@ -835,6 +968,8 @@ def read(store, goal_id: str, viewer_id: str, *, caught_up: bool = False,
             "evidence_seq": keyed_by or None,
             "assignment": ({"generation": int(held["generation"]), "assignee": held["assignee_id"],
                             "state": held["state"]} if held is not None else None),
+            # WHAT KEEPS IT from being put before its agent (`waits_for`): empty, or why.
+            "waits_for": waits, "begun_at": begun["at"] if begun is not None else None,
             "late_results": int(late),
             # WHO REPORTS ON IT, as `apply` decides: the target, or for a goal
             # with none (the session's) whoever set it. And the generations

@@ -277,6 +277,10 @@ def apply(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float
             raise Refused(409, "questions_open", "the requester has questions to answer first")
         if row["state"] not in ("refining", "ready"):
             raise Refused(409, "intake_not_refining", f"{row['id']} is {row['state']}")
+        # BEFORE THE BRIEF IS SETTLED: refused only at the goal, a dependency nothing can meet
+        # left a brief that no goal could come from, and that only its requester could change.
+        from .goals import check_dependencies
+        check_dependencies(db, row["goal_id"], body.get("depends_on"))
         brief = {k: body[k] for k in BRIEF_FIELDS if k in body}
         self_refined = row["handler_id"] == row["requester_id"]
         if row["state"] == "ready":

@@ -232,7 +232,7 @@ def test_a_promise_only_shields_while_the_hub_and_the_clock_agree_it_is_pending(
 
 def test_the_condition_names_are_a_closed_set_the_hub_can_coalesce_on():
     assert set(cp.CONDITIONS) == cp.NEEDS_A_LOOK == set(cp.KINDS) - {
-        cp.CLOSED, cp.REPORTED, cp.PROMISED, cp.PROGRESSING}
+        cp.CLOSED, cp.REPORTED, cp.PROMISED, cp.PROGRESSING, cp.WAITING}
     assert all(schema._ID.match(name) for name in cp.CONDITIONS.values())
     assert len(set(cp.CONDITIONS.values())) == len(cp.CONDITIONS)
 

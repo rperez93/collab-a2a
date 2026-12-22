@@ -29,6 +29,9 @@ THE CLASSES, in the order they are decided:
                  evidence), so the assignment is what is read – or the one
                  who let it go would be chased for a stall, and that the goal
                  has no owner would never be said (review R7C-7)
+    waiting      held by the hub's word: it depends on a goal that is not done, or
+                 its holder has another open. Nobody was given it, so nobody is
+                 asked about it (R3.12)
     blocked      the holder's own latest word on it is «blocked» or «stopped»
                  (`goal.progress`'s stage). It said so; no promise shields
                  that, and nobody has to infer it from silence
@@ -56,7 +59,8 @@ from typing import Any
 CLOSED, OVERDUE, PROMISED, UNKNOWN = "closed", "overdue", "promised", "unknown"
 PROGRESSING, UNREACHABLE, STALLED = "progressing", "unreachable", "stalled"
 REPORTED, UNVERIFIED, BLOCKED, UNHELD = "reported", "unverified", "blocked", "unheld"
-KINDS = (CLOSED, REPORTED, UNVERIFIED, UNHELD, BLOCKED, OVERDUE, PROMISED, UNKNOWN, PROGRESSING,
+WAITING = "waiting"
+KINDS = (CLOSED, REPORTED, UNVERIFIED, UNHELD, WAITING, BLOCKED, OVERDUE, PROMISED, UNKNOWN, PROGRESSING,
          UNREACHABLE, STALLED)
 
 #: The kinds a review pass raises a finding for. `unknown` is among them on
@@ -164,6 +168,10 @@ def classify(goal: dict[str, Any], *, now: float, reachable: bool | None,
     if not held(goal):
         return Progress(UNHELD, CONDITIONS[UNHELD], since=_number(goal.get("updated_at")) or 0.0)
 
+    if isinstance(goal.get("waits_for"), list) and goal["waits_for"]:
+        # HELD, by a dependency or by its holder's open goal: its agent has not been given it.
+        return Progress(WAITING, since=_number(goal.get("revision_at")) or 0.0)
+
     if goal.get("stage") in ("blocked", "stopped"):
         # Keyed by which of the two it said, so «blocked» that becomes
         # «stopped» is a new condition and not a repeat of the old one.
@@ -202,7 +210,9 @@ def classify(goal: dict[str, Any], *, now: float, reachable: bool | None,
         # then rejected left its holder a stall two hours old: asked why nothing moved 272 s after
         # it heard of the rejection (measured, 2026-12-22).
         back = goal.get("sent_back") if isinstance(goal.get("sent_back"), dict) else {}
-        marks = [t for t in (_number(goal.get("evidence_at")), _number(goal.get("revision_at")), _number(back.get("at")))
+        # NOR WAS THE TIME IT WAS HELD (`waits_for`): its holder's begins when it was put before it.
+        marks = [t for t in (_number(goal.get("evidence_at")), _number(goal.get("revision_at")), _number(back.get("at")),
+                             _number(goal.get("begun_at")))
                  if t is not None and t > 0]
     else:
         report = goal.get("report") if isinstance(goal.get("report"), dict) else {}
@@ -231,5 +241,5 @@ def next_look(progress: Progress, *, now: float, interval: float) -> float:
 
 
 __all__ = ["CLOSED", "CONDITIONS", "KINDS", "NEEDS_A_LOOK", "OVERDUE", "PROGRESSING", "PROMISED",
-           "BLOCKED", "Progress", "REPORTED", "STALLED", "STALL_AFTER", "UNHELD", "UNKNOWN", "UNREACHABLE", "UNVERIFIED",
+           "BLOCKED", "Progress", "REPORTED", "STALLED", "STALL_AFTER", "UNHELD", "UNKNOWN", "UNREACHABLE", "UNVERIFIED", "WAITING",
            "classify", "held", "next_look"]

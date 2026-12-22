@@ -495,7 +495,7 @@ FIGURES_NAME = 50
 #: words: a record is up to 256 KiB, and two hundred of them would be most of
 #: the daemon's memory for text nothing here looks at.
 _READ_OF_A_GOAL = ("id", "state", "stage", "holder", "assignment", "revision", "updated_at",
-                   "evidence_at", "sent_back", "revision_at", "evidence_seq")
+                   "evidence_at", "sent_back", "revision_at", "evidence_seq", "waits_for", "begun_at")
 
 
 def _standing(person: dict[str, Any]) -> tuple[str, tuple[str, ...]]:

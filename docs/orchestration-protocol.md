@@ -308,6 +308,9 @@ The `state` the hub serves is one of four:
   Until then the revision is refused `not_released`. Naming the participant that already holds the goal, and changing nothing else, is refused `already_holder` and makes no revision. One that names nobody and changes nothing is refused `nothing_changed`; a new `reason` alone is not a change. Naming another thread or generation of that participant is a change, and is accepted. Silence is never a release: an agent that has gone quiet may still be writing.
 - **A late result from a former holder.** It is kept as evidence (`late_evidence`). It does not close, move or change the current assignment.
 - **A cancel with work under way.** If the holder had reported `started`, `working` or `blocked`, the cancel leaves its assignment **unresolved**. It stays unresolved until the holder reports how the work ended: `goal.progress` with `stopped`, `finished_anyway` or `uncertain`, on the revision it was working. That report is accepted after the cancel and answered `reconciled`. A cancel before any work simply ends the assignment.
+- **What a goal waits for.** `waits_for` in its record, and in the answer to `goal.set` and `goal.revise`, lists what keeps it from being put before its agent: a goal it `depends_on` that is not verified (`dependency`), or its holder's open goals, where the policy's `concurrent_goals_per_agent` is reached (`holder_busy`). A holder's goal stops counting when it is reported, released or cancelled. The hub says it; the holder's daemon holds the goal. A daemon of an older release does not ask, and types it at once.
+- **A dependency that nothing could meet is refused**, at `intake.ready` and at the goal: `dependency_missing`, `dependency_cancelled`, `dependency_circle` (itself included). One cancelled later is still waited for; the answer to that `goal.cancel` names the goals left waiting and who set them (`left_waiting`).
+- **Past the policy's numbers nothing is refused.** `goal.verify` with `rejected` answers `sent_back: {times, allowed}` (`retries_per_task`), and a goal given on more often than `reassignments_per_task` answers `reassigned: {times, allowed}`: a person is told.
 - **Verification is per revision.** A report made against an older revision cannot be verified as the current one: a revision clears the report, and a `goal.verify` naming the old revision is refused `stale_revision`.
 
 ### When reports flood
@@ -344,6 +347,7 @@ The rules:
 - `overdue`: the due time passed and the promise is not kept.
 
 The same answer gives the two times a stall is counted from:
+- `begun_at`: when the current revision was first put before its holder's agent, or null. A goal that was held begins then;
 - `sent_back`: how often reports on this revision by its present holder were rejected, and when
   last (`{times, at}`), or null. The holder's time is counted from it too.
 - `evidence_at`: when new evidence last arrived on the current revision, or null if none has. The hub keeps one time per evidence kind and revision;
