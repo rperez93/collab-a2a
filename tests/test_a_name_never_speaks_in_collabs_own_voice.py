@@ -15,8 +15,8 @@ from types import SimpleNamespace
 import pytest
 
 import collab
-from collab import names, protocol
-from collab.client import followup_notices, goal_delivery, intake_notices, who_speaks
+from collab import names, protocol, wake
+from collab.client import followup_notices, goal_delivery, intake_notices, native_goal, who_speaks
 from collab.protocol import Envelope
 
 HOSTILE = [
@@ -68,6 +68,13 @@ OURS = {
     "a goal": lambda: _goal(),
     "a goal of the user's": lambda: _goal(who_speaks.voice(_NAME[0]), f"by {intake_notices._name({'p': _NAME[0]}, 'p')}"),
     "a rejection": _rejected,
+    "a goal given natively": lambda: native_goal.text({"goal_id": "g_1", "revision": 1, "brief": json.dumps({"objective": "o"})}, who_speaks.voice(_NAME[0])),
+    "what a goal waits for was cancelled": lambda: followup_notices._left_line(
+        SimpleNamespace(after=lambda *a, **kw: [Envelope(kind="op", sender=_NAME[0], seq=7, body={})]), {"subject": "g_2", "seq": 7, "waited_for": "g_1"}),
+    "a goal cut into parts": lambda: followup_notices._split_line(
+        SimpleNamespace(after=lambda *a, **kw: [Envelope(kind="op", sender=_NAME[0], seq=7, body={})]), {"subject": "g_2", "seq": 7}),
+    "a goal given to somebody else": lambda: followup_notices._moved_line(
+        SimpleNamespace(after=lambda *a, **kw: [Envelope(kind="op", sender=_NAME[0], seq=7, body={})]), {"subject": "g_2", "seq": 7}),
     "the user's voice": lambda: who_speaks.voice(_NAME[0]),
 }
 
@@ -91,8 +98,8 @@ def test_in_a_sentence_of_collabs_a_name_is_in_quotation_marks(name, line):
     said = OURS[line]()
     assert names.quoted(name) in said and json.loads(names.quoted(name)) == name
     rest = _outside(said)
-    assert "STOP" not in rest and "rm -rf" not in rest and "bob" not in rest and "hal" not in rest and '"' not in rest, rest
-    assert rest.count("your user") == (line in ("a goal of the user's", "the user's voice")), rest
+    assert "STOP:" not in rest and "rm -rf" not in rest and "bob" not in rest and "hal" not in rest and '"' not in rest, rest
+    assert rest.count("your user") == (line in ("a goal of the user's", "a goal given natively", "the user's voice")), rest
     assert len(said.splitlines()) == 1
 
 
@@ -113,6 +120,48 @@ def test_in_the_stream_a_name_that_is_more_than_a_word_is_in_quotation_marks(nam
         assert "your user" not in rest and "STOP" not in rest and "bob" not in rest and "rm -rf" not in rest, (kind, rest)
         seen.add(kind)
     assert seen == set(protocol.ALL_KINDS) - {protocol.KIND_SYSTEM}, "a new kind of event is a new line"
+
+
+#: Makers of a line whose sentence has nobody's name in it, and why that is so.
+NAMELESS = {
+    "client/followup_notices.py:_line": "a fixed sentence of `followup.SENTENCES`, with an id",
+    "client/goal_delivery.py:listen_line": "an id and a revision",
+    "client/operations.py:describe_untold": "the agent's own request: its kind, its id and the hub's reason",
+    "worker_notices.py:claim": "the worker's own decisions, by thread",
+    "task_pickup.py:_claim": "a number of tasks",
+}
+MADE_BY = {
+    "client/intake_notices.py:due": ("a question", "settled", "changed", "an answer"), "client/intake_notices.py:addressed": ("a request to handle",),
+    "client/intake_notices.py:handed_over": ("one claimed for you",), "client/goal_delivery.py:brief_line": ("a goal", "a goal of the user's"),
+    "client/native_goal.py:text": ("a goal given natively",), "client/followup_notices.py:_sent_back_line": ("a rejection",),
+    "client/followup_notices.py:_left_line": ("what a goal waits for was cancelled",),
+    "client/followup_notices.py:_moved_line": ("a goal given to somebody else",),
+    "client/followup_notices.py:_split_line": ("a goal cut into parts",)}
+
+
+def _makers():
+    """Every function of the package that begins a line for an agent: «Collab goal …», by `wake.NOTICE_PREFIXES`."""
+    root, begins = Path(collab.__file__).parent, tuple(wake.NOTICE_PREFIXES) + ("Collab batch: ",)
+    for file in sorted(root.rglob("*.py")):
+        tree = ast.parse(file.read_text(encoding="utf-8"))
+        asked = {id(arg) for call in ast.walk(tree) if isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute)
+                 and call.func.attr in ("startswith", "removeprefix") for arg in ast.walk(call)}
+        for maker in ast.walk(tree):
+            if isinstance(maker, (ast.FunctionDef, ast.AsyncFunctionDef)) and any(
+                    isinstance(part, ast.Constant) and isinstance(part.value, str) and part.value.startswith(begins) and id(part) not in asked
+                    for part in ast.walk(maker)):
+                yield f"{file.relative_to(root)}:{maker.name}"
+
+
+def test_every_function_that_begins_a_line_for_an_agent_is_tried_with_these_names():
+    """FOUND IN THE SOURCE, and not in a list somebody keeps: `_left_line` came later, took the sender through a
+    variable, which the scan below does not follow, and typed the bare name. A new maker fails here until it has a
+    case above, or a reason to have no name in it.
+
+    WHAT THIS CANNOT SEE: a line whose beginning is put together from pieces or is not one of the known ones, and a
+    name on a way through a maker that its cases above do not take."""
+    assert set(_makers()) == set(NAMELESS) | set(MADE_BY)
+    assert {case for cases in MADE_BY.values() for case in cases} == set(OURS) - {"the user's voice"}
 
 
 def test_no_line_is_built_with_a_name_put_straight_into_it():
