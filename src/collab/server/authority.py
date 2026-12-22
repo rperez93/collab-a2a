@@ -160,8 +160,8 @@ def fence(db: sqlite3.Connection) -> int:
 
 
 def unfenced(db: sqlite3.Connection) -> list[str]:
-    """Tables without all three triggers – what a test, or `collab doctor`,
-    asks to know that nothing arrived outside the fence."""
+    """Tables without all three triggers – what a test asks, and
+    `Store.fence` answers with, to know that nothing arrived outside the fence."""
     have = {row[0] for row in db.execute(
         "SELECT name FROM sqlite_master WHERE type='trigger' AND name LIKE 'fence_%'")}
     return [table for table in tables(db)

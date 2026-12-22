@@ -540,10 +540,12 @@ class ApprovalStore:
         """The hub MACHINE's own reset of the host participant's approval keys.
 
         Deliberately takes NO bearer token and is exposed on NO HTTP route: it
-        is called only by code that already holds this session's database on
-        the hub machine (`collab consent reset-host-key`, run there). Without
-        it, an agent that enrolled a software key for the host first — TOFU
-        over HTTP with the host's bearer — could never be undone: recovery
+        can be called only by code that already holds this session's database
+        on the hub machine. THERE IS NO COMMAND FOR IT, and nothing in collab
+        calls it: whoever needs it runs it there from Python
+        (docs/strong-approval-api-v1.md). Without it, an agent that enrolled a
+        software key for the host first — TOFU over HTTP with the host's
+        bearer — could never be undone: recovery
         needs a different unique active host, and the host has none
         (adversarial review of #161, must-fix 3). Every host key is retired,
         pending approvals for the host are declined, its challenges are
