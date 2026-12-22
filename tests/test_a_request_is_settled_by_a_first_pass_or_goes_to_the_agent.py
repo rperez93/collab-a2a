@@ -737,6 +737,23 @@ def test_with_a_monitor_armed_the_agent_has_every_request_and_the_pass_none(worl
     assert not refining.holds(second) and not refining.wanted() and len(model.turns) == 1
 
 
+def test_an_agent_that_no_goal_can_be_typed_to_is_told_of_every_request(world):
+    """Its wake a command of its own (`codex-exec`, `claude-exec`, `agy`): the request was made a goal that nobody could
+    hand over, and the agent heard of neither (review R26-5)."""
+    from collab import wake
+    refining, root = world.refining(Scripted()), world.profiles["hal"].dir
+    first = world.request("before the wake was armed")
+    assert refining.holds(first)
+    wake.write_config(root, wake.WakeConfig(command=["/usr/bin/true", "{line}"]))
+    assert not refining.holds(first) and refining.tick().did == "off"
+    made = world.request()
+    assert not refining.holds(made) and refining.tick().did == "off" and world.ledger() == [] and world.goals() == []
+    assert {i for i, _, _ in world.show(refining)} == {first, made}
+    wake.write_config(root, wake.WakeConfig(command=["collab", "wake", "deliver", "--to", "tmux", "--target", "%0", "--expect-pid", "7",
+                                                     "--expect-command", "claude"]))
+    assert refining._on(world.on)
+
+
 async def test_a_stop_ends_the_turn_that_runs_and_waits_for_it(world):
     """A daemon that left at once would leave the CLI running, and paid for."""
     import asyncio

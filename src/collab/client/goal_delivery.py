@@ -133,6 +133,19 @@ BIND_WAIT_SECONDS = 5 * 60
 LISTENER_WAIT_SECONDS = 30
 
 
+def never_typed_into(profile: Any) -> bool:
+    """Is a wake armed that no goal can be typed through? Not known is no. It binds nothing, so it is cheap to ask."""
+    from . import thread_binding
+    try:
+        if command := thread_binding._wake_command(profile):
+            thread_binding.decode(command)
+    except thread_binding.Unsupported:
+        return True
+    except Exception:                                         # noqa: BLE001
+        pass
+    return False
+
+
 def _thread_now(profile: Any) -> tuple[str, dict[str, Any] | None]:
     """The thread a goal can be typed into now: ("bound", binding), else
 

@@ -155,7 +155,11 @@ class Refining(Paid):
     # -- whose a request is ------------------------------------------------------------
 
     def _on(self, chosen: Settings) -> bool:
-        return chosen.on and self._first() and bool(self._me)
+        """AND WHERE A GOAL CAN REACH THE AGENT (review R26-5). Its wake a command of its own, a request became a goal that
+        was `unsupported`: a turn was paid for, its requester read that it will be done, and the agent had neither. The
+        line about a request goes through any wake."""
+        from .goal_delivery import never_typed_into
+        return chosen.on and self._first() and bool(self._me) and not never_typed_into(self.profile)
 
     @staticmethod
     def _new(row: Any) -> bool:

@@ -252,6 +252,8 @@ status, codes and figures.
 - A request to the team is left alone, as is one your agent has already been told of.
 - **Not while `collab listen` follows the session** for your agent: that shows it every request at once.
   What the first pass had under way then goes to the agent.
+- **Nor where your agent is woken by a command of its own** (`codex-exec`, `claude-exec`, `agy`): a goal cannot be
+  typed through one, and a request can.
 - With the budget spent, turns stopped or new work paused your agent has the request at once;
   with the hub away or another turn running, within three minutes.
 
