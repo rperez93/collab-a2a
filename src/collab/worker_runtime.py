@@ -25,7 +25,11 @@ from .bounded_process import (EXIT_CLASSES, MAX_OUTPUT_BYTES, MAX_PROVIDER_WAIT,
 # These are explicit selections, not a promise of account availability. A CLI
 # which rejects one must produce a visible failure, never pick a premium model.
 CODEX_MODEL = "gpt-5.6-luna"
-CLAUDE_MODEL = "claude-haiku-4-5"
+# Was "claude-haiku-4-5" here while `worker.DEFAULT_MODELS` and the setting
+# `worker_claude_model` had moved to 5-5: two tables, and the benchmark that
+# reads this one measured a model no worker runs by default. A test holds
+# the two tables equal now.
+CLAUDE_MODEL = "claude-haiku-5-5"
 AGY_MODEL = "gemini-4-hydrogen-low"
 DEFAULT_MODELS = {"codex": CODEX_MODEL, "claude": CLAUDE_MODEL, "agy": AGY_MODEL}
 SUPPORTED_AGENTS = ("codex", "claude", "agy", "opencode", "cursor")

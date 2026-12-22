@@ -511,3 +511,15 @@ def test_both_routing_intents_hold_together():
     assert [a["seq"] for a in unrouted_deferrals(defer, selected, pending=[{"seq": 7, "sender": "bob"}])] == [9]
     with_human = [{"seq": 7, "sender": "bob", "awaiting_human": True}]
     assert unrouted_deferrals(defer, selected, pending=with_human) == []
+
+
+def test_the_default_models_are_one_table_wherever_they_are_read():
+    """`worker_runtime` said claude-haiku-4-5 while `worker` and the setting's
+    default had moved on, so the benchmark that reads this table measured a
+    model no worker runs by default. One set of names, three places."""
+    from collab import runtime_settings, worker, worker_runtime
+
+    assert worker_runtime.DEFAULT_MODELS == worker.DEFAULT_MODELS
+    defaults = {s[0]: s[1] for s in runtime_settings.SPECS if s[0].startswith("worker_") and s[0].endswith("_model")}
+    for agent, model in worker.DEFAULT_MODELS.items():
+        assert defaults[f"worker_{agent}_model"] == model
