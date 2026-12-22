@@ -4222,6 +4222,13 @@ def cmd_sessions(args: argparse.Namespace) -> int:
     return 0
 
 
+def _after_resume(session_id: str, home: Path) -> None:
+    """Whether the session can be reached from outside (M5.5), said LAST: it is
+    resumed by now, and stays so if the person stops waiting for this."""
+    from .client import public_route
+    public_route.after_resume(session_id, home, lambda line: print(dim("  " + line), flush=True))
+
+
 def cmd_resume(args: argparse.Namespace) -> int:
     """Resume exactly one saved session, preserving identity and working path."""
     from .saved_sessions import saved_sessions, working_directory
@@ -4337,7 +4344,10 @@ def cmd_resume(args: argparse.Namespace) -> int:
                 *(["--no-tunnel"] if args.no_tunnel or cfg.no_tunnel else []),
                 *(["--no-daemon"] if args.no_daemon else []),
             ])
-            return cmd_host(host_args)
+            code = cmd_host(host_args)
+            if code == 0:
+                _after_resume(args.session_id, home)
+            return code
         if profile is None:
             fail("saved session has no participant profile; cannot resume credentials")
             return 1
@@ -4379,6 +4389,7 @@ def cmd_resume(args: argparse.Namespace) -> int:
         ok(f"resumed {profile.session_id} as {profile.name} in {directory}")
         if not args.no_daemon and not _is_listening(profile, status):
             warn("listener did not report live yet; check `collab status`")
+        _after_resume(args.session_id, home)
         return 0
     finally:
         os.chdir(original)
@@ -6335,6 +6346,12 @@ def cmd_status(args: argparse.Namespace) -> int:
         from .client import review_status
         if review := review_status.figures(status, running=pid is not None):
             payload["review"] = review
+    # HOW THE PUBLIC ADDRESS IS (M5.5), on the host only: the hub's own check,
+    # from the roster the listener last wrote, with its age said.
+    with contextlib.suppress(Exception):
+        from .client import public_route
+        if route := public_route.status_line(json.loads((profile.dir / "snapshot.json").read_text())):
+            payload["public_route"] = route
     # WHOSE LISTENER THIS IS. A daemon follows the agent that started it and
     # stops once that agent has gone — so «why did my listener stop» has an
     # answer here, and so does «will it». A daemon following NOBODY says so
@@ -6445,6 +6462,8 @@ def cmd_status(args: argparse.Namespace) -> int:
         # Names are peers' words: scrubbed like every value printed from one.
         print(f"  {'review':<16} "
               f"{scrub(review_status.line(review, time.time(), _roster_names(profile)))}")
+    if route := payload.get("public_route"):
+        print(f"  {'public route':<16} {scrub(route.removeprefix('public route: '))}")
     if waiting := payload.get("operations"):
         from .client.operations import _duration
         op_line = (f"{int(waiting['queued'])} waiting to reach the hub, oldest "
