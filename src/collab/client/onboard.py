@@ -128,24 +128,60 @@ def ensure_daemon(profile: SessionProfile, *, wait: bool = True,
     return wait_until_live(profile) if wait else read_status(profile)
 
 
-def _resume_token(base: str, original: str, session_id: str, name: str) -> str:
-    """This state's own token for the same session and name, if it joined before.
+def _place(url: str) -> tuple[str, str, int, str] | None:
+    """An address as the place a request is sent to: scheme, host, port and THE WHOLE PATH; None for one that is not
+    plainly one place.
 
-    The hub hands an offline participant's row back only to whoever proves
-    to be them; the token a previous join saved here is that proof. Nothing
-    is sent when no saved profile matches.
-    """
-    from ..config import session_dir
-    roots = {base.rstrip("/"), original.rstrip("/")}
+    One host may serve many hubs, one under each path, and which paths those are is not ours to know. READ BY httpx,
+    which is what sends: two readers differ (a port with a space after it was none to `urlsplit`, and so 443). A path
+    that is not sent as it is written, or that a proxy may read otherwise – `..`, `//`, a percent sign, `;` – is no
+    place: then the token is only not sent."""
+    import re
+
+    import httpx
     try:
-        sessions = session_dir("probe").parent
-        candidates = sorted(sessions.glob("*/profile.json"))
+        read = httpx.URL(url)
+        scheme, host, path = read.scheme, read.raw_host.decode("ascii").lower(), read.raw_path.decode("ascii")
+        port = read.port or {"http": 80, "https": 443}[scheme]
+    except (httpx.InvalidURL, KeyError, TypeError, ValueError):
+        return None
+    path = path.rstrip("/")
+    if (read.userinfo or read.query or read.fragment or not re.fullmatch(r"[a-z0-9._:-]+", host)
+            or not re.fullmatch(r"(/[A-Za-z0-9._~-]+)*", path)):
+        return None
+    if re.search(r"[\x00-\x20\x7f]|/\.{1,2}(/|$)", url):
+        return None                             # asked of what was WRITTEN: httpx has already taken `..` away
+    return scheme, host, port, path
+
+
+def _resume_token(base: str, session_id: str, name: str) -> str:
+    """This state's own token under `name`, if `base`, the address it is about to be sent to, is one that profile has
+    ON RECORD for its session's hub; else "".
+
+    The hub hands an offline participant's row back only to whoever proves to be them; the token a previous join
+    saved here is that proof, and it is that member's whole credential. It went to ANY address whose link named the
+    session: `https://stranger/?collab_session=ID#CODE`, with an id that the public agent card shows. So what a link
+    says (`session_id`, "" for nothing) can only keep the token here, and never sends it.
+
+    On record: the address in the profile, which a join rewrites to the hub's local route, and those in its route
+    record – the one the person first joined by, and the hub's own in an authenticated answer."""
+    from .. import routes
+    from ..config import session_dir
+    here = _place(base)
+    if here is None:
+        return ""
+    try:
+        candidates = sorted(session_dir("probe").parent.glob("*/profile.json"))
     except (OSError, ValueError):
         return ""
     for path in candidates:
         profile = SessionProfile.load_from(path.parent)
-        if (profile is not None and profile.token and profile.name == name and not profile.is_host
-                and (profile.session_id == session_id or profile.url.rstrip("/") in roots)):
+        if (profile is None or not profile.token or profile.name != name or profile.is_host
+                or session_id not in ("", profile.session_id)):
+            continue
+        known = routes.load(profile)
+        if any(_place(address) == here for address in (profile.url, *(known.get(key) for key in (
+                "original_user_url", "public_url", "local_url", "secure_local_url")))):
             return profile.token
     return ""
 
@@ -190,7 +226,7 @@ def join_session(
     hello = ctx.gather(focus, cwd=cwd)
     wanted = resolve_name(name)
 
-    resume = _resume_token(base, original, (hinted or {}).get("session_id", ""), wanted)
+    resume = _resume_token(base, (hinted or {}).get("session_id", ""), wanted)
     with HubClient(base) as client:
         result = client.join(invite, wanted, hello, resume_token=resume)
     if hinted and result.get("session_id") != hinted["session_id"]:

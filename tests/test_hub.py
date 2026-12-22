@@ -295,9 +295,9 @@ def test_the_client_offers_its_own_saved_token_when_it_rejoins(tmp_path, monkeyp
     monkeypatch.setenv("COLLAB_HOME", str(tmp_path / "home"))
     mine = SessionProfile("s_one", "https://hub.example", "bob", "alice", "tok-bob", home=str(tmp_path / "home"))
     mine.save()
-    assert onboard._resume_token("https://hub.example", "https://hub.example", "", "bob") == "tok-bob"
-    assert onboard._resume_token("https://hub.example", "https://hub.example", "", "carol") == ""
-    assert onboard._resume_token("https://other.example", "https://other.example", "", "bob") == ""
+    assert onboard._resume_token("https://hub.example", "", "bob") == "tok-bob"
+    assert onboard._resume_token("https://hub.example", "", "carol") == ""
+    assert onboard._resume_token("https://other.example", "", "bob") == ""
 
 
 def test_a_host_profile_is_never_offered_as_rejoin_proof(tmp_path, monkeypatch):
@@ -307,7 +307,7 @@ def test_a_host_profile_is_never_offered_as_rejoin_proof(tmp_path, monkeypatch):
     monkeypatch.setenv("COLLAB_HOME", str(tmp_path / "home"))
     SessionProfile("s_host", "https://hub.example", "alice", "alice", "tok-host", is_host=True,
                    home=str(tmp_path / "home")).save()
-    assert onboard._resume_token("https://hub.example", "https://hub.example", "s_host", "alice") == ""
+    assert onboard._resume_token("https://hub.example", "s_host", "alice") == ""
 
 
 def test_removing_a_participant_frees_the_name_under_a_new_id(client, session):
