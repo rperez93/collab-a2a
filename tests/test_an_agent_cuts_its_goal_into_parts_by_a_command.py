@@ -106,6 +106,29 @@ def test_a_holder_whose_goal_somebody_else_split_is_told_once_and_one_who_did_it
 
 
 @here_only
+def test_a_holder_whose_goal_was_cancelled_is_told_once_to_stop(team):  # noqa: F811
+    """A cancel reached the holder's store and never the holder: the agent worked on to the end of what nobody wanted
+    (review R26-2). Not told: whoever cancelled it, one that had reported it, and one that was never given it."""
+    kept = {}
+
+    def life(daemons):
+        kept["a"], kept["b"], kept["c"] = (goal(team, "bob", f"do {x}") for x in "ABC")
+        kept["d"] = goal(team, "bob", "after A", kept["a"])
+        team.until(lambda: len(team.handed("bob", "Collab goal")) == 3, "three before bob, and not the one that waits")
+        team.op("bob", "goal.complete", {"goal_id": kept["c"], "revision": 1, "evidence": [{"id": "e", "kind": "commit", "sha": "abc1234"}]})
+        box = G.Deliveries(team.profiles["bob"].dir)
+        team.until(lambda: box.done(kept["c"], 1), "the report noted at bob's")
+        for who, which in (("bob", "b"), ("hal", "c"), ("hal", "d"), ("hal", "a")):
+            team.op(who, "goal.cancel", {"goal_id": kept[which]}, expected_revision=1)
+        team.until(lambda: team.lines("bob", "Collab check: "), "the word before bob")
+        team.pass_time(daemons, 600, 30)
+
+    team.live_with(life, 300)
+    [line] = team.lines("bob", "Collab check: ")
+    assert f'goal {kept["a"]}, which you were given, was cancelled by "hal". STOP WORK ON IT now' in line
+
+
+@here_only
 def test_a_part_that_waits_is_let_go_with_the_whole_and_whoever_waits_for_it_is_told(team, monkeypatch, capsys):  # noqa: F811
     """The cancel names the whole, which ann's daemon had never heard of: the part stayed «pending» there for good."""
     def life(daemons):

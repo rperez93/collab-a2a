@@ -59,6 +59,7 @@ GIVEN = {
     "own_goal": "the agent had a goal its person set, for 15 minutes",
     "asking": "the agent showed a question for 15 minutes",
     "draft": "something was written in the agent's prompt for 15 minutes",
+    "changed": "it changes a goal the agent had already, and could not be set at that moment",
     "unknown_prompt": "the agent's prompt is not one known to be ready",
     "fault": "it could not be told how",
 }

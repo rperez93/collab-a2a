@@ -689,6 +689,8 @@ class Daemon:
         op = env.body.get("op")
         if self._goal_waits is not None and isinstance(op, dict) and str(op.get("kind", "")).startswith("goal."):
             self._goal_waits.look_again()   # it may be what a held goal waited for
+        if isinstance(op, dict) and op.get("kind") in ("goal.cancel", "goal.revise"):
+            self._native_look = 0.0         # it may be the one its agent has as its own `/goal`
         try:
             loop = asyncio.get_running_loop()
         except RuntimeError:
@@ -1137,7 +1139,7 @@ class Daemon:
             if how == "clear":
                 native_goal.clear(self.profile, what)
                 how, what = "queue", ""
-            elif how == "native" and behind:
+            elif how == "native" and behind and not native_goal.changes(self.profile, row):
                 how, what = "queue", ""
         except Exception as exc:                              # noqa: BLE001 – then it is typed, as it always was
             logger.warning("a goal could not be given natively (%s)", type(exc).__name__)

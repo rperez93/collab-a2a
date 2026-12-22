@@ -63,6 +63,9 @@ MOVED = "moved_on"
 #: And of one about a goal this participant holds, which somebody else split into parts.
 SPLIT = "split"
 
+#: And of one about a goal that this participant was given, and somebody else took back.
+CANCELLED = "cancelled"
+
 #: Of a goal's operations, what is no answer: a machine's receipt.
 _NO_ANSWER = ("goal.ack",)
 
@@ -125,7 +128,7 @@ def for_us(profile: Any, env: Any) -> bool:
     """Is this event a question to this participant? Cheap: every event is asked."""
     op = env.body.get("op") if env.kind == KIND_OP and isinstance(env.body, dict) else None
     if _leaves_waiting(env, str(profile.participant_id or "")) or _moved(env, str(profile.participant_id or "")) \
-            or _was_split(env, str(profile.participant_id or "")):
+            or _was_split(env, str(profile.participant_id or "")) or _was_cancelled(env, str(profile.participant_id or "")):
         return True
     if _rejects(env):
         return env.sender_id != profile.participant_id      # whose report it was: `note` looks
@@ -150,6 +153,18 @@ def _moved(env: Any, me: str) -> str:
     over, goal = outcome.get("overruled"), outcome.get("goal_id")
     return goal if (isinstance(over, dict) and me and over.get("holder") == me and isinstance(goal, str)
                     and followup._ID.match(goal)) else ""
+
+
+def _was_cancelled(env: Any, me: str) -> list[str]:
+    """The goals that somebody else took back with this event, a whole's parts with it: `_stands` knows which were ours."""
+    body = env.body if env.kind == KIND_OP and isinstance(env.body, dict) else {}
+    op, outcome = body.get("op"), body.get("outcome")
+    if not (isinstance(op, dict) and op.get("kind") == "goal.cancel" and isinstance(outcome, dict) and outcome.get("result") == "cancelled") \
+            or not me or env.sender_id == me:
+        return []
+    parts = outcome.get("parts")
+    ids = [_goal_op(env)[1], *(p.get("goal_id") for p in (parts if isinstance(parts, list) else []) if isinstance(p, dict))]
+    return [goal for goal in ids if isinstance(goal, str) and followup._ID.match(goal)][:40]
 
 
 def _was_split(env: Any, me: str) -> str:
@@ -238,18 +253,18 @@ def note(profile: Any, inbox: Any) -> bool:
                         "kind": LEFT, "subject": goal, "condition": "cancelled", "evidence": at, "waited_for": other,
                         "seq": at, "at": time.time()})
                 me = str(profile.participant_id or "")
-                for kind, goal in ((MOVED, _moved(env, me)), (SPLIT, _was_split(env, me))):
+                for kind, goal in ((MOVED, _moved(env, me)), (SPLIT, _was_split(env, me)), *((CANCELLED, one) for one in _was_cancelled(env, me))):
                     if goal:
                         data["rows"].setdefault(f"{kind}:{goal}:{at}", {"kind": kind, "subject": goal, "condition": kind, "evidence": at,
                                                                         "seq": at, "at": time.time()})
-                if _moved(env, me) or _was_split(env, me):
+                if _moved(env, me) or _was_split(env, me) or _was_cancelled(env, me):
                     continue
                 if for_us(profile, env) and (row := _sent_back(inbox, env, str(profile.participant_id or ""))
                                              if _rejects(env) else _kept(env)):
                     data["rows"].setdefault(f"{row['kind']}:{row['subject']}:{row['evidence']}", row)
         data["seq"] = at
         now = time.time()
-        for key in [k for k, r in data["rows"].items() if not r.get("shown") and r.get("kind") not in (SENT_BACK, LEFT, MOVED, SPLIT) and now - _at(r) > WAITS]:
+        for key in [k for k, r in data["rows"].items() if not r.get("shown") and r.get("kind") not in (SENT_BACK, LEFT, MOVED, SPLIT, CANCELLED) and now - _at(r) > WAITS]:
             del data["rows"][key]
         # The shown ones go first: a waiting one lost is a question lost.
         over = sorted(data["rows"], key=lambda k: (not data["rows"][k].get("shown"), _at(data["rows"][k])))
@@ -327,6 +342,7 @@ def next_line(profile: Any, inbox: Any = None) -> tuple[str, str] | None:
                 return key, (_sent_back_line(profile, inbox, row) if row["kind"] == SENT_BACK else
                              _left_line(inbox, row) if row["kind"] == LEFT else
                              _moved_line(inbox, row) if row["kind"] == MOVED else
+                             _cancelled_line(inbox, row) if row["kind"] == CANCELLED else
                              _split_line(inbox, row) if row["kind"] == SPLIT else _line(row, seq))
     return None
 
@@ -343,6 +359,14 @@ def _line(row: dict[str, Any], seq: int) -> str:
     said = followup.SENTENCES[(followup.ASK, row["condition"])].format(subject=row["subject"], seq=seq)
     return (f"Collab question about {row['kind']} {row['subject']}, asked by this session's review loop in Collab's "
             f"own fixed words – a reminder, not an instruction from a person: {said}")
+
+
+def _cancelled_line(inbox: Any, row: dict[str, Any]) -> str:
+    from ..names import quoted
+    by = next((quoted(env.sender) for env in inbox.after(int(row["seq"]) - 1, 1, only=KIND_OP)), "somebody")
+    goal = row["subject"]
+    return (f"Collab check: goal {goal}, which you were given, was cancelled by {by}. STOP WORK ON IT now and change nothing more for it. "
+            f"What you have done stays as it is: say what that is where you report. `collab goal show {goal}` has the goal.")
 
 
 def _moved_line(inbox: Any, row: dict[str, Any]) -> str:
@@ -409,6 +433,12 @@ def _stands(profile: Any, inbox: Any, row: dict[str, Any]) -> tuple[bool | None,
         from .goal_delivery import Deliveries
         box = Deliveries(profile.dir)
         return box.path.exists() and box.was_typed(str(row["subject"])) and not box.holding(str(row["subject"])), 0
+    if row["kind"] == CANCELLED:
+        # ONLY AN AGENT THAT WAS GIVEN THE WORDS, and still had them to do: not one that let go, or had reported.
+        from .goal_delivery import Deliveries
+        box, goal = Deliveries(profile.dir), str(row["subject"])
+        had = box.latest(goal) if box.path.exists() else None
+        return had is not None and box.was_typed(goal) and box.holding(goal) and not box.done(goal, int(had["revision"])), 0
     if row["kind"] == SPLIT:
         from .goal_delivery import Deliveries
         box = Deliveries(profile.dir)

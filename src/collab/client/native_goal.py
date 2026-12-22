@@ -11,7 +11,10 @@ MEASURED AGAINST THE REAL CLI (2.1.355, docs/orchestration-protocol.md), and eac
 * A bare `/goal` opens a dialog that swallows what is typed next. It is never typed.
 * An Enter by itself ANSWERS a question that is open: «Yes, and always allow» was. So a goal is typed into the CLI's
   empty prompt and nothing else (`wake.send_keys`), and never in one call with its Enter.
-* `/goal clear` while the agent is busy leaves the goal's text queued as a prompt. Only an idle one is cleared.
+* WHILE THE AGENT WORKS, another `/goal X` takes the place of the one that is set and `/goal clear` ends it, both AT
+  ONCE, and the record says so within the second. X is queued as well and read next. So the user's change of a goal of
+  ours, or their taking it back, does not wait for the end of the work it changes (review R26-2). A goal is SET over
+  nothing but that: into other work it waits.
 * NO OTHER CLI IS TYPED A LINE THAT BEGINS WITH «/». Codex takes `/goal` for its model picker, and the next Enter
   changes the agent's model. So the pane has to be Claude Code's by a positive test, and unknown is no.
 
@@ -275,13 +278,30 @@ def way(profile: Any, row: Mapping[str, Any], voice: str, asked: str = "", *, no
     if _counted("/goal " + said) > TEXT_MAX:
         return "typed", "too_long"
     if found["goal"] and not found["met"]:
-        if found["goal"] == said:
-            return "native", said                           # it stands already: `give` types nothing
+        if found["goal"] == said or _replaces(profile, found["goal"], str(row["goal_id"]), int(row["revision"])):
+            return "native", said                           # it stands already: `give` types nothing. Or it is changed
         if found["goal"] in _ours(profile):
-            return ("clear", found["goal"]) if found["idle"] and found["goal"] == over(profile) else (
-                "queue", "")
-        return "wait", "own_goal"
-    return ("native", said) if found["idle"] else ("wait", "busy")
+            if found["goal"] == over(profile):
+                return "clear", found["goal"]
+            return ("typed", "changed") if changes(profile, row) else ("queue", "")
+        return ("typed", "changed") if changes(profile, row) else ("wait", "own_goal")
+    if found["idle"]:
+        return "native", said
+    return ("typed", "changed") if changes(profile, row) else ("wait", "busy")
+
+
+def changes(profile: Any, row: Mapping[str, Any]) -> bool:
+    """Is this another revision of a goal that the agent here was given already? It may be at work on the old words,
+    so where it cannot be set at once it goes as a line at once: no wait of 15 minutes, and no turn in a queue."""
+    from .goal_delivery import Deliveries
+    box = Deliveries(profile.dir)
+    return int(row["revision"]) > 1 and box.path.exists() and box.was_typed(str(row["goal_id"]))
+
+
+def _replaces(profile: Any, standing: str, goal_id: str, revision: int) -> bool:
+    """Is what stands there an earlier revision of this very goal, given by us?"""
+    goal, _, was = _ours(profile).get(standing, "").rpartition(":")
+    return bool(goal) and goal == goal_id and was.isdigit() and int(was) < revision
 
 
 def _ours(profile: Any) -> dict[str, str]:
@@ -369,9 +389,13 @@ def give(profile: Any, condition: str, *, runner: Any = None, within: float = SH
         found = state(path) if path is not None else {"idle": False, "goal": "", "met": True}
     except OSError:
         return "not_now"
+    goal_id, _, revision = _ours(profile).get(condition, "").rpartition(":")
     if not found["met"]:
-        return "arrived" if found["goal"] == condition else "not_now"
-    if not found["idle"]:
+        if found["goal"] == condition:
+            return "arrived"
+        if not revision.isdigit() or not _replaces(profile, found["goal"], goal_id, int(revision)):
+            return "not_now"
+    elif not found["idle"]:
         return "not_now"
     typed, _ = _type(profile, f"/goal {condition}", runner)
     if not typed:
@@ -386,14 +410,14 @@ def give(profile: Any, condition: str, *, runner: Any = None, within: float = SH
 
 
 def clear(profile: Any, condition: str, *, runner: Any = None, within: float = CLEARS_WITHIN) -> bool:
-    """End OUR goal, if it is the one that is set and the agent is idle: asked again here, just before. The daemon's
-    beat waits for this, so not for long: one not seen to be cleared is looked at again."""
+    """End OUR goal, if it is the one that is set, whether its agent works or not: asked again here, just before. The
+    daemon's beat waits for this, so not for long: one not seen to be cleared is looked at again."""
     path, _ = record(profile)
     if path is None or condition not in _ours(profile):
         return False
     try:
         found = state(path)
-        if not found["idle"] or found["met"] or found["goal"] != condition or not _type(profile, "/goal clear", runner)[0]:
+        if found["met"] or found["goal"] != condition or not _type(profile, "/goal clear", runner)[0]:
             return False
         until = time.monotonic() + within
         while time.monotonic() < until:
@@ -406,28 +430,30 @@ def clear(profile: Any, condition: str, *, runner: Any = None, within: float = C
 
 
 def over(profile: Any) -> str:
-    """A goal of ours that is still set, by an idle agent, and is cancelled, replaced, let go of, or REPORTED: Claude
-    Code clears one it finds met by itself, but one it had paused, or whose report was made elsewhere, stood there for
-    good, and every later goal of the user's waited behind it (review R26-1). "" for none. Blocking."""
-    from .goal_delivery import Deliveries
+    """A goal of ours that is still set and is cancelled, replaced or let go of; or REPORTED, once its agent is idle:
+    Claude Code clears one it finds met by itself, but one it had paused, or whose report was made elsewhere, stood
+    there for good, and every later goal of the user's waited behind it (review R26-1). "" for none. Blocking."""
+    from .goal_delivery import SUPERSEDED, Deliveries
     ours, box = _ours(profile), Deliveries(profile.dir)
     if not ours or not box.path.exists():
         return ""
     # ASKED OF THE STORE FIRST: the record may be megabytes, and this is asked every few seconds.
-    ended = {said for said, key in ours.items() for goal, _, revision in [key.rpartition(":")]
-             if box.ended(goal, int(revision)) or box.done(goal, int(revision))}
-    path, _ = record(profile) if ended else (None, "")
+    of = {said: (goal, int(revision)) for said, key in ours.items() for goal, _, revision in [key.rpartition(":")]}
+    ended = {said for said, (goal, revision) in of.items() if (why := box.ended(goal, revision))
+             # ITS OWN NEXT REVISION TAKES ITS PLACE, and is set over it. Cleared first, the agent was at work with
+             # no goal, and the change waited for the end of that work after all.
+             and not (why == SUPERSEDED and (box.latest(goal) or {}).get("state") in ("pending", "typing"))}
+    done = {said for said, about in of.items() if said not in ended and box.done(*about)}
+    path, _ = record(profile) if ended or done else (None, "")
     if path is None:
         return ""
     try:
         found = state(path)
     except OSError:
         return ""
-    if not found["idle"]:
-        return ""
     standing = "" if found["met"] else found["goal"]
-    _forget(profile, ended - {standing})
-    return standing if standing in ended else ""
+    _forget(profile, (ended | done) - {standing})
+    return standing if standing in ended or standing in done and found["idle"] else ""
 
 
 def _forget(profile: Any, texts: set[str]) -> None:

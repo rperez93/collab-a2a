@@ -250,7 +250,7 @@ def test_a_goal_of_ours_is_cleared_only_when_it_is_over(me, record):
     Deliveries(me.dir).cancel("g_1")
     assert native_goal.over(me) == text and native_goal.way(me, {**ROW, "goal_id": "g_2"}, VOICE) == ("clear", text)
     record(goal(text), ASSISTANT)
-    assert native_goal.over(me) == "", "not while it is at work: its text would stay queued"
+    assert native_goal.over(me) == text, "it is not worked on to its end first"
     record(goal("the person's own"), END)
     assert native_goal.over(me) == ""
 
@@ -491,6 +491,59 @@ async def test_a_report_that_was_sent_back_is_not_the_end_of_a_goal(me, record):
     box.finished("g_1", 1, "reported")
     box.sent_back("g_1", 1)
     assert native_goal.over(me) == "" and box.get("g_1", 1)["state"] == "delivered"
+
+
+async def test_the_users_change_of_a_goal_reaches_the_agent_that_works_on_it(daemon, me, record, pane):
+    """The revision waited for the agent to be idle, which a native goal keeps it from: the user's correction came
+    after the work it was to correct, and nobody was told (review R26-2)."""
+    pane()
+    assert await daemon.beat()
+    with record.path.open("a") as file:
+        file.write(json.dumps(ASSISTANT) + "\n")
+    Deliveries(me.dir).note(goal_id="g_1", revision=2, handle="th_1", generation=1, seq=2, issuer="p_ann",
+                            intake={"id": "in_1", "revision": 2}, objective="stop that, do B", checks=["c"], op_id="op_2")
+    assert await daemon.beat()
+    now = native_goal.state(record.path)
+    assert "do B" in now["goal"] and not now["met"] and Deliveries(me.dir).get("g_1", 2)["state"] == "delivered"
+
+
+@pytest.mark.parametrize("standing", ["the person's own", "another of ours"])
+async def test_a_change_is_set_over_the_goal_it_changes_and_over_nothing_else(daemon, me, record, standing):
+    other = standing if standing == "the person's own" else native_goal.text({**ROW, "goal_id": "g_0"}, VOICE)
+    if standing != "the person's own":
+        native_goal.note(me, "g_0", 1, "native", said=other)
+    record(goal(other), ASSISTANT)
+    Deliveries(me.dir).note(goal_id="g_1", revision=2, handle="th_1", generation=1, seq=2, issuer="p_ann",
+                            intake={"id": "in_1", "revision": 2}, objective="do B", checks=["c"], op_id="op_2")
+    assert not await daemon.beat() and native_goal.state(record.path)["goal"] == other
+    native_goal.note(me, "g_1", 2, "native", said="x")
+    assert native_goal.give(me, "x") == "not_now"
+
+
+@pytest.mark.parametrize("standing", ["", "the person's own", "another of ours"])
+async def test_a_change_that_cannot_be_set_goes_as_a_line_at_once(daemon, me, record, standing):
+    """The agent has the old words already, given as a line or met since: 15 minutes at work, or a place behind another
+    goal, is time spent on what the user took back."""
+    box = Deliveries(me.dir)
+    box.begin_typing("g_1", 1)
+    box.move("g_1", 1, frm="typing", to="delivered")
+    other = native_goal.text({**ROW, "goal_id": "g_0"}, VOICE) if standing == "another of ours" else standing
+    if standing == "another of ours":
+        native_goal.note(me, "g_0", 1, "native", said=other)
+    record(*([goal(other)] if other else []), ASSISTANT)
+    box.note(goal_id="g_1", revision=2, handle="th_1", generation=1, seq=2, issuer="p_ann",
+             intake={"id": "in_1", "revision": 2}, objective="do B", checks=["c"], op_id="op_2")
+    assert await daemon.beat() and "do B" in daemon.lines[-1]
+    assert box.get("g_1", 2)["state"] == "delivered" and native_goal.went(me, "g_1", 2) == "changed"
+
+
+async def test_a_goal_taken_back_is_cleared_in_the_middle_of_the_work(daemon, me, record, pane):
+    pane()
+    assert await daemon.beat()
+    with record.path.open("a") as file:
+        file.write(json.dumps(ASSISTANT) + "\n")
+    Deliveries(me.dir).cancel("g_1")
+    assert not await daemon.beat() and native_goal.state(record.path)["met"]
 
 
 async def test_typed_and_not_seen_is_held_as_uncertain_and_never_typed_again(daemon, me, pane, monkeypatch):
