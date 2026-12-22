@@ -79,6 +79,14 @@ class Team:
             "subject": subject or self.id("bob"), "condition": "no_progress", "evidence_revision": evidence,
             "question": "what is blocking you?"}, target={"participant": self.id("bob")}))
 
+    def evidence(self, goal):
+        return self.client.get(f"/ext/collab/v1/goals/{goal}",
+                               headers=_h(self.people["ann"]["token"])).json()["goal"]["evidence_seq"]
+
+    def last(self):
+        with self.store._lock:
+            return self.store._db.execute("SELECT MAX(seq) FROM events").fetchone()[0]
+
     def present(self, name, here):
         with self.store._lock:
             self.store._db.execute("UPDATE capabilities SET updated_at=" +
@@ -197,15 +205,15 @@ def test_a_goals_follow_ups_are_for_its_holders_reviewer(team):
     assert _made(team.assign(team.first, subject="g_1")) == ("assigned", 1, "local")
     assert _made(team.assign(team.first)) == ("already_assigned", 1, "local")
     _refused(team.ask("far", subject="g_1"), 409, "not_reviewer")
-    assert team.ask(team.first, subject="g_1").status_code == 200
+    assert team.ask(team.first, subject="g_1", evidence=team.evidence("g_1")).status_code == 200
     # The goal passes to its reviewer, which is not its own holder's reviewer.
     team.send("bob", _op("goal.release", {"goal_id": "g_1", "revision": 1}))
     moved = team.send("bob", _op("goal.revise", {"goal_id": "g_1", "objective": "y"},
                                  expected_revision=1, target={"participant": team.id(team.first)}))
     assert moved.json()["operation"]["result"] == "committed"
     assert _made(team.assign(team.second, subject=team.id(team.first)))[0] == "assigned"
-    _refused(team.ask(team.first, subject="g_1", evidence=2), 409, "not_reviewer")
-    assert team.ask(team.second, subject="g_1", evidence=2).status_code == 200
+    _refused(team.ask(team.first, subject="g_1", evidence=team.evidence("g_1")), 409, "not_reviewer")
+    assert team.ask(team.second, subject="g_1", evidence=team.evidence("g_1")).status_code == 200
 
 
 def _task(team, who, **body):
@@ -262,7 +270,8 @@ def test_the_one_an_issue_is_about_ends_it_only_as_a_confirmed_self_review(team)
                          target={"participant": team.id("bob")}))
 
     def body(subject):
-        return {"subject": subject, "condition": "no_progress", "evidence_revision": 1}
+        return {"subject": subject, "condition": "no_progress",
+                "evidence_revision": team.evidence("g_1") if subject == "g_1" else 1}
     for who, subject in (("bob", "g_1"), ("far", far)):
         team.send(who, _op("review.finding", body(subject)))
         _refused(team.send(who, _op("review.resolve", body(subject))), 403, "not_reviewer")
@@ -290,6 +299,48 @@ def test_recording_a_finding_makes_nobody_its_judge(team):
     assert team.ask(team.first).status_code == 200
     assert team.send(team.first, _op("review.resolve", body)).json()["operation"]["result"] == "resolved"
     _refused(team.send("far", _op("review.finding", body)), 409, "issue_resolved")
+
+
+@pytest.mark.parametrize("who", ["bob", "far"])
+def test_nobody_gets_ahead_of_the_reviewer_of_a_stalled_goal(team, who):
+    """The stalled holder, or anybody, recorded a finding at the log's end; the
+    reviewer, keyed by the goal's own evidence, was stale for as long as the
+    stall lasted (R7H-4)."""
+    team.send("bob", _op("goal.set", {"goal_id": "g_1", "objective": "x"},
+                         target={"participant": team.id("bob")}))
+    team.assign(team.first)
+    true = team.evidence("g_1")
+
+    def finding(sender, evidence):
+        return team.send(sender, _op("review.finding", {
+            "subject": "g_1", "condition": "no_progress", "evidence_revision": evidence}))
+    assert team.last() > true
+    _refused(finding(who, team.last()), 409, "unknown_evidence")
+    _refused(finding(who, true - 1), 409, "stale_evidence")
+    assert finding(team.first, true).json()["operation"]["result"] == "recorded"
+    assert team.ask(team.first, subject="g_1", evidence=true).status_code == 200
+    assert team.send(team.first, _op("review.resolve", {
+        "subject": "g_1", "condition": "no_progress", "evidence_revision": true})).status_code == 200
+
+
+def test_nobody_gets_ahead_of_the_reviewer_of_a_participant(team):
+    """The hub knows no evidence number for a participant, so there the
+    reviewer's word goes before anybody else's number."""
+    team.assign(team.first)
+
+    def finding(sender, evidence):
+        return team.send(sender, _op("review.finding", {
+            "subject": team.id("bob"), "condition": "no_progress", "evidence_revision": evidence}))
+    far = finding("far", team.last()).json()["operation"]
+    assert far["result"] == "recorded"
+    mine = finding(team.first, 2).json()["operation"]
+    assert (mine["result"], mine["handler"], mine["generation"]) == ("recorded", team.id(team.first), 2)
+    assert team.ask(team.first, evidence=2).status_code == 200
+    # Nor afterwards, which would reopen the question it has just asked.
+    late = finding("far", team.last()).json()["operation"]
+    assert (late["result"], late["generation"]) == ("coalesced", 2)
+    _refused(team.ask(team.first, evidence=2), 409, "already_asked")
+    assert finding(team.first, team.last()).json()["operation"]["generation"] == 3, "its own new evidence"
 
 
 def test_an_end_from_before_there_was_a_reviewer_does_not_bind_one(team):

@@ -278,6 +278,17 @@ def last_seq(db: sqlite3.Connection) -> int:
     return int(row[0]) if row is not None else 0
 
 
+def evidence_seq(db: sqlite3.Connection, goal_id: str) -> int | None:
+    """The event that last brought a goal evidence or a revision: what a
+    finding about it is keyed by. 0 when its revision is from before the seq
+    was kept; None when there is no such goal."""
+    row = db.execute(
+        "SELECT MAX(r.seq, COALESCE((SELECT MAX(a.seq) FROM goal_evidence_arrivals a WHERE"
+        " a.goal_id=g.goal_id AND a.revision=g.revision), 0)) FROM goals g JOIN goal_revisions r"
+        " ON r.goal_id=g.goal_id AND r.revision=g.revision WHERE g.goal_id=?", (goal_id,)).fetchone()
+    return int(row[0]) if row is not None else None
+
+
 def _arrived(db, goal_id: str, revision: int, evidence: list[dict[str, Any]], now: float) -> None:
     """Note that a holder's report carried evidence, by kind.
 
@@ -655,12 +666,13 @@ def read(store, goal_id: str, viewer_id: str) -> dict[str, Any] | None:
                    "at": latest["at"]} if latest is not None else None)
         import time as _time
         promises = promises_of(store._db, goal_id, int(row["revision"]), _time.time())
-        evidence_at, arrived_seq = store._db.execute(
-            "SELECT MAX(at), MAX(seq) FROM goal_evidence_arrivals WHERE goal_id=? AND revision=?",
-            (goal_id, int(row["revision"]))).fetchone()
-        revision_at, revision_seq = store._db.execute(
-            "SELECT created_at, seq FROM goal_revisions WHERE goal_id=? AND revision=?",
-            (goal_id, int(row["revision"]))).fetchone()
+        evidence_at = store._db.execute(
+            "SELECT MAX(at) FROM goal_evidence_arrivals WHERE goal_id=? AND revision=?",
+            (goal_id, int(row["revision"]))).fetchone()[0]
+        revision_at = store._db.execute(
+            "SELECT created_at FROM goal_revisions WHERE goal_id=? AND revision=?",
+            (goal_id, int(row["revision"]))).fetchone()[0]
+        keyed_by = evidence_seq(store._db, goal_id)
         mine = [int(r[0]) for r in store._db.execute(
             "SELECT generation FROM goal_assignments WHERE goal_id=? AND assignee_id=?"
             " ORDER BY generation", (goal_id, viewer_id))]
@@ -685,7 +697,7 @@ def read(store, goal_id: str, viewer_id: str) -> dict[str, Any] | None:
             # reviewer's own feed position moves with every event, and each
             # pass would ask the same question again as though on new evidence.
             # Null for a revision from before the seq was kept.
-            "evidence_seq": max(revision_seq, arrived_seq or 0) or None,
+            "evidence_seq": keyed_by or None,
             "assignment": ({"generation": int(held["generation"]), "assignee": held["assignee_id"],
                             "state": held["state"]} if held is not None else None),
             "late_results": int(late),

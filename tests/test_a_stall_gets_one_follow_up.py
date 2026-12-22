@@ -17,7 +17,7 @@ import time
 import pytest
 
 from collab import orchestration_schema as schema
-from collab.server import review
+from collab.server import goals, review
 
 OPS = "/ext/collab/v1/ops"
 
@@ -201,7 +201,11 @@ def test_a_goal_that_is_over_ends_its_issues(client, team, monkeypatch, ending):
     from collab.server import policy
     monkeypatch.setattr(policy, "INTAKE_REQUIRED_FOR_COMMITTED_GOALS", False)
     _send(client, team["bob"], _op("goal.set", {"goal_id": "g_1", "objective": "x"}))
-    _send(client, team["rev1"], _finding())
+
+    def now():
+        with team["store"]._lock:
+            return goals.evidence_seq(team["store"]._db, "g_1")
+    _result(_send(client, team["rev1"], _finding(evidence=now())))
     if ending == "goal.cancel":
         _result(_send(client, team["rev2"], _op(ending, {"goal_id": "g_1"}, expected_revision=1)))
     else:
@@ -209,12 +213,16 @@ def test_a_goal_that_is_over_ends_its_issues(client, team, monkeypatch, ending):
             "goal_id": "g_1", "revision": 1, "evidence": [{"id": "tr_1", "kind": "test"}]})))
         rejected = {"goal_id": "g_1", "revision": 1, "result": "rejected"}
         assert _result(_send(client, team["rev2"], _op(ending, rejected))) == "rejected"
-        assert _result(_send(client, team["rev2"], _finding())) == "coalesced", "still open work"
+        # The report brought new evidence, and the rejection leaves work to follow.
+        assert _result(_send(client, team["rev2"], _finding(evidence=now()))) == "recorded"
         _send(client, team["bob"], _op("goal.complete", {
             "goal_id": "g_1", "revision": 1, "evidence": [{"id": "tr_2", "kind": "test"}]}))
+        assert _result(_send(client, team["rev2"], _finding(evidence=now()))) == "recorded"
         assert _result(_send(client, team["rev2"], _op(ending, {**rejected, "result": "verified"}))) \
             == "verified"
-    assert _code(_send(client, team["rev2"], _finding())) == (409, "issue_resolved")
+    with team["store"]._lock:
+        states = {r[0] for r in team["store"]._db.execute("SELECT state FROM issues WHERE subject='g_1'")}
+    assert states == {"resolved"}, "nothing is left open about it"
 
 
 @pytest.mark.parametrize("kind", ["review.finding", "recovery.attempt", "followup.sent"])

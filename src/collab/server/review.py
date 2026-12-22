@@ -41,11 +41,24 @@ session today (their contract `Spec`), so the audience part is «session».
   distinct conditions closed the table for the life of the session (R6-11).
 
 AN EVIDENCE REVISION IS THE SEQ OF THE NEWEST EVENT IT RESTS ON — the one
-number about evidence that every reader of the log agrees on and that no
-sender can invent. One past the log's end is `unknown_evidence`. It used to be
-any number at all, and one finding at 2**31-1 made every real one after it
-stale for good (R6-12). At the log's end a sender can still get ahead of a real
-reviewer, but only until the subject's next event.
+number about evidence that every reader of the log agrees on. Who may choose
+it is what kept going wrong. Any number at all let one finding at 2**31-1 make
+every real one after it stale for good (R6-12). Any seq up to the log's end let
+the stalled holder itself record one there, ahead of the reviewer, whose own
+key does not move while the goal is stalled (R7H-4). So:
+
+* A GOAL'S IS THE HUB'S TO SAY: exactly its `evidence_seq` (`goals.evidence_seq`,
+  served on `GET /goals/{id}`). Lower is `stale_evidence`, higher is
+  `unknown_evidence`, whoever sends it.
+* FOR A PARTICIPANT OR A TASK the hub knows no such number, and takes any seq
+  up to the last it gave out. There the confirmed reviewer cannot be got ahead
+  of: what somebody else recorded, at whatever seq, does not make its own
+  finding stale, and while it holds the issue a finding by anybody else is the
+  same observation (`coalesced`), at whatever seq.
+* FOR A THREAD, A MACHINE, or anything else with no reviewer the hub can name,
+  the same without that protection: a member can record a finding at the log's
+  end, and others are `stale_evidence` until they name a later event. Anybody
+  can then do so, so it silences nobody for good.
 
 WHO REVIEWS WHOM is `collab.review_rule`, the one rule the hub and every
 daemon compute. `review.assign` is confirmed only for the reviewer that rule
@@ -302,15 +315,24 @@ def assign(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: floa
     return {"result": "assigned", **said}
 
 
-def _known_evidence(db: sqlite3.Connection, evidence: int) -> None:
-    """Refuse evidence from past the end of the log (R6-12): see the module."""
+def _known_evidence(db: sqlite3.Connection, subject: str, evidence: int) -> bool:
+    """Refuse evidence the hub knows to be wrong; True when the subject is a
+    goal, whose number it knows exactly. See the module."""
     from .operations import Refused
-    from .goals import last_seq
+    from .goals import evidence_seq, last_seq
+    own = evidence_seq(db, subject)
+    if own is not None:
+        if evidence != own:
+            raise Refused(409, "stale_evidence" if evidence < own else "unknown_evidence",
+                          f"{subject}'s evidence is at {own or 'no event the hub kept'} "
+                          f"(`evidence_seq`), not {evidence}")
+        return True
     newest = last_seq(db)
     if evidence > newest:
         raise Refused(409, "unknown_evidence",
                       f"evidence_revision is the seq of an event; the newest is {newest}, "
                       f"not {evidence}")
+    return False
 
 
 def _trim_resolved(db: sqlite3.Connection, audience: str) -> None:
@@ -385,21 +407,27 @@ def apply(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float
                       "is theirs to send")
     audience, family = "session", _family(op["kind"])
     subject, condition, evidence = body["subject"], body["condition"], int(body["evidence_revision"])
-    _known_evidence(db, evidence)
+    exact = _known_evidence(db, subject, evidence)
     row = db.execute("SELECT * FROM issues WHERE audience=? AND family=? AND subject=? AND"
                      " condition=? ORDER BY evidence_revision DESC LIMIT 1",
                      (audience, family, subject, condition)).fetchone()
-    if row is not None and evidence < int(row["evidence_revision"]):
+    who, reviewer = about(db, subject), current_reviewer(db, subject)
+    # GOT AHEAD OF BY SOMEBODY ELSE'S NUMBER, the reviewer takes its place.
+    ahead = (row is not None and issuer_id == reviewer != row["handler_id"]
+             and evidence < int(row["evidence_revision"]))
+    if row is not None and not ahead and evidence < int(row["evidence_revision"]):
         raise Refused(409, "stale_evidence",
                       f"{subject}/{condition} is at evidence revision {row['evidence_revision']}, "
                       f"not {evidence}")
-    who = about(db, subject)
+    if (not exact and row is not None and row["state"] == "open" and op["kind"] != "followup.sent"
+            and issuer_id != reviewer == row["handler_id"]):
+        return {"result": "coalesced", "generation": int(row["generation"]), "handler": reviewer}
     # What the one it is about did with it holds nobody else back: see the module.
     own = row is not None and row["handler_id"] == who and issuer_id != who
     # …and what was only set aside does not bind its confirmed reviewer.
     again = row is not None and row["state"] == "set_aside" and (
-        own or issuer_id == current_reviewer(db, subject))
-    if row is None or evidence > int(row["evidence_revision"]) or again:
+        own or issuer_id == reviewer)
+    if row is None or evidence > int(row["evidence_revision"]) or again or ahead:
         # A NEW KEY. It takes the place of the condition's older one, BEFORE
         # the cap is asked: replacing an open issue adds none, and asked first
         # the cap refused new evidence on an issue already open (R6-11).
