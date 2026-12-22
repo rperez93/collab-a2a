@@ -1668,29 +1668,34 @@ class Daemon:
             await self._say_in_the_room(f"{how}. This agent is told, and starts fresh itself once it has finished what it is doing")
             self._tell_of_a_fresh_session(
                 f"{how}. Nothing was typed into your prompt."
-                " If you were given something to do since, finish that first."
-                " Then run `collab new`: it starts you a fresh session and keeps nothing of this one.")
+                " If you have begun nothing new since you agreed or asked, run `collab new` now:"
+                " it starts you a fresh session and keeps nothing of this one."
+                " If you have, finish that first, and then run it.")
             return
         code, detail = await asyncio.to_thread(
             compaction.apply, self.paths.root, "clear")
         if code == 0:
             self._acted_at["new"] = time.time()
             self._under_since["new"] = 0.0
-            logger.info("started a fresh session, since %s: %s", how, detail)
+            logger.info("typed a fresh session, since %s: %s", how, detail)
             await self._publish_activity(act.sanitise({"state": act.IDLE}))
-            await self._say_in_the_room(f"started a fresh session: {how}")
+            # NOBODY LOOKED at another program's prompt: «started» is more than is known.
+            await self._say_in_the_room(f"{how}: the command for it was typed at this agent, and it is not known whether it started")
             return
         # NO PANE TO TYPE INTO, which is an ordinary state of affairs rather
         # than a fault: a Codex thread, a headless recipe, a tool with no wake
         # armed. The agent is told in the one way it can still be reached, and
         # the words are an instruction because that is what it is.
         logger.warning("%s, and it was not typed (%s)", how, detail)
-        await self._say_in_the_room(f"{how}, but this agent kept its session: collab could not type at it. It is told how to start again itself")
+        # KEPT, only where nothing can have been typed: a call to tmux that failed may have come after the line.
+        kept = ("tmux failed at it, and it is not known whether it started" if "send-keys failed" in detail
+                else "this agent kept its session: collab could not type at it")
+        await self._say_in_the_room(f"{how}, but {kept}. It is told how to start again itself")
         self._tell_of_a_fresh_session(
             f"{how}."
-            " If you were given something to do since, finish that first."
-            " Run `collab new` if your tool lets collab type at your prompt,"
-            " otherwise restart your session yourself and rejoin.")
+            " If you have begun nothing new since you agreed or asked, run `collab new` now if your tool"
+            " lets collab type at your prompt, otherwise restart your session yourself and rejoin."
+            " If you have, finish that first.")
 
     #: What this agent is still to be told of a room that agreed, by its wake.
     _fresh_notice: str = ""
