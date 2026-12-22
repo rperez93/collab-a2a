@@ -20,6 +20,7 @@ test bounds the difference at 25 ms, for a loaded machine.
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import socket
 import statistics
@@ -49,7 +50,8 @@ class StandIn:
         self.sock.listen(16)
         self.url = f"http://127.0.0.1:{self.sock.getsockname()[1]}"
         self.alive = True
-        threading.Thread(target=self._serve, daemon=True).start()
+        self.serving = threading.Thread(target=self._serve, daemon=True)
+        self.serving.start()
 
     def _serve(self):
         while self.alive:
@@ -101,7 +103,14 @@ class StandIn:
 
     def close(self):
         self.alive = False
+        # SHUT DOWN, and only then closed: closing a listening socket does not wake a
+        # thread that waits in `accept` on Linux. Without it these two files left 79
+        # threads behind, and tests that count or read the threads of the whole run failed.
+        with contextlib.suppress(OSError):
+            self.sock.shutdown(socket.SHUT_RDWR)
         self.sock.close()
+        self.serving.join(timeout=5)
+        assert not self.serving.is_alive(), "the stand-in still serves after it was closed"
 
     def leaked(self) -> list[bytes]:
         return [r for r in self.raw if b"authorization" in r.lower() or TOKEN.encode() in r]
