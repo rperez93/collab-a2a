@@ -22,13 +22,15 @@ goes to the agent whole: it is never cut. What costs something is `paid_turn.Pai
 
 WHERE THE WORDS GO. The request, its question and answer, and the session's goal go to
 this participant's own provider, where its agent sends them by reading them. None is kept
-here: `turns-refine.json` has ids and counts, `worker.log` codes and figures.
+here: `turns-refine.json` has ids, counts and a digest of the brief, `worker.log` codes and figures.
 
 NOT CAUGHT BY ANYTHING HERE: a model that misreads a clear request, and settles what was
 not asked. The requester is told what it was settled as, and nothing waits for them.
 """
 from __future__ import annotations
 
+import hashlib
+import json
 import threading
 from typing import Any, Callable, Mapping
 
@@ -105,6 +107,11 @@ def _stands(row: Mapping[str, Any]) -> tuple[Any, ...]:
             tuple((q.get("question_id"), q.get("answer")) for q in row.get("questions") or []))
 
 
+def _digest(brief: Mapping[str, Any]) -> str:
+    """Which brief it was, without its words: to know the one settled here again."""
+    return hashlib.sha256(json.dumps([brief.get("objective"), brief.get("acceptance")]).encode()).hexdigest()[:24]
+
+
 def _gone(exc: Any) -> bool:
     """No longer ours to read, by the hub's status AND its code (as `intake_notices.pass_once`)."""
     return exc.status == 404 and exc.code == "unknown_intake"
@@ -160,7 +167,7 @@ class Refining(Paid):
 
     def _put(self, intake_id: str, **changed: Any) -> bool:
         rows = dict(self._record["requests"])
-        row = {"with": "pass", "revision": 1, "turns": 0, "questions": 0, "settled": 0, "claimed": False, **rows.pop(intake_id, {}), **changed}
+        row = {"with": "pass", "revision": 1, "turns": 0, "questions": 0, "settled": 0, "brief": "", "claimed": False, **rows.pop(intake_id, {}), **changed}
         rows[intake_id] = row
         return self._keep(requests=dict(list(rows.items())[-REMEMBERED:]))
 
@@ -319,7 +326,7 @@ class Refining(Paid):
             intake.remember(self.profile, intake_id, state=row["state"], revision=int(row["revision"]))
             return Result("waiting")
         if row["state"] == "ready":
-            return self._commit(intake_id, row) if kept["settled"] == row["revision"] else self._hand(intake_id, "settled_elsewhere", row)
+            return self._commit(intake_id)
         questions = row.get("questions") or []
         if kept["turns"] >= TURNS or (kept["turns"] and not (kept["questions"] and questions)):
             return self._hand(intake_id, "enough", row)
@@ -402,29 +409,37 @@ class Refining(Paid):
                 self._submit(CLARIFY, {"intake": ref, "question_id": intake.new_question_id(), "question": body["question"], **extra})
                 intake.remember(self.profile, intake_id, state="awaiting_clarification", revision=ref["revision"])
                 return Result("asked", CLARIFY)
-            if not self._put(intake_id, settled=int(row["revision"])):
+            if not self._put(intake_id, settled=int(row["revision"]), brief=_digest(body)):
                 return Result("unwritten")
             self._submit(READY, {"intake": ref, "objective": body["objective"], "acceptance": body["acceptance"]})
         except intake.IntakeError:
             return self._hand(intake_id, "not_recorded", row)
         intake.remember(self.profile, intake_id, state="ready", revision=ref["revision"])
-        try:
-            with self._hub() as hub:
-                row = hub.intake(intake_id)
-        except HubError:
-            return Result("waiting")                        # settled: the next tick commits it
-        return self._commit(intake_id, row)
+        return self._commit(intake_id)
 
-    def _commit(self, intake_id: str, row: dict[str, Any]) -> Result:
+    def _commit(self, intake_id: str) -> Result:
         """The goal, holding the settled brief and nothing else, for this participant. Asked of no
-        model. Once: the hub takes one goal from a revision."""
+        model. Once: the hub takes one goal from a revision.
+
+        EVERYTHING IS READ AGAIN, for this is what runs: whether its requester could still set it –
+        the hub has nothing to object to an operation that is the handler's own – and whether the
+        brief is the one settled here, and not one its agent settled, perhaps for somebody else.
+        What changes between this and the hub's commit is not seen."""
         from ..goal_cli import _binding
         from .hub_client import HubError
         try:
             with self._hub() as hub:
+                snapshot, row = hub.bounded_snapshot(), hub.intake(intake_id)
                 bound = _binding(hub, self._me)
         except HubError:
-            return Result("waiting")
+            return Result("waiting")                        # settled: the next tick commits it
+        kept = self._record["requests"][intake_id]
+        if row.get("state") != "ready" or row.get("handler_id") != self._me:
+            return Result("asked", "moved")                 # the next tick sees what it has become
+        if kept["settled"] != row["revision"] or kept.get("brief") != _digest(row.get("brief") or {}):
+            return self._hand(intake_id, "settled_elsewhere", row)
+        if not may_commit(snapshot, str(row.get("requester_id"))):
+            return self._hand(intake_id, "not_theirs_to_commit", row)
         target = {"participant": self._me, **({"thread": bound["handle"], "generation": bound["generation"]} if bound else {})}
         try:
             self._submit("goal.set", dict(row["brief"]), target=target, intake={"id": intake_id, "revision": row["revision"]})

@@ -476,6 +476,51 @@ def test_a_run_that_dies_between_the_brief_and_the_goal_commits_it_after_and_pay
     assert world.show(refining) == [] and world.ledger() == ["settled"]
 
 
+@pytest.mark.parametrize("crash", [False, True])
+@pytest.mark.parametrize("what", ["policy", "removed", "settled by its agent"])
+def test_the_goal_is_not_set_when_its_requester_may_no_longer_set_one_or_the_brief_is_anothers(world, monkeypatch, what, crash):
+    """Asked again at the goal itself, which is what runs. The hub cannot object: the operation is
+    the handler's own. And a brief that its AGENT settled is the agent's to give to whom it meant."""
+    made = world.request()
+
+    def meanwhile():
+        if what == "policy":
+            world.policy("single", orchestrator_id=world.people["hal"].id)
+        elif what == "removed":
+            world.store.revoke(world.people["ann"].id)
+        else:
+            world.op("hal", "intake.ready", {"intake": {"id": made, "revision": 1}, "objective": "for bob", "acceptance": ["c"]})
+    commit, submit = F.Refining._commit, F.Refining._submit
+    with monkeypatch.context() as m:
+        if what == "settled by its agent":                  # the pass dies as it is about to say «ready»
+            def died(self, kind, *a, **kw):
+                raise Died
+            m.setattr(F.Refining, "_submit", died)
+        else:
+            def then(self, *a):
+                meanwhile()
+                if crash:
+                    raise Died
+                return commit(self, *a)
+            m.setattr(F.Refining, "_commit", then)
+        refining = world.refining(Scripted())
+        if crash or what == "settled by its agent":
+            with pytest.raises(Died):
+                refining.tick()
+        else:
+            refining.tick()
+    assert submit is F.Refining._submit
+    if what == "settled by its agent":
+        meanwhile()
+    if crash or what == "settled by its agent":
+        world.lines()
+        refining = world.refining(Scripted())
+        refining.tick()
+    assert world.goals() == [] and world.row(made, "hal")["state"] == "ready"
+    [(_, key, line)] = world.show(refining)
+    assert key == "yours:1" and "has no goal yet" in line
+
+
 def test_a_request_cancelled_while_it_waits_is_no_news_to_an_agent_that_never_heard_of_it(world):
     made = world.request()
     refining = world.refining(Scripted(clarify()))
