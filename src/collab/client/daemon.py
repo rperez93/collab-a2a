@@ -919,6 +919,7 @@ class Daemon:
         cfg = self.waker.config()
         if not cfg.enabled:
             return False
+        await self._clear_native_goal()
         now = time.time()
         if self.waker.failed_at and now - self.waker.failed_at < self.waker.retry_pause:
             return False
@@ -927,7 +928,7 @@ class Daemon:
         rows = await asyncio.to_thread(box.pending)
         row = None
         fetched = 0
-        slow = False
+        slow = behind = False
         for candidate in rows:
             if json.loads(candidate["brief"]).get("unbound"):
                 continue                    # noted since the settling above: next beat
@@ -945,6 +946,11 @@ class Daemon:
                 if why:
                     self._wake_note = why
                     continue
+            # ONE THAT WAITS TO BE GIVEN AS `/goal` HOLDS UP NO LINE behind it, and
+            # is looked at every few seconds and not at every beat.
+            if self._waits_to_be_given(candidate):
+                behind = True
+                continue
             # A REVISE NOTED WITHOUT ITS WHOLE BRIEF (review C7): read the
             # goal record now. Superseded or not held here meanwhile → it is
             # cancelled there, and the next row is looked at.
@@ -1012,6 +1018,14 @@ class Daemon:
             goal_trace.refused(row.get("op_id") or "", state)
             await asyncio.to_thread(self._report_goal_refused, row, state, why)
             return False
+        names = {str(p.get("id")): str(p.get("name") or "")
+                 for p in (self.snapshot or {}).get("participants", []) if isinstance(p, dict)}
+        from .goal_delivery import spoken
+        voice, asked = await asyncio.to_thread(spoken, self.profile, row, names)
+        how, what = await asyncio.to_thread(self._goal_way, row, voice, asked, behind)
+        if how == "wait":
+            self._wake_note = f"a goal waits: {what}"
+            return False
         # CANCELLED OR SUPERSEDED IS ASKED LAST (F10), with the move to
         # `typing` in the same transaction: the policy and the binding take
         # time, and a cancel noted meanwhile must still stop the typing.
@@ -1024,16 +1038,31 @@ class Daemon:
                 with contextlib.suppress(Exception):
                     await asyncio.to_thread(acknowledge, self.profile, row)
             return False
-        names = {str(p.get("id")): str(p.get("name") or "")
-                 for p in (self.snapshot or {}).get("participants", []) if isinstance(p, dict)}
-        from .goal_delivery import acknowledge, brief_line, spoken
-        line = brief_line(row, names.get(row["issuer"], ""), *await asyncio.to_thread(spoken, self.profile, row, names))
+        from . import native_goal
+        from .goal_delivery import acknowledge, brief_line
+        line = brief_line(row, names.get(row["issuer"], ""), voice, asked)
+        # BEFORE IT IS TYPED: a goal set by a process that died here is still ours.
+        await asyncio.to_thread(native_goal.note, self.profile, row["goal_id"], int(row["revision"]), how,
+                                "" if how == "native" else what, what if how == "native" else "")
 
         async def deliver() -> None:
             before = self.waker.last_delivery
             self._wake_outcome = ""
             try:
-                await self._wake(None, line)
+                if how == "native":
+                    # AS THE CLI'S OWN GOAL (`native_goal`): it has arrived when the
+                    # session's record shows it, and not when tmux took the keys.
+                    said = await asyncio.to_thread(native_goal.give, self.profile, what)
+                    self._wake_outcome = "uncertain" if said == "unseen" else said
+                    # The waker's own counters, as for any delivery: they space the next one.
+                    {"arrived": self.waker.succeeded, "not_now": self.waker.try_again_later}.get(
+                        said, self.waker.failed)(None)
+                    self.waker.turn_finished(time.time())
+                    self._wake_note = {"arrived": "gave the agent a goal as its own /goal",
+                                       "not_now": "a goal could not be given just now; will retry"}.get(
+                        said, "a goal was typed as /goal and the session's record does not show it")
+                else:
+                    await self._wake(None, line)
             finally:
                 outcome = self._wake_outcome
                 from . import goal_trace
@@ -1076,6 +1105,71 @@ class Daemon:
         self._waking_batch = None
         self._waking = asyncio.create_task(deliver())
         return True
+
+    #: The goals that wait to be given natively: (goal, revision) → since when, and when it is looked at again.
+    _native_waits: Any = None
+    #: When a goal of ours that is over is next looked for in the agent's pane.
+    _native_look: float = 0.0
+    NATIVE_LOOK_EVERY = 15.0
+    #: And whether one stands still, with the one the last such look found.
+    _native_still_look: float = 0.0
+    _native_still: str = ""
+    NATIVE_STILL_EVERY = 60.0
+
+    def _waits_to_be_given(self, row: dict[str, Any]) -> bool:
+        return time.monotonic() < (self._native_waits or {}).get((row["goal_id"], int(row["revision"])), (0.0, 0.0))[1]
+
+    def _goal_way(self, row: dict[str, Any], voice: str, asked: str = "", behind: bool = False) -> tuple[str, str]:
+        """`native_goal.way`, and what is done about its answer: a goal of ours that
+        is over is cleared first; one BEHIND another of the user's waits its turn
+        for as long as that takes; and one that waited long enough for an agent at
+        work, or for a goal the person set there, goes as a line."""
+        from . import native_goal
+        key = (row["goal_id"], int(row["revision"]))
+        if self._native_waits is None:
+            self._native_waits = {}
+        try:
+            how, what = native_goal.way(self.profile, row, voice, asked)
+            if how == "clear":
+                native_goal.clear(self.profile, what)
+                how, what = "queue", ""
+            elif how == "native" and behind:
+                how, what = "queue", ""
+        except Exception as exc:                              # noqa: BLE001 – then it is typed, as it always was
+            logger.warning("a goal could not be given natively (%s)", type(exc).__name__)
+            how, what = "typed", "fault"
+        now = time.monotonic()
+        since = now if how == "queue" else self._native_waits.get(key, (now, 0.0))[0]
+        if how == "wait" and now - since >= native_goal.WAITS:
+            how = "typed"
+        if how not in ("wait", "queue"):
+            self._native_waits.pop(key, None)
+            return how, what
+        self._native_waits[key] = (since, now + native_goal.LOOKS_EVERY)
+        return "wait", {"busy": "the agent is at work", "asking": "the agent is showing a question",
+                        "draft": "something is written in its prompt", "own_goal": "the agent has a goal of its own"}.get(
+            what, "a goal given before it goes first")
+
+    async def _clear_native_goal(self) -> None:
+        """A goal of ours that was cancelled or replaced goes on being worked on in
+        the agent's own CLI until it is cleared there. And one that STANDS STILL –
+        paused by Claude Code, or interrupted – holds back those behind it, so its
+        person is told (NEEDS YOU), once two looks a minute apart found it so."""
+        if time.monotonic() < self._native_look:
+            return
+        self._native_look = time.monotonic() + self.NATIVE_LOOK_EVERY
+        if not (Path(self.profile.dir) / "native-goals.json").exists():
+            return
+        from . import native_goal
+        try:
+            if ended := await asyncio.to_thread(native_goal.over, self.profile):
+                await asyncio.to_thread(native_goal.clear, self.profile, ended)
+            if time.monotonic() >= self._native_still_look:
+                self._native_still_look = time.monotonic() + self.NATIVE_STILL_EVERY
+                was, self._native_still = self._native_still, await asyncio.to_thread(native_goal.stands_still, self.profile)
+                await asyncio.to_thread(native_goal.mark_still, self.profile, self._native_still if self._native_still == was else "")
+        except Exception as exc:                              # noqa: BLE001
+            logger.warning("a goal that is over could not be cleared (%s)", type(exc).__name__)
 
     async def _settle_unbound_goals(self) -> None:
         """Give waiting goals the thread bound since, and report – once, the

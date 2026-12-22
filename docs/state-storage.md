@@ -97,6 +97,12 @@ a one-time code, at a terminal you opened yourself, outside your coding agent an
 outside tmux. The listener sees it at its next look, with no restart. Like `daemon.log`, `hub.log` and
 `ngrok.log`, it is capped at 10 MB including its rotated `worker.log.1`.
 
+Two private files (0600) in the participant's directory serve the goals given as
+Claude Code's own `/goal`. `claude-session.json` holds what the status line was
+told: the session's id, the path of its record, and the processes above it.
+`native-goals.json` holds, for the last 100 goals, which way each was given, why
+not as `/goal`, and the text of those that may still be set. Neither is sent.
+
 The cap is a maximum, not an eventual figure: every write collab makes to a log
 rotates first if it would carry the live file past 3 MiB, and refuses — and
 counts — a write that could not be made without passing the budget. The live

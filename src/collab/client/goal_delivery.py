@@ -355,6 +355,11 @@ class Deliveries:
             return db.execute("SELECT 1 FROM typed WHERE goal_id=? UNION SELECT 1 FROM goals WHERE goal_id=? AND state IN"
                               " ('typing','delivered','uncertain') LIMIT 1", (goal_id, goal_id)).fetchone() is not None
 
+    def ended(self, goal_id: str, revision: int) -> str:
+        """Why this revision is no longer to be worked on here – cancelled, replaced, let go of – or ""."""
+        with self._db() as db:
+            return self._ended(db, goal_id, revision)
+
     def latest(self, goal_id: str) -> dict[str, Any] | None:
         with self._db() as db:
             row = db.execute("SELECT * FROM goals WHERE goal_id=? ORDER BY revision DESC LIMIT 1",
@@ -1369,6 +1374,18 @@ def spoken(profile: Any, row: dict[str, Any], names: dict[str, str]) -> tuple[st
 MAY_DELEGATE = "You may use your own sub-agents for this; their work is yours to check and to report. "
 
 
+def part_of(brief: dict[str, Any]) -> str:
+    """That it is a part of another goal, where it is one; else nothing."""
+    from .intake_notices import safe_id
+    part = brief.get("part") if isinstance(brief.get("part"), dict) else {}
+    return f"It is a part of goal {safe_id(part['of'])}, and is reported by itself. " if part.get("of") else ""
+
+
+def may_delegate(brief: dict[str, Any]) -> str:
+    """The sentence, where the brief asks for it; else nothing. The one place it is given out from."""
+    return MAY_DELEGATE if brief.get("subagents") is True else ""
+
+
 def brief_line(row: dict[str, Any], issuer_name: str, voice: str = "", asked: str = "") -> str:
     """The one line typed into the thread. Collab's framing; the settled
     objective and checks quoted as data; nothing else from the goal. `voice`
@@ -1390,9 +1407,8 @@ def brief_line(row: dict[str, Any], issuer_name: str, voice: str = "", asked: st
     # goal, changed. Given on as it was, it is no change.
     changed = ("It replaces any earlier revision of this goal you were given. "
                if int(row["revision"]) > 1 and (not brief.get("reassigned") or part.get("did") == "changed") else "")
-    if part.get("of"):
-        changed += f"It is a part of goal {safe_id(part['of'])}, and is reported by itself. "
-    changed += MAY_DELEGATE if brief.get("subagents") is True else ""
+    changed += part_of(brief)
+    changed += may_delegate(brief)
     if voice:
         return (f"Collab goal {safe_id(row['goal_id'])} (revision {int(row['revision'])}) for you, from {voice}, "
                 f"settled from {f'a request {asked} ({intake})' if asked else f'request {intake}'}. Objective: "
@@ -1418,6 +1434,10 @@ def acknowledge(profile: Any, row: dict[str, Any], stage: str = "submitted") -> 
     from .intake import build
     from .operations import Backpressure, submit
     body = {"goal_id": row["goal_id"], "revision": int(row["revision"]), "stage": stage}
+    if stage == "submitted":
+        from .native_goal import went
+        if how := went(profile, str(row["goal_id"]), int(row["revision"])):
+            body["given"] = how
     try:
         submit(profile, build(profile, "goal.ack", body))
     except Backpressure:
@@ -1535,7 +1555,7 @@ def figures(profile: Any) -> dict[str, Any]:
     from ..wake import in_the_way
     path = Path(profile.dir) / "goal-deliveries.db"
     empty = {"pending": 0, "delivered": 0, "uncertain": [], "unsupported": [], "held": [],
-             "waiting": [], "in_the_way": in_the_way(profile.dir), "refused": 0}
+             "waiting": [], "still": [], "in_the_way": in_the_way(profile.dir), "refused": 0}
     if not path.exists():
         return empty
     try:
@@ -1557,7 +1577,8 @@ def figures(profile: Any) -> dict[str, Any]:
         return empty
     finally:
         db.close()
-    return {**empty, "waiting": waiting, **{state: counts.get(state, 0) for state in ("pending", "delivered", "refused")},
+    from .native_goal import still
+    return {**empty, "waiting": waiting, "still": still(profile)[-FIGURES_NAMED:], **{state: counts.get(state, 0) for state in ("pending", "delivered", "refused")},
             **{state: [{"goal_id": g, "revision": r} for g, r in rows]
                for state, rows in named.items()}}
 

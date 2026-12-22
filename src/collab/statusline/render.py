@@ -110,6 +110,14 @@ def stash_agent_stats(raw: str, cwd: Path | None) -> None:
         return
     from ..stats import normalise, whole_picture, write_stats
 
+    # WHERE THIS SESSION IS RECORDED, for the daemon on this machine alone
+    # (`native_goal`), and whether or not there are figures beside it: a fresh
+    # session has none. Never at the figures' expense, nor at the line's.
+    with contextlib.suppress(Exception):
+        if '"transcript_path"' in raw and (own := _own_profile(cwd, raw)) is not None:
+            from ..client.native_goal import remember
+            remember(own, raw)
+
     figures = normalise(raw)
     if not figures:
         return

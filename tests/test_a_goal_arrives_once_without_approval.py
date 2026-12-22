@@ -455,7 +455,7 @@ async def test_the_holder_can_say_an_uncertain_goal_did_arrive(daemon):
 def test_the_figures_create_nothing_where_no_goal_was_ever_delivered(profile):
     before = sorted(p.name for p in profile.dir.iterdir())
     assert goal_delivery.figures(profile) == {"pending": 0, "delivered": 0, "uncertain": [],
-                                              "unsupported": [], "held": [], "waiting": [], "in_the_way": [], "refused": 0}
+                                              "unsupported": [], "held": [], "waiting": [], "still": [], "in_the_way": [], "refused": 0}
     assert sorted(p.name for p in profile.dir.iterdir()) == before
 
 

@@ -43,6 +43,33 @@ STAGES = ("started", "working", "blocked", "stopped", "finished_anyway", "uncert
 NOTE_CLASSES = ("stale_target", "unsupported", "paused", "policy_unreadable", "uncertain",
                 "cancelled", "refused")
 
+#: HOW A GOAL WAS GIVEN, one fixed word in its `goal.ack` `submitted`: "native", or why it was typed as a line.
+#: Whoever set it is the one who wonders. A goal of a peer's is only ever `peer`: what else is so on that machine
+#: is not theirs to learn (`native_goal.way` asks that first).
+GIVEN = {
+    "native": "given as the agent's own /goal",
+    "peer": "it is not from that agent's own user",
+    "passed_on": "it began as somebody else's request",
+    "switched_off": "`goal_delivery` is typed there",
+    "other_program": "the agent's pane is not known to be Claude Code's",
+    "no_status_line": "Collab's status line does not say there which session it is (`collab statusline install`)",
+    "record": "the session's record could not be read",
+    "too_long": "it is too long for a command",
+    "busy": "the agent was at work for 15 minutes",
+    "own_goal": "the agent had a goal its person set, for 15 minutes",
+    "asking": "the agent showed a question for 15 minutes",
+    "draft": "something was written in the agent's prompt for 15 minutes",
+    "unknown_prompt": "the agent's prompt is not one known to be ready",
+    "fault": "it could not be told how",
+}
+
+
+def given(word: Any) -> str:
+    """The words for it; "" for none, or one this build does not know."""
+    said = GIVEN.get(word) if isinstance(word, str) else None
+    return "" if said is None else said if word == "native" else f"typed as a line: {said}"
+
+
 #: The most operation-feed pages `from_feed` reads for one goal.
 FEED_PAGES = 20
 
@@ -102,7 +129,7 @@ def facts(events: Iterable[Any], goal_id: str, revision: int | None = None) -> d
             if isinstance(op.get("target"), dict):
                 target = op["target"]
         elif kind == "goal.ack" and inner.get("stage") in ("stored", "submitted"):
-            found[inner["stage"]] = seen
+            found[inner["stage"]] = {**seen, **({"given": inner["given"]} if given(inner.get("given")) else {})}
         elif kind == "goal.progress" and inner.get("stage") in STAGES and result != "late_evidence":
             note = str(inner.get("note") or "")
             head = note.split(":", 1)[0].strip()
@@ -144,6 +171,8 @@ def lines(found: dict[str, Any]) -> list[str]:
                                               if type(fact.get("generation")) is int else "")
                  if fact.get("thread") else "")
         out.append(f"submitted to thread{where}{_clock(fact)}")
+        if how := given(fact.get("given")):
+            out.append(how)
     else:
         out.append("submitted to thread: not reported")
     fact = found.get("progress")

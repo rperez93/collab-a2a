@@ -95,6 +95,14 @@ def test_the_goal_names_the_thread_bound_when_it_was_issued(world, capsys):
     assert event["body"]["op"]["target"] == {"participant": world.people["cal"].id,
                                              "thread": "th_cal", "generation": 3}
     assert "generation 3" in said and "refused, not handed on" in said
+    assert "set as its own /goal" in said and "a small model is asked" in said, "what it may cost is said before it runs"
+
+
+def test_with_goals_typed_nothing_is_said_of_a_cost(world, capsys, monkeypatch):
+    from collab.client import native_goal
+    monkeypatch.setattr(native_goal, "switched_off", lambda: True)
+    _publish(world.store, world.people["cal"], 3)
+    assert "/goal" not in world.set_goal(capsys)[0]
 
 
 def test_a_replacement_before_arrival_is_refused_as_stale(world, capsys, tmp_path):

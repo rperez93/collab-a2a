@@ -541,7 +541,8 @@ def said_in_the_way(row: Any) -> str:
         return ""
     return {
         "question": f"your agent has shown a question in its pane since {since}: messages and goals wait until you answer it there",
-        "draft": f"something has been written in your agent's prompt since {since}: messages and goals wait until you send or delete it",
+        "draft": f"something has been written in your agent's prompt since {since} (or a suggestion of its own stands there, without "
+                 "colours to tell): messages and goals wait until you send or delete it",
         "unknown": f"collab has not known what your agent's pane shows since {since}: messages and goals wait until its prompt is back",
     }.get(row.get("what"), "")
 

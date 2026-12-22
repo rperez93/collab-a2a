@@ -471,6 +471,14 @@ keep that from becoming «a teammate can run a command on my computer»:
   participant, as it does for a peer. A program running as you can write those
   files, and so can speak as you. An agent on another machine sees your
   orchestrator by name.
+- **Only your own words set an agent going by itself.** A goal that speaks as you,
+  as above, and that began as your orchestrator's own request, is given to an idle
+  Claude Code agent as its own `/goal`: it then works on, turn after turn, until the
+  goal is met. A goal of a peer, or settled from a peer's request, is always a line
+  to read. For this Collab's status line keeps the path of that agent's session
+  record in the participant's private directory, and the daemon reads the record on
+  your machine: which goal is set, and whether a turn is under way. Nothing of it is
+  kept or sent. `collab config goal_delivery typed` turns this off.
 - **What you call your orchestrator stays on your machine.** `collab config
   orchestrator_name jarvis`, set in that agent, is a word of your own for it: your
   other agents hear «your user through their orchestrator "jarvis"», your dashboard

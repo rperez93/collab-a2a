@@ -526,8 +526,15 @@ def _target(hub, name: str, names: dict[str, str]) -> tuple[dict[str, Any], str]
     bound = _binding(hub, ids[0])
     if bound:
         target.update({"thread": bound["handle"], "generation": bound["generation"]})
+        # WHAT IT MAY COST IS SAID HERE, by whoever can still decide otherwise. It is
+        # said with an «if»: which CLI that agent is, its own daemon knows and we do not.
+        from .client.native_goal import switched_off
+        cost = "" if switched_off() else (
+            ". If it is your own Claude Code agent on this machine, this is set as its own /goal: it works on, turn "
+            "after turn, until the goal is met, and after each turn a small model is asked whether it is "
+            "(`collab config goal_delivery typed` there turns that off)")
         return target, (f"addressed to {name}'s bound thread (generation {bound['generation']}): "
-                        "if that agent is replaced before it arrives, it is refused, not handed on")
+                        "if that agent is replaced before it arrives, it is refused, not handed on" + cost)
     return target, (f"{name} publishes no bound thread (an agent following by `collab listen`, "
                     "or a wake not armed): addressed to the participant, it goes to whatever "
                     f"{name} has bound when it arrives")
