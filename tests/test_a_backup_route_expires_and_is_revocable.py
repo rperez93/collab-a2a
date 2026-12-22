@@ -278,6 +278,24 @@ def test_a_session_purged_from_this_machine_ends_its_waiting_process(tmp_path, m
     assert publisher.publish() and len(ended) == 1
 
 
+def test_silent_strangers_do_not_shut_the_host_out(world):
+    """R9-5. Thirty-two of them held every place for as long as they stayed, and a handoff could not begin."""
+    world.enrol()
+    url = _serve(world)
+    port, key = int(url.rsplit(":", 1)[1]), world.keys.signing()[1]
+    crowd = [socket.create_connection(("127.0.0.1", port), timeout=20) for _ in range(standby_main.MAX_CONNECTIONS * 2)]
+    try:
+        for _ in range(3):
+            began = time.monotonic()
+            assert standby_main.ask(url, "s_test", key) == ""
+            assert time.monotonic() - began < 2
+        began = time.monotonic()
+        assert all(c.recv(1) == b"" for c in crowd), "and none of them is kept"
+        assert time.monotonic() - began < standby_main.EXCHANGE + 3
+    finally:
+        [c.close() for c in crowd]
+
+
 def test_a_strangers_connections_cost_the_waiting_process_little(world):
     """It is a public address with nobody behind it yet."""
     world.enrol()

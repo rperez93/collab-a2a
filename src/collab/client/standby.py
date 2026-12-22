@@ -148,12 +148,15 @@ class Replica:
         one file that must never be marked a standby."""
         self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
         os.chmod(self.directory, 0o700)
-        with self._alone():
+        with self.alone():
+            if hosts_here(self.directory.parent):
+                raise ReplicaError("hosted_here", "this machine was handed the session; it is not a copy any more")
             return self._round(source, private, host_public, live, deadline, clock)
 
     @contextlib.contextmanager
-    def _alone(self) -> Iterator[None]:
-        """One round at a time on this machine, whoever asked for it.
+    def alone(self) -> Iterator[None]:
+        """One round at a time on this machine, whoever asked for it, and none
+        beside a takeover (`takeover.finish`), which moves the copy away.
 
         The daemon's round and a person's `collab standby sync` fill the SAME
         receiving file. Together, the slower one goes on writing through its
@@ -555,6 +558,20 @@ LEAST_GAP = 60.0
 REFRESH = 6 * 3600.0
 
 
+def hosts_here(home: Path) -> bool:
+    """Whether this machine holds the session itself – handed to it, or on the way
+    to be. What it was a copy of is then a former host, with nothing to copy."""
+    if (home / "standby" / "grant.json").exists():
+        return True
+    if not (home / "hub.db").exists():
+        return False
+    from ..server.host_role import Unreadable, file_state
+    try:
+        return file_state(home / "hub.db").get("state") in (authority.ACTIVE, authority.FROZEN)
+    except Unreadable:
+        return True                 # not known to be free: nothing is started or copied
+
+
 def _status(profile: Any, seconds: float) -> dict[str, Any]:
     from .light_http import LightError, get_json
     from ..protocol import EXT_PREFIX
@@ -576,12 +593,16 @@ def keep_up(profile: Any, *, seconds: float = 600.0,
     directory = Path(profile.dir) / "standby"
     if not (directory / "key.json").exists():
         return None
-    if (directory / "grant.json").exists():
-        # It was handed the session and died before serving it: whoever comes
-        # by next starts the process that finishes that (`takeover.py`).
-        from .. import standby_main
+    from .. import standby_main
+    handed = (directory / "grant.json").exists()
+    if handed or ((directory / standby_main.CHOSEN).exists() and not hosts_here(directory.parent)):
+        # THE WAITING PROCESS RUNS while its owner wants the address served, and
+        # until a session it was handed is. It is the only thing that asks for
+        # a grant. After a reboot nothing started it: the host had let go, the
+        # listener was up, and the session waited for a person (review R9-3).
         if not standby_main.running(directory):
             standby_main.spawn(profile)
+    if handed or hosts_here(directory.parent):
         return None
     copy = Replica(directory, profile.session_id)
     state, age = copy.state(), None
@@ -592,8 +613,9 @@ def keep_up(profile: Any, *, seconds: float = 600.0,
             return None
     found = _status(profile, seconds).get("standby")
     if not isinstance(found, dict) or found.get("participant") != profile.participant_id:
-        from .. import standby_main
-        standby_main.stop(directory)            # no longer the standby: no address to hold open
+        # No longer the standby: no address to hold open, now or after a restart.
+        standby_main.forget_choice(directory)
+        standby_main.stop(directory)
         return None
     if found.get("state") in ("excluded", "removed"):
         return None
@@ -632,4 +654,4 @@ def _plain(name: Any) -> bool:
     return type(name) is str and 0 < len(name) <= 128 and name.replace("_", "").replace("-", "").isalnum()
 
 
-__all__ = ["HubSource", "Keys", "NAME", "Replica", "Round", "Source", "State", "keep_up", "one_round"]
+__all__ = ["HubSource", "Keys", "NAME", "Replica", "Round", "Source", "State", "hosts_here", "keep_up", "one_round"]

@@ -55,6 +55,8 @@ NEXT = {
     "host_key_changed": "do not sync until the host's owner has confirmed the new fingerprint",
     "behind": "the host may have been put back from an older backup; ask its owner before anything "
               "else – the copy here was left as it is",
+    "hosted_here": "`collab status` shows it; there is nothing to copy",
+    "not_finished": "look at `standby/serve.log` in the session's directory, then run it again",
     "round_running": "nothing to do: wait for it, then `collab standby status`",
     "too_slow": "run `collab standby sync` again; it asks only for what is still missing",
     "snapshot_moved": "run `collab standby sync` again",
@@ -226,15 +228,27 @@ SERVE_WAIT = 45.0
 
 def _serve(hub: Any, args: Any, profile: Any) -> dict[str, Any]:
     from . import routes, standby_main
+    from .client.standby import hosts_here
     from .server.tunnel import free_port
     from .succession import write_private
     directory = _directory(profile)
     if args.stop:
+        chosen = (directory / standby_main.CHOSEN).exists()
+        standby_main.forget_choice(directory)       # or a listener would start it again
         if not standby_main.running(directory):
+            if chosen:
+                return {"state": "stopped"}
             raise _Said("not_serving", "this machine serves no standby address")
         if not standby_main.stop(directory):
             raise _Said("not_stopped", "the process did not stop in 10 s; run it again")
         return {"state": "stopped"}
+    from .client import takeover
+    if takeover.pending(directory):
+        # HANDED THE SESSION ALREADY, and it only has to be finished here. The old
+        # host is not asked: it may be gone for good, and is not needed.
+        if not standby_main.running(directory):
+            standby_main.spawn(profile)
+        return _hosting(profile)
     found = hub.standby().get("standby")
     if not found or found.get("participant") != profile.participant_id:
         raise _Said("not_the_standby", "this machine is not the session's standby; nothing was started")
@@ -251,10 +265,26 @@ def _serve(hub: Any, args: Any, profile: Any) -> dict[str, Any]:
     while time.monotonic() < until and said.get("state") not in ("published", "not published", "no tunnel", "failed"):
         time.sleep(0.1)
         said = standby_main.last_said(directory)
+        if takeover.pending(directory) or hosts_here(Path(profile.dir)):
+            return _hosting(profile)            # the host was handing it over at that moment
     if said.get("state") != "published":
         raise _Said("route_not_reached", f"the address is not published: {said.get('why') or 'no answer yet'}"
                     + ("; it goes on trying" if standby_main.running(directory) else ""))
     return {"state": "published", "url": said["url"], "until": said["until"]}
+
+
+def _hosting(profile: Any) -> dict[str, Any]:
+    """Wait until this machine serves the session it was handed."""
+    from .client import takeover
+    from .server.session import HubConfig
+    until = time.monotonic() + SERVE_WAIT + takeover.READY
+    while time.monotonic() < until:
+        cfg = HubConfig.load(profile.session_id, profile.home)
+        if cfg is not None and cfg.ready_pid and not takeover.pending(_directory(profile)):
+            return {"state": "hosting", "url": cfg.public_url or cfg.local_url}
+        time.sleep(0.2)
+    raise _Said("not_finished", "this machine was handed the session and does not serve it yet; it goes on trying "
+                                "while a listener runs here (`collab daemon start`)")
 
 
 def _status(hub: Any, profile: Any) -> dict[str, Any]:
@@ -407,6 +437,9 @@ def _print(action: str, done: dict[str, Any], ok: Any, dim: Any) -> None:
     elif action == "serve":
         if done["state"] == "stopped":
             ok("stopped; members look for the session there no longer than until the route ends")
+        elif done["state"] == "hosting":
+            ok(f"this machine hosts the session now, at {done['url']}")
+            also("`collab url` prints the link for new members")
         else:
             ok(f"the host reached this machine at {done['url']}; members have been told of it")
             also("it holds for a day and renews itself while this machine runs; it lets nobody in by itself")

@@ -218,7 +218,7 @@ def test_an_interrupted_caller_still_ends_the_group(tmp_path, monkeypatch):
         calls["n"] += 1
         if calls["n"] == 1:
             end = time.monotonic() + 3
-            while not pidfile.exists() and time.monotonic() < end:
+            while not (pidfile.exists() and pidfile.read_text()) and time.monotonic() < end:
                 time.sleep(0.02)
             raise KeyboardInterrupt
         return real_get(self, *a, **kw)

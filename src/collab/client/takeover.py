@@ -129,7 +129,16 @@ def _may_replace(live: Path, term: int) -> None:
 
 def finish(profile: Any) -> None:
     """From a grant on this disk to a session ready to be served. Any part of it
-    may have been done already."""
+    may have been done already.
+
+    NO ROUND RUNS BESIDE IT. A `collab standby sync` begun before the grant went
+    on after it, found the copy gone and put a whole second one in its place,
+    which every later try then stopped at (review R9-6)."""
+    with standby.Replica(Path(profile.dir) / "standby", profile.session_id).alone():
+        _finish(profile)
+
+
+def _finish(profile: Any) -> None:
     home, directory = Path(profile.dir), Path(profile.dir) / "standby"
     doc = pending(directory)
     grant = doc["link"]["grant"]
@@ -261,6 +270,8 @@ def start(profile: Any) -> int:
             return 0
         time.sleep(0.1)
     if pid:
+        from .. import standby_main
+        standby_main.forget_choice(Path(profile.dir) / "standby")
         (Path(profile.dir) / "standby" / PENDING).unlink(missing_ok=True)
     return pid
 

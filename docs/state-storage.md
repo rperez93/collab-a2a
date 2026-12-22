@@ -330,7 +330,7 @@ A session has at most one standby.
 | `excluded` | The policy keeps private rooms on the host |
 | `removed` | The member has left the session |
 
-- **Its address, ahead of time.** `collab standby serve` on the standby's machine keeps open the address it would serve the session at: a reserved ngrok domain, or an `https://` address its owner already leads there. The host asks that address from outside and only then tells the members, for at most a day at a time; the standby renews it four times a day while it runs.
+- **Its address, ahead of time.** `collab standby serve` on the standby's machine keeps open the address it would serve the session at: a reserved ngrok domain, or an `https://` address its owner already leads there. The host asks that address from outside and only then tells the members, for at most a day at a time; the standby renews it four times a day. A listener on that machine keeps it running, after a restart too, until it is stopped with `collab standby serve`'s own option or the standby is removed.
 - **What the address grants.** Nothing. Until the session is handed over it answers 503 to everything but the question of whose machine it is. A member's daemon tries it last, after every other address has failed, and sends its token there only if that host proves a later term (see [How a member knows the host](#how-a-member-knows-the-host)). A member who has been away for longer than the address holds needs a fresh link.
 - **Ending it.** The host or the standby can end it at any time, without a gesture, and the session is told. What was already copied stays on that machine; collab cannot delete it from there.
 

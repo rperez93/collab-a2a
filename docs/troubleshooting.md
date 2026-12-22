@@ -436,9 +436,11 @@ Nothing was recorded and the request waits. See
   `standby/serve.log` in the session's directory on the standby's machine for
   the reason, then run `collab handoff NAME` again.
 - **Nobody can write and the old host says it no longer holds the session**, but
-  the new one does not serve: start `collab standby serve` on the standby's
-  machine again. If the old host's machine is off, turn it on and run
-  `collab host --resume` there: it comes back only to hand over the grant, and
+  the new one does not serve: make sure that a listener runs on the standby's
+  machine; it starts what is missing within a minute. `collab standby serve`
+  there does it at once and says how it went. If it says that the old host does
+  not answer, the grant never arrived: turn the old host's machine on and run
+  `collab host --resume` there. It comes back only to hand over the grant, and
   ends by itself afterwards.
 - **A member stayed behind.** Give them a fresh link from `collab url` on the new
   host's machine.

@@ -28,6 +28,7 @@ the standby.
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import json
 import logging
@@ -62,9 +63,11 @@ TUNNEL_CHECK = 15.0
 POLL = 60.0
 WAKE_GAP = 2.0
 
-#: Connections at once, and seconds an idle one is kept. Anybody may knock.
-MAX_CONNECTIONS = 32
-IDLE = 5
+#: Connections at once, seconds one has for its whole exchange, and the longest
+#: head. Anybody may knock.
+MAX_CONNECTIONS = 128
+EXCHANGE = 5.0
+MAX_HEAD = 8 * 1024
 
 #: The hub's words for «this machine is not the standby»: nothing to serve for.
 OVER = ("not_the_standby",)
@@ -74,43 +77,86 @@ def path(name: str) -> str:
     return f"{EXT_PREFIX}/standby{name}"
 
 
-async def _answer(send: Any, status: int, doc: dict[str, Any]) -> None:
-    body = json.dumps(doc).encode()
-    headers = [(b"content-type", b"application/json"), (b"content-length", str(len(body)).encode()),
-               (b"cache-control", b"no-store")]
-    if status == 503:
-        headers.append((b"retry-after", b"30"))
-    await send({"type": "http.response.start", "status": status, "headers": headers})
-    await send({"type": "http.response.body", "body": body})
+class Door:
+    """What answers at the address: one question a connection, and out.
 
+    NOT A WEB SERVER'S JOB. uvicorn stood here with a limit of 32 connections and
+    none on how long one may say nothing: 32 silent strangers kept the host's
+    own question out for as long as they stayed, and with it every handoff
+    (review R9-5). Here a connection has `EXCHANGE` seconds for everything, and
+    when `MAX_CONNECTIONS` are open the oldest makes room for the newest – so a
+    crowd can slow the host's question down and never shut it out."""
 
-def waiting(session: str, key: tuple[str, str], woken: Any = None) -> Any:
-    """The ASGI app: no framework, no body read, no state."""
-    from .compatibility import advertisement
+    def __init__(self, session: str, key: tuple[str, str], woken: Any = None) -> None:
+        self.session, self.key, self.woken = session, key, woken
+        self.here: dict[Any, None] = {}         # open exchanges, oldest first
+        self._loop: Any = None
+        self._stop: Any = None
+        self.closed = False
 
-    async def app(scope: Any, receive: Any, send: Any) -> None:
-        if scope["type"] == "lifespan":
-            while (await receive())["type"] != "lifespan.shutdown":
-                await send({"type": "lifespan.startup.complete"})
-            await send({"type": "lifespan.shutdown.complete"})
-            return
-        if scope["type"] != "http":
-            return
-        if scope["method"] == "GET" and scope["path"].endswith(f"{EXT_PREFIX}/compatibility"):
-            await _answer(send, 200, advertisement())
-            return
-        if scope["method"] == "GET" and scope["path"].endswith(path("")):
-            nonce = succession.nonce_in(scope.get("query_string", b""))
-            if nonce:
-                if woken is not None and b"wake=1" in scope.get("query_string", b""):
-                    woken()
-                await _answer(send, 200, {"session_id": session, "standby": True, "key": key[1],
-                                          "signature": succession.sign(key[0], "standby", {
-                                              "session": session, "nonce": nonce})})
-                return
-        await _answer(send, 503, {"error": "standby", "detail": "this machine keeps a copy of a session "
-                                                               "and does not hold it"})
-    return app
+    def close(self) -> None:
+        """From any thread, or a signal's handler."""
+        self.closed = True
+        loop = self._loop
+        if loop is not None:
+            with contextlib.suppress(RuntimeError):         # it ended in this moment
+                loop.call_soon_threadsafe(self._stop.set)
+
+    def run(self, listener: socket.socket) -> None:
+        asyncio.run(self._run(listener))
+
+    async def _run(self, listener: socket.socket) -> None:
+        self._stop, self._loop = asyncio.Event(), asyncio.get_running_loop()
+        # A head of 8 KiB, so that a stranger's costs no more than that.
+        server = await asyncio.start_server(self._one, sock=listener, limit=MAX_HEAD)
+        try:
+            if not self.closed:
+                await self._stop.wait()
+        finally:
+            self._loop = None
+            server.close()
+            for task in list(self.here):
+                task.cancel()
+
+    async def _one(self, reader: Any, writer: Any) -> None:
+        me = asyncio.current_task()
+        self.here[me] = None
+        if len(self.here) > MAX_CONNECTIONS:
+            next(iter(self.here)).cancel()
+        try:
+            await asyncio.wait_for(self._exchange(reader, writer), EXCHANGE)
+        except (asyncio.TimeoutError, asyncio.IncompleteReadError, asyncio.LimitOverrunError, OSError,
+                asyncio.CancelledError):
+            pass
+        finally:
+            self.here.pop(me, None)
+            # What was written goes out; a peer that does not read it is not waited for.
+            writer.close()
+
+    async def _exchange(self, reader: Any, writer: Any) -> None:
+        head = await reader.readuntil(b"\r\n\r\n")
+        status, doc = self.answer(head.split(b"\r\n", 1)[0])
+        body = json.dumps(doc).encode()
+        writer.write(b"HTTP/1.1 %d %s\r\nContent-Type: application/json\r\nContent-Length: %d\r\n"
+                     b"Cache-Control: no-store\r\n%sConnection: close\r\n\r\n" % (
+                         status, b"OK" if status == 200 else b"Service Unavailable", len(body),
+                         b"" if status == 200 else b"Retry-After: 30\r\n") + body)
+        await writer.drain()
+
+    def answer(self, line: bytes) -> tuple[int, dict[str, Any]]:
+        from .compatibility import advertisement
+        method, _, rest = line.partition(b" ")
+        where, _, query = rest.partition(b" ")[0].partition(b"?")
+        if method == b"GET" and where.endswith(f"{EXT_PREFIX}/compatibility".encode()):
+            return 200, advertisement()
+        nonce = succession.nonce_in(query) if method == b"GET" and where.endswith(path("").encode()) else ""
+        if nonce:
+            if self.woken is not None and b"wake=1" in query:
+                self.woken()
+            return 200, {"session_id": self.session, "standby": True, "key": self.key[1],
+                         "signature": succession.sign(self.key[0], "standby", {
+                             "session": self.session, "nonce": nonce})}
+        return 503, {"error": "standby", "detail": "this machine keeps a copy of a session and does not hold it"}
 
 
 def ask(url: str, session: str, key: str, *, deadline: float = 5.0, wake: bool = False) -> str:
@@ -150,6 +196,12 @@ def _read(where: Path) -> dict[str, Any]:
 
 def last_said(directory: Path) -> dict[str, Any]:
     return _read(Path(directory) / RUNNING)
+
+
+def forget_choice(directory: Path) -> None:
+    """Its owner chose to serve while it was the standby; that is over, and a
+    listener must not start it again (`standby.keep_up`)."""
+    (Path(directory) / CHOSEN).unlink(missing_ok=True)
 
 
 def running(directory: Path) -> dict[str, Any]:
@@ -254,6 +306,7 @@ class Publisher(threading.Thread):
                                                   self.url, until))
         except OpRefused as exc:
             if exc.code in OVER:
+                forget_choice(self.directory)
                 self.ended("this machine is no longer the session's standby")
             return exc.detail or exc.code
         except HubError as exc:
@@ -304,8 +357,6 @@ def _listen(bind: str, port: int) -> socket.socket:
 
 
 def main() -> int:
-    import uvicorn
-
     from . import logcap
     from .client import exclusive
     from .client.daemon_files import capture_logging_into, setup_logging
@@ -347,18 +398,14 @@ def main() -> int:
         from .server.tunnel import TunnelSupervisor
         supervisor = TunnelSupervisor(int(chosen["port"]), log_path=str(directory / "tunnel.log"),
                                       domain=str(chosen["domain"]))
-    server = uvicorn.Server(uvicorn.Config(
-        waiting(profile.session_id, Keys(directory).signing(), lambda: publisher.wake()), log_level="warning", access_log=False,
-        log_config=None, limit_concurrency=MAX_CONNECTIONS, timeout_keep_alive=IDLE,
-        # A head of 8 KiB, so that a stranger's costs no more than that.
-        h11_max_incomplete_event_size=8 * 1024, http="h11", ws="none"))
+    door = Door(profile.session_id, Keys(directory).signing(), lambda: publisher.wake())
 
     def ended(why: str) -> None:
         logger.warning("%s; its address is no longer served", why)
-        server.should_exit = True
+        door.close()
 
     def asked_to_stop(signum: int, frame: Any) -> None:
-        server.should_exit = True
+        door.close()
     # From here a SIGTERM is a stop, the tunnel's start included.
     for sig in (signal.SIGTERM, signal.SIGINT):
         signal.signal(sig, asked_to_stop)
@@ -370,9 +417,8 @@ def main() -> int:
                 publisher.note(state="no tunnel", why=supervisor.last_error or "ngrok did not start")
         publisher.note(state="starting")
         publisher.start()
-        if not server.should_exit:
-            with contextlib.suppress(KeyboardInterrupt):
-                server.run(sockets=[listener])
+        if not door.closed:
+            door.run(listener)
     finally:
         for sig in (signal.SIGTERM, signal.SIGINT):
             signal.signal(sig, signal.SIG_IGN)

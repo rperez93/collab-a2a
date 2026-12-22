@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
 import json
 import os
 import signal
@@ -28,6 +29,7 @@ from collab import cli, handoff_cli, routes, standby_cli, standby_main, successi
 from collab.client import approval as strong
 from collab.client import host_term, standby, takeover
 from collab.client.daemon import Daemon
+from collab.client.exclusive import decode
 from collab.client.hub_client import HubClient, HubError
 from collab.config import SessionProfile
 from collab.server import authority, handoff
@@ -600,6 +602,64 @@ def test_a_power_cut_that_takes_back_the_copys_record_does_not_take_the_session(
         record.write_bytes(before if "before" in left else b"")
     assert takeover.attempt(world.bob, CHOSEN) is True
     assert authority.read(sqlite3.connect(world.bob.dir / "hub.db"))["term"] == 2
+
+
+def test_after_a_restart_a_listener_asks_for_the_grant_by_itself(world, monkeypatch):
+    """R9-3. The waiting process died after the host had let go and before the grant was here. The machine came
+    back, its listener ran, and nothing asked."""
+    world.standby()
+    process = decode(standby_main.running(world.here)["stamp"])
+    os.kill(process.pid, signal.SIGKILL)
+    _until(lambda: not process.alive())
+    port = json.loads((world.here / standby_main.CHOSEN).read_text())["port"]
+    _freeze(world, monkeypatch)
+    with monkeypatch.context() as m:
+        m.setattr(takeover, "_check", lambda *a: (_ for _ in ()).throw(Crash()))
+        with pytest.raises(Crash):
+            takeover.attempt(world.bob, CHOSEN)
+    assert takeover.pending(world.here) == {}
+    with contextlib.suppress(ReplicaError):                 # its copy has nothing newer to fetch
+        standby.keep_up(world.bob)
+    _until(lambda: _try(lambda: world.ask("bob", "GET", "/health", base=f"http://127.0.0.1:{port}").json().get(
+        "authority")) == "active", 60)
+    # And once it hosts, the listener copies nothing and starts nothing.
+    _until(lambda: not takeover.pending(world.here))
+    assert standby.keep_up(world.bob) is None and not (world.here / standby_main.CHOSEN).exists()
+    with pytest.raises(ReplicaError) as refusal:
+        standby.one_round(world.bob)
+    assert refusal.value.code == "hosted_here"
+
+
+def test_the_command_finishes_a_takeover_with_the_old_host_gone(world, monkeypatch, capsys):
+    world.standby(serve=False)
+    _freeze(world, monkeypatch)
+    port = _port()
+    with monkeypatch.context() as m:
+        _crash_at(m, "adopt")
+        with pytest.raises(Crash):
+            takeover.attempt(world.bob, {"url": f"http://127.0.0.1:{port}", "bind": "127.0.0.1", "port": port})
+    monkeypatch.setattr(HubClient, "standby", lambda *a, **k: pytest.fail("the old host was asked"))
+    assert world.run("bob", "standby", "serve", "--url", "http://127.0.0.1:9") == 0
+    assert f"hosts the session now, at http://127.0.0.1:{port}" in capsys.readouterr().out
+
+
+def test_no_round_runs_beside_a_takeover(world, monkeypatch):
+    """R9-6: one that had begun before the grant put a second copy where the first had been."""
+    world.standby(serve=False)
+    _freeze(world, monkeypatch)
+    copy = standby.Replica(world.here, "s_test")
+    with monkeypatch.context() as m:
+        _crash_at(m, "adopt")
+        with pytest.raises(Crash):
+            takeover.attempt(world.bob, CHOSEN)
+    with copy.alone(), pytest.raises(ReplicaError) as refusal:
+        takeover.finish(world.bob)
+    assert refusal.value.code == "round_running"
+    with pytest.raises(ReplicaError) as refusal:
+        standby.one_round(world.bob)
+    assert refusal.value.code == "hosted_here", "from the grant on, no round begins"
+    takeover.finish(world.bob)
+    assert not (world.here / "replica.db").exists()
 
 
 def test_what_the_handoff_leans_on_is_on_the_disk_before_the_next_step(world, monkeypatch):
