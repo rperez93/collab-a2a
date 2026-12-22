@@ -271,13 +271,13 @@ def sender(tmp_path, monkeypatch):
         return outcome
 
     monkeypatch.setattr(operations, "submit", submit)
-    made.held, made.reads = {}, []
+    made.listed, made.reads = {}, []
 
     def get_json(prof, path, *, maximum):
         made.reads.append(path)
-        if isinstance(made.held, Exception):
-            raise made.held
-        return made.held
+        if isinstance(made.listed, Exception):
+            raise made.listed
+        return made.listed
 
     monkeypatch.setattr(light_http, "get_json", get_json)
     return made
@@ -362,7 +362,7 @@ def _issue(**extra):
     ([], ["review.assign", "review.finding"]),
     (light_http.LightError("no answer"), ["review.assign", "review.finding"])])
 def test_what_the_hub_already_holds_is_not_said_again(sender, held, said):
-    sender.held = held
+    sender.listed = held
     _take(sender, _finding())
     assert [kind for kind, _ in _round(sender)[0]] == said
     assert not sender.due()

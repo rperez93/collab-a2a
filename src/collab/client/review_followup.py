@@ -1,0 +1,209 @@
+"""What a review pass found, followed up one step at a time (R3.4).
+
+`followup.next_step` decides and `followup_taken.Taken` remembers; both ask
+nobody. This stands between them and the daemon, once a complete pass that has
+something standing: the hub's open issues are read (`ReviewSender.held`, the
+same read the sender makes), each finding's row is put beside what this reviewer
+has already done about it, and the one step due is taken.
+
+* `ask` is `followup.sent` through the outbox, a fixed sentence, to one participant.
+* `offer` and `handoff` are worked out, remembered and logged. THEY ARE NOT SENT:
+  no operation carries one yet. What they are for the ladder is time – the wait
+  after them runs, and a person is told at the end of it.
+* `human` is a line under NEEDS YOU on this machine and an entry in its log. The
+  line is made again from `Taken` after a restart, without its reason: that was
+  about who could take the work then.
+
+REMEMBERED FIRST, as `followup_taken` says, so what can be known to stop a
+question – no room in the outbox, the minute's share spent – is asked before
+that. A crash in between loses the question and not the step after it.
+
+NOTHING IS DONE ABOUT A FINDING THE HUB DOES NOT LIST AS OPEN: it is not there
+yet, or it was resolved and the question would be refused. (Where the hub's list
+was cut short, its own answer to our finding stands in for the row.)
+
+Blocking: a thread, the sender's own. No model below here either.
+"""
+from __future__ import annotations
+
+import logging
+from collections import OrderedDict
+from typing import Any, Callable, Mapping
+
+from .. import diagnostics
+from . import followup
+from .followup import ASK, HANDOFF, HUMAN, NOTHING, OFFER, SEEN, Person, Step, issue_of, next_step
+from .followup_taken import Taken
+from .review_loop import Finding
+from .review_sender import GOAL_MOVED, ReviewSender
+
+logger = logging.getLogger(__name__)
+
+#: Threads whose findings are kept: as many as open issues the hub lists.
+MAX_THREADS = 200
+
+#: Lines for the person. NEEDS YOU is a strip, and what is past this is counted.
+LINES = 4
+
+
+class FollowUps:
+    """`take` runs on the loop, `round` on the sender's thread, one at a time;
+    what they share is replaced whole and never changed in place."""
+
+    def __init__(self, profile: Any, sender: ReviewSender) -> None:
+        self.profile, self.sender = profile, sender
+        self.taken = Taken(profile.dir)
+        self._goals: tuple[Finding, ...] = ()
+        #: A THREAD IS READ ONCE for a finding that stands for hours: subject →
+        #: its findings, until a pass that reads the thread again.
+        self._threads: "OrderedDict[str, tuple[Finding, ...]]" = OrderedDict()
+        self._people: Mapping[str, Person] = {}
+        self._pass = self._done = 0
+        self._said: dict[tuple, str] = {}
+
+    def take(self, found: Any, *, people: Mapping[str, Person], looked: frozenset[str]) -> None:
+        """A pass that saw everything. `looked`: the threads it read, by subject."""
+        threads = OrderedDict((s, f) for s, f in self._threads.items() if s not in looked)
+        for one in found.findings:
+            if one.subject_kind == "thread":
+                threads[one.subject] = (*threads.get(one.subject, ()), one)
+        while len(threads) > MAX_THREADS:
+            threads.popitem(last=False)
+        self._goals = tuple(f for f in found.findings if f.subject_kind != "thread")
+        self._threads, self._people = threads, dict(people)
+        self._pass += 1
+
+    def _standing(self) -> list[Finding]:
+        return [*self._goals, *(f for some in self._threads.values() for f in some)]
+
+    def _open(self) -> list[Finding]:
+        """Those a step may yet be due on: with a person told, nothing more is."""
+        return [f for f in self._standing() if followup.ladder(f.condition) and HUMAN not in self.taken.of(f)]
+
+    def due(self) -> bool:
+        return self._done != self._pass and bool(self._open())
+
+    def lines(self) -> list[str]:
+        """What waits for the person at this machine, newest evidence first."""
+        told = [f for f in self._standing() if HUMAN in self.taken.of(f)]
+        told.sort(key=lambda f: -f.evidence_revision)
+        return [self._said.get(_key(f)) or f"{f.subject} needs a person: "
+                f"{f.condition.partition('.')[0].replace('_', ' ')}." for f in told]
+
+    # -- the round ---------------------------------------------------------------------
+
+    def round(self, now: Callable[[], float]) -> list[str]:
+        """The step due on each finding, once a pass; the goals to be read again."""
+        if not self.due():
+            return []
+        self._done = self._pass
+        answer = self.sender.held()
+        served, issues = (answer or {}).get("served_at"), (answer or {}).get("issues")
+        if type(served) not in (int, float) or not isinstance(issues, list):
+            return []                       # no answer: the next pass asks again
+        issues = [i for i in issues if isinstance(i, dict)]
+        cut = answer.get("more") if isinstance(answer.get("more"), dict) else {}
+        more = cut.get("issues") is not False
+        self.taken.prune(issues, more=more, served_at=float(served))
+        policy, asked = self._policy(), _Once(self._candidates)
+        moved: list[str] = []
+        for finding in self._open():
+            row = issue_of(finding, issues)
+            if row is None and not (more and self.sender.told(finding)):
+                continue
+            step = self._step(finding, row, policy, asked, float(served))
+            if step.do == NOTHING:
+                continue
+            if step.do == ASK and not self.sender.can_send(now()):
+                continue                    # before it is remembered: the next pass asks
+            if self.taken.take(finding, step.do, float(served)):
+                moved += self._do(finding, step, float(served))
+        return moved
+
+    def _step(self, finding: Finding, row: Mapping[str, Any] | None, policy: Mapping[str, Any],
+              asked: "_Once", now: float) -> Step:
+        taken = self.taken.of(finding)
+        if (row is not None and row.get("state") == "asked" and row.get("asked_at") is None
+                and ASK not in taken and SEEN not in taken and self.taken.take(finding, SEEN, now)):
+            taken = self.taken.of(finding)
+        known = dict(me=self.sender.me, people=self._people, policy=policy, taken=taken, now=now)
+        step = next_step(finding, row, choice=None, **known)
+        if step.why == "choice_needed" and (candidates := asked()) is not None:
+            step = next_step(finding, row, choice=self._choice(finding, candidates, now), **known)
+        return step
+
+    def _do(self, finding: Finding, step: Step, now: float) -> list[str]:
+        if step.do == ASK:
+            _, outcome = self.sender.submit("followup.sent", {
+                "subject": finding.subject, "subject_kind": finding.subject_kind, "condition": finding.condition,
+                "evidence_revision": finding.evidence_revision, "question": step.text},
+                to=step.to)
+            if outcome.get("state") == "refused":
+                logger.info("the question about %s was refused (%s)", finding.subject, outcome.get("code"))
+                if outcome.get("code") in GOAL_MOVED and finding.subject_kind == "goal":
+                    return [finding.subject]
+        elif step.do in (OFFER, HANDOFF):
+            logger.info("%s about %s to %s is due and is not sent: no operation carries one yet",
+                        step.do, finding.subject, step.to)
+        elif step.do == HUMAN:
+            standing = {_key(f) for f in self._standing()}
+            self._said = {**{k: v for k, v in self._said.items() if k in standing}, _key(finding): step.text}
+            logger.warning("%s", step.text)
+            from ..orchestration_schema import new_op_id
+            waited = now - min(self.taken.of(finding).values(), default=now)
+            diagnostics.trace("wait", op=new_op_id(), stage="review", wait="dependency",
+                              dur_ms=int(max(waited, 0.0) * 1000))
+        return []
+
+    # -- who could take it -----------------------------------------------------------------
+
+    def _policy(self) -> Mapping[str, Any]:
+        """The session's, or nothing: the ladder then keeps to its cautious defaults."""
+        from .station_forward import session_policy
+        doc = session_policy(self.profile).get("doc")
+        return doc if isinstance(doc, dict) else {}
+
+    def _candidates(self) -> list[Any] | None:
+        from ..routes import options
+        from . import who_can
+        from .hub_client import HubClient, HubError
+        try:
+            with HubClient(self.profile.url, self.profile.token, session=getattr(self.profile, "session_id", ""),
+                           state_dir=getattr(self.profile, "dir", None), **options(self.profile)) as hub:
+                roster, capabilities, skills, goals, _ = who_can.read(hub)
+        except (HubError, OSError, ValueError) as exc:
+            logger.info("who could take it is not known yet (%s)", type(exc).__name__)
+            return None                     # nothing is decided on it: the next pass asks again
+        return who_can.candidates(roster, capabilities, skills, goals)
+
+    @staticmethod
+    def _choice(finding: Finding, candidates: list[Any], now: float) -> Any:
+        from ..peers import machine_id
+        from ..runtime_settings import get
+        from . import scheduler, who_can
+        try:
+            here = machine_id()
+        except (OSError, ValueError):
+            here = ""
+        return scheduler.choose(
+            scheduler.Need(key=finding.subject, cost_pct=who_can.COST_PCT, machine=here), candidates,
+            scheduler.Policy(reserve_pct=float(get("delegation_reserve_pct"))), now)
+
+
+class _Once:
+    """Asked at the first need in a round and not again in it, answer or none."""
+
+    def __init__(self, ask: Callable[[], Any]) -> None:
+        self._ask, self._asked, self._answer = ask, False, None
+
+    def __call__(self) -> Any:
+        if not self._asked:
+            self._asked, self._answer = True, self._ask()
+        return self._answer
+
+
+def _key(finding: Finding) -> tuple:
+    return finding.kind, finding.subject_kind, finding.subject, finding.condition, finding.evidence_revision
+
+
+__all__ = ["FollowUps", "LINES"]

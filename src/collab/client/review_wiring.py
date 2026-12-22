@@ -32,6 +32,7 @@ from .. import review_rule
 from ..protocol import KIND_CHAT, KIND_OP
 from ..rendezvous import lowest
 from . import capabilities, checkpoints, debate, review_loop
+from .followup import Person
 
 #: Goals kept on record: as many as the hub's list answers with.
 MAX_GOALS = 200
@@ -113,6 +114,10 @@ class ReviewWiring:
         self.began: float | None = None
         self.reviewed_at: float | None = None
         self.coverage: dict[str, str] = {}
+        #: For the follow-ups: everybody, with whoever is known to have been
+        #: removed, and the threads the last pass read, by subject.
+        self.people: dict[str, Person] = {}
+        self.looked: frozenset = frozenset()
         self.cpu = 0.0
         self.passes = 0
 
@@ -322,6 +327,9 @@ class ReviewWiring:
         self._members = (members, mode, orchestrator)
         self._removed = frozenset(pid for pid, entry in cache["participants"].items()
                                   if isinstance(entry, dict) and entry.get("state") == "withdrawn")
+        self.people = {**{pid: Person(False, removed=True) for pid in self._removed},
+                       **{p["id"]: Person(_present(p), p["id"] in self._removed, m.reviews)
+                          for p, m in zip(people, members)}}
         mine, reviewers = self._ours()
         self.mine, self.generation = frozenset(mine), cache["roster_rev"]
         if self._listed_at is None or now - self._listed_at > STALE_AFTER * self.schedule.every:
@@ -383,6 +391,7 @@ class ReviewWiring:
                     thread.read_to = last["seq"]
                     thread.looked = (thread.messages[-1]["seq"] == last["seq"] and
                                      at - (debate._when(last) or 0.0) >= debate.UNANSWERED_AFTER)
+        self.looked = frozenset(review_loop.thread_subject(label) for label in looked)
         self.last, self.passes, self.began = found, self.passes + 1, here
         if not found.incomplete:
             self.reviewed_at = at

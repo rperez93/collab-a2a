@@ -36,6 +36,7 @@ import contextlib
 import json
 import logging
 import threading
+import time
 from collections import OrderedDict, deque
 from pathlib import Path
 from typing import Any, Callable
@@ -91,7 +92,9 @@ class ReviewSender:
         self._claims: dict[str, str] = {}
         self._refused: dict[str, Any] = {}
         self._takes = 0
+        self._now: Callable[[], float] = time.monotonic
         self._read_for = -1             # the pass the hub's list was last read for
+        self._answer: dict[str, Any] | None = None      # and what it said
         self._sent: deque = deque(maxlen=SENDS_PER_MINUTE)
         self.mine: frozenset = frozenset()
         self.holders: dict[str, str] = {}
@@ -197,20 +200,28 @@ class ReviewSender:
         return roster, goals
 
     def _read_what_is_held(self) -> None:
-        """Once a pass at most, and only with something to claim or to send."""
+        """Only with something to claim or to send."""
+        with self._lock:
+            idle = self._read_for == self._takes or not (self._to_claim() or self._to_send())
+        if not idle and (answer := self.held()) is not None:
+            self._learn(answer)
+
+    def held(self) -> dict[str, Any] | None:
+        """`GET /review`, once a pass however many ask; None with no answer."""
         from .light_http import LightError, get_json
         with self._lock:
-            if self._read_for == self._takes or not (self._to_claim() or self._to_send()):
-                return
-            self._read_for = self._takes
+            if self._read_for == self._takes:
+                return self._answer
+            self._read_for, self._answer = self._takes, None
         try:
             answer = get_json(self.profile, f"{EXT_PREFIX}/review", maximum=LIST_MAX)
         except LightError as exc:
             logger.info("the review goes on without the hub's own list (%s)", exc)
-            return
-        self._held(answer if isinstance(answer, dict) else {})
+            return None
+        self._answer = answer if isinstance(answer, dict) else {}
+        return self._answer
 
-    def _held(self, answer: dict[str, Any]) -> None:
+    def _learn(self, answer: dict[str, Any]) -> None:
         def rows(name: str) -> list[dict[str, Any]]:
             found = answer.get(name)
             return [row for row in found if isinstance(row, dict)] if isinstance(found, list) else []
@@ -244,15 +255,26 @@ class ReviewSender:
             self._sent.popleft()
         return len(self._sent) < SENDS_PER_MINUTE
 
-    def _submit(self, kind: str, body: dict[str, Any], **extra: Any) -> tuple[str, dict]:
+    def told(self, finding: Any) -> bool:
+        """Does the hub have this one, by its own answer to us?"""
+        with self._lock:
+            return self._answers.get(_key(finding)) == "recorded"
+
+    def can_send(self, now: float) -> bool:
+        """Is there room for one more, in the minute's share and in the outbox?"""
+        from .operations import Outbox
+        return self._room(now) and not Outbox(self.profile.dir).figures()["full"]
+
+    def submit(self, kind: str, body: dict[str, Any], *, to: str = "", **extra: Any) -> tuple[str, dict]:
         """(op id, what is known of it), through the outbox; ("", {}) if it took
         nothing – full, or not an operation – and it is to be tried later."""
         from . import operations
         from .intake import IntakeError, build
         try:
-            op = {**build(self.profile, kind, body), **extra}
+            op = {**build(self.profile, kind, body, target=to), **extra}
             outcome = operations.submit(self.profile, op)
-        except (operations.Backpressure, IntakeError):
+        except (operations.Backpressure, IntakeError) as exc:
+            logger.info("%s about %s was not taken (%s)", kind, body.get("subject"), type(exc).__name__)
             return "", {}
         self._sent.append(self._now())
         return op["op_id"], outcome
@@ -272,7 +294,7 @@ class ReviewSender:
         return roster, goals
 
     def _claim(self, who: str, generation: int) -> bool:
-        op_id, outcome = self._submit("review.assign", {
+        op_id, outcome = self.submit("review.assign", {
             "subject": who, "subject_kind": "participant", "reviewer": self.me,
             "roster_generation": generation}, ttl_seconds=ASSIGN_TTL)
         return bool(op_id) and self._claimed(who, op_id, outcome)
@@ -296,7 +318,7 @@ class ReviewSender:
         return False
 
     def _send(self, key: str, finding: Any) -> list[str]:
-        op_id, outcome = self._submit(finding.kind, {
+        op_id, outcome = self.submit(finding.kind, {
             "subject": finding.subject, "subject_kind": finding.subject_kind,
             "condition": finding.condition, "evidence_revision": finding.evidence_revision,
             "note": f"coverage: {finding.coverage}"})

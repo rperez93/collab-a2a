@@ -1623,6 +1623,9 @@ class Daemon:
         with contextlib.suppress(Exception):
             if self._review is not None:
                 out["review"] = self._review.figures(time.monotonic(), time.time(), self._review_sender.waiting)
+                if self._review.schedule.every and (lines := self._review_followups.lines()):
+                    from .review_followup import LINES
+                    out["review"] |= {"needs_person": lines[:LINES], "more": max(len(lines) - LINES, 0)}
         with contextlib.suppress(Exception):
             out["tunnel"] = figures.tunnel(self.profile)
         with contextlib.suppress(Exception):
@@ -4077,6 +4080,7 @@ class Daemon:
     _review: Any = None
     #: And what tells the hub of it (`review_sender`), made with it.
     _review_sender: Any = None
+    _review_followups: Any = None
     #: Rounds of goal reads for it, at least this far apart. Each round is a client
     #: of its own, which asks the hub who it is first, and the hub answers that 60
     #: times a minute for one address: eight daemons on one machine reading at
@@ -4095,6 +4099,8 @@ class Daemon:
         review.tune(get("orchestration_review_interval_seconds"), time.monotonic())
         from .review_sender import ReviewSender
         self._review_sender = await asyncio.to_thread(ReviewSender, review.me, self.profile)
+        from .review_followup import FollowUps
+        self._review_followups = await asyncio.to_thread(FollowUps, self.profile, self._review_sender)
         self._review = review
 
     def _beat_review(self) -> None:
@@ -4115,7 +4121,7 @@ class Daemon:
                                    interval=self.REVIEW_READS_EVERY)
         if review.schedule.due(now):
             self._schedule_refresh("review", self._review_pass)
-        if self._http is not None and self._review_sender.due():
+        if self._http is not None and (self._review_sender.due() or self._review_followups.due()):
             self._schedule_refresh("review-send", self._send_review,
                                    interval=self.REVIEW_SENDS_EVERY)
 
@@ -4124,8 +4130,13 @@ class Daemon:
     REVIEW_SENDS_EVERY = 6.0
 
     async def _send_review(self) -> None:
+        def both() -> tuple[bool, list[str]]:
+            # IN THIS ORDER: a finding is at the hub before anything is done about it.
+            roster, goals = self._review_sender.round(time.monotonic)
+            return roster, [*goals, *self._review_followups.round(time.monotonic)]
+
         try:
-            roster, goals = await asyncio.to_thread(self._review_sender.round, time.monotonic)
+            roster, goals = await asyncio.to_thread(both)
         except (sqlite3.Error, OSError, ValueError) as exc:
             logger.info("the review's findings wait (%s)", type(exc).__name__)
             return
@@ -4180,6 +4191,7 @@ class Daemon:
         if not found.incomplete:
             self._review_sender.take(found, mine=review.mine, holders=review.holders,
                                      generation=review.generation, picture=review.picture)
+            self._review_followups.take(found, people=review.people, looked=review.looked)
         from ..orchestration_schema import new_op_id
         diagnostics.trace("review.pass", op=new_op_id(), stage="review",
                           dur_ms=int((time.monotonic() - began) * 1000),

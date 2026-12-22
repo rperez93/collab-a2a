@@ -36,6 +36,10 @@ that does not report one draws nothing for it, never «none»:
   offered to a pane that no longer holds its agent (it went back to its shell)
   and was never typed. Ids are the hub's and are cleaned; never a goal's words.
 
+* STALLS A REVIEW LEAVES TO A PERSON (`status.json` → `review.needs_person`):
+  whoever was asked did not answer, or could not be, and nobody may take the
+  work without its holder's release. It goes when the evidence moves.
+
 Approval requests addressed to you are not in the snapshot yet; the strip
 says so rather than showing «none».
 """
@@ -210,6 +214,20 @@ def disputes(ctx: Context) -> list[str]:
     return out
 
 
+def reviews(ctx: Context) -> list[str]:
+    """What this machine's review loop asked, waited for, and leaves to a person
+    (`review_followup.lines`): ids and Collab's own fixed sentences."""
+    from ...protocol import scrub
+    found = (ctx.status or {}).get("review")
+    found = found if isinstance(found, dict) else {}
+    lines = found.get("needs_person") if isinstance(found.get("needs_person"), list) else []
+    out = [" ".join(scrub(line).split())[:QUESTION_CHARS * 2] for line in lines[:4] if isinstance(line, str)]
+    more = whole(found.get("more"))
+    if out and more:
+        out.append(f"{more} more stalled")
+    return out
+
+
 def items(ctx: Context) -> list[str]:
     found = [line for line in (paused(ctx),) if line]
     stats = (ctx.own_stats or {}).get("worker")
@@ -224,6 +242,7 @@ def items(ctx: Context) -> list[str]:
     found += held(ctx)
     found += offers(ctx)
     found += disputes(ctx)
+    found += reviews(ctx)
     found += [line for line in (outbox(ctx), worker(ctx)) if line]
     return found
 
