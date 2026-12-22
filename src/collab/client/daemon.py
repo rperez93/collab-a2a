@@ -4517,7 +4517,8 @@ class Daemon:
                     from . import host_term
                     self._term_offered = await check_host(
                         client, self.profile.url, getattr(self.profile, "session_id", "") or "",
-                        host_term.known(self.profile.dir))
+                        host_term.known(self.profile.dir),
+                        stale_said=host_term.said(self.profile.dir))
                     self._http = client
                     self._route_changed = asyncio.Event()
                     await self._refresh_snapshot(client)
@@ -4581,7 +4582,10 @@ class Daemon:
         kind = str(getattr(response, "headers", {}).get("content-type", ""))
         if term and kind.partition(";")[0].strip().lower() == "text/event-stream":
             from . import host_term
-            await asyncio.to_thread(host_term.remember, self.profile.dir, term)
+            # WITH THE ADDRESS THAT NAMED IT (R8C-8): a former host is refused by
+            # this record, and who reads the refusal has to be able to tell
+            # whose word it was. It is not filled in later: the term is not higher.
+            await asyncio.to_thread(host_term.remember, self.profile.dir, term, self.profile.url)
 
     async def _stream_once(self, client: httpx.AsyncClient) -> None:
         resume = self.inbox.last_seq()

@@ -90,3 +90,25 @@ def test_the_real_hub_is_served_as_before_and_its_term_kept(live_server, tmp_pat
     world.run(meanwhile)
     world.run(lambda daemon: None)              # and again, the term now known
     assert host_term.known(world.profile.dir) == 1
+
+
+def test_the_refusal_names_the_file_and_the_address_the_term_came_from(
+        live_server, tmp_path, host, caplog):
+    """R8C-8: the daemon kept the term with no address, so whoever was refused
+    read «from a host» – and its own refusal did not say where it was kept."""
+    import logging
+    world = World(live_server, tmp_path / "cal")
+    with live_server["store"]._lock:
+        live_server["store"]._db.execute("UPDATE authority SET term=5")
+        live_server["store"]._db.commit()
+        live_server["store"].term = 5
+    world.run(lambda daemon: until(lambda: host_term.known(world.profile.dir) == 5, "the term kept", 5))
+    assert live_server["base"] in host_term.said(world.profile.dir)
+    # And of a former host, met by a profile that has only its address.
+    former = host(term=2)
+    profile = _profile(tmp_path / "ann", former.url)
+    host_term.remember(profile.dir, 5, live_server["base"])
+    with caplog.at_level(logging.WARNING, logger="collab"):
+        _lives(profile, 4)
+    said = " ".join(r.getMessage() for r in caplog.records if "feed dropped" in r.getMessage())
+    assert host_term.FILE in said and live_server["base"] in said, said
