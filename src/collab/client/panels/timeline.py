@@ -13,12 +13,16 @@ def render(ctx: Context, width: int, height: int) -> list[Line]:
     if ctx.asked is not None:
         from ..ask_record import render as answered
         return answered(ctx.asked, ctx.asked_up, width, height)
-    from ...protocol import KIND_CHAT, KIND_ACTIVITY, KIND_PRESENCE, local_clock, task_line
+    from ...protocol import (KIND_ACTIVITY, KIND_CHAT, KIND_OP, KIND_PRESENCE, KIND_PROJECT, local_clock, op_line,
+                             project_line, scrub, task_line)
     rows: list[Line] = []
     for env in visible(ctx):
         if env.kind in (KIND_CHAT, KIND_ACTIVITY, KIND_PRESENCE):
             continue
         when = local_clock(env.ts)
-        what = task_line(env.body) if env.kind == "task" else (env.text or env.kind)
+        # IN THE SAME WORDS as the transcript and `collab watch`. An operation has no text: every goal set, given on,
+        # reported or verified stood here as «op», and nothing more.
+        said = {"task": task_line, KIND_OP: op_line, KIND_PROJECT: project_line}.get(env.kind)
+        what = scrub(said(env.body)) if said is not None and isinstance(env.body, dict) else (env.text or env.kind)
         rows.append((f"{when} {env.sender or 'hub'} {what}", "text"))
     return rows[-height:] or [("nothing yet", "dim")]
