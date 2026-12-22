@@ -153,20 +153,5 @@ class Asking(Paid):
             return None
         return found if type(found) is int else None
 
-    def _clear_up(self) -> None:
-        """End what is open: of a question that died, or of this one when the hub did not answer.
-
-        A COMMAND DOES NOT WAIT, so a reservation not yet answered is withdrawn here before it is
-        sent again, and given back in case it had been recorded."""
-        current = self._record["current"]
-        if current is None:
-            return
-        if current["state"] == "reserving":
-            box = operations.Outbox(self.profile.dir)
-            if (box.get(current.get("op_id") or "") or {}).get("state") == "queued":
-                box.settle(current["op_id"], "expired", {"code": "withdrawn", "detail": "the question was not waited for"})
-        kind = "budget.settle" if current["state"] == "started" else "budget.release"
-        self._end(current.get("end") or self._op(kind, request_id=current["request_id"]))
-
 
 __all__ = ["Asking", "Explained", "WHY"]

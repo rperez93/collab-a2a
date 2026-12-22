@@ -121,7 +121,7 @@ def settings() -> Settings:
 @dataclass(frozen=True)
 class Result:
     """What a step did. `did` is one of: off, busy, idle, halted, waiting, elsewhere, no_cli, no_room,
-    spent, refused, unwritten, released, too_large, asked."""
+    spent, refused, unwritten, released, too_large, asked, handed."""
 
     did: str
     status: str = ""                                        # of the reasoner's outcome, with `asked`
@@ -292,6 +292,22 @@ class Paid:
         except operations.Backpressure:
             return                                          # «ended» stays, and the next tick queues it
         self._keep(current=None)
+
+    def _clear_up(self) -> None:
+        """End what is open: of a run that died, or of this one when the hub did not answer. For
+        whoever asks and does not come back to a reservation later (`explain`, `refine`).
+
+        IT IS NOT WAITED FOR, so a reservation not yet answered is withdrawn here before it is
+        sent again, and given back in case it had been recorded."""
+        current = self._record["current"]
+        if current is None:
+            return
+        if current["state"] == "reserving":
+            box = operations.Outbox(self.profile.dir)
+            if (box.get(current.get("op_id") or "") or {}).get("state") == "queued":
+                box.settle(current["op_id"], "expired", {"code": "withdrawn", "detail": "it was not waited for"})
+        kind = "budget.settle" if current["state"] == "started" else "budget.release"
+        self._end(current.get("end") or self._op(kind, request_id=current["request_id"]))
 
     def _sweep(self, chosen: Settings) -> None:
         """Once in this process, WITH THE LOCK: a reservation the hub holds open for us and that

@@ -208,6 +208,32 @@ template. `collab rules --default` always returns the shipped template. Workers
 read `rules_text` and additive `worker_instructions` on each turn. An existing
 main-agent prompt only sees revised rules when it reads `collab rules` again.
 
+### A first pass over a request
+
+With `orchestration_refine` set to `first-pass` – and `orchestration_reasoner` on as well – a
+short request addressed to you is refined without waking your agent. Off, the default, your
+agent is told of every request and refines it itself.
+
+One reasoning turn reads the request and may do one of two things: ask its requester **one**
+question, or settle it as an objective and its checks. Collab then commits the goal, unchanged,
+for your own agent. The model names nobody, launches nothing and changes nothing else; an answer
+that does more is thrown away. A request takes two turns at the most, the second after an
+answer. **Whatever is not settled goes to your agent**, with one line that says so.
+
+**What goes where.** The request's text, its question and answer, and the session's goal go to
+**your own provider**, the one your coding agent uses. None of it is kept: `worker.log` has
+status, codes and figures.
+
+- **Only for the requests of somebody who could have set that goal themselves** under the
+  session's policy. Anybody else's gets the question, or your agent.
+- **A model can misread a clear request**, and nothing here catches that. The requester is told
+  how it was settled; the goal does not wait for them.
+- **Short requests only**: about 1,800 bytes at the default cap, for a Claude Code participant. A longer
+  one goes to your agent whole; it is never cut. Codex has no room for it.
+- A request to the team is left alone, as is one your agent has already been told of.
+- With the budget spent, turns stopped or new work paused your agent has the request at once;
+  with the hub away or another turn running, within three minutes.
+
 ## Proactive batch pickup
 
 Proactive pickup is enabled by default. After **five continuous idle minutes**, a

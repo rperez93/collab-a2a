@@ -75,7 +75,7 @@ def test_an_objective_with_half_a_character_costs_nobody_a_turn():
 
 
 def test_a_handoff_may_be_proposed_only_where_there_is_a_task_and_somebody_for_it():
-    assert made([case()]).turn.allowed == {T.FOLLOWUP, T.HANDOFF} == set(FIELDS)
+    assert made([case()]).turn.allowed == {T.FOLLOWUP, T.HANDOFF} <= set(FIELDS)
     for less in ({"tasks": ()}, {"candidates": ()}):
         assert made([case(**less)]).turn.allowed == {T.FOLLOWUP}
 

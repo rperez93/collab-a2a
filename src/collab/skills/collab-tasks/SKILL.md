@@ -65,6 +65,8 @@ collab goal verify G_ID --result verified --note 'ran it'  # not by whoever repo
   it; the requester's own `collab goal set --intake` is refused. A settled
   brief cannot be readied again with different content – that needs a new
   revision of the request.
+- «… it is claimed for you» on such a line: a first pass (`orchestration_refine`) took the
+  request and did not settle it. `collab intake show` has its words; go on with `ask` or `ready`.
 - A request addressed to you arrives as one line – «Collab intake in_…: NAME
   asks you to handle a request. Take it with `collab intake claim …`» – and a
   question about your own request as «Collab intake in_… (revision N): NAME

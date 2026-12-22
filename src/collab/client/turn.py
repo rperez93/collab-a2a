@@ -98,7 +98,7 @@ def worth_a_turn(finding: Finding, do: str) -> bool:
     return do == HUMAN and finding.subject_kind == "goal" and not finding.about.private
 
 
-def _whole(text: str) -> str:
+def whole(text: str) -> str:
     """With a mark for each half of a character, which the hub takes in a text and nobody can send."""
     return "".join("\ufffd" if "\ud800" <= ch <= "\udfff" else ch for ch in text)
 
@@ -111,7 +111,7 @@ def _said(case: Case) -> dict[str, Any]:
     words = goal.get("objective")
     return {"goal": {"id": found.subject, "revision": goal.get("revision"), "state": goal.get("state"),
                      "stage": goal.get("stage") or "", "holder": goal.get("holder") or "",
-                     "objective": _whole(scrub(words)[:OBJECTIVE_MAX]) if isinstance(words, str) else ""},
+                     "objective": whole(scrub(words)[:OBJECTIVE_MAX]) if isinstance(words, str) else ""},
             "condition": found.condition, "evidence_revision": found.evidence_revision, "why": case.why,
             "evidence": evidence[-EVIDENCE_MAX:], "candidates": list(case.candidates[:CANDIDATES_MAX]),
             # NO REVISION OF A TASK. Its is the time it last changed, a number with a fraction,
@@ -173,7 +173,7 @@ def question(asked: str, rows: Sequence[tuple[int, str]], request_id: str, *, pr
     `rows`: (seq, its line) as `collab ask` prints them, which is what the asker may read."""
     def made(chosen: Sequence[tuple[int, str]]) -> Turn:
         return Turn(request_id, QUESTION, max((seq for seq, _ in chosen), default=0), {
-            "question": _whole(scrub(asked)[:QUESTION_MAX]), "rows": [{"seq": seq, "line": _whole(scrub(line))} for seq, line in chosen]},
+            "question": whole(scrub(asked)[:QUESTION_MAX]), "rows": [{"seq": seq, "line": whole(scrub(line))} for seq, line in chosen]},
             frozenset(), output_tokens=output_tokens)
     chosen: list[tuple[int, str]] = []
     for row in reversed(rows):

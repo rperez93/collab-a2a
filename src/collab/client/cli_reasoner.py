@@ -62,6 +62,9 @@ FIELDS = {
     "followup.sent": "subject, subject_kind, condition, evidence_revision, question (one question, at most 500 "
                      "characters), target {\"participant\": id}",
     "task.handoff": "task_id, to (a participant's id), note",
+    "intake.clarify": "intake, question_id (any), question (at most 1000 characters), known (what is known already), "
+                      "recommendation",
+    "intake.ready": "intake, objective (at most 2000 characters), acceptance (1 to 16 checks of at most 300)",
 }
 
 INSTRUCTIONS = """You are asked for one judgment about shared work. You have no tools and need none.

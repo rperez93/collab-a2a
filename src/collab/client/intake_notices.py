@@ -112,6 +112,21 @@ def addressed(row: dict[str, Any], names: dict[str, str]) -> tuple[str, str]:
             f"`collab intake show {intake_id}` then has its words.")
 
 
+def handed_over(row: dict[str, Any], me: str, local: dict[str, Any], names: dict[str, str]) -> tuple[str, str] | None:
+    """A request that the first pass claimed for this agent and did not settle (`refine`): the
+    agent has not heard of it. Nothing of its words, as in the line for a new one."""
+    revision = int(row.get("revision") or 0)
+    if local.get("handed") != revision or row.get("handler_id") != me or row.get("state") not in ("refining", "ready"):
+        return None
+    intake_id = safe_id(row.get("id"))
+    then = (f"It is settled and has no goal yet: `collab goal set --intake {intake_id} --to NAME` makes one."
+            if row["state"] == "ready" else f"Ask with `collab intake ask {intake_id} \"…\"`, or settle it with "
+            f"`collab intake ready {intake_id} --objective \"…\" --check \"…\"`.")
+    return (f"yours:{revision}", f"Collab intake {intake_id} (revision {revision}): {_name(names, row.get('requester_id'))} "
+                                 f"asks you to handle a request, and it is claimed for you. `collab intake show {intake_id}` "
+                                 f"has its words and what was answered. {then}")
+
+
 def pass_once(profile: Any, hub: Any, names: dict[str, str], *,
               deadline: float | None = None) -> list[tuple[str, str, str]]:
     """(intake_id, key, line) for everything due now. Blocking: run on a
@@ -159,6 +174,8 @@ def pass_once(profile: Any, hub: Any, names: dict[str, str], *,
         with contextlib.suppress(Exception):
             intake.remember(profile, intake_id, state=str(row.get("state") or ""),
                             revision=int(row.get("revision") or 0))
+        if (handed := handed_over(row, me, local, names)) and handed[0] not in notified:
+            out.append((intake_id, *handed))
         for key, line in due(row, me, notified, names):
             out.append((intake_id, key, line))
     return out
@@ -193,4 +210,4 @@ def mark(profile: Any, intake_id: str, key: str) -> None:
     intake.remember(profile, intake_id, notified=sorted(set(row.get("notified") or []) | {key}))
 
 
-__all__ = ["QUOTE_MAX", "addressed", "due", "mark", "note_event", "pass_once", "safe_id"]
+__all__ = ["QUOTE_MAX", "addressed", "due", "handed_over", "mark", "note_event", "pass_once", "safe_id"]
