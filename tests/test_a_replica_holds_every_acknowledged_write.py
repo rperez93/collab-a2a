@@ -464,3 +464,28 @@ def test_a_list_of_free_pages_that_makes_no_sense_ends_the_round(tmp_path):
         path.write_bytes(whole[:at] + value.to_bytes(4, "big") + whole[at + 4:])
         with pytest.raises(ReplicaError):
             replica.clear_free_pages(path)
+
+
+def test_a_copy_is_as_new_as_it_says_itself_and_not_as_an_older_record_says(tmp_path):
+    """R10H-8. Killed between the copy's rename and its record, a standby went by the older record, and took from a
+    host put back from a backup a snapshot older than the copy it held."""
+    pair = Pair(tmp_path)
+    for _ in range(5):
+        pair.say()
+    assert pair.round(pair.wire()).state.ready
+    record = pair.replica.directory / "replica.json"
+    older, backup = record.read_bytes(), sqlite3.connect(tmp_path / "backup.db")
+    for _ in range(3):
+        last = pair.say()
+    pair.store._db.backup(backup)
+    backup.close()
+    for _ in range(3):
+        last = pair.say()
+    assert pair.round(pair.wire()).state.seq == last
+    whole = pair.replica.path.read_bytes()
+    record.write_bytes(older)                               # the kill came here
+    assert pair.replica.state().seq == last
+    restored = replica.Host(tmp_path / "restored", tmp_path / "backup.db", pair.files, "s_1")
+    with pytest.raises(ReplicaError) as refusal:
+        pair.round(Wire(restored.take(pair.host_key[0], pair.standby_key[1])))
+    assert refusal.value.code == "behind" and pair.replica.path.read_bytes() == whole
