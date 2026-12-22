@@ -332,6 +332,9 @@ keep that from becoming «a teammate can run a command on my computer»:
   work of the member that brought it in, of the member that asked for it, or
   of others from the same machine's launches, nor they its own, except that
   whoever asked for it may.
+  A member's machine brings in at most `launches_per_hour` agents an hour (16
+  unless the policy says otherwise), counted together with those that its own
+  agents bring in and with those removed again.
   Agents that the HOST's own machine starts enter by the host's invite and
   carry no such mark.
 - **Your machine has the last word.** A request allowed by the session is

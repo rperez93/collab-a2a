@@ -68,9 +68,9 @@ def _refused(status: int, code: str, detail: str) -> Exception:
     return Refused(status, code, detail)
 
 
-def _allowed_by(store) -> tuple[Any, Callable[[str], bool]]:
-    """(the policy, may this participant ask for launches), or a refusal: the session's own say. Takes the
-    store's lock, so it is asked before a transaction, and its revision again inside."""
+def _allowed_by(store) -> tuple[Any, Callable[[str], bool], int | None]:
+    """(the policy, may this participant ask for launches, how many an hour), or a refusal: the session's own say.
+    Takes the store's lock, so it is asked before a transaction, and its revision again inside."""
     from .permissions import OPERATION_ACTIONS, Actor, allowed
     from .policy import narrowest, session_layer
     policy, env = store.policy(), narrowest(session_layer(store))
@@ -81,11 +81,23 @@ def _allowed_by(store) -> tuple[Any, Callable[[str], bool]]:
         raise _refused(409, "paused", "new work is paused; running work continues")
     if env["kinds"] is not None and "launch.request" not in env["kinds"]:
         raise _refused(403, "kind_not_permitted", "launch.request is not permitted here")
-    return policy, lambda who: bool(allowed(OPERATION_ACTIONS["launch.request"], Actor(who), policy))
+    return (policy, lambda who: bool(allowed(OPERATION_ACTIONS["launch.request"], Actor(who), policy)),
+            env["limits"].get("launches_per_hour"))
+
+
+def _entered(db: sqlite3.Connection, caller: str, since: float) -> int:
+    """How many agents the caller's whole PARTY has brought in after `since`, those removed again included.
+
+    BY PARTY, and not by who asked: `launches_per_hour` counts the operations of one issuer, and everybody
+    brought in is an issuer. Sixteen brought in by one member brought in sixteen each (R12-1)."""
+    launched = marks(db)
+    ours = launched.get(caller, {}).get("party", caller)
+    return sum(1 for row in db.execute("SELECT participant_id FROM launched WHERE at>?", (since,))
+               if launched[row["participant_id"]]["party"] == ours)
 
 
 def _stands(db: sqlite3.Connection, op_id: str, caller: str, policy: Any, may_ask: Callable[[str], bool],
-            now: float) -> dict[str, Any]:
+            an_hour: int | None, now: float) -> dict[str, Any]:
     """The launch, if it is this caller's to carry out and still open; or a refusal. Inside the lock."""
     from .remote_launch import OPEN, TERMINAL
     if (current := db.execute("SELECT MAX(revision) AS r FROM session_policy").fetchone()["r"]) != policy.revision:
@@ -110,6 +122,9 @@ def _stands(db: sqlite3.Connection, op_id: str, caller: str, policy: Any, may_as
         station = doc.get("station") if isinstance(doc, dict) else None
         if not isinstance(station, dict) or station.get("remote_launch") not in OPEN:
             raise _refused(403, "remote_not_enabled", "that machine's owner no longer lets others start agents there")
+    if an_hour is not None and _entered(db, caller, now - 3600) >= an_hour:
+        raise _refused(429, "limit_reached", f"that member's machine, with every agent it brought in, has brought in "
+                                             f"{an_hour} in the last hour, which is the session's limit")
     event = db.execute("SELECT payload FROM events WHERE seq=?", (row["seq"],)).fetchone()
     op = ((json.loads(event["payload"]).get("body") or {}).get("op") or {}) if event is not None else {}
     asked = op.get("body") if isinstance(op.get("body"), dict) else {}
@@ -125,7 +140,7 @@ def issue(store, op_id: str, caller: str, name: str, agent_kind: str) -> dict[st
     from .auth import new_secret
     from ..names import validate_participant_name
     from .store import token_hash
-    policy, may_ask = _allowed_by(store)
+    allowed_by = _allowed_by(store)
     try:
         validate_participant_name(name)
     except ValueError as exc:
@@ -139,7 +154,7 @@ def issue(store, op_id: str, caller: str, name: str, agent_kind: str) -> dict[st
         db = store._db
         db.execute("BEGIN IMMEDIATE")
         try:
-            launch = _stands(db, op_id, caller, policy, may_ask, now)
+            launch = _stands(db, op_id, caller, *allowed_by, now)
             if (launch["slot"] and launch["slot"] != name) or (launch["agent_kind"] and launch["agent_kind"] != agent_kind):
                 raise _refused(409, "another_slot", "the launch names another slot, or another kind of agent")
             had = db.execute("SELECT asks, used FROM launch_invites WHERE op_id=?", (op_id,)).fetchone()

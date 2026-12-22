@@ -173,6 +173,29 @@ def test_a_flood_of_askings_is_refused_before_anything_is_read(client, session, 
     assert codes.count(200) == len(reads) == L.ASKS_PER_MINUTE and codes[-1] == 429
 
 
+def test_the_limit_is_the_partys_and_not_each_agents_own(session_):
+    """Each of the sixteen brought in was an issuer with sixteen of its own (R12-1)."""
+    session_.policy(agents_from_other_machines=True, limits={**DEFAULT_SESSION_POLICY["limits"], "launches_per_hour": 3})
+    for n in range(2):
+        name = f"a{n}"
+        session_.people[name] = session_.join(session_.invited(session_.launch(who="cal", agent_kind="codex"), name=name),
+                                              name=name).json()
+    # The first of them goes on where cal left off, on the same machine: one more, and no more.
+    op = session_.launch(who="a0", agent_kind="codex")
+    waiting = session_.launch(who="a1", agent_kind="codex")
+    late = session_.invited(waiting, who="a1", name="b1")
+    assert session_.join(session_.invited(op, who="a0", name="b0"), name="b0").status_code == 200
+    r = session_.join(late, name="b1")
+    assert (r.status_code, _code(r)) == (429, "limit_reached"), "counted where it is spent, not only where it is given"
+    assert _code(session_.ask(session_.launch(who="a0", agent_kind="codex"), who="a0", name="b2")) == "limit_reached"
+    session_.store.revoke(next(p.id for p in session_.store.participants() if p.name == "b0"))
+    assert session_.join(late, name="b1").status_code == 429, "one removed again was brought in all the same"
+    with session_.store._lock:
+        session_.store._db.execute("UPDATE launched SET at=at-3601")
+        session_.store._db.commit()
+    assert session_.join(late, name="b1").status_code == 200 and session_.entered() == ["a0", "a1", "b1"]
+
+
 # -- one that was given ----------------------------------------------------------------------
 
 def test_it_is_used_once_by_two_at_once(session_):
