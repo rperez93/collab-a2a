@@ -36,7 +36,7 @@ from typing import Any, Callable, Iterable, Mapping, Sequence
 
 from ..protocol import scrub
 from .followup import HUMAN, Person
-from .reasoner import Outcome, Turn
+from .reasoner import QUESTION, Outcome, Turn
 from .review_loop import MAX_FINDINGS, Finding
 
 #: What each CLI's own prompt is taken to be. ONE PAID TURN EACH, 2026-12-22, with 2,026
@@ -46,6 +46,7 @@ from .review_loop import MAX_FINDINGS, Finding
 CLI_TOKENS = {"claude": 4_500, "codex": 9_500}
 
 OBJECTIVE_MAX = 500
+QUESTION_MAX = 300
 EVIDENCE_MAX, CANDIDATES_MAX, TASKS_MAX = 4, 4, 4
 
 FOLLOWUP, HANDOFF = "followup.sent", "task.handoff"
@@ -164,6 +165,24 @@ def _promises(goal: Mapping[str, Any]) -> set[tuple[Any, ...]]:
     return {(str(p.get("evidence_kind")), str(p.get("due_at")), p.get("kept") is True) for p in found if isinstance(p, Mapping)}
 
 
+def question(asked: str, rows: Sequence[tuple[int, str]], request_id: str, *, prompt: Callable[[Turn], str],
+             input_tokens: int, output_tokens: int, own_tokens: int) -> tuple[Turn | None, tuple[int, ...]]:
+    """The turn for a person's question about the record, and the seqs of the rows it holds: the
+    newest that fit, in their order. (None, ()) where not one does.
+
+    `rows`: (seq, its line) as `collab ask` prints them, which is what the asker may read."""
+    def made(chosen: Sequence[tuple[int, str]]) -> Turn:
+        return Turn(request_id, QUESTION, max((seq for seq, _ in chosen), default=0), {
+            "question": _whole(scrub(asked)[:QUESTION_MAX]), "rows": [{"seq": seq, "line": _whole(scrub(line))} for seq, line in chosen]},
+            frozenset(), output_tokens=output_tokens)
+    chosen: list[tuple[int, str]] = []
+    for row in reversed(rows):
+        if preflight(prompt(made([row, *chosen])), input_tokens, own_tokens) < 0:
+            break
+        chosen.insert(0, row)
+    return (made(chosen), tuple(seq for seq, _ in chosen)) if chosen else (None, ())
+
+
 def over_cap(outcome: Outcome, input_tokens: int) -> bool:
     """The provider counted more input than the turn may have: `CLI_TOKENS` is too low."""
     used = outcome.usage.get("input") if isinstance(outcome.usage, Mapping) else None
@@ -275,4 +294,4 @@ class Queue:
 
 
 __all__ = ["BLOCKERS", "Batch", "CLI_TOKENS", "CODES", "Case", "FOLLOWUP", "HANDOFF", "Queue", "State", "batch",
-           "over_cap", "preflight", "revalidate", "room", "worth_a_turn"]
+           "over_cap", "preflight", "question", "revalidate", "room", "worth_a_turn"]

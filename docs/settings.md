@@ -180,6 +180,29 @@ objective under the cap of 8,000, and 9,500 for codex, which leaves none. `colla
 says so, and then nothing is asked, reserved or spent. A turn that takes more than its cap
 all the same stops every later one until you have seen it.
 
+### Asking the record, in sentences
+
+`collab ask --explain "why did the plan change?"` needs the same setting, costs one reasoning
+turn, and prints a model's two or three sentences above the rows they rest on. Plain `collab
+ask` never calls a model.
+
+**What goes where.** The question and the rows go to **your own provider**, the one your coding
+agent uses. **Rows from a private room that you are in go there too.** They are the rows `collab
+ask` shows you, and nothing else: no chat, nothing you could not read. The answer goes to your
+screen. Nothing of it goes to the session, to a log or to a cache, and **the question is not
+kept**; `worker.log` has the turn's status and figures.
+
+- **For a person at their own terminal.** Run by a coding agent it says so and prints the rows.
+- **Each row it cites is one it was given**, or the answer is thrown away. It is still a model's
+  reading: the rows are the record.
+- **At most half of the hour's turns** go to questions, so that stalled goals keep some. This is
+  a courtesy of this client, counted on this machine; the session's own limit does not tell a
+  question from any other turn.
+- **One turn at a time on the machine.** While another runs, or where the model cannot be asked –
+  the setting off, no room for your CLI, turns stopped, the budget spent, the hub away – one line
+  says why and the rows are printed all the same.
+- Only the newest rows that fit are sent, and it says how many.
+
 `rules_text` replaces the locally printed briefing; empty selects the shipped
 template. `collab rules --default` always returns the shipped template. Workers
 read `rules_text` and additive `worker_instructions` on each turn. An existing

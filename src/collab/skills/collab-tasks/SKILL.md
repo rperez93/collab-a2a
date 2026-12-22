@@ -89,7 +89,7 @@ collab goal verify G_ID --result verified --note 'ran it'  # not by whoever repo
 - To learn why a goal changed, what is blocked or who holds what, run
   `collab ask "<question>"` before asking a person. It reads the session's
   record only, calls no model, and changes nothing – not even what you have
-  read.
+  read. (`--explain` is for a person at their own terminal: read the rows.)
 - To ask a peer what it is doing, look at the roster first: `collab who` has
   what it last said. When that is missing or old, use the fixed form,
   `collab inquire status --to NAME` (or `presence`, `held`, `quota`; `--room

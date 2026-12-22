@@ -1,10 +1,11 @@
 """`collab ask`: answer a question about the session from its timeline rows alone.
 
-    collab ask "why did the plan change?" [--goal ID] [--since-last] [--json]
+    collab ask "why did the plan change?" [--goal ID] [--since-last] [--json] [--explain]
 
-READ-ONLY AND ROWS-ONLY (M5.2, the read path). There is no model here: the
-plan's reasoner (R3.6, R3.7) does not exist yet, so this does not phrase an
-answer, it SELECTS one. It picks an intent from the question's words and says
+READ-ONLY AND ROWS-ONLY (M5.2, the read path). There is no model here: this does
+not phrase an answer, it SELECTS one. `--explain` puts the rows it selected to a
+model, for a person at their own terminal who asks for it (`client/explain.py`);
+the rows are printed all the same. It picks an intent from the question's words and says
 which on its first line («reading this as: what is blocked»); when no rule
 matches it says so and shows the rows that mention the question's words,
 rather than answering something adjacent. What it cannot know it says it
@@ -74,6 +75,10 @@ def add_parser(sub: Any, add_session_flag: Any, func: Any) -> None:
     ask.add_argument("--goal", metavar="ID", help="only this goal's record")
     ask.add_argument("--since-last", action="store_true",
                      help="only what happened since you last asked with --since-last")
+    ask.add_argument("--explain", action="store_true",
+                     help="for a person at their own terminal: also have this participant's own CLI answer in a few"
+                          " sentences from those rows; it costs a reasoning turn, and is off unless"
+                          " orchestration_reasoner is on")
     ask.add_argument("--json", action="store_true", help="print the rows used and the coverage")
     add_session_flag(ask)
     ask.set_defaults(func=func)
@@ -250,6 +255,23 @@ def answer(question: str, read: dict[str, Any], goal: str | None = None) -> dict
             "full": read["full"], "stopped_at": read["stopped_at"]}
 
 
+def a_person() -> bool:
+    """Is this typed by a person at a terminal, and not run by a coding agent?
+
+    An agent reads the rows itself, and one in a loop would spend the hour's turns."""
+    from . import owner
+    from .launch_cli import stdio_is_a_terminal
+    return all(stdio_is_a_terminal()) and owner.current() is None
+
+
+def explain(question: str, found: dict[str, Any], profile: Any) -> Any:
+    """The rows of an answer, in a model's sentences, or why not (`client/explain.py`)."""
+    from .cli import _client
+    from .client.explain import Asking
+    rows = [(row["seq"], said) for row, said in zip(found["rows"], found["lines"]) if type(row.get("seq")) is int]
+    return Asking(profile, hub=lambda: _client(profile)).ask(question, rows)
+
+
 def run(args: Any, profile: Any) -> int:
     from .cli import _client, dim, fail
     from .client.hub_client import HubError, OpRefused
@@ -270,17 +292,35 @@ def run(args: Any, profile: Any) -> int:
     found = answer(question, read, args.goal)
     if args.since_last:
         mark_visit(profile, read["stopped_at"] or read["complete_to_seq"])
+    explained, why_not = None, ""
+    if getattr(args, "explain", False):
+        if a_person():
+            explained = explain(question, found, profile)
+            why_not = explained.reason()
+        else:
+            why_not = "--explain is for a person at their own terminal; read the rows"
     if args.json:
         print(json.dumps({k: found[k] for k in ("intent", "rows", "left_out", "complete_to_seq",
                                                  "full", "stopped_at")}
                          | {"names": read["names"], "since": after if args.since_last else None,
-                            "counts": counts, "not_understood": read["not_understood"]}))
+                            "counts": counts, "not_understood": read["not_understood"]}
+                         | ({"explained": {"text": explained.text, "cites": list(explained.cites)} if explained and explained.text
+                             else None, "not_explained": why_not} if getattr(args, "explain", False) else {})))
         return 0
     print(f"{scrub(question)[:200]}   (record complete to seq {found['complete_to_seq']})")
     print(dim(found["head"]))
     if counts is not None:
         print(dim("since you last asked: " + (", ".join(f"{n} {scrub(label)}" for label, n in counts.items())
                                               or "nothing new")))
+    if explained is not None and explained.text:
+        # A MODEL'S WORDS, cleaned like any peer's, and said to be that; the rows stay under them.
+        print("  " + " ".join(scrub(explained.text).split()))
+        print(dim(f"  in the words of a model, from the row{'s' if len(explained.cites) > 1 else ''} at seq "
+                  f"{', '.join(map(str, explained.cites))}"
+                  + (f"; it was given the newest {len(explained.sent)} of these {len(found['rows'])}"
+                     if len(explained.sent) < len(found["rows"]) else "") + ":"))
+    elif why_not:
+        print(dim(f"  {scrub(why_not)}"))
     for said in found["lines"] or ["nothing in the record answers that"]:
         print(f"  {said}")
     if found["left_out"]:

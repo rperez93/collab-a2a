@@ -158,9 +158,9 @@ def _print(found: dict[str, Any], c: Any) -> None:
     print("last turns:" if found["turns"] else c.dim("no turn is on record"))
     for turn in found["turns"]:
         what = turn.get("status") or turn.get("code") or turn.get("did", "")
-        figures = "" if turn.get("did") != "asked" else f"  {turn.get('input', 'unknown')} in, {turn.get('output', 'unknown')} out"
+        figures = "" if turn.get("did") not in ("asked", "question") else f"  {turn.get('input', 'unknown')} in, {turn.get('output', 'unknown')} out"
         did = "; ".join(f"{a['kind']}: {a['code']}" for a in turn["actions"])
-        print(f"  {turn.get('ts', '')}  {what}{figures}" + (f"  ·  {did}" if did else ""))
+        print(f"  {turn.get('ts', '')}  {'a question: ' if turn.get('did') == 'question' else ''}{what}{figures}" + (f"  ·  {did}" if did else ""))
 
 
 def _resume(profile: Any, as_json: bool, c: Any) -> int:

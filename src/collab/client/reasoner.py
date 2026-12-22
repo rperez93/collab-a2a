@@ -84,8 +84,11 @@ REASONS: dict[str, str] = {
     "debate.stall": "R3.5 debate: the summary of a stalled discussion",
     "intake.refine": "R3.13 the orchestrator refining a free-text request",
     "goal.decompose": "R3.12 decomposing a goal into assignments",
-    "question.answer": "R3.9 the responder: an answer that needs judgment",
+    "question.answer": "M5.2 `collab ask --explain`: a person's question, answered from rows of the record",
 }
+
+#: The one reason whose turn is answered in words, with the rows they rest on.
+QUESTION = "question.answer"
 
 #: Outcome statuses.
 OK, MALFORMED, OVERSIZED, SILENT, LATE, REFUSED, AUTH, UNAVAILABLE = (
@@ -147,6 +150,9 @@ class Outcome:
     #: start, or the turn was past the line cap. Such a turn is released from
     #: the budget (`budget.release`), not settled as unknown and charged.
     sent: bool = True
+    #: To a question about the record: {"text", "cites"}. Words of a model, to be cleaned
+    #: before they are shown; whoever sent the rows checks that each cited one was among them.
+    answer: dict[str, Any] | None = None
 
     @property
     def ok(self) -> bool:
@@ -256,7 +262,12 @@ def _classify(message: dict[str, Any], turn: Turn) -> Outcome | None:
     if outside:
         # THE WHOLE TURN: partial acceptance is how one is smuggled through.
         return Outcome(MALFORMED, detail=f"actions outside what was allowed: {', '.join(outside)}")
-    return Outcome(OK, actions=actions, reason=message.get("reason", ""))
+    said = message.get("answer")
+    if (turn.reason == QUESTION) != (said is not None):
+        return Outcome(MALFORMED, detail="an answer goes with a question, and with nothing else")
+    if said is not None and not said["cites"]:
+        return Outcome(MALFORMED, detail="an answer that cites no row")
+    return Outcome(OK, actions=actions, reason=message.get("reason", ""), answer=said)
 
 
 def read_turn(proc: subprocess.Popen, turn: Turn, *, usage: Any = "unknown") -> Outcome:
@@ -321,7 +332,7 @@ def read_turn(proc: subprocess.Popen, turn: Turn, *, usage: Any = "unknown") -> 
     cpu = time.process_time() - cpu_self
     return Outcome(result.status, result.actions, result.reason,
                    usage if result.status == OK else "unknown", round(wall, 4), round(cpu, 4),
-                   seen, progress, result.detail, result.sent)
+                   seen, progress, result.detail, result.sent, result.answer)
 
 
 # --- the simulator ----------------------------------------------------------------
@@ -351,6 +362,8 @@ if kind == "answer":
     message = {"v": 1, "type": "result", "request_id": rid, "actions": step.get("actions", [])}
     if step.get("reason"):
         message["reason"] = step["reason"]
+    if step.get("answer"):
+        message["answer"] = step["answer"]
     say(message)
 elif kind == "raw":
     out.write(step["raw"].replace("{rid}", rid).encode()); out.flush()

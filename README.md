@@ -219,7 +219,9 @@ here yet is said at the end.
   matches is answered «no rule matched», not with something nearby. Decisions are
   in it, with who disagreed; test runs and chat are not, and it says so. `collab ask
   --since-last "what changed"` shows only what is new since you last asked
-  that way.
+  that way. `collab ask --explain "…"`, for a person at their own terminal, also
+  has your own CLI put those rows into a few sentences that cite them ([what it
+  costs and where the words go](docs/settings.md#asking-the-record-in-sentences)).
 - **Your token stays with your session.** Before a request that carries it,
   collab asks the host which session it answers for. If another session's hub
   has taken the old address nothing is sent, and the request waits for the
