@@ -777,7 +777,7 @@ THERE IS NO COORDINATOR, and that is the design.
 Every daemon sees the same feed, keeps its own copy of the proposal and the
 votes, applies `new_consensus` — `all` of the other participants that were
 connected when it saw the proposal, or `majority` of them — and acts on its own
-agent when that is met.
+agent when that is met, and never without that agent's own agreement.
 One decline ends it under `all`.
 Nothing collects the answers and announces a verdict, because anything that did
 would be the one thing whose failure stops the room.
