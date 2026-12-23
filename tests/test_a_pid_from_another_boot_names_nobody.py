@@ -546,3 +546,24 @@ def test_text_that_cannot_be_read_is_the_same_boot_only_word_for_word(monkeypatc
     monkeypatch.setattr(exclusive, "_boot", "{ sec = soon } some day")
     assert not exclusive.from_another_boot("{ sec = soon } some day") and exclusive.from_another_boot("{ sec = soon } another day")
     assert exclusive.from_another_boot(MACOS)
+
+
+@pytest.mark.parametrize("here, then, runs", [
+    ("btime:1788794192", "btime:1788794193", True), ("btime:1788794192", "btime:1788794102", True), (MACOS, _mac(1788794193), True),
+    ("btime:1788794192", "btime:1788790592", False), ("uuid-1", "uuid-2", False), ("uuid-1", "uuid-1", True)])
+def test_a_clock_that_was_corrected_makes_nobody_dead(tmp_path, monkeypatch, here, then, runs):
+    """`Stamp.alive` compared the boot letter by letter where `from_another_boot` allows for a corrected clock: one second,
+    and a hub that ran was dead, and so was the agent a listener follows, which then stopped after its grace."""
+    from collab import owner
+    from collab.server.session import HubConfig
+    mine = exclusive.Stamp(os.getpid(), exclusive.started_at(os.getpid()), then)
+    monkeypatch.setattr(exclusive, "_boot", here)
+    assert mine.alive() is runs
+    hub = HubConfig.__new__(HubConfig)
+    hub.pid, hub.pid_stamp = mine.pid, mine.encode()
+    assert hub.hub_stamp().alive() is runs
+    now = [0.0]
+    follower = owner.Follower(mine, grace=120, now=lambda: now[0])
+    follower.look()
+    now[0] = 121.0
+    assert follower.look() == ("following" if runs else "gone")

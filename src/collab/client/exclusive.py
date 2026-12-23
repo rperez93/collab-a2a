@@ -742,8 +742,7 @@ class Stamp:
         """
         if self.pid <= 0:
             return False
-        here = boot_id()
-        if self.boot and here and self.boot != here:
+        if from_another_boot(self.boot):
             # Written before the machine restarted. Nothing that number names
             # now has anything to do with what it named then, so this is dead
             # by definition and — the point of the whole exercise — must never
