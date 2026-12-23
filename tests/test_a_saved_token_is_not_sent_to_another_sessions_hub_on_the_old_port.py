@@ -158,6 +158,8 @@ def test_a_join_at_the_old_port_leaves_the_saved_token_here_and_goes_on_as_a_new
     saved = [json.loads(p.read_text()) for p in moved["cal"].home.rglob("sessions/*/profile.json")]
     assert {p["session_id"] for p in saved} == {moved["session"], olgas["session_id"]}
     assert next(p for p in saved if p["session_id"] == moved["session"])["token"] == token
+    said = " ".join((said.stdout + said.stderr).split())
+    assert f"This address was {moved['session']}'s when you joined there" in said and f"collab resume {moved['session']}" in said, said[:1500]
 
 
 def test_a_listener_whose_hub_has_gone_sends_its_token_to_nobody_else(tmp_path):

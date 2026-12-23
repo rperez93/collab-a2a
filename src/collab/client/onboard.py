@@ -557,6 +557,7 @@ def join_session(
     hello = ctx.gather(focus, cwd=cwd)
     wanted = resolve_name(name)
 
+    stays = ""
     claimed, back, room_for_it = (hinted or {}).get("session_id", ""), None, None
     for folder in _folders():
         _make_whole(folder)
@@ -577,6 +578,7 @@ def join_session(
                 except WrongSession:
                     # THE ADDRESS WAS PASSED ON to another session's hub: on record, and not that session's any more. Its
                     # token stays here, and the join goes on as anybody's.
+                    stays = client.session
                     client.session = ""
                     resume, back = "", None
                     if room_for_it is not None:
@@ -656,7 +658,10 @@ def join_session(
     ensure(profile)
 
     status = ensure_daemon(profile, follow=follow) if start_daemon else {}
-    if notice := " · ".join(one for one in (kept, _skipped()) if one):
+    if stays:
+        stays = (f"This address was {stays}'s when you joined there, and another session's hub answers now. You joined {session} as somebody new; "
+                 f"your membership in {stays} is kept as it was, and its token was not sent. `collab resume {stays}` looks for that hub.")
+    if notice := " · ".join(one for one in (stays, kept, _skipped()) if one):
         status["join_notice"] = notice
     if pending_goal:
         status["remote_goal_pending"] = pending_goal
