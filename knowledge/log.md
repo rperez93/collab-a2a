@@ -1,5 +1,8 @@
 # Bundle Update Log
 
+## 2026-12-22 (2.4.2 and 2.4.3: the room's fresh start, and typing into Claude Code)
+* **Update (later than the pin)**: Recorded in [usage figures](collaboration/usage-figures.md) that an agent is started fresh only on its own word (2.4.2), and that into Claude Code the daemon types only where the prompt stands empty and never a `/clear` on its own – not at `new_at` and not for the room's agreement; the agent is told and runs `collab new` itself (2.4.3). Not re-read against the tree: every other statement of the bundle.
+
 ## 2026-12-10 (2.4.0: Antigravity CLI / agy support)
 * **Update (later than the pin)**: Recorded in [usage figures](collaboration/usage-figures.md) first-class support for Google Antigravity CLI (`agy`): host detection (`ANTIGRAVITY_AGENT=1`, `ANTIGRAVITY_CONVERSATION_ID`), process ownership (`agy`), session namespace keying, `~/.gemini/antigravity-cli/settings.json` status line install/uninstall/refresh, native `--provider antigravity` telemetry and `agy usage --json` quota probe, wake recipe (`--agent agy`), tmux compaction (`/compact`, `/clear`), and an isolated `agy` conversation worker (`worker_agy_model`). The pin and verification stamps are unchanged.
 
