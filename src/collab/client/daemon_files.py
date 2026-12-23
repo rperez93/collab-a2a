@@ -433,7 +433,8 @@ def is_running(profile: SessionProfile) -> int | None:
     locked = exclusive.taken(profile.dir)
     if locked is not None:
         return pid if locked else None
-    return pid if _alive(pid) and exclusive.same_process(began, pid) else None
+    # AND THERE STILL: one reaped before its start time is read has none to compare, and passes as the same.
+    return pid if (_alive(pid) and exclusive.same_process(began, pid) and lockfile.process_alive(pid)) else None
 
 
 def _alive(pid: int) -> bool:
@@ -445,7 +446,11 @@ def _alive(pid: int) -> bool:
     # A zombie keeps its /proc entry and still answers `kill(pid, 0)`, so a
     # daemon that had already exited went on counting as a live one until
     # whoever started it got round to reaping it.
-    return not exclusive.is_zombie(pid)
+    if exclusive.is_zombie(pid):
+        return False
+    # ONCE MORE, LAST: reaped between the two questions it has no /proc entry, and «not a zombie» was then taken for
+    # alive. Existence stays first as well: it is the cheap question, and a machine without /proc asks the other of `ps`.
+    return lockfile.process_alive(pid)
 
 
 def watchers_dir(profile: SessionProfile) -> Path:
