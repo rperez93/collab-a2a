@@ -103,10 +103,10 @@ def test_an_expired_or_spent_link_is_left_as_it_is(hosted, monkeypatch):
 
 
 def _crash_after_the_database(monkeypatch, cfg):
-    def dies(self):
+    def dies(*args, **kwargs):
         raise OSError("killed between the database and hub.json")
     with monkeypatch.context() as patched:
-        patched.setattr(HubConfig, "save", dies)
+        patched.setattr(session_mod, "update_fields", dies)
         with pytest.raises(OSError):
             rotate_invite(cfg)
 

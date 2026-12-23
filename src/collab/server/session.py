@@ -504,7 +504,9 @@ def resume_session(cfg: HubConfig, port: int, bind: str = "127.0.0.1",
         # so its invite – which its file could not record – stays as it is.
         cfg.save()
         return cfg
-    return rotate_invite(cfg)
+    rotate_invite(cfg)
+    save_keeping_invite(cfg)                    # the port and the rest: no hub of this session runs, or it is not resumed
+    return cfg
 
 
 def rotate_invite(cfg: HubConfig) -> HubConfig:
@@ -575,7 +577,12 @@ def rotate_invite(cfg: HubConfig) -> HubConfig:
         # re-reads, and a second rotation must find this invite there, not the
         # one it replaced, or it would take the database's word for a link
         # `hub.json` has not caught up with.
-        cfg.save()
+        # THE INVITE ALONE, over what the file says now. This object was loaded
+        # before, and saved whole it put back what a hub had written in between:
+        # that it serves, once and for as long as it runs. Its host could then not
+        # resume the session any more (review R27c-3). That write takes no lock.
+        if not update_fields(cfg.dir, invite=cfg.invite):
+            cfg.save()
     return cfg
 
 

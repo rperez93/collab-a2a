@@ -172,8 +172,15 @@ def save_at_start(cfg: HubConfig) -> None:
 def say_it_listens(folder: Path) -> None:
     """This process, in the record, as the hub that serves (`session.hub_listens`)."""
     from .client import exclusive
+    from .server.session import invite_lock
     mine = exclusive.stamp_for().encode()
-    update_fields(folder, pid=os.getpid(), pid_stamp=mine, ready_pid=os.getpid(), ready_stamp=mine)
+    # UNDER THE LOCK A ROTATION WRITES IN: each reads the file, changes its own and writes the whole, and between the two
+    # the other's was lost, once in 24 starts with a link rotated without a pause.
+    held = contextlib.ExitStack()
+    with contextlib.suppress(InviteBusy):
+        held.enter_context(invite_lock(folder))
+    with held:
+        update_fields(folder, pid=os.getpid(), pid_stamp=mine, ready_pid=os.getpid(), ready_stamp=mine)
 
 
 class RegistryHeartbeat:
@@ -196,11 +203,17 @@ class RegistryHeartbeat:
         #: holding an ngrok tunnel open for a room whose host has gone.
         self.following = ownership.Follower(ownership.from_env())
         self._said_missing = False
+        #: Set when the hub has said that it serves (`main`): the beat begins before.
+        self.serves = False
 
     def beat(self) -> None:
         # Re-read: the invite changes on resume, and the public URL changes
         # whenever the tunnel comes back on a new address.
         latest = HubConfig.load(self.cfg.session_id, self.cfg.home) or self.cfg
+        # AND THAT IT SERVES, once it does: a whole save by another process may have put
+        # an older word back. `say_it_listens` has set `serves` by then, and not before.
+        if self.serves and not hub_listens(latest):
+            say_it_listens(self.cfg.dir)
         try:
             peers.announce(
                 session_id=latest.session_id, name=latest.host_name, role="host",
@@ -507,6 +520,7 @@ def main() -> int:
         host` waits for this, not for a connection — the socket listens from
         `claim_port`, long before anything answers on it (review H7)."""
         say_it_listens(cfg.dir)
+        registry.serves = True
 
     def handed_over() -> None:
         global _STOP_WHY
