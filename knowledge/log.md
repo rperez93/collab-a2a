@@ -1,5 +1,8 @@
 # Bundle Update Log
 
+## 2026-12-23 (2.4.3 and 2.4.4: where a token is sent)
+* **Update (later than the pin)**: Recorded in [the security model](operating/security-model.md) that `collab host` sends the host's token only to the hub it has started (2.4.3), and that a saved token goes out on a connection only after that connection has said whose hub it is (2.4.4), with what that question cannot tell apart. Not re-read against the tree: every other statement of the bundle.
+
 ## 2026-12-22 (2.4.2 and 2.4.3: the room's fresh start, and typing into Claude Code)
 * **Update (later than the pin)**: Recorded in [usage figures](collaboration/usage-figures.md) that an agent is started fresh only on its own word (2.4.2), and that into Claude Code the daemon types only where the prompt stands empty and never a `/clear` on its own – not at `new_at` and not for the room's agreement; the agent is told and runs `collab new` itself (2.4.3). Not re-read against the tree: every other statement of the bundle.
 
