@@ -788,7 +788,7 @@ def _join(url: str, name: str | None, focus: str, room: str, start_daemon: bool,
     status = ensure_daemon(profile, follow=follow) if start_daemon else {}
     if stays:
         stays = (f"This address was {stays}'s when you joined there, and another session's hub answers now. You joined {session} as somebody new; "
-                 f"your membership in {stays} is kept as it was, and its token was not sent. `collab resume {stays}` looks for that hub.")
+                 f"your membership in {stays} is kept as it was, and its token was not sent. `collab daemon stop` and then `collab resume {stays}` looks for that hub.")
     if notice := " · ".join(one for one in (stays, kept, _skipped()) if one):
         status["join_notice"] = notice
     if pending_goal:
