@@ -1,0 +1,66 @@
+"""A hub is started again at its address, a guest's listener is still trying to reach it, and the guest joins once more:
+the join gives a new token, and the listener went on with the old one. Refused from then on, it kept the new one from
+coming up («the daemon did not report live yet»), and the guest heard nothing until it stopped it by hand."""
+from __future__ import annotations
+
+import json
+import os
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+from test_a_saved_token_is_not_sent_to_another_sessions_hub_on_the_old_port import Person
+
+
+def _pid(person):
+    return int((next(person.home.rglob("sessions/*/profile.json")).parent / "daemon.pid").read_text().split()[0])
+
+
+@pytest.mark.parametrize("ours", [True, False], ids=["its own listener", "a process it cannot prove"])
+def test_the_listener_that_is_heard_is_the_new_ones(tmp_path, ours):
+    alice, cal = Person(tmp_path, "alice"), Person(tmp_path, "cal")
+    held, somebody = 0, subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
+    try:
+        assert alice("host", "--no-daemon", "--no-update-check", "--no-tunnel", "--keep", "--name", "alice").returncode == 0
+        first = alice.record("hub.json")
+        link = f"http://127.0.0.1:{first['port']}/#{first['invite']}"
+        assert cal("join", link, "--name", "cal", "--no-update-check").returncode == 0
+        held, token = _pid(cal), cal.record("profile.json")["token"]
+        assert str(tmp_path) in Path(f"/proc/{held}/environ").read_text(errors="replace")
+        os.kill(held, signal.SIGSTOP)                   # as one that waits for its next try
+        os.kill(first["pid"], signal.SIGKILL)
+        time.sleep(1)
+        assert alice("host", "--resume", first["session_id"], "--port", str(first["port"]), "--no-daemon", "--no-update-check", "--no-tunnel",
+                     "--keep").returncode == 0
+        again = alice.record("hub.json")
+        assert again["port"] == first["port"], "another port: this tries nothing"
+        folder = next(cal.home.rglob("sessions/*/profile.json")).parent
+        if not ours:
+            # It has ended without a word, and its number in a bare file is somebody else's by now.
+            os.kill(held, signal.SIGKILL)
+            time.sleep(0.5)
+            (folder / "daemon.lock").unlink(missing_ok=True)
+            (folder / "daemon.pid").write_text(f"{somebody.pid}\n")
+        done = cal("join", f"http://127.0.0.1:{again['port']}/#{again['invite']}", "--name", "cal", "--no-update-check")
+        said = done.stdout + done.stderr
+        assert done.returncode == 0 and cal.record("profile.json")["token"] != token, said[-1500:]
+        if not ours:
+            assert somebody.poll() is None, "a process that nobody had identified was ended"
+            return
+        assert "did not report live" not in said, said[-1500:]
+        assert _pid(cal) != held and json.loads((folder / "status.json").read_text())["state"] == "live"
+    finally:
+        if held and ours:
+            try:
+                os.kill(held, signal.SIGKILL)
+            except OSError:
+                pass
+        if ours:                                        # else it would end whatever has the number in that file
+            cal("daemon", "stop")
+        somebody.kill()
+        somebody.wait()
+        alice("kill")
