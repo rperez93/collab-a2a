@@ -437,6 +437,23 @@ def _limit(db: sqlite3.Connection, name: str) -> int:
 CHOICE_WAIT = 120.0
 
 
+#: What a holder's agent says of its work, which no machine's receipt takes back.
+AT_WORK = ("started", "working", "blocked")
+
+
+def _overtaken(db: sqlite3.Connection, goal_id: str, revision: int, generation: int, said: str, receipt: str) -> bool:
+    """Is this receipt (`goal.ack`) older than what is known of the goal by now?
+
+    THE TWO COME BY DIFFERENT WAYS. The listener's receipts wait in the outbox when the hub does not answer, and the
+    agent's own report is sent by its command at once: so «stored» arrived after «blocked», and the goal was one that
+    nobody had begun, blocked for nobody, and free for a daemon's choice to be overruled. Of THIS revision and THIS holder:
+    a goal changed or given on is stored and submitted anew. And «submitted» does count after «stopped» or «uncertain»,
+    which is what a goal typed a second time says."""
+    if db.execute("SELECT 1 FROM goal_begun WHERE goal_id=? AND revision=? AND generation=?", (goal_id, revision, generation)).fetchone() is None:
+        return False
+    return receipt == "stored" or said in AT_WORK
+
+
 def unheld(db: sqlite3.Connection, goal_id: str) -> dict[str, Any] | None:
     """Why nobody holds a goal that somebody held, and since when; None while it is held, or never was.
 
@@ -1114,11 +1131,13 @@ def apply(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float
             db.execute("INSERT INTO goal_reports (goal_id, revision, reporter_id, evidence, at)"
                        " VALUES (?,?,?,?,?)", (goal_id, current, issuer_id, evidence, now))
             return {"goal_id": goal_id, "revision": current, "result": "reported"}
-        db.execute("UPDATE goals SET stage=?, updated_at=? WHERE goal_id=?",
-                   (body["stage"], now, goal_id))
+        generation = int(held["generation"]) if held is not None else 0
+        if kind == "goal.progress" or not _overtaken(db, goal_id, current, generation, row["stage"], body["stage"]):
+            db.execute("UPDATE goals SET stage=?, updated_at=? WHERE goal_id=?",
+                       (body["stage"], now, goal_id))
         if body["stage"] in STARTED:
             db.execute("INSERT OR IGNORE INTO goal_begun (goal_id, revision, generation, at) VALUES (?,?,?,?)",
-                       (goal_id, current, int(held["generation"]) if held is not None else 0, now))
+                       (goal_id, current, generation, now))
         from .report_budget import spend
         subject = f"goal:{goal_id}:{current}"
         if kind == "goal.ack":

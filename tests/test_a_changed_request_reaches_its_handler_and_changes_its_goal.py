@@ -17,7 +17,7 @@ import pytest
 
 from collab import goal_cli, intake_cli, peers
 from collab.client import intake
-from collab.client.hub_client import HubClient, OpRefused
+from collab.client.hub_client import HubClient, HubError, OpRefused
 from test_a_request_asks_one_question_and_wakes_nobody_while_it_waits import (ANSWER, CHECKS, OBJECTIVE, QUESTION, WORDS,  # noqa: F401
                                                                                here_only, team)
 
@@ -88,12 +88,19 @@ def test_a_change_made_while_the_handler_was_away_is_told_when_it_is_back(team):
 
 
 @pytest.mark.parametrize("to", [None, "bob"])
-def test_a_goal_being_worked_on_is_changed_and_its_holder_told_once(team, to, capsys):
+def test_a_goal_being_worked_on_is_changed_and_its_holder_told_once(team, to, capsys, monkeypatch):
     """bob holds it and is at work. ann's change alone moves nothing of the goal: only its handler
     hears of it. Settled again, the goal is the next revision, still bob's, and bob is handed it
     once. What he reports on the old one is refused."""
     team.join("cal", machine_id=peers.machine_id())
-    kept = {}
+    kept, held_up, real = {}, [], HubClient.submit_op
+
+    def submit(self, op):
+        if op["kind"] == "goal.ack" and op["body"]["revision"] == 1 and "working" not in kept:
+            held_up.append(op["body"]["stage"])
+            raise HubError("no answer")
+        return real(self, op)
+    monkeypatch.setattr(HubClient, "submit_op", submit)
 
     def life(daemons):
         with HubClient(team.live["base"], "hal-token") as hub:
@@ -103,8 +110,11 @@ def test_a_goal_being_worked_on_is_changed_and_its_holder_told_once(team, to, ca
         assert commit(team, made, "bob") == 0
         team.until(lambda: team.handed("bob", OBJECTIVE), "the goal before its holder")
         kept["goal"] = goal = team.goals(made)[0][0]
-        team.until(lambda: goal_of(team, goal)["stage"] == "submitted", "its daemon's word that he has it")
+        # HIS WORD BEFORE HIS LISTENER'S, whose first receipts found no hub: this test once waited for them instead of
+        # asking why it had to, and failed all the same when one came later still.
+        assert held_up
         team.op("bob", "goal.progress", {"goal_id": goal, "revision": 1, "stage": "working"})
+        kept["working"] = True
 
         assert change(team, made, ANEW) == 0
         assert f"{goal}, the goal it became, stays as it is until then" in capsys.readouterr().out

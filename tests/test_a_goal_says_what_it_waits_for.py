@@ -352,6 +352,33 @@ def test_agents_joined_by_hand_are_strangers_to_each_other_and_share_the_number(
     assert [bool(goals.waits(g)) for g in theirs] == [False, False, False, True]
 
 
+@pytest.mark.parametrize("late", ["stored", "submitted"])
+@pytest.mark.parametrize("said", ["submitted", "started", "working", "blocked", "stopped", "uncertain"])
+def test_a_receipt_that_comes_late_takes_nothing_back(goals, said, late):
+    """The listener's waited in the outbox, and the agent's own report went at once. A blocked goal was one that nobody
+    had begun, and what its holder waited for was asked about no more."""
+    goal = goals.set("bob")["goal_id"]
+    goals.send("bob", "goal.ack" if said == "submitted" else "goal.progress", {"goal_id": goal, "revision": 1, "stage": said})
+    goals.send("bob", "goal.ack", {"goal_id": goal, "revision": 1, "stage": late})
+    # TYPED A SECOND TIME, one that was refused at delivery or is uncertain IS submitted again.
+    again = late == "submitted" and said in ("stopped", "uncertain")
+    assert _seen(goals.client, goals.team, goal)["stage"] == ("submitted" if again else said)
+
+
+def test_a_receipt_counts_for_a_new_revision_and_for_a_new_holder(goals):
+    goal = goals.set("bob")["goal_id"]
+    goals.begun(goal)
+    goals.send("bob", "goal.progress", {"goal_id": goal, "revision": 1, "stage": "working"})
+    goals.revise(goal, 1, objective="more")
+    for stage in ("stored", "submitted"):
+        goals.send("bob", "goal.ack", {"goal_id": goal, "revision": 2, "stage": stage})
+        assert _seen(goals.client, goals.team, goal)["stage"] == stage
+    goals.send("bob", "goal.release", {"goal_id": goal, "revision": 2})
+    goals.revise(goal, 2, to="cal")
+    goals.send("cal", "goal.ack", {"goal_id": goal, "revision": 3, "stage": "stored"})
+    assert _seen(goals.client, goals.team, goal)["stage"] == "stored"
+
+
 def test_a_goal_that_was_begun_is_never_held_again(goals):
     first, second = goals.set("bob")["goal_id"], goals.set("bob")["goal_id"]
     goals.begun(second)                                     # a daemon that does not ask
