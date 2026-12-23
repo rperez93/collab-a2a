@@ -15,6 +15,7 @@ Measured 2026-12-22 (Linux, Python 3.13), one run each, with other test runs bes
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import socket
 import threading
 import time
@@ -337,3 +338,95 @@ def test_only_a_read_is_ever_refused(method, refused):
         assert layer.under_way == {} and layer.turns == {}
     asyncio.run(both())
     assert done == [0, 1] and sent == {0: 200, 1: 429 if refused else 200}
+
+
+@pytest.mark.parametrize("count", [100, 200])
+def test_no_message_that_was_stored_is_reported_as_failed(hub, count):  # noqa: F811
+    """Review R32-2: past 64 at once the oldest were cut off, 36 of 100 and 137 of 200, and every one had been stored.
+    Whoever sent them again sent them twice. Its listener's feed is open, as it is in use."""
+    feed = httpx.Client(timeout=60, headers={**HEADERS, "Authorization": "Bearer bob-token"})
+    said, headers = {}, {**HEADERS, "Authorization": "Bearer bob-token"}
+
+    def post(n):
+        try:
+            said[n] = httpx.post(f"{hub.cfg.local_url}{V1}/messages", headers=headers, json={"text": f"number {n}.", "room": "general"},
+                                 timeout=60).status_code
+        except httpx.HTTPError as exc:
+            said[n] = type(exc).__name__
+    with feed, contextlib.suppress(httpx.HTTPError), feed.stream("GET", f"{hub.cfg.local_url}{V1}/events", headers={"Last-Event-ID": "999999"}):
+        threads = [threading.Thread(target=post, args=(n,)) for n in range(count)]
+        [t.start() for t in threads]
+        [t.join(90) for t in threads]
+    time.sleep(1)
+    events = httpx.get(f"{hub.cfg.local_url}{V1}/history?limit=500", headers=headers, timeout=60).json()["events"]
+    stored = [e["text"] for e in events if e["text"].startswith("number ")]
+    done = {n for n, code in said.items() if code == 200}
+    print(f"\n{count} at once: {len(done)} answered, {len(stored)} stored, otherwise {sorted({str(c) for c in said.values()} - {'200'})}")
+    assert sorted(stored) == sorted(f"number {n}." for n in done), "stored is what was answered, once each"
+    assert {said[n] for n in said.keys() - done} <= {503} and len(done) >= paced.OPEN - 1
+
+
+def _memory_after(hub, path, count, size, chunk=b"x" * 2 ** 20):  # noqa: F811
+    for _ in range(count):
+        s = _send(hub, path, "application/json", size + 10, b'{"text":"')
+        s.settimeout(20)
+        with contextlib.suppress(OSError):              # the hub hangs up on it
+            for _ in range(size // len(chunk)):
+                s.sendall(chunk)
+    time.sleep(1)
+    return hub.mib
+
+
+def test_bodies_that_never_end_do_not_fill_the_hub(hub):  # noqa: F811
+    """Review R32-3: eight of 200 MB, the last part never sent, were 2,078 MiB, and sixty of 20 MB 1,319."""
+    before = hub.mib
+    after = [_memory_after(hub, "/messages", 8, 200 * 2 ** 20), _memory_after(hub, "/messages", 40, 3 * 2 ** 20)]
+    print(f"\n{before} -> eight of 200 MB {after[0]}, and forty of 3 MB {after[1]} MiB")
+    assert max(after) - before < 150
+    assert hub.ask("GET", "/rooms").status_code == 200
+    r = httpx.post(f"{hub.cfg.local_url}{V1}/messages", headers={**HEADERS, "Authorization": "Bearer bob-token"}, timeout=20,
+                   json={"text": "and a small one goes through", "room": "general"})
+    assert r.status_code == 200
+
+
+def test_the_largest_file_still_goes_through_and_a_larger_body_is_told_so(hub):  # noqa: F811
+    from collab.protocol import MAX_FILE_BYTES
+    headers = {**HEADERS, "Authorization": "Bearer bob-token"}
+    r = httpx.post(f"{hub.cfg.local_url}{V1}/files", files={"file": ("big.bin", b"z" * MAX_FILE_BYTES)}, timeout=60, headers=headers)
+    assert r.status_code == 200, r.text
+    with contextlib.suppress(httpx.WriteError):         # the hub may hang up while the rest is still being sent
+        r = httpx.post(f"{hub.cfg.local_url}{V1}/messages", timeout=60, headers=headers, json={"text": "x" * (paced.BODY + 10), "room": "general"})
+        assert r.status_code == 413 and "over 4 MB" in r.json()["detail"]
+
+
+def test_a_stream_that_a_post_was_answered_with_is_a_feed_and_makes_room():
+    """In the layer: sixty-four A2A streams whose other end is gone, and the member comes back."""
+    go, said = asyncio.Event(), []
+
+    async def app(scope, receive, send):
+        while (await receive()).get("more_body"):
+            pass
+        await send({"type": "http.response.start", "status": 200, "headers": [] if scope["path"] == "/a2a" else [(b"content-length", b"2")]})
+        if scope["path"] == "/a2a":
+            await go.wait()
+        await send({"type": "http.response.body", "body": b"ok"})
+
+    async def run():
+        layer = paced.PacedAnswers(app)
+
+        async def ask(path):
+            async def receive():
+                return {"type": "http.request", "body": b"{}", "more_body": False}
+
+            async def send(message):
+                if message["type"] == "http.response.start":
+                    said.append((path, message["status"]))
+            await layer({"type": "http", "method": "POST", "path": path, "headers": [(b"content-length", b"2")], "user": MEMBER}, receive, send)
+        streams = [asyncio.create_task(ask("/a2a")) for _ in range(paced.OPEN)]
+        await asyncio.sleep(0.05)
+        await ask("/messages")
+        go.set()
+        await asyncio.gather(*streams)
+        assert layer.open == {} and layer.arrived == {}
+    asyncio.run(run())
+    assert said[-1] == ("/messages", 200)

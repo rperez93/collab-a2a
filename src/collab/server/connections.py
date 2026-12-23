@@ -102,7 +102,9 @@ class Crowd:
 
             late: Any = None
             since, owner, host = 0.0, "", False
+            carried = False                     # its request changes something and has arrived whole (`carries`)
             ends: Any = None
+            cut = False                         # ended by a rule here, and not by its peer
 
             def connection_made(self, transport: Any) -> None:
                 super().connection_made(transport)
@@ -122,7 +124,7 @@ class Crowd:
                 before = self.cycle
                 super().data_received(data)
                 if self.cycle is not before:    # a new request: nobody's until its token was read
-                    self.since, self.owner, self.host = self.loop.time(), "", False
+                    self.since, self.owner, self.host, self.carried = self.loop.time(), "", False, False
                 self.expect()
 
             def expect(self) -> None:
@@ -155,12 +157,19 @@ class Crowd:
         # the loop would end the same one (review R9c-2). ABORTED: one merely
         # closed waits for its peer for good.
         self.gone(one)
+        one.cut = True
         one.transport.abort()
 
     def drop(self, connection: object) -> None:
         """End one connection, and everything that waits in it."""
         if connection in self.here:
             self.end(self.here[connection])
+
+    def carries(self, connection: object, still: bool = True) -> None:
+        """The request on it is being CARRIED OUT, and no rule here ends it any more: 36 of 36 messages that were cut
+        off, to make room for others of their sender, had been stored, and were reported as failed (review R32-2)."""
+        if connection in self.here:
+            self.here[connection].carried = still
 
     def unsent(self, connection: object) -> int | None:
         """Bytes its peer has not taken yet, here and in the system; None for one that is gone."""
@@ -209,7 +218,7 @@ class Crowd:
         those there is an eighth over the number, and beyond that they go too."""
         now, full, rows = new.loop.time(), len(self.here) > self.most + self.most // 8, []
         for c in self.here.values():
-            if c is new or (c.owner and not c.waits()):
+            if c is new or (c.owner or c.carried) and not c.waits():
                 continue
             rank = 1 if not c.waits() else 0 if now - c.since >= NEW else 2
             if rank < 2 or full:
@@ -218,7 +227,7 @@ class Crowd:
             self.end(min(rows)[3])
 
     def share(self, new: Any) -> bool:
-        """End the oldest of the participant with most open, if this one has fewer."""
+        """End the oldest of the participant with most open, if this one has fewer: the oldest that may be."""
         open_now: dict[str, list[Any]] = {}
         for c in self.here.values():
             if not c.host:
@@ -226,7 +235,10 @@ class Crowd:
         most = max(open_now.values(), key=len, default=[])
         if not new.owner or not most or not (new.host or len(most) > len(open_now[new.owner])):
             return False
-        self.end(min(most, key=lambda c: c.since))
+        ends = [c for c in most if not c.carried]
+        if not ends:
+            return False
+        self.end(min(ends, key=lambda c: c.since))
         return True
 
     def admit(self, connection: object, member: str, host: bool = False) -> bool:
