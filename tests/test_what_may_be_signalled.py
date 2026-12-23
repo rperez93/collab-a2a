@@ -83,14 +83,28 @@ def test_a_held_lock_is_no_permission_for_a_pid_that_began_at_another_time(profi
             one.wait()
 
 
-def test_a_held_lock_is_permission(profile, monkeypatch):
+def test_a_held_lock_is_permission_only_where_no_start_time_can_be_read(profile, monkeypatch):
+    """A bare number beside a held lock: whoever holds it writes when it began, so this is somebody's from before (R30-4)."""
     lock = exclusive.DaemonLock(profile.dir)
     assert lock.acquire()
     try:
         (profile.dir / "daemon.pid").write_text(f"{os.getpid()}\n")
+        assert d.provably_ours(profile) is None
+        monkeypatch.setattr(exclusive, "started_at", lambda pid: "")
         assert d.provably_ours(profile) == os.getpid()
     finally:
         lock.release()
+
+
+def test_the_same_number_and_start_time_in_another_boot_are_somebody_else(profile):
+    """Ticks count from the boot, and so do pids: after a restart both can come round again (R30-4)."""
+    path, here = profile.dir / "daemon.pid", exclusive.stamp_for()
+    path.write_text(here.text())
+    assert d.provably_ours(profile) == os.getpid()
+    path.write_text(exclusive.Stamp(here.pid, here.started, "00000000-0000-0000-0000-000000000000").text())
+    assert d.provably_ours(profile) is None
+    path.write_text(exclusive.Stamp(here.pid, here.started, "").text())
+    assert d.provably_ours(profile) == os.getpid(), "an older collab wrote no boot, and the start time agrees"
 
 
 def test_a_start_time_that_does_not_match_is_not(profile):
