@@ -414,7 +414,9 @@ def resume_session(cfg: HubConfig, port: int, bind: str = "127.0.0.1",
     cfg.public_url = ""
     cfg.tunnel = "none"
 
-    return rotate_invite(cfg)
+    rotate_invite(cfg)
+    cfg.save()                                  # the port and the rest: no hub of this session runs, or it is not resumed
+    return cfg
 
 
 def rotate_invite(cfg: HubConfig) -> HubConfig:
@@ -446,7 +448,12 @@ def rotate_invite(cfg: HubConfig) -> HubConfig:
 
     # Written before anything is announced: hub.json is what `collab url`
     # reprints and what the hub's own heartbeat re-reads.
-    cfg.save()
+    # THE INVITE ALONE, over what the file says now. This object was loaded before,
+    # and saved whole it put back what a hub had written in between: that it
+    # listens, once and for as long as it runs. Its host could then not resume the
+    # session any more (review R27c-3, 1 of 16 rotations timed so).
+    if not update_fields(cfg.dir, invite=cfg.invite):
+        cfg.save()
     return cfg
 
 

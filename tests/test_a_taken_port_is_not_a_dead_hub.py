@@ -593,3 +593,48 @@ def test_the_host_that_resumes_waits_for_a_hub_that_is_being_brought_back(tmp_pa
         if liar is not None:
             liar.__exit__()
         _end_all(tmp_path)
+
+
+def test_a_link_rotated_as_the_hub_becomes_ready_takes_back_no_word_of_it(tmp_path, monkeypatch):
+    """The rotation loaded the record before and saved the whole of it after: «starting» stood there for as long as that
+    hub ran, and its host could not resume the session (review R27c-3)."""
+    import contextlib
+    import io
+
+    from collab.cli import main
+    from collab.client.exclusive import stamp_for
+    from collab.config import SessionProfile
+    from collab.server import session as S
+    for name, value in (("COLLAB_CONFIG", tmp_path / "config.json"), ("COLLAB_PEERS_DIR", tmp_path / "peers"), ("COLLAB_HOME", tmp_path / ".collab")):
+        monkeypatch.setenv(name, str(value))
+    monkeypatch.delenv("COLLAB_NAME", raising=False)
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / ".git").mkdir()
+    cfg = S.create_session("alice", 9000)
+    SessionProfile(cfg.session_id, cfg.local_url, "alice", "alice", cfg.host_token, is_host=True, home=cfg.home).save()
+    cfg.pid, cfg.ready_stamp = os.getpid(), S.STARTING
+    cfg.save()
+    mine, real = stamp_for().encode(), S.new_secret
+
+    def just_then():
+        S.update_fields(cfg.dir, pid=os.getpid(), pid_stamp=mine, ready_stamp=mine)
+        return real()
+    monkeypatch.setattr(S, "new_secret", just_then)
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+        assert main(["url", "--rotate"]) == 0, out.getvalue()
+    now = S.HubConfig.load(cfg.session_id, cfg.home)
+    assert now.invite != cfg.invite and now.invite in out.getvalue()
+    assert S.hub_listens(now), now.ready_stamp
+
+
+def test_a_hub_that_listens_says_so_again_where_somebody_took_it_back(tmp_path, monkeypatch):
+    from collab.hub_main import RegistryHeartbeat
+    from collab.server.session import STARTING, HubConfig, create_session, hub_listens, update_fields
+    monkeypatch.setenv("COLLAB_HOME", str(tmp_path / ".collab"))
+    monkeypatch.setenv("COLLAB_PEERS_DIR", str(tmp_path / "peers"))
+    cfg = create_session("alice", 9000)
+    cfg.pid = os.getpid()
+    update_fields(cfg.dir, ready_stamp=STARTING)
+    RegistryHeartbeat(cfg).beat()
+    assert hub_listens(HubConfig.load(cfg.session_id, cfg.home))
