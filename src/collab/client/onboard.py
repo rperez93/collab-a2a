@@ -536,6 +536,55 @@ def receive_connection_goal(profile, result):
     return offer['id']
 
 
+#: How long a join waits for another one in this home. The other waits for a hub and for its listener, which have limits.
+TURN = 60.0
+
+
+@contextlib.contextmanager
+def _one_at_a_time():
+    """One join in this home at a time, UNTIL ITS LISTENER IS UP. Each of two spent the token the other had been given: the
+    one that saved last had the token that was retired first, and the name was lost (review R30-3); or a listener came up
+    with the token of the join before, and the member heard nothing. And a join under way looks to `_make_whole` like one
+    that was killed. The system lets go of the lock when its process ends, however it ends. Where nothing can be locked,
+    the join goes on without."""
+    from ..config import session_dir
+    folder = session_dir("probe").parent
+    made = [one for one in (folder, folder.parent) if not one.exists()]
+    fd, until = None, time.monotonic() + TURN
+    try:
+        import fcntl
+        while True:
+            try:
+                folder.mkdir(mode=0o700, parents=True, exist_ok=True)   # before the first join of a home, or two have no lock
+                fd = os.open(folder, os.O_RDONLY)                       # the folder itself: no file is left there
+                while True:
+                    try:
+                        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        break
+                    except BlockingIOError:
+                        if time.monotonic() > until:
+                            os.close(fd)
+                            raise HubError("nothing was joined: another join in this repository has not ended yet. Try again "
+                                           "when it has") from None
+                        time.sleep(0.05)
+                if folder.exists() and os.path.samestat(os.fstat(fd), folder.stat()):
+                    break
+                os.close(fd)                    # the one before took nothing in and took its empty folder away again
+                fd = None
+            except OSError:
+                break
+    except ImportError:
+        pass
+    try:
+        yield
+    finally:
+        for one in made:
+            with contextlib.suppress(OSError):
+                one.rmdir()                     # where nothing was joined nothing is left
+        if fd is not None:
+            os.close(fd)
+
+
 def join_session(
     url: str,
     *,
@@ -550,6 +599,12 @@ def join_session(
 
     Returns ``(profile, snapshot, daemon_status)``.
     """
+    with _one_at_a_time():
+        return _join(url, name, focus, room, start_daemon, follow, cwd)
+
+
+def _join(url: str, name: str | None, focus: str, room: str, start_daemon: bool, follow: bool,
+          cwd: Path | None) -> tuple[SessionProfile, dict[str, Any], dict[str, Any]]:
     base, invite = split_join_url(url)
     from .. import routes
     original = base
