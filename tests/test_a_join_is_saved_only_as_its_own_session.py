@@ -750,3 +750,24 @@ def test_a_join_has_its_turn_until_its_listener_is_up(home, stranger, monkeypatc
     monkeypatch.setattr(onboard, "ensure_daemon", up)
     onboard.join_session(f"{stranger.url}/#CODE", name="ann")
     assert seen == ["theirs"] and stranger.joins == 1
+
+
+def test_one_that_was_let_in_and_could_not_be_saved_is_told_the_way_out(home, stranger, monkeypatch):
+    monkeypatch.setattr(SessionProfile, "save", lambda *_, **__: (_ for _ in ()).throw(OSError(28, "No space left on device")))
+    with pytest.raises(HubError, match="has let you in as 'ann'.*No space left.*collab kick ann"):
+        _join(stranger)
+
+
+def test_the_listener_of_before_is_ended_after_the_new_profile_is_written_and_cannot_undo_it(home, stranger, monkeypatch):
+    from collab.client import daemon
+    old = _member(stranger.url)
+    stranger.health = stranger.join = MINE
+    monkeypatch.setattr(daemon, "provably_ours", lambda profile: 4242)
+
+    def ends(profile):
+        assert SessionProfile.load(MINE).token == "theirs", "not written yet"
+        old.save()                                      # what it had in memory, at its end
+        return True
+    monkeypatch.setattr(onboard, "_stopped", ends)
+    _join(stranger)
+    assert SessionProfile.load(MINE).token == "theirs"
