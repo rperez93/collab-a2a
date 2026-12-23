@@ -3720,6 +3720,11 @@ def cmd_resume(args: argparse.Namespace) -> int:
                 # back local after a reboot as after a crash; `collab host
                 # --resume` is the way to publish it again.
                 *(["--no-tunnel"] if args.no_tunnel or cfg.no_tunnel else []),
+                # AND WHERE IT WAS: guests on other machines come back by themselves to the
+                # address they have, and to no other. It came back on 127.0.0.1 and a port
+                # of chance, and each of them needed a new link and a `collab kick` first.
+                "--bind", cfg.bind, *(["--port", str(cfg.port)] if cfg.port else []),
+                *(["--name", cfg.host_name] if cfg.host_name else []),
                 *(["--no-daemon"] if args.no_daemon else []),
             ])
             return cmd_host(host_args)
@@ -3753,6 +3758,15 @@ def cmd_resume(args: argparse.Namespace) -> int:
             with _client(profile) as client:
                 snapshot = client.snapshot()
         except HubError as exc:
+            # A HUB THAT IS JUST ENDING takes no connection any more and is there for a
+            # moment yet: `collab kill` and this at once, which is what whoever updates
+            # does, was refused with «cannot reach the hub». Waited for, as `collab host`
+            # does, and then brought back.
+            until = time.monotonic() + 10
+            while ours and cfg.hub_stamp().alive() and time.monotonic() < until:
+                time.sleep(0.1)
+            if ours and not cfg.hub_stamp().alive():
+                return cmd_resume(args)
             fail(f"cannot resume {args.session_id}: {exc}")
             return 1
         if snapshot.get("session_id") != profile.session_id:
