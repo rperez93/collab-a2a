@@ -352,7 +352,7 @@ def test_a_hub_is_ready_by_its_stamp_and_only_while_it_runs(tmp_path, monkeypatc
 _SLOW = {"serving": "h.create_app = lambda *a, **k: (time.sleep(4), app(*a, **k))[1]", "its port": "h.claim_port = lambda cfg: (time.sleep(4), claim(cfg))[1]"}
 
 
-@pytest.mark.parametrize("slow, older", [("serving", False), ("its port", False)])
+@pytest.mark.parametrize("slow, older", [("serving", False), ("its port", False), ("its port", True)])
 def test_the_host_that_resumes_waits_for_a_hub_that_is_being_brought_back(tmp_path, slow, older):
     """The port on record is the one it was on, until the hub has claimed one: somebody else had it, and was sent the host
     token (review R27b-3)."""

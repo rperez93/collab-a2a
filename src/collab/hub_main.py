@@ -344,6 +344,12 @@ def main() -> int:
         host_role.retire(cfg, role)
         return 0
 
+    # THE FIRST THING THIS HUB WRITES, as soon as the session is its own. Brought back by the listener of an older collab,
+    # which writes nothing of it, it was taken for an older hub until it had claimed a port, and `collab resume` went to
+    # the one on record, whoever had that by then (review R27c-1).
+    cfg.ready_stamp = STARTING
+    update_fields(cfg.dir, ready_stamp=STARTING)
+
     # THE INVITE hub.json NAMES MUST BE ONE THE DATABASE KNOWS. A rotation that
     # died between its database commit and its hub.json write left a link that
     # opens nothing, and a hub the daemon revives never rotates — so without
@@ -389,7 +395,7 @@ def main() -> int:
     from .server.session import update_fields as _update_fields
     _update_fields(cfg.dir, stopped=None)
 
-    cfg.pid, cfg.ready_stamp = os.getpid(), STARTING
+    cfg.pid = os.getpid()
     # BOTH of the files this process and its children write to, capped while
     # they run. `ngrok.log` had no cap at all — ngrok's stdout, appended to for
     # as long as the tunnel stays up, 224 KB in a live session's first hour —
