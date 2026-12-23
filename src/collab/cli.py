@@ -4137,7 +4137,7 @@ def cmd_kill(args: argparse.Namespace) -> int:
     """End a session: stop its hub and its listener.
 
     Stopping is not losing. The conversation and the task board stay on disk
-    and `collab host` brings them back, unless --purge is given.
+    and `collab resume ID` brings them back, unless --purge is given.
     """
     from .server.session import hosted_sessions, session_summary, stop_session
 
@@ -4254,7 +4254,9 @@ def cmd_kill(args: argparse.Namespace) -> int:
         if not args.purge and counts:
             kept = (f"{plural(counts.get('messages', 0), 'message')} and "
                     f"{plural(counts.get('open_tasks', 0), 'open task')} kept")
-            print(f"       {dim(kept + ' — `collab host` brings it back')}")
+            # WHERE IT WAS, and with its id: whoever updates reads this between the two commands, and `collab host`,
+            # which it named, brings the session back on another port, so that guests elsewhere need a new link.
+            print(f"       {dim(f'{kept} — `collab resume {cfg.session_id}` brings it back')}")
         _end_station(cfg.session_id, hub_ended=True)
 
     if targets and not args.purge:
