@@ -114,12 +114,23 @@ def claim_port(cfg: HubConfig):
             sock.close()
             raise
 
+    def by_number(sock):
+        """THE ADDRESS, where a name was given: `collab host` and every guest asked the name again, had its IPv6 address
+        first where it has one, and nobody of ours is on that (review R27b-2)."""
+        import ipaddress
+        try:
+            ipaddress.ip_address(host.split("%")[0])
+        except ValueError:
+            cfg.bind = sock.getsockname()[0]
+            update_fields(cfg.dir, bind=cfg.bind)
+        return sock
+
     told, cfg.port_untold = not getattr(cfg, "port_untold", False), False
     try:
         sock = bound(cfg.port)
         if not told:
             update_fields(cfg.dir, port_untold=False)
-        return sock
+        return by_number(sock)
     except OSError as exc:
         if exc.errno != errno.EADDRINUSE:
             raise
@@ -133,7 +144,7 @@ def claim_port(cfg: HubConfig):
     # Recorded at once, not with the hub's later save: `collab host` is
     # polling hub.json's local_url while it waits, and follows it here.
     update_fields(cfg.dir, port=cfg.port, port_was=cfg.port_was, port_untold=False)
-    return sock
+    return by_number(sock)
 
 
 def save_at_start(cfg: HubConfig) -> None:

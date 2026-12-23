@@ -450,3 +450,37 @@ def test_a_port_that_cannot_be_had_is_said_at_once_and_why(tmp_path, port, why):
         assert not any("Traceback" in path.read_text(errors="replace") for path in home.rglob("hub.log")), "a crash, where it is a wrong number"
     finally:
         _end_all(tmp_path)
+
+
+@pytest.mark.skipif(not _in_a_namespace("-Urm"), reason="no mount namespaces for this user here")
+@pytest.mark.parametrize("name", ["box", "LOCALHOST"])
+def test_a_name_to_bind_is_looked_up_once_and_everybody_is_told_the_address(tmp_path, name):
+    """The hub was on the name's IPv4 address, and `collab host` asked the IPv6 one: the host token went to whoever was
+    there, and the link led guests to them as well (review R27b-2)."""
+    env, home = _home(tmp_path, 0)
+    (tmp_path / "hosts").write_text("127.0.0.1 localhost\n127.0.1.1 box\n::1 box localhost\n")
+    with socket.socket() as free:
+        free.bind(("127.0.0.1", 0))
+        port = free.getsockname()[1]
+    try:
+        with _Liar(home, port, "::1") as liar:
+            done = subprocess.run(["unshare", "-Urm", "sh", "-c", 'mount --bind "$0" /etc/hosts && exec "$@"', str(tmp_path / "hosts"),
+                                   sys.executable, "-c", _CLI, "host", *_HOST, "--name", "alice", "--bind", name, "--port", str(port)],
+                                  cwd=home / "repo", env=env, capture_output=True, text=True, timeout=90, stdin=subprocess.DEVNULL)
+            assert done.returncode == 0, done.stdout[-800:] + done.stderr[-800:]
+            assert liar.got == [], liar.got
+            address = json.loads(next(home.rglob("sessions/*/hub.json")).read_text())["bind"]
+            assert address.startswith("127.") and f"http://{address}:{port}#" in done.stdout, (address, done.stdout[:400])
+    except OSError as exc:
+        pytest.skip(f"no IPv6 loopback here: {exc}")
+    finally:
+        _end_all(tmp_path)
+
+
+@pytest.mark.parametrize("given, recorded", [("127.0.0.1", "127.0.0.1"), ("0.0.0.0", "0.0.0.0"), ("*", "*"), ("localhost", "127.0.0.1")])
+def test_an_address_stays_as_it_was_given(tmp_path, given, recorded):
+    from collab.hub_main import claim_port
+    from collab.server.session import create_session
+    cfg = create_session("alice", 0, bind=given)
+    claim_port(cfg).close()
+    assert cfg.bind == recorded and cfg.local_url.startswith("http://127.0.0.1:")
