@@ -33,15 +33,27 @@ class HubError(RuntimeError):
     pass
 
 
+class WrongSession(HubError):
+    """Another session's hub answers at the saved address. Nothing that carries the token was sent."""
+
+
 class HubClient:
+    #: The session this client means to talk to; "" asks nothing. For a client made without `__init__` too.
+    session = ""
+    _asks = False
+
     def __init__(self, base_url: str, token: str | None = None,
-                 *, timeout: float = DEFAULT_TIMEOUT, verify=True) -> None:
+                 *, timeout: float = DEFAULT_TIMEOUT, verify=True, session: str = "") -> None:
+        self.session = session
         self.base_url = base_url.rstrip("/")
         self.token = token
         self._verified_url: str | None = None
         import httpx
 
         self._client = httpx.Client(timeout=timeout, follow_redirects=True, verify=verify)
+        from .asks_first import install
+        #: Whether every connection asks as it is opened; else `check_host` asks once, by a request.
+        self._asks = install(self._client, lambda: self.base_url, lambda: self.session)
 
     def close(self) -> None:
         self._client.close()
@@ -67,11 +79,27 @@ class HubClient:
         try:
             peer = self._bounded_request('GET', f'{EXT_PREFIX}/compatibility',
                 maximum=64 * 1024, label='compatibility', authenticated=False)
+        except WrongSession:
+            raise
         except HubError as exc:
             raise HubError('cannot establish host compatibility; Collab 2.0.0 or newer stable 2.x is required on both sides — upgrade/restart the host or check its address. No invite or bearer was submitted') from exc
         if reason := incompatibility(peer, role='host'):
             raise HubError(reason + '; no invite or bearer was submitted')
+        if self.session and not self._asks:
+            said = self._bounded_request('GET', f'{EXT_PREFIX}/health', maximum=256 * 1024, label='health', authenticated=False)
+            if not isinstance(said, dict) or said.get("session_id") != self.session:
+                raise self._wrong()
         self._verified_url = self.base_url
+
+    def _wrong(self) -> WrongSession:
+        return WrongSession(f"another session answers at the saved address {self.base_url}, and nothing was sent to it. This session's hub is "
+                            f"on another port now, or has ended: `collab resume {self.session}` finds it, and so does a listener "
+                            "(`collab daemon start`)")
+
+    def _failed(self, exc: Exception, said: str) -> HubError:
+        """An httpx failure as what it is here: a connection that did not say it is this session's hub's was not used."""
+        from .asks_first import WrongHub
+        return self._wrong() if isinstance(exc.__cause__, WrongHub) else HubError(f"{said}: {exc}")
 
     def _request(self, method: str, path: str, **kw: Any) -> Any:
         import httpx
@@ -81,7 +109,7 @@ class HubClient:
                 method, f"{self.base_url}{path}", headers=self._headers(kw.pop("headers", None)), follow_redirects=False, **kw
             )
         except httpx.HTTPError as exc:
-            raise HubError(f"cannot reach the hub at {self.base_url}: {exc}") from exc
+            raise self._failed(exc, f"cannot reach the hub at {self.base_url}") from exc
         if r.status_code == 401:
             # The hub says *why* — a stale invite and a revoked token are very
             # different problems, and guessing sends people the wrong way.
@@ -198,7 +226,7 @@ class HubClient:
                     raise HubError(f"{label} failed ({response.status_code}): {detail}")
                 return parsed
         except httpx.HTTPError as exc:
-            raise HubError(f"cannot read {label} from the hub: {exc}") from exc
+            raise self._failed(exc, f"cannot read {label} from the hub") from exc
 
     def publish_skill(self, publication: dict[str, Any]) -> dict[str, Any]:
         from ..skill_sharing import validate_publication

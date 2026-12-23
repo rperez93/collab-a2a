@@ -21,6 +21,7 @@ from urllib.parse import urlsplit
 import httpx
 
 from .. import routes
+from . import asks_first
 from ..compatibility import request_headers
 from ..protocol import EXT_PREFIX
 from .passkey import CLOCK_SKEW_SECONDS, Ceremony, NotReady, Outcome, Requester, Review, _binary
@@ -161,6 +162,7 @@ class ApprovalTransport:
         self.client = httpx.AsyncClient(transport=transport, trust_env=False, follow_redirects=False,
             limits=httpx.Limits(max_connections=8, max_keepalive_connections=2),
             timeout=SECONDS, **routes.options(profile))
+        asks_first.install(self.client, lambda: self.base, lambda: profile.session_id)
         self.slots = asyncio.Semaphore(8)
 
     def check(self):

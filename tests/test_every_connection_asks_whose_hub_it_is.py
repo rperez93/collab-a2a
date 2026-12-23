@@ -1,0 +1,267 @@
+"""The question is asked on the connection that is then used, when it is opened (`client/asks_first`)."""
+from __future__ import annotations
+
+import asyncio
+import json
+import resource
+import socket
+import ssl
+import threading
+import time
+
+import httpx
+import pytest
+
+from collab.client.asks_first import install
+from collab.client.hub_client import HubClient, HubError, WrongSession
+from collab.compatibility import advertisement
+
+OURS, PREFIX = "s_ours", "/ext/collab/v1"
+
+
+class Server:
+    """Plain sockets, so that a test says which connection each request came on and how it is answered."""
+
+    def __init__(self, session=OURS, *, health="", close_after_health=False, chunked=False, tls=None, raw=None):
+        self.session, self.close, self.chunked, self.raw, self.health = session, close_after_health, chunked, raw, health
+        self.seen, self.connections, self.tls = [], 0, tls
+        self.listener = socket.create_server(("127.0.0.1", 0))
+        self.port = self.listener.getsockname()[1]
+        threading.Thread(target=self._serve, daemon=True).start()
+
+    def _serve(self):
+        while True:
+            try:
+                conn, _ = self.listener.accept()
+            except OSError:
+                return
+            self.connections += 1
+            threading.Thread(target=self._talk, args=(conn, self.connections), daemon=True).start()
+
+    def _talk(self, conn, number):
+        try:
+            conn = self.tls.wrap_socket(conn, server_side=True) if self.tls else conn
+            with conn, conn.makefile("rb") as lines:
+                while first := lines.readline():
+                    head = {}
+                    while (line := lines.readline()) not in (b"\r\n", b""):
+                        name, _, value = line.decode().partition(":")
+                        head[name.lower()] = value.strip()
+                    lines.read(int(head.get("content-length") or 0))
+                    path = first.decode().split()[1]
+                    self.seen.append((number, path, bool(head.get("authorization"))))
+                    if path.endswith("/health") and self.raw:
+                        return self.raw(conn)
+                    said = {"session_id": self.session} if path.endswith("/health") else advertisement() if path.endswith("/compatibility") else {"tasks": []}
+                    body, end = json.dumps(said).encode(), path.endswith("/health") and self.close
+                    how = b"transfer-encoding: chunked" if self.chunked else b"content-length: %d" % len(body)
+                    conn.sendall(b"HTTP/1.1 200 OK\r\n" + how + (b"\r\nconnection: close" if end else b"") + b"\r\n\r\n"
+                                 + (b"%x\r\n%s\r\n0\r\n\r\n" % (len(body), body) if self.chunked else body))
+                    if end:
+                        return
+        except OSError:
+            pass
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.listener.close()
+
+    def url(self, path=""):
+        return f"{'https' if self.tls else 'http'}://127.0.0.1:{self.port}{path}"
+
+
+@pytest.mark.parametrize("chunked", [False, True])
+@pytest.mark.parametrize("path", ["", "/s/s_ours"])
+def test_the_token_travels_on_the_connection_that_was_asked(chunked, path):
+    with Server(chunked=chunked) as there, HubClient(there.url(path), "tok", session=OURS) as hub:
+        hub.tasks(), hub.tasks()
+        assert there.connections == 1
+        assert [p for _, p, _ in there.seen] == [path + PREFIX + p for p in ("/health", "/compatibility", "/tasks?open_only=false", "/tasks?open_only=false")]
+
+
+@pytest.mark.parametrize("session", ["s_theirs", "", None, 3])
+def test_nothing_is_sent_to_another_sessions_hub_or_one_that_does_not_say(session):
+    with Server(session) as there, HubClient(there.url(), "tok", session=OURS) as hub:
+        for _ in range(2):
+            with pytest.raises(WrongSession, match="nothing was sent to it.*collab resume s_ours"):
+                hub.tasks()
+        assert there.seen and {p for _, p, _ in there.seen} == {PREFIX + "/health"}
+
+
+def test_a_connection_opened_later_is_asked_too():
+    """The port was passed on between two requests of one client, and the first one's answer was still believed."""
+    with Server() as there, HubClient(there.url(), "tok", session=OURS) as hub:
+        hub.tasks()
+        there.session = "s_theirs"
+        hub._client._transport._pool._connections[0].close()        # as the hub's end leaves it
+        with pytest.raises(WrongSession):
+            hub.tasks()
+        assert [token for _, _, token in there.seen].count(True) == 1
+
+
+def test_an_honest_hub_behind_something_that_ends_connections_is_not_locked_out():
+    with Server(close_after_health=True) as there, HubClient(there.url(), "tok", session=OURS) as hub:
+        assert hub.tasks() == []
+        assert [(number, path.rsplit("/", 1)[-1].split("?")[0]) for number, path, _ in there.seen] == [(1, "health"), (2, "compatibility"), (2, "tasks")]
+
+
+def test_without_a_session_nothing_is_asked():
+    with Server("s_theirs") as there, HubClient(there.url()) as hub:
+        hub.health()
+        assert len(there.seen) == 1
+
+
+def _flood(conn):
+    conn.sendall(b"HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n")
+    while True:
+        conn.sendall(b"100000\r\n" + b" " * 0x100000 + b"\r\n")
+
+
+def _no_line(conn):
+    while True:
+        conn.sendall(b"H" * 65536)
+
+
+def _drip(conn):
+    conn.sendall(b"HTTP/1.1 200 OK\r\ncontent-length: 100000\r\n\r\n")
+    while True:
+        conn.sendall(b" ")
+        time.sleep(0.05)
+
+
+@pytest.mark.parametrize("raw, seconds", [(_flood, 1.5), (_no_line, 1.5), (_drip, 7), (lambda conn: time.sleep(20), 7), (lambda conn: conn.sendall(b"no\r\n\r\n"), 1.5)],
+                         ids=["a flood", "no line's end", "a drip", "silence", "nonsense"])
+def test_one_that_answers_badly_costs_little_and_is_sent_nothing(raw, seconds):
+    with Server(raw=raw) as there, HubClient(there.url(), "tok", session=OURS) as hub:
+        before, started = resource.getrusage(resource.RUSAGE_SELF), time.monotonic()
+        with pytest.raises(HubError):
+            hub.tasks()
+        after, took = resource.getrusage(resource.RUSAGE_SELF), time.monotonic() - started
+        print(f"\n{took:.2f} s, {after.ru_utime - before.ru_utime:.3f} s CPU, {(after.ru_maxrss - before.ru_maxrss) / 1024:.1f} MiB more at the highest")
+        assert took < seconds and after.ru_maxrss - before.ru_maxrss < 32 * 1024
+        assert not any(token for _, _, token in there.seen)
+
+
+def test_over_tls_it_is_asked_inside(tmp_path):
+    trustme = pytest.importorskip("collab.server.local_tls")
+    del trustme
+    from datetime import datetime, timedelta, timezone
+    from ipaddress import ip_address
+
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    key, now = ec.generate_private_key(ec.SECP256R1()), datetime.now(timezone.utc)
+    name = x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME, "test")])
+    cert = (x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(key.public_key()).serial_number(1)
+            .not_valid_before(now - timedelta(days=1)).not_valid_after(now + timedelta(days=1))
+            .add_extension(x509.SubjectAlternativeName([x509.IPAddress(ip_address("127.0.0.1"))]), critical=False).sign(key, hashes.SHA256()))
+    pem = cert.public_bytes(serialization.Encoding.PEM)
+    (tmp_path / "both").write_bytes(pem + key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(tmp_path / "both")
+    trust = ssl.create_default_context(cadata=pem.decode())
+    for session, close in ((OURS, False), (OURS, True), ("s_theirs", False)):
+        with Server(session, tls=context, close_after_health=close) as there, HubClient(there.url(), "tok", session=OURS, verify=trust) as hub:
+            if session == OURS:
+                assert hub.tasks() == [] and there.connections == 1 + close
+            else:
+                with pytest.raises(WrongSession):
+                    hub.tasks()
+                assert {p for _, p, _ in there.seen} == {PREFIX + "/health"}
+
+
+def test_through_a_proxy_of_the_environments_it_is_asked_by_a_request(monkeypatch):
+    """There the connection is the proxy's. Everybody behind one would else have been refused, or not asked at all."""
+    class Proxy(Server):
+        pass
+    for session, ends in ((OURS, False), ("s_theirs", True)):
+        with Proxy(session) as proxy:
+            monkeypatch.setenv("http_proxy", proxy.url())
+            monkeypatch.delenv("no_proxy", raising=False)
+            monkeypatch.delenv("NO_PROXY", raising=False)
+            with HubClient("http://hub.example", "tok", session=OURS) as hub:
+                assert hub._asks is False
+                if ends:
+                    with pytest.raises(WrongSession):
+                        hub.tasks()
+                    assert not any(token for _, _, token in proxy.seen)
+                else:
+                    assert hub.tasks() == []
+                assert any(p.endswith("/health") for _, p, _ in proxy.seen)
+
+
+@pytest.mark.parametrize("ours", [True, False])
+def test_a_listener_behind_a_proxy_of_the_environments_asks_before_its_first_token(tmp_path, monkeypatch, ours):
+    """There no connection could be asked, nobody asked instead, and the token went out. The answer to `select` is this
+    session's here, and the next one is not: the address changed hands in between."""
+    from collab.client import daemon as d
+    from collab.config import SessionProfile
+
+    class Proxy(Server):
+        @property
+        def session(self):
+            return OURS if ours or not any(p.endswith("/compatibility") for _, p, _ in self.seen) else "s_theirs"
+
+        @session.setter
+        def session(self, value):
+            pass
+    monkeypatch.setenv("COLLAB_HOME", str(tmp_path / ".collab"))
+    for name in ("no_proxy", "NO_PROXY", "HTTP_PROXY", "all_proxy", "ALL_PROXY"):
+        monkeypatch.delenv(name, raising=False)
+    with Proxy() as proxy:
+        monkeypatch.setenv("http_proxy", proxy.url())
+        listener = d.Daemon(SessionProfile(OURS, "http://hub.example", "cal", "alice", "tok", home=str(tmp_path / ".collab")))
+
+        async def a_while():
+            task = asyncio.create_task(listener._connect_forever())
+            await asyncio.sleep(1.2)
+            listener._stop.set()
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        asyncio.run(a_while())
+        paths = [(p.split(PREFIX)[-1].split("?")[0], token) for _, p, token in proxy.seen]
+        assert ("/compatibility", False) in paths, paths
+        first = next((n for n, (_, token) in enumerate(paths) if token), None)
+        if ours:
+            assert first is not None and paths[first - 1] == ("/health", False), paths
+        else:
+            assert first is None and paths[-1][0] in ("/health", "/compatibility"), paths
+
+
+def test_an_httpx_without_the_place_is_said_once_and_the_question_asked_by_a_request(monkeypatch, caplog):
+    from collab.client import asks_first
+    monkeypatch.setattr(asks_first, "_said", False)
+    with Server() as there:
+        for _ in range(2):
+            client = httpx.Client()
+            transport = client._transport
+            pool = transport._pool
+            del transport._pool
+            assert install(client, there.url, lambda: OURS) is False
+            pool.close()
+    assert [r.message for r in caplog.records if "no place known" in r.message] == [caplog.records[0].message]
+
+
+def test_an_async_client_asks_on_every_one_of_its_connections():
+    async def run(there):
+        async with httpx.AsyncClient() as client:
+            assert install(client, there.url, lambda: OURS)
+            got = await asyncio.gather(*(client.get(there.url(PREFIX + "/tasks"), headers={"Authorization": "Bearer tok"}) for _ in range(4)), return_exceptions=True)
+            return [type(one).__name__ if isinstance(one, Exception) else one.status_code for one in got]
+    with Server() as there:
+        assert asyncio.run(run(there)) == [200] * 4
+        asked = {number for number, path, _ in there.seen if path.endswith("/health")}
+        assert {number for number, _, token in there.seen if token} <= asked and len(asked) == there.connections > 1
+    with Server("s_theirs") as there:
+        assert asyncio.run(run(there)) == ["ConnectError"] * 4 and not any(token for _, _, token in there.seen)
+
+
+def test_a_client_that_goes_elsewhere_or_has_another_transport_is_let_be():
+    with httpx.Client(transport=httpx.MockTransport(lambda request: httpx.Response(204))) as client:
+        assert install(client, lambda: "http://127.0.0.1:1", lambda: OURS) is False and client.get("http://127.0.0.1:1").status_code == 204
+    with Server("s_theirs") as there, httpx.Client() as client:
+        assert install(client, lambda: "http://127.0.0.1:1", lambda: OURS)
+        assert client.get(there.url(PREFIX + "/tasks")).status_code == 200 and len(there.seen) == 1
