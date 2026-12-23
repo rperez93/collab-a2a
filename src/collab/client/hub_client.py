@@ -102,7 +102,7 @@ VERIFIED_SECONDS = 15.0
 #: Said when the saved address answers for another session (review L8). Never
 #: names that session: its id is not this person's to learn.
 WRONG_SESSION = ("the saved address now answers for another session – waiting for "
-                 "the listener to find the hub")
+                 "the listener to find the hub. Where none runs, `collab resume` with this session's id finds it")
 
 
 class WrongSession(HubError):
@@ -208,6 +208,20 @@ def _ask_again_in(method: str, response: Any, tried: int) -> int:
 ROOMS_MAX_BYTES = 1024 * 1024
 
 
+def _passed_by(base: str) -> str:
+    """What to add where an address of this machine did not answer and the environment names a proxy that was not used: in a
+    sandbox with a network of its own the proxy may be the only way there, and 2.4.3 took it (review R29b-2). The
+    variable's name and not its value, which may hold a password."""
+    from urllib.request import getproxies
+
+    from ..peers import is_loopback
+    named = getproxies() if is_loopback(base) else {}
+    scheme = base.partition(":")[0].lower()
+    which = next((f"{one.upper()}_PROXY" for one in (scheme, "all") if named.get(one)), "")
+    return (f". collab goes to an address of this machine directly: it did not use the proxy that {which} names in the environment"
+            if which else "")
+
+
 class HubClient:
     #: Class-level, for a client built with `__new__` that sets only what its
     #: case needs: no expected session, nothing proved, nothing remembered.
@@ -218,6 +232,8 @@ class HubClient:
     _term_offered: int | None = None
     #: Whether the host named the session when it was last asked.
     _host_named = False
+    #: What asks on each connection as it is opened (`asks_first`); None where nothing can.
+    _asks = None
 
     def __init__(self, base_url: str, token: str | None = None,
                  *, timeout: float = DEFAULT_TIMEOUT, verify=True, session: str = "",
@@ -245,8 +261,14 @@ class HubClient:
         import httpx
 
         from ..routes import shared_trust
+        from ..peers import is_loopback
+        from .asks_first import install
+        # AN ADDRESS OF THIS MACHINE IS GONE TO DIRECTLY, whatever proxy the environment
+        # names: one elsewhere cannot reach it, and one here was handed the token, on
+        # connections of its own that nobody could ask whose hub they lead to.
         self._client = httpx.Client(timeout=timeout, follow_redirects=True,
-                                    verify=shared_trust(verify))
+                                    verify=shared_trust(verify), trust_env=not is_loopback(self.base_url))
+        self._asks = install(self._client, lambda: self.base_url, lambda: self.session)
 
     def close(self) -> None:
         self._client.close()
@@ -271,11 +293,29 @@ class HubClient:
                 not self.session or time.monotonic() - self._verified_at < VERIFIED_SECONDS):
             return
         from ..compatibility import incompatibility
-        try:
-            peer = self._bounded_request('GET', f'{EXT_PREFIX}/compatibility',
+        from .asks_first import ask_apart, ended_without_a_word
+
+        def compatibility() -> Any:
+            return self._bounded_request('GET', f'{EXT_PREFIX}/compatibility',
                 maximum=64 * 1024, label='compatibility', authenticated=False)
+        try:
+            for again in (True, False):
+                try:
+                    peer = compatibility()
+                    break
+                except HubError as exc:
+                    if self._asks is None or not self.session or not ended_without_a_word(exc.__cause__):
+                        raise
+                    # ENDED AFTER ITS ANSWER WITHOUT A WORD, and twice: a connection that was
+                    # asked is of no use there (`asks_first.prove`). The first request finds
+                    # it out, and it carries no token.
+                    if not again:
+                        ask_apart(self._client, self._asks)
+                        peer = compatibility()
+        except WrongSession:
+            raise
         except HubError as exc:
-            raise HubError('cannot establish host compatibility; Collab 2.0.0 or newer stable 2.x is required on both sides — upgrade/restart the host or check its address. No invite or bearer was submitted') from exc
+            raise HubError('cannot establish host compatibility; Collab 2.0.0 or newer stable 2.x is required on both sides — upgrade/restart the host or check its address. No invite or bearer was submitted' + _passed_by(self.base_url)) from exc
         if reason := incompatibility(peer, role='host'):
             raise HubError(reason + '; no invite or bearer was submitted')
         if self.session:
@@ -370,11 +410,22 @@ class HubClient:
                 status, answer = 200, self._bounded_request(
                     "GET", f"{EXT_PREFIX}{proof.asked(path)}", maximum=maximum,
                     label="session check", authenticated=False)
+            except WrongSession:                # said as the connection was opened
+                raise
             except HubError as exc:
                 status, answer = getattr(exc, "status", 0), None
             if proof.take(status, answer):
                 break
         return proof
+
+    def _failed(self, exc: Exception, said: str) -> HubError:
+        """An httpx failure as what it is here: on a connection that did not say it is this session's hub's nothing was
+        sent, and an operation waits for the next try (`WrongSession`)."""
+        from .asks_first import NotSaid, WrongHub
+        if isinstance(exc.__cause__, NotSaid):
+            return SessionUnproven(f"the hub at {self.base_url} did not say which session it is ({exc.__cause__}), and nothing was sent "
+                                   "to it. If it is only away for a moment, try again")
+        return WrongSession() if isinstance(exc.__cause__, WrongHub) else HubError(f"{said}: {exc}")
 
     def _request(self, method: str, path: str, **kw: Any) -> Any:
         import httpx
@@ -386,7 +437,7 @@ class HubClient:
                     method, f"{self.base_url}{path}", headers=self._headers(headers), follow_redirects=False, **kw
                 )
             except httpx.HTTPError as exc:
-                raise HubError(f"cannot reach the hub at {self.base_url}: {exc}") from exc
+                raise self._failed(exc, f"cannot reach the hub at {self.base_url}") from exc
             wait = _ask_again_in(method, r, tried)
             if not wait or time.monotonic() - began + wait > ASKING:
                 break
@@ -559,7 +610,7 @@ class HubClient:
                         self._accepted()
                     return parsed
         except httpx.HTTPError as exc:
-            raise HubError(f"cannot read {label} from the hub: {exc}") from exc
+            raise self._failed(exc, f"cannot read {label} from the hub") from exc
         time.sleep(wait)                    # with the connection given back
         return self._bounded_request(method, path, params=params, body=body, maximum=maximum, label=label,
                                      authenticated=authenticated, deadline=deadline, tried=tried + 1)
@@ -602,7 +653,7 @@ class HubClient:
                     data.extend(chunk)
                 status = response.status_code
         except httpx.HTTPError as exc:
-            raise HubError(f"cannot reach the hub at {self.base_url}: {exc}") from exc
+            raise self._failed(exc, f"cannot reach the hub at {self.base_url}") from exc
         _refuse_without_authority(status, _loaded(data) if status == 503 else None)
         if status >= 500:
             # NOT A REFUSAL. A 5xx can come after the commit — a fault while
@@ -680,7 +731,7 @@ class HubClient:
                     data.extend(chunk)
                 status = response.status_code
         except httpx.HTTPError as exc:
-            raise HubError(f"cannot reach the hub at {self.base_url}: {exc}") from exc
+            raise self._failed(exc, f"cannot reach the hub at {self.base_url}") from exc
         _refuse_without_authority(status, _loaded(data) if status == 503 else None)
         if status >= 500:
             raise HubError(f"{path}: the hub failed while answering ({status})")
@@ -1146,7 +1197,7 @@ class HubClient:
                     follow_redirects=False,
                 )
             except httpx.HTTPError as exc:
-                raise HubError(f"upload failed: {exc}") from exc
+                raise self._failed(exc, "upload failed") from exc
         if r.is_redirect:
             raise HubError(f"upload refused: the hub answered {r.status_code} "
                            "with a redirect, which is not followed")
@@ -1213,7 +1264,7 @@ class HubClient:
                     raise
                 return dest, digest.hexdigest()
         except httpx.HTTPError as exc:
-            raise HubError(f"download failed: {exc}") from exc
+            raise self._failed(exc, "download failed") from exc
 
     def ack_file(self, file_id: str) -> dict[str, Any]:
         return self._request("POST", f"{EXT_PREFIX}/files/{file_id}/ack")

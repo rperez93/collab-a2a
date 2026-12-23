@@ -182,16 +182,24 @@ def test_the_goal_and_intake_readers_and_the_dashboard_send_no_bearer_there(tmp_
     assert hub.leaked() == [], hub.leaked()
 
 
-def test_an_older_hub_that_names_no_session_keeps_working(tmp_path, old_port):
-    """No /identity and a /health without a session id: proceed as before the check
-    existed. The bearer goes (an older hub must keep working) – this is the documented case."""
+def test_one_that_names_no_session_anywhere_is_no_hub_of_ours(tmp_path, old_port):
+    """It was let be, as a hub from before the question. There is none among those this
+    client works with: every hub since 2.0.0 names its session in /health, and 2.4.4 asks
+    that of each connection before a token goes out on it."""
     hub = old_port(identity=None, health=None)
     profile = _profile(tmp_path, hub.url)
     with H.HubClient(profile.url, profile.token, session=profile.session_id) as client:
-        with pytest.raises(H.HubError) as caught:
+        with pytest.raises(H.SessionUnproven):
             client.snapshot()
-    assert not isinstance(caught.value, H.WrongSession)
-    assert hub.leaked(), "an older hub's check refused a request it should have let through"
+    assert hub.leaked() == []
+
+
+def test_an_older_hub_that_has_no_identity_route_keeps_working(tmp_path, old_port):
+    hub = old_port(identity=None, health=MINE, served=True)
+    profile = _profile(tmp_path, hub.url)
+    with H.HubClient(profile.url, profile.token, session=profile.session_id) as client:
+        client.snapshot()
+    assert hub.leaked()
 
 
 def test_an_older_hub_without_identity_is_checked_through_health(tmp_path, old_port):
@@ -299,7 +307,7 @@ def test_the_approval_transport_sends_no_bearer_to_another_sessions_hub(tmp_path
         return said
     said = asyncio.run(run())
     assert hub.leaked() == [] and _approval_requests(hub) == [], hub.raw
-    assert any(b"/identity" in r for r in hub.raw), "the stand-in was never asked who it is"
+    assert any(b"/health" in r for r in hub.raw), "the stand-in was never asked who it is"
     assert all("nothing was sent" in line and OTHER not in line for line in said), said
 
 
@@ -396,7 +404,8 @@ def test_a_host_that_does_not_say_whose_it_is_gets_no_bearer_from_any_reader(tmp
         asyncio.run(daemon_and_approval())
     finally:
         hub.close()
-    assert sum(b"/health" in r.split(b"\r\n")[0] for r in hub.raw) == 4, "a reader skipped the second question"
+    assert sum(b"/health" in r.split(b"\r\n")[0] for r in hub.raw) == 6, \
+        "a reader skipped the question: twice on the connections of an operation and of an approval, once by the other two"
     assert hub.leaked() == [], hub.leaked()
 
 
@@ -766,8 +775,7 @@ def test_a_404_by_another_sessions_hub_settles_nothing(tmp_path):
 
 
 def test_a_404_by_an_older_hub_is_final_and_by_a_program_that_replaced_it_is_not(tmp_path):
-    """An older hub names no session, so «it named it before» cannot tell the two apart:
-    `/compatibility`, which every hub answers and no other program does, can."""
+    """An older hub has no `/identity` and names its session in `/health`; a program that says 404 to everything names none."""
     for replaced, state in ((False, "refused"), (True, "queued")):
         class Older(TakenByAProgram):
             def _one(self, conn):
@@ -779,7 +787,7 @@ def test_a_404_by_an_older_hub_is_final_and_by_a_program_that_replaced_it_is_not
                     return None
                 return super()._one(conn)
         hub = Older(b"/ops", (404, b'{"detail":"Not Found"}'))
-        hub.identity = hub.health = None
+        hub.identity, hub.health = None, MINE
         try:
             profile = _profile(tmp_path / state, hub.url)
             assert operations.submit(profile, _op("8"))["state"] == state

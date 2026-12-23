@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass, field
-from functools import wraps
+from functools import partial, wraps
 import hashlib
 import hmac
 import json
@@ -23,7 +23,7 @@ import httpx
 from .. import routes
 from ..compatibility import check_host, request_headers
 from ..protocol import EXT_PREFIX
-from . import host_term
+from . import asks_first, host_term
 from .passkey import CLOCK_SKEW_SECONDS, Ceremony, NotReady, Outcome, Requester, Review, _binary
 
 PREFIX = EXT_PREFIX + "/approval/"
@@ -35,6 +35,7 @@ SECONDS = 5.0
 #: longer, because an approval waits for a person: a check made when the
 #: window opened said nothing about who held the port minutes later (R6-7).
 VERIFIED_SECONDS = SECONDS
+NOT_THE_HUB = "The saved address does not answer as this session's hub; nothing was sent"
 MAX_BINDINGS = 16
 _LABEL = re.compile(r"[A-Za-z0-9_-]{1,128}\Z")
 _DIGEST = re.compile(r"[0-9a-f]{64}\Z")
@@ -171,6 +172,7 @@ class ApprovalTransport:
         self.client = httpx.AsyncClient(transport=transport, trust_env=False, follow_redirects=False,
             limits=httpx.Limits(max_connections=8, max_keepalive_connections=2),
             timeout=SECONDS, **routes.options(profile))
+        self._asks = asks_first.install(self.client, lambda: self.base, lambda: self.identity[0])
         self.slots = asyncio.Semaphore(8)
         self._verified_at: float | None = None
         self._term: int | None = None
@@ -186,13 +188,12 @@ class ApprovalTransport:
             return
         self._verified_at = None
         try:
-            self._term = await check_host(self.client, self.base, self.identity[0],
-                                          host_term.known(getattr(self.profile, "dir", None)), token=self._token or "")
+            self._term = await asks_first.prove(self.client, self.base, self.identity[0] if self._asks else "", self._asks, partial(
+                check_host, session=self.identity[0], known_term=host_term.known(getattr(self.profile, "dir", None)), token=self._token or ""))
         except RuntimeError:
             # Content-free like every failure here: neither what the host said
             # nor whose session it is belongs in a local page.
-            raise AdapterError("The saved address does not answer as this session's hub; "
-                               "nothing was sent") from None
+            raise AdapterError(NOT_THE_HUB) from None
         self._verified_at = time.monotonic()
 
     async def close(self):
@@ -253,7 +254,10 @@ class ApprovalTransport:
                 return result
         try:
             return await asyncio.wait_for(exchange(), timeout=SECONDS)
-        except (httpx.HTTPError, asyncio.TimeoutError):
+        except (httpx.HTTPError, asyncio.TimeoutError) as exc:
+            if isinstance(exc.__cause__, (asks_first.WrongHub, asks_first.NotSaid)):
+                # Said as the connection was opened, so this request never left.
+                raise AdapterError(NOT_THE_HUB) from None
             raise AdapterError("Approval transport outcome could not be confirmed") from None
 
     async def ready(self):

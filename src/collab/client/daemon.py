@@ -37,7 +37,7 @@ from ..protocol import (EXT_PREFIX, KIND_CHAT, KIND_HELLO, KIND_PRESENCE, KIND_A
                         KIND_OP, KIND_PROJECT, KIND_SYSTEM, KIND_TASK, Envelope,
                         now_iso, scrub)
 from ..stats import STATS_FILE, read_stats, write_stats
-from . import exclusive
+from . import asks_first, exclusive
 # THE FILES ARE READ FROM daemon_files, AND RE-EXPORTED FROM HERE. Everything
 # that is not the daemon — `collab status`, the viewer, the join, the status
 # line — reads the pid file, `status.json` and the watchers directory, and
@@ -5263,18 +5263,26 @@ class Daemon:
                         # and opened another: 12 connections with the token in 40
                         # seconds, now 6.
                         limits=httpx.Limits(max_connections=8, max_keepalive_connections=8),
+                        # Directly to an address of this machine, as `HubClient` goes.
+                        trust_env=not _is_loopback(self.profile.url),
                         **{"verify": routes.shared_trust(), **routes.options(self.profile)}) as client:
+                    # EVERY CONNECTION ASKS WHOSE HUB IT IS, as it is opened. What is due
+                    # when a hub ends goes out on new ones, before the stream's end is seen
+                    # here, to whoever has the port by then.
+                    session = getattr(self.profile, "session_id", "") or ""
+                    asks = asks_first.install(client, lambda: self.profile.url, lambda: session)
                     # Persisted v1 profiles skip /join entirely. Check the
                     # running host before heartbeat/worker code can use a token.
                     # And refuse one the session has moved away from: it names a
                     # lower term than this profile has been served under (H6.1).
                     from . import host_term
-                    self._term_offered = await check_host(
-                        client, self.profile.url, getattr(self.profile, "session_id", "") or "",
-                        host_term.known(self.profile.dir),
+                    # WHERE NO CONNECTION CAN BE ASKED, through a proxy of the environment's,
+                    # it is asked once more by a request (`asks_first.prove`).
+                    self._term_offered = await asks_first.prove(client, self.profile.url, session, asks, functools.partial(
+                        check_host, session=session, known_term=host_term.known(self.profile.dir),
                         stale_said=host_term.said(self.profile.dir),
                         # Never sent: what a first host's proof is checked with.
-                        token=self.profile.token)
+                        token=self.profile.token))
                     self._http = client
                     self._route_changed = asyncio.Event()
                     if self.profile.url != selected:

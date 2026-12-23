@@ -236,6 +236,8 @@ async def test_a_pin_change_closes_the_old_daemon_pool_and_restarts_the_stream(p
             # is no answer, and no answer is no longer taken for an older hub.
             return httpx.Response(200, stream=httpx.ByteStream(
                 json.dumps({"session_id": profile.session_id, "term": 1}).encode()))
+        if request.url.path.endswith("/health"):        # what every hub says to anybody, and the listener asks first
+            return httpx.Response(200, stream=httpx.ByteStream(json.dumps({"session_id": profile.session_id}).encode()))
         return httpx.Response(200, json={"participants": [], "routes": metadata})
     def factory(*args, **kwargs):
         client = real_client(*args, **kwargs, transport=httpx.MockTransport(handle))

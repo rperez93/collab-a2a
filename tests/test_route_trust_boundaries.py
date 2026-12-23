@@ -213,6 +213,9 @@ async def test_new_secure_metadata_replaces_a_public_daemon_pool(profile, tmp_pa
             assert "Authorization" not in request.headers
             return httpx.Response(200, stream=httpx.ByteStream(
                 json.dumps({"session_id": profile.session_id, "term": 1}).encode()))
+        if request.url.path.endswith("/health"):        # what every hub says to anybody, and the listener asks first
+            assert "Authorization" not in request.headers
+            return httpx.Response(200, stream=httpx.ByteStream(json.dumps({"session_id": profile.session_id}).encode()))
         assert request.headers["Authorization"] == "Bearer " + token
         return httpx.Response(200, json={"participants": [], "routes": dict(metadata)})
     def factory(*args, **kwargs):

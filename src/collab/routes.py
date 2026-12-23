@@ -408,9 +408,11 @@ async def healthy(candidate, session_id, *, verify=True, timeout=LOCAL_DEADLINE)
     """Probe without credentials; TLS authenticates the channel before health."""
     import asyncio
     import httpx
+    from . import peers
     from .compatibility import request_headers
     async def read():
-        async with httpx.AsyncClient(verify=shared_trust(verify), timeout=timeout,
+        # As whoever then uses it goes there: `HubClient`.
+        async with httpx.AsyncClient(verify=shared_trust(verify), timeout=timeout, trust_env=not peers.is_loopback(candidate),
                 limits=httpx.Limits(max_connections=8, max_keepalive_connections=2)) as client:
             _count(client, MAX_ROUTE_BYTES + HEAD_BYTES)
             async with client.stream("GET", candidate + EXT_PREFIX + "/health",
