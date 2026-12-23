@@ -17,6 +17,8 @@ moved is the network's: its deadlines are about real answers.
 """
 from __future__ import annotations
 
+import contextvars
+import functools
 import importlib
 import json
 import re
@@ -70,6 +72,24 @@ class Clock:
         return time.monotonic() + self.ahead
 
 
+#: The machine whose code runs: set in each daemon's own task, and carried into the threads it starts.
+MACHINE: contextvars.ContextVar[str] = contextvars.ContextVar("machine", default="")
+
+
+def _machines_of_their_own(team, monkeypatch):
+    """A daemon SAYS which machine it is on, at every connect, and the hub takes its word. Given only to the
+    hub at the join, «another machine» lasted until the feed opened: every test of one was of one machine."""
+    real, run, thread = peers.machine_id, d.Daemon.run, d._on_its_own_thread
+    monkeypatch.setattr(peers, "machine_id", lambda: MACHINE.get() or real())
+
+    async def on_its_machine(daemon, *args, **kw):
+        MACHINE.set(team.machines.get(daemon.profile.name, ""))
+        return await run(daemon, *args, **kw)
+    monkeypatch.setattr(d.Daemon, "run", on_its_machine)
+    monkeypatch.setattr(d, "_on_its_own_thread",
+                        lambda work: thread(functools.partial(contextvars.copy_context().run, work)))
+
+
 class Team(World):
     """ann, hal and bob, each with a daemon and a stand-in pane."""
 
@@ -80,6 +100,8 @@ class Team(World):
         for name in CLOCKED:
             monkeypatch.setattr(importlib.import_module(f"collab.{name}"), "time", self.clock)
         monkeypatch.setattr(d, "STATUS_HEARTBEAT", 0.02)
+        self.machines = {}
+        _machines_of_their_own(self, monkeypatch)
         started = wake.Waker.__init__
 
         def waker(self, *args, **kw):
@@ -104,6 +126,7 @@ class Team(World):
 
     def join(self, name, **meta):
         profile = self.profiles[name] = self.member(name, self.home / name, **meta)
+        self.machines[name] = meta.get("machine_id", "")
         pane = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(600)"])
         self.panes.append(pane)
         adapter = self.home / "panes" / name / "collab"
@@ -156,6 +179,8 @@ class Team(World):
             with HubClient(self.live["base"], "hal-token") as hub:
                 self.until(lambda: goal_cli._binding(hub, self.people["hal"].id), "hal's thread published")
             meanwhile(daemons)
+            said = dict(self.rows("SELECT name, json_extract(meta, '$.machine_id') FROM participants"))
+            assert {n: said[n] for n in self.machines} == {n: m or peers.machine_id() for n, m in self.machines.items()}
         self.run_all(list(self.profiles.values()), ready, seconds)
 
     # -- what an agent does ----------------------------------------------------------------
