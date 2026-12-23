@@ -734,6 +734,15 @@ class Stamp:
     def __bool__(self) -> bool:
         return self.pid > 0
 
+    def same_as(self, other: Stamp | None) -> bool:
+        """Do both name one process? Every part has to be there on both sides, the boot with the slack of `alive`.
+
+        By `==` the agent that holds a lock was not the one asking, once the clock had been corrected on a machine
+        without a boot uuid: its hook found no session and published nothing."""
+        return bool(other is not None and self.pid > 0 and self.pid == other.pid
+                    and self.started and self.started == other.started
+                    and self.boot and other.boot and not boots_differ(self.boot, other.boot))
+
     def alive(self) -> bool:
         """Is the process this stamp was written about still running?
 
@@ -884,7 +893,11 @@ def from_another_boot(recorded: str) -> bool:
     has gone. So a wrong True costs a running daemon its life, and that is the
     direction this refuses to fail in.
     """
-    here = boot_id()
+    return boots_differ(recorded, boot_id())
+
+
+def boots_differ(recorded: str, here: str) -> bool:
+    """Do these two texts definitely name two boots?"""
     if not recorded or not here:
         return False
     if recorded == here:

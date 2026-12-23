@@ -176,7 +176,7 @@ def _conversation_owned_home(conv_id: str, cwd: Path | None) -> Path | None:
         lock = lockfile.read(home)
         if lock is None or not lock.held:
             continue
-        if lock.owned_by(chain) or (who is not None and who.started and who.boot and decode(lock.owner) == who):
+        if lock.owned_by(chain) or decode(lock.owner).same_as(who):
             matches.append(home)
     return matches[0] if len(matches) == 1 else None
 
