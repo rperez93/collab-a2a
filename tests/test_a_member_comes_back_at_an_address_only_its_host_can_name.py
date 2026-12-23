@@ -267,7 +267,8 @@ def test_the_listener_of_the_membership_before_is_stopped(world, monkeypatch, sa
     if not same:
         monkeypatch.setattr(succession, "nameable", lambda url: False)
     _, _, status = onboard.join_session(f"{world.hub}/#{world.invite}", name="carol", start_daemon=False)
-    assert stopped == ["bob-token"] and ("its listener was stopped" in status.get("join_notice", "")) is not same
+    # In the same place only once the new token is written: a join that could not be saved had ended it for nothing (R30-2).
+    assert (stopped == ["bob-token"]) is not same and len(stopped) == 1 and ("its listener was stopped" in status.get("join_notice", "")) is not same
 
 
 def test_a_hub_on_this_machine_that_came_back_on_another_port_is_the_same_place(world, monkeypatch):

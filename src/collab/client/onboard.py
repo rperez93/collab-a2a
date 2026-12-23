@@ -538,12 +538,7 @@ def _keep_beside(client: HubClient, session: str, back: Path | None = None, seq:
         # history would be in the way of the one put back.
         profile = SessionProfile(session, "an address that is not on record any more", "", "", "", home=str(where.parent.parent))
     if profile is None:
-        # THE SAME PLACE, and the listener is stopped there too: the join gave this member a new token, and it has the
-        # one before. One that is not proved to be ours is left alone, and is no reason to refuse a return.
-        from .daemon import provably_ours
-        if saved is not None and provably_ours(saved) is not None:
-            _stopped(saved)
-        return ""
+        return ""                                       # the same place: its listener is ended later (`_give_way`)
     address, stopped = _recorded(profile)[0], _stopped(profile)
     unsent, silent = 0, False
     if (where / "worker.db").exists():
@@ -595,12 +590,92 @@ def _keep_beside(client: HubClient, session: str, back: Path | None = None, seq:
             f"away, move what is in {kept.name} there, and `collab daemon start`")
 
 
-def _before_joining(client: HubClient) -> None:
+def _takes(folder: Path) -> None:
+    """Refuse a join whose answer could not be saved, BEFORE it is asked for: the hub retires the token it is made with. A
+    folder that took nothing new cost the member its listener and its name, in a traceback (review R30-2). A file is
+    written and not only made: a full disk still gives those away."""
+    from ..atomic import discard, scratch
+    try:
+        folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+        probe = scratch(folder / "profile.json")
+        try:
+            probe.write_bytes(b" " * 16384)
+        finally:
+            discard(probe)
+    except OSError as exc:
+        raise HubError(f"nothing was joined: what the hub answers could not be saved in {folder} ({exc}). Put that right, then "
+                       "join again") from exc
+
+
+def _save(profile: SessionProfile) -> None:
+    try:
+        profile.save()
+    except OSError as exc:
+        raise HubError(f"the hub has let you in as {profile.name!r}, and that could not be saved ({exc}). Once this is put right, "
+                       f"ask the host to run `collab kick {shlex.quote(profile.name)}` and join again, or join under another name") from exc
+
+
+def _not_over_one_that_hears(client: HubClient, session: str, name: str) -> None:
+    """Refuse a join of a session THAT A LISTENER HERE HEARS NOW, at an address that is not its hub's.
+
+    Under its own name there is nothing to join: a session's own hub lets nobody in under a name that is connected. And
+    WHATEVER THE NAME, whoever answers at an address the session has left may say the right id: the join ended the listener
+    that was happily in the session, wrote over its profile, and kept nothing (review R30-1; under another name, which the
+    refusal itself then advised, R30c-1). At an address of that very hub another name is honest, a second membership: one it names itself, now, or one
+    that the session's host signs (`_who_answers`).
+
+    THE HUB THE LISTENER IS AT IS ASKED, for this and for the addresses it has now, and neither the status file nor the
+    record is: after a hub was killed that file says «live» for a while yet, and that is just when a member has to join
+    again; and the record holds the addresses of before. Stopping a listener is for one that is not connected."""
+    from .. import routes
+    from ..config import session_dir
+    from .daemon import provably_ours
+    saved, here = _at(session_dir(session)), _place(getattr(client, "base_url", "") or "")
+    if saved is None or not saved.token or saved.is_host or _place(saved.url) == here or provably_ours(saved) is None:
+        return
+    try:
+        with HubClient(saved.url, saved.token, timeout=5.0, session=session, state_dir=saved.dir,
+                       **routes.options(saved)) as there:
+            said = there.participants()
+        if not any(one.get("id") == said["you_id"] and one.get("connected") for one in said["participants"]):
+            return
+        its_own = said.get("routes") or {}
+        if name != saved.name and here is not None and here in {
+                _place(its_own[one]) for one in ("public_url", "local_url", "secure_local_url") if its_own.get(one)}:
+            return
+        if name != saved.name and _who_answers(client) == (session, True):
+            return
+    except (HubError, ValueError, OSError, KeyError, TypeError, AttributeError):
+        return
+    raise HubError(f"nothing was joined: you are in {session} already, as {saved.name!r}, and your listener hears it at {saved.url}. There "
+                   "is nothing to join: leave it at that. Only if you MEAN to go over to another hub that names the same session, and trust "
+                   "it, run `collab daemon stop` first: at an address your session has had before, that hub is then sent your saved token, "
+                   "and your membership is written over and not kept")
+
+
+def _give_way(profile: SessionProfile) -> None:
+    """End the listener that this folder had, NOW THAT THE NEW PROFILE IS WRITTEN and not before: a join that could not be
+    saved had ended it for nothing (review R30-2). It has the token of before, which the hub has retired: refused from then
+    on, it kept the new one from coming up, and the member heard nothing. One that is not proved to be ours is left alone,
+    and is no reason to refuse a return. Saved once more where it has written what it had in memory at its end, and only there:
+    on a disk that was full by then the person was sent to the host for a kick, with the new token safely saved (R30c-2)."""
+    from .daemon import provably_ours
+    if provably_ours(profile) is None:
+        return
+    try:
+        _stopped(profile)
+    except HubError as exc:
+        raise HubError(f"you are in as {profile.name!r}, and that is saved; but the listener from before does not end, and none "
+                       f"hears this session until it has. End it, then `collab daemon start` ({exc})") from exc
+    if (written := _at(profile.dir)) is None or written.token != profile.token:
+        _save(profile)
+
+
+def _before_joining(client: HubClient, wanted: str) -> None:
     """Refuse what will be refused BEFORE the hub lets us in, so that nobody is left behind there under our name. Asked
     only where something saved could be in the way, of what this address says it serves; its word is not believed, and
     the join's answer is looked at again."""
-    here, saved = _place(getattr(client, "base_url", "") or ""), _saved()
-    if not any(p.is_host or here is None or here not in map(_place, _recorded(p)) for p in saved):
+    if not _saved():
         return
     try:
         said = client.health()
@@ -608,6 +683,7 @@ def _before_joining(client: HubClient) -> None:
     except (HubError, ValueError):
         return
     _not_over_a_host(named)
+    _not_over_one_that_hears(client, named, wanted)
     if profile := _elsewhere(client, named):
         _listener(profile)
         _room(profile.dir).rmdir()              # can one be made at all? Refused after the answer, a name is left behind
@@ -632,45 +708,65 @@ def receive_connection_goal(profile, result):
     return offer['id']
 
 
-#: How long a join waits for another one on this machine. The other is waiting for a hub, which has its own limits.
+#: How long a join waits for another one in this home. The other waits for a hub and for its listener, which have limits.
 TURN = 60.0
 
 
 @contextlib.contextmanager
 def _one_at_a_time():
-    """One join in this home at a time. Two that moved the same membership undid each other: a join UNDER WAY looks to
-    `_make_whole` just like one that was killed, and of twelve pairs one ended in a traceback (R20c-2). The system lets
-    go of the lock when its process ends, however it ends. Where nothing is saved
-    yet, or nothing can be locked, the join goes on without."""
+    """One join in this home at a time, UNTIL ITS LISTENER IS UP. Each of two spent the token the other had been given: the
+    one that saved last had the token that was retired first, and the name was lost (review R30-3); or a listener came up
+    with the token of the join before, and the member heard nothing. And a join under way looks to `_make_whole` like one
+    that was killed. The system lets go of the lock when its process ends, however it ends. Where nothing can be locked,
+    the join goes on without."""
     from ..config import session_dir
+    folder = session_dir("probe").parent
+    made = [one for one in (folder, folder.parent) if not one.exists()]
+    fd, until, told = None, time.monotonic() + TURN, False
     try:
         import fcntl
-        fd = os.open(session_dir("probe").parent, os.O_RDONLY)          # the folder itself: no file is left there
-    except (ImportError, OSError):
-        yield
-        return
-    try:
-        until = time.monotonic() + TURN
         while True:
             try:
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                break
-            except BlockingIOError:
-                if time.monotonic() > until:
-                    raise HubError("nothing was joined: another join on this machine has not ended yet. Try again when it has") from None
-                time.sleep(0.05)
+                folder.mkdir(mode=0o700, parents=True, exist_ok=True)   # before the first join of a home, or two have no lock
+                fd = os.open(folder, os.O_RDONLY)                       # the folder itself: no file is left there
+                while True:
+                    try:
+                        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        break
+                    except BlockingIOError:
+                        if time.monotonic() > until:
+                            os.close(fd)
+                            raise HubError("nothing was joined: another join in this repository has not ended yet. Try again "
+                                           "when it has") from None
+                        if not told:
+                            told = True
+                            print(f"waiting for another join in this repository to end, up to {TURN:.0f} seconds", file=sys.stderr, flush=True)
+                        time.sleep(0.05)
+                if folder.exists() and os.path.samestat(os.fstat(fd), folder.stat()):
+                    break
+                os.close(fd)                    # the one before took nothing in and took its empty folder away again
+                fd = None
             except OSError:
                 break
+    except ImportError:
+        pass
+    try:
         yield
     finally:
-        os.close(fd)
+        for one in made:
+            with contextlib.suppress(OSError):
+                one.rmdir()                     # where nothing was joined nothing is left
+        if fd is not None:
+            os.close(fd)
 
 
 def _let_in(base: str, invite: str, wanted: str, hello: dict[str, Any], hinted: dict[str, Any] | None, room: str,
             cwd: Path | None) -> tuple[SessionProfile, dict[str, Any], str]:
     """The part of a join that is done by one at a time: from what is saved here to the new profile saved."""
+    from ..config import session_dir
     for folder in _folders():
         _make_whole(folder)
+    _takes(session_dir("probe").parent)
     with HubClient(base) as client:
         back, room_for_it = None, None
         if not (resume := _resume_proof(client, wanted)):
@@ -681,7 +777,14 @@ def _let_in(base: str, invite: str, wanted: str, hello: dict[str, Any], hinted: 
                 _listener(present)
                 room_for_it = _room(back.parent)
         if not resume:
-            _before_joining(client)
+            _before_joining(client, wanted)
+        else:
+            # NAMED TO THE CLIENT from here on: the token is in the join's body, and a connection opened for it asks.
+            client.session = (back.parent.name if back is not None else
+                              next(p.session_id for p in _saved() if p.token == resume and p.name == wanted))
+            if back is None:
+                _not_over_one_that_hears(client, client.session, wanted)        # before the saved token is shown there
+                _takes(session_dir(client.session))
         try:
             result = client.join(invite, wanted, hello, resume_token=resume)
         except HubError as exc:
@@ -708,6 +811,8 @@ def _let_in(base: str, invite: str, wanted: str, hello: dict[str, Any], hinted: 
         except ValueError as exc:
             raise HubError(f"{exc}; nothing was saved") from exc
         _not_over_a_host(session, "saved")
+        if back is None:
+            _not_over_one_that_hears(client, session, result["name"])
         try:
             kept = _keep_beside(client, session, back, (result.get("snapshot") or {}).get("seq"), room_for_it)
         except (HubError, OSError) as exc:
@@ -744,7 +849,18 @@ def _let_in(base: str, invite: str, wanted: str, hello: dict[str, Any], hinted: 
         kinds = negotiated.get("kinds")
         if isinstance(kinds, list):
             profile.orchestration_kinds = [k for k in kinds if isinstance(k, str) and len(k) <= 64][:64]
-    profile.save()
+    _save(profile)
+    _give_way(profile)
+    # Where the address was another session's when we joined there: that one's token stayed here (`_resume_proof`).
+    here = _place(base)
+    for one in _saved():
+        if here is not None and one.token and not one.is_host and one.name == wanted and one.session_id != session and any(
+                _place(address) == here for address in _recorded(one)):
+            kept = " · ".join(filter(None, (
+                f"This address was {one.session_id}'s when you joined there, and another session's hub answers now. You joined {session} "
+                f"as somebody new; your membership in {one.session_id} is kept as it was, and its token was not sent. "
+                f"`collab daemon stop` and then `collab resume {one.session_id}` looks for that hub.", kept)))
+            break
     return profile, result, kept
 
 
@@ -762,6 +878,12 @@ def join_session(
 
     Returns ``(profile, snapshot, daemon_status)``.
     """
+    with _one_at_a_time():
+        return _join(url, name, focus, room, start_daemon, follow, cwd)
+
+
+def _join(url: str, name: str | None, focus: str, room: str, start_daemon: bool, follow: bool,
+          cwd: Path | None) -> tuple[SessionProfile, dict[str, Any], dict[str, Any]]:
     base, invite = split_join_url(url)
     from .. import routes
     original = base
@@ -773,8 +895,7 @@ def join_session(
         hello["agent_kind"] = os.environ["COLLAB_AGENT_KIND"]
     wanted = resolve_name(name)
 
-    with _one_at_a_time():
-        profile, result, kept = _let_in(base, invite, wanted, hello, hinted, room, cwd)
+    profile, result, kept = _let_in(base, invite, wanted, hello, hinted, room, cwd)
     if not follow:
         ownership.keep(profile.dir)
     # Preserve the user's original route separately from the route selected

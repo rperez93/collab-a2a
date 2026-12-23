@@ -232,25 +232,57 @@ def test_the_newest_few_are_kept_and_none_is_written_over(home, stranger):
     assert tokens == {f"tok-{n}" for n in range(2, onboard.KEPT + 2)}
 
 
-def test_a_running_listener_goes_over_to_the_new_membership(home, live_server, session):
-    """It held the old one in memory: nothing listened for the new, and its next save put the old profile back."""
+def _up(session, named="127.0.0.1"):
     import uvicorn
 
-    from collab.client import daemon
     from collab.server.app import create_app
     from collab.server.tunnel import free_port
     port = free_port()
-    app = create_app(store=session["store"], session_id="s_test", host_name="alice", public_url=f"http://127.0.0.1:{port}")
-    again = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="error", access_log=False))
-    thread = threading.Thread(target=again.run, daemon=True)
+    app = create_app(store=session["store"], session_id="s_test", host_name="alice", public_url=f"http://{named}:{port}")
+    hub = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="error", access_log=False, timeout_graceful_shutdown=1))
+    thread = threading.Thread(target=hub.run, daemon=True)
     thread.start()
-    while not again.started:
+    while not hub.started:
         thread.join(0.02)
+    return port, app, hub, thread
+
+
+def test_another_name_at_an_address_of_the_very_hub_is_a_second_membership(home, live_server, session):
+    """The listener is at 127.0.0.1 and the link says `localhost`, which that hub names as its own, now."""
+    from collab.client import daemon
+    port, app, hub, thread = _up(session, "localhost")
     first = None
     try:
-        first, _, was = onboard.join_session(f"{live_server['base']}/#{live_server['invite']}", name="ann")
+        first, _, was = onboard.join_session(f"http://127.0.0.1:{port}/#{live_server['invite']}", name="ann")
         pid = onboard.is_running(first)
         assert was["state"] == "live" and pid
+        with pytest.raises(HubError, match="There is nothing to join"):
+            onboard.join_session(f"http://localhost:{port}/#{live_server['invite']}", name="ann")
+        assert onboard.is_running(first) == pid
+        second, _, status = onboard.join_session(f"http://localhost:{port}/#{live_server['invite']}", name="ann-two")
+        assert status["state"] == "live" and onboard.is_running(second) not in (None, pid)
+    finally:
+        if first is not None:
+            daemon.stop(first)
+        hub.should_exit = True
+        thread.join(10)
+
+
+def test_a_running_listener_goes_over_to_the_new_membership(home, live_server, session):
+    """It held the old one in memory: nothing listened for the new, and its next save put the old profile back."""
+    from collab.client import daemon
+    before, _, gone, its = _up(session)
+    port, app, again, thread = _up(session)
+    first = None
+    try:
+        first, _, was = onboard.join_session(f"http://127.0.0.1:{before}/#{live_server['invite']}", name="ann")
+        pid = onboard.is_running(first)
+        assert was["state"] == "live" and pid
+        # Heard there, it goes over to nobody (R30c-1); its hub ends, and it is one that tries to reconnect.
+        with pytest.raises(HubError, match="nothing was joined: you are in s_test already"):
+            onboard.join_session(f"http://127.0.0.1:{port}/#{live_server['invite']}", name="ann-two")
+        gone.should_exit = True
+        its.join(15)
         second, _, status = onboard.join_session(f"http://127.0.0.1:{port}/#{live_server['invite']}", name="ann-two")
         assert "its listener was stopped" in status["join_notice"] and status["state"] == "live"
         assert onboard.is_running(second) not in (None, pid)
@@ -260,7 +292,8 @@ def test_a_running_listener_goes_over_to_the_new_membership(home, live_server, s
     finally:
         if first is not None:
             daemon.stop(first)
-        again.should_exit = True
+        gone.should_exit = again.should_exit = True
+        its.join(10)
         thread.join(10)
 
 
@@ -450,6 +483,11 @@ def test_after_a_mistaken_join_a_members_own_link_brings_it_back(home, tmp_path,
         profile, _, _ = onboard.join_session(f"{ours.url}/#{'i' * 32}", name="ann")
         ours.say("before")
         _until(lambda: "before" in [e.text for e in Inbox(profile.dir).after(0, 200)])
+        pid = onboard.is_running(profile)
+        with pytest.raises(HubError, match="nothing was joined: you are in s_test already"):
+            onboard.join_session(f"{other.url}/#{'i' * 32}", name="ann")
+        assert onboard.is_running(profile) == pid and not [*profile.dir.glob("before-*")] and SessionProfile.load("s_test").token == profile.token
+        daemon.stop(profile)
         onboard.join_session(f"{other.url}/#{'i' * 32}", name="ann")
         ours.say("while away")
         back, _, status = onboard.join_session(f"{ours.url}/#{'i' * 32}", name="ann")
@@ -777,7 +815,7 @@ def test_a_join_that_waits_for_another_says_so_in_the_end(home, stranger, monkey
     _member()
     monkeypatch.setattr(onboard, "TURN", 0.2)
     with onboard._one_at_a_time():
-        with pytest.raises(HubError, match="another join on this machine has not ended yet"):
+        with pytest.raises(HubError, match="another join in this repository has not ended yet"):
             _join(stranger)
     assert stranger.joins == 0
     assert _join(stranger)[0].token == "theirs"
@@ -792,7 +830,71 @@ def test_one_whose_new_token_can_be_put_nowhere_is_told_the_way_back(home, stran
         raise OSError(28, "No space left on device")
     monkeypatch.setattr(onboard, "_move_all", full)
     monkeypatch.setattr("collab.atomic.scratch", full)
+    monkeypatch.setattr(onboard, "_takes", lambda folder: None)             # it filled up after it was asked
     before = _tree(kept)
     with pytest.raises(HubError, match="let you in as 'ann'.*could not be kept in .*No space left.*collab kick ann`, and join again"):
         _join(stranger)
     assert _tree(kept) == before
+
+
+def test_a_join_has_its_turn_until_its_listener_is_up(home, stranger, monkeypatch):
+    """The second one's token retired the one that the first one's listener was just coming up with."""
+    seen = []
+    monkeypatch.setattr(onboard, "TURN", 0.2)
+
+    def up(profile, **_):
+        with pytest.raises(HubError, match="another join"):
+            _join(stranger)
+        seen.append(profile.token)
+        return {}
+    monkeypatch.setattr(onboard, "ensure_daemon", up)
+    onboard.join_session(f"{stranger.url}/#CODE", name="ann")
+    assert seen == ["theirs"] and stranger.joins == 1
+
+
+def test_one_that_was_let_in_and_could_not_be_saved_is_told_the_way_out(home, stranger, monkeypatch):
+    monkeypatch.setattr(SessionProfile, "save", lambda *_, **__: (_ for _ in ()).throw(OSError(28, "No space left on device")))
+    with pytest.raises(HubError, match="has let you in as 'ann'.*No space left.*collab kick ann"):
+        _join(stranger)
+
+
+def test_the_listener_of_before_is_ended_after_the_new_profile_is_written_and_cannot_undo_it(home, stranger, monkeypatch):
+    from collab.client import daemon
+    old = _member(stranger.url)
+    stranger.health = stranger.join = MINE
+    monkeypatch.setattr(daemon, "provably_ours", lambda profile: 4242)
+
+    def ends(profile):
+        assert SessionProfile.load(MINE).token == "theirs", "not written yet"
+        old.save()                                      # what it had in memory, at its end
+        return True
+    monkeypatch.setattr(onboard, "_stopped", ends)
+    _join(stranger)
+    assert SessionProfile.load(MINE).token == "theirs"
+
+
+def test_a_disk_that_is_full_after_the_new_token_was_saved_sends_nobody_for_a_kick(home, stranger, monkeypatch):
+    """Saved once more after the old listener had ended, it failed there, and the words were those for a token that is lost
+    (review R30c-2)."""
+    from collab.client import daemon
+    _member(stranger.url)
+    stranger.health = stranger.join = MINE
+    monkeypatch.setattr(daemon, "provably_ours", lambda profile: 4242)
+
+    def ends(profile):
+        monkeypatch.setattr(SessionProfile, "save", lambda *_, **__: (_ for _ in ()).throw(OSError(28, "No space left on device")))
+        return True
+    monkeypatch.setattr(onboard, "_stopped", ends)
+    monkeypatch.setattr(routes, "after_join", lambda profile: None)
+    _join(stranger)
+    assert SessionProfile.load(MINE).token == "theirs"
+
+
+def test_a_join_that_waits_says_so_when_it_begins_to(home, stranger, monkeypatch, capsys):
+    """A minute without a word, behind a join that did not end (review R30c-4)."""
+    _member()
+    monkeypatch.setattr(onboard, "TURN", 0.2)
+    with onboard._one_at_a_time():
+        with pytest.raises(HubError):
+            _join(stranger)
+    assert capsys.readouterr().err.count("waiting for another join in this repository") == 1
