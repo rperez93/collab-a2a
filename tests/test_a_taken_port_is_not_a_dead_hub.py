@@ -693,3 +693,51 @@ def test_a_lock_that_is_not_let_go_holds_nobody_up_for_long(tmp_path, monkeypatc
         started = time.monotonic()
         assert update_fields(cfg.dir, port=1) and HubConfig.load(cfg.session_id, cfg.home).port == 1
         assert 1.5 < time.monotonic() - started < 4
+
+
+def test_a_link_rotated_while_a_hub_starts_is_the_one_that_stays(tmp_path):
+    """The hub saved the whole of what it had loaded before its tunnel came up, and `collab url` printed the retired link
+    from then on (review R27d-2)."""
+    env, home = _home(tmp_path, 0)
+
+    def collab(*argv):
+        return subprocess.run([sys.executable, "-c", _CLI, *argv], cwd=home / "repo", env=env, capture_output=True, text=True, timeout=120,
+                              stdin=subprocess.DEVNULL)
+
+    def record():
+        return json.loads(next(home.rglob("sessions/*/hub.json")).read_text())
+    try:
+        assert collab("host", *_HOST, "--name", "alice").returncode == 0
+        first = record()
+        os.kill(first["pid"], signal.SIGKILL)
+        time.sleep(0.5)
+        slow = (f"import time, sys; import collab.hub_main as h; real = h.claim_port; h.claim_port = lambda cfg: (real(cfg), time.sleep(4))[0];"
+                f" sys.argv[1:] = [{first['session_id']!r}]; sys.exit(h.main())")
+        subprocess.run([sys.executable, "-c", "import os, sys; from pathlib import Path; from collab.server.session import HubConfig, spawn_hub;"
+                        " cfg = HubConfig.load(sys.argv[1]); spawn_hub(cfg, dict(os.environ), Path(cfg.dir) / 'hub.log', command=[sys.executable, '-c', sys.argv[2]])",
+                        first["session_id"], slow], env=env, cwd=home / "repo", check=True)
+        time.sleep(2)
+        assert collab("url", "--rotate").returncode == 0
+        rotated = record()["invite"]
+        assert rotated != first["invite"] and record()["ready_stamp"] == "starting"
+        deadline = time.monotonic() + 20
+        while record()["ready_stamp"] != record()["pid_stamp"]:
+            assert time.monotonic() < deadline
+            time.sleep(0.1)
+        assert record()["invite"] == rotated and f"#{rotated}" in collab("url").stdout
+    finally:
+        _end_all(tmp_path)
+
+
+def test_the_word_that_a_hub_listens_names_its_port_and_address(tmp_path, monkeypatch):
+    """Whoever saved the whole of an older record had put those back too, and the word alone led to the port before."""
+    from collab.hub_main import RegistryHeartbeat
+    from collab.server.session import STARTING, HubConfig, create_session, hub_listens, update_fields
+    monkeypatch.setenv("COLLAB_HOME", str(tmp_path / ".collab"))
+    monkeypatch.setenv("COLLAB_PEERS_DIR", str(tmp_path / "peers"))
+    cfg = create_session("alice", 9000)
+    cfg.pid, cfg.port = os.getpid(), 9001
+    update_fields(cfg.dir, ready_stamp=STARTING, port=9000, bind="::1")
+    RegistryHeartbeat(cfg).beat()
+    now = HubConfig.load(cfg.session_id, cfg.home)
+    assert hub_listens(now) and (now.port, now.bind) == (9001, "127.0.0.1")
