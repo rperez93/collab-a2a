@@ -21,7 +21,7 @@ from . import __version__, diagnostics, logcap, owner as ownership, peers
 from .client.daemon_files import DaemonPaths, capture_logging_into, setup_logging
 from .config import follow_agent_enabled
 from .server.app import create_app
-from .server.session import STARTING, HubConfig, update_fields
+from .server.session import STARTING, HubConfig, hub_listens, update_fields
 from .server.store import Store
 from .config import repo_for_home
 from .server.tunnel import TunnelSupervisor
@@ -136,6 +136,13 @@ def claim_port(cfg: HubConfig):
     return by_number(sock)
 
 
+def say_it_listens(folder: Path) -> None:
+    """This process, in the record, as the hub that listens (`session.hub_listens`)."""
+    from .client import exclusive
+    mine = exclusive.stamp_for().encode()
+    update_fields(folder, pid=os.getpid(), pid_stamp=mine, ready_stamp=mine)
+
+
 class RegistryHeartbeat:
     """Keeps this hub's peer record fresh for as long as it is serving.
 
@@ -161,6 +168,10 @@ class RegistryHeartbeat:
         # Re-read: the invite changes on resume, and the public URL changes
         # whenever the tunnel comes back on a new address.
         latest = HubConfig.load(self.cfg.session_id, self.cfg.home) or self.cfg
+        # AND THAT IT LISTENS, which it does whenever this runs (`_Server`): a whole save
+        # by another process may have put an older word back.
+        if self.cfg.pid == os.getpid() and not hub_listens(latest):
+            say_it_listens(self.cfg.dir)
         try:
             peers.announce(
                 session_id=latest.session_id, name=latest.host_name, role="host",
@@ -250,9 +261,7 @@ class _Server(uvicorn.Server):
     async def startup(self, sockets=None) -> None:
         await super().startup(sockets=sockets)
         if self.started:
-            from .client import exclusive
-            mine = exclusive.stamp_for().encode()
-            update_fields(self.folder, pid=os.getpid(), pid_stamp=mine, ready_stamp=mine)
+            say_it_listens(self.folder)
             # NOW, and not while the port could still be somebody else's: whoever reads the
             # registry goes there with an invite or a token of theirs.
             self.registry.start()
