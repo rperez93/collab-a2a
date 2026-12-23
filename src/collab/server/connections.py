@@ -38,8 +38,12 @@ from typing import Any
 
 from uvicorn.protocols.http.auto import AutoHTTPProtocol
 
-#: Where a request's scope names its connection: the socket's own peer, host and
-#: port, taken before any header is read. No two open connections share one.
+#: Where a request's scope names its connection: BOTH ENDS of the socket, taken before
+#: any header is read. No two open connections share those. The peer's end alone two do,
+#: where the hub is reached at two addresses of its machine (`--bind 0.0.0.0`): one port
+#: over there may connect to each. The second took the first one's place, which was then
+#: never counted, timed or ended: 681 ports to six addresses had all 4,096 descriptors of
+#: a hub in four seconds, and its host got no answer (review R32-1).
 CONNECTION = "collab.connection"
 
 
@@ -81,11 +85,16 @@ def limit() -> int:
     return MOST if soft == resource.RLIM_INFINITY else max(32, min(MOST, soft // 4))
 
 
+def ends(scope: Any) -> tuple[Any, Any]:
+    """Both ends of the socket a request came by, as the server gives them."""
+    return tuple(scope.get("client") or ()), tuple(scope.get("server") or ())
+
+
 class Crowd:
     """The connections of one server, which of them are whose, and who makes room."""
 
     def __init__(self, most: int) -> None:
-        self.most, self.here = most, {}         # the socket's peer -> its connection
+        self.most, self.here = most, {}         # both ends of a socket -> its connection
         crowd = self
 
         class Bounded(AutoHTTPProtocol):        # type: ignore[misc, valid-type]
@@ -93,11 +102,13 @@ class Crowd:
 
             late: Any = None
             since, owner, host = 0.0, "", False
+            ends: Any = None
 
             def connection_made(self, transport: Any) -> None:
                 super().connection_made(transport)
                 self.since = self.loop.time()
-                crowd.here[self.client] = self
+                self.ends = ends({"client": self.client, "server": self.server})
+                crowd.here[self.ends] = self
                 self.expect()
                 if len(crowd.here) > crowd.most:
                     # NOT ITSELF: who it is, is known only by its request.
@@ -121,7 +132,7 @@ class Crowd:
 
             def ended(self, was: Any) -> None:
                 self.late = None
-                if crowd.here.get(self.client) is not self or self not in self.connections:
+                if crowd.here.get(self.ends) is not self or self not in self.connections:
                     return                      # gone, or no longer HTTP
                 if self.cycle is was and self.waits():
                     self.transport.abort()
@@ -136,8 +147,8 @@ class Crowd:
         self.protocol = Bounded
 
     def gone(self, one: Any) -> None:
-        if self.here.get(one.client) is one:
-            del self.here[one.client]
+        if self.here.get(one.ends) is one:
+            del self.here[one.ends]
 
     def end(self, one: Any) -> None:
         # TAKEN OFF HERE, not when its loss is told: all that came in one turn of
@@ -244,10 +255,10 @@ def behind_a_proxy(app: Any, crowd: Crowd) -> Any:
 
     async def served(scope: Any, receive: Any, send: Any) -> None:
         if scope["type"] != "lifespan":
-            scope[CONNECTION] = scope.get("client")
+            scope[CONNECTION] = ends(scope)
             send = crowd.timed(scope[CONNECTION], send)
         await inner(scope, receive, send)
     return served
 
 
-__all__ = ["CONNECTION", "Crowd", "STALLED", "behind_a_proxy", "limit"]
+__all__ = ["CONNECTION", "Crowd", "STALLED", "behind_a_proxy", "ends", "limit"]
