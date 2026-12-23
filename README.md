@@ -1375,8 +1375,9 @@ a summary.
 
 **`collab new` is somebody's decision now**, and is typed at once, behind a turn that is
 running too: by the agent itself, by you, or with `--agent NAME` by anything that runs as
-you on this machine, another agent of yours among them. Typed behind anything you have
-queued, too: that is answered first, and then gone with the rest.
+you on this machine, another agent of yours among them. While a message of yours is queued
+behind the running turn, `collab new` types nothing in Claude Code and says so: the message
+would be answered first, and then gone with the rest.
 
 **The moment matters more than the number.** A summary taken mid-turn throws
 away the reasoning the agent is holding *right now* to finish what it is doing;

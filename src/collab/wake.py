@@ -703,6 +703,7 @@ class _Look:
 
     shows: str                  # `_shown`
     text: str                   # what is in the prompt, `_bare`
+    queued: bool = False        # does a message wait behind the running turn, as the CLI itself says?
 
 
 def _look(target: str, runner=None) -> _Look | None:
@@ -717,7 +718,14 @@ def _look(target: str, runner=None) -> _Look | None:
     drawn = _LINK.sub("", screen).split("\n")
     rows = [_plain(r)[0].replace("\x1b", "") for r in drawn]
     hint = row < len(drawn) and column == 2 and _plain(drawn[row], column)[1]
-    return _Look(*_shown(rows, row, hint))
+    return _Look(*_shown(rows, row, hint), _queued(rows, row, hint))
+
+
+def _queued(rows: list[str], row: int, hint: bool) -> bool:
+    """Claude Code says it twice (2.1.355): «Press up to edit queued messages» in grey in the empty prompt, and
+    «⎿  Queued · ctrl+x ctrl+s to send now» as the last line above it."""
+    above = [r for r in rows[:row] if r.strip() and not _RULE.match(r)]
+    return hint and _bare(rows[row][1:]).startswith("Pressuptoeditqueued") or bool(above and re.match(r"\s*⎿\s+Queued\b", above[-1]))
 
 
 def _until(ready: Callable[[], Any], seconds: float) -> Any:
@@ -731,6 +739,12 @@ def shows(target: str, runner=None) -> str:
     """EMPTY, DRAFT, ASKING or UNKNOWN, for a pane that runs Claude Code; "" for one that cannot be seen."""
     look = _look(target, runner)
     return look.shows if look is not None else ""
+
+
+def message_waits(target: str, runner=None) -> bool:
+    """Is a message queued in this pane of Claude Code, to be read when the turn under way ends?"""
+    look = _look(target, runner)
+    return look is not None and look.queued
 
 
 def send_keys(target: str, line: str, *, program: str = "", runner=None) -> tuple[int, str]:

@@ -603,6 +603,43 @@ def test_the_status_and_needs_you_say_that_a_fresh_session_waits_for_the_agent(t
     assert ("context was at 92%, so a fresh session is due" in capsys.readouterr().out) is shown
 
 
+QUEUED = """\u276f SLOW 9 go
+\u25cf 0
+  1
+\u276f walrus one
+  \u23bf  Queued \u00b7 ctrl+x ctrl+s to send now
+
+{rule}
+\u276f\xa0{hint}
+{rule}
+  \u23f8 manual mode on \u00b7 esc to interrupt"""
+
+
+@pytest.mark.parametrize("action, typed", [("clear", False), ("compact", True)])
+@pytest.mark.parametrize("hint", ["\x1b[2mPress up to edit queued messages\x1b[0m", ""])
+def test_a_fresh_session_is_not_typed_behind_a_message_that_waits(profile, monkeypatch, action, typed, hint):
+    """The person's message was answered, and then gone with the rest: the agent that ran `collab new` in its turn could
+    not know of it (review R21e-4). As Claude Code 2.1.355 draws it."""
+    screen, keys = QUEUED.format(rule="\u2500" * 60, hint=hint), []
+
+    def tmux(args, runner=None):
+        if args[0] == "send-keys":
+            keys.append(args)
+            return 0, ""
+        return 0, "2 7\n" + screen
+    root = d.DaemonPaths(profile.dir).root
+    _armed(root, program="claude")
+    monkeypatch.setattr(wake, "_tmux", tmux)
+    monkeypatch.setattr(wake, "pane_holds_an_agent", lambda *a, **kw: (True, "claude"))
+    monkeypatch.setattr(wake, "SEEN_WITHIN", 0.05)
+    code, said = compaction.apply(root, action)
+    assert bool(keys) is typed and ("a message is queued" in said) is not typed
+    screen = screen.replace("  \u23bf  Queued \u00b7 ctrl+x ctrl+s to send now", "\u25cf working").replace(hint, "")
+    keys.clear()
+    compaction.apply(root, action)
+    assert keys, "nothing waits any more"
+
+
 @pytest.mark.parametrize("name", ["agy", "codex", "gemini", "2.1.355"])
 @pytest.mark.parametrize("action, line", [("compact", "/compact"), ("clear", "/clear")])
 def test_claude_code_under_another_name_is_looked_at_before_it_is_typed_to(profile, monkeypatch, name, action, line):
@@ -613,6 +650,7 @@ def test_claude_code_under_another_name_is_looked_at_before_it_is_typed_to(profi
     monkeypatch.setattr(wake, "pane_holds_an_agent", lambda *a, **kw: (True, name))
     monkeypatch.setattr(wake, "send_keys", lambda target, text, **kw: (typed.append((text, kw["program"])), (0, "typed"))[1])
     monkeypatch.setattr(wake, "runs_claude_code", lambda target, what, runner=None: what == name)
+    monkeypatch.setattr(wake, "message_waits", lambda *a, **kw: False)
     assert compaction.apply(root, action)[0] == 0 and typed == [(line, "claude")]
     monkeypatch.setattr(wake, "runs_claude_code", lambda *a, **kw: False)
     compaction.apply(root, action)
