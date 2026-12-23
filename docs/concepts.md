@@ -68,7 +68,9 @@ own saved state from a new workspace or coding-agent thread.
 A session you host comes back as it was: kept local if it was, on the same
 address and port, under your name there – so guests on other machines are back
 by themselves – with a new link. If the port is taken by then it comes up on
-another and says so. `collab host --resume` decides all of that afresh, and
+another and says so. The record of a session last hosted with a collab older than
+2.2.0 does not say whether it was kept local: `collab resume` then starts nothing
+and asks for `--no-tunnel` or `--tunnel`. `collab host --resume` decides all of that afresh, and
 publishes a session that was kept local unless you say `--no-tunnel` again.
 
 Invites do not survive a resume.

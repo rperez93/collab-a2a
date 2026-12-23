@@ -3661,7 +3661,7 @@ def cmd_sessions(args: argparse.Namespace) -> int:
 def cmd_resume(args: argparse.Namespace) -> int:
     """Resume exactly one saved session, preserving identity and working path."""
     from .saved_sessions import saved_sessions, working_directory
-    from .server.session import HubConfig, hub_listens
+    from .server.session import HubConfig, hub_listens, says_whether_local, update_fields
 
     home = (_home_from(args.home) if args.home else collab_home()).resolve()
     rows = saved_sessions(home)
@@ -3719,14 +3719,24 @@ def cmd_resume(args: argparse.Namespace) -> int:
             cfg = HubConfig.load(args.session_id, home) or cfg
             cfg.home = str(home)
         if cfg and not cfg.hub_stamp().alive():
+            local = args.no_tunnel or os.environ.get("COLLAB_NO_TUNNEL") == "1"
+            if not (local or args.tunnel or says_whether_local(cfg)):
+                # ASKED, NOT GUESSED: guessing wrong publishes what somebody kept to their own network (review R35-1).
+                fail("this session's record, from before collab 2.2.0, does not say whether it was kept local; nothing was started. "
+                     f"Say `collab resume {args.session_id} --no-tunnel` to keep it local, or `--tunnel` to publish it")
+                return 1
+            local = local or (cfg.no_tunnel and not args.tunnel)
+            # Written before the host starts: it saves the whole record on its way, and one that failed there would
+            # have left the default as if somebody had chosen it.
+            update_fields(cfg.dir, no_tunnel=local)
             host_args = build_parser().parse_args([
                 "host", "--resume", args.session_id, "--home", str(home),
                 "--no-update-check",
                 *(["--keep"] if args.keep else []),
                 # RESTORES the session, so a host who kept it local gets it
-                # back local after a reboot as after a crash; `collab host
-                # --resume` is the way to publish it again.
-                *(["--no-tunnel"] if args.no_tunnel or cfg.no_tunnel else []),
+                # back local after a reboot as after a crash; `--tunnel`, or
+                # `collab host --resume`, is the way to publish it again.
+                *(["--no-tunnel"] if local else []),
                 # AND WHERE IT WAS: guests on other machines come back by themselves to the
                 # address they have, and to no other. It came back on 127.0.0.1 and a port
                 # of chance, and each of them needed a new link and a `collab kick` first.
@@ -8952,7 +8962,9 @@ def build_parser() -> argparse.ArgumentParser:
     rs.add_argument("--home", default="", metavar="FOLDER", help="explicit participant state folder")
     rs.add_argument("--keep", action="store_true", help="keep this session after the coding agent exits")
     rs.add_argument("--no-daemon", action="store_true", help="do not start listening")
-    rs.add_argument("--no-tunnel", action="store_true", help="disable tunnel when restarting a hosted session")
+    way = rs.add_mutually_exclusive_group()
+    way.add_argument("--no-tunnel", action="store_true", help="disable tunnel when restarting a hosted session")
+    way.add_argument("--tunnel", action="store_true", help="publish a hosted session again, also one that was kept local")
     rs.set_defaults(func=cmd_resume)
 
     lk = sub.add_parser("lock", help="who is using this repo's collab state")

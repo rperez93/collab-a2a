@@ -2,6 +2,7 @@
 was hosted: kept local if it was, on its address and its port, under its name (review R34-1 and R34-2)."""
 from __future__ import annotations
 
+import json
 import os
 import signal
 import socket
@@ -9,6 +10,7 @@ import time
 
 import pytest
 
+from collab.client import exclusive
 from test_a_saved_token_is_not_sent_to_another_sessions_hub_on_the_old_port import Person
 
 
@@ -64,5 +66,53 @@ def test_where_its_port_is_taken_it_comes_up_on_another_and_says_so(tmp_path):
             said, now = " ".join((done.stdout + done.stderr).split()), alice.record("hub.json")
             assert done.returncode == 0 and now["port"] != first["port"] and now["no_tunnel"] is True, said
             assert f"port {first['port']} is taken; this session is on port {now['port']}" in said
+    finally:
+        alice("kill")
+
+
+def test_a_record_that_does_not_say_whether_it_was_local_is_asked_about_and_not_published(tmp_path):
+    """One from before 2.2.0 has no such field, and the default for one that is not there reads as «published»: a session
+    hosted `--no-tunnel` with 2.1.2 went on the internet by `collab resume` (review R35-1)."""
+    alice = Person(tmp_path, "alice")
+    alice.env.pop("COLLAB_NO_TUNNEL")                   # the record alone decides
+    alice.env["PATH"] = str(tmp_path / "no ngrok here")  # and whatever it decides, nothing is published by this test
+    try:
+        assert alice("host", "--no-daemon", "--no-update-check", "--no-tunnel", "--keep", "--name", "alice").returncode == 0
+        path = next(alice.home.rglob("sessions/*/hub.json"))
+        session = path.parent.name
+
+        def without():
+            assert alice("kill").returncode == 0
+            data, until = json.loads(path.read_text()), time.monotonic() + 20
+            while exclusive.stamp_for(data["pid"]).started == exclusive.decode(data["pid_stamp"]).started:
+                assert time.monotonic() < until         # it writes there as it ends
+                time.sleep(0.05)
+            data = json.loads(path.read_text())
+            data.pop("no_tunnel", None)
+            path.write_text(json.dumps(data))
+            return path.read_bytes()
+
+        before = without()
+        done = alice("resume", session, "--no-daemon")
+        said = " ".join((done.stdout + done.stderr).split())
+        assert done.returncode == 1 and "does not say whether it was kept local" in said and "--no-tunnel" in said and "--tunnel" in said, said
+        assert path.read_bytes() == before, "nothing was started and nothing written: asked again, it asks again"
+
+        for flag, local in (("--no-tunnel", True), ("--tunnel", False)):
+            done = alice("resume", session, "--no-daemon", flag)
+            assert done.returncode == 0, done.stdout + done.stderr
+            assert alice.record("hub.json")["no_tunnel"] is local
+            assert alice("kill").returncode == 0        # and from now on it is on record
+            done = alice("resume", session, "--no-daemon")
+            assert done.returncode == 0 and alice.record("hub.json")["no_tunnel"] is local, done.stdout + done.stderr
+            without()
+
+        alice.env["COLLAB_NO_TUNNEL"] = "1"             # which says it as well as the flag
+        done = alice("resume", session, "--no-daemon")
+        assert done.returncode == 0 and alice.record("hub.json")["no_tunnel"] is True, done.stdout + done.stderr
+        del alice.env["COLLAB_NO_TUNNEL"]
+        assert alice("kill").returncode == 0
+        done = alice("resume", session, "--no-daemon", "--tunnel")
+        assert done.returncode == 0 and alice.record("hub.json")["no_tunnel"] is False, "one kept local is published when that is said"
     finally:
         alice("kill")
