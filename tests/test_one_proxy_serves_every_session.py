@@ -569,6 +569,10 @@ def test_a_repeated_error_is_logged_once_per_window_with_a_count():
     keep._last.clear()
     again = record()
     assert keep.filter(again) and "(and 999 more like it)" in again.msg
+    # The accept loop's own callback, whose second line names another object each time; and another error is another line.
+    lines = [logging.LogRecord("asyncio", logging.ERROR, "", 0, f"Exception in callback _start_serving()\nhandle: <Handle at {n}>", None,
+                               (kind, kind(), None)) for n in range(50) for kind in (ValueError, OSError)]
+    assert [keep.filter(one) for one in lines].count(True) == 2
 
 
 def test_no_408_before_the_body_has_actually_stalled(inproc, monkeypatch):

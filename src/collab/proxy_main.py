@@ -136,11 +136,19 @@ def descriptor_budget(resource_module=None) -> tuple[int, int]:
     return max(64, min(MAX_DOOR, soft // 2 - 64)), soft
 
 
+#: Whose lines a peer can have written as often as it likes.
+LOUD = ("uvicorn.error", "uvicorn", "asyncio")
+
+
 class _OnceEvery(logging.Filter):
     """Let one record per message through every `seconds`; count the rest.
 
     For uvicorn's accept-loop errors: under descriptor exhaustion it logged the
-    same line 129,086 times in ten seconds."""
+    same line 129,086 times in ten seconds.
+
+    IN FRONT OF THE HUB'S LOG TOO (`hub_main`): a stranger wrote there as fast as
+    they could connect, one line for each request that is none and two for each
+    refused upgrade, 2,382 a second, and the queue let the hub's own lines go."""
 
     def __init__(self, seconds: float = 10.0) -> None:
         super().__init__()
@@ -149,7 +157,10 @@ class _OnceEvery(logging.Filter):
         self._held: dict[str, int] = {}
 
     def filter(self, record: logging.LogRecord) -> bool:
-        key = record.getMessage()[:120]
+        # The first line, and what was raised: below it asyncio names the object, which is another one each time.
+        key = record.getMessage().split("\n", 1)[0][:120]
+        if record.exc_info and record.exc_info[0]:
+            key += f" {record.exc_info[0].__name__}"
         now = time.monotonic()
         if now - self._last.get(key, float("-inf")) < self.seconds:
             self._held[key] = self._held.get(key, 0) + 1
@@ -291,7 +302,7 @@ def main(argv: list[str] | None = None) -> int:
                             # An eighth over what is kept, which is what `Crowd` lets
                             # stand for a moment before the oldest have made room.
                             limit_concurrency=door + door // 8)
-    for name in ("uvicorn.error", "uvicorn", "asyncio"):
+    for name in LOUD:
         logging.getLogger(name).addFilter(_OnceEvery())
     server = uvicorn.Server(config)
 

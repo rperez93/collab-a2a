@@ -448,6 +448,9 @@ def main() -> int:
                                                log_level="warning", access_log=False,
                                                log_config=None))
         app.state.connections = crowd
+        from .proxy_main import LOUD, _OnceEvery
+        for name in LOUD:
+            logging.getLogger(name).addFilter(_OnceEvery())
         # AS `uvicorn.run` DID AROUND IT, which takes no socket: a Ctrl-C is a stop and
         # no crash, and a start that failed ends the process with its code.
         with contextlib.suppress(KeyboardInterrupt):

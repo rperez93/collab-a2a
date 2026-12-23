@@ -395,6 +395,23 @@ def test_a_real_hub_lets_go_of_whoever_says_nothing(hub):  # noqa: F811
         time.sleep(0.5)
 
 
+def test_a_stranger_does_not_write_the_hubs_log_as_fast_as_they_connect(hub):  # noqa: F811
+    """One line for each request that is none and two for each refused upgrade: 2,382 a second were written at 2,475
+    connections a second, and the log's queue was full."""
+    upgrade = b"GET /ws HTTP/1.1\r\nHost: x\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n"
+    for n in range(400):
+        with socket.create_connection(("127.0.0.1", hub.cfg.port), timeout=10) as s:
+            s.sendall(upgrade if n % 2 else b"\0 is no request\r\n\r\n")
+            assert s.recv(12) == (b"HTTP/1.1 401" if n % 2 else b"HTTP/1.1 400")
+    log, until = hub.cfg.dir / "hub.log", time.monotonic() + 10
+    while not log.exists() or "Invalid HTTP request" not in log.read_text() or "upgrade" not in log.read_text():
+        assert time.monotonic() < until, "said, and not kept quiet"
+        time.sleep(0.1)
+    time.sleep(1)
+    said = [line for line in log.read_text().splitlines() if "WARNING" in line or "ERROR" in line]
+    assert len(said) <= 12, said[:15]
+
+
 def test_an_upgrade_that_is_refused_leaves_no_place_taken(hub):  # noqa: F811
     """Review R32-5: 10,000 of them by a stranger left the hub full with nobody there, and 19 MiB larger."""
     for _ in range(30):
