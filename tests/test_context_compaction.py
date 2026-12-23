@@ -582,17 +582,25 @@ def test_new_at_types_nothing_into_claude_code_and_tells_the_agent_once_for_each
     assert daemon.applied == ["compact"], "a summary is typed as it was"
 
 
-def test_the_status_and_needs_you_say_that_a_fresh_session_waits_for_the_agent(profile, monkeypatch, capsys):
+@pytest.mark.parametrize("age, state, shown", [(0, "live", True), (20, "live", True), (0, "stopped", False), (3 * 86400, "live", False)])
+def test_the_status_and_needs_you_say_that_a_fresh_session_waits_for_the_agent(tmp_path, monkeypatch, capsys, age, state, shown):
+    """From what a listener itself writes. One that was killed never takes it back: the line stood there three days later."""
+    from types import SimpleNamespace
     from collab import cli
     from collab.client import daemon_files, goal_delivery
     from collab.client.panels import needs_you
-    monkeypatch.setattr(daemon_files, "read_status", lambda p: {"context_new_due": 92})
-    monkeypatch.setattr(cli.SessionProfile, "current", classmethod(lambda c: profile))
+    from test_global_figures import _bare_daemon
+    daemon = _bare_daemon(tmp_path)
+    daemon.snapshot, daemon._fresh_due, daemon.state = {"participants": []}, 92, state
+    daemon.write_status()
+    path = daemon_files.DaemonPaths(daemon.profile.dir).status
+    said = json.loads(path.read_text())
+    path.write_text(json.dumps({**said, "heartbeat": said["heartbeat"] - age}))
+    held = goal_delivery.figures(daemon.profile)
+    assert any("at 92%" in line for line in needs_you.held(SimpleNamespace(held_goals=held))) is shown
+    monkeypatch.setattr(cli.SessionProfile, "current", classmethod(lambda c: daemon.profile))
     cli.main(["status"])
-    assert "context was at 92%, so a fresh session is due" in capsys.readouterr().out
-    held = goal_delivery.figures(profile)
-    assert any("at 92%" in line for line in needs_you.held(__import__("types").SimpleNamespace(held_goals=held)))
-    assert '"context_new_due": self._fresh_due' in __import__("inspect").getsource(d.Daemon.write_status)
+    assert ("context was at 92%, so a fresh session is due" in capsys.readouterr().out) is shown
 
 
 @pytest.mark.parametrize("name", ["agy", "codex", "gemini", "2.1.355"])

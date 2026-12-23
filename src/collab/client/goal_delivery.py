@@ -1610,10 +1610,12 @@ def received(profile: Any, goal_id: str, revision: int | None = None) -> dict[st
 
 def _fresh_session_due(profile: Any) -> list[dict[str, Any]]:
     """`new_at` was reached in Claude Code, and it waits for the agent to run `collab new`: for NEEDS YOU and the status."""
-    from .daemon_files import read_status
+    from .daemon_files import effective_state, read_status
     try:
-        due = read_status(profile).get("context_new_due")
-    except (OSError, ValueError, AttributeError):
+        status = read_status(profile)
+        # A LISTENER THAT WAS KILLED never takes its figure back: three days later the line still stood there.
+        due = None if effective_state(status) == "offline" else status.get("context_new_due")
+    except (OSError, ValueError, TypeError, AttributeError):
         return []
     return [{"what": "fresh", "at": due}] if type(due) is int else []
 
