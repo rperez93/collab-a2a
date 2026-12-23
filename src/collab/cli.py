@@ -994,11 +994,11 @@ def cmd_host(args: argparse.Namespace) -> int:
         working_path=cfg.working_path,
     )
     # The listener recognises itself by id, so look ours up before it starts.
-    try:
-        with HubClient(profile.url, profile.token, timeout=5.0, session=profile.session_id) as probe:
-            profile.participant_id = probe.participants().get("you_id", "")
-    except HubError:
-        pass
+    # ONE CLIENT for this and for the word to the room below: its hub is proved, and
+    # a second connection would only be one more to prove.
+    ours = HubClient(profile.url, profile.token, session=profile.session_id)
+    with contextlib.suppress(HubError):
+        profile.participant_id = ours.participants().get("you_id", "")
     profile.save()
     from .worker import Store
     Store(profile.dir).ensure_default()
@@ -1023,11 +1023,12 @@ def cmd_host(args: argparse.Namespace) -> int:
     try:
         # Always announce: it is what puts our repo, branch and focus on the
         # roster, which is the first thing an arriving agent reads.
-        with HubClient(profile.url, profile.token, session=profile.session_id) as client:
-            client.send(Envelope(kind=KIND_HELLO, sender=name, room=DEFAULT_ROOM,
-                                 text=args.focus, body=ctx_gather(args.focus)))
+        ours.send(Envelope(kind=KIND_HELLO, sender=name, room=DEFAULT_ROOM,
+                           text=args.focus, body=ctx_gather(args.focus)))
     except HubError as exc:
         warn(f"could not announce yourself: {exc}")
+    finally:
+        ours.close()
     status = ({} if args.no_daemon else
               onboard.ensure_daemon(profile, follow=not _keeping(args)))
     _take_lock(profile, role="host", hub_pid=cfg.pid)
