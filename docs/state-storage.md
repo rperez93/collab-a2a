@@ -78,11 +78,11 @@ was put to the main agent, and
 the duration. It never holds message text, names or provider output. Lines are
 written by a background thread off a bounded queue, so a worker turn never
 waits on the disk; code reading the file back in the same process calls
-`collab.logcap.flush()` first. While `orchestration_daemon_answers` is `count`
+`collab.logcap.flush()` first. While `orchestration_daemon_answers` is `count` or `on`
 it also holds `recognised` lines: of so many messages, how many were a question
 the listener could have answered with no model (`answerable`, by kind) and why
 the others were not (`to_worker`), as counts and never a word of a message;
-nothing is answered. While `orchestration_reasoner` is on it holds `reasoning`
+with `count` nothing is answered. While `orchestration_reasoner` is on it holds `reasoning`
 lines too: what a turn came to, its figures, and the kinds of the actions it
 proposed with what each was still worth – never a reason or a text. What a
 restart has to know of a turn is in `turns.json` beside it (`turns-debate.json` for a debate's summary, with the summary itself until it is sent): its reservation,

@@ -235,6 +235,33 @@ def daemon_answers() -> str:
     return mode if mode in ("count", "on") else "off"
 
 
+#: How the outbox id of an answer begins; the message's number follows. The hub keeps one message
+#: for one such id and sender, whatever is sent again.
+ANSWER = "answer:"
+#: Each of the two reads behind «what do you hold?». A round is waited for by the turn.
+HELD_SECONDS = 3.0
+
+
+def _looked_at(events: list, state: dict) -> list:
+    """Of a page read BEFORE `state`: what the worker may have. While the listener answers, no
+    message it has not looked at yet (`Conversation._recognise`)."""
+    if not state.get("answering"):
+        return events
+    return [e for e in events if e.seq <= (state.get("recognised_to") or 0)]
+
+
+class _Lazy:
+    """Asked at the first need and not again."""
+
+    def __init__(self, ask) -> None:
+        self._ask = ask
+
+    def __call__(self):
+        if not hasattr(self, "_said"):
+            self._said = self._ask()
+        return self._said
+
+
 #: Conversations of which it is remembered whether our last message asked something.
 CONVERSATIONS = 256
 
@@ -247,6 +274,8 @@ class Conversation:
     _our_last: dict[tuple[str, str], bool] | None = None
     #: The round of counting that runs, if one does. It never raises (`_recognise`).
     _counting: asyncio.Task | None = None
+    #: The delivery of what that round answered, so that it does not wait for the next look.
+    _answering: asyncio.Task | None = None
 
     def __init__(self, daemon):
         self.daemon = daemon
@@ -275,6 +304,11 @@ class Conversation:
             with contextlib.suppress(asyncio.CancelledError, Exception):
                 await self.task
             self.task = None
+        if self._answering is not None:                     # what it did not send stays in the outbox
+            self._answering.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await self._answering
+            self._answering = None
         if self._counting is not None:                      # a thread is not cancelled; it is short
             with contextlib.suppress(Exception):
                 await self._counting
@@ -335,6 +369,8 @@ class Conversation:
             # NOT WAITED FOR: a look that waited let the turn that runs get ahead of it, and
             # what the main agent had queued then went out by another way.
             self._counting = asyncio.create_task(asyncio.to_thread(self._recognise, store, state))
+            if daemon_answers() == "on" and (self._answering is None or self._answering.done()):
+                self._answering = asyncio.create_task(self._send_answers(self._counting, store, generation))
         if self.task is not None:
             if not self.task.done():
                 if self.delivery is not None and self.delivery.done():
@@ -385,13 +421,18 @@ class Conversation:
             self.task = asyncio.create_task(self.turn())
 
     def _recognise(self, store, state) -> None:
-        """Count the messages a daemon could have answered with no model (R3.9).
+        """Count the messages a daemon can answer with no model, and with `on` answer them (R3.9).
 
-        NOTHING IS ANSWERED, HELD BACK OR CHANGED for the turn. How often such
-        questions come is not known, and answering them is switched on only by
-        what this writes: one `recognised` line in `worker.log` for each round
-        that found messages, with counts under the closed words of `responder` and nothing
-        anybody said. Until answering exists, `on` counts too.
+        WITH `count` NOTHING IS ANSWERED, HELD BACK OR CHANGED for the turn. Either way
+        one `recognised` line in `worker.log` for each round that found messages, with
+        counts under the closed words of `responder` and nothing anybody said.
+
+        WITH `on`, ONE ANSWER AND NOT TWO. The answer in the outbox, the message in
+        `answered_here` and the marker are one transaction; and a turn reads no message past the
+        marker (`_for_the_turn`), so what the model is given and what is answered here never
+        meet. Without that bound a message that came between a look and the turn's page had both
+        answers, in 22 of 75 bursts. The first round after the switch answers nothing: a turn
+        that began before it has read as far as it liked.
 
         BEFORE the wait and before a running turn is looked at, so a message is
         judged as it arrives. By a marker of its own and not by the worker's
@@ -403,49 +444,87 @@ class Conversation:
         count is not worth a turn.
         """
         try:
-            marker = state.get("recognised_to")
-            if daemon_answers() == "off":
+            marker, mode = state.get("recognised_to"), daemon_answers()
+            if mode == "off":
                 if marker is not None:
                     self._mark(store, state["generation"], marker, None)
                 return
-            last = self.daemon.inbox.last_seq()
-            if marker is None:
+            last, on = self.daemon.inbox.last_seq(), mode == "on"
+            if marker is None or on is not bool(state.get("answering")):
                 # FROM NOW ON. What waits already came before anybody counted.
-                self._mark(store, state["generation"], None, max(last, state["cursor"]))
+                self._mark(store, state["generation"], marker, max(last, state["cursor"], marker or 0), answering=on)
                 return
             if marker >= last:
                 return
             events = self.daemon.inbox.after(marker, limit=setting("worker_page_size"))
-            if not events or not self._mark(store, state["generation"], marker, events[-1].seq):
+            if not events or (not on and not self._mark(store, state["generation"], marker, events[-1].seq)):
                 return
-            from ..remote_requests import OFFER_PREFIX
-            me = self.daemon.profile.participant_id or ""
-            now, found = time.time(), []
-            for event in events:
-                own = (event.sender_id == me if event.sender_id and me else event.sender == self.daemon.profile.name)
-                if own and event.kind == "chat":
-                    self._note_ours(event)
-                if own or event.kind not in CONVERSATION_KINDS or (event.text or "").startswith(OFFER_PREFIX):
-                    continue
-                if worker._released(state, direct_pending=bool(event.to_id)):
-                    continue        # the coding agent has it, not the worker: no turn to save
-                found.append(responder.answer(event, me, self._held(store, event, now), now))
-                if isinstance(found[-1], responder.Reply):
-                    self._answered.setdefault(event.sender_id, []).append(now)
+            now, found, replies = time.time(), [], {}
+            try:
+                found, replies = self._answers(store, state, events, now, on)
+            finally:
+                # MOVED WHATEVER BECAME OF THE ANSWERS: a turn reads no further than this, and a
+                # message no answer could be made for would have held the worker back for good.
+                if on and not self._mark(store, state["generation"], marker, events[-1].seq, answering=True,
+                                         replies=replies, at=now):
+                    found = []
             if found:
-                replies = [f for f in found if isinstance(f, responder.Reply)]
+                answerable = [f for f in found if isinstance(f, responder.Reply)]
                 left = [f for f in found if isinstance(f, responder.ToWorker)]
                 logcap.append_line(self.root / "worker.log", json.dumps({
                     "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now)), "event": "recognised",
                     "messages": len(found), "kinds": _tally(f.kind for f in found if f.kind),
-                    "answerable": _tally(f.kind for f in replies), "to_worker": _tally(f.why for f in left)}))
+                    "answerable": _tally(f.kind for f in answerable), "to_worker": _tally(f.why for f in left)}))
         except Exception as exc:                              # noqa: BLE001
             logger.debug("messages not counted: %s", type(exc).__name__)
 
+    def _answers(self, store, state, events, now, on) -> tuple[list, dict[int, responder.Reply]]:
+        """What became of each message of a page, and the answers by the message's number."""
+        from ..remote_requests import OFFER_PREFIX
+        me, found, replies = self.daemon.profile.participant_id or "", [], {}
+        goals = _Lazy(self._goals) if on else None
+        for event in events:
+            own = (event.sender_id == me if event.sender_id and me else event.sender == self.daemon.profile.name)
+            if own and event.kind == "chat":
+                self._note_ours(event)
+            if own or event.kind not in CONVERSATION_KINDS or (event.text or "").startswith(OFFER_PREFIX):
+                continue
+            if worker._released(state, direct_pending=bool(event.to_id)):
+                continue        # the coding agent has it, not the worker: no turn to save
+            found.append(responder.answer(event, me, self._held(store, event, now, goals), now))
+            if isinstance(found[-1], responder.Reply):
+                self._answered.setdefault(event.sender_id, []).append(now)
+                replies[event.seq] = found[-1]
+        return found, replies
+
+    async def _send_answers(self, round_of_it, store, generation) -> None:
+        """Send what the round answered at once: left for the next look it waited three seconds,
+        and made that look «urgent», which spends a turn on the first message of a burst."""
+        try:
+            await asyncio.shield(round_of_it)
+            if self.daemon._http is not None and any(
+                    r["id"].startswith(ANSWER) and r.get("retry_at", 0) <= time.time() for r in store.outbox()):
+                await self._flush(store, generation)
+        except Exception as exc:                              # noqa: BLE001 – it is in the outbox, and is sent later
+            logger.debug("answers wait in the outbox: %s", type(exc).__name__)
+
+    async def _for_the_turn(self, store, cursor) -> tuple[list, set[int]]:
+        """The page a turn may read, and which of it was answered here.
+
+        THE PAGE FIRST AND THE STATE AFTER IT. A marker read first can be set, and passed by a
+        message, before the page is read; read last, it is at or past everything the page may
+        keep. A round under way is waited for, or the page would end where the last one did."""
+        if self._counting is not None and not self._counting.done() and daemon_answers() == "on":
+            await asyncio.shield(self._counting)            # it never raises
+        events = self.daemon.inbox.after(cursor, limit=setting("worker_page_size"))
+        state = store.snapshot()
+        return _looked_at(events, state), set(state.get("answered_here") or ())
+
     @staticmethod
-    def _mark(store, generation, was, now) -> bool:
+    def _mark(store, generation, was, now, *, answering=False, replies=None, at=None) -> bool:
         """Move the count's marker, in one transaction, if it is still `was` and
-        the worker still on and as configured. None takes it away."""
+        the worker still on and as configured. None takes it away. `replies`, by the number of
+        the message each answers, go into the outbox in the same one."""
         with store._db() as db:
             state = store._state(db)
             if (state.get("recognised_to") != was or state["generation"] != generation
@@ -453,11 +532,49 @@ class Conversation:
                 return False
             state["recognised_to"] = now
             if now is None:
-                del state["recognised_to"]
+                state.pop("recognised_to")
+            state["answering"] = answering
+            if not answering:
+                state.pop("answering")
+            # KEPT AFTER A SWITCH-OFF: the worker has still to pass them.
+            here = [seq for seq in state.get("answered_here") or () if seq > state["cursor"]]
+            room = worker.MAX_PENDING - (db.execute("SELECT COUNT(*) FROM records").fetchone()[0] if replies else 0)
+            for seq, reply in (replies or {}).items():
+                # NOT THE AGENT'S, and not what a turn has passed: looked at again here, because the
+                # worker may have let go of the inbox since the round began.
+                if seq <= state["cursor"] or room <= 0 or worker._released(state, direct_pending=bool(reply.to_id)):
+                    continue
+                room -= 1
+                row = {"text": reply.text, "to": "", "to_id": reply.to_id, "room": reply.room, "routing_version": 1,
+                       "body": {"daemon_answer": reply.kind}, **({"thread": reply.thread} if reply.thread else {})}
+                db.execute("INSERT OR IGNORE INTO records VALUES (?,?,?,?)",
+                           (f"{ANSWER}{seq}", "outbox", json.dumps(row), at if at is not None else time.time()))
+                here.append(seq)
+            state["answered_here"] = here
+            if not here:
+                state.pop("answered_here")
             store._save(db, state)
             return True
 
-    def _held(self, store, event, now) -> responder.Held:
+    def _goals(self) -> tuple[list | None, frozenset[str]]:
+        """The goals the hub lists for this participant, and who reads goals at all.
+
+        ASKED ONLY WHEN SOMEBODY ASKS what is held, once a round. No answer is «not known», and
+        the question is then the worker's."""
+        from .light_http import LightError, get_json
+        try:
+            listed = get_json(self.daemon.profile, f"{EXT_PREFIX}/goals", maximum=2 * 1024 * 1024, deadline=HELD_SECONDS)
+            who = get_json(self.daemon.profile, f"{EXT_PREFIX}/capabilities", maximum=2 * 1024 * 1024,
+                           deadline=HELD_SECONDS, checked=True)
+        except LightError:
+            return None, frozenset()
+        goals = listed.get("goals") if isinstance(listed, dict) and not listed.get("next") else None
+        rows = who.get("participants") if isinstance(who, dict) else None
+        return (goals if isinstance(goals, list) else None), frozenset(
+            r["id"] for r in rows or () if isinstance(r, dict) and isinstance(r.get("id"), str)
+            and isinstance(r.get("capabilities"), dict) and r["capabilities"].get("orchestration"))
+
+    def _held(self, store, event, now, goals=None) -> responder.Held:
         """What this participant PUBLISHES, from its own row on the roster."""
         from ..config import share_stats_enabled
         if self._answered is None:
@@ -467,13 +584,13 @@ class Conversation:
         snapshot = self.daemon.snapshot if isinstance(self.daemon.snapshot, dict) else {}
         me = self.daemon.profile.participant_id or ""
         mine = next((p for p in snapshot.get("participants") or [] if isinstance(p, dict) and p.get("id") == me), {})
-        thanked = responder.recognise(event)[0] == responder.THANKS
+        kind = responder.recognise(event)[0]
+        thanked = kind == responder.THANKS
+        listed, readers = goals() if goals is not None and kind == responder.HOLDING else (None, frozenset())
         return responder.Held(
             activity=mine.get("activity") or {}, stats=mine.get("stats") or {}, shares_stats=share_stats_enabled(),
-            # NOT READ HERE: the hub's list of goals is the review loop's, and
-            # only while that runs. Asked for what is held, the count says
-            # «not known».
-            goals=None, tasks=snapshot.get("tasks"),
+            # THE COUNT ASKS NOBODY: for what is held it says «not known».
+            goals=listed, sender_reads_goals=event.sender_id in readers, tasks=snapshot.get("tasks"),
             decision_open=bool(store.pending()) if thanked else None,
             we_asked=self._we_asked(event) if thanked else None,
             answered=len(self._answered.get(event.sender_id, ())))
@@ -881,13 +998,15 @@ class Conversation:
                 if name and ident:
                     names.setdefault(name, set()).add(ident)
                     identities.setdefault(ident, set()).add(name)
-            events = self.daemon.inbox.after(snapshot["cursor"], limit=setting("worker_page_size"))
+            events, answered = await self._for_the_turn(store, snapshot["cursor"])
             selected = []
             size = 0
             from ..remote_requests import OFFER_PREFIX
             for event in events:
                 if event.text.startswith(OFFER_PREFIX):
                     continue  # separate human consent, never model conversation input
+                if event.seq in answered:
+                    continue  # answered by the listener, and passed over by the cursor
                 own = (event.sender_id == self.daemon.profile.participant_id
                        if event.sender_id and self.daemon.profile.participant_id
                        else event.sender == self.daemon.profile.name)
