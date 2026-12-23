@@ -117,7 +117,7 @@ the project. A session belongs to a repository; a theme does not.
 | `attention_gap` | minimum seconds between inbox notices; default `90` | the user wants to tune this behavior; read current value first |
 | `task_auto_pickup` | notify the coding agent about suitable unclaimed batch work; default `true` | the user wants to tune this behavior; read current value first |
 | `task_pickup_idle_delay` | continuous idle seconds before a batch pickup notification; default `300` | the user wants to tune this behavior; read current value first |
-| `task_pickup_repeat` | seconds before repeating an unchanged batch pickup notification; default `300` | the user wants to tune this behavior; read current value first |
+| `task_pickup_repeat` | seconds before repeating an unchanged batch pickup notification; not set by default: given once, and again only when the list changes or the agent has worked and is idle anew | the user wants to tune this behavior; read current value first |
 | `share_skill_list` | publish installed skill names and one-line descriptions to the session; default `True` | the user wants to tune this behavior; read current value first |
 | `worker_auto_start` | enable a worker on session setup unless explicitly turned off; default `True` | the user wants to tune this behavior; read current value first |
 | `worker_agent` | `auto` runs each worker on its participant's own coding agent (none when unrecognised); codex, claude or agy never select another agent – a participant on a different one is held with one notice; default `auto` | leave at `auto`; a named value only restricts workers to that agent |

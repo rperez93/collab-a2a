@@ -113,7 +113,7 @@ visible in `collab worker status`; there is no automatic provider fallback.
 | `attention_gap` | `90` | minimum seconds between inbox notices |
 | `task_auto_pickup` | `true` | notify the coding agent about suitable unclaimed batch work |
 | `task_pickup_idle_delay` | `300` | continuous idle seconds before a batch pickup notification |
-| `task_pickup_repeat` | `300` | seconds before repeating an unchanged batch pickup notification |
+| `task_pickup_repeat` | not set | seconds before repeating an unchanged batch pickup notification; not set, it is given once and again only when the list changes or the agent has worked and is idle anew |
 | `share_skill_list` | `True` | publish installed skill names and one-line descriptions to the session |
 | `worker_auto_start` | `True` | enable a worker on session setup unless explicitly turned off |
 | `worker_agent` | `auto` | `auto` runs each worker on its participant's own coding agent (none when unrecognised); codex, claude or agy never select another agent, a participant on a different one is held with one notice |
@@ -272,12 +272,13 @@ when it has spare child capacity.
 
 ```bash
 collab config task_pickup_idle_delay 300
-collab config task_pickup_repeat 300
 collab config task_auto_pickup false
 ```
 
 Settings apply at the next check; `collab config task_pickup_idle_delay --unset`
-restores five minutes. The idle delay accepts 0–86400 seconds; zero removes only
+restores five minutes. The same list is offered **once in a stretch of idleness**, and
+again when it changes or when you have worked and are idle anew; `collab config
+task_pickup_repeat 300` repeats it every five minutes. The idle delay accepts 0–86400 seconds; zero removes only
 the delay, not the activity/freshness/ownership checks. New working activity
 restarts the idle period. A connected but silent or unknown participant is not
 assumed idle. Report finished work with `collab idle`.

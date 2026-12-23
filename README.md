@@ -3649,12 +3649,13 @@ when it has spare child capacity.
 
 ```bash
 collab config task_pickup_idle_delay 300
-collab config task_pickup_repeat 300
 collab config task_auto_pickup false
 ```
 
 Settings apply at the next check; `collab config task_pickup_idle_delay --unset`
-restores five minutes. The idle delay accepts 0–86400 seconds; zero removes only
+restores five minutes. The same list is offered **once in a stretch of idleness**, and
+again when it changes or when you have worked and are idle anew; `collab config
+task_pickup_repeat 300` repeats it every five minutes. The idle delay accepts 0–86400 seconds; zero removes only
 the delay, not the activity/freshness/ownership checks. New working activity
 restarts the idle period. A connected but silent or unknown participant is not
 assumed idle. Report finished work with `collab idle`.

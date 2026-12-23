@@ -190,7 +190,8 @@ SPECS = (
  ('attention_gap', 90, _integer(1, 86400), 'minimum seconds between inbox notices'),
  ('task_auto_pickup', True, _bool, 'notify the coding agent about suitable unclaimed batch work'),
  ('task_pickup_idle_delay', 300, _integer(0, 86400), 'continuous idle seconds before a batch pickup notification'),
- ('task_pickup_repeat', 300, _integer(15, 86400), 'seconds before repeating an unchanged batch pickup notification'),
+ # NOT SET by default: an unchanged list is offered once in a stretch of idleness (`task_pickup._claim`).
+ ('task_pickup_repeat', None, _integer(15, 86400), 'seconds before repeating an unchanged batch pickup notification; not set, it is given once and again only when the list changes or the agent has worked and is idle anew'),
  ('share_skill_list', True, _bool, 'publish installed skill names and one-line descriptions to the session'),
  ('worker_auto_start', True, _bool, 'enable a worker on session setup unless explicitly turned off'),
  ('worker_agent', 'auto', _worker_agent, 'auto runs each worker on its participant\'s own coding agent (none when unrecognised); codex, claude or agy never select another agent, a different participant is held with one notice'),
