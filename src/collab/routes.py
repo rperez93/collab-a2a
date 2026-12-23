@@ -299,9 +299,11 @@ def for_resume(profile):
 async def healthy(candidate, session_id, *, verify=True, timeout=LOCAL_DEADLINE):
     """Probe without credentials; TLS authenticates the channel before health."""
     import httpx
+    from . import peers
     from .compatibility import request_headers
     async def read():
-        async with httpx.AsyncClient(verify=verify, timeout=timeout,
+        # As whoever then uses it goes there: `HubClient`.
+        async with httpx.AsyncClient(verify=verify, timeout=timeout, trust_env=not peers.is_loopback(candidate),
                 limits=httpx.Limits(max_connections=8, max_keepalive_connections=2)) as client:
             async with client.stream("GET", candidate + EXT_PREFIX + "/health",
                     headers=request_headers(extra={"Accept-Encoding": "identity"}),

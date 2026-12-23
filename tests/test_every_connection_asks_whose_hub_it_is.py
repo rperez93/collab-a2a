@@ -326,6 +326,34 @@ def test_a_listener_behind_a_proxy_of_the_environments_asks_before_its_first_tok
             assert first is None and paths[-1][0] in ("/health", "/compatibility"), paths
 
 
+def test_an_address_of_this_machine_is_gone_to_directly_whatever_proxy_the_environment_names(tmp_path, monkeypatch):
+    """Through the proxy the listener's later connections were not asked: 27 requests with the token in forty seconds went
+    to another session's hub that had the port by then."""
+    from collab import routes
+    from collab.client import daemon as d
+    from collab.config import SessionProfile
+    monkeypatch.setenv("COLLAB_HOME", str(tmp_path / ".collab"))
+    for name in ("no_proxy", "NO_PROXY", "all_proxy", "ALL_PROXY"):
+        monkeypatch.delenv(name, raising=False)
+    with Server() as proxy, Server() as there:
+        monkeypatch.setenv("http_proxy", proxy.url())
+        with HubClient(there.url(), "tok", session=OURS) as hub:
+            assert hub._asks and hub.tasks() == []
+        listener = d.Daemon(SessionProfile(OURS, there.url(), "cal", "alice", "tok", home=str(tmp_path / ".collab")))
+
+        async def a_while():
+            assert await routes.healthy(there.url(), OURS)
+            task = asyncio.create_task(listener._connect_forever())
+            await asyncio.sleep(1)
+            listener._stop.set()
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        asyncio.run(a_while())
+        assert proxy.seen == [], proxy.seen
+        asked = {number for number, path, _ in there.seen if path.endswith("/health")}
+        assert {number for number, _, token in there.seen if token} <= asked and any(p.endswith("/events") for _, p, _ in there.seen)
+
+
 def test_an_httpx_without_the_place_is_said_once_and_the_question_asked_by_a_request(monkeypatch, caplog):
     from collab.client import asks_first
     monkeypatch.setattr(asks_first, "_said", False)

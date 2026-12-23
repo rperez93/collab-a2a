@@ -56,7 +56,11 @@ class HubClient:
         self._verified_url: str | None = None
         import httpx
 
-        self._client = httpx.Client(timeout=timeout, follow_redirects=True, verify=verify)
+        from ..peers import is_loopback
+        # AN ADDRESS OF THIS MACHINE IS GONE TO DIRECTLY, whatever proxy the environment
+        # names: one elsewhere cannot reach it, and one here was handed the token, on
+        # connections of its own that nobody could ask whose hub they lead to.
+        self._client = httpx.Client(timeout=timeout, follow_redirects=True, verify=verify, trust_env=not is_loopback(self.base_url))
         from .asks_first import install
         #: Whether every connection asks as it is opened; else `check_host` asks once, by a request.
         self._asks = install(self._client, lambda: self.base_url, lambda: self.session)

@@ -3332,6 +3332,8 @@ class Daemon:
                         # and opened another: 12 connections with the token in 40
                         # seconds, now 6.
                         limits=httpx.Limits(max_connections=8, max_keepalive_connections=8),
+                        # Directly to an address of this machine, as `HubClient` goes.
+                        trust_env=not _is_loopback(self.profile.url),
                         **routes.options(self.profile)) as client:
                     # EVERY CONNECTION ASKS WHOSE HUB IT IS, as it is opened. What is due
                     # when a hub ends goes out on new ones, before the stream's end is seen
