@@ -1043,6 +1043,17 @@ fresh applicable account allowances with declared child budgets and native slots
 missing data produces unknown. The [settings editor](settings-panel.md) and CLI
 share validation and storage, with operational changes reloaded at the next use.
 
+## Who may change a goal
+
+A goal that came from a request is changed through that request, by whoever handles
+it: the requester says it anew (`collab intake change`), the handler settles that, and
+`collab goal set --intake ID` commits it as the goal's next revision. No other member
+can, the host included; or any member could rewrite any goal by refining a request of
+their own and naming it. Whoever finds a plan wrong can say so, open a dispute
+(`collab dispute open`) or cancel the goal (`collab goal cancel`). Two commands touch
+no word of it: `goal give` hands it on once its holder has let go, and `goal split`
+cuts it into parts.
+
 ## Work offered at join and after completion
 
 Joining a batch prints an immediate offer when unclaimed work exists and the
