@@ -324,6 +324,13 @@ def main() -> int:
         # hub that runs even when hub.json still names one that lost.
         hub_lock.note(exclusive.stamp_for().encode())
 
+    # THE FIRST THING THIS HUB WRITES, as soon as the session is its own. Brought
+    # back by the listener of an older collab, which writes nothing of it, it was
+    # taken for an older hub until its tunnel was up, and `collab resume` sent the
+    # host token to whoever had the port (review R27c-1).
+    cfg.ready_stamp = STARTING
+    update_fields(cfg.dir, ready_stamp=STARTING)
+
     # THE PORT, HELD FROM HERE ON. `collab host` chose it with `free_port()`
     # and let it go; on a machine starting many hubs another process could
     # take it in the gap, and uvicorn then died on «address already in use»
@@ -335,7 +342,7 @@ def main() -> int:
         logger.error("could not listen on %s:%s: %s", cfg.bind, cfg.port, exc)
         return 1
 
-    cfg.pid, cfg.ready_stamp = os.getpid(), STARTING
+    cfg.pid = os.getpid()
     # BOTH of the files this process and its children write to, capped while
     # they run. `ngrok.log` had no cap at all — ngrok's stdout, appended to for
     # as long as the tunnel stays up, 224 KB in a live session's first hour —
