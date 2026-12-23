@@ -28,7 +28,8 @@ def test_collab_resume_keeps_what_the_session_was_hosted_with(tmp_path, ends):
         if ends == "died":
             os.kill(first["pid"], signal.SIGKILL)
         else:
-            assert alice("kill").returncode == 0
+            ended = alice("kill")
+            assert ended.returncode == 0 and f"`collab resume {first['session_id']}` brings it back" in " ".join(ended.stdout.split())
         done = alice("resume", first["session_id"], "--no-daemon")
         assert done.returncode == 0, done.stdout + done.stderr
         now = alice.record("hub.json")
