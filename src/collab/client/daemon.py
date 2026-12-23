@@ -3319,7 +3319,12 @@ class Daemon:
                 # never reuse connections authenticated with the previous pin.
                 async with httpx.AsyncClient(
                         timeout=httpx.Timeout(10.0, read=READ_TIMEOUT),
-                        limits=httpx.Limits(max_connections=8, max_keepalive_connections=2),
+                        # AS MANY KEPT AS ALLOWED: httpcore counts every open connection
+                        # against the kept ones, those in use too. With two, and the
+                        # stream one of them, each round of the housekeeping closed one
+                        # and opened another: 12 connections with the token in 40
+                        # seconds, now 6.
+                        limits=httpx.Limits(max_connections=8, max_keepalive_connections=8),
                         **routes.options(self.profile)) as client:
                     # Persisted v1 profiles skip /join entirely. Check the
                     # running host before heartbeat/worker code can use a token.
