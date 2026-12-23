@@ -964,6 +964,14 @@ def cmd_host(args: argparse.Namespace) -> int:
     else:
         for line in tunnel_report(cfg, installed=ngrok_path() is not None):
             print(line)
+    if cfg.tunnel == "proxy":
+        from . import proxy
+        from .proxy_host import newer_than_this, older_than_this
+        if older_than_this((shared := proxy.ProxyState.load()).version):
+            warn(f"the shared proxy in front of this session is still that of collab {shared.version or 'before 2.4.5'}, because other sessions "
+                 "are behind it. `collab kill` every session you host on this machine and `collab resume` each: it is started anew with the first")
+        elif newer_than_this(shared.version):
+            print(dim(f"  the shared proxy in front of this session is that of a newer collab, {shared.version}"))
     # Asked for on this command, or claimed automatically for a session whose
     # pre-proxy links name the root: either refusal is said here, not only in hub.log.
     if cfg.tunnel == "proxy" and (cfg.proxy_primary or getattr(args, "primary", False)

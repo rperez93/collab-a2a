@@ -243,6 +243,8 @@ def main(argv: list[str] | None = None) -> int:
     state = proxy.ProxyState.load()
     state.pid, state.port, state.started_at = os.getpid(), port, time.time()
     state.stamp = exclusive.stamp_for(os.getpid()).encode()
+    from . import __version__
+    state.version = __version__
 
     # AN ORPHANED NGROK FROM A PROXY THAT DIED HARD. It runs in its own session
     # so it outlives a SIGKILLed proxy, keeps the account's one endpoint (the
