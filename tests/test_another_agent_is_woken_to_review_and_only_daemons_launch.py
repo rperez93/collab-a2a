@@ -28,7 +28,7 @@ from pathlib import Path
 
 import pytest
 
-from test_a_guests_own_machine_brings_its_agent_in import APPROVE, TEAM, _databases_with, _until_seen, two  # noqa: F401 – fixture
+from test_a_guests_own_machine_brings_its_agent_in import APPROVE, _databases_with, _until_seen, two  # noqa: F401 – fixture
 from test_an_agent_that_starts_collab_appears_once import pytestmark  # noqa: F401
 
 OBJECTIVE, ELSEWHERE = "review the open pull requests", "review them on the other machine"
@@ -109,12 +109,11 @@ class Asker:
 def _open(guest, ann):
     said = _python(guest, APPROVE, str(Path(__file__).parent), str(ann.hub), "remote-launch", "allow")
     assert "allow" in said, said
+    return said
 
 
 def test_another_agent_is_brought_once_wherever_it_is_asked_for_and_a_sleeper_wakes_as_itself(two):  # noqa: F811
     host, guest = two
-    guest.configure([*TEAM, {"slot": "own", "agent": "codex", "launch": "on_demand"}],
-                    {"codex": {"argv": [str(guest.stubs / "codex")], "unattended_start": True}})
     settings = (host.root / "config.json").read_bytes(), (guest.root / "config.json").read_bytes()
 
     def members():
@@ -140,19 +139,20 @@ def test_another_agent_is_brought_once_wherever_it_is_asked_for_and_a_sleeper_wa
     assert refused.get("refused") == "no_executor", refused
     assert _started(guest) == [] and len(_started(host)) == 1
 
-    # ITS OWNER OPENS IT, with their key; and no station runs there yet. The one who asked is told so WHEN THE REQUEST
-    # ENDS, and nothing starts, there or here.
-    _open(guest, ann)
-    unheard = "op_" + secrets.token_hex(16)
-    ann.taken(unheard, ttl=30)
-    host.wait(lambda: ann.told(unheard), "a word of the request that no station took", 60)
+    # ITS OWNER OPENS IT, with their key, from no terminal: it is said that nothing can start yet, and whoever asks is
+    # told so in half a minute, not when the request ends in five; and nothing starts, there or here.
+    assert "NOTHING CAN START HERE YET" in _open(guest, ann)
+    unheard, began = "op_" + secrets.token_hex(16), time.monotonic()
+    ann.taken(unheard)
+    host.wait(lambda: ann.told(unheard), "a word of the request that no station took", 150)
     assert ann.told(unheard) == ["unavailable"] and _started(guest) == [] and len(_started(host)) == 1
+    assert time.monotonic() - began < 200, "it was only told at the end"
 
-    # ITS STATION RUNS once gus has brought in an agent of his own: neither `collab start` nor the dashboard begins one
-    # where no slot starts by itself, and nor does opening the machine. The same request twice: one agent, there, started by that machine's own station.
-    done = _until_seen(guest, ("bring", "--slot", "own"))
-    assert done.returncode == 0, done.stdout
-    guest.wait(lambda: "own" in members() and members()["own"]["connected"], "gus's own agent", 60)
+    # TYPED AGAIN IN A TERMINAL, it begins the station. The same request twice: one agent, there, started by that station.
+    done = guest.shell("remote-launch", "allow", home=guest.home)
+    assert done.returncode == 0 and "NOTHING" not in done.stdout, done.stdout
+    guest.wait(lambda: any(guest.station(sid) for sid in guest.sessions()), "gus's station", 30)
+    assert _started(guest) == []
     far = "op_" + secrets.token_hex(16)
     ann.taken(far)
     host.wait(lambda: "second" in members() and members()["second"]["connected"], "the agent on the other machine", 90)
@@ -167,8 +167,8 @@ def test_another_agent_is_brought_once_wherever_it_is_asked_for_and_a_sleeper_wa
     woken = _until_seen(host, ("bring", "--wake", "helper"))
     assert woken.returncode == 0, woken.stdout
     host.wait(lambda: host.marked().get("helper", {}).get("stamp"), "the woken agent's window", 60)
-    assert members()["helper"]["id"] == came["id"] and set(members()) == {"ann", "gus", "helper", "own", "second"}
-    assert len(_started(host)) == 2 and len(_started(guest)) == 2
+    assert members()["helper"]["id"] == came["id"] and set(members()) == {"ann", "gus", "helper", "second"}
+    assert len(_started(host)) == 2 and len(_started(guest)) == 1
 
     # EACH GOAL ONCE, and NO ROLE IS LEFT: neither in the settings of either machine nor on the roster.
     assert len(_goals(host, OBJECTIVE)) == 1 and len(_goals(guest, ELSEWHERE)) == 1, (_goals(host, ""), _goals(guest, ""))

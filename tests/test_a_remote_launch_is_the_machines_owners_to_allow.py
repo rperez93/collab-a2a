@@ -58,6 +58,8 @@ def world(live_server, tmp_path, station, monkeypatch):  # noqa: F811
         made.store._db.commit()
     made.station, made.door = station, _Door(station)
     monkeypatch.setattr(station_ipc.StationClient, "connect", classmethod(lambda cls, sid: made.door))
+    # TYPED IN NO TERMINAL, whichever one the person sits in who runs this: `allow` would hand it to a station.
+    monkeypatch.setattr("collab.launch_cli.terminal_line", lambda setting: ("", False, None))
     monkeypatch.setattr(d, "STATUS_HEARTBEAT", 0.1)
     monkeypatch.setattr(d, "REMOTE_LAUNCH_EVERY", 0.1)
     monkeypatch.setattr(d, "CAPABILITIES_EVERY", 0.2)
@@ -407,6 +409,86 @@ def test_only_the_enrolled_key_opens_the_machine_and_off_needs_nobodys_leave(wor
     assert remote.published(me) == "" and _run("show", me) == 0
     assert "NOTHING STARTS" in capsys.readouterr().out
     assert _run(mode, me) == 0 and len(hello.windows) == 3, "and is approved again, not taken as said"
+
+
+def _nobody_answers(world, monkeypatch):
+    """No station on this machine: what a client is told that asks for one."""
+    def none(cls, sid):
+        raise station_ipc.StationNotRunning(sid)
+    monkeypatch.setattr(station_ipc.StationClient, "connect", classmethod(none))
+
+
+def test_opening_a_machine_begins_its_station_or_says_that_nothing_can_start_yet(world, monkeypatch, capsys):
+    """An owner who said «allow» was told that others could start agents here. No station ran, and none ever did."""
+    from collab import launch_cli
+    me, begun = world.profile, []
+    _key(world, monkeypatch)
+    _nobody_answers(world, monkeypatch)
+    monkeypatch.setattr(launch_cli, "terminal_line", lambda setting: ("", False, None))
+    assert _run("allow", me) == 0 and remote.published(me) == "allow", "the owner's word stands all the same"
+    said = capsys.readouterr().out
+    assert "NOTHING CAN START HERE YET" in said and "no station runs" in said and "again inside tmux" in said
+    assert _run("show", me) == 0 and "no station runs here, so NOTHING STARTS" in capsys.readouterr().out
+
+    # TYPED AGAIN IN TMUX, which asks for no second approval: the station begins, with that terminal.
+    tmux = {"backend": "tmux", "automation": True, "stop": False, "socket": "/s", "pane": "%1"}
+    monkeypatch.setattr(launch_cli, "terminal_line", lambda setting: ("", True, tmux))
+    running = SimpleNamespace(status=lambda: {"terminal": tmux})
+    monkeypatch.setattr(station_ipc.StationClient, "ensure", classmethod(
+        lambda cls, sid, *, terminal=None: begun.append((sid, terminal)) or running))
+    assert _run("allow", me) == 0 and begun == [("s_test", tmux)]
+    assert "already" in (said := capsys.readouterr().out) and "NOTHING" not in said
+
+    def fails(cls, sid, *, terminal=None):
+        raise station_ipc.StationError("it exited during start", "start_failed")
+    monkeypatch.setattr(station_ipc.StationClient, "ensure", classmethod(fails))
+    assert _run("allow", me, json=True) == 0
+    told = json.loads(capsys.readouterr().out)
+    assert told["state"] == "allow" and told["station"] is False and "exited during start" in told["station_why"]
+
+
+def test_a_station_that_runs_without_a_terminal_is_not_called_ready(world, monkeypatch, capsys):
+    from collab import launch_cli
+    _key(world, monkeypatch)
+    monkeypatch.setattr(launch_cli, "terminal_line", lambda setting: ("", False, None))
+    monkeypatch.setattr(station_ipc.StationClient, "connect", classmethod(lambda cls, sid: SimpleNamespace(status=lambda: {"terminal": {}})))
+    assert _run("ask", world.profile) == 0
+    assert "has no terminal in which it could open a window" in capsys.readouterr().out
+
+
+def test_whoever_asks_a_machine_without_a_station_is_told_soon_and_not_when_the_request_ends(world, monkeypatch):
+    monkeypatch.setattr(remote, "NO_STATION", 2.0)
+
+    def meanwhile(daemon):
+        _open(world, "allow")
+        _nobody_answers(world, monkeypatch)
+        op = world.ask({"slot": "builder"})
+        time.sleep(1)
+        assert world.states(op) == [], "one that is only starting is waited for"
+        until(lambda: world.states(op), "a word for whoever asked", 20)
+        assert world.states(op) == ["unavailable"]
+        # A STATION THAT COMES LATER starts nothing for it: it is over.
+        monkeypatch.setattr(station_ipc.StationClient, "connect", classmethod(lambda cls, sid: world.door))
+        time.sleep(1)
+        assert world.opened() == [] and world.states(op) == ["unavailable"]
+
+    world.run(meanwhile)
+
+
+def test_a_station_that_begins_in_time_carries_it_out_once(world, monkeypatch):
+    monkeypatch.setattr(remote, "NO_STATION", 20.0)
+
+    def meanwhile(daemon):
+        _open(world, "allow")
+        _nobody_answers(world, monkeypatch)
+        op = world.ask({"slot": "builder"})
+        time.sleep(1)
+        monkeypatch.setattr(station_ipc.StationClient, "connect", classmethod(lambda cls, sid: world.door))
+        until(lambda: world.states(op)[-1:] == ["joined"], "the agent joined", 30)
+        assert "unavailable" not in world.states(op)
+
+    world.run(meanwhile)
+    assert world.opened() == ["builder"]
 
 
 def test_off_closes_the_machine_with_the_hub_away_and_says_what_is_left(world, capsys):

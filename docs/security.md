@@ -388,7 +388,8 @@ keep that from becoming «a teammate can run a command on my computer»:
   closed, `allow` as well as `ask`, and the session is told once whose. The
   setting on your machine ends too, as soon as your machine has seen the new
   host proved, so that a new host cannot keep it open by its own records. Run
-  `collab remote-launch allow` or `ask` again if you wish.
+  `collab remote-launch allow` or `ask` again if you wish. Typed inside tmux, they also
+  begin the station that starts the agents, and say so where that was not possible.
   **What the host can still do** once you have opened it: the
   host holds these records and routes the launches. Under `allow` it can start
   your configured agents, within your own limits, in any member's name. Under

@@ -43,6 +43,10 @@ MODES = ("off", "ask", "allow")
 KEPT = 200
 PAGE = 200
 
+#: Seconds a request that may start waits for a station here. One that is just starting answers well
+#: within it; where none runs, whoever asked heard nothing until the request ended, five minutes by default.
+NO_STATION = 30.0
+
 
 @contextlib.contextmanager
 def _file(path: Path) -> Iterator[dict[str, Any]]:
@@ -283,6 +287,35 @@ def asking(profile: Any, *, now: float | None = None) -> list[dict[str, Any]]:
             and found["approved"].get(r["op"]["op_id"]) != schema.digest(r["op"])]
 
 
+def no_station(session_id: str) -> bool:
+    """Does none answer here? ASKED BEFORE ANYTHING IS HANDED OVER: a request that a station may have
+    taken is never said to have found none."""
+    from .station_ipc import StationClient, StationError, StationNotRunning
+    try:
+        StationClient.connect(session_id)
+    except StationNotRunning:
+        return True
+    except (StationError, OSError):
+        return False                                        # one is there, and said no: `hand_over` tells
+    return False
+
+
+def _alone(profile: Any, op_id: str, alone: bool) -> bool:
+    """Note whether the request found no station; True once it has found none for `NO_STATION`."""
+    now = time.time()
+    with _file(Path(profile.dir) / QUEUE) as data:
+        rows = _rows(data)
+        if op_id not in rows:
+            return False
+        if not alone:
+            rows[op_id].pop("alone_since", None)
+        since = rows[op_id].setdefault("alone_since", now) if alone else now
+        if type(since) not in (int, float) or since > now:  # damaged, or the clock was put back
+            since = rows[op_id]["alone_since"] = now
+        data["rows"] = rows
+    return alone and now - since >= NO_STATION
+
+
 def pass_once(profile: Any, *, offset: float = 0.0) -> None:
     """Hand over what may start, and say of the rest how it ended. Blocking. `offset`: the hub's
     clock less ours, since a request's lifetime is counted by the hub's.
@@ -304,8 +337,12 @@ def pass_once(profile: Any, *, offset: float = 0.0) -> None:
             ended = {"state": "needs_local_action", "class": "denied"} if why else {"state": "unavailable", "class": "other"}
             if not forward.report_ending(profile, op, ended):
                 continue                                    # the hub did not hear it: next pass
-        elif forward.hand_over(profile, op, row["issuer"], hub_seq=row["seq"], remote=True) is None:
-            continue                                        # no station yet
+        elif (none := no_station(session_id)) and _alone(profile, op["op_id"], True):
+            if not forward.report_ending(profile, op, {"state": "unavailable", "class": "other"}):
+                continue
+        elif none or (not _alone(profile, op["op_id"], False)
+                      and forward.hand_over(profile, op, row["issuer"], hub_seq=row["seq"], remote=True) is None):
+            continue                                        # none yet, or not taken: next pass
         with _file(Path(profile.dir) / QUEUE) as data:
             rows = _rows(data)
             if op["op_id"] in rows:
@@ -313,5 +350,5 @@ def pass_once(profile: Any, *, offset: float = 0.0) -> None:
             data["rows"] = rows
 
 
-__all__ = ["MODES", "admits", "approve", "asking", "begin", "for_us", "note", "pass_once", "proof", "published", "set_mode",
+__all__ = ["MODES", "admits", "approve", "asking", "begin", "for_us", "no_station", "note", "pass_once", "proof", "published", "set_mode",
            "setting", "waiting"]
