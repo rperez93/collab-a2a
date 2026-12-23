@@ -694,12 +694,21 @@ keep that from becoming «a teammate can run a command on my computer»:
   request, else the oldest whose request is nobody's. An open event feed is a
   participant's request being answered, however long it has nothing to say: no
   number of strangers ends a member's feed. One participant has 64 requests open,
-  feeds included; beyond them its oldest is ended. Sixteen participants can fill
+  feeds included; beyond them its oldest is ended,
+  which is the feed of its own listener where 65 of its commands are under way at
+  the same moment: the listener comes back by itself, and a command that was cut
+  off says so. Sixteen participants can fill
   the thousand, and one holder of a reusable invite can be sixteen: then whoever
   has most open loses its oldest to one who has fewer, and the host is always let
   in, so that it can remove them. Only somebody with as many open as anybody is
   answered `503`. A flood of new connections
   every second can still delay others while it lasts (`server/connections.py`).
+  The TLS entrance for the local network keeps 256 connections of its own and
+  closes what comes beyond them: a stranger on that network who keeps it full
+  leaves its members the public route.
+- **What a hub tells a stranger.** Without a token `/health` says that the hub is
+  there and which session it serves, which every client asks before its token goes
+  out. Who is connected and the public address are for participants.
 - **Reviews and disputes in a private room.** A review of its task and a dispute
   over its thread are told to its members only, and to anybody else that task or
   dispute does not exist. What somebody outside can still learn is that something
@@ -792,7 +801,8 @@ Be clear-eyed about the limits.
   The join limiter's own table no longer grows with every stranger who knocks
   once, so an unauthenticated scan of a tunnelled `/join` costs the hub
   nothing for the rest of its life.
-  An admitted participant who is determined to be disruptive can still consume
+  What one participant can hold of the hub's memory and connections is bounded
+  since 2.5.0 (above). One who is determined to be disruptive can still consume
   resources; the defence is to remove them with `collab kick`.
 - **The local user.**
   collab runs commands you configure and reads files you own.
