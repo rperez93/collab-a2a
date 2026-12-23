@@ -14,7 +14,7 @@ from types import SimpleNamespace
 import pytest
 
 from collab.client import dashboard as D, own_agents as O, panels as P
-from test_the_station_launches_once import _execute, _launch, station  # noqa: F401 – fixture
+from test_the_station_launches_once import _execute, _execute_with, _launch, station  # noqa: F401 – fixture
 
 
 def event(kind, one="a1", **more):
@@ -130,10 +130,7 @@ def test_the_station_starts_claude_code_with_the_hooks_in_its_own_home(station, 
     runtime_settings.set_value("launch_profiles", {"claude-code": {"argv": [str(program), "--verbose"]}})
     seen, real = [], station.fake.open
     monkeypatch.setattr(station.fake, "open", lambda slot, argv, env, cwd: seen.append(argv) or real(slot, argv, env=env, cwd=cwd))
-    station.handle({"op": "execute", "operation": _launch({"slot": "writer"}), "issuer_id": "p_i", "session_policy": {"revision": 1, "doc": {}}})
-    until = time.monotonic() + 10
-    while not seen and time.monotonic() < until:
-        time.sleep(0.02)
+    _execute_with(station, _launch({"slot": "writer"}), {"revision": 1, "doc": {}})
     assert [str(program), "--verbose"] == [part for part in seen[0] if part != "--settings" and O.HOOKS not in part]
     home = station.slots.get("writer")["home"]
     assert f"{home}/{O.HOOKS}" in " ".join(seen[0])
@@ -147,10 +144,9 @@ def launched_with(station, monkeypatch, doc, *, here=0):  # noqa: F811
     runtime_settings.set_value("delegation_max_children", here)
     seen, real = {}, station.fake.open
     monkeypatch.setattr(station.fake, "open", lambda slot, argv, env, cwd: seen.update(env) or real(slot, argv, env=env, cwd=cwd))
-    station.handle({"op": "execute", "operation": _launch({"slot": "writer"}), "issuer_id": "p_i", "session_policy": {"revision": 1, "doc": doc}})
-    until = time.monotonic() + 10
-    while not seen and time.monotonic() < until:
-        time.sleep(0.02)
+    # TO ITS END, and not until the pane is open: the thread that carries it out (`collab-station-writer`, by the slot's
+    # name) then sometimes outlived the test.
+    _execute_with(station, _launch({"slot": "writer"}), {"revision": 1, "doc": doc})
     assert seen, "nothing was launched"
     return tuple(seen.get(name) for name in O.CLAUDE.values())
 
