@@ -424,3 +424,29 @@ def test_a_start_is_not_given_up_for_the_hub_before_that_the_record_still_names(
             assert main(["host", *_HOST, "--name", "alice"]) == 0, out.getvalue()[-1500:]
     finally:
         _end_all(tmp_path)
+
+
+@pytest.mark.parametrize("port, why", [("99999", "0-65535"), ("80", "ermission denied")])
+def test_a_port_that_cannot_be_had_is_said_at_once_and_why(tmp_path, port, why):
+    """It cost 45 seconds, and the reason was in hub.log alone (review R27-4)."""
+    if port == "80":
+        with socket.socket() as probe:
+            try:
+                probe.bind(("127.0.0.1", 80))
+                pytest.skip("anybody may have port 80 here")
+            except PermissionError:
+                pass
+            except OSError:
+                pytest.skip("port 80 is in use here")
+    env, home = _home(tmp_path, 0)
+    started = time.monotonic()
+    try:
+        done = subprocess.run([sys.executable, "-c", "import sys; from collab.cli import main; sys.exit(main(sys.argv[1:]))", "host", "--port", port,
+                               "--no-daemon", "--no-update-check", "--no-tunnel", "--keep", "--name", "alice"],
+                              env=env, cwd=home / "repo", capture_output=True, text=True, timeout=90)
+        said = done.stdout + done.stderr
+        assert done.returncode == 1 and time.monotonic() - started < 25, said
+        assert "the hub exited before it came up" in said and why in said and "Traceback" not in said, said
+        assert not any("Traceback" in path.read_text(errors="replace") for path in home.rglob("hub.log")), "a crash, where it is a wrong number"
+    finally:
+        _end_all(tmp_path)

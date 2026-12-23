@@ -373,7 +373,7 @@ def main() -> int:
     # tunnel or the app is told the port, and handed to uvicorn as a socket.
     try:
         listener = claim_port(cfg)
-    except OSError as exc:
+    except (OSError, OverflowError) as exc:             # OverflowError: a number that is no port
         logger.error("could not listen on %s:%s: %s", cfg.bind, cfg.port, exc)
         return 1
 
