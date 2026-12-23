@@ -38,8 +38,13 @@ SECONDS = 5.0
 MOST = 256 * 1024
 
 
+class NotSaid(httpcore.ConnectError):
+    """No answer that names a session: silence, an error, something that is no hub. It says nothing of whose address
+    this is, and is no reason to do anything but wait. Nothing but the question was sent."""
+
+
 class WrongHub(httpcore.ConnectError):
-    """Another session's hub, or none that says whose it is. Nothing but the question was sent."""
+    """ANOTHER SESSION'S HUB: its answer names one that is not ours. Nothing but the question was sent."""
 
 
 def _exchange(base: str) -> Generator[bytes | None, bytes, tuple[int, bytes, bool]]:
@@ -76,12 +81,27 @@ def _exchange(base: str) -> Generator[bytes | None, bytes, tuple[int, bytes, boo
 
 
 def _settle(answer: tuple[int, bytes, bool], session: str) -> bool:
-    """Is it this session's? Then whether the connection can be used; else `WrongHub`."""
+    """Is it this session's? Then whether the connection can be used; else `WrongHub`, or `NotSaid` with what was seen."""
     status, body, again = answer
-    said = json.loads(body) if status == 200 else None
-    if not isinstance(said, dict) or said.get("session_id") != session:
-        raise WrongHub("another session answers there" if isinstance(said, dict) and said.get("session_id") else "it does not say which session it is")
+    if status != 200:
+        raise NotSaid(f"it answered {status}")
+    try:
+        said = json.loads(body)
+    except (ValueError, RecursionError):
+        said = None
+    named = said.get("session_id") if isinstance(said, dict) else None
+    if not isinstance(named, str) or not named:
+        raise NotSaid("its answer names no session")
+    if named != session:
+        raise WrongHub("another session answers there")
     return again
+
+
+def _failed(exc: BaseException) -> NotSaid:
+    """What went wrong while it was asked, in words for a person."""
+    if isinstance(exc, (httpcore.TimeoutException, TimeoutError)):
+        return NotSaid(f"no answer within {SECONDS:.0f} seconds")
+    return NotSaid(f"no usable answer ({type(exc).__name__})")
 
 
 class _Asks:
@@ -112,7 +132,7 @@ class Asks(_Asks, httpcore.NetworkBackend):
             while True:
                 left = until - time.monotonic()
                 if left <= 0:
-                    raise ValueError("too slow")
+                    raise TimeoutError
                 if (out := talk.send(data)) is not None:
                     stream.write(out, timeout=left)
                     data = None
@@ -122,15 +142,15 @@ class Asks(_Asks, httpcore.NetworkBackend):
             try:
                 if _settle(done.value, session):
                     return stream
-            except BaseException as exc:
+            except BaseException:
                 stream.close()
-                raise exc if isinstance(exc, WrongHub) else WrongHub(f"it does not say which session it is ({type(exc).__name__})") from exc
+                raise
             stream.close()
             return connect()
         except BaseException as exc:
             stream.close()
             if isinstance(exc, Exception):
-                raise WrongHub(f"it does not say which session it is ({type(exc).__name__})") from exc
+                raise _failed(exc) from exc
             raise
 
     def connect_unix_socket(self, *args, **kwargs):
@@ -180,7 +200,7 @@ class AsyncAsks(_Asks, httpcore.AsyncNetworkBackend):
             while True:
                 left = until - time.monotonic()
                 if left <= 0:
-                    raise ValueError("too slow")
+                    raise TimeoutError
                 try:
                     out = talk.send(data)
                 except StopIteration as done:
@@ -193,8 +213,8 @@ class AsyncAsks(_Asks, httpcore.AsyncNetworkBackend):
                     data = await stream.read(65536, timeout=left)
         except BaseException as exc:
             await stream.aclose()
-            if isinstance(exc, Exception) and not isinstance(exc, WrongHub):
-                raise WrongHub(f"it does not say which session it is ({type(exc).__name__})") from exc
+            if isinstance(exc, Exception) and not isinstance(exc, (WrongHub, NotSaid)):
+                raise _failed(exc) from exc
             raise
         if again:
             return stream
@@ -263,8 +283,8 @@ def _say_that_it_cannot(version: str) -> None:
 
 
 async def by_a_request(client: Any, base: str, session: str) -> None:
-    """The same question by a request of its own, for a client that `install` said False of; `WrongHub` where the answer
-    is not this session's. What is sent after it may travel on another connection."""
+    """The same question by a request of its own, for a client that `install` said False of; `WrongHub` or `NotSaid` as
+    there. What is sent after it may travel on another connection."""
     import asyncio
 
     from ..compatibility import request_headers
@@ -283,11 +303,8 @@ async def by_a_request(client: Any, base: str, session: str) -> None:
         # held the listener for as long as it dripped.
         status = await asyncio.wait_for(ask(), SECONDS)
     except asyncio.TimeoutError as exc:
-        raise WrongHub("it does not say which session it is (too slow)") from exc
-    try:
-        _settle((status, bytes(body), True), session)
-    except ValueError as exc:
-        raise WrongHub("it does not say which session it is") from exc
+        raise _failed(exc) from exc
+    _settle((status, bytes(body), True), session)
 
 
-__all__ = ["WrongHub", "by_a_request", "install"]
+__all__ = ["NotSaid", "WrongHub", "by_a_request", "install"]

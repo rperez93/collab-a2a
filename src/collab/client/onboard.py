@@ -576,8 +576,10 @@ def join_session(
                 try:
                     client.check_host()
                 except WrongSession:
-                    # THE ADDRESS WAS PASSED ON to another session's hub: on record, and not that session's any more. Its
-                    # token stays here, and the join goes on as anybody's.
+                    # THE ADDRESS WAS PASSED ON to another session's hub, WHICH NAMES ITSELF: on record, and not that
+                    # session's any more. Its token stays here, and the join goes on as anybody's. For no other answer:
+                    # a hub that was away for a moment made its own member a stranger, whose name was then taken by
+                    # itself (review R29-1). `SessionNotSaid` ends the join, with everything as it was.
                     stays = client.session
                     client.session = ""
                     resume, back = "", None
