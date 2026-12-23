@@ -121,7 +121,8 @@ your session's own link, under the same name, and it is put back.
 If `collab join` stops because **a listener is running that it cannot prove is
 this session's**, it names the process and the pid file. LOOK FIRST at what
 that process is (`ps -p NUMBER -o args=`): `collab daemon stop --session ID`
-ends whatever process has that number. If it is a collab listener, stop it
+ends the process that has that number, unless the pid file itself shows that it is
+another one; then it stops nothing and says how to find the listener. If it is a collab listener, stop it
 that way; if it is something else, remove the pid file and leave the process
 alone. Then join again.
 

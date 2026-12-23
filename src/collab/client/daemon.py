@@ -284,6 +284,10 @@ def _names_itself_our_daemon(pid: int, profile: SessionProfile) -> bool:
     return bool(home) and Path(home) == Path(profile.home)
 
 
+class NotTheListener(RuntimeError):
+    """What the pid file names is shown to be another process: nothing was signalled."""
+
+
 def stop(profile: SessionProfile) -> bool:
     # Deliberately `is_running` and not `provably_ours`: this is a person
     # naming a session and asking for its listener to stop, and refusing that
@@ -292,7 +296,28 @@ def stop(profile: SessionProfile) -> bool:
     pid = is_running(profile)
     if pid is None:
         return False
+    if _is_somebody_else(profile):
+        raise NotTheListener(
+            f"nothing was stopped: a listener of this session runs, and {DaemonPaths(profile.dir).pid} names process {pid}, which is "
+            f"not it. `ps -eo pid,args | grep '{DAEMON_MODULE} {profile.session_id}'` shows the listener; end that one, and try again")
     return _terminate(pid)
+
+
+def _is_somebody_else(profile: SessionProfile) -> bool:
+    """Does the file itself say that its pid is not the listener's? NOT PROVED IS NOT THIS: a bare number with no lock to
+    ask is a listener from before the lock, and a person who asks for it to be stopped is obeyed. But where the lock is
+    held, whoever holds it writes when it began; so a bare number there, another start time or another boot is a process
+    that `collab daemon stop` ended for nothing (review of 2.4.4)."""
+    try:
+        said = exclusive.parse_stamp(DaemonPaths(profile.dir).pid.read_text())
+    except OSError:
+        return False
+    if exclusive.from_another_boot(said.boot):
+        return True
+    since = exclusive.started_at(said.pid)
+    if said.started and since:
+        return said.started != since
+    return bool(since) and exclusive.taken(profile.dir) is True and not _names_itself_our_daemon(said.pid, profile)
 
 
 def _terminate(pid: int) -> bool:

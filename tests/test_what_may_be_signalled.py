@@ -232,3 +232,30 @@ def test_stopping_by_name_still_works_on_a_pre_lock_daemon(profile, tmp_path):
     finally:
         child.kill()
         child.wait()
+
+
+@pytest.mark.parametrize("what, locked, stopped", [
+    ("bare", True, False), ("another start", True, False), ("another boot", True, False), ("its own stamp", True, True),
+    ("bare", False, True)])
+def test_a_person_who_asks_for_a_stop_ends_no_process_that_the_file_shows_to_be_another(profile, monkeypatch, capsys, what, locked, stopped):
+    """`collab daemon stop` went by the held lock alone, and ended whatever had the number in the file. A bare number with
+    no lock is still a listener from before the lock, and a person who asks is obeyed."""
+    from collab import cli
+    here = exclusive.stamp_for()
+    (profile.dir / "daemon.pid").write_text({
+        "bare": f"{os.getpid()}\n", "another start": f"{os.getpid()}\n1\n{here.boot}\n", "its own stamp": here.text(),
+        "another boot": exclusive.Stamp(here.pid, here.started, "00000000-0000-0000-0000-000000000000").text()}[what])
+    lock = exclusive.DaemonLock(profile.dir) if locked else None
+    if lock:
+        assert lock.acquire()
+    sent = _signals(monkeypatch)
+    monkeypatch.setattr(d.time, "sleep", lambda s: None)
+    monkeypatch.setattr(cli.SessionProfile, "current", classmethod(lambda c: profile))
+    try:
+        code = cli.main(["daemon", "stop"])
+        said = capsys.readouterr()
+        assert ((os.getpid(), 15) in sent) is stopped and bool(sent) is stopped
+        assert (code == 0) is stopped and ("nothing was stopped" in said.out + said.err) is not stopped
+    finally:
+        if lock:
+            lock.release()
