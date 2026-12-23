@@ -4435,7 +4435,7 @@ def _after_resume(session_id: str, home: Path) -> None:
 def cmd_resume(args: argparse.Namespace) -> int:
     """Resume exactly one saved session, preserving identity and working path."""
     from .saved_sessions import saved_sessions, working_directory
-    from .server.session import ENDING_WAIT, HubConfig, hub_listens, is_ending
+    from .server.session import ENDING_WAIT, HubConfig, hub_listens, is_ending, says_whether_local, update_fields
 
     home = (_home_from(args.home) if args.home else collab_home()).resolve()
     rows = saved_sessions(home)
@@ -4548,7 +4548,6 @@ def cmd_resume(args: argparse.Namespace) -> int:
             cfg = HubConfig.load(args.session_id, home) or cfg
             cfg.home = str(home)
         if cfg and not cfg.hub_stamp().alive():
-            from .server.session import says_whether_local
             local = args.no_tunnel or os.environ.get("COLLAB_NO_TUNNEL") == "1"
             if not (local or args.tunnel or says_whether_local(cfg)):
                 # ASKED, NOT GUESSED: guessing wrong publishes what somebody kept to their own network (review R35-1).
@@ -4556,6 +4555,11 @@ def cmd_resume(args: argparse.Namespace) -> int:
                      f"Say `collab resume {args.session_id} --no-tunnel` to keep it local, or `--tunnel` to publish it")
                 return 1
             local = local or (cfg.no_tunnel and not args.tunnel)
+            # Written before the host starts: it saves the whole record on its way, and one that failed there would
+            # have left the default as if somebody had chosen it. `--tunnel` is left for the host to write, which
+            # says that a session was kept local until now by what is still on record.
+            if local:
+                update_fields(cfg.dir, no_tunnel=True)
             host_args = build_parser().parse_args([
                 "host", "--resume", args.session_id, "--home", str(home),
                 "--no-update-check",
