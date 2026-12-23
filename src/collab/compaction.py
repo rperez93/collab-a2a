@@ -176,7 +176,10 @@ def apply(root: Path, action: str, *, runner: Callable[..., Any] | None = None,
     pane, why = armed_pane(wake.read_config(root).command)
     if pane is None:
         return 1, why
-    line, why = what_to_type(pane.command, action)
+    # BY ITS PROGRAM AND NOT BY ITS NAME: Claude Code started through a link called `agy` was typed to as agy is, in one
+    # call and unlooked at, and at an open permission question `/compact` ran the command (review R21f-1).
+    program = wake.LOOKED_AT if wake.runs_claude_code(pane.target, pane.command, runner) else pane.command
+    line, why = what_to_type(program, action)
     if not line:
         return 1, why
     # THE WAKE'S OWN CHECKS, not a second copy of them. This types into a
@@ -187,7 +190,7 @@ def apply(root: Path, action: str, *, runner: Callable[..., Any] | None = None,
         pane.target, runner, expect_pid=pane.pid, expect_command=pane.command)
     if not holds:
         return 1, what
-    code, said = wake.send_keys(pane.target, line, program=pane.command, runner=runner)
+    code, said = wake.send_keys(pane.target, line, program=program, runner=runner)
     if code != 0:
         return 1, said
     return 0, f"typed {line} into {pane.target} (running {what})"

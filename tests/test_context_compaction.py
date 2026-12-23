@@ -567,7 +567,7 @@ def test_new_at_types_nothing_into_claude_code_and_tells_the_agent_once_for_each
     assert daemon.applied == [] and daemon._fresh_due == 90 and daemon._acted_at["new"] == 0.0
     [line] = told
     assert "reached 90% of its window, and `new_at` is set to 50" in line
-    assert line.index("Finish what you are doing") < line.index("run `collab new`")
+    assert line.index("ask them first") < line.index("finish what you are doing") < line.index("run `collab new`")
     share["pct"] = 10.0
     _beat(daemon, 20_000.0)
     assert daemon._fresh_due == 0
@@ -587,6 +587,22 @@ def test_the_status_says_that_a_fresh_session_waits_for_the_agent(profile, monke
     cli.main(["status"])
     assert "at 92%, so a fresh session is due" in capsys.readouterr().out
     assert '"context_new_due": self._fresh_due' in __import__("inspect").getsource(d.Daemon.write_status)
+
+
+@pytest.mark.parametrize("name", ["agy", "codex", "gemini", "2.1.355"])
+@pytest.mark.parametrize("action, line", [("compact", "/compact"), ("clear", "/clear")])
+def test_claude_code_under_another_name_is_looked_at_before_it_is_typed_to(profile, monkeypatch, name, action, line):
+    """Started through a link called `agy` it was typed to in one call: `collab compact` at an open permission question,
+    and the command ran (review R21f-1). By its program it is Claude Code, for the look and for the command."""
+    root, typed = d.DaemonPaths(profile.dir).root, []
+    _armed(root, program=name)
+    monkeypatch.setattr(wake, "pane_holds_an_agent", lambda *a, **kw: (True, name))
+    monkeypatch.setattr(wake, "send_keys", lambda target, text, **kw: (typed.append((text, kw["program"])), (0, "typed"))[1])
+    monkeypatch.setattr(wake, "runs_claude_code", lambda target, what, runner=None: what == name)
+    assert compaction.apply(root, action)[0] == 0 and typed == [(line, "claude")]
+    monkeypatch.setattr(wake, "runs_claude_code", lambda *a, **kw: False)
+    compaction.apply(root, action)
+    assert all(program != "claude" for _, program in typed[1:]), "and agy itself as it was"
 
 
 def test_word_of_the_percentage_waits_as_long_as_it_is_true_and_goes_with_the_switch(acting, monkeypatch):
