@@ -3702,8 +3702,8 @@ def cmd_resume(args: argparse.Namespace) -> int:
     try:
         os.chdir(directory)
         # A HUB THAT ITS LISTENER HAS JUST BROUGHT BACK has the port on record, and does not listen yet for as long as its
-        # tunnel takes: the host's token went to whoever did (review R27b-3). One that ends meanwhile is started below.
-        # Not asked of the hub of an older collab, which writes nothing of it.
+        # tunnel takes: its own word that it listens is waited for (review R27b-3). One that ends meanwhile is started
+        # below. The hub of an older collab writes no such word.
         until = time.monotonic() + 45
         while (cfg and cfg.ready_stamp and cfg.hub_stamp().alive() and not hub_listens(cfg)
                and time.monotonic() < until):

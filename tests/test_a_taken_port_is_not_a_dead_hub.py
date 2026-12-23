@@ -524,7 +524,7 @@ def test_an_address_stays_as_it_was_given(tmp_path, given, recorded):
 
 
 def test_the_registry_names_a_hub_only_once_it_listens(tmp_path):
-    """Whoever reads it goes to that port with an invite, and until the hub listens the port can be somebody else's."""
+    """A hub is entered once it listens: until then the entry would name a port that is not yet its own."""
     env, home = _home(tmp_path, 0)
     slow = ("import time, sys; import collab.hub_main as h; real = h.create_app;"
             " h.create_app = lambda *a, **k: (time.sleep(3), real(*a, **k))[1]; sys.exit(h.main())")
@@ -551,7 +551,7 @@ def test_the_registry_names_a_hub_only_once_it_listens(tmp_path):
 @pytest.mark.parametrize("ends, older", [(False, False), (True, False), (True, True)],
                          ids=["it comes up", "it loses the port", "it loses the port, and an older listener brought it back"])
 def test_the_host_that_resumes_waits_for_a_hub_that_is_being_brought_back(tmp_path, ends, older):
-    """Its port is on record and nobody of ours listens there yet: the host token went to whoever did (review R27b-3)."""
+    """Its port is on record and nobody of ours listens there yet: the resume waits for the hub's own word (review R27b-3)."""
     env, home = _home(tmp_path, 0)
 
     def collab(*argv):
