@@ -8,6 +8,8 @@ nothing, never a reassurance it did not give.
 """
 from __future__ import annotations
 
+import time
+
 from . import Context, Line
 from .needs_you import whole
 
@@ -97,7 +99,38 @@ def _reviews(ctx: Context) -> list[Line]:
         yours = sum(1 for row in ctx.disputes.get("rows") or [] if isinstance(row, dict) and row.get("yours"))
         out.append((f"disputes: {count}" + (f" · {yours} yours to decide" if yours else " you may see"),
                     "warn" if yours else "text"))
+    if (line := _looked(ctx)) is not None:
+        out.append(line)
     return out
+
+
+#: Seconds past the second look in a row that did not come before HEALTH says so.
+#: One missed is a daemon that was busy; the half minute is how seldom this
+#: panel is drawn again while nothing else moves (`dashboard._frame_key`).
+LATE_S = 30
+
+
+def _looked(ctx: Context) -> Line | None:
+    """When this machine's daemon last looked at those it reviews, and how often it does.
+
+    A CLOCK TIME, NOT AN AGE, and no «next in 12 s»: a figure that counts would have the
+    whole frame built every second for this line alone. Nothing where the daemon does not
+    run or does not say: its last look is no sign that there will be another."""
+    from ..review_status import figures
+    found = figures(ctx.status or {}, running=ctx.daemon_state == "live")
+    if found is None:
+        return None
+    if not found["on"]:
+        return ("reviews: off on this machine", "dim")
+    every, last = ctx.status["review"]["every"], found["last_pass_at"]
+    if every > 1e9:                     # no setting reaches it, and a file may say anything
+        return None
+    if last is None:
+        return (f"reviews: no look yet, every {every:.0f} s", "dim")
+    late = time.time() - last > 2 * every + LATE_S
+    at = time.strftime("%H:%M:%S", time.localtime(last))
+    return (f"reviews{' LATE' if late else ''}: looked {at}, every {every:.0f} s"
+            + (" · did not see everything" if found["saw_everything"] is False else ""), "warn" if late else "dim")
 
 
 #: A route verdict older than this is not «verified» now: it is «last checked …

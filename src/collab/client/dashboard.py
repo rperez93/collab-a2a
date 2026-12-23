@@ -586,8 +586,11 @@ def frame(tui, width: int, height: int, *, now: float | None = None) -> list[tup
 def _status_key(status: Any) -> str:
     if not isinstance(status, dict):
         return ""
-    return repr([status.get(k) for k in ("operations", "providers", "diagnostics", "tunnel",
-                                         "tunnel_state")])
+    # OF THE REVIEWS, WHAT HEALTH DRAWS (`health._looked`) and not the whole: `due_at` is worked
+    # out again at each write and differs by a millisecond, which is a frame every three seconds.
+    review = status.get("review") if isinstance(status.get("review"), dict) else {}
+    return repr([*(status.get(k) for k in ("operations", "providers", "diagnostics", "tunnel", "tunnel_state")),
+                 *(review.get(k) for k in ("every", "began_at", "complete"))])
 
 
 def _moving_key(status: Any, now: float) -> tuple:

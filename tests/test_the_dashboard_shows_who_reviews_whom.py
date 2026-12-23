@@ -153,6 +153,43 @@ def test_the_panel_says_when_nobody_is_assigned_instead_of_drawing_nothing(tmp_p
     assert not any("nobody is assigned" in line for line in _panel(viewer, "health"))
 
 
+def _reviewing(viewer, **said):
+    viewer.model.status = {**(viewer.model.status or {}), "review": {
+        "every": 60.0, "began_at": time.time() - 20, "reviewed_at": None, "complete": True, "due_at": time.time() + 40,
+        "reviewing": {}, "found": 0, "waiting": 0, **said}}
+    return [line for line in _panel(viewer, "health", width=38) if line.startswith("reviews")]
+
+
+def test_health_says_when_this_machine_last_looked_and_how_often(tmp_path):
+    """The plan's «review timing» (D4.8) was in `collab status` alone: the dashboard drew who reviews
+    whom, and a loop that had stopped looked like one that found nothing."""
+    viewer = _viewer(tmp_path)
+    last = time.time() - 20
+    at = time.strftime("%H:%M:%S", time.localtime(last))
+    assert _reviewing(viewer, began_at=last) == [f"reviews: looked {at}, every 60 s"]
+    assert _reviewing(viewer, began_at=None, complete=None) == ["reviews: no look yet, every 60 s"]
+    assert _reviewing(viewer, every=0) == ["reviews: off on this machine"]
+    assert _reviewing(viewer, began_at=time.time() - 140)[0].startswith("reviews: looked"), "one look missed is not late"
+    assert _reviewing(viewer, began_at=time.time() - 160)[0].startswith("reviews LATE: looked")
+    _reviewing(viewer, complete=False)
+    assert "did not see everything" in "\n".join(_panel(viewer, "health"))
+    # Every one of these is a file's word: a wrong shape draws nothing false and ends no frame.
+    for wrong in ({"every": "60"}, {"every": True}, {"began_at": "x"}, {"began_at": float("inf")}, {"began_at": -1}):
+        assert not any("looked" in line for line in _reviewing(viewer, **wrong)), wrong
+    assert _reviewing(viewer, every=10 ** 400) == [] == _reviewing(viewer, every=float("inf"))
+    assert _reviewing(viewer), "the daemon runs, or the next line proves nothing"
+    viewer.model.state = lambda: "stopped"
+    assert _reviewing(viewer) == [], "a daemon that does not run reviews nobody, however fresh its file"
+
+
+def test_a_new_look_is_drawn_and_the_same_one_written_again_builds_no_frame():
+    """`due_at` is worked out at each write, every three seconds, and never comes out the same."""
+    said = {"every": 60.0, "began_at": 1000.0, "complete": True, "due_at": 1060.0}
+    key = D._status_key({"review": said})
+    assert D._status_key({"review": {**said, "due_at": 1060.002, "waiting": 1}}) == key
+    assert D._status_key({"review": {**said, "began_at": 1060.0}}) != key
+
+
 def test_health_names_the_newest_issues_and_counts_the_rest(tmp_path):
     viewer = _viewer(tmp_path)
     viewer.dash.reviews = {"issues": [

@@ -152,6 +152,10 @@ nobody reports:
   «asked», «not asked», or «unreachable» for a holder nobody could reach;
 - «disputes: N you may see», or «N yours to decide» – only those you are a party
   to, opened, or are the one to decide; the hub does not list the others to you;
+- «reviews: looked 10:48:40, every 60 s» – when this machine's daemon last looked
+  at those it reviews, and how often it does; «LATE» once two looks in a row have
+  not come, «did not see everything» when the last one was cut short, «off on this
+  machine» with the interval at 0. Nothing while the daemon is not running;
 - «station journal unreadable (class): launches cannot be checked · collab
   check» – the launcher service cannot read its own record of what it started;
 - «listener left running for <slots>: whether its agent is there could not be
