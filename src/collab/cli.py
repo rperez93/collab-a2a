@@ -4790,6 +4790,11 @@ def _file_retention_status(record: dict[str, Any]) -> str:
     expires = record.get('expires_at')
     if expires is None:
         return 'temporary; expiry not reported by host'
+    # IMPORTED HERE, as the two other places that print a time do: this function used the name without it, so
+    # every file that is kept for a time and not for good – the ordinary case – ended `collab file send` in a
+    # NameError AFTER the file was shared. Exit 1 for a file that had arrived: whoever goes by the exit code
+    # sent it twice. In every release from 2.3.0 to 2.4.4; the three tests of this function gave it no expiry.
+    from .config import reading_timezone
     try:
         when = datetime.fromtimestamp(float(expires), reading_timezone()).isoformat(timespec='seconds')
     except (ValueError, TypeError, OverflowError, OSError):
