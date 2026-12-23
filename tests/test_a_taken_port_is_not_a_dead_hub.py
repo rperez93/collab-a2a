@@ -667,3 +667,29 @@ def test_the_listener_enters_no_hub_in_the_registry_that_does_not_listen(tmp_pat
         update_fields(cfg.dir, pid=os.getpid(), pid_stamp=mine, ready_stamp=word)
         listener._announce_locally()
         assert len(said) == entries, word
+
+
+def test_two_that_change_the_record_at_once_both_have_their_change(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from collab.server.session import HubConfig, create_session, update_fields
+    monkeypatch.setenv("COLLAB_HOME", str(tmp_path / ".collab"))
+    cfg = create_session("alice", 9000)
+
+    def change(field):
+        for n in range(1, 151):
+            assert update_fields(cfg.dir, **{field: n})
+            if getattr(HubConfig.load(cfg.session_id, cfg.home), field) != n:
+                return f"{field}: {n} was lost"
+    with ThreadPoolExecutor(3) as pool:
+        assert list(pool.map(change, ("port", "port_was", "secure_port"))) == [None] * 3
+
+
+def test_a_lock_that_is_not_let_go_holds_nobody_up_for_long(tmp_path, monkeypatch):
+    from collab.server.session import HubConfig, create_session, record_lock, update_fields
+    monkeypatch.setenv("COLLAB_HOME", str(tmp_path / ".collab"))
+    cfg = create_session("alice", 9000)
+    with record_lock(cfg.dir):
+        started = time.monotonic()
+        assert update_fields(cfg.dir, port=1) and HubConfig.load(cfg.session_id, cfg.home).port == 1
+        assert 1.5 < time.monotonic() - started < 4
