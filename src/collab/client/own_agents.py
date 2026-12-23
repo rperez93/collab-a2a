@@ -31,6 +31,11 @@ from typing import Any, Mapping
 
 FILE = "own-agents.json"
 
+#: Since when the person at this machine has been shown those that were left, and the seconds they are. NOTHING PUTS A
+#: LINE OF NEEDS YOU AWAY, and this one stood there until the agent was started again, which may be never. FROM WHEN IT
+#: WAS FIRST SHOWN and not from the agent's end: whoever looks two days later has not seen it yet.
+SHOWN, SHOWN_FOR = "own-agents-shown", 24 * 3600.0
+
 #: What one hook may hand over, and how many are remembered: Claude Code runs 64 at once at the most by default. The end
 #: of a sub-agent brings the last thing it said: cut at 64 KiB it was no JSON, and the sub-agent counted as running for good.
 MAX_INPUT, KEPT = 4 * 1024 * 1024, 256
@@ -135,8 +140,22 @@ def running(home: Any) -> int:
 
 def forget(home: Any) -> None:
     """A new start of the agent: what its last process left has been said."""
+    for name in (FILE, SHOWN):
+        with contextlib.suppress(OSError):
+            (Path(home) / name).unlink()
+
+
+def _seen_enough(home: Any, now: float) -> bool:
+    """Has the line stood before its person for as long as it is to? The first look notes the time; one that cannot be
+    read, or is ahead of the clock, is noted anew, and where none can be written the line stays: said too long is
+    better than never said."""
+    path = Path(home) / SHOWN
+    with contextlib.suppress(OSError, ValueError):
+        if (since := float(path.read_text(encoding="utf-8")[:32])) <= now:
+            return now - since >= SHOWN_FOR
     with contextlib.suppress(OSError):
-        (Path(home) / FILE).unlink()
+        path.write_text(f"{now:.0f}", encoding="utf-8")
+    return False
 
 
 def alive(profile: Any) -> bool | None:
@@ -156,13 +175,15 @@ def alive(profile: Any) -> bool | None:
     return SlotBook.alive(mine)
 
 
-def said(profile: Any) -> dict[str, Any]:
+def said(profile: Any, now: float | None = None) -> dict[str, Any]:
     """`{"line", "left"}` for this participant's own dashboard, {} where there is nothing to say. Blocking."""
     home = getattr(profile, "home", "")
     count = running(home) if home else 0
     if not count:
         return {}
     lives = alive(profile)
+    if lives is False and _seen_enough(home, time.time() if now is None else now):
+        return {}
     return {"line": line(count, lives), "left": lives is False}
 
 

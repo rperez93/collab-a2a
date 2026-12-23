@@ -98,8 +98,8 @@ to run a skill is listed by `collab skills requests`. It can show:
   The strip is cut at the width of the terminal; the command, typed on this
   machine, prints the whole reason after «put to you here»;
 - «2 sub-agents of this agent were still running when it ended, and may be yet» –
-  for a Claude Code agent that collab started. Collab ends none; it stays until the
-  agent is started again;
+  for a Claude Code agent that collab started. Collab ends none. It goes when the
+  agent is started again, or a day after you were first shown it;
 - «outbox full: N requests waiting for the hub, nothing more can be queued ·
   collab status» – requests you made (a `collab bring`, a task move) have not
   reached the hub, and no more can be held; the hub is down or unreachable;

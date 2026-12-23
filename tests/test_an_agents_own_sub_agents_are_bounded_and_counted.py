@@ -208,3 +208,40 @@ def test_its_person_sees_the_count_and_is_told_of_those_that_were_left(tmp_path,
     assert words in drawn[panel] and words not in drawn["needs_you" if panel == "health" else "health"], drawn
     O.forget(home)
     assert O.said(SimpleNamespace(home=home, session_id="s", participant_id="p")) == {}
+
+
+def ended(station):  # noqa: F811
+    """An agent that the station started, that had a sub-agent and is gone: its profile."""
+    assert _execute(station, _launch({"slot": "builder"}))["state"] == "joined"
+    home = station.slots.get("builder")["home"]
+    O.take(home, event("SubagentStart", "a1"))
+    return SimpleNamespace(home=home, session_id=station.session_id, participant_id="p_builder")
+
+
+def test_the_line_about_those_left_goes_a_day_after_it_was_first_shown(station):  # noqa: F811
+    """Nobody can put it away, and the agent may never be started again."""
+    profile, began = ended(station), 1_000_000.0
+    assert O.said(profile, began)["left"] is False and not (Path(profile.home) / O.SHOWN).exists(), "the day began with the agent at work"
+    station.fake.stop_children()
+    first = began + 5 * 86400                               # nobody looked for five days
+    assert O.said(profile, first)["left"] and O.said(profile, first + O.SHOWN_FOR - 60)["left"]
+    assert O.said(profile, first + O.SHOWN_FOR) == {} == O.said(profile, first + 9 * 86400)
+
+
+def test_the_line_about_those_left_goes_with_the_agents_next_start_and_what_that_leaves_is_told_anew(station):  # noqa: F811
+    profile, now = ended(station), 1_000_000.0
+    station.fake.stop_children()
+    assert O.said(profile, now)["left"]
+    assert _execute(station, _launch({"slot": "builder"}))["state"] == "joined"
+    assert O.said(profile, now + 60) == {}
+    O.take(profile.home, event("SubagentStart", "b1"))
+    station.fake.stop_children()
+    assert O.said(profile, now + 2 * O.SHOWN_FOR)["left"], "its day was over before it began"
+
+
+@pytest.mark.parametrize("kept", ["", "no", "9" * 400, "99999999999"])
+def test_a_time_that_is_none_hides_nothing_and_is_noted_anew(station, kept):  # noqa: F811
+    profile, now = ended(station), 1_000_000.0
+    station.fake.stop_children()
+    (Path(profile.home) / O.SHOWN).write_text(kept)
+    assert O.said(profile, now)["left"] and O.said(profile, now + O.SHOWN_FOR) == {}
