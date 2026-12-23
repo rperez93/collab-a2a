@@ -759,8 +759,10 @@ def _release_own_tunnel_for_the_proxy(previous: Any, mode: str, primary: bool,
     if primary:
         fields["proxy_primary"] = True
     update_fields(previous.dir, **fields)
+    # A HUB KEPT LOCAL HAS NO PUBLIC ADDRESS to release, whatever domain is on record beside it.
+    public = bool(previous.public_url or own_tunnel.alive())
     what = previous.domain or "its public address"
-    note = f"stopping the session's running hub to move it, releasing {what}"
+    note = "stopping the session's running hub to move it, " + (f"releasing {what}" if public else "which had no public address")
     print(f"       {dim(note)}")
 
     def gone(*who: Any) -> bool:
@@ -795,7 +797,7 @@ def _release_own_tunnel_for_the_proxy(previous: Any, mode: str, primary: bool,
              f" (pid {latest.pid if latest else '?'}); nothing was started beside it")
         print(dim("  stop it with `collab kill`, then run this again"))
         return 1
-    ok(f"released {what}")
+    ok(f"released {what}" if public else "stopped the hub, to start it behind the shared proxy")
     return None
 
 

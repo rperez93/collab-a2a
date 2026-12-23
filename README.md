@@ -1212,8 +1212,9 @@ collab daemon stop && collab daemon start   # if you are in a session
 ```
 
 A running hub keeps serving the old version until it restarts, so the host
-should restart theirs (`collab host`) after updating if the update touches the
-server. The skills are symlinked, so they update with the pull; if you
+should restart theirs after updating if the update touches the server:
+`collab kill`, then `collab resume ID`, which brings it back where it was, and local if it was.
+The skills are symlinked, so they update with the pull; if you
 installed them with `--copy`, re-run `collab skills install --force`.
 
 If you also use the status bar, `collab statusline install` is idempotent —
@@ -3204,7 +3205,9 @@ hub blanks the message count for fully updated guests too — and only the host
 can replace it, with `collab kill`, then `collab resume ID` with the session id
 that the first one prints. That brings it back on the address and port it had,
 and local if it was hosted with `--no-tunnel`; `collab host --resume` takes a free
-port, and before 2.5.0 it published a session that was kept local.
+port, and before 2.5.0 it published a session that was kept local. If the hub is
+the newer one, the line reads `hub v2.0.0 is newer — collab update here`: it is
+your collab that is behind.
 `hub v?` is a hub too old to say its version, which is treated as outdated rather than
 assumed current. An old daemon is reported alone until it is restarted; it
 never wrote the hub's version, so its file cannot speak for the hub.

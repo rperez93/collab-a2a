@@ -6,6 +6,9 @@ import json
 import os
 import signal
 import socket
+import subprocess
+import sys
+import threading
 import time
 
 import pytest
@@ -136,3 +139,23 @@ def test_a_start_that_fails_leaves_no_choice_on_record_that_nobody_made(tmp_path
     monkeypatch.setattr(cli, "cmd_host", lambda args: 1)
     assert cli.main(["resume", cfg.session_id, "--no-daemon", flag]) == 1
     assert json.loads(path.read_text()).get("no_tunnel") is record
+
+
+@pytest.mark.parametrize("url, says", [("", "which had no public address"), ("https://a.example", "releasing its public address")])
+def test_a_local_hub_that_is_moved_releases_no_public_address(tmp_path, monkeypatch, capsys, url, says):
+    from collab import cli
+    from collab.server.session import create_session
+    monkeypatch.setenv("COLLAB_HOME", str(tmp_path / ".collab"))
+    monkeypatch.setenv("COLLAB_CONFIG", str(tmp_path / "c.json"))
+    monkeypatch.setenv("COLLAB_PEERS_DIR", str(tmp_path / "peers"))
+    hub = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
+    threading.Thread(target=hub.wait, daemon=True).start()
+    try:
+        cfg = create_session("alice", 9000)
+        cfg.pid, cfg.pid_stamp, cfg.public_url, cfg.no_tunnel = hub.pid, exclusive.stamp_for(hub.pid).encode(), url, not url
+        cfg.save()
+        assert cli._release_own_tunnel_for_the_proxy(cfg, "proxy", False, False) is None
+        said = capsys.readouterr().out
+        assert says in said and ("releas" in said) == bool(url), said
+    finally:
+        hub.kill()

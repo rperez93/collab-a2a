@@ -449,6 +449,8 @@ processes and a tunnel nobody is watching:
 `collab host` brings them back, which is what the user almost always wants.
 Only use `--purge --yes` if they explicitly ask to delete the history — it
 cannot be undone, and it refuses to run without `--yes` for that reason.
+`collab resume ID` brings one back on the address and port it had, where members
+on other machines look for it; `collab host` takes a free port.
 
 As a guest, `collab kill` stops your own listener; the hub is the host's. That
 is the difference between the two words: a guest disconnecting leaves the
