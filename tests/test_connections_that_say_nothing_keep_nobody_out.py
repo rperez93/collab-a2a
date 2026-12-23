@@ -390,3 +390,13 @@ def test_a_real_hub_lets_go_of_whoever_says_nothing(hub):  # noqa: F811
     while _connections(hub):
         assert time.monotonic() < until
         time.sleep(0.5)
+
+
+def test_an_upgrade_that_is_refused_leaves_no_place_taken(hub):  # noqa: F811
+    """Review R32-5: 10,000 of them by a stranger left the hub full with nobody there, and 19 MiB larger."""
+    for _ in range(30):
+        s = socket.create_connection(("127.0.0.1", hub.cfg.port), timeout=10)
+        s.sendall(b"GET /ws HTTP/1.1\r\nHost: x\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\n"
+                  b"Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n")
+        assert s.recv(12) == b"HTTP/1.1 401", "a request like any other, whose place is given back; an upgrade had 403"
+        hub.sockets.append(s)

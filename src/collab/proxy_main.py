@@ -275,7 +275,7 @@ def main(argv: list[str] | None = None) -> int:
     from .server.connections import Crowd
     crowd = Crowd(min(door, KEPT))
     config = uvicorn.Config(at_the_door(proxy.build_app(routes), crowd), host="127.0.0.1", port=port,
-                            interface="asgi3", proxy_headers=False, http=crowd.protocol,
+                            interface="asgi3", proxy_headers=False, http=crowd.protocol, ws="none",
                             log_level="warning", lifespan="on",
                             # Or uvicorn gives its loggers their own stderr
                             # handlers, which write `proxy.log` around the cap

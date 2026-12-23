@@ -442,7 +442,9 @@ def main() -> int:
         crowd = Crowd(limit())
         server = _Server(cfg, registry, uvicorn.Config(behind_a_proxy(app, crowd), host=cfg.bind, port=cfg.port,
                                                interface="asgi3", proxy_headers=False,
-                                               http=crowd.protocol,
+                                               # NO WEBSOCKETS: nothing here speaks them, and one
+                                               # that was refused left its place taken (R32-5).
+                                               http=crowd.protocol, ws="none",
                                                log_level="warning", access_log=False,
                                                log_config=None))
         app.state.connections = crowd
