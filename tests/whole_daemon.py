@@ -92,6 +92,8 @@ class World:
             daemons = {p.name: Daemon(p) for p in profiles}
             loop = asyncio.get_running_loop()
             self.leave = lambda daemon: loop.call_soon_threadsafe(daemon._stop.set)
+            # One that comes back, or later than the others: whoever starts it waits for its end.
+            self.start = lambda daemon: asyncio.run_coroutine_threadsafe(daemon.run(), loop)
 
             def drive():
                 try:
