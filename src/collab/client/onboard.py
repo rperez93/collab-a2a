@@ -518,37 +518,43 @@ def _save(profile: SessionProfile) -> None:
 
 
 def _not_over_one_that_hears(base: str, session: str, name: str) -> None:
-    """Refuse a join UNDER THE NAME OF A MEMBERSHIP WHOSE LISTENER HEARS ITS SESSION NOW, at another address than `base`.
+    """Refuse a join of a session THAT A LISTENER HERE HEARS NOW, at an address that is not its hub's.
 
-    A session's own hub lets nobody in under a name that is connected. So whoever would let us in there is another hub,
-    whatever session it names: one at an address our session had left said the right id, and the join ended the listener
-    that was happily in the session, wrote over its profile, and showed the saved token (review R30-1). THE HUB THE LISTENER
-    IS AT IS ASKED, and not the status file: after a hub was killed that file says «live» for a while yet, and that is just
-    when a member has to join again. Stopping a listener is for one that is not connected."""
+    Under its own name there is nothing to join: a session's own hub lets nobody in under a name that is connected. And
+    WHATEVER THE NAME, whoever answers at an address the session has left may say the right id: the join ended the listener
+    that was happily in the session, wrote over its profile, and kept nothing (review R30-1; under another name, which the
+    refusal itself then advised, R30c-1). At an address of that very hub another name is honest, a second membership.
+
+    THE HUB THE LISTENER IS AT IS ASKED, for this and for the addresses it has now, and neither the status file nor the
+    record is: after a hub was killed that file says «live» for a while yet, and that is just when a member has to join
+    again; and the record holds the addresses of before. Stopping a listener is for one that is not connected."""
     from .. import routes
     from ..config import session_dir
     from .daemon import provably_ours
-    saved = _at(session_dir(session))
-    if saved is None or not saved.token or saved.is_host or saved.name != name or _place(saved.url) == _place(base) or provably_ours(saved) is None:
+    saved, here = _at(session_dir(session)), _place(base)
+    if saved is None or not saved.token or saved.is_host or _place(saved.url) == here or provably_ours(saved) is None:
         return
     try:
         with HubClient(saved.url, saved.token, timeout=5.0, session=session, **routes.options(saved)) as there:
             said = there.participants()
-        hears = any(one.get("id") == said["you_id"] and one.get("connected") for one in said["participants"])
+        if not any(one.get("id") == said["you_id"] and one.get("connected") for one in said["participants"]):
+            return
+        its_own = said.get("routes") or {}
+        if name != saved.name and here is not None and here in {
+                _place(its_own[one]) for one in ("public_url", "local_url", "secure_local_url") if its_own.get(one)}:
+            return
     except (HubError, ValueError, OSError, KeyError, TypeError, AttributeError):
         return
-    if hears:
-        raise HubError(f"nothing was joined: your listener here is connected to {session} as {name!r}, at {saved.url}, and what is saved "
-                       "stays as it was. A session's own hub lets nobody in under a name that is connected, so if this address lets you in, "
-                       "it is not that session's hub. If you do want to go over to it, run `collab daemon stop` first, or join with --name "
-                       "and another name")
+    raise HubError(f"nothing was joined: you are in {session} already, as {saved.name!r}, and your listener hears it at {saved.url}. There "
+                   "is nothing to join. To go over to another hub that names the same session, run `collab daemon stop` first")
 
 
 def _give_way(profile: SessionProfile) -> None:
     """End the listener that this folder had, NOW THAT THE NEW PROFILE IS WRITTEN and not before: a join that could not be
     saved had ended it for nothing (review R30-2). It has the token of before, which the hub has retired: refused from then
     on, it kept the new one from coming up, and the member heard nothing. One that is not proved to be ours is left alone,
-    and is no reason to refuse a return. Saved once more after it: at its end it may have written what it had in memory."""
+    and is no reason to refuse a return. Saved once more where it has written what it had in memory at its end, and only there:
+    on a disk that was full by then the person was sent to the host for a kick, with the new token safely saved (R30c-2)."""
     from .daemon import provably_ours
     if provably_ours(profile) is None:
         return
@@ -557,15 +563,15 @@ def _give_way(profile: SessionProfile) -> None:
     except HubError as exc:
         raise HubError(f"you are in as {profile.name!r}, and that is saved; but the listener from before does not end, and none "
                        f"hears this session until it has. End it, then `collab daemon start` ({exc})") from exc
-    _save(profile)
+    if (written := _at(profile.dir)) is None or written.token != profile.token:
+        _save(profile)
 
 
 def _before_joining(client: HubClient, base: str, wanted: str) -> None:
     """Refuse what will be refused BEFORE the hub lets us in, so that nobody is left behind there under our name. Asked
     only where something saved could be in the way, of what this address says it serves; its word is not believed, and
     the join's answer is looked at again."""
-    here, saved = _place(base), _saved()
-    if not any(p.is_host or here is None or here not in map(_place, _recorded(p)) for p in saved):
+    if not _saved():
         return
     try:
         said = client.health()
@@ -612,7 +618,7 @@ def _one_at_a_time():
     from ..config import session_dir
     folder = session_dir("probe").parent
     made = [one for one in (folder, folder.parent) if not one.exists()]
-    fd, until = None, time.monotonic() + TURN
+    fd, until, told = None, time.monotonic() + TURN, False
     try:
         import fcntl
         while True:
@@ -628,6 +634,9 @@ def _one_at_a_time():
                             os.close(fd)
                             raise HubError("nothing was joined: another join in this repository has not ended yet. Try again "
                                            "when it has") from None
+                        if not told:
+                            told = True
+                            print(f"waiting for another join in this repository to end, up to {TURN:.0f} seconds", file=sys.stderr, flush=True)
                         time.sleep(0.05)
                 if folder.exists() and os.path.samestat(os.fstat(fd), folder.stat()):
                     break

@@ -1,7 +1,8 @@
 """The question is asked on the connection that is then used, when it is opened (`client/asks_first`).
 
-WHAT EACH CALLER DOES with the two refusals (reviews R29-1 and R29-3). In all of them ONE bad answer is asked about again on
-a new connection within the same five seconds, and whoever got through a single 503 in 2.4.3 gets through it here.
+WHAT EACH CALLER DOES with the two refusals (reviews R29-1 and R29-3). In all of them ONE bad answer – an
+error, a closed connection, nonsense – is asked about again on a new connection within the same five seconds, and whoever got
+through a single 503 in 2.4.3 gets through it here. SILENCE is not: it takes the five seconds whole.
 
 | caller                          | «it names another session»                        | «no usable answer», twice                       |
 |---------------------------------|---------------------------------------------------|-------------------------------------------------|
