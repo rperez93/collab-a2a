@@ -758,7 +758,12 @@ class Stamp:
             return False
         if is_zombie(self.pid):
             return False        # exited, merely not reaped yet
-        return same_process(self.started, self.pid)
+        if not same_process(self.started, self.pid):
+            return False
+        # AND STILL THERE AFTER THOSE TWO, which say «cannot tell» of a process whose /proc is gone, and that is read as
+        # yes: one reaped just after the first question was alive. A station that stopped asked in that instant, once in
+        # sixty, and kept an agent that had ended as one that it could not close (2026-12-23).
+        return process_alive(self.pid)
 
     def text(self) -> str:
         """The three lines that go in `daemon.pid`.

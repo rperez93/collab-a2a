@@ -20,6 +20,7 @@ and is swept off the disk by the next command that looks.
 
 from __future__ import annotations
 
+import subprocess
 import json
 import os
 
@@ -567,3 +568,26 @@ def test_a_clock_that_was_corrected_makes_nobody_dead(tmp_path, monkeypatch, her
     follower.look()
     now[0] = 121.0
     assert follower.look() == ("following" if runs else "gone")
+
+
+@pytest.mark.skipif(not exclusive._HAVE_PROC, reason="without /proc nothing is read between the two looks")
+@pytest.mark.parametrize("reaped", ["before the zombie is looked for", "before its start is read"])
+def test_a_process_reaped_while_it_is_asked_about_is_not_alive(monkeypatch, reaped):
+    """It was there at the first question and gone at the next, which says «cannot tell», read as yes. A station asked in
+    that instant and kept an agent that had ended as one still running: once in sixty stops."""
+    child = subprocess.Popen(["sleep", "60"])
+    try:
+        stamp = exclusive.stamp_for(child.pid)
+        assert stamp.alive() and stamp.started
+        name = "is_zombie" if reaped.startswith("before the zombie") else "same_process"
+        real = getattr(exclusive, name)
+
+        def meanwhile(*args):
+            child.kill()
+            child.wait()
+            return real(*args)
+        monkeypatch.setattr(exclusive, name, meanwhile)
+        assert stamp.alive() is False
+    finally:
+        child.kill()
+        child.wait()
