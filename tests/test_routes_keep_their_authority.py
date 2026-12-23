@@ -316,3 +316,43 @@ def test_a_feed_left_for_the_hubs_new_certificate_is_no_failure(profile, monkeyp
     finally:
         daemon.inbox.close()
     assert said == [(1, 0.5), (2, 1.0), (3, 2.0), (3, 0.5), (4, 0.5), (5, 1.0), (6, 2.0)]
+
+
+@pytest.mark.parametrize("way", ["plain", "tls", "proxy"])
+def test_a_route_check_ends_at_a_length_and_not_at_its_deadline(tmp_path, monkeypatch, way):
+    """«103» without an end is no body, so the limit on the body never saw it: the check read for its whole deadline.
+    Measured in this thread, deadline 3 s: 3.02 s of CPU before, 0.02 to 0.03 s after."""
+    import socket
+    import threading
+    import time
+    from stand_in import hang_up
+    context = server_context(tmp_path / "tls", "127.0.0.1") if way == "tls" else None
+    server = socket.create_server(("127.0.0.1", 0))
+    base = f"{'https' if way == 'tls' else 'http'}://127.0.0.1:{server.getsockname()[1]}"
+    verify = routes.tls_context(read_certificate(tmp_path / "tls")) if way == "tls" else True
+    for name in ("HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy", "NO_PROXY", "no_proxy"):
+        monkeypatch.delenv(name, raising=False)
+    if way == "proxy":
+        monkeypatch.setenv("http_proxy", base)
+        base = "http://hub.invalid"
+    asked = []
+
+    def flood():
+        try:
+            conn = server.accept()[0]
+            conn = context.wrap_socket(conn, server_side=True) if context else conn
+            asked.append(conn.recv(65536))
+            while True:
+                conn.sendall(b"HTTP/1.1 103 Early Hints\r\n\r\n" * 2000)
+        except OSError:
+            pass
+    peer = threading.Thread(target=flood, daemon=True)
+    peer.start()
+    try:
+        began, used = time.monotonic(), time.thread_time()
+        assert asyncio.run(routes.healthy(base, "s_test", verify=verify, timeout=3)) is False
+        took, used = time.monotonic() - began, time.thread_time() - used
+    finally:
+        hang_up(server)
+    peer.join(5)
+    assert b"/health" in asked[0] and took < 2 and used < 1

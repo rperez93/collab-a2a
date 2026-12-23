@@ -23,6 +23,8 @@ from .protocol import EXT_PREFIX
 # A route document contains three URLs and one small Ed25519 certificate.
 # This bound also applies to corrupt local files and hostile health responses.
 MAX_ROUTE_BYTES = 16 * 1024
+#: What may come before that body: more than the headers of any hub or proxy.
+HEAD_BYTES = 64 * 1024
 LOCAL_DEADLINE = 0.75
 PUBLIC_DEADLINE = 5.0
 MAX_REGISTRY_ENTRIES = 1024
@@ -350,6 +352,58 @@ def for_resume(profile):
     return _synchronous(lambda: select(profile))
 
 
+def _count(client, most):
+    """End a client's exchange once it has READ `most` bytes, on whatever connection and through whatever proxy.
+
+    EVERY BYTE, and not the body alone: httpcore reads interim answers for as long as they come, so a peer that sends
+    «103» without an end never reaches a body, and kept up to a whole core for the whole deadline, each time it was
+    asked. The backend is httpcore's own part with no public way to it from httpx: where it is not found, the
+    deadline alone bounds the check, as before."""
+    import httpcore
+    left = [most]
+
+    class Counted(httpcore.AsyncNetworkStream):
+        def __init__(self, stream):
+            self.stream = stream
+
+        async def read(self, max_bytes, timeout=None):
+            data = await self.stream.read(max_bytes, timeout)
+            left[0] -= len(data)
+            if left[0] < 0:
+                raise httpcore.ReadError("the route check was answered at too great a length")
+            return data
+
+        async def write(self, buffer, timeout=None):
+            await self.stream.write(buffer, timeout)
+
+        async def aclose(self):
+            await self.stream.aclose()
+
+        async def start_tls(self, ssl_context, server_hostname=None, timeout=None):
+            return Counted(await self.stream.start_tls(ssl_context, server_hostname, timeout))
+
+        def get_extra_info(self, info):
+            return self.stream.get_extra_info(info)
+
+    class Backend(httpcore.AsyncNetworkBackend):
+        def __init__(self, inner):
+            self.inner = inner
+
+        async def connect_tcp(self, *args, **kwargs):
+            return Counted(await self.inner.connect_tcp(*args, **kwargs))
+
+        async def connect_unix_socket(self, *args, **kwargs):
+            return Counted(await self.inner.connect_unix_socket(*args, **kwargs))
+
+        async def sleep(self, seconds):
+            await self.inner.sleep(seconds)
+
+    for transport in (getattr(client, "_transport", None), *getattr(client, "_mounts", {}).values()):
+        pool = getattr(transport, "_pool", None)
+        if (inner := getattr(pool, "_network_backend", None)) is not None:
+            pool._network_backend = Backend(inner)
+
+
 async def healthy(candidate, session_id, *, verify=True, timeout=LOCAL_DEADLINE):
     """Probe without credentials; TLS authenticates the channel before health."""
     import asyncio
@@ -358,6 +412,7 @@ async def healthy(candidate, session_id, *, verify=True, timeout=LOCAL_DEADLINE)
     async def read():
         async with httpx.AsyncClient(verify=shared_trust(verify), timeout=timeout,
                 limits=httpx.Limits(max_connections=8, max_keepalive_connections=2)) as client:
+            _count(client, MAX_ROUTE_BYTES + HEAD_BYTES)
             async with client.stream("GET", candidate + EXT_PREFIX + "/health",
                     headers=request_headers(extra={"Accept-Encoding": "identity"}),
                     follow_redirects=False) as response:
