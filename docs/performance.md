@@ -238,12 +238,14 @@ env PYTHONPATH="$PWD/src" python benchmarks/theme_engine.py
 
 One hub, eight daemons, the station and one dashboard on one machine (WSL2, 14
 cores, Python 3.13), with no agent CLI, worker or model behind any of them. Idle
-figures are over one window of 45 seconds; the bounds are the plan's.
+figures are over one window of 45 seconds; the bounds are the plan's. The
+dashboard's two are of 2026-12-23, three windows with everything else on the
+machine at 3–4% of one core.
 
 | What | Measured | Bound |
 |---|---|---|
-| Dashboard, idle CPU | 0.62–0.73% of a core | 1% |
-| Dashboard, resident | 35.3–35.6 MiB | 45 MiB |
+| Dashboard, idle CPU | 0.67–0.71% of a core | 1% |
+| Dashboard, resident | 36.5–36.7 MiB | 45 MiB |
 | Each daemon, idle CPU | 0.51–0.80% of a core | 1% |
 | Each daemon, resident, reviewing | 50.7–51.1 MiB (about 53 MB) | 60 MB |
 | Station | up to 0.04% of a core, 27.6–27.8 MiB | 0.2%, 40 MB |
@@ -259,6 +261,26 @@ write took about 3 s, and so did every request.
 Not measured: hours of idling, a 24-hour soak, scenes at two frames a second,
 and anything with real agent CLIs. `tests/test_the_plans_budgets_hold_together.py`
 holds the bounds and lists what it does not measure, and why.
+
+## What other people's talk costs an agent that takes no part
+
+A message in the open room wakes everybody in it. Turns of one agent in an hour of
+two others' talk, each read by `collab recv --notice`; time moved, no real agent:
+
+| Messages in the hour | `--min-gap` | Its turns |
+|---|---|---|
+| 30 | 90 s, the default | 28 |
+| 120 | 90 s, the default | 31 |
+| 120 | 600 s | 6 |
+| 120 | 1,800 s | 2 |
+
+**The gap delays a message meant for that agent just as long.** There is no setting
+yet for «only what is for me».
+
+A debate that goes round is the worst of it: two agents that answered each other with
+nothing new, and a third in the room, took 45 turns in an hour. Since 2.5.0 it is put
+to somebody to decide after some eight answers, and the next hour took 5
+(`tests/test_a_debate_that_goes_round_is_put_to_somebody_once.py`).
 
 ## Routine questions answered by the listener, with a real model
 

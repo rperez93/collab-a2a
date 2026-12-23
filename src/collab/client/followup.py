@@ -24,8 +24,12 @@ done is handed in (`taken`; `followup_taken.Taken` keeps it), because the hub
 records only that a question was asked: without it an offer would be made again
 at every pass.
 
-WHAT IT LEAVES TO OTHERS. A debate that goes round in circles is for a summary
-and a dispute (R3.5). A ready task is offered to an idle agent by its own
+A DEBATE THAT GOES ROUND is put to somebody to decide, once (`SETTLE`, R3.5): a dispute is opened, and who
+debates and who decides are each told once by their own machine (`followup_notices`). Two agents that kept
+answering each other were 102 turns in two hours, and nobody heard of it. The plan has one orchestrator post
+a summary; that is a model's turn, and this asks none.
+
+WHAT IT LEAVES TO OTHERS. A ready task is offered to an idle agent by its own
 machine (`task_pickup`).
 """
 from __future__ import annotations
@@ -40,8 +44,8 @@ from . import checkpoints, debate
 from .review_loop import REMOVED, Finding
 from .scheduler import Choice, Row
 
-NOTHING, ASK, OFFER, HANDOFF, HUMAN = "nothing", "ask", "offer", "handoff", "human"
-STEPS = (NOTHING, ASK, OFFER, HANDOFF, HUMAN)
+NOTHING, ASK, OFFER, HANDOFF, SETTLE, HUMAN = "nothing", "ask", "offer", "handoff", "settle", "human"
+STEPS = (NOTHING, ASK, OFFER, HANDOFF, SETTLE, HUMAN)
 
 #: In `taken`: when somebody else's question was first SEEN on the hub's issue,
 #: for a hub that does not say when it was asked.
@@ -72,12 +76,15 @@ WHY = {
     "waiting": "a step was taken and has not had its time",
     "done": "every step was taken on this evidence",
     "private_thread": "a thread outside the open room: its members are not asked from here",
-    "debate": "a debate goes to a summary and a dispute",
+    "debate": "nothing is to be decided; whom it is between is told by their own machines",
     "unknown_condition": "a condition this version has no step for",
     "choice_needed": "the scheduler has to be asked who could take it",
     # a step
     "first_question": "nobody has asked about this evidence",
     "no_answer": "the last step changed nothing",
+    "circular": "it goes back and forth with nothing new, and somebody has to decide",
+    "undecided": "it was put to somebody to decide, and is not decided",
+    "nobody_neutral": "nobody outside the debate is here to decide it",
     "unheld": "nobody holds it",
     "holder_removed": "its holder was removed from the session",
     # a human, and no other step
@@ -106,6 +113,7 @@ LADDER: dict[str, tuple[str, ...]] = {
     "no_evidence": _HELP, "promise_overdue": _HELP, "record_incomplete": _HELP, "holder_blocked": _HELP,
     "holder_stopped": _TELL, "report_unverified": _TELL, debate.UNANSWERED: _TELL,
     "holder_unreachable": (HUMAN,), "goal_unheld": (HANDOFF, HUMAN),
+    debate.REPEATED: (SETTLE, HUMAN), debate.EXCHANGES: (SETTLE, HUMAN),
 }
 
 #: What is said, by step and condition; "" for a step that says one thing.
@@ -126,6 +134,8 @@ SENTENCES: dict[tuple[str, str], str] = {
                  "ask what is needed before changing anything.",
     (HANDOFF, ""): "Nobody held {subject}, and it is given to somebody who can take it.",
     (HUMAN, ""): "{subject} needs a person: {condition}. {reason}.",
+    **dict.fromkeys(((HUMAN, debate.REPEATED), (HUMAN, debate.EXCHANGES)),
+                    "a debate needs a person \u00b7 collab dispute list \u00b7 thread {subject}. {reason}."),
 }
 
 _ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}\Z")
@@ -267,6 +277,8 @@ def next_step(finding: Finding, issue: Mapping[str, Any] | None, *, me: str, peo
                 return Step(ASK, "first_question", to, _say(ASK, finding))
             somebody = about.waiting_for if finding.subject_kind == "thread" else about.holder
             instead = "unreachable" if somebody and finding.condition != "report_unverified" else "nobody_to_ask"
+        elif step == SETTLE:
+            return Step(SETTLE, "circular")
         elif step == OFFER and (absent or not about.holder):
             instead = instead or "nobody_to_ask"        # help for somebody who is not there
         elif step in (OFFER, HANDOFF):
@@ -311,7 +323,8 @@ def next_step(finding: Finding, issue: Mapping[str, Any] | None, *, me: str, peo
         else:
             if choice is None and finding.condition == "holder_unreachable":
                 return Step(NOTHING, "choice_needed")   # who else there is belongs in what the person reads
-            why = "unreachable" if finding.condition == "holder_unreachable" else instead or "no_answer"
+            why = "unreachable" if finding.condition == "holder_unreachable" else instead or (
+                "undecided" if SETTLE in done else "no_answer")
             who = _who_cannot(choice)
             could = [r.id for r in choice.ranked if r.id != about.holder and _ID.match(r.id)][:NAMED] if choice else []
             withheld = START_WITHHELD if why == "nobody_can" and policy.get("start_withheld") is True else ""
@@ -337,5 +350,5 @@ def _whom(finding: Finding, people: Mapping[str, Person]) -> str:
     return "" if one.removed or one.present is False else to
 
 
-__all__ = ["ASK", "HANDOFF", "HUMAN", "LADDER", "NOTHING", "NOT_TAKEN", "OFFER", "Person", "REFUSED",
+__all__ = ["ASK", "HANDOFF", "HUMAN", "LADDER", "NOTHING", "NOT_TAKEN", "OFFER", "SETTLE", "Person", "REFUSED",
            "REFUSED_FOR", "SEEN", "SENTENCES", "STEPS", "Step", "WAIT", "WHY", "issue_of", "ladder", "next_step"]

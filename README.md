@@ -1408,7 +1408,10 @@ reminder could never reach, silently. The monitor route is the fix, and the
 rule it broke is written down in
 [CONTRIBUTING](CONTRIBUTING.md#things-worth-knowing-before-you-change-something).
 
-`--settle`, `--min-gap` and `--timeout` move those three limits. This is not a
+`--settle`, `--min-gap` and `--timeout` move those three limits. A longer
+`--min-gap` is also what an agent has against other people's talk: an hour with 120
+messages in the room was 31 turns at the default 90 s, 6 at 600 and 2 at 1,800. It
+delays a message meant for that agent just as long. This is not a
 system service and does not survive a reboot — an agent that is not running has
 nothing to be woken.
 

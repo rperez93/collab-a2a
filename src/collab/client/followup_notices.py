@@ -29,6 +29,12 @@ enforced. AND A GOAL THIS PARTICIPANT SET that waits for one just cancelled: it 
 nobody else would hear of it. AND A GOAL THIS AGENT WAS CHOSEN FOR by a daemon, which a person gave to
 somebody else before the hub knew that it was begun: if it was typed here, two agents have read it. AND A GOAL THIS AGENT HOLDS that somebody else cut into parts: it cannot be reported before
 they are done. This one does not go stale: the work is open until something is done about it.
+
+AND A DEBATE THAT WENT ROUND, put to somebody to decide (R3.5). A dispute was on a dashboard and nowhere
+else: the two went on answering each other, and the one to decide it was never told. Each of the two is told
+once that it waits for a decision, and once that there is one; whoever decides, once that it is theirs, also
+when it became theirs later because the first one left. Nobody who only reads the thread is told. Where two
+only thank each other there is nothing to decide, and they are told that no answer is needed.
 """
 from __future__ import annotations
 
@@ -51,6 +57,9 @@ KEPT = 200
 #: day is not asked about yesterday's silence.
 WAITS = 24 * 3600.0
 
+#: How long an open dispute that is not listed to us is followed: the hub ends one after a day (`thread_disputes`).
+DISPUTE_KEPT = 25 * 3600.0
+
 #: Operations read a page, and at the most in one look for a report.
 PAGE, BACK = 200, 1000
 
@@ -65,6 +74,12 @@ SPLIT = "split"
 
 #: And of one about a goal that this participant was given, and somebody else took back.
 CANCELLED = "cancelled"
+
+#: A dispute over a thread that is open, as far as is known here. NOT A LINE: what the three below are made from.
+DISPUTE = "dispute"
+#: And of one about a thread of ours that waits for a decision, one that is ours to decide, one that is decided;
+#: and a thread in which we and one other only thank each other.
+HOLD, DECIDES, DECIDED, THANKED = "hold", "decides", "decided", "thanked"
 
 #: Of a goal's operations, what is no answer: a machine's receipt.
 _NO_ANSWER = ("goal.ack",)
@@ -128,13 +143,67 @@ def for_us(profile: Any, env: Any) -> bool:
     """Is this event a question to this participant? Cheap: every event is asked."""
     op = env.body.get("op") if env.kind == KIND_OP and isinstance(env.body, dict) else None
     if _leaves_waiting(env, str(profile.participant_id or "")) or _moved(env, str(profile.participant_id or "")) \
-            or _was_split(env, str(profile.participant_id or "")) or _was_cancelled(env, str(profile.participant_id or "")):
+            or _was_split(env, str(profile.participant_id or "")) or _was_cancelled(env, str(profile.participant_id or "")) \
+            or _debate(env):
         return True
     if _rejects(env):
         return env.sender_id != profile.participant_id      # whose report it was: `note` looks
     target = op.get("target") if isinstance(op, dict) and op.get("kind") == "followup.sent" else None
     return isinstance(target, dict) and bool(profile.participant_id) \
         and target.get("participant") == profile.participant_id
+
+
+def _debate(env: Any) -> dict[str, Any] | None:
+    """The row of an event about a thread's debate: a dispute opened or reopened, decided, or two that thank each other."""
+    body = env.body if env.kind == KIND_OP and isinstance(env.body, dict) else {}
+    op, outcome = body.get("op"), body.get("outcome")
+    said = op.get("body") if isinstance(op, dict) else None
+    if not isinstance(said, dict) or not isinstance(outcome, dict):
+        return None
+    row = {"evidence": int(env.seq or 0), "seq": int(env.seq or 0), "at": time.time()}
+    dispute, result = outcome.get("dispute"), (op.get("kind"), outcome.get("result"))
+    if result in (("dispute.open", "opened"), ("decision.reopen", "reopened"), ("decision.record", "decided")):
+        if not isinstance(dispute, str) or not followup._ID.match(dispute) or outcome.get("goal_id"):
+            return None                     # a goal's dispute is on the goal
+        return {**row, "kind": DECIDED if result[1] == "decided" else DISPUTE, "subject": dispute, "condition": str(result[1])}
+    if op.get("kind") == "review.finding" and said.get("condition") == debate.ACK_LOOPING and said.get("subject_kind") == "thread" \
+            and outcome.get("result") == "recorded" and isinstance(said.get("subject"), str) and followup._ID.match(said["subject"]):
+        return {**row, "kind": THANKED, "subject": said["subject"], "condition": debate.ACK_LOOPING}
+    return None
+
+
+def _follow_disputes(profile: Any) -> None:
+    """Who is told what of the disputes that are open: asked of the hub, once a pass and only while one is known here.
+
+    WHOSE IT IS TO DECIDE CHANGES: whoever was to is away, and the hub names another. So it is asked each time."""
+    from ..protocol import EXT_PREFIX
+    from .light_http import LightError, get_json
+    with _rows(profile) as data:
+        known = {r["subject"]: int(r["seq"]) for r in data["rows"].values() if r.get("kind") == DISPUTE and not r.get("over")}
+    if not known:
+        return
+    try:
+        answer = get_json(profile, f"{EXT_PREFIX}/disputes", maximum=1024 * 1024)
+    except LightError:
+        return                              # the next pass asks again
+    listed = answer.get("disputes") if isinstance(answer, dict) else None
+    me, now = str(profile.participant_id or ""), time.time()
+    with _rows(profile) as data:
+        for one in listed if isinstance(listed, list) else ():
+            if not isinstance(one, dict) or one.get("id") not in known or not isinstance(one.get("proposed"), dict):
+                continue
+            dispute, party = one["id"], me in (one.get("parties") or ())
+            row = {"subject": dispute, "condition": "open", "evidence": int(one.get("revision") or 1), "seq": known[dispute], "at": now,
+                   "thread": str(one["proposed"].get("thread") or "")[:200], "party": party,
+                   "by": one["tie_breaker"] if isinstance(one.get("tie_breaker"), str) else ""}
+            kind = DECIDES if one.get("yours") is True else HOLD if party else ""
+            if kind:
+                data["rows"].setdefault(f"{kind}:{dispute}:{row['evidence']}", {**row, "kind": kind})
+        still = {one.get("id") for one in listed if isinstance(one, dict)} if isinstance(listed, list) else set(known)
+        for row in data["rows"].values():
+            # NOT LISTED TO US may be «not ours to see»: a third stays ready to be the one who decides, until it ends.
+            if row.get("kind") == DISPUTE and now - _at(row) > DISPUTE_KEPT and row.get("subject") not in still:
+                row["over"] = True
 
 
 def _rejects(env: Any) -> bool:
@@ -261,20 +330,41 @@ def note(profile: Any, inbox: Any) -> bool:
                                                                         "seq": at, "at": time.time()})
                 if _moved(env, me) or _was_split(env, me) or _was_cancelled(env, me):
                     continue
+                if row := _debate(env):
+                    if row["kind"] == DECIDED:
+                        # TOLD TO WHOM IT WAS BETWEEN: those who had been told to wait.
+                        ours = next((r for r in data["rows"].values() if r.get("subject") == row["subject"]
+                                     and r.get("kind") in (HOLD, DECIDES) and r.get("party")), None)
+                        for r in data["rows"].values():
+                            if r.get("subject") == row["subject"] and r.get("kind") in (DISPUTE, HOLD, DECIDES):
+                                r.update(shown=True, **({"over": True} if r["kind"] == DISPUTE else {}))
+                        if ours is None or env.sender_id == me:
+                            continue
+                        row["thread"] = ours.get("thread", "")
+                    elif row["kind"] == DISPUTE:
+                        row["shown"] = True     # never a line itself
+                    data["rows"][f"{row['kind']}:{row['subject']}:{at}"] = row
+                    continue
                 if for_us(profile, env) and (row := _sent_back(inbox, env, str(profile.participant_id or ""))
                                              if _rejects(env) else _kept(env)):
                     data["rows"].setdefault(f"{row['kind']}:{row['subject']}:{row['evidence']}", row)
         data["seq"] = at
         now = time.time()
-        for key in [k for k, r in data["rows"].items() if not r.get("shown") and r.get("kind") not in (SENT_BACK, LEFT, MOVED, SPLIT, CANCELLED) and now - _at(r) > WAITS]:
+        for key in [k for k, r in data["rows"].items() if not r.get("shown") and r.get("kind") not in (SENT_BACK, LEFT, MOVED, SPLIT, CANCELLED, HOLD, DECIDES, DECIDED) and now - _at(r) > WAITS]:
             del data["rows"][key]
         # The shown ones go first: a waiting one lost is a question lost.
-        over = sorted(data["rows"], key=lambda k: (not data["rows"][k].get("shown"), _at(data["rows"][k])))
+        over = sorted(data["rows"], key=lambda k: (not data["rows"][k].get("shown") or (
+            data["rows"][k].get("kind") == DISPUTE and not data["rows"][k].get("over")), _at(data["rows"][k])))
         for key in over[:max(0, len(over) - KEPT)]:
             del data["rows"][key]
+        disputed = any(r.get("kind") == DISPUTE and not r.get("over") for r in data["rows"].values())
         waits = any(not r.get("shown") for r in data["rows"].values())
         unknown = any(r.get("kind") == SENT_BACK and "allowed" not in r for r in data["rows"].values())
         asked = {k: (r["subject"], r["revision"]) for k, r in data["rows"].items() if r.get("whose") == "" and not r.get("shown")}
+    if disputed:
+        _follow_disputes(profile)
+        with _rows(profile) as data:
+            waits = any(not r.get("shown") for r in data["rows"].values())
     if asked:
         # ASKED OF THE HUB, not under the lock, and once. A rejection of a report a thousand operations back
         # was told to nobody (R16-4). What the hub does not say either is said to be not known.
@@ -345,7 +435,8 @@ def next_line(profile: Any, inbox: Any = None) -> tuple[str, str] | None:
                              _left_line(inbox, row) if row["kind"] == LEFT else
                              _moved_line(inbox, row) if row["kind"] == MOVED else
                              _cancelled_line(inbox, row) if row["kind"] == CANCELLED else
-                             _split_line(inbox, row) if row["kind"] == SPLIT else _line(row, seq))
+                             _split_line(inbox, row) if row["kind"] == SPLIT else
+                             _debate_line(profile, inbox, row) if row["kind"] in (HOLD, DECIDES, DECIDED, THANKED) else _line(row, seq))
     return None
 
 
@@ -385,6 +476,37 @@ def _split_line(inbox: Any, row: dict[str, Any]) -> str:
     goal = row["subject"]
     return (f"Collab check: {by} split goal {goal}, which you hold, into parts, each with a holder of its own. Do not do their work: "
             f"`collab goal show {goal}` lists them. The goal is still yours: you report it when every part is verified.")
+
+
+def _called(profile: Any, inbox: Any, who: str) -> str:
+    """The name of a participant, quoted: from the roster kept here, else from what it said."""
+    from ..names import quoted
+    with contextlib.suppress(OSError, ValueError, RecursionError):
+        for person in json.loads((Path(profile.dir) / "snapshot.json").read_text(encoding="utf-8")).get("participants") or ():
+            if isinstance(person, dict) and person.get("id") == who:
+                return quoted(person.get("name"))
+    return "somebody outside it"
+
+
+def _debate_line(profile: Any, inbox: Any, row: dict[str, Any]) -> str:
+    from ..names import quoted
+    thread, dispute = quoted(row.get("thread")), row["subject"]
+    round_ = "has gone back and forth with nothing new"
+    if row["kind"] == HOLD:
+        by = f"to be decided by {_called(profile, inbox, row['by'])}" if row.get("by") else \
+            "to be decided, and nobody outside it is here to do so yet"
+        return (f"Collab check: the thread {thread} {round_}. It is {by}. Until then ANSWER THERE AGAIN ONLY WITH NEW EVIDENCE – a file, a "
+                f"command's output, a test – and go on with what does not wait for it. You are told when it is decided. `collab dispute list` has it.")
+    if row["kind"] == DECIDES:
+        own = " You are one of those it is between: nobody else is here who could, and a person is asked as well." if row.get("party") else ""
+        return (f"Collab check: a debate is yours to decide: the thread {thread} {round_}.{own} Read it, then `collab decide {dispute} --choose "
+                f"\"…\" --reason \"…\"`; an experiment first is a good answer too, said in the thread. `collab dispute list` has the question.")
+    if row["kind"] == DECIDED:
+        by = next((quoted(env.sender) for env in inbox.after(int(row["seq"]) - 1, 1, only=KIND_OP)), "somebody")
+        return (f"Collab check: the debate in the thread {thread} is decided, by {by}. `collab ask \"why was {dispute} decided?\"` has what and "
+                f"why. Go on by it; only evidence it has not weighed reopens it: `collab dispute reopen {dispute} --reason \"…\" --evidence …`.")
+    return ("Collab check: you and one other have only been thanking each other in a thread of the open room. No answer is needed there "
+            "any more; say something only when there is something new.")
 
 
 def _left_line(inbox: Any, row: dict[str, Any]) -> str:
@@ -429,6 +551,10 @@ def _stands(profile: Any, inbox: Any, row: dict[str, Any]) -> tuple[bool | None,
     me = str(profile.participant_id or "")
     if row.get("kind") == "thread":
         return _thread_waits(inbox, str(row["subject"]), me)
+    if row["kind"] in (HOLD, DECIDES, DECIDED):
+        return True, 0                      # one that is decided has marked the others as shown
+    if row["kind"] == THANKED:
+        return _thanks(inbox, str(row["subject"]), me), 0
     if row["kind"] == MOVED:
         # WHAT ITS NEW HOLDER DOES since is no answer to this. Only an agent that was given the words has to stop,
         # and one that was given the goal again since then has not.
@@ -487,13 +613,23 @@ def _reported_by_another(inbox: Any, row: dict[str, Any], me: str) -> bool:
     return False
 
 
-def _thread_waits(inbox: Any, subject: str, me: str) -> tuple[bool, int]:
+def _thread_said(inbox: Any, subject: str) -> list[dict[str, Any]]:
+    """The thread's messages held here, as `debate.scan` reads them."""
     from .review_loop import thread_subject
     from .review_wiring import thread_label
-    said = [{"fromId": e.sender_id, "seq": int(e.seq), "ts": e.ts, "text": (e.text or "")[:debate.TEXT_MAX]}
+    return [{"fromId": e.sender_id, "seq": int(e.seq), "ts": e.ts, "text": (e.text or "")[:debate.TEXT_MAX]}
             for e in inbox.before(inbox.last_seq() + 1, BACK, only=KIND_CHAT)
             if e.thread and e.sender_id and e.seq and not (e.to_id or e.to)
             and thread_subject(thread_label(e.room, e.thread)) == subject]
+
+
+def _thanks(inbox: Any, subject: str, me: str) -> bool:
+    return any(stall.condition == debate.ACK_LOOPING and me in stall.parties
+               for stall in debate.scan(subject, _thread_said(inbox, subject), now=0.0))
+
+
+def _thread_waits(inbox: Any, subject: str, me: str) -> tuple[bool, int]:
+    said = _thread_said(inbox, subject)
     # HOW LONG it has waited is the reviewer's to judge, by the hub's clock.
     for stall in debate.scan(subject, said, now=float("inf")):
         if stall.condition == debate.UNANSWERED and stall.waiting_for == me:

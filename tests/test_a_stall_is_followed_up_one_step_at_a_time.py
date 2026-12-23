@@ -80,8 +80,9 @@ def test_every_condition_a_pass_can_raise_has_its_steps_or_is_a_debate():
     for condition in {*checkpoints.CONDITIONS.values(), "holder_blocked", "holder_stopped", "promise_overdue.test"}:
         assert F.ladder(condition)[-1] == F.HUMAN, condition
     assert F.ladder(debate.UNANSWERED) == (F.ASK, F.HUMAN)
-    for condition in set(debate.CONDITIONS) - {debate.UNANSWERED}:
-        assert short(step(thread(condition))) == ("nothing", "debate", "")
+    for condition in (debate.REPEATED, debate.EXCHANGES):
+        assert F.ladder(condition) == (F.SETTLE, F.HUMAN) and short(step(thread(condition))) == ("settle", "circular", "")
+    assert short(step(thread(debate.ACK_LOOPING))) == ("nothing", "debate", "")
     assert step(goal("something_newer")).why == "unknown_condition"
 
 

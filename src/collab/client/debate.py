@@ -15,7 +15,9 @@ one thread's messages in order:
                        and forth between two participants, none with a pointer
     debate_exchanges   two participants have gone back and forth
                        `exchange_limit` times since the thread last saw a new
-                       pointer
+                       pointer – WHOEVER ELSE SPOKE in between. Only a thread of
+                       exactly two was looked at, so one remark by a third hid
+                       any debate, and three agents going round were never seen
 
 A FINDING IS A PROMPT TO LOOK, never a verdict: «a threshold prompts a review
 rather than ending a productive debate». What is done about one – a summary,
@@ -37,9 +39,11 @@ floods a thread costs a bounded scan and nothing else.
 
 from __future__ import annotations
 
+import hashlib
 import re
 from dataclasses import dataclass
 from datetime import datetime
+from itertools import combinations
 from typing import Any, Iterable
 
 #: Plan 4.4's defaults (`debate_unanswered_seconds`, `debate_exchange_limit`).
@@ -88,6 +92,15 @@ POINTERS = (
     re.compile(r"(?<![\w/.-])[\w./-]{1,120}\.[A-Za-z]{1,5}:\d{1,7}\b"),
 )
 
+#: And GENEROUSLY, since what follows a stall is an interruption (R3.5): a file by its path, what a test run
+#: came to, output pasted between fences. Each with what a text must hold to be searched for it at all: tried
+#: on every text they made a scan of a flooded thread half as dear again.
+MORE_POINTERS = (
+    ("/", re.compile(r"(?<![\w/.-])(?:[\w.-]{1,60}/){1,12}[\w.-]{1,60}\.[A-Za-z]{1,5}(?!:\d|\w)")),
+    ("ed", re.compile(r"\b\d{1,7} (?:passed|failed)\b")),
+    ("```", re.compile(r"```[^`]{8,400}```")),
+)
+
 REPEATED, UNANSWERED = "debate_repeated", "debate_unanswered"
 ACK_LOOPING, EXCHANGES = "debate_ack_loop", "debate_exchanges"
 CONDITIONS = (REPEATED, UNANSWERED, ACK_LOOPING, EXCHANGES)
@@ -130,6 +143,11 @@ def pointers(message: dict[str, Any], *, limit: int = TEXT_MAX) -> frozenset[str
         head = text[:limit]
         for shape in POINTERS:
             found.update(match.group(0).lower() for match in shape.finditer(head))
+        for needle, shape in MORE_POINTERS:
+            if needle in head:
+                # A long one by its digest: every pointer of a thread is remembered.
+                found.update(one if len(one) <= 160 else hashlib.sha256(one.encode("utf-8", "replace")).hexdigest()[:24]
+                             for one in (match.group(0).lower() for match in shape.finditer(head)))
     body = message.get("body")
     evidence = body.get("evidence") if isinstance(body, dict) else None
     if isinstance(evidence, list):
@@ -160,6 +178,22 @@ def _when(message: dict[str, Any]) -> float | None:
         return datetime.fromisoformat(stamp.replace("Z", "+00:00")).timestamp()
     except ValueError:
         return None
+
+
+#: Of a thread with many voices, those that spoke most are looked at two by two.
+VOICES = 8
+
+
+def _back_and_forth(spoke: list[str]) -> tuple[int, tuple[str, ...]]:
+    """(how often it went from one to the other, the two), of the two in `spoke` who did so most."""
+    most = sorted(sorted(set(spoke)), key=lambda who: -spoke.count(who))[:VOICES]
+    best: tuple[int, tuple[str, ...]] = (0, ())
+    for one, other in combinations(sorted(most), 2):
+        between = [who for who in spoke if who in (one, other)]
+        turns = sum(a != b for a, b in zip(between, between[1:]))
+        if turns > best[0]:
+            best = turns, (one, other)
+    return best
 
 
 def scan(thread: str, messages: Iterable[dict[str, Any]], *, now: float,
@@ -248,17 +282,15 @@ def scan(thread: str, messages: Iterable[dict[str, Any]], *, now: float,
             break
         tail.append(message)
     tail.reverse()
-    pair = {m["fromId"] for m in tail}
-    if len(pair) == 2:
-        parties = tuple(sorted(pair))
-        turns = sum(1 for before, after in zip(tail, tail[1:])
-                    if before["fromId"] != after["fromId"])
-        recent = tail[-ACK_LOOP:]
-        if (len(recent) == ACK_LOOP
-                and all(a["fromId"] != b["fromId"] for a, b in zip(recent, recent[1:]))
-                and all(0 < len(_said(m)) <= ACK_MAX and "?" not in _said(m) for m in recent)):
-            found.append(Stall(thread, ACK_LOOPING, parties, last["seq"], evidence_seq=moved, floor_keyed=floored))
-        elif turns >= max(2, int(exchange_limit)):
+    recent = tail[-ACK_LOOP:]
+    if (len(recent) == ACK_LOOP and len({m["fromId"] for m in recent}) == 2
+            and all(a["fromId"] != b["fromId"] for a, b in zip(recent, recent[1:]))
+            and all(0 < len(_said(m)) <= ACK_MAX and "?" not in _said(m) for m in recent)):
+        found.append(Stall(thread, ACK_LOOPING, tuple(sorted({m["fromId"] for m in recent})), last["seq"],
+                           evidence_seq=moved, floor_keyed=floored))
+    else:
+        turns, parties = _back_and_forth([m["fromId"] for m in tail])
+        if turns >= max(2, int(exchange_limit)):
             found.append(Stall(thread, EXCHANGES, parties, last["seq"], evidence_seq=moved, floor_keyed=floored))
     return found
 

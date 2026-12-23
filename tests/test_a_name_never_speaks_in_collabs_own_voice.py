@@ -9,6 +9,7 @@ from __future__ import annotations
 import ast
 import json
 import re
+import tempfile
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -48,6 +49,15 @@ def _rejected():
         "subject": "g_1", "seq": 7, "revision": 1, "times": 1, "allowed": 1})
 
 
+def _debate(kind):
+    """The one who decides, from the roster kept on disk; and whoever decided, from the event."""
+    with tempfile.TemporaryDirectory() as kept:
+        (Path(kept) / "snapshot.json").write_text(json.dumps({"participants": [{"id": "p_d", "name": _NAME[0]}]}))
+        return followup_notices._debate_line(SimpleNamespace(dir=Path(kept)), SimpleNamespace(
+            after=lambda *a, **kw: [Envelope(kind="op", sender=_NAME[0], seq=7, body={})]),
+            {"kind": kind, "subject": "d_1", "seq": 7, "thread": _NAME[0], "by": "p_d"})
+
+
 _NAME = [""]
 Q = {"question_id": "q_1", "question": "q", "known": "k", "recommendation": "r"}
 
@@ -77,6 +87,8 @@ OURS = {
         SimpleNamespace(after=lambda *a, **kw: [Envelope(kind="op", sender=_NAME[0], seq=7, body={})]), {"subject": "g_2", "seq": 7}),
     "a goal given to somebody else": lambda: followup_notices._moved_line(
         SimpleNamespace(after=lambda *a, **kw: [Envelope(kind="op", sender=_NAME[0], seq=7, body={})]), {"subject": "g_2", "seq": 7}),
+    "a debate that waits for somebody": lambda: _debate("hold"),
+    "a debate that is decided": lambda: _debate("decided"),
     "the user's voice": lambda: who_speaks.voice(_NAME[0]),
 }
 
@@ -150,7 +162,8 @@ MADE_BY = {
     "client/followup_notices.py:_left_line": ("what a goal waits for was cancelled",),
     "client/followup_notices.py:_moved_line": ("a goal given to somebody else",),
     "client/followup_notices.py:_split_line": ("a goal cut into parts",),
-    "client/followup_notices.py:_cancelled_line": ("a goal taken back",)}
+    "client/followup_notices.py:_cancelled_line": ("a goal taken back",),
+    "client/followup_notices.py:_debate_line": ("a debate that waits for somebody", "a debate that is decided")}
 
 
 def _makers():
