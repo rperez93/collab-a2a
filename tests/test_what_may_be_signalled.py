@@ -64,6 +64,25 @@ def test_a_start_time_that_matches_is_permission(profile, monkeypatch):
     assert (os.getpid(), 15) in sent
 
 
+def test_a_held_lock_is_no_permission_for_a_pid_that_began_at_another_time(profile):
+    """A listener takes the lock and then writes its pid. Until then the file names the one before, and its number may be
+    somebody else's by now: a join ended that process (2026-12-22)."""
+    stranger = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    held = subprocess.Popen([sys.executable, "-c", "import fcntl, sys, time; f = open(sys.argv[1], 'a'); fcntl.flock(f, fcntl.LOCK_EX);"
+                             "print(1, flush=True); time.sleep(60)", str(profile.dir / exclusive.LOCK_FILE)], stdout=subprocess.PIPE)
+    try:
+        held.stdout.readline()
+        assert exclusive.taken(profile.dir) is True
+        (profile.dir / "daemon.pid").write_text(f"{stranger.pid}\n1\n")
+        assert d.provably_ours(profile) is None
+        (profile.dir / "daemon.pid").write_text(f"{stranger.pid}\n{exclusive.started_at(stranger.pid)}\n")
+        assert d.provably_ours(profile) == stranger.pid
+    finally:
+        for one in (held, stranger):
+            one.kill()
+            one.wait()
+
+
 def test_a_held_lock_is_permission(profile, monkeypatch):
     lock = exclusive.DaemonLock(profile.dir)
     assert lock.acquire()
