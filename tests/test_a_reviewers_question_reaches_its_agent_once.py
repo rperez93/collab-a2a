@@ -42,8 +42,14 @@ def test_the_holders_agent_gets_one_line_for_each_evidence_and_no_word_of_the_se
     monkeypatch.setattr(d, "STATUS_HEARTBEAT", 0.1)
     every(0.1)
     submit = ReviewSender.submit
-    monkeypatch.setattr(ReviewSender, "submit", lambda self, kind, body, **kw: submit(
-        self, kind, {**body, "question": ORDERS} if "question" in body else body, **kw))
+
+    def asks(self, kind, body, **kw):
+        # NOT ABOUT THE STOP. Between the daemon's «stopped» and the agent's «working», below, a reviewer rightly asks
+        # about that: a second question here, and this test failed on it once, on a busy machine.
+        if body.get("condition") == "holder_stopped":
+            return None, {"state": "refused", "code": "not_in_this_test"}
+        return submit(self, kind, {**body, "question": ORDERS} if "question" in body else body, **kw)
+    monkeypatch.setattr(ReviewSender, "submit", asks)
     here, got = {"machine_id": peers.machine_id()}, tmp_path / "typed"
     profiles = [world.profile, *(world.member(n, tmp_path / n, **here) for n in ("dee", "eve"))]
     root = d.DaemonPaths(world.profile.dir).root
