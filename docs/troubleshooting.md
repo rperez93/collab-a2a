@@ -117,11 +117,16 @@ one stay with it. `collab join` keeps your old membership whole in a folder
 beside the new one and says where; if the link was not your session's, join
 again by your session's own link, under the same name, and it is put back.
 
-A join ends no listener that is connected. If yours hears the session at
-another address and a link leads elsewhere under your own name, `collab join`
-says so and joins nothing: a session's own hub lets nobody in under a name that
-is connected, so the link leads to another hub. Run `collab daemon stop` first
-if you do want to go over to it.
+If `collab join` says that **you are in the session already** and that your
+listener hears it at another address, there is nothing to do: you are connected.
+The link leads to an address that the session's hub does not have now, and
+nothing was joined, under whatever name. Only to go over to another hub that
+names the same session, run `collab daemon stop` first. By an address that the
+hub does have, you can join a second time under another name; your listener then
+goes over to that membership.
+
+If `collab status` stays at «reconnecting», the listener's log says why:
+`collab logs`.
 
 One join runs at a time in a repository, until its listener is up; a second one
 waits for it, up to a minute.

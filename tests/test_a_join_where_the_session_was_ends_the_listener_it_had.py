@@ -164,12 +164,15 @@ def test_a_listener_that_hears_its_session_is_ended_by_no_join(tmp_path):
         stand_in = subprocess.Popen([sys.executable, "-c", STAND_IN, str(old), first["session_id"], str(seen)], env=alice.env, cwd=tmp_path)
         time.sleep(1)
         before = cal.record("profile.json")
-        done = cal("join", link, "--name", "cal", "--no-update-check")
-        said = " ".join((done.stdout + done.stderr).split())
-        assert done.returncode != 0 and "your listener here is connected to" in said and "Traceback" not in said, said[-1500:]
-        assert cal.record("profile.json") == before and _pid(cal) == held
-        os.kill(held, 0)
-        assert before["token"] not in seen.read_text(), "the saved token was shown"
+        for name in ("cal", "bobby"):                   # the refusal had advised another name, which led to just this (R30c-1)
+            done = cal("join", link, "--name", name, "--no-update-check")
+            said = " ".join((done.stdout + done.stderr).split())
+            assert done.returncode != 0 and f"you are in {first['session_id']} already" in said and "Traceback" not in said, said[-1500:]
+            assert "There is nothing to join" in said and "another name" not in said, said[-1500:]
+            assert cal.record("profile.json") == before and _pid(cal) == held and not [*folder.glob("before-*")]
+            os.kill(held, 0)
+        asked = seen.read_text()
+        assert before["token"] not in asked and "/join" not in asked, "let in there, or the saved token shown"
         assert alice("send", "still there").returncode == 0
         _until(lambda: b"still there" in b"".join(p.read_bytes() for p in folder.glob("inbox*")), 15)
     finally:
