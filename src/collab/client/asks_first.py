@@ -12,8 +12,8 @@ in `/health` to anybody. A program that lies gives back the id, which is no secr
 ONE EXCHANGE A CONNECTION, about a millisecond on this machine and one round trip through a tunnel. A hub, or something
 in front of it, that ends the connection after its answer is connected to once more and not asked again: milliseconds
 lie between, and an honest one must not be locked out for how it answers. One that ends it WITHOUT A WORD, twice, is found out
-by the first request, which carries no token: from then on no connection of that client is asked, and the question goes
-out once, by a request.
+by the first request, which carries no token: from then on that client asks on a connection of its own, each time it opens
+one, and uses the next.
 
 ONE BAD ANSWER IS ASKED ABOUT AGAIN, on a new connection and within the same five seconds: a tunnel says 503 for a moment,
 and whoever got through that before this question existed gets through it now. An answer that names ANOTHER session is
@@ -116,8 +116,8 @@ def _failed(exc: BaseException) -> NotSaid:
 class _Asks:
     def __init__(self, inner: Any, base: Callable[[], str], session: Callable[[], str]) -> None:
         self.inner, self.base, self.session = inner, base, session
-        #: Set where a connection that was asked is of no use afterwards (`prove`): then none is.
-        self.loose = False
+        #: Set where a connection that was asked is of no use afterwards (`prove`): it is asked, and the next one used.
+        self.apart = False
 
     def _about(self) -> tuple[str, str, bool]:
         """(address, session, over TLS) to ask about; "" for the session where nothing is asked.
@@ -126,7 +126,7 @@ class _Asks:
         hub goes nowhere else. The two were compared, and a name with letters outside ASCII is connected to in another
         spelling: it was never asked, in silence, and the token went out (review R29-2)."""
         base = self.base()
-        return base, "" if self.loose else self.session(), base[:8].lower() == "https://"
+        return base, self.session(), base[:8].lower() == "https://"
 
 
 class Asks(_Asks, httpcore.NetworkBackend):
@@ -163,7 +163,7 @@ class Asks(_Asks, httpcore.NetworkBackend):
                     data = stream.read(65536, timeout=left)
         except StopIteration as done:
             try:
-                if _settle(done.value, session):
+                if _settle(done.value, session) and not self.apart:
                     return stream
             except BaseException:
                 stream.close()
@@ -237,7 +237,7 @@ class AsyncAsks(_Asks, httpcore.AsyncNetworkBackend):
                 try:
                     out = talk.send(data)
                 except StopIteration as done:
-                    again = _settle(done.value, session)
+                    again = _settle(done.value, session) and not self.apart
                     break
                 if out is not None:
                     await stream.write(out, timeout=left)
@@ -354,11 +354,14 @@ def ended_without_a_word(exc: BaseException | None) -> bool:
     return isinstance(exc, (httpx.RemoteProtocolError, httpx.ReadError, httpx.WriteError))
 
 
-def stop_asking(client: Any, asks: _Asks) -> None:
-    """No connection of this client is asked from now on, and none is kept: one that the other side is about to close
-    looks usable until the word arrives, and the test of this lost a request to that in two runs of eight."""
-    logger.info("what is in front of the hub ends a connection after each answer; whose hub it is, is asked once")
-    asks.loose = True
+def ask_apart(client: Any, asks: _Asks) -> None:
+    """Every connection of this client is asked for by one before it, and none is kept: one that the other side is about to
+    close looks usable until the word arrives, and the test of this lost a request to that in two runs of eight.
+
+    IT GOES ON ASKING. Once it did not, and a listener that had met two such closes asked nobody for as long as its stream
+    lived, days perhaps: another session's hub on that port was then sent three tokens (review R29b-1)."""
+    logger.info("what is in front of the hub ends a connection after each answer; whose hub it is, is asked on one of its own")
+    asks.apart = True
     client.headers["Connection"] = "close"
 
 
@@ -372,14 +375,12 @@ async def prove(client: Any, base: str, session: str, asks: _Asks | None, check:
         except Exception as exc:
             if asks is None or not ended_without_a_word(exc):
                 raise
-            # TWICE, AND THEN IT IS HOW IT ALWAYS IS THERE. Once is also a hub that ended in that moment, and a listener
-            # must not go unasked for the rest of its connection for that.
+            # TWICE, AND THEN IT IS HOW IT ALWAYS IS THERE. Once is also a hub that ended in that moment.
             if not again:
-                stop_asking(client, asks)
-                asks = None
+                ask_apart(client, asks)
                 await check(client, base)
     if asks is None:
         await by_a_request(client, base, session)
 
 
-__all__ = ["NotSaid", "WrongHub", "by_a_request", "ended_without_a_word", "install", "prove", "stop_asking"]
+__all__ = ["NotSaid", "WrongHub", "ask_apart", "by_a_request", "ended_without_a_word", "install", "prove"]

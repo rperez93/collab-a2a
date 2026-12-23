@@ -226,14 +226,14 @@ def test_an_honest_hub_behind_something_that_ends_connections_is_not_locked_out(
 
 
 @pytest.mark.parametrize("session", [OURS, "s_theirs"])
-def test_one_that_ends_every_connection_without_a_word_is_asked_by_a_request(session):
+def test_one_that_ends_every_connection_without_a_word_is_asked_on_one_before_each(session):
     """The connection was handed over as good, the first request on it failed, and everybody behind such a front was locked
     out, where 2.4.3 works (review R29-4)."""
     with Server(session, silent_close=1000) as there, HubClient(there.url(), "tok", session=OURS) as hub:
         if session == OURS:
             assert hub.tasks() == [] and hub.tasks() == []
-            first = next(n for n, (_, _, token) in enumerate(there.seen) if token)
-            assert there.seen[first - 1][1].endswith("/health"), there.seen
+            asked = [there.seen[n - 1] for n, (_, _, token) in enumerate(there.seen) if token]
+            assert len(asked) == 2 and all(path.endswith("/health") for _, path, _ in asked), there.seen
         else:
             with pytest.raises(WrongSession):
                 hub.tasks()
@@ -249,7 +249,7 @@ def test_so_does_a_listener(session):
         async with httpx.AsyncClient() as client:
             asks = install(client, there.url, lambda: OURS)
             await prove(client, there.url(), OURS, asks, check_host)
-            assert asks.loose
+            assert asks.apart
             return (await client.get(there.url(PREFIX + "/tasks"), headers={"Authorization": "Bearer tok"})).status_code
     with Server(session, silent_close=1000) as there:
         if session == OURS:
@@ -258,6 +258,26 @@ def test_so_does_a_listener(session):
             with pytest.raises((WrongHub, httpx.ConnectError), match="another session answers there"):
                 asyncio.run(run(there))
             assert not any(token for _, _, token in there.seen)
+
+
+def test_a_listener_that_met_two_silent_closes_goes_on_asking():
+    """It asked nobody any more while its stream lived, also where the front had long mended its ways (review R29b-1)."""
+    from collab.client.asks_first import prove
+    from collab.compatibility import check_host
+
+    async def run(there):
+        async with httpx.AsyncClient() as client:
+            asks = install(client, there.url, lambda: OURS)
+            await prove(client, there.url(), OURS, asks, check_host)
+            assert asks.apart and there.silent_close == 0
+            assert (await client.get(there.url(PREFIX + "/tasks"), headers={"Authorization": "Bearer tok"})).status_code == 200
+            there.session = "s_theirs"
+            for _ in range(3):
+                with pytest.raises(httpx.ConnectError, match="another session answers there"):
+                    await client.get(there.url(PREFIX + "/tasks"), headers={"Authorization": "Bearer tok"})
+    with Server(silent_close=2) as there:
+        asyncio.run(run(there))
+        assert [token for _, _, token in there.seen].count(True) == 1, there.seen
 
 
 def test_one_connection_that_ended_does_not_stop_the_asking():
@@ -269,11 +289,11 @@ def test_one_connection_that_ended_does_not_stop_the_asking():
         async with httpx.AsyncClient() as client:
             asks = install(client, there.url, lambda: OURS)
             await prove(client, there.url(), OURS, asks, check_host)
-            return asks.loose
+            return asks.apart
     with Server(silent_close=1) as there:
         assert asyncio.run(run(there)) is False
     with Server(silent_close=1) as there, HubClient(there.url(), "tok", session=OURS) as hub:
-        assert hub.tasks() == [] and hub._asks and not hub._asks.loose
+        assert hub.tasks() == [] and hub._asks and not hub._asks.apart
 
 
 def test_without_a_session_nothing_is_asked():

@@ -89,7 +89,7 @@ class HubClient:
         def compatibility() -> Any:
             return self._bounded_request('GET', f'{EXT_PREFIX}/compatibility',
                 maximum=64 * 1024, label='compatibility', authenticated=False)
-        from .asks_first import ended_without_a_word, stop_asking
+        from .asks_first import ask_apart, ended_without_a_word
         try:
             for again in (True, False):
                 try:
@@ -102,8 +102,7 @@ class HubClient:
                     # asked is of no use there (`asks_first.prove`). The first request finds
                     # it out, and it carries no token.
                     if not again:
-                        stop_asking(self._client, self._asks)
-                        self._asks = None
+                        ask_apart(self._client, self._asks)
                         peer = compatibility()
         except (WrongSession, SessionNotSaid):
             raise
