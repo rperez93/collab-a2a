@@ -248,6 +248,14 @@ and keeps the draft; while it is open, every key, `q` included, is text. In a
 repository where two agents hold state and nothing says which one the viewer
 is, the composer refuses to send, as `collab send` does.
 
+Above it, the last four **protected requests** you sent with `collab remote offer`:
+`to: friday (REMOTE machine-3f2a91) · protected request → awaiting their approval ·
+expires 10:49 · arrival not reported · rq_…`, then «approved by them», «submitted to
+their agent · read or begun: not reported», «answered · collab remote result rq_…», or how
+else it ended ([the states](remote-requests.md)). In the dashboard only, read every ten
+seconds. They are shown here and sent by that command: it needs the id of the receiver's
+coding session, which the roster does not carry.
+
 The last destinations are not a room or a person but a **work request**:
 `to: team · private request`, and, in a session with one orchestrator,
 `to: orchestrator codex-1 · private request`. A request is not a message: it is

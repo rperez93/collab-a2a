@@ -79,7 +79,7 @@ CTRL_R = 18
 
 @dataclass(frozen=True)
 class Destination:
-    kind: str           # "room" | "direct" | "request"
+    kind: str           # "room" | "direct" | "request" | "protected" (shown, never chosen: `protected`)
     key: str            # room name, or participant id
     name: str = ""      # the participant's name when chosen; display only
 
@@ -150,7 +150,8 @@ def label(destination: Destination | None, snapshot: Mapping, local_machine: str
         return f"to: orchestrator {name} · private request"
     person = next((p for p in _people(snapshot) if p["id"] == destination.key), None)
     if person is None:
-        return f"to: {destination.name} (no longer in the roster) · direct"
+        what = "protected request" if destination.kind == "protected" else "direct"
+        return f"to: {destination.name or destination.key or '?'} (no longer in the roster) · {what}"
     name = str(person.get("name") or destination.name)
     machine_id = str(person.get("machine_id") or "")
     if not machine_id or not local_machine:
@@ -160,7 +161,48 @@ def label(destination: Destination | None, snapshot: Mapping, local_machine: str
     else:
         where = f"REMOTE {person.get('machine') or 'another machine'}"
     renamed = f", was {destination.name}" if destination.name and destination.name != name else ""
-    return f"to: {name} ({where}{renamed}) · direct"
+    what = "protected request" if destination.kind == "protected" else "direct"
+    return f"to: {name} ({where}{renamed}) · {what}"
+
+
+#: What is KNOWN of a protected request (`remote_requests.outcomes`), and the first thing after it
+#: that is not. «delivered» is that record's word for «their adapter took it», which is not that
+#: anybody read it (D4.3), and is not said here.
+PROTECTED = {
+    "offered": "awaiting their approval",
+    "approved": "approved by them · not reported as submitted yet",
+    "delivered": "submitted to their agent · read or begun: not reported",
+    "answered": "answered",
+    "declined": "declined",
+    "failed": "failed, their agent did not get it",
+    "uncertain": "it may or may not have reached their agent",
+    "expired": "expired, no approval was reported",
+    "reply-timeout": "approved · no answer in time",
+}
+
+
+def protected(rows: Any, snapshot: Mapping, local_machine: str) -> list[tuple[str, str]]:
+    """A line for each protected request sent from here: to whom, which, and what is known of it.
+
+    ONE SENT BY `collab remote offer`, the only way to send one: it needs the receiver's own
+    session id, which no roster carries. Nothing is granted or sent from here, and it is not
+    among the `choices`. The request's words are not in the record this is drawn from."""
+    out = []
+    for row in rows if isinstance(rows, list) else []:
+        if not isinstance(row, dict) or not isinstance(row.get("id"), str):
+            continue
+        state, until = str(row.get("state")), row.get("expires")
+        said = PROTECTED.get(state, "its state is not known here")
+        if state == "offered":
+            if type(until) in (int, float) and 0 < until < 1e11:
+                said += time.strftime(" · expires %H:%M", time.localtime(until))
+            said += " · arrival not reported"
+        # THE ID LAST: it is 35 characters, and in front of what is known it cut that off at 100 columns.
+        said += f" · collab remote result {row['id']}" if state == "answered" else f" · {row['id']}"
+        to = Destination("protected", str(row.get("to") or ""))
+        tone = "bad" if state in ("failed", "uncertain") else "good" if state == "answered" else "dim"
+        out.append((f"  {label(to, snapshot, local_machine)} → {said}", tone))
+    return out
 
 
 # --- the send path -------------------------------------------------------------
@@ -419,8 +461,11 @@ class Composer:
 
     def __init__(self, profile, *, snapshot: Callable[[], Mapping] | None = None,
                  send: Callable[..., Receipt] = send_chat, local_machine: str | None = None,
-                 request: Callable[..., Receipt] = send_request) -> None:
+                 request: Callable[..., Receipt] = send_request,
+                 offered: Callable[[], Any] | None = None) -> None:
         self.profile = profile
+        #: The protected requests sent from here, as the dashboard last read them.
+        self._offered = offered or (lambda: [])
         self._snapshot = snapshot or (lambda: {})
         self._local_machine = local_machine
         self.is_open = False
@@ -676,6 +721,9 @@ class Composer:
         width = max(width, 10)
         items = self.items if self.is_open else [i for i in self.items if i.state == "sending" or i.failed]
         out: list[tuple[str, str]] = []
+        if self.is_open:
+            out += [(_fit(text, width), tone) for text, tone in
+                    protected(self._offered(), self.snapshot, self.local_machine)]
         for item in items:
             said = _clip(item.text.replace("\n", " ⏎ "), 40)
             state = item.state + (f": {item.detail}" if item.failed and item.detail else "")

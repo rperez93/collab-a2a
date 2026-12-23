@@ -3476,7 +3476,8 @@ class Tui:
         if self.composer is None:
             from .composer import Composer
             model = self.model
-            self.composer = Composer(model.profile, snapshot=lambda: model.snapshot)
+            self.composer = Composer(model.profile, snapshot=lambda: model.snapshot,
+                                     offered=lambda: self.dash.offered if self.dash is not None else [])
         self.composer.open()
 
     def _present(self, win) -> None:

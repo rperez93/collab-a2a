@@ -112,6 +112,8 @@ class State:
         #: Remote requests waiting for this person's approval, by id and kind;
         #: read by the same poll as the goals held here (`waiting_offers`).
         self.offers: dict[str, Any] = {}
+        #: Protected requests sent FROM here, for the composer (`sent_offers`).
+        self.offered: list[dict[str, Any]] = []
         #: Who reviews whom, the open issues and the open disputes, as the hub
         #: lists them to this participant; read by the poll that asks it for
         #: private intake.
@@ -350,6 +352,38 @@ def waiting_offers(profile: Any, *, keep: int = OFFERS_KEEP) -> dict[str, Any]:
     return {"waiting": rows[:keep], "more": max(len(rows) - keep, 0)}
 
 
+#: Outcome events read for them, the newest first. A request has at most five, so four have twenty;
+#: the rest is for older requests' late words. Each may carry a whole answer: with 2,000 kept,
+#: reading them all took 30 ms of CPU every ten seconds.
+OUTCOMES_READ = 200
+
+
+def sent_offers(profile: Any, *, keep: int = OFFERS_KEEP) -> list[dict[str, Any]]:
+    """The newest protected requests sent from here, the last one last: id, to whom, what is known.
+
+    `remote_requests.outcomes`, as `collab remote sent` prints it, without the answer: that is
+    the other agent's text, and is read by `collab remote result`. As in `waiting_offers`, only
+    where there is a store; and the inbox is searched for outcomes only where something was sent."""
+    from ..remote_requests import Inbox, outcomes
+    box = Inbox(profile.dir)
+    if not box.path.exists():
+        return []
+    sent = box.sent_offers()
+    if not sent:
+        return []
+    heard = []
+    if (profile.dir / "inbox.db").exists():
+        from .inbox import Inbox as Events
+        events = Events(profile.dir, readonly=True)
+        try:
+            heard = events.remote_outcome_events(OUTCOMES_READ)
+        finally:
+            events.close()
+    known = {row["request_id"]: row["state"] for row in outcomes(profile, heard)}
+    return [{"id": i, "to": row["recipient_id"], "expires": row.get("expires"), "state": known.get(i, "")}
+            for i, row in list(sent.items())[-keep:]]
+
+
 def poll_goals(tui) -> None:
     """Read `goal_delivery.figures(profile)` on a thread, at most every GOALS_EVERY.
 
@@ -383,6 +417,7 @@ def poll_goals(tui) -> None:
             pass
         try:
             dash.offers = _drawn(dash.offers, waiting_offers(profile))
+            dash.offered = sent_offers(profile)
         except Exception:  # noqa: BLE001 – the same: busy or damaged, what was last read stays
             pass
         finally:
