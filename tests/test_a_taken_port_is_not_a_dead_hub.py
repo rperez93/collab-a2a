@@ -645,3 +645,25 @@ def test_a_hub_that_listens_says_so_again_where_somebody_took_it_back(tmp_path, 
     update_fields(cfg.dir, ready_stamp=STARTING)
     RegistryHeartbeat(cfg).beat()
     assert hub_listens(HubConfig.load(cfg.session_id, cfg.home))
+
+
+def test_the_listener_enters_no_hub_in_the_registry_that_does_not_listen(tmp_path, monkeypatch):
+    """It wrote the entry from hub.json every few seconds, whatever its hub was doing: 1.9 seconds after the hub had been
+    brought back there was one, and a guest's `collab resume` followed it to whoever had the port (review R27c-2)."""
+    from collab import peers
+    from collab.client import daemon as d
+    from collab.client.exclusive import stamp_for
+    from collab.config import SessionProfile
+    from collab.server.session import STARTING, create_session, update_fields
+    monkeypatch.setenv("COLLAB_HOME", str(tmp_path / ".collab"))
+    monkeypatch.setenv("COLLAB_PEERS_DIR", str(tmp_path / "peers"))
+    cfg = create_session("alice", 9000)
+    profile = SessionProfile(cfg.session_id, cfg.local_url, "alice", "alice", cfg.host_token, is_host=True, home=cfg.home)
+    listener, said, mine = d.Daemon.__new__(d.Daemon), [], stamp_for().encode()
+    listener.profile = profile
+    monkeypatch.setattr(peers, "announce", lambda **entry: said.append(entry["local_url"]))
+    for word, entries in ((STARTING, 0), ("another's", 0), (mine, 1), ("", 1)):        # "": an older collab's hub, which does not say
+        said.clear()
+        update_fields(cfg.dir, pid=os.getpid(), pid_stamp=mine, ready_stamp=word)
+        listener._announce_locally()
+        assert len(said) == entries, word
