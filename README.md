@@ -1396,11 +1396,7 @@ works only where the tool reports one — a status line, or a
 [`stats_command`](#where-the-figures-come-from). Without that figure there is
 nothing for a threshold to compare against, and nothing fires.
 
-**One exception, before a wake:** at `compact_at` a summary is typed before every wake's
-line, with no pause between them. Two came in 48 seconds while the reported share stood
-still.
-
-Otherwise each act does its thing once, and not again until the agent's reported
+Each act does its thing once, before a wake too, and not again until the agent's reported
 share has fallen back under **that** threshold and ten minutes have passed.
 Both conditions, because either alone fires forever: a figure that stops being
 reported keeps its last value, and an act that freed very little leaves the

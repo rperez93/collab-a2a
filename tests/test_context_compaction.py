@@ -609,6 +609,28 @@ def test_claude_code_under_another_name_is_looked_at_before_it_is_typed_to(profi
     assert all(program != "claude" for _, program in typed[1:]), "and agy itself as it was"
 
 
+def test_wakes_one_after_the_other_bring_one_summary(acting):
+    """The one before a wake heeded no pause: two in 48 seconds, while the share stood still (review R21f-2)."""
+    daemon, share = acting
+    cfg.setting("compact_at").write(50)
+    share["pct"] = 90.0
+
+    def wake_at(now):
+        real, d.time.time = d.time.time, lambda: now
+        try:
+            asyncio.run(daemon._compact_before_the_turn())
+        finally:
+            d.time.time = real
+    for now in (10_000.0, 10_048.0, 12_000.0):
+        wake_at(now)
+    assert daemon.applied == ["compact"], "nor after ten minutes, while the figure has not moved"
+    share["pct"] = 10.0
+    _beat(daemon, 12_100.0)
+    share["pct"] = 90.0
+    wake_at(12_200.0)
+    assert daemon.applied == ["compact", "compact"]
+
+
 def test_word_of_the_percentage_waits_as_long_as_it_is_true_and_goes_with_the_switch(acting, monkeypatch):
     daemon, share = acting
     cfg.setting("new_at").write(50)

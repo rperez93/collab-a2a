@@ -2716,7 +2716,7 @@ class Daemon:
         moment later and say so properly. So this is logged and the turn
         proceeds.
         """
-        from ..config import compact_at, compact_enabled
+        from ..config import COMPACT_GAP, compact_at, compact_enabled
 
         if not compact_enabled():
             return
@@ -2728,6 +2728,11 @@ class Daemon:
         except (TypeError, ValueError):
             return
         if share < threshold:
+            return
+        if self._acted_at["compact"] and (
+                not self._under_since["compact"] or time.time() - self._acted_at["compact"] < COMPACT_GAP):
+            # AS AT EVERY OTHER MOMENT (review R21f-2): each wake brought one, two in 48 seconds, while the reported share
+            # stood where it was. It is a figure of the agent's, and a dead status line's stays for good.
             return
         from .. import compaction
 
