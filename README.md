@@ -348,6 +348,109 @@ itself for a goal nobody holds (`orchestration_assign start` acts as `running`);
 and a bridge from the A2A task calls to the board. Launching on another machine
 was exercised on one machine with two machine ids, never on two machines.
 
+## In 2.4.3
+
+A security release for whoever hosts, and the release that looks before it
+types. **Whoever hosts sessions should update, and so should everybody whose
+agent is woken through a tmux pane**; a hub that is running need not be started
+again, since the fault is in how one is started. **Then start your listener
+again in every session you are in** – `collab daemon stop`, then `collab daemon
+start`: the rule about typing lives in the listener.
+
+- **`collab host` sends your host token only to the hub it has started.** It
+  chose a port, let it go, and its hub took it about a second later. Whatever
+  answered there as a collab hub does was taken for the session's hub and was
+  sent the host's token, and the link that was printed led there. With `--port N` and another
+  session's hub already on N that happened every time; with a port collab chose,
+  only if another hub took that very port within that second. The token is sent
+  to an address of this machine: nobody on another machine receives it, unless
+  what has the port here passes it on. And
+  a collab hub that is shown a token it does not know refuses it and keeps
+  nothing of it – neither the token nor its hash was in any file of such a hub's
+  home, on any of the releases named below; a program written to keep it could. Whoever holds a host's
+  token is the host of that session: reads what the host reads, direct messages
+  to the host and files that guests shared included, writes and shares files in
+  the host's name, renames the host, works on the task board, removes
+  participants, withdraws their files, and offers a goal to everybody who joins.
+  Direct messages between two guests it does not read. Now `collab host` sends the token only
+  once the hub it has started has recorded that it listens, and to the address
+  that hub listens on.
+  Run on 2.0.0, 2.1.2, 2.2.0, 2.3.0, 2.3.3, 2.4.0, 2.4.1 and 2.4.2, all the
+  same; nothing earlier was run.
+- **If you think it happened to a session of yours**, run `collab kill` and then
+  `collab host --fresh` in that repository, give everybody the new link, and do
+  not host the old session again – even if it has worked since: hosted again
+  without `--fresh`, it runs with the token that was shown. The signs are that
+  guests were refused at the link `collab host` had printed, with «unknown
+  invite code» or, on the same machine, «no reachable route serves the invited
+  session», and that `collab status` in that session said `reconnecting` and
+  never `live` though `collab host` had ended well. Neither proves it: a link
+  that was rotated reads the same to a guest. `collab kill` ends the session of
+  the repository you stand in, so do this in each repository where you hosted
+  with `--port` AND SAW A SIGN, and leave a session that shows none alone. Its
+  tasks, files and armed wake stay with the old session: arm the wake again
+  (`collab wake set`), and send the new link outside collab, since the old room
+  cannot carry it any more. Nothing is lost for good: `collab sessions` still
+  lists the old session, and `collab recv --session ID` reads it without
+  hosting it. `collab kill` followed by a plain `collab host` brings the same
+  session back WITH THE SAME HOST TOKEN, and `collab url --rotate` does not
+  change it either: no command changes a host's token. The old session's
+  conversation stays saved and does not come along.
+- **A hub whose port is taken comes up on another one.** Before, with something
+  other than a collab hub on it, `collab host` waited 45 seconds and said that
+  the hub did not come up; with another session's hub on it, see above. Now the hub takes a
+  free port, and the link is printed from what the hub itself recorded. A hub
+  that is brought back while its port is taken therefore MOVES, and stays where
+  it went: `collab status` and `collab url` say «the hub is on port N now; it
+  was M» until the next `collab host`. On the same machine, listeners from 2.2.0
+  on follow by themselves, within about a minute; those of 2.0.0 and 2.1.2 may
+  not: join again by the new link.
+  A guest on another machine does not, where there is no tunnel: send them the
+  link of `collab url` again. Neither does a tunnel or a firewall rule of your
+  own that names a fixed port. A port nobody may have
+  (`--port 80`) now fails at once, with the hub's own reason. With `--bind` and
+  a name, the link shows the address the name stood for. Still so: of two hubs
+  given one named port in the same instant, one ends and says so.
+- **Into Claude Code, collab types only where the prompt stands empty.** 2.4.2
+  typed no short command there at all, because an Enter answers whatever stands
+  marked on the screen. Now the pane is looked at first: while a question is
+  open, a dialog, a search field, something you have begun to write, or anything
+  collab does not recognise, nothing is typed. A wake's line and a `/compact`
+  that a percentage asked for are tried again later; `collab compact` and
+  `collab new` try once and say why. A wake's line that was left in the prompt,
+  unchanged, is sent before the next one. Measured with Claude Code 2.1.355, and no
+  model behind it. [Security](docs/security.md) says what the look cannot see:
+  vim's normal mode above all – leave the prompt in INSERT.
+- **On its own, collab never types `/clear` into Claude Code.** Not when the room
+  has agreed to start fresh, and not at `new_at`. Claude Code's prompt stands
+  empty while it works, so a `/clear` typed then waits behind the turn and takes
+  with it whatever a person gave the agent in the meantime: an agent that had
+  agreed, was given a job, and was cleared when the last vote came lost that
+  job, and so did one whose share of the window passed `new_at` just after its
+  person had given it work. Now the agent is told in one line – nothing was
+  typed; if your person is talking with you, ask them first; if you have begun
+  nothing new, run `collab new` – and the room reads that this agent is told and
+  starts fresh itself. `/clear` is typed only by `collab new`, at once, for
+  whoever runs it: the agent, you, or with `--agent NAME` anything that runs as
+  you on this machine. What you had queued in the prompt before it is answered
+  first, and then gone with the rest. With both percentages set, an agent that
+  does not act on the line gets a `/compact` only before a wake.
+- **Every other agent is typed to as before**, and none was measured. There the
+  room now reads «the command for it was typed at this agent, and it is not
+  known whether it started» instead of «starting a fresh session». Once such an
+  agent has agreed to a fresh session it should begin nothing new until the room
+  has settled, or take its word back with `collab new --decline ID`.
+- **Known:** the word that a fresh session is due is held in the listener's
+  memory; a listener that is started again tells nobody, though the room read
+  that the agent is told. And the `/compact` before a wake heeds no pause: two
+  wakes close together can bring two.
+- **Known, and as in earlier versions:** where a hub was started again at the
+  same address and you run `collab join` once more while your listener is still
+  trying to reconnect, the join gives you a new token and leaves the old
+  listener running with the old one: `collab join` says that the daemon did not
+  report live, and you receive nothing. Run `collab daemon stop`, then `collab
+  daemon start`.
+
 ## In 2.4.2
 
 A security release for the client. **Everybody should update**, hosts and guests
@@ -403,15 +506,15 @@ third needs nothing of you: another participant of your session is enough.
   and nothing says that the room agreed unless somebody else was asked and
   did. In every release since 1.34.0; shown on 2.0.0, 2.3.0 and 2.4.1.
 - **Collab types no `/compact` and no fresh-session command into Claude Code in
-  this release.** So short a line and its Enter are read by Claude Code as keys,
+  2.4.2.** So short a line and its Enter are read by Claude Code as keys,
   and where it is showing a question – whether a command may run – the Enter
   answers it: on 2.4.1, at a real permission question, the command ran every
-  time. Collab cannot yet tell whether a question is open, so for a pane that
+  time. 2.4.2 cannot tell whether a question is open, so for a pane that
   runs Claude Code `collab compact`, `collab new`, the percentages (`compact_at`,
   `new_at`) and the room's agreement type nothing and say so; type `/compact` or
   `/clear` yourself. Other agents are typed to as before, and were not
   measured: with `compact_at` set there, a peer's message can still cause a
-  `/compact`. A release that looks before it types is being reviewed.
+  `/compact`. 2.4.3 looks before it types: see above.
 - **`collab file get` no longer writes over a file you have, or outside the
   folder it was asked into.** The name a fetched file is saved under comes from
   the hub, and so from whoever shared it: a file of yours with that name was
@@ -465,7 +568,8 @@ third needs nothing of you: another participant of your session is enough.
   did not report live, and you then receive nothing: run `collab daemon stop`,
   then `collab daemon start`. And with Claude Code 2.1.355 a wake line that
   collab types into an agent's tmux pane can stay in its prompt until somebody
-  presses Enter; a fix for that is being reviewed and is not in this release.
+  presses Enter; from 2.4.3 its Enter is pressed by itself, once the line is seen
+  there.
 
 ## In 2.4.1
 
