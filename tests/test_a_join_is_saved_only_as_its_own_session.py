@@ -725,3 +725,28 @@ def test_a_name_that_is_taken_is_passed_over_and_a_failed_join_leaves_no_folder(
     stranger.health = stranger.join = MINE
     _join(stranger)
     assert (present.dir / "before-now-2" / "profile.json").exists()
+
+
+def test_a_join_that_waits_for_another_says_so_in_the_end(home, stranger, monkeypatch):
+    _member()
+    monkeypatch.setattr(onboard, "TURN", 0.2)
+    with onboard._one_at_a_time():
+        with pytest.raises(HubError, match="another join in this repository has not ended yet"):
+            _join(stranger)
+    assert stranger.joins == 0
+    assert _join(stranger)[0].token == "theirs"
+
+
+def test_a_join_has_its_turn_until_its_listener_is_up(home, stranger, monkeypatch):
+    """The second one's token retired the one that the first one's listener was just coming up with."""
+    seen = []
+    monkeypatch.setattr(onboard, "TURN", 0.2)
+
+    def up(profile, **_):
+        with pytest.raises(HubError, match="another join"):
+            _join(stranger)
+        seen.append(profile.token)
+        return {}
+    monkeypatch.setattr(onboard, "ensure_daemon", up)
+    onboard.join_session(f"{stranger.url}/#CODE", name="ann")
+    assert seen == ["theirs"] and stranger.joins == 1
