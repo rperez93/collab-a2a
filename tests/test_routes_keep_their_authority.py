@@ -279,3 +279,40 @@ async def test_a_pin_change_closes_the_old_daemon_pool_and_restarts_the_stream(p
     "http://host/?token=secret", "http://host:0", "http://host\n.invalid", "http://host:99999"])
 def test_route_urls_cannot_smuggle_credentials_or_request_targets(candidate):
     assert routes.url(candidate) == ""
+
+
+def test_a_feed_left_for_the_hubs_new_certificate_is_no_failure(profile, monkeypatch):
+    """The first connection to a hub that moved is dropped by us, to be made again with its new certificate. It was
+    counted, and doubled a pause that the hub's absence had already made long. A hub that changes each time is counted."""
+    from collab.client import daemon as module
+    daemon, said, asked = Daemon(profile), [], []
+
+    class Stop:
+        def is_set(self):
+            return len(said) == 7
+
+        async def wait(self):
+            raise asyncio.TimeoutError          # a pause that is over at once; what it would have been is in `said`
+
+    async def select(_profile):
+        asked.append(1)
+        return profile.url if len(asked) > 3 else ""       # away three times, then found
+
+    async def snapshot(_client):
+        daemon._route_changed.set()
+
+    async def nothing(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr(routes, "select", select)
+    monkeypatch.setattr(module, "check_host", nothing)
+    for name, what in (("_stop", Stop()), ("_refresh_snapshot", snapshot), ("_stream_once", nothing),
+                       ("_revive_hub_if_host", lambda: None), ("_follow_url_change", lambda: None)):
+        monkeypatch.setattr(daemon, name, what)
+    monkeypatch.setattr(module.diagnostics, "log", lambda event, **kw: event == "feed_dropped" and said.append(
+        (kw["failures"], kw["retry_in"])))
+    try:
+        asyncio.run(daemon._connect_forever())
+    finally:
+        daemon.inbox.close()
+    assert said == [(1, 0.5), (2, 1.0), (3, 2.0), (3, 0.5), (4, 0.5), (5, 1.0), (6, 2.0)]

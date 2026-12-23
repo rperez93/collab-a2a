@@ -405,6 +405,10 @@ async def _on_its_own_thread(work: Callable[[], Any]) -> Any:
     return await done
 
 
+class RouteMoved(RuntimeError):
+    """The feed was left by us: the hub that answered it has another certificate or another address now."""
+
+
 class _NotNow(Exception):
     """A goal event the store could not take now."""
 
@@ -5235,6 +5239,7 @@ class Daemon:
 
     async def _connect_forever(self) -> None:
         backoff = BACKOFF_START
+        let_off = float("-inf")
         self._http = None
         while not self._stop.is_set():
             try:
@@ -5275,8 +5280,8 @@ class Daemon:
                     try:
                         await asyncio.wait({stream, changed}, return_when=asyncio.FIRST_COMPLETED)
                         if self._route_changed.is_set():
-                            raise RuntimeError("the session has another host now" if self._host_moved
-                                               else "the local route certificate changed")
+                            raise RouteMoved("the session has another host now" if self._host_moved
+                                             else "the local route certificate changed")
                         await stream
                     finally:
                         stream.cancel()
@@ -5291,7 +5296,15 @@ class Daemon:
                 self._http = None
                 self.state = "reconnecting"
                 self.connected_since = None
-                self.failures += 1
+                # A FEED WE LEFT OURSELVES IS NO FAILURE: the hub has just answered. Counted, the first connection to
+                # a hub that moved doubled the pause its absence had already brought to `BACKOFF_CAP`, and the
+                # listener stayed away from a hub it had found. ONE IN `BACKOFF_CAP` SECONDS: a hub that names
+                # another certificate each time would otherwise be asked twice a second for as long as it does.
+                left = isinstance(exc, RouteMoved) and time.monotonic() - let_off >= BACKOFF_CAP
+                if left:
+                    let_off, backoff = time.monotonic(), BACKOFF_START
+                else:
+                    self.failures += 1
                 # REVIVE FIRST, THEN FOLLOW. Reviving writes the new
                 # address into hub.json; reading it beforehand meant the
                 # host published the pre-move address on the very cycle
@@ -5314,7 +5327,7 @@ class Daemon:
                 delay = backoff * (0.5 + random.random())
                 with contextlib.suppress(asyncio.TimeoutError):
                     await asyncio.wait_for(self._stop.wait(), timeout=delay)
-                backoff = min(backoff * 2, BACKOFF_CAP)
+                backoff = backoff if left else min(backoff * 2, BACKOFF_CAP)
 
     #: The term the host named in the last preflight, not yet trusted.
     _term_offered: int | None = None
