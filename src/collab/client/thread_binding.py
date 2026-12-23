@@ -45,7 +45,7 @@ import warnings
 import zipfile
 import zlib
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 SUPPORTED = ("tmux-pane", "codex-thread")
 
@@ -292,6 +292,18 @@ def _save(profile: Any, data: dict[str, Any]) -> None:
         discard(tmp)
 
 
+@contextlib.contextmanager
+def _alone(profile: Any) -> Iterator[None]:
+    """Nobody else binds this participant meanwhile, in this process or another: the listener binds at each look, and
+    `collab start` when it arms the wake again. At a FIRST binding each made a handle of its own, and the hub was told
+    one that was not the one kept: every goal sent to it would have been refused as another thread's."""
+    with _lock, _path(profile).with_name("binding.lock").open("a") as lock:
+        with contextlib.suppress(ImportError, OSError):
+            import fcntl
+            fcntl.flock(lock, fcntl.LOCK_EX)                # let go of when the file is closed, or its holder dies
+        yield
+
+
 def _same(a: dict[str, Any], b: dict[str, Any]) -> bool:
     keys = ("adapter", "pane", "pid", "command", "stamp", "thread")
     return all(a.get(k) == b.get(k) for k in keys)
@@ -302,7 +314,7 @@ def bind(profile: Any, command: Any) -> dict[str, Any]:
     generation while the target is the same, the next generation once it is
     not. Raises `Unsupported`."""
     target = _pins(decode(command))
-    with _lock:
+    with _alone(profile):
         current = load(profile)
         if current is not None and _same(current["target"], target):
             return current

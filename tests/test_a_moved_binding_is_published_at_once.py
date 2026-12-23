@@ -9,6 +9,7 @@ delivery as `stale_target` though the agent was there to take it. The beat
 """
 from __future__ import annotations
 
+import json
 import subprocess
 import sys
 
@@ -79,3 +80,33 @@ async def test_a_failed_publish_is_tried_again_the_next_beat(daemon, agents, mon
                         lambda self, doc: daemon.sent.append(doc) or {})
     await daemon._publish_binding_if_moved()
     assert len(daemon.sent) == 1 and "binding" in daemon.sent[0]
+
+
+async def test_two_first_bindings_at_one_moment_leave_the_handle_that_the_hub_was_told(daemon, agents):
+    """`collab start` and the listener are two PROCESSES. The other one here has read that nothing is bound and writes a
+    moment later; meanwhile this one binds and tells the hub. Each made a handle, the other's was kept, and every goal
+    sent to the one the hub knew would have been refused as another thread's."""
+    _arm(daemon, agents[0].pid)
+    command = wake.read_config(DaemonPaths(daemon.profile.dir).root).command
+    other = subprocess.Popen([sys.executable, "-c", """
+import json, sys, time
+from pathlib import Path
+from types import SimpleNamespace
+from collab import atomic
+from collab.client import thread_binding
+scratch = atomic.scratch
+def slowly(path):
+    print("read", flush=True)
+    time.sleep(1.5)
+    return scratch(path)
+atomic.scratch = slowly
+print(thread_binding.bind(SimpleNamespace(dir=Path(sys.argv[1])), json.loads(sys.argv[2]))["handle"], flush=True)
+""", str(daemon.profile.dir), json.dumps(command)], stdout=subprocess.PIPE, text=True)
+    assert other.stdout.readline() == "read\n"
+    await daemon._publish_binding_if_moved()
+    theirs = other.stdout.readline().strip()
+    assert other.wait(20) == 0
+    kept = thread_binding.load(daemon.profile)
+    [told] = [doc["binding"] for doc in daemon.sent]
+    assert told == {"handle": kept["handle"], "generation": kept["generation"]} and theirs == kept["handle"]
+    assert kept["generation"] == 1, "bound twice, one after the other"
