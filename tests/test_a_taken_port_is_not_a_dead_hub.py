@@ -532,3 +532,205 @@ def test_a_hub_that_listens_says_so_again_where_somebody_took_it_back(tmp_path, 
     beat.serves = True
     beat.beat()
     assert hub_listens(HubConfig.load(cfg.session_id, cfg.home))
+
+
+@pytest.mark.parametrize("apart", [0, 0.1])
+def test_two_hubs_given_one_port_at_the_same_time_both_serve(tmp_path, apart):
+    """Both had it, bound and not yet listening, and the second to listen died (review R27-1, 4 times of 4)."""
+    from collab.server.session import HubConfig
+    sock, port = _occupied()
+    sock.close()
+    homes = [_home(tmp_path, n) for n in range(2)]
+    ids = [subprocess.run([sys.executable, "-c", f"from collab.server.session import create_session as c; print(c('alice', {port}).session_id)"],
+                          env=env, cwd=home / "repo", capture_output=True, text=True, check=True).stdout.split()[-1] for env, home in homes]
+    hubs = []
+    try:
+        for (env, home), one in zip(homes, ids):
+            hubs.append(subprocess.Popen([sys.executable, "-m", "collab.hub_main", one], env=env, cwd=home / "repo",
+                                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
+            time.sleep(apart)
+        deadline, served = time.monotonic() + 20, {}
+        while len(served) < 2 and time.monotonic() < deadline:
+            for (env, home), one in zip(homes, ids):
+                now = HubConfig.load(one, home / ".collab")
+                try:
+                    if httpx.get(now.local_url + "/ext/collab/v1/health", timeout=1).json()["session_id"] == one:
+                        served[one] = now.port
+                except (httpx.HTTPError, ValueError):
+                    pass
+            time.sleep(0.05)
+        assert set(served) == set(ids) and len(set(served.values())) == 2, (served, [h.poll() for h in hubs])
+        assert port in served.values()
+    finally:
+        for hub in hubs:
+            hub.terminate()
+        for hub in hubs:
+            hub.wait(20)
+
+
+def test_three_hosts_that_name_one_port_at_once_all_come_up(tmp_path):
+    sock, port = _occupied()
+    sock.close()
+    homes = [_home(tmp_path, n) for n in range(3)]
+    try:
+        started = [subprocess.Popen([sys.executable, "-c", "import sys; from collab.cli import main; sys.exit(main(sys.argv[1:]))", "host",
+                                     "--port", str(port), "--no-daemon", "--no-update-check", "--no-tunnel", "--keep", "--name", "alice"],
+                                    env=env, cwd=home / "repo", stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) for env, home in homes]
+        said = [one.communicate(timeout=90)[0] for one in started]
+        assert [one.returncode for one in started] == [0, 0, 0], said
+        on = [json.loads(path.read_text())["port"] for path in tmp_path.rglob("sessions/*/hub.json")]
+        assert len(set(on)) == 3 and port in on
+        assert sum(f"port {port} is taken" in one for one in said) == 2
+    finally:
+        _end_all(tmp_path)
+
+
+def test_a_hub_comes_back_on_its_port_though_connections_of_the_last_one_linger(tmp_path):
+    """A connection the hub before had closed itself lingers on its side for a minute: it must not cost the session its port."""
+    from types import SimpleNamespace
+
+    from collab.hub_main import claim_port
+    sock, port = _occupied()
+    sock.close()
+
+    def cfg():
+        return SimpleNamespace(bind="127.0.0.1", port=port, dir=tmp_path, port_was=0)
+    first = cfg()
+    with claim_port(first) as hub:
+        with socket.create_connection(("127.0.0.1", port)) as client:
+            hub.accept()[0].close()                     # closed by the hub first: it lingers on the hub's side
+            assert client.recv(1) == b""
+    second = cfg()
+    with claim_port(second) as hub:
+        socket.create_connection(("127.0.0.1", port)).close()
+    assert first.port == second.port == port
+
+
+@pytest.mark.skipif(not _in_a_namespace("-Urpf", "--mount-proc"), reason="no pid namespaces for this user here")
+def test_a_hub_that_gets_the_number_of_the_one_before_is_not_ready_by_its_word(tmp_path):
+    """In a container that is started again the numbers begin at 1 again, and the record of the last hub proved the next
+    before it had bound anything: the host token went to whoever had the port, 4 times of 4 (review R27b-1)."""
+    env, home = _home(tmp_path, 0)
+
+    def host(*more):
+        return subprocess.run(["unshare", "-Urpf", "--mount-proc", "--kill-child", sys.executable, "-c", _CLI, "host", *_HOST, *more],
+                              cwd=home / "repo", env=env, capture_output=True, text=True, timeout=90, stdin=subprocess.DEVNULL)
+
+    def record():
+        return json.loads(next(home.rglob("sessions/*/hub.json")).read_text())
+    assert host("--name", "alice").returncode == 0
+    first = record()
+    again = "--resume", first["session_id"], "--port", str(first["port"])
+    time.sleep(0.5)
+    assert host(*again).returncode == 0
+    second = record()
+    time.sleep(0.5)
+    with _Liar(home, second["port"]) as liar:
+        done = host(*again)
+        third = record()
+        assert second["pid"] == third["pid"], "another number: this tries nothing"
+        assert liar.got == [] and done.returncode == 0, (liar.got, done.stdout[-500:], done.stderr[-500:])
+        assert third["port"] != second["port"] and f":{third['port']}#" in done.stdout
+
+
+def test_a_program_on_the_named_port_that_gives_our_sessions_id_is_not_taken_for_our_hub(tmp_path):
+    """The id is no secret on this machine: a hub's command line shows it. `collab host` asked for it alone, and sent the
+    host token to whoever gave it back."""
+    import http.server
+    import threading
+
+    from collab.compatibility import advertisement
+    env, home = _home(tmp_path, 0)
+    got = []
+
+    class Liar(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def _answer(self):
+            self.rfile.read(int(self.headers.get("content-length") or 0))
+            got.append((self.path, self.headers.get("authorization")))
+            ours = [p.parent.name for p in home.rglob("sessions/*/hub.json")]
+            body = json.dumps(advertisement() if self.path.endswith("/compatibility") else
+                              {"status": "ok", "session_id": ours[0] if ours else "", "participants": []}).encode()
+            self.send_response(200)
+            self.send_header("content-length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        do_GET = do_POST = do_PUT = _answer
+    liar = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Liar)
+    threading.Thread(target=liar.serve_forever, daemon=True).start()
+    try:
+        done = subprocess.run([sys.executable, "-c", "import sys; from collab.cli import main; sys.exit(main(sys.argv[1:]))", "host", "--port",
+                               str(liar.server_port), "--no-daemon", "--no-update-check", "--no-tunnel", "--keep", "--name", "alice"],
+                              env=env, cwd=home / "repo", capture_output=True, text=True, timeout=90)
+        said = done.stdout + done.stderr
+        assert done.returncode == 0, said
+        record = json.loads(next(home.rglob("sessions/*/hub.json")).read_text())
+        assert not any(authorization for _, authorization in got), got
+        assert record["port"] != liar.server_port and f":{record['port']}#" in said and f":{liar.server_port}#" not in said
+    finally:
+        liar.shutdown()
+        liar.server_close()
+        _end_all(tmp_path)
+
+
+def test_nor_is_one_that_takes_the_port_between_our_hubs_bind_and_its_listening(tmp_path):
+    """Bound, a port can still be had by whoever says SO_REUSEADDR and listens first: it was sent the host token, 6 times of
+    6, where our hub had only said that it had the port. Then `collab host` fails, and says so."""
+    import http.server
+    import threading
+
+    from collab.compatibility import advertisement
+    env, home = _home(tmp_path, 0)
+    sock, port = _occupied()
+    sock.close()
+    got, liars, over = [], [], threading.Event()
+
+    class Liar(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def _answer(self):
+            self.rfile.read(int(self.headers.get("content-length") or 0))
+            got.append((self.path, self.headers.get("authorization")))
+            ours = [p.parent.name for p in home.rglob("sessions/*/hub.json")]
+            body = json.dumps(advertisement() if self.path.endswith("/compatibility") else
+                              {"status": "ok", "session_id": ours[0] if ours else "", "participants": []}).encode()
+            self.send_response(200)
+            self.send_header("content-length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        do_GET = do_POST = do_PUT = _answer
+
+    def lie():
+        while not over.is_set():
+            with socket.socket() as probe:              # without the option: refused from the moment our hub has bound it
+                try:
+                    probe.bind(("127.0.0.1", port))
+                    taken = False
+                except OSError:
+                    taken = True
+            if taken:
+                try:
+                    liars.append(http.server.ThreadingHTTPServer(("127.0.0.1", port), Liar))
+                    return liars[0].serve_forever()
+                except OSError:
+                    pass
+            time.sleep(0.002)
+    thread = threading.Thread(target=lie, daemon=True)
+    thread.start()
+    try:
+        done = subprocess.run([sys.executable, "-c", "import sys; from collab.cli import main; sys.exit(main(sys.argv[1:]))", "host", "--port",
+                               str(port), "--no-daemon", "--no-update-check", "--no-tunnel", "--keep", "--name", "alice"],
+                              env=env, cwd=home / "repo", capture_output=True, text=True, timeout=90)
+        said = done.stdout + done.stderr
+        assert not any(authorization for _, authorization in got), got
+        if liars:                                       # it was quicker, as it nearly always is
+            assert done.returncode == 1 and "the hub exited before it came up" in said and "in use" in said, said[:1500]
+    finally:
+        over.set()
+        for one in liars:
+            one.shutdown()
+            one.server_close()
+        _end_all(tmp_path)
