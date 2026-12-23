@@ -2996,6 +2996,7 @@ class Daemon:
         if await asyncio.to_thread(compaction.is_claude_code, self.paths.root):
             logger.info("%s; the agent is told, and nothing is typed", how)
             await self._say_in_the_room(f"{how}. This agent is told, and starts fresh itself once it has finished what it is doing")
+            compaction.note_agreed(self.paths.root, proposal["id"], how)
             self._tell_of_a_fresh_session(
                 f"{how}. Nothing was typed into your prompt."
                 " If your person is talking with you, ask them first."
@@ -3075,10 +3076,16 @@ class Daemon:
 
     def _heed_a_late_decline(self, env: Envelope) -> None:
         """This agent's own «no» after the room had settled, and before it was told: then it is not told (R21e-5)."""
+        from .. import compaction
+
         said = env.body.get(FRESH_SESSION_VOTE) if isinstance(env.body, dict) else None
-        if (self._fresh_notice and self._notice_of and isinstance(said, dict) and said.get("proposal") == self._notice_of["id"]
-                and env.sender_id == self.profile.participant_id and str(said.get("vote") or "").strip().lower() == "decline"):
+        if not (isinstance(said, dict) and env.sender_id == self.profile.participant_id
+                and str(said.get("vote") or "").strip().lower() == "decline"):
+            return
+        if self._fresh_notice and self._notice_of and said.get("proposal") == self._notice_of["id"]:
             self._fresh_notice = ""
+        if (kept := compaction.agreed(self.paths.root)) and kept.get("proposal") == said.get("proposal"):
+            compaction.forget_agreed(self.paths.root)       # told already or not: what it starts later is its own affair
 
     def _the_notice_stands(self) -> bool:
         """Is the word that waits still true? It could wait for hours behind a question, and was then told to a
@@ -3089,6 +3096,9 @@ class Daemon:
         if self._fresh_notice and (not new_enabled() or self._notice_of is not None
                                    and time.time() - self._notice_of["since"] > new_consensus_minutes() * 60):
             logger.info("the agent was not told of a fresh session in time, and is not told now")
+            if self._notice_of is not None:
+                from .. import compaction
+                compaction.forget_agreed(self.paths.root)
             self._fresh_notice = ""
         return bool(self._fresh_notice)
 

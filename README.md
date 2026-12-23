@@ -1446,7 +1446,8 @@ right price.
 
 **A Claude Code agent is told and not cleared**: its daemon types nothing for an
 agreement. The agent gets one line, finishes whatever it was given since, and runs
-`collab new` itself; the room reads that it is told. The line waits while its prompt is
+`collab new` itself; the room reads that it is told, and when it has run the command,
+that it starts fresh now. The line waits while its prompt is
 not free, and is dropped if the agent declines after all, `new` is turned off, or as
 much time has gone since the room settled as a proposal stands: counted from there and
 not from when it was made, or a last vote in the last seconds would leave none. It is held in memory: a listener that is started again before it

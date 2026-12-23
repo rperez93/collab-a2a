@@ -651,6 +651,31 @@ def test_word_that_waits_is_dropped_when_it_is_true_no_more(claude, monkeypatch,
     assert claude._the_notice_stands() is stands
 
 
+@pytest.mark.parametrize("then", ["it does", "it declines after all", "a day goes by", "it was asked by nobody", "it is refused"])
+def test_the_room_reads_once_that_the_agent_did_start_fresh(claude, profile, monkeypatch, then):
+    """«This agent is told» was the last word the room had of it (review R21f-3)."""
+    from collab import compaction, wake
+    if then != "it was asked by nobody":
+        for env in (_proposal(), _vote("p_bob"), _vote("p_carol", seq=3)):
+            claude._note_fresh_session(env)
+        _settle(claude)
+        assert compaction.agreed(claude.paths.root)["proposal"] == "fs_1"
+    if then == "it declines after all":
+        claude._fresh_notice = ""                           # told already
+        claude._heed_a_late_decline(_vote("p_bob", vote="decline", seq=4))
+    elif then == "a day goes by":
+        real = time.time
+        monkeypatch.setattr(compaction.time, "time", lambda: real() + 25 * 3600)
+    elif then == "it is refused":
+        monkeypatch.setattr(wake, "send_keys", lambda *a, **kw: (wake.TRY_AGAIN, wake.QUESTION_OPEN))
+    sent = []
+    for _ in range(2):
+        _cli(profile, monkeypatch, sent)
+    said = ["starts a fresh session now: the room agreed to start fresh"] if then == "it does" else []
+    assert [env.text for env in sent] == said
+    assert (compaction.agreed(claude.paths.root) is not None) == (then == "it is refused"), "refused, it is still to come"
+
+
 def test_the_word_goes_by_the_wake_until_it_has_arrived_and_by_a_monitor_where_one_follows(claude, monkeypatch):
     """It was left for a monitor alone, and an agent that is reached through its pane was never told."""
     from collab.client.daemon import Daemon
