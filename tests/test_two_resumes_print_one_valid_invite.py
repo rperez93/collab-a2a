@@ -222,10 +222,12 @@ def _crash_after_the_database(monkeypatch, cfg: HubConfig) -> str:
     """Rotate, and die at the `hub.json` write — after the commit."""
     old = cfg.invite
 
-    def dies(self):
+    def dies(*_, **__):
         raise OSError("killed between the database and hub.json")
 
     with monkeypatch.context() as patched:
+        # Whichever writes it: the invite alone, or the whole where that cannot.
+        patched.setattr(session_mod, "update_fields", dies)
         patched.setattr(HubConfig, "save", dies)
         with pytest.raises(OSError):
             rotate_invite(cfg)
