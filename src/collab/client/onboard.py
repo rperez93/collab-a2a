@@ -546,7 +546,9 @@ def _not_over_one_that_hears(base: str, session: str, name: str) -> None:
     except (HubError, ValueError, OSError, KeyError, TypeError, AttributeError):
         return
     raise HubError(f"nothing was joined: you are in {session} already, as {saved.name!r}, and your listener hears it at {saved.url}. There "
-                   "is nothing to join. To go over to another hub that names the same session, run `collab daemon stop` first")
+                   "is nothing to join: leave it at that. Only if you MEAN to go over to another hub that names the same session, and trust "
+                   "it, run `collab daemon stop` first: at an address your session has had before, that hub is then sent your saved token, "
+                   "and your membership is written over and not kept")
 
 
 def _give_way(profile: SessionProfile) -> None:

@@ -168,13 +168,21 @@ def test_a_listener_that_hears_its_session_is_ended_by_no_join(tmp_path):
             done = cal("join", link, "--name", name, "--no-update-check")
             said = " ".join((done.stdout + done.stderr).split())
             assert done.returncode != 0 and f"you are in {first['session_id']} already" in said and "Traceback" not in said, said[-1500:]
-            assert "There is nothing to join" in said and "another name" not in said, said[-1500:]
+            # What the advice at its end costs, too: followed here, it shows the token and keeps nothing (review R31-1).
+            for fact in ("There is nothing to join: leave it at that", "Only if you MEAN to go over", "and trust it, run `collab daemon stop` first",
+                         "at an address your session has had before, that hub is then sent your saved token, and your membership is written over and not kept"):
+                assert fact in said, said[-1500:]
+            assert "another name" not in said, said[-1500:]
             assert cal.record("profile.json") == before and _pid(cal) == held and not [*folder.glob("before-*")]
             os.kill(held, 0)
         asked = seen.read_text()
         assert before["token"] not in asked and "/join" not in asked, "let in there, or the saved token shown"
         assert alice("send", "still there").returncode == 0
         _until(lambda: b"still there" in b"".join(p.read_bytes() for p in folder.glob("inbox*")), 15)
+        # AND IT COSTS WHAT THE REFUSAL SAYS, for whoever goes over all the same. Mended one day, its words go with it.
+        assert cal("daemon", "stop").returncode == 0
+        assert cal("join", link, "--name", "cal", "--no-daemon", "--no-update-check").returncode == 0
+        assert before["token"] in seen.read_text() and cal.record("profile.json")["token"] == "theirs" and not [*folder.glob("before-*")]
     finally:
         if stand_in is not None:
             stand_in.kill()

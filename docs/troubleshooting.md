@@ -118,15 +118,26 @@ beside the new one and says where; if the link was not your session's, join
 again by your session's own link, under the same name, and it is put back.
 
 If `collab join` says that **you are in the session already** and that your
-listener hears it at another address, there is nothing to do: you are connected.
+listener hears it at another address, there is nothing to join: leave it at that.
 The link leads to an address that the session's hub does not have now, and
-nothing was joined, under whatever name. Only to go over to another hub that
-names the same session, run `collab daemon stop` first. By an address that the
-hub does have, you can join a second time under another name; your listener then
-goes over to that membership.
+nothing was joined, under whatever name. Only if you mean to go over to another
+hub that names the same session, **and only if you trust that hub**, run
+`collab daemon stop` first and join again. At an address your session has had
+before, that hub is then sent your saved token, and your membership is written
+over and not kept; at an address it never had, no token is sent and the
+membership is kept beside the new one. By an address that the hub does have, you
+can join a second time under another name; your listener then goes over to that
+membership.
 
-If `collab status` stays at «reconnecting», the listener's log says why:
+If `collab status` stays at «reconnecting», the listener's log says more:
 `collab logs`.
+
+An address of this machine (`127.0.0.1`, `localhost`, `::1`) is gone to
+directly, whatever proxy the environment names. Where that proxy is the only
+way to the hub, collab worked up to 2.4.3 and does not now; the failure names
+the proxy that was not used. And a front that answers `/health` itself, instead
+of passing the question on to the hub, is refused now; the commands of 2.4.3
+got through one.
 
 One join runs at a time in a repository, until its listener is up; a second one
 waits for it, up to a minute.
