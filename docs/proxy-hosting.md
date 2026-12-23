@@ -66,7 +66,9 @@ on its next tunnel check. Local clients remain able to use their direct hub URL.
 A hub that starts and finds the proxy of an older collab ends it and starts its
 own, if no other live session is behind it. If one is, it stays and `collab host`
 says so: `collab kill` every session you host on this machine, then `collab
-resume` each. The proxy belongs to your user account, like the registry.
+resume` each. One whose record does not prove which process it names is left
+alone too, and `collab host` says which. The proxy belongs to your user account,
+like the registry.
 
 ## Moving a session onto the proxy
 
