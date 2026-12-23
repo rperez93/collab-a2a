@@ -440,6 +440,13 @@ def _keep_beside(base: str, session: str, back: Path | None = None, seq: Any = N
         # history would be in the way of the one put back.
         profile = SessionProfile(session, "an address that is not on record any more", "", "", "", home=str(where.parent.parent))
     if profile is None:
+        # THE SAME PLACE, and the listener is stopped there too: the join gave this member a new token, and it has the
+        # one before. It was refused from then on, the new one found it running and did not come up, and the member heard
+        # nothing. One that is not proved to be ours is left alone, and is no reason to refuse a return.
+        from .daemon import provably_ours
+        saved = _at(where)
+        if saved is not None and provably_ours(saved) is not None:
+            _stopped(saved)
         return ""
     address, stopped = _recorded(profile)[0], _stopped(profile)
     unsent, silent = 0, False
