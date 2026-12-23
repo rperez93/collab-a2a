@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+import time
 from pathlib import Path
 from typing import Any
 
@@ -55,6 +56,27 @@ def _passed_by(base: str) -> str:
     which = next((f"{one.upper()}_PROXY" for one in (scheme, "all") if named.get(one)), "")
     return (f". collab goes to an address of this machine directly: it did not use the proxy that {which} names in the environment"
             if which else "")
+
+
+#: A read the hub refuses only for now (429 with `Retry-After`: answers to this
+#: member are still under way, `server/paced.py`) is asked again so many times,
+#: and only where the wait it names is this short, in seconds. The hub says 2.
+#: Without it four pages read side by side were a failure for a person to repeat
+#: (review R10P-4). A longer wait, or none named, is a limit on how often one may
+#: ask, and nobody is kept waiting for that.
+#: And only while the whole of it, from the first question, is within `ASKING`
+#: seconds: a hub that took 4 s to say «in 5 s» each time held a command for 22
+#: (review R10Q-5).
+ASKED_AGAIN, SHORT_WAIT, ASKING = 2, 5, 8.0
+
+
+def _ask_again_in(method: str, response: Any, tried: int) -> int:
+    """Seconds until a refused READ is worth asking again; 0 for «this is the answer».
+    Never a write: whether to send one twice is its caller's to say."""
+    named = response.headers.get("retry-after", "")
+    if method != "GET" or response.status_code != 429 or tried >= ASKED_AGAIN:
+        return 0
+    return int(named) if re.fullmatch(r"[0-9]", named) and int(named) <= SHORT_WAIT else 0
 
 
 class HubClient:
@@ -172,12 +194,19 @@ class HubClient:
     def _request(self, method: str, path: str, **kw: Any) -> Any:
         import httpx
 
-        try:
-            r = self._client.request(
-                method, f"{self.base_url}{path}", headers=self._headers(kw.pop("headers", None)), follow_redirects=False, **kw
-            )
-        except httpx.HTTPError as exc:
-            raise self._failed(exc, f"cannot reach the hub at {self.base_url}") from exc
+        headers, tried, began = kw.pop("headers", None), 0, time.monotonic()
+        while True:
+            try:
+                r = self._client.request(
+                    method, f"{self.base_url}{path}", headers=self._headers(headers), follow_redirects=False, **kw
+                )
+            except httpx.HTTPError as exc:
+                raise self._failed(exc, f"cannot reach the hub at {self.base_url}") from exc
+            wait = _ask_again_in(method, r, tried)
+            if not wait or time.monotonic() - began + wait > ASKING:
+                break
+            tried += 1
+            time.sleep(wait)
         if r.status_code == 401:
             # The hub says *why* — a stale invite and a revoked token are very
             # different problems, and guessing sends people the wrong way.
@@ -260,13 +289,13 @@ class HubClient:
 
     def _bounded_request(self, method: str, path: str, *, params: dict[str, Any] | None = None,
                          body: dict[str, Any] | None = None, maximum: int, label: str,
-                         authenticated: bool = True) -> Any:
+                         authenticated: bool = True, deadline: float = 0.0, tried: int = 0) -> Any:
         # Inspect bytes as they arrive. A buffered request has already spent
         # the memory before it can reject a flooding or malformed peer.
         import httpx
-        import time
 
-        deadline = time.monotonic() + 15
+        # One deadline for the read AND for asking it again.
+        deadline, wait = deadline or time.monotonic() + 15, 0
         try:
             with self._client.stream(
                 method, f"{self.base_url}{path}", params=params, json=body,
@@ -289,12 +318,19 @@ class HubClient:
                     parsed = json.loads(data)
                 except (ValueError, UnicodeError, RecursionError) as exc:
                     raise HubError(f"hub returned an invalid {label} page ({response.status_code})") from exc
-                if response.status_code >= 300:
+                wait = _ask_again_in(method, response, tried)
+                if time.monotonic() + wait >= deadline:
+                    wait = 0
+                if response.status_code >= 300 and not wait:
                     detail = str(parsed.get('detail', 'request refused'))[:1000] if isinstance(parsed, dict) else 'request refused'
                     raise HubError(f"{label} failed ({response.status_code}): {detail}")
-                return parsed
+                if not wait:
+                    return parsed
         except httpx.HTTPError as exc:
             raise self._failed(exc, f"cannot read {label} from the hub") from exc
+        time.sleep(wait)                    # with the connection given back
+        return self._bounded_request(method, path, params=params, body=body, maximum=maximum, label=label,
+                                     authenticated=authenticated, deadline=deadline, tried=tried + 1)
 
     def publish_skill(self, publication: dict[str, Any]) -> dict[str, Any]:
         from ..skill_sharing import validate_publication
