@@ -109,6 +109,13 @@ def test_an_acknowledgement_loop_is_four_short_replies_and_not_two():
     ("deadbeef is a word and 1234567 a number", set()),      # letters only; digits only
     ("no, read_turn is wrong and so is my_var", set()),      # a name in code is not evidence
     ("see src/collab/cli.py:120 and tests/test_hub.py:7", {"src/collab/cli.py:120", "tests/test_hub.py:7"}),
+    # A path as agents paste it, absolute more often than not; a test's result; output between fences.
+    ("see /home/x/src/collab/wake.py", {"/home/x/src/collab/wake.py"}),
+    ("it is in `/tmp/out/log.txt`, and ~/notes/plan.md.", {"/tmp/out/log.txt", "~/notes/plan.md"}),
+    ("./src/a/b.py and src/a/c.py", {"./src/a/b.py", "src/a/c.py"}),
+    ("12 passed, 1 failed", {"12 passed", "1 failed"}),
+    ("```\nTypeError: x\n```", {"```\ntypeerror: x\n```"}),
+    ("and/or, either/or, 24/7: no path", set()),
     ("no pointer here at all", set()),
     ("", set()),
 ])

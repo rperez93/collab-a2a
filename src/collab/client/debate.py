@@ -96,7 +96,7 @@ POINTERS = (
 #: came to, output pasted between fences. Each with what a text must hold to be searched for it at all: tried
 #: on every text they made a scan of a flooded thread half as dear again.
 MORE_POINTERS = (
-    ("/", re.compile(r"(?<![\w/.-])(?:[\w.-]{1,60}/){1,12}[\w.-]{1,60}\.[A-Za-z]{1,5}(?!:\d|\w)")),
+    ("/", re.compile(r"(?<![\w/.~-])(?:~?/)?(?:[\w.-]{1,60}/){1,12}[\w.-]{1,60}\.[A-Za-z]{1,5}(?!:\d|\w)")),
     ("ed", re.compile(r"\b\d{1,7} (?:passed|failed)\b")),
     ("```", re.compile(r"```[^`]{8,400}```")),
 )

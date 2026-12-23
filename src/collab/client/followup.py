@@ -50,6 +50,8 @@ STEPS = (NOTHING, ASK, OFFER, HANDOFF, SETTLE, HUMAN)
 #: In `taken`: when somebody else's question was first SEEN on the hub's issue,
 #: for a hub that does not say when it was asked.
 SEEN = "seen"
+#: Not a step either: the dispute that `SETTLE` asked for was seen open at the hub.
+PUT = "put"
 
 #: Of a choice that the hub refuses because nobody switched that on, AS THE HUB KNOWS IT (`assigning_off`): when it
 #: was refused first, and when it was refused for the last time and is not made again. Neither is a step.
@@ -84,6 +86,8 @@ WHY = {
     "no_answer": "the last step changed nothing",
     "circular": "it goes back and forth with nothing new, and somebody has to decide",
     "undecided": "it was put to somebody to decide, and is not decided",
+    "decided_before": "it was decided once and goes round again, and no daemon opens a decided one",
+    "not_put": "it could not be put to anybody to decide",
     "nobody_neutral": "nobody outside the debate is here to decide it",
     "unheld": "nobody holds it",
     "holder_removed": "its holder was removed from the session",
@@ -350,5 +354,5 @@ def _whom(finding: Finding, people: Mapping[str, Person]) -> str:
     return "" if one.removed or one.present is False else to
 
 
-__all__ = ["ASK", "HANDOFF", "HUMAN", "LADDER", "NOTHING", "NOT_TAKEN", "OFFER", "SETTLE", "Person", "REFUSED",
+__all__ = ["ASK", "HANDOFF", "HUMAN", "LADDER", "NOTHING", "NOT_TAKEN", "OFFER", "PUT", "SETTLE", "Person", "REFUSED",
            "REFUSED_FOR", "SEEN", "SENTENCES", "STEPS", "Step", "WAIT", "WHY", "issue_of", "ladder", "next_step"]

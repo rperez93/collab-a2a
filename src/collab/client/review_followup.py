@@ -36,7 +36,7 @@ from typing import Any, Callable, Mapping
 
 from .. import diagnostics
 from . import followup
-from .followup import ASK, HANDOFF, HUMAN, NOT_TAKEN, NOTHING, OFFER, SEEN, SETTLE, WHY, Person, Step, issue_of, next_step
+from .followup import ASK, HANDOFF, HUMAN, NOT_TAKEN, NOTHING, OFFER, PUT, SEEN, SETTLE, WHY, Person, Step, issue_of, next_step
 from .followup_taken import Taken
 from .review_loop import Finding
 from .review_sender import GOAL_MOVED, ReviewSender, adopted
@@ -58,7 +58,7 @@ CHOICE_TTL = 120
 QUESTION = "This thread has gone back and forth with nothing new. Whose view stands?"
 OPTION = "as {name} has it"
 
-#: Seconds in which a dispute just sent may not be on the hub's list yet.
+#: Seconds in which a dispute the hub has recorded may not have been on a list read before.
 SETTLING = 120.0
 
 #: The newest messages searched for the two names.
@@ -109,6 +109,9 @@ class FollowUps:
         #: Why each went to a person, and who could take it: for `with_a_person`.
         self._why: dict[tuple, tuple[str, tuple[str, ...]]] = {}
         self._disputes: tuple[int, dict[str, str] | None] = (-1, None)
+        #: Finding → the operation that put it to somebody, "" where there was nothing left to put. NOT KEPT over a
+        #: restart: one that was never seen open is then taken for not put, and a person hears of it.
+        self._put: dict[tuple, str] = {}
 
     def take(self, found: Any, *, people: Mapping[str, Person], looked: frozenset[str]) -> None:
         """A pass that saw everything. `looked`: the threads it read, by subject."""
@@ -205,14 +208,8 @@ class FollowUps:
         if (row is not None and row.get("state") == "asked" and row.get("asked_at") is None
                 and ASK not in taken and SEEN not in taken and self.taken.take(finding, SEEN, now)):
             taken = self.taken.of(finding)
-        if SETTLE in taken and HUMAN not in taken and (open_ones := self._open_disputes()) is not None:
-            decides = open_ones.get(finding.subject)
-            if decides is None:
-                # DECIDED, or over: nothing more. In the first minute it may only be on its way there.
-                return Step(NOTHING, "done" if now - taken[SETTLE] > SETTLING else "waiting")
-            if not decides or decides in finding.about.parties:
-                why = WHY["nobody_neutral"]
-                return Step(HUMAN, "nobody_neutral", text=followup._say(HUMAN, finding, reason=why[0].upper() + why[1:]))
+        if SETTLE in taken and HUMAN not in taken and (due := self._once_put(finding, taken, now)) is not None:
+            return due
         known = dict(me=self.sender.me, people=self._people, policy=policy, taken=taken, now=now)
         step = next_step(finding, row, choice=None, **known)
         if step.why == "choice_needed" and (candidates := asked()) is not None:
@@ -230,7 +227,12 @@ class FollowUps:
                 if outcome.get("code") in GOAL_MOVED and finding.subject_kind == "goal":
                     return [finding.subject]
         elif step.do == SETTLE:
-            self._settle(finding)
+            put = self._settle(finding)
+            if put is None:
+                self.taken.back(finding, SETTLE)        # the outbox took nothing: the next pass tries again
+            else:
+                standing = {_key(f) for f in self._standing()}
+                self._put = {**{k: v for k, v in self._put.items() if k in standing}, _key(finding): put}
         elif step.do == HANDOFF:
             return self._give(finding, step)
         elif step.do == OFFER:
@@ -247,8 +249,43 @@ class FollowUps:
                               dur_ms=int(max(waited, 0.0) * 1000))
         return []
 
-    def _settle(self, finding: Finding) -> None:
-        """Put the debate to somebody to decide. The thread's label and the two names are read from this machine's
+    def _once_put(self, finding: Finding, taken: Mapping[str, float], now: float) -> Step | None:
+        """What is due on a debate that was put to somebody to decide; None: what the ladder says, a wait and a person.
+
+        IT ENDS IN SILENCE ONLY WHERE SOMEBODY DECIDED. «Not on the hub's list» was taken for that, and a dispute that
+        was never opened – refused, not sent, its message gone from here – told nobody, a person included."""
+        open_ones = self._open_disputes()
+        if open_ones is None:
+            return None                                 # the hub does not say now
+        decides = open_ones.get(finding.subject)
+        if decides is not None:
+            if PUT not in taken:
+                self.taken.take(finding, PUT, now)
+            return self._person(finding, "nobody_neutral") if not decides or decides in finding.about.parties else None
+        if PUT in taken:
+            return Step(NOTHING, "done")                # it was open, and is decided or over
+        from .operations import Outbox
+        from .review_sender import _known
+        op = self._put.get(_key(finding))
+        known = _known(Outbox(self.profile.dir), op) if op else {"state": "unknown"}
+        if known["state"] == "refused":
+            return self._person(finding, "decided_before" if known.get("code") == "thread_decided" else "not_put")
+        if known["state"] == "recorded" and now - taken[SETTLE] > SETTLING:
+            return Step(NOTHING, "done")                # opened, and decided between two looks
+        if known["state"] == "expired":
+            self.taken.back(finding, SETTLE)            # the hub was away for as long as it was good: asked again
+            return Step(NOTHING, "waiting")
+        if known["state"] in ("queued", "recorded"):
+            return Step(NOTHING, "waiting")
+        return self._person(finding, "not_put")
+
+    @staticmethod
+    def _person(finding: Finding, why: str) -> Step:
+        return Step(HUMAN, why, text=followup._say(HUMAN, finding, reason=WHY[why][0].upper() + WHY[why][1:]))
+
+    def _settle(self, finding: Finding) -> str | None:
+        """Put the debate to somebody to decide: the operation's id; "" where there is nothing to put any more, None
+        where the outbox took nothing and it is to be tried again. The thread's label and the two names are read from this machine's
         own inbox, at the message the finding was read from: a finding carries neither."""
         from ..names import label
         from ..protocol import KIND_CHAT
@@ -263,12 +300,13 @@ class FollowUps:
         last = next((e for e in reversed(said) if int(e.seq) == finding.about.seq and e.thread), None)
         if last is None or thread_subject(thread_label(last.room, last.thread)) != finding.subject:
             logger.info("the debate in %s is not in this inbox any more; it is not put to anybody", finding.subject)
-            return
+            return ""
         called = {e.sender_id: e.sender for e in said if e.sender_id in finding.about.parties}
-        _, outcome = self.sender.submit("dispute.open", {
+        op_id, outcome = self.sender.submit("dispute.open", {
             "thread": last.thread, "seq": finding.about.seq, "question": QUESTION, "evidence": [],
             "options": [OPTION.format(name=label(called.get(one) or one))[:200] for one in finding.about.parties]})
         logger.info("the debate in %s is put to somebody to decide (%s)", finding.subject, outcome.get("code") or outcome.get("state"))
+        return op_id or None
 
     def _open_disputes(self) -> dict[str, str] | None:
         """Thread → who decides it now, "" for nobody, of those that are open; None with no answer. Once a pass."""

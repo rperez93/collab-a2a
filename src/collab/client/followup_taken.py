@@ -26,7 +26,7 @@ import os
 from pathlib import Path
 from typing import Any, Iterable, Mapping
 
-from .followup import HANDOFF, NOT_TAKEN, REFUSED, REFUSED_FOR, SEEN, STEPS, WAIT
+from .followup import HANDOFF, NOT_TAKEN, PUT, REFUSED, REFUSED_FOR, SEEN, STEPS, WAIT
 from .review_loop import MAX_FINDINGS, Finding
 
 FILE = "followups.json"
@@ -38,7 +38,7 @@ MAX_ROWS = 4 * MAX_FINDINGS
 MAX_BYTES = 1024 * 1024
 
 #: What a row may hold a time for.
-MARKS = (*STEPS, SEEN, REFUSED, NOT_TAKEN)
+MARKS = (*STEPS, SEEN, REFUSED, NOT_TAKEN, PUT)
 
 
 def _key(kind: str, subject_kind: str, subject: str, condition: str) -> str:
@@ -74,6 +74,10 @@ class Taken:
         if step not in MARKS:
             raise ValueError(f"not a step: {step!r}")
         return self._keep(finding, {**self.of(finding), step: now})
+
+    def back(self, finding: Finding, step: str) -> None:
+        """Forget a step that PROVABLY did nothing: the next pass takes it."""
+        self._keep(finding, {s: at for s, at in self.of(finding).items() if s != step})
 
     def refused(self, finding: Finding) -> bool:
         """The hub took no choice from this machine. True: the choice is taken back, and the next pass makes it again.

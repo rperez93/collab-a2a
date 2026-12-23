@@ -33,7 +33,8 @@ they are done. This one does not go stale: the work is open until something is d
 AND A DEBATE THAT WENT ROUND, put to somebody to decide (R3.5). A dispute was on a dashboard and nowhere
 else: the two went on answering each other, and the one to decide it was never told. Each of the two is told
 once that it waits for a decision, and once that there is one; whoever decides, once that it is theirs, also
-when it became theirs later because the first one left. Nobody who only reads the thread is told. Where two
+when it became theirs later because the first one left. Nobody who only reads the thread is told. ONE DECIDED
+WITHIN THE MINUTE between two looks tells the two nothing: they read it in the thread. Where two
 only thank each other there is nothing to decide, and they are told that no answer is needed.
 """
 from __future__ import annotations
@@ -199,6 +200,14 @@ def _follow_disputes(profile: Any) -> None:
             kind = DECIDES if one.get("yours") is True else HOLD if party else ""
             if kind:
                 data["rows"].setdefault(f"{kind}:{dispute}:{row['evidence']}", {**row, "kind": kind})
+        # A LINE WHOSE TIME IS OVER IS NOT SHOWN LATE: a dispute that expires says so in no operation, and an agent back
+        # after two days read «yours to decide» of one that was gone. Taken away and not marked: it may be theirs again.
+        listed = listed if isinstance(listed, list) else None
+        theirs = {one["id"]: one.get("yours") is True for one in listed or () if isinstance(one, dict) and isinstance(one.get("id"), str)}
+        for key in [k for k, r in data["rows"].items() if listed is not None and r.get("kind") in (HOLD, DECIDES)
+                    and not r.get("shown") and r.get("subject") in known
+                    and (r["subject"] not in theirs or r["kind"] == DECIDES and not theirs[r["subject"]])]:
+            del data["rows"][key]
         still = {one.get("id") for one in listed if isinstance(one, dict)} if isinstance(listed, list) else set(known)
         for row in data["rows"].values():
             # NOT LISTED TO US may be «not ours to see»: a third stays ready to be the one who decides, until it ends.

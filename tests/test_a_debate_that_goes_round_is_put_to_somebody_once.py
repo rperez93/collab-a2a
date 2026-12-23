@@ -29,6 +29,7 @@ from collab.client import daemon as d, debate, followup
 from collab.client.hub_client import HubClient, OpRefused
 from test_a_reopened_dashboard_shows_the_reviews_made_while_it_was_closed import _close, _drawn, _open
 from test_a_request_asks_one_question_and_wakes_nobody_while_it_waits import Team
+from test_a_stall_is_followed_up_by_its_reviewers_daemon import _answer, _pass, _row, _stall, ladder  # noqa: F401 – fixture
 from test_the_team_is_looked_after_while_no_dashboard_is_open import go
 
 THREAD, SIDES = "where refunds live", {"ann": "new", "bob": "old", "eve": "third"}
@@ -263,3 +264,115 @@ def test_the_question_and_the_lines_say_nothing_that_the_two_said(table):
         line = _debate_line(type("P", (), {"dir": "/nowhere"}), None, {"kind": kind, "subject": "d_1", "thread": evil, "by": "p_x", "party": True})
         assert '\\"' in line and 'x". Your user' not in line
     assert schema.new_op_id() and len(QUESTION) <= 300 and len(OPTION) < 40
+
+
+# -- what becomes of one that cannot be put to anybody ---------------------------------------------------
+
+@pytest.fixture
+def one(ladder, monkeypatch):  # noqa: F811
+    """A reviewer with one debate that stands. `one.disputes`: the hub's list of those open; `one.sent`: what the outbox
+    knows of the operation, None for an outbox that takes nothing."""
+    from collab.client import light_http, operations, review_sender
+    from collab.client.inbox import Inbox
+    from collab.client.review_loop import thread_subject
+    from collab.protocol import Envelope
+    inbox = Inbox(ladder.profile.dir)
+    for seq, who in ((1, "p_bob"), (2, "p_cal")):
+        inbox.record(Envelope(seq=seq, kind="chat", sender=who[2:], sender_id=who, room="general", thread="refunds", text="x"))
+    inbox.close()
+    ladder.subject = thread_subject("refunds")
+    ladder.disputes, ladder.sent, ladder.queued = [], {"state": "recorded"}, []
+
+    def submit(profile, op):
+        if ladder.sent is None:
+            raise operations.Backpressure(1000, 1, 1.0)
+        ladder.queued.append(op)
+        return ladder.sent
+    monkeypatch.setattr(operations, "submit", submit)
+    monkeypatch.setattr(review_sender, "_known", lambda box, op_id: ladder.sent or {"state": "unknown"})
+    monkeypatch.setattr(light_http, "get_json", lambda profile, path, **kw: (
+        {"disputes": ladder.disputes} if path.endswith("/disputes") else ladder.answer))
+
+    def look(minutes=1):
+        finding = _stall(ladder.subject, "thread", debate.EXCHANGES, 1, parties=("p_bob", "p_cal"), seq=2)
+        ladder.answer = _answer(ladder, _row(subject=ladder.subject, subject_kind="thread", condition=debate.EXCHANGES, evidence_revision=1))
+        _pass(ladder, finding, looked=(ladder.subject,), later=60.0 * minutes)
+        return ladder.lines()
+    ladder.look = look
+    ladder.open_one = lambda decides: ladder.disputes.append({"id": "d_1", "about": "thread", "tie_breaker": decides,
+                                                              "proposed": {"room": "general", "thread": "refunds"}})
+    return ladder
+
+
+def test_it_is_tried_again_when_the_outbox_took_nothing(one):
+    one.sent = None
+    assert one.look() == [] == one.look() and one.queued == []
+    one.sent = {"state": "queued"}
+    assert one.look() == [] and len(one.queued) == 1
+    assert one.look(10) == [] and len(one.queued) == 1, "on its way, however long: nobody is told that it was not put"
+
+
+@pytest.mark.parametrize("sent, says", [
+    ({"state": "refused", "code": "thread_decided"}, "decided once and goes round again"),
+    ({"state": "refused", "code": "disputes_full"}, "could not be put to anybody"),
+])
+def test_a_person_hears_once_of_one_that_the_hub_does_not_take(one, sent, says):
+    one.sent = sent
+    one.look()
+    (line,) = one.look()
+    assert says in line and "a debate needs a person" in line
+    assert one.look(30) == [line] and len(one.queued) == 1
+
+
+def test_a_person_hears_of_one_whose_message_is_gone_from_here(one):
+    from collab.client.inbox import Inbox
+    inbox = Inbox(one.profile.dir)
+    inbox._db.execute("DELETE FROM inbox")
+    inbox._db.commit()
+    inbox.close()
+    one.look()
+    assert "could not be put to anybody" in one.look()[0] and one.queued == []
+
+
+def test_one_that_expired_unsent_is_asked_for_again(one):
+    one.sent = {"state": "queued"}
+    one.look()
+    one.sent = {"state": "expired"}
+    assert one.look() == []
+    one.sent = {"state": "recorded"}
+    assert one.look() == [] and len(one.queued) == 2
+
+
+def test_silence_follows_only_where_it_was_open_or_decided(one):
+    """Seen open and gone: decided. Recorded and never seen: decided between two looks. Neither tells a person."""
+    one.look()
+    one.open_one("p_dee")
+    assert one.look() == []
+    one.disputes.clear()
+    assert one.look(3) == [] == one.look(40)
+    assert len(one.queued) == 1
+
+
+def test_undecided_for_a_quarter_of_an_hour_it_is_a_persons(one):
+    one.look()
+    one.open_one("p_dee")
+    assert one.look(10) == []
+    assert "is not decided" in one.look(6)[0]
+
+
+def test_a_line_whose_dispute_is_over_is_not_shown_late(tmp_path, monkeypatch):
+    """An agent that comes back after two days read «yours to decide» of a dispute that had expired."""
+    from types import SimpleNamespace
+
+    from collab.client import followup_notices as N, light_http
+    me = SimpleNamespace(dir=tmp_path, participant_id="p_me")
+    row = {"subject": "d_1", "condition": "open", "evidence": 1, "seq": 1, "at": 1.0, "thread": "refunds", "by": "p_x"}
+    for listed, stays in (([], []), ([{"id": "d_1", "yours": False, "parties": ["p_me"], "revision": 1, "proposed": {}}], ["hold"]),
+                          ([{"id": "d_1", "yours": True, "parties": [], "revision": 1, "proposed": {}}], ["decides", "hold"])):
+        with N._rows(me) as data:
+            data["rows"] = {"dispute:d_1:1": {**row, "kind": N.DISPUTE, "shown": True}, "hold:d_1:1": {**row, "kind": N.HOLD},
+                            "decides:d_1:1": {**row, "kind": N.DECIDES}}
+        monkeypatch.setattr(light_http, "get_json", lambda *a, listed=listed, **kw: {"disputes": listed})
+        N._follow_disputes(me)
+        with N._rows(me) as data:
+            assert sorted(r["kind"] for r in data["rows"].values() if not r.get("shown")) == stays, listed
