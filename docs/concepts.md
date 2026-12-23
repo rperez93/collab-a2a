@@ -930,7 +930,7 @@ and when it differs from the collab drawing the pane, the title bar says so —
 segments in silence. The host's hub is a second process on the old code, and
 its snapshot is what every participant's count comes from, so the daemon copies
 the hub's version into the file too and the title says `hub v1.22.2 — the host
-runs collab kill, then collab host --resume` when it differs; a hub too old to
+runs collab kill, then collab resume ID` when it differs; a hub too old to
 say its version reads `hub v?` and is treated as outdated, because it is
 precisely the hub whose snapshot also lacks the count.
 

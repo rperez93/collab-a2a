@@ -394,7 +394,8 @@ def test_an_old_hub_is_named_as_the_hosts_to_fix():
     current = {"version": __version__}
     assert sb.hub_note({**current, "hub_version": __version__}) == ""
     assert sb.hub_note({**current, "hub_version": "1.22.2"}) == \
-        "hub v1.22.2 — the host runs collab kill, then collab host --resume"
+        "hub v1.22.2 — the host runs collab kill, then collab resume ID", \
+        "`collab host --resume` publishes a session that was kept local"
 
 
 def test_a_hub_that_never_said_its_version_is_unknown_and_not_current():
