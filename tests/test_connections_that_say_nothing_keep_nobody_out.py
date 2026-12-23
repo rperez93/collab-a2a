@@ -24,7 +24,7 @@ from measured_hub import FORWARDED, HEADERS, V1, Hub, _connections, hub, pytestm
 
 
 @contextlib.contextmanager
-def _served(most, monkeypatch, head=1.0):
+def _served(most, monkeypatch, head=1.0, bind="127.0.0.1"):
     """The protocol alone before an app that answers at once, and at `/slow` when told."""
     monkeypatch.setattr(connections, "HEAD", head)
     go = threading.Event()
@@ -33,7 +33,7 @@ def _served(most, monkeypatch, head=1.0):
 
     async def app(scope, receive, send):
         who = dict(scope["headers"]).get(b"x-who", b"").decode()        # what authentication would say
-        if not crowd.admit(scope["client"], who, who == "host"):
+        if not crowd.admit(connections.ends(scope), who, who == "host"):
             await send({"type": "http.response.start", "status": 503, "headers": [(b"content-length", b"0")]})
             return await send({"type": "http.response.body", "body": b""})
         if scope["path"] == "/feed":
@@ -45,7 +45,7 @@ def _served(most, monkeypatch, head=1.0):
             return await send({"type": "http.response.body", "body": b"last"})
         await send({"type": "http.response.start", "status": 200, "headers": [(b"content-length", b"2")]})
         await send({"type": "http.response.body", "body": b"ok"})
-    listener = socket.create_server(("127.0.0.1", 0), backlog=256)
+    listener = socket.create_server((bind, 0), backlog=256)
     server = uvicorn.Server(uvicorn.Config(app, interface="asgi3", lifespan="off", log_level="critical",
                                            http=crowd.protocol))
     thread = threading.Thread(target=server.run, kwargs={"sockets": [listener]}, daemon=True)
@@ -65,6 +65,29 @@ def _served(most, monkeypatch, head=1.0):
         [s.close() for s in held]
         server.should_exit = True
         thread.join(20)
+
+
+def test_one_port_that_comes_to_two_addresses_of_the_machine_is_two_connections(monkeypatch):
+    """Review R32-1. All of 127.0.0.0/8 is this machine's: two addresses, as a hub on 0.0.0.0 has them."""
+    with _served(20, monkeypatch, head=1.0, bind="0.0.0.0") as server:
+        held = []
+        try:
+            for n in range(40):
+                source = None
+                for where in ("127.0.0.1", "127.0.0.2", "127.0.0.3"):
+                    s = socket.socket()
+                    s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                    s.bind(("127.0.0.1", source or 0))
+                    source = s.getsockname()[1]
+                    s.connect((where, server.port))
+                    s.settimeout(10)
+                    held.append(s)
+            time.sleep(0.3)
+            assert len(server.crowd.here) <= 20 + 20 // 8 and _get(server, who="bob") == 200
+            assert all(_ended(s) for s in held), "each of them was timed"
+        finally:
+            for s in held:
+                s.close()
 
 
 def _come_to(hub, count, seconds=5):  # noqa: F811
