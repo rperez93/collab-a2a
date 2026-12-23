@@ -353,6 +353,45 @@ seven days.
 would post it; it never posts anything, because a file built out of your own
 machine's records is one you should read before publishing.
 
+- **Answers nobody reads.** A member that asks for large answers and never reads
+  them could fill the hub's memory. An answer over 64 KiB is sent as it is
+  taken, and its connection is ended when the peer takes nothing for 20 seconds,
+  or when the whole takes longer than a minute plus its size at 32 KiB a second:
+  an 11.8 MB page has about seven minutes. Any other answer, an event of a feed
+  or a part of a file, is waited for as long as its peer takes any of it, and
+  no longer than 20 seconds when it takes nothing. One participant has at most 32 MiB
+  under way and four reads worked on at a time; all together have 128 MiB, beyond
+  which a participant with nothing under way is still given one answer. A read
+  past these is answered `429` with `Retry-After`, and `collab` asks again from
+  2.4.5 on; a
+  write is never refused for them (`server/paced.py`).
+- **Connections that say nothing.** Each is a file descriptor, and a hub without
+  one left answers nobody. A connection has 20 seconds for the head of each
+  request. A stranger's `/join` has 10 for the rest of it; any other request with
+  no participant's token is answered `401` at once, before the rest is read, and
+  if its sender goes on sending all the same, its connection ends 40 seconds on
+  and is among the first to make room.
+  The hub keeps 1,000 open, fewer where the system allows it few descriptors.
+  When more come, one makes room: the one that has waited longest without a
+  request, else the oldest whose request is nobody's. An open event feed is a
+  participant's request being answered, however long it has nothing to say: no
+  number of strangers ends a member's feed. One participant has 64 requests open,
+  feeds included; beyond them its oldest is ended,
+  which is the feed of its own listener where 65 of its commands are under way at
+  the same moment: the listener comes back by itself, and a command that was cut
+  off says so. Sixteen participants can fill
+  the thousand, and one holder of a reusable invite can be sixteen: then whoever
+  has most open loses its oldest to one who has fewer, and the host is always let
+  in, so that it can remove them. Only somebody with as many open as anybody is
+  answered `503`. A flood of new connections
+  every second can still delay others while it lasts (`server/connections.py`).
+  The TLS entrance for the local network keeps 256 connections of its own and
+  closes what comes beyond them: a stranger on that network who keeps it full
+  leaves its members the public route.
+- **What a hub tells a stranger.** Without a token `/health` says that the hub is
+  there and which session it serves, which every client asks before its token goes
+  out. Who is connected and the public address are for participants.
+
 ## What collab does not protect against
 
 Be clear-eyed about the limits.
@@ -389,7 +428,8 @@ Be clear-eyed about the limits.
   The join limiter's own table no longer grows with every stranger who knocks
   once, so an unauthenticated scan of a tunnelled `/join` costs the hub
   nothing for the rest of its life.
-  An admitted participant who is determined to be disruptive can still consume
+  What one participant can hold of the hub's memory and connections is bounded
+  since 2.4.5 (above). One who is determined to be disruptive can still consume
   resources; the defence is to remove them with `collab kick`.
 - **The local user.**
   collab runs commands you configure and reads files you own.
