@@ -21,7 +21,7 @@ from . import __version__, diagnostics, logcap, owner as ownership, peers
 from .client.daemon_files import DaemonPaths, capture_logging_into, setup_logging
 from .config import follow_agent_enabled
 from .server.app import create_app
-from .server.session import STARTING, HubConfig, hub_listens, update_fields
+from .server.session import STARTING, HubConfig, hub_listens, record_lock, update_fields
 from .server.store import Store
 from .config import repo_for_home
 from .server.tunnel import TunnelSupervisor
@@ -136,11 +136,11 @@ def claim_port(cfg: HubConfig):
     return by_number(sock)
 
 
-def say_it_listens(folder: Path) -> None:
+def say_it_listens(cfg: HubConfig) -> None:
     """This process, in the record, as the hub that listens (`session.hub_listens`)."""
     from .client import exclusive
     mine = exclusive.stamp_for().encode()
-    update_fields(folder, pid=os.getpid(), pid_stamp=mine, ready_stamp=mine)
+    update_fields(cfg.dir, pid=os.getpid(), pid_stamp=mine, ready_stamp=mine, port=cfg.port, bind=cfg.bind)
 
 
 class RegistryHeartbeat:
@@ -171,7 +171,7 @@ class RegistryHeartbeat:
         # AND THAT IT LISTENS, which it does whenever this runs (`_Server`): a whole save
         # by another process may have put an older word back.
         if self.cfg.pid == os.getpid() and not hub_listens(latest):
-            say_it_listens(self.cfg.dir)
+            say_it_listens(self.cfg)
         try:
             peers.announce(
                 session_id=latest.session_id, name=latest.host_name, role="host",
@@ -254,14 +254,14 @@ class RegistryHeartbeat:
 class _Server(uvicorn.Server):
     """uvicorn's, and the word to `collab host` that it listens (`HubConfig.ready_stamp`)."""
 
-    def __init__(self, folder: Path, registry: RegistryHeartbeat, config: uvicorn.Config) -> None:
+    def __init__(self, record: HubConfig, registry: RegistryHeartbeat, config: uvicorn.Config) -> None:
         super().__init__(config)
-        self.folder, self.registry = folder, registry
+        self.record, self.registry = record, registry
 
     async def startup(self, sockets=None) -> None:
         await super().startup(sockets=sockets)
         if self.started:
-            say_it_listens(self.folder)
+            say_it_listens(self.record)
             # NOW, and not before: the registry names a hub that listens.
             self.registry.start()
 
@@ -410,7 +410,12 @@ def main() -> int:
         if cfg.tunnel_error:
             logger.warning("tunnel did not start: %s", cfg.tunnel_error)
     # Written before serving so `collab host` can print the real URL.
-    cfg.save()
+    # THE LINK AS IT IS NOW: this object was loaded before the tunnel came up, and a link rotated
+    # meanwhile was taken back, `collab url` then printed the retired one (review R27d-2).
+    with record_lock(cfg.dir):
+        if (now := HubConfig.load(cfg.session_id, cfg.home)) is not None:
+            cfg.invite = now.invite
+        cfg.save()
 
     def on_url(url: str, address_changed: bool) -> None:
         remember_url(cfg, supervisor, url, address_changed)
@@ -433,7 +438,7 @@ def main() -> int:
         # own stderr handlers, which write the log file directly and around
         # the write-time cap. Without one they propagate to the root logger,
         # which is behind the queue and the capped handler.
-        server = _Server(cfg.dir, registry, uvicorn.Config(app, host=cfg.bind, port=cfg.port,
+        server = _Server(cfg, registry, uvicorn.Config(app, host=cfg.bind, port=cfg.port,
                                                log_level="warning", access_log=False,
                                                log_config=None))
         # AS `uvicorn.run` DID AROUND IT, which takes no socket: a Ctrl-C is a stop and
