@@ -159,8 +159,13 @@ def test_no_more_are_handed_over_than_the_policy_allows_though_none_was_held_at_
             report(team, "hal", first[0])
             team.op("ann", "goal.verify", {"goal_id": first[0], "revision": 1, "result": "verified"})
         team.pass_time(daemons, 900, 30)
-        typed = [n for n in names if team.handed("bob", f"do {n}")]
-        assert len(typed) == (1 if lowered else 3), typed
+        def typed():
+            return [n for n in names if team.handed("bob", f"do {n}")]
+        # WAITED FOR, and then more time for one too many: looked at once, the last was still being typed in 3 of 240 runs.
+        want = 1 if lowered else 3
+        team.until(lambda: len(typed()) >= want, "as many as the policy allows")
+        team.pass_time(daemons, 120, 30)
+        assert len(typed()) == want, typed()
 
     team.live_with(life, 300)
 
