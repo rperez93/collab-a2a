@@ -1789,6 +1789,10 @@ def create_app(
             if task is not None:
                 task.cancel()
 
+    # BEHIND authentication, because it counts by participant (review R10P-1),
+    # and in front of every route.
+    from .paced import PacedAnswers
+    app.add_middleware(PacedAnswers)
     app.add_middleware(TokenGate)       # behind the next one, which says who is asking
     # Added last so it runs first: the routes above read request.user.
     app.add_middleware(

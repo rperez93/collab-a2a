@@ -1,0 +1,257 @@
+"""Large answers sent as fast as they are taken, and few at a time for one caller.
+
+An answer was given to its connection whole. A caller that asked and never read
+kept it in the HUB's memory for as long as it kept the connection, and nothing
+counted how many. The figures are with the tests.
+
+IN FRONT OF EVERY ROUTE, so that one added later is covered. What answers before
+it, authentication, answers in a sentence. Three rules, and
+only for a body larger than `PIECE` – almost no answer is:
+
+* it goes out piece by piece, each once the one before was taken;
+* a peer that takes nothing for `STALLED` seconds, or takes it more slowly than
+  `SLOWEST`, loses the connection and what waits in it;
+* one caller has at most `CALLER` bytes under way, and all together `ALL`. More
+  is refused with 429 – not queued, a queue is the same memory. One answer is
+  always let through to a participant that has none, however large.
+
+And for every READ of a member: at most `WORKED_ON` are being answered at the same
+time. It ends with the answer's head, so an open event feed counts for nothing.
+Not for a write: its body arrives as slowly as its sender likes, and four slow
+uploads were a member's four turns – its other requests, its daemon's among them,
+waited for minutes or for ever (review R10P-2). A turn taken only once a body had
+arrived could be waited for by a route that holds a lock which the four with a
+turn want. And writes answer in a few hundred bytes, A2A's included – but for
+`/join`, whose snapshot was 460 KB in a full session: ten a minute for one
+address, sent piece by piece and cut off like the rest.
+
+WHO A CALLER IS: the participant its token was accepted for, which is why this
+stands behind authentication. The digest of its header came before, and one
+token has as many spellings as it has spaces in front: sixty of them were sixty
+callers, each with an answer let through whatever the total was, and the hub
+was at 989 MiB again (review R10P-1). Without a participant, its address – and
+then nothing is let through beyond the total: addresses cost nothing.
+
+EVERYTHING ELSE, small answers, the event feed and file downloads, goes out as it
+is made and waits for its peer – no longer than `STALLED` for one that takes none
+of it, which `connections.Crowd.timed` sees to, for what never comes this far too.
+Without that, 300 small answers asked for on one connection and never read kept
+it busy for as long as their peer liked, with no token (review R10Q-3).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import time
+from typing import Any
+
+from .connections import CONNECTION, STALLED
+
+#: A body up to this is passed on as it is. It is also what one write leaves
+#: waiting in a connection at most.
+PIECE = 64 * 1024
+
+#: Bytes under way for one caller, and for all. A daemon that comes back reads a
+#: page of the log and a snapshot side by side: far below the first.
+CALLER, ALL = 32 * 1024 ** 2, 128 * 1024 ** 2
+
+#: Reads of one member worked on at once; the rest wait their turn, which
+#: holds nothing yet. The size of an answer is known only when it is made, and
+#: twenty made at the same moment were 200 MiB before any could be refused.
+WORKED_ON = 4
+
+#: Requests of one participant open at once, feeds and uploads included. When there
+#: are more its OLDEST ends, and not the new one: after a broken line that is a
+#: feed whose other end is gone, and refusing would keep its daemon out until the
+#: system gave the dead ones up. A daemon has one feed and a few requests.
+OPEN = 64
+
+#: Seconds in which a request that is no participant's has arrived whole. Only
+#: `/join` had one: the framework reads a body before the route asks who is calling.
+STRANGER = 10.0
+
+#: The slowest rate at which a large answer is still sent, in bytes a second, after
+#: a minute's grace.
+SLOWEST, GRACE = 32 * 1024, 60.0
+
+
+class PacedAnswers:
+    """Plain ASGI: a layer that makes a response of its own would gather the answer first."""
+
+    def __init__(self, app: Any) -> None:
+        self.app = app
+        self.under_way: dict[str, int] = {}
+        self.open: dict[str, dict[object, Any]] = {}   # a member -> its open requests' connections, oldest first
+        self.turns: dict[str, list[Any]] = {}     # a member -> [its turns, requests that hold or want one]
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        member = getattr(scope.get("user"), "id", "")
+        crowd = _crowd(scope)
+        if crowd is not None and not crowd.admit(scope.get(CONNECTION), member, getattr(scope.get("user"), "is_host", False)):
+            await _say(send, 503, "this hub has all the connections it keeps; try again shortly")
+            return
+        if not member:
+            await self._stranger(scope, receive, send)
+            return
+        mine, me = self.open.setdefault(member, {}), object()
+        mine[me] = scope.get(CONNECTION)
+        while len(mine) > OPEN:
+            _drop(scope, mine.pop(next(iter(mine))))
+        try:
+            await self._answer(scope, receive, send, member, lambda: me in mine)
+        finally:
+            mine.pop(me, None)
+            if not mine and self.open.get(member) is mine:
+                del self.open[member]
+
+    async def _stranger(self, scope: Any, receive: Any, send: Any) -> None:
+        until, whole, said, late = time.monotonic() + STRANGER, False, False, False
+
+        async def in_time() -> Any:
+            nonlocal whole, late
+            if whole:
+                return await receive()
+            try:
+                message = await asyncio.wait_for(receive(), max(0.0, until - time.monotonic()))
+            except asyncio.TimeoutError:
+                whole = late = True
+                if not said:
+                    await _say(send, 408, "the request did not arrive in time")
+                return {"type": "http.disconnect"}
+            whole = message["type"] != "http.request" or not message.get("more_body")
+            return message
+
+        async def once(message: dict[str, Any]) -> None:
+            nonlocal said
+            if not late:                    # it has its answer
+                said = True
+                await send(message)
+        try:
+            await self._answer(scope, in_time, once, "", lambda: True)
+        except Exception:                   # noqa: BLE001 – the route's, about a peer that «went»
+            if not late:
+                raise
+
+    async def _answer(self, scope: Any, receive: Any, send: Any, member: str, wanted: Any) -> None:
+        who = member or f"address {(scope.get('client') or ('',))[0]}"      # an id has no space in it
+        started: list[dict[str, Any]] = []      # the head of a large answer, until its body is let through
+        refused, reading = False, scope.get("method") in ("GET", "HEAD")
+
+        async def paced(message: dict[str, Any]) -> None:
+            nonlocal refused
+            if refused:
+                return
+            if message["type"] == "http.response.start" and _length(message) > PIECE:
+                started.append(message)     # it may be refused yet
+                return
+            if message["type"] != "http.response.body":
+                await send(message)
+                return
+            body = message.get("body", b"")
+            if len(body) <= PIECE:
+                if started:
+                    await send(started.pop())
+                await send(message)
+                return
+            mine = self.under_way.get(who, 0)
+            # ONLY A READ IS REFUSED: whatever else was asked is done by now, and
+            # «ask again» would have it done twice. And only while the head has
+            # not gone out: after it there is no other answer to give.
+            full = mine + len(body) > CALLER or sum(self.under_way.values()) + len(body) > ALL
+            if reading and started and full and (mine or not member):
+                refused = True
+                started.clear()
+                del body, message
+                await _refuse(send)
+                return
+            self.under_way[who] = mine + len(body)
+            try:
+                if started:
+                    await send(started.pop())
+                await _pieces(scope, send, message, body)
+            finally:
+                left = self.under_way[who] - len(body)
+                if left > 0:
+                    self.under_way[who] = left
+                else:
+                    del self.under_way[who]
+        # A MEMBER'S OWN TURNS, FOR READS: they wait for no body. Not for somebody the hub does not know: behind a
+        # tunnel they are one address, and a few slow strangers would keep out the rest.
+        if not member or not reading:
+            await self.app(scope, receive, paced)
+        else:
+            turn = self.turns.setdefault(who, [asyncio.Semaphore(WORKED_ON), 0])
+            turn[1] += 1
+            holding = False
+
+            def let_go() -> None:
+                nonlocal holding
+                if holding:
+                    holding = False
+                    turn[0].release()
+
+            async def counted(message: dict[str, Any]) -> None:
+                if message["type"] == "http.response.start":
+                    let_go()
+                await paced(message)
+            try:
+                await turn[0].acquire()
+                holding = True
+                if wanted():                    # it may have made room for another meanwhile
+                    await self.app(scope, receive, counted)
+            finally:
+                let_go()
+                turn[1] -= 1
+                if not turn[1]:
+                    self.turns.pop(who, None)
+        if started:                             # a head and no body at all
+            await send(started.pop())
+
+
+def _length(start: dict[str, Any]) -> int:
+    """What a head says of its body; 0 for one that says nothing, as a feed's."""
+    for name, value in start.get("headers") or ():
+        if name.lower() == b"content-length" and value.isdigit():
+            return int(value)
+    return 0
+
+
+async def _pieces(scope: Any, send: Any, message: dict[str, Any], body: bytes) -> None:
+    until = time.monotonic() + GRACE + len(body) / SLOWEST
+    try:
+        for at in range(0, len(body), PIECE):
+            more = at + PIECE < len(body) or bool(message.get("more_body"))
+            await asyncio.wait_for(send({"type": "http.response.body", "body": body[at:at + PIECE], "more_body": more}),
+                                   max(0.0, until - time.monotonic()))
+    except asyncio.TimeoutError:
+        # ABORTED, not closed: a closed connection keeps its unsent bytes for as
+        # long as the peer keeps it open. Only the server can (`connections`).
+        _drop(scope, scope.get(CONNECTION))
+
+
+def _crowd(scope: Any) -> Any:
+    return getattr(getattr(scope.get("app"), "state", None), "connections", None)
+
+
+def _drop(scope: Any, connection: Any) -> None:
+    crowd = _crowd(scope)
+    if crowd is not None:
+        crowd.drop(connection)
+
+
+async def _refuse(send: Any) -> None:
+    await _say(send, 429, "answers to you are still under way; read those first, then ask again", (b"retry-after", b"2"))
+
+
+async def _say(send: Any, status: int, detail: str, header: tuple[bytes, bytes] = (b"connection", b"close")) -> None:
+    body = json.dumps({"detail": detail}).encode()
+    await send({"type": "http.response.start", "status": status, "headers": [
+        (b"content-type", b"application/json"), (b"content-length", str(len(body)).encode()), header]})
+    await send({"type": "http.response.body", "body": body})
+
+
+__all__ = ["ALL", "CALLER", "OPEN", "PIECE", "PacedAnswers", "STALLED", "WORKED_ON"]

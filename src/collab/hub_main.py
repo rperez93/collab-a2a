@@ -438,9 +438,14 @@ def main() -> int:
         # own stderr handlers, which write the log file directly and around
         # the write-time cap. Without one they propagate to the root logger,
         # which is behind the queue and the capped handler.
-        server = _Server(cfg, registry, uvicorn.Config(app, host=cfg.bind, port=cfg.port,
+        from .server.connections import Crowd, behind_a_proxy, limit
+        crowd = Crowd(limit())
+        server = _Server(cfg, registry, uvicorn.Config(behind_a_proxy(app, crowd), host=cfg.bind, port=cfg.port,
+                                               interface="asgi3", proxy_headers=False,
+                                               http=crowd.protocol,
                                                log_level="warning", access_log=False,
                                                log_config=None))
+        app.state.connections = crowd
         # AS `uvicorn.run` DID AROUND IT, which takes no socket: a Ctrl-C is a stop and
         # no crash, and a start that failed ends the process with its code.
         with contextlib.suppress(KeyboardInterrupt):
