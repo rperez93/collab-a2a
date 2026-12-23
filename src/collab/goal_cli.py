@@ -331,6 +331,8 @@ NEXT = {
     "not_handler": "only the agent that handled the request commits its goal – "
                    "`collab intake show ID` says who that is; ask them to run "
                    "`collab goal set --intake ID --to NAME`",
+    "not_its_request": "`collab goal show {goal}` says who set it; ask them for a new revision of the request, or run "
+                       "`collab goal cancel {goal}`",
     "intake_used": "that request already produced a goal – `collab goal show` has it; a "
                    "change to it starts as a new revision of the request",
     "intake_not_ready": "the request is not settled yet – its handler marks it with "

@@ -362,9 +362,15 @@ def committed_goal(db: sqlite3.Connection, intake: dict[str, Any], goal: dict[st
     the committer's own permissions, which `goal.change` and the release rule
     already check."""
     row = db.execute("SELECT * FROM intakes WHERE id=?", (intake["id"],)).fetchone()
-    if row is None:
-        raise Refused(404, "unknown_intake", f"no intake {intake['id']} of yours")
-    if issuer_id not in (row["requester_id"], row["handler_id"]):
+    if row is None or issuer_id not in (row["requester_id"], row["handler_id"]):
+        set_by = db.execute("SELECT record FROM goals WHERE goal_id=?", (goal_id,)).fetchone() if revising else None
+        if set_by is not None and json.loads(set_by["record"]).get("intake"):
+            # THE RULE, to a member who may read the goal and was told «no intake of yours»,
+            # which says nothing of what it can do. ONE ANSWER for a request that is not
+            # there and for one that is somebody else's: it speaks of the goal alone.
+            raise Refused(409, "not_its_request",
+                          "a goal that came from a request is changed through that request, by its handler; "
+                          "you can dispute it or cancel it")
         raise Refused(404, "unknown_intake", f"no intake {intake['id']} of yours")
     if row["revision"] != intake["revision"] or row["state"] != "ready":
         raise Refused(409, "intake_not_ready",

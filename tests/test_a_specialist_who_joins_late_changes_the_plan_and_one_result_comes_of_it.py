@@ -99,7 +99,7 @@ def test_a_late_guests_skills_are_seen_its_revision_stands_and_the_goal_is_done_
 
         # HAL'S GOAL IS NOT ITS TO CHANGE, whatever it has found.
         asked = team.rows("SELECT intake_id FROM intake_goals")[0][0]
-        with pytest.raises(OpRefused, match="unknown_intake"):
+        with pytest.raises(OpRefused, match="not_its_request"):
             team.op("friday", "goal.revise", {"goal_id": first, "objective": NEW, "acceptance": ["c"]},
                     intake={"id": asked, "revision": 1}, expected_revision=1)
         goal_cli.run(said("cancel", first, reason="friday's to say"), team.profiles["hal"])

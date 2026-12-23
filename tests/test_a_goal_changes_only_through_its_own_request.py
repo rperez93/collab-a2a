@@ -101,6 +101,19 @@ def test_f16_a_member_cannot_rewrite_a_goal_through_a_request_of_their_own(clien
     assert _code(taken, 409) == "intake_not_this_goals"
 
 
+def test_whoever_is_no_party_to_the_goals_request_is_told_the_rule_and_nothing_of_the_request(client, team):
+    """«no intake … of yours», 404, told a member who may read the goal nothing of what it can do. The same answer for a
+    request that is not there, for somebody else's and for the goal's own: it is no way to learn which there are."""
+    goal, ref = _goal(client, team)
+    others = _ready(client, team, B, requester="ann", handler="hal")
+    said = [_send(client, team["eve"], _op("goal.revise", {"goal_id": goal, **B}, intake=named, expected_revision=1))
+            for named in (ref, others, {"id": "in_0123456789ab", "revision": 1})]
+    assert [_code(r, 409) for r in said] == ["not_its_request"] * 3 and len({r.json()["detail"]["detail"] for r in said}) == 1
+    assert "through that request, by its handler" in said[0].text and ref["id"] not in said[0].text
+    # And setting a goal from it stays what it was: there is no goal to speak of.
+    assert _code(_send(client, team["eve"], _op("goal.set", A, intake=ref)), 404) == "unknown_intake"
+
+
 def test_f16_its_own_request_revised_still_revises_it(client, team):
     goal, ref = _goal(client, team)
     again = _ready(client, team, B, supersedes=ref)
