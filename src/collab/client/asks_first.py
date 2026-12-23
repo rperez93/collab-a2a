@@ -11,7 +11,9 @@ in `/health` to anybody. A program that lies gives back the id, which is no secr
 
 ONE EXCHANGE A CONNECTION, about a millisecond on this machine and one round trip through a tunnel. A hub, or something
 in front of it, that ends the connection after its answer is connected to once more and not asked again: milliseconds
-lie between, and an honest one must not be locked out for how it answers.
+lie between, and an honest one must not be locked out for how it answers. One that ends it WITHOUT A WORD, twice, is found out
+by the first request, which carries no token: from then on no connection of that client is asked, and the question goes
+out once, by a request.
 
 httpx has no public place for this, and httpcore under it has one: `network_backend`. Where it is not found, or the
 address is reached through a proxy of the environment's, `install` says so and the caller asks by a request.
@@ -108,6 +110,8 @@ def _failed(exc: BaseException) -> NotSaid:
 class _Asks:
     def __init__(self, inner: Any, base: Callable[[], str], session: Callable[[], str]) -> None:
         self.inner, self.base, self.session = inner, base, session
+        #: Set where a connection that was asked is of no use afterwards (`prove`): then none is.
+        self.loose = False
 
     def _about(self) -> tuple[str, str, bool]:
         """(address, session, over TLS) to ask about; "" for the session where nothing is asked.
@@ -116,7 +120,7 @@ class _Asks:
         hub goes nowhere else. The two were compared, and a name with letters outside ASCII is connected to in another
         spelling: it was never asked, in silence, and the token went out (review R29-2)."""
         base = self.base()
-        return base, self.session(), base[:8].lower() == "https://"
+        return base, "" if self.loose else self.session(), base[:8].lower() == "https://"
 
 
 class Asks(_Asks, httpcore.NetworkBackend):
@@ -253,9 +257,9 @@ class _AsyncTls(httpcore.AsyncNetworkStream):
         return self.stream.get_extra_info(info)
 
 
-def install(client: Any, base: Callable[[], str], session: Callable[[], str]) -> bool:
-    """Let an httpx client ask on every connection it opens to `base()` whether that is `session()`'s hub; "" for the
-    session asks nothing. False where it cannot: another transport, or a proxy of the environment's in between."""
+def install(client: Any, base: Callable[[], str], session: Callable[[], str]) -> _Asks | None:
+    """Let an httpx client ask on every connection it opens whether `base()` is `session()`'s hub; "" for the session asks
+    nothing. None where it cannot: another transport, or a proxy of the environment's in between."""
     import httpx
     transport = getattr(client, "_transport", None)
     pool = getattr(transport, "_pool", None)
@@ -263,17 +267,17 @@ def install(client: Any, base: Callable[[], str], session: Callable[[], str]) ->
     if type(pool) not in (httpcore.ConnectionPool, httpcore.AsyncConnectionPool) or inner is None:
         if isinstance(transport, (httpx.HTTPTransport, httpx.AsyncHTTPTransport)):
             _say_that_it_cannot(httpx.__version__)
-        return False
+        return None
     try:
         if client._transport_for_url(httpx.URL(base())) is not transport:
-            return False                                    # through a proxy of the environment's
+            return None                                     # through a proxy of the environment's
     except httpx.InvalidURL:
-        return False
+        return None
     except AttributeError:
         _say_that_it_cannot(httpx.__version__)
-        return False
-    pool._network_backend = (AsyncAsks if isinstance(pool, httpcore.AsyncConnectionPool) else Asks)(inner, base, session)
-    return True
+        return None
+    pool._network_backend = asks = (AsyncAsks if isinstance(pool, httpcore.AsyncConnectionPool) else Asks)(inner, base, session)
+    return asks
 
 
 def _say_that_it_cannot(version: str) -> None:
@@ -310,4 +314,38 @@ async def by_a_request(client: Any, base: str, session: str) -> None:
     _settle((status, bytes(body), True), session)
 
 
-__all__ = ["NotSaid", "WrongHub", "by_a_request", "install"]
+def ended_without_a_word(exc: BaseException | None) -> bool:
+    """Is this how a request fails on a connection that the other side had closed after its last answer?"""
+    import httpx
+    return isinstance(exc, (httpx.RemoteProtocolError, httpx.ReadError, httpx.WriteError))
+
+
+def stop_asking(client: Any, asks: _Asks) -> None:
+    """No connection of this client is asked from now on, and none is kept: one that the other side is about to close
+    looks usable until the word arrives, and the test of this lost a request to that in two runs of eight."""
+    logger.info("what is in front of the hub ends a connection after each answer; whose hub it is, is asked once")
+    asks.loose = True
+    client.headers["Connection"] = "close"
+
+
+async def prove(client: Any, base: str, session: str, asks: _Asks | None, check: Callable[..., Any]) -> None:
+    """Before a listener's first token: `check` (`compatibility.check_host`), which is its first request, and the question
+    by a request where no connection is asked."""
+    for again in (True, False):
+        try:
+            await check(client, base)
+            break
+        except Exception as exc:
+            if asks is None or not ended_without_a_word(exc):
+                raise
+            # TWICE, AND THEN IT IS HOW IT ALWAYS IS THERE. Once is also a hub that ended in that moment, and a listener
+            # must not go unasked for the rest of its connection for that.
+            if not again:
+                stop_asking(client, asks)
+                asks = None
+                await check(client, base)
+    if asks is None:
+        await by_a_request(client, base, session)
+
+
+__all__ = ["NotSaid", "WrongHub", "by_a_request", "ended_without_a_word", "install", "prove", "stop_asking"]

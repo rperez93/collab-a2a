@@ -46,7 +46,7 @@ class SessionNotSaid(HubError):
 class HubClient:
     #: The session this client means to talk to; "" asks nothing. For a client made without `__init__` too.
     session = ""
-    _asks = False
+    _asks = None
 
     def __init__(self, base_url: str, token: str | None = None,
                  *, timeout: float = DEFAULT_TIMEOUT, verify=True, session: str = "") -> None:
@@ -82,9 +82,25 @@ class HubClient:
         if not force and self._verified_url == self.base_url:
             return
         from ..compatibility import incompatibility
-        try:
-            peer = self._bounded_request('GET', f'{EXT_PREFIX}/compatibility',
+        def compatibility() -> Any:
+            return self._bounded_request('GET', f'{EXT_PREFIX}/compatibility',
                 maximum=64 * 1024, label='compatibility', authenticated=False)
+        from .asks_first import ended_without_a_word, stop_asking
+        try:
+            for again in (True, False):
+                try:
+                    peer = compatibility()
+                    break
+                except HubError as exc:
+                    if self._asks is None or not self.session or not ended_without_a_word(exc.__cause__):
+                        raise
+                    # ENDED AFTER ITS ANSWER WITHOUT A WORD, and twice: a connection that was
+                    # asked is of no use there (`asks_first.prove`). The first request finds
+                    # it out, and it carries no token.
+                    if not again:
+                        stop_asking(self._client, self._asks)
+                        self._asks = None
+                        peer = compatibility()
         except (WrongSession, SessionNotSaid):
             raise
         except HubError as exc:
