@@ -391,6 +391,8 @@ def hand_over(profile, op: dict[str, Any], issuer: str, *, hub_seq: int | None =
     except StationNotRunning:
         return None
     except StationRefused as exc:
+        if exc.kind == "stopping":
+            return None                 # it took nothing: the next one is asked
         result = {"op_id": op["op_id"], "state": "failed", "class": "denied", "detail": str(exc)}
     except (StationError, OSError):
         return None                     # not handed over: stays behind the cursor

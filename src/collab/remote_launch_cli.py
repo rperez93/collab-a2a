@@ -173,15 +173,20 @@ def run(args: Any, profile: Any) -> int:
     if action == "off":
         # THE FILE FIRST: from here on nothing starts, whatever becomes of the rest.
         remote.set_mode(session, "off", "")
+        # The station that `allow` or `ask` began, unless it has an agent; the next launch typed here begins one again.
+        from .client import station_end
+        ended = station_end.end(session, listeners=False)
+        after = f". {ended.line}" + (f" ({ended.how})" if ended.how else "") if ended else ""
+        more = {"station": ended.state} if ended else {}
         try:
             with c._client(profile) as hub:
                 hub.remote_launch("off")
         except Exception as exc:                              # noqa: BLE001 – the machine is closed either way
             if now["mode"] == "off":
-                return answer("off", f"remote launches: off; {MEANS['off']}")
+                return answer("off", f"remote launches: off; {MEANS['off']}{after}", **more)
             return answer("off", f"remote launches: off; {MEANS['off']}. The hub could not be told ({type(exc).__name__}): "
-                                 "its record of your approval stands until you run this again" + BEGUN, hub_told=False)
-        return answer("off", f"remote launches: off; {MEANS['off']}{BEGUN if now['mode'] != 'off' else ''}")
+                                 "its record of your approval stands until you run this again" + BEGUN + after, hub_told=False, **more)
+        return answer("off", f"remote launches: off; {MEANS['off']}{BEGUN if now['mode'] != 'off' else ''}{after}", **more)
     if not profile.participant_id:
         return answer("no_participant", "this participant has no id in the session yet; start its listener first", 1)
     from . import orchestration_schema as schema, peers

@@ -84,6 +84,8 @@ class Station:
         #: Slots whose listener a restart left running because their agent
         #: could not be seen either way, or whose stop did not take.
         self.listener_left: list[str] = []
+        #: Ended by whoever left the session: the listeners of agents that are gone go with it.
+        self._leaving = False
         #: The outcome of the last `arrange`, for the dashboard.
         self.layout: dict[str, Any] = {}
         self._layout_seen: Any = None
@@ -198,6 +200,9 @@ class Station:
             # at 0 CPU ticks over 10 s.
             while not self._stopping.wait(LAYOUT_EVERY):
                 self.arrange_if_changed()
+            if self._leaving:
+                with contextlib.suppress(Exception):        # after the answer: each may take seconds
+                    stop_orphan_listeners(self, slots=set(self.slots.all()) - self._unseen())
         finally:
             self.shutdown()
         return 0
@@ -254,6 +259,8 @@ class Station:
             reaped, orphaned = self.reap()
             self._stopping.set()
             return {"state": "stopping", "reaped": reaped, "orphaned": orphaned}
+        if op == "end_unused":
+            return self.end_unused(listeners=request.get("listeners") is True)
         if op == "execute":
             # REQUIRED (review P1): a request without the field is refused as
             # unreadable by the policy check; legacy is `{"legacy": true}`.
@@ -353,6 +360,29 @@ class Station:
                         stopped, left = stop_orphan_listeners(self, slots=no_agent)
                     self.listener_left = sorted((set(self.listener_left) - set(stopped)) | set(left))
             return settled
+
+    def _unseen(self) -> set[str]:
+        """Slots with a launch that a crash cut short and of which nothing could be seen since."""
+        with contextlib.suppress(Exception):
+            return {str(e.receipt["slot"]) for e in self.journal.uncertain() if (e.receipt or {}).get("slot")}
+        return set()
+
+    def end_unused(self, *, listeners: bool) -> dict[str, Any]:
+        """End, unless an agent that this station started still runs. It closes none, unlike `stop`.
+
+        In the lock in which a launch is reserved, so that none begins between the count and the end: one that
+        comes after finds the station ending, and is not taken (`execute`)."""
+        self.reconcile()                    # an agent from before a restart may run and not be in its slot yet
+        with self._acting:
+            with self._state_lock:
+                inflight = set(self._inflight)
+            agents = [{"slot": slot, "name": entry.get("name", "")} for slot, entry in sorted(self.slots.all().items())
+                      if slot in inflight or (entry.get("started_by") == "station" and self.slots.alive(entry))]
+            if agents:
+                return {"state": "live", "agents": agents}
+            self._leaving = listeners
+            self._stopping.set()
+        return {"state": "stopping", "agents": [], "unseen": sorted(self._unseen())}
 
     def reap(self) -> tuple[list[str], list[str]]:
         """Stop what this station started and can still prove is its own."""
@@ -714,6 +744,8 @@ def execute(station: Station, operation: Any, issuer_id: str, *,
 
     try:
         with station._acting:
+            if station._stopping.is_set():
+                raise StationRefused("the station is ending; ask again", "stopping")
             station.asker = issuer_id
             try:
                 entry = station.journal.get(op_id)
