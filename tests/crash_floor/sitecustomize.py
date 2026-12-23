@@ -9,7 +9,7 @@ import os
 import sys
 
 try:
-    _folder = os.environ["COLLAB_TEST_CRASHES"]
+    _folder = os.environ["TESTS_LEAVE_CRASHES_IN"]
     _path = os.path.join(_folder, f"{os.getpid()}.txt")
     _kept = open(_path, "a", encoding="utf-8")
     print("ARGV", *sys.orig_argv, file=_kept, flush=True)

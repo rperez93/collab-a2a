@@ -35,6 +35,7 @@ os.environ["COLLAB_NGROK_API_PORTS"] = ""
 # gives each test its own on top of this; a value already set is left alone.
 import atexit as _atexit  # noqa: E402
 import shutil as _shutil  # noqa: E402
+import subprocess as _subprocess  # noqa: E402
 import tempfile as _tempfile  # noqa: E402
 
 if not os.environ.get("COLLAB_CONFIG"):
@@ -45,15 +46,31 @@ if not os.environ.get("COLLAB_CONFIG"):
     os.environ.setdefault("COLLAB_STATE_DIR", os.path.join(_FLOOR, "state"))
     os.environ.setdefault("COLLAB_NO_WORKER", "1")
 
-# A PROCESS THAT DIES OF A SIGNAL SAYS WHERE, in a file that outlives its test: `crash_floor/sitecustomize.py`. One that
-# is given a PYTHONPATH of its own misses that file and still writes its stacks to its stderr.
+# A PROCESS THAT DIES OF A SIGNAL SAYS WHERE, in a file that outlives its test: `crash_floor/sitecustomize.py`.
+# The variable's name does not begin with «COLLAB_»: tests, and our own code, leave those out of what they start.
 os.environ.setdefault("PYTHONFAULTHANDLER", "1")
-_CRASHES_ARE_OURS = not os.environ.get("COLLAB_TEST_CRASHES")   # and not of a run that started this one
+_CRASHES_ARE_OURS = not os.environ.get("TESTS_LEAVE_CRASHES_IN")   # and not of a run that started this one
 if _CRASHES_ARE_OURS:
-    os.environ["COLLAB_TEST_CRASHES"] = _tempfile.mkdtemp(prefix="collab-crashes-")
-_CRASHES = os.environ["COLLAB_TEST_CRASHES"]
-os.environ["PYTHONPATH"] = os.pathsep.join(
-    [os.path.join(os.path.dirname(os.path.abspath(__file__)), "crash_floor"), *filter(None, [os.environ.get("PYTHONPATH")])])
+    os.environ["TESTS_LEAVE_CRASHES_IN"] = _tempfile.mkdtemp(prefix="collab-crashes-")
+_CRASHES = os.environ["TESTS_LEAVE_CRASHES_IN"]
+_CRASH_FLOOR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "crash_floor")
+os.environ["PYTHONPATH"] = os.pathsep.join([_CRASH_FLOOR, *filter(None, [os.environ.get("PYTHONPATH")])])
+
+# AND ONE THAT IS GIVEN A PYTHONPATH OF ITS OWN, as some seventy places here do: the floor is put before it as it is
+# started. Not at each of those places: the next one would be written without it, and a death there seen by nobody.
+# Only where there is a PYTHONPATH: whoever gives none starts no collab of ours, or starts it bare on purpose.
+_start = _subprocess.Popen.__init__
+
+
+def _start_on_the_floor(self, args, bufsize=-1, executable=None, stdin=None, stdout=None, stderr=None, preexec_fn=None,
+                        close_fds=True, shell=False, cwd=None, env=None, *rest, **more):
+    if env is not None and env.get("PYTHONPATH") and _CRASH_FLOOR not in env["PYTHONPATH"].split(os.pathsep):
+        env = {**env, "PYTHONPATH": _CRASH_FLOOR + os.pathsep + env["PYTHONPATH"], "PYTHONFAULTHANDLER": "1",
+               "TESTS_LEAVE_CRASHES_IN": _CRASHES}
+    _start(self, args, bufsize, executable, stdin, stdout, stderr, preexec_fn, close_fds, shell, cwd, env, *rest, **more)
+
+
+_subprocess.Popen.__init__ = _start_on_the_floor
 
 
 def pytest_terminal_summary(terminalreporter):
