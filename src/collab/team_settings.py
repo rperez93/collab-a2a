@@ -5,8 +5,9 @@ Three questions that look like one and are kept apart on purpose:
 - **`team`** — which local CLIs belong to my team, and what happens to each
   when I type `collab`: start it, find a running one, wait until asked, or
   leave it alone.
-- **`wake_on`**, inside each slot — which events may wake that agent once it is
-  connected. It NARROWS what `collab wake` already allows and never widens it.
+- **`wake_on`**, inside each slot — which events were to wake that agent once it
+  is connected. ACCEPTED AND KEPT, AND NO EFFECT YET: nothing reads it, and an
+  agent is woken for what `collab wake` and `collab listen` wake anybody for.
 - **`team_remote`** — which teammates I expect to arrive from other machines.
   Display only. It is not a permission: an authorised guest who is not listed
   still joins, and a listed name grants nothing.
@@ -108,7 +109,7 @@ def parse_team(value: Any) -> list[dict[str, Any]]:
             wake_on = []
         if (not isinstance(wake_on, list) or len(set(wake_on)) != len(wake_on)
                 or any(event not in WAKE_EVENTS for event in wake_on)):
-            raise ValueError(f"{where}: wake_on takes each of {', '.join(WAKE_EVENTS)} at most once, or none")
+            raise ValueError(f"{where}: wake_on takes each of {', '.join(WAKE_EVENTS)} at most once, or none (it is kept, and has no effect yet)")
         slot = {"slot": name, "agent": agent, "launch": launch, "wake_on": list(wake_on)}
         if "profile" in raw:
             slot["profile"] = _name(raw["profile"], f"{where}: profile")
