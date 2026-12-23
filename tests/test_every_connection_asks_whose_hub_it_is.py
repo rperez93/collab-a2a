@@ -281,12 +281,75 @@ def test_an_async_client_asks_on_every_one_of_its_connections():
         assert asyncio.run(run(there)) == ["ConnectError"] * 4 and not any(token for _, _, token in there.seen)
 
 
-def test_a_client_that_goes_elsewhere_or_has_another_transport_is_let_be():
+def test_a_client_with_another_transport_is_let_be_and_one_that_goes_elsewhere_is_refused():
     with httpx.Client(transport=httpx.MockTransport(lambda request: httpx.Response(204))) as client:
-        assert install(client, lambda: "http://127.0.0.1:1", lambda: OURS) is False and client.get("http://127.0.0.1:1").status_code == 204
+        assert not install(client, lambda: "http://127.0.0.1:1", lambda: OURS) and client.get("http://127.0.0.1:1").status_code == 204
     with Server("s_theirs") as there, httpx.Client() as client:
         assert install(client, lambda: "http://127.0.0.1:1", lambda: OURS)
-        assert client.get(there.url(PREFIX + "/tasks")).status_code == 200 and len(there.seen) == 1
+        with pytest.raises(httpx.ConnectError):
+            client.get(there.url(PREFIX + "/tasks"))
+        assert {p for _, p, _ in there.seen} == {PREFIX + "/health"}
+
+
+#: However the address of one's hub is written: the name it is connected to by is httpx's own spelling of it.
+SPELLINGS = ["http://münchen.test:{}", "http://MÜNCHEN.test:{}", "http://xn--mnchen-3ya.test:{}", "http://Hub.Example:{}", "HTTP://hub.example:{}",
+             "http://hub.example.:{}", "http://user:pw@hub.example:{}", "http://127.0.0.1:{}/", "http://127.0.0.1:{}/s/s ours/", "http://127.1:{}"]
+
+
+@pytest.mark.parametrize("spelling", SPELLINGS)
+@pytest.mark.parametrize("session", [OURS, "s_theirs"])
+def test_whatever_the_address_is_called_it_is_asked(monkeypatch, spelling, session):
+    real = socket.getaddrinfo
+    monkeypatch.setattr(socket, "getaddrinfo", lambda host, *a, **k: real("127.0.0.1", *a, **k))
+    with Server(session) as there, HubClient(spelling.format(there.port), "tok", session=OURS) as hub:
+        if session == OURS:
+            assert hub.tasks() == [] and there.connections == 1 and there.seen[0][1].endswith("/health"), there.seen
+        else:
+            with pytest.raises(WrongSession):
+                hub.tasks()
+            assert not any(token for _, _, token in there.seen), there.seen
+
+
+@pytest.mark.parametrize("session", [OURS, "s_theirs"])
+def test_so_is_an_address_of_ipv6_and_one_without_a_port(monkeypatch, session):
+    """`[::1]` is written with brackets and connected to without; a port left out is 80. Neither can be had by a test, so
+    the connection goes to the server here, whatever it was for."""
+    real, went = socket.create_connection, []
+
+    def connect(address, *args, **kwargs):
+        went.append(address[:2])
+        return real(("127.0.0.1", there.port), *args, **kwargs)
+    with Server(session) as there:
+        monkeypatch.setattr(socket, "create_connection", connect)
+        for base, where in (("http://[::1]:4321", ("::1", 4321)), ("http://[0:0:0:0:0:0:0:1]", ("::1", 80)), ("http://hub.example", ("hub.example", 80)),
+                            ("http://hub.example:80", ("hub.example", 80))):
+            there.seen.clear()
+            with HubClient(base, "tok", session=OURS) as hub:
+                if session == OURS:
+                    assert hub.tasks() == []
+                else:
+                    with pytest.raises(WrongSession):
+                        hub.tasks()
+            assert there.seen[0][1].endswith("/health") and any(t for _, _, t in there.seen) is (session == OURS), (base, there.seen)
+            assert went[-1][1] == where[1] and went[-1][0].strip("[]") in (where[0], "0:0:0:0:0:0:0:1"), went
+
+
+def test_an_async_client_asks_a_name_in_other_letters_too(monkeypatch):
+    real = asyncio.base_events.BaseEventLoop.getaddrinfo
+
+    async def here(self, host, *a, **k):
+        return await real(self, "127.0.0.1", *a, **k)
+    monkeypatch.setattr(asyncio.base_events.BaseEventLoop, "getaddrinfo", here)
+
+    async def run(there):
+        base = f"http://münchen.test:{there.port}"
+        async with httpx.AsyncClient() as client:
+            assert install(client, lambda: base, lambda: OURS)
+            await client.get(base + PREFIX + "/events", headers={"Authorization": "Bearer tok"})
+    with Server("s_theirs") as there:
+        with pytest.raises(httpx.ConnectError):
+            asyncio.run(run(there))
+        assert there.seen and not any(token for _, _, token in there.seen)
 
 
 @pytest.mark.parametrize("how, waits", [("drips", True), ("floods", False)])
