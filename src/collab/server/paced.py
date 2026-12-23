@@ -42,6 +42,7 @@ it busy for as long as their peer liked, with no token (review R10Q-3).
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import time
 from collections import deque
@@ -67,7 +68,8 @@ WORKED_ON = 4
 #: are more its oldest FEED ends, if it has more than one: after a broken line that is
 #: one whose other end is gone, and refusing the new one would keep its daemon out until
 #: the system gave the dead ones up. A daemon has one feed and a few requests, and that
-#: one is not taken from it. Else the oldest that has hung for `HUNG` seconds. NEVER ONE
+#: one is not taken from it. Else the oldest of which nothing has moved for `HUNG` seconds,
+#: neither on its way here nor of its answer: a slow file is no dead one. NEVER ONE
 #: THAT CHANGES SOMETHING AND HAS ARRIVED: it is done by the time it could be ended, and
 #: 36 of 36 messages that were cut had been stored. Where there is none of these the new
 #: one waits for a place, `WAIT` seconds at most and `WAITING` of them, and is then
@@ -97,11 +99,12 @@ SLOWEST, GRACE = 32 * 1024, 60.0
 class _Asked:
     """One request, and whether the hub has begun to carry it out: from then on nobody ends it to make room."""
 
-    __slots__ = ("connection", "crowd", "one", "writes", "bodyless", "carried", "kept", "since", "feed")
+    __slots__ = ("connection", "crowd", "one", "writes", "bodyless", "carried", "kept", "moved", "whole", "answered", "feed", "left")
 
     def __init__(self, scope: Any, crowd: Any) -> None:
         self.connection, self.crowd, self.carried, self.kept = scope.get(CONNECTION), crowd, False, 0
-        self.since, self.feed = time.monotonic(), False         # `feed`: its answer has begun and has no end yet
+        self.moved, self.whole, self.answered = time.monotonic(), False, False
+        self.feed, self.left = False, None      # `feed`: its answer has begun and has no end yet
         self.one = crowd.here.get(self.connection) if crowd is not None else None
         self.writes = scope.get("method") not in ("GET", "HEAD", "OPTIONS")
         # Without a body a route may do its work and never ask for one.
@@ -110,8 +113,20 @@ class _Asked:
 
     @property
     def hangs(self) -> bool:
-        """Has it been on its way, or its answer untaken, for so long that another of its member's may have its place?"""
-        return not self.feed and not self.carried and time.monotonic() - self.since > HUNG
+        """Has nothing of it moved for so long that another of its member's may have its place?
+
+        COUNTED FROM THE LAST PART THAT ARRIVED OR WAS TAKEN, and not from when it was asked: two files at 60 KB/s were
+        cut off as soon as their sender had more than 64 requests open (review R33-1). Whether an answer is being
+        taken is asked of the socket, and needs two looks: the system holds megabytes of it, and says «room» seldom.
+        While the hub itself is at work on it, nobody hangs."""
+        now = time.monotonic()
+        if self.feed or self.carried and not self.answered or self.whole and not self.answered:
+            return False
+        if self.answered:
+            left = self.crowd.unsent(self.connection) if self.crowd is not None else None
+            if left != self.left:
+                self.left, self.moved = left, now
+        return now - self.moved > HUNG
 
     @property
     def cut(self) -> bool:
@@ -133,7 +148,7 @@ class PacedAnswers:
         self.under_way: dict[str, int] = {}
         self.arrived: dict[str, int] = {}       # a member -> bytes of its requests' bodies that are kept
         self.open: dict[str, dict[object, _Asked]] = {}    # a member -> its open requests, oldest first
-        self.waiting: dict[str, deque[Any]] = {}        # a member -> its changes that wait for a place, first come first
+        self.waiting: dict[str, deque[Any]] = {}        # a member -> its requests that wait for a place, first come first
         self.turns: dict[str, list[Any]] = {}     # a member -> [its turns, requests that hold or want one]
 
     async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
@@ -157,41 +172,52 @@ class PacedAnswers:
                 return
             if asked.cut:                       # ended meanwhile, to make room for somebody else
                 return
+            asked.moved = time.monotonic()      # what it waited for its place is not its own doing
             mine[asked] = asked
             await self._received(scope, receive, send, member, asked, lambda: asked in mine)
         finally:
             mine.pop(asked, None)
-            for one in self.waiting.get(member, ()):
-                if not one.done():
-                    one.set_result(None)
-                    break
+            if member in self.waiting:
+                self.waiting[member][0].set()
             if not mine and self.open.get(member) is mine and member not in self.waiting:
                 del self.open[member]
 
-    async def _place(self, scope: Any, member: str, mine: dict[object, _Asked]) -> bool:
-        """Is there a place among this member's open requests: one that is free, that another gives up, or that comes free."""
-        until = time.monotonic() + WAIT
-        while len(mine) >= OPEN:
-            feeds = [one for one in mine if one.feed]
-            old = feeds[0] if len(feeds) > 1 else next((one for one in mine if one.hangs), None)
-            if old is not None:
-                _drop(scope, mine.pop(old).connection)
-                break
-            queue, left = self.waiting.setdefault(member, deque()), until - time.monotonic()
-            if left <= 0 or len(queue) >= WAITING:
-                if not queue:
-                    del self.waiting[member]
+    def _free(self, scope: Any, mine: dict[object, _Asked]) -> bool:
+        """Is there a place among these: one that is free, or that another has to give up."""
+        if len(mine) >= OPEN:
+            feeds, hung = [one for one in mine if one.feed], [one for one in mine if one.hangs]
+            old = feeds[0] if len(feeds) > 1 else hung[0] if hung else None
+            if old is None:
                 return False
-            turn = asyncio.get_running_loop().create_future()
-            queue.append(turn)
-            try:
-                # A look at least every second: one that hangs may be ended by then.
-                await asyncio.wait([turn], timeout=min(left, 1.0))
-            finally:
-                queue.remove(turn)
-                if not queue:
-                    self.waiting.pop(member, None)
+            _drop(scope, mine.pop(old).connection)
         return True
+
+    async def _place(self, scope: Any, member: str, mine: dict[object, _Asked]) -> bool:
+        """A place for one more request of this member's, or one that comes free in time. FIRST COME, FIRST SERVED: a
+        newcomer goes behind those who wait, and takes no place that was freed for them (review R33-3)."""
+        queue = self.waiting.get(member)
+        if not queue and self._free(scope, mine):
+            return True
+        if queue and len(queue) >= WAITING:
+            return False
+        queue, me, until = self.waiting.setdefault(member, deque()), asyncio.Event(), time.monotonic() + WAIT
+        queue.append(me)
+        try:
+            while not (queue[0] is me and self._free(scope, mine)):
+                left = until - time.monotonic()
+                if left <= 0:
+                    return False
+                me.clear()
+                # A look at least every second: one that hangs is known by two of them.
+                with contextlib.suppress(asyncio.TimeoutError):
+                    await asyncio.wait_for(me.wait(), min(left, 1.0))
+            return True
+        finally:
+            queue.remove(me)
+            if queue:
+                queue[0].set()
+            else:
+                self.waiting.pop(member, None)
 
     async def _received(self, scope: Any, receive: Any, send: Any, member: str, asked: _Asked, wanted: Any) -> None:
         """`_answer`, with a body that arrives in its time and is no larger than it may be."""
@@ -214,20 +240,23 @@ class PacedAnswers:
                 message = await asyncio.wait_for(receive(), ARRIVING if member else max(0.0, until - time.monotonic()))
             except asyncio.TimeoutError:
                 return await no_more(408, "the request did not arrive in time")
+            asked.moved = time.monotonic()
             if message["type"] == "http.request" and member:
                 size += (more := len(message.get("body") or b""))
                 kept = self.arrived.get(member, 0) + (0 if a_file else more)     # a file goes to the disk as it comes
                 # WHAT IS SMALL ALWAYS PASSES: whoever fills the total keeps nobody's messages out.
                 if size > most or size > PIECE and (kept > CALLER or sum(self.arrived.values()) + more > ALL):
-                    return await no_more(413, f"the request is over {most // 1024 ** 2} MB" if size > most else
+                    largest = MAX_FILE_BYTES if a_file else BODY
+                    return await no_more(413, f"the request is over {largest // 1024 ** 2} MB" if size > most else
                                          "too much of your other requests has not arrived whole yet; ask again when it has")
-                if not a_file:
+                if more and not a_file:
                     self.arrived[member] = kept
                     asked.kept += more
             if asked.cut and not asked.carried:
                 return await no_more(503, "ended to make room")     # said to nobody; and nothing of it is done
             whole = message["type"] != "http.request" or not message.get("more_body")
             if whole:
+                asked.whole = True
                 asked.carry()
             return message
 
@@ -235,6 +264,8 @@ class PacedAnswers:
             nonlocal said
             if not refused:                 # it has its answer
                 said = True
+                if not asked.answered:
+                    asked.answered, asked.moved = True, time.monotonic()
                 await send(message)
                 if message["type"] == "http.response.start" and not _length(message) and message.get("status", 0) not in (204, 304):
                     # A STREAM, as A2A gives one to a POST: its peer has been told how it went, and
@@ -242,6 +273,7 @@ class PacedAnswers:
                     asked.carry(False)
                     asked.feed = True
         if asked.bodyless:
+            asked.whole = True
             asked.carry()
         try:
             await self._answer(scope, in_time, once, member, wanted)

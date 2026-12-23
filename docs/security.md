@@ -381,7 +381,7 @@ machine's records is one you should read before publishing.
   participant's request being answered, however long it has nothing to say: no
   number of strangers ends a member's feed. One participant has 64 requests open,
   feeds included. Beyond them the oldest of its feeds is ended if it has more than
-  one, else a request that has hung for five seconds; one that changes something is
+  one, else a request of which nothing has moved for five seconds; one that changes something is
   never ended once the hub has it. Where there is none of these the next waits up
   to ten seconds for a place, 256 of them at most, and is then answered `503`, and
   nothing was done of it. Sixteen participants can fill

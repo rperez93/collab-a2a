@@ -54,8 +54,9 @@ def _served(most, monkeypatch, head=1.0, bind="127.0.0.1"):
 
     def connect(say=b""):
         s = socket.create_connection(("127.0.0.1", server.port), timeout=10)
-        s.sendall(say)
         held.append(s)
+        with contextlib.suppress(ConnectionError):      # it may have made room already, on a busy machine
+            s.sendall(say)
         return s
     server.connect = connect
     try:
@@ -154,13 +155,15 @@ def test_a_strangers_unfinished_request_makes_room_for_anybody(monkeypatch):
     """Review R10Q-1: it counted as busy, and as many as there is room for kept everybody out."""
     with _served(20, monkeypatch, head=60) as server:
         feed = server.connect(_asks("/feed", "bob"))
+        while b"first" not in feed.recv(4096):          # until the server has read whose it is, it is nobody's
+            pass
         for _ in range(200):
             server.connect(_asks("/slow"))
         time.sleep(0.5)
         assert len(server.crowd.here) <= 20 + 20 // 8
         assert [_get(server, who="bob") for _ in range(30)] == [200] * 30 and _get(server) == 200
         server.go.set()
-        assert b"first" in feed.recv(4096)
+        assert b"last" in feed.recv(4096)
 
 
 def test_a_server_whose_every_connection_is_busy_says_so(monkeypatch):

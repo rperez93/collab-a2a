@@ -340,6 +340,62 @@ def test_only_a_read_is_ever_refused(method, refused):
     assert done == [0, 1] and sent == {0: 200, 1: 429 if refused else 200}
 
 
+def test_a_slow_file_is_not_cut_off_for_what_else_its_sender_asks(hub):  # noqa: F811
+    """Review R33-1: one going up and one coming down at 60 KB/s, and after eight seconds a hundred sends of the same
+    participant: both were broken off, «Server disconnected without sending a response»."""
+    size, rate, said, headers = 1_500_000, 60_000, {}, {**HEADERS, "Authorization": "Bearer bob-token"}
+    path = f"{V1}/files/{_shared(hub, 2)}/content"
+
+    def up():
+        begin = b'--b\r\nContent-Disposition: form-data; name="file"; filename="slow"\r\n\r\n'
+        end = b"\r\n--b--\r\n"
+        s = _send(hub, "/files", "multipart/form-data; boundary=b", len(begin) + size + len(end), begin)
+        for _ in range(size // 6000):
+            s.sendall(b"u" * 6000)
+            time.sleep(6000 / rate)
+        s.sendall(end)
+        s.settimeout(20)
+        said["up"] = s.recv(4096).split(b"\r\n")[0]
+
+    def down():
+        with socket.socket() as s:
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 8192)
+            s.connect(("127.0.0.1", hub.cfg.port))
+            s.settimeout(30)
+            s.sendall(f"GET {path} HTTP/1.1\r\n{''.join(f'{k}: {v}' + chr(13) + chr(10) for k, v in {**headers, 'Host': 'x', 'Connection': 'close'}.items())}\r\n".encode())
+            got = 0
+            while piece := s.recv(6000):
+                got += len(piece)
+                time.sleep(len(piece) / rate)
+            said["down"] = got
+
+    def post(n):
+        try:
+            said[n] = httpx.post(f"{hub.cfg.local_url}{V1}/messages", headers=headers, json={"text": f"n {n}", "room": "general"}, timeout=60).status_code
+        except httpx.HTTPError as exc:
+            said[n] = type(exc).__name__
+    files = [threading.Thread(target=one) for one in (up, down)]
+    [t.start() for t in files]
+    for _ in range(2):                                   # and again, when a second look has been had
+        time.sleep(8)
+        posts = [threading.Thread(target=post, args=(n,)) for n in range(150)]
+        [t.start() for t in posts]
+        [t.join(90) for t in posts]
+        assert {said[n] for n in range(150)} == {200}
+    [t.join(90) for t in files]
+    assert said["up"] == b"HTTP/1.1 200 OK" and said["down"] >= 2 * 10 ** 6, (said["up"], said["down"])
+
+
+def test_answers_that_nobody_takes_give_up_their_places(full):
+    """The other side of it: of these nothing moves, and the member is served long before they are ended for good."""
+    _ask_and_read_nothing(full, paced.OPEN, path="/history?limit=20")
+    time.sleep(1)
+    began = time.monotonic()
+    assert full.ask("GET", "/rooms").status_code == 200
+    print(f"\na place after {time.monotonic() - began:.1f} s")
+    assert time.monotonic() - began < paced.WAIT
+
+
 def test_the_sixty_fifth_that_waits_in_vain_is_refused_and_nothing_of_it_is_done(monkeypatch):
     """In the layer: 64 changes that take their time, more that wait, and more than may wait."""
     monkeypatch.setattr(paced, "WAIT", 0.3)
@@ -434,6 +490,8 @@ def test_the_largest_file_still_goes_through_and_a_larger_body_is_told_so(hub): 
     with contextlib.suppress(httpx.WriteError):         # the hub may hang up while the rest is still being sent
         r = httpx.post(f"{hub.cfg.local_url}{V1}/messages", timeout=60, headers=headers, json={"text": "x" * (paced.BODY + 10), "room": "general"})
         assert r.status_code == 413 and "over 4 MB" in r.json()["detail"]
+        r = httpx.post(f"{hub.cfg.local_url}{V1}/files", files={"file": ("big.bin", b"z" * (MAX_FILE_BYTES + 2 * 1024 ** 2))}, timeout=60, headers=headers)
+        assert r.status_code == 413 and "over 10 MB" in r.json()["detail"], "one number, however much over it"
 
 
 def test_a_stream_that_a_post_was_answered_with_is_a_feed_and_makes_room():
