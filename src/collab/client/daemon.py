@@ -2993,6 +2993,7 @@ class Daemon:
             await self._say_in_the_room(f"{how}. This agent is told, and starts fresh itself once it has finished what it is doing")
             self._tell_of_a_fresh_session(
                 f"{how}. Nothing was typed into your prompt."
+                " If your person is talking with you, ask them first."
                 " If you have begun nothing new since you agreed or asked, run `collab new` now:"
                 " it starts you a fresh session and keeps nothing of this one."
                 " If you have, finish that first, and then run it.", proposal)
@@ -3018,6 +3019,7 @@ class Daemon:
         await self._say_in_the_room(f"{how}, but {kept}. It is told how to start again itself")
         self._tell_of_a_fresh_session(
             f"{how}."
+            " If your person is talking with you, ask them first."
             " If you have begun nothing new since you agreed or asked, run `collab new` now if your tool"
             " lets collab type at your prompt, otherwise restart your session yourself and rejoin."
             " If you have, finish that first.", proposal)
@@ -3041,7 +3043,8 @@ class Daemon:
         logger.info("context at %.0f%% of the window; the agent is told that a fresh session is due", share)
         self._tell_of_a_fresh_session(
             f"your context has reached {share:.0f}% of its window, and `new_at` is set to {new_at()}."
-            " Nothing was typed into your prompt. Finish what you are doing, then run `collab new`:"
+            " Nothing was typed into your prompt. If your person is talking with you, ask them first;"
+            " otherwise finish what you are doing, then run `collab new`:"
             " it starts you a fresh session and keeps nothing of this one.")
 
     def _no_fresh_session_is_due(self, share: float) -> None:

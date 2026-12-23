@@ -317,7 +317,8 @@ that a full window is the worse problem.
 
 Set both percents and the lower fires first; at a share that has reached both,
 `new` wins unless `new_when` holds it off, and then it compacts rather than
-doing nothing. Say that out loud if they set both — two thresholds is the
+doing nothing. In Claude Code `new` only tells the agent, and until it acts nothing is
+summarised past `new_at` but before a wake. Say that out loud if they set both — two thresholds is the
 arrangement people expect least of.
 
 Everything here needs two more things the user may not have: the tmux wake armed

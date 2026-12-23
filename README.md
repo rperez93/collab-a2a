@@ -1396,7 +1396,11 @@ works only where the tool reports one — a status line, or a
 [`stats_command`](#where-the-figures-come-from). Without that figure there is
 nothing for a threshold to compare against, and nothing fires.
 
-Each act then does its thing once, and not again until the agent's reported
+**One exception, before a wake:** at `compact_at` a summary is typed before every wake's
+line, with no pause between them. Two came in 48 seconds while the reported share stood
+still.
+
+Otherwise each act does its thing once, and not again until the agent's reported
 share has fallen back under **that** threshold and ten minutes have passed.
 Both conditions, because either alone fires forever: a figure that stops being
 reported keeps its last value, and an act that freed very little leaves the
@@ -1408,7 +1412,8 @@ Set both percentages and the lower comes first, which needs no arithmetic: at
 At 92% it has reached both, and `new` is what happens — somebody who set both
 meant compact for a window filling up and a fresh session for one that is
 nearly gone. Unless its moment says otherwise, in which case it compacts rather
-than doing nothing.
+than doing nothing. In Claude Code `new` only tells the agent, and until it acts nothing
+is summarised past `new_at` but before a wake.
 
 Everything here takes nothing below 50 or above 95. Under 50 is a session that
 spends its life being compacted; over 95 there may not be room left to write the
