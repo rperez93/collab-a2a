@@ -5587,6 +5587,8 @@ def _wake_agents(wk) -> int:
 #: in `COLLAB_WAKE_KIND`. A kind missing here reads «messages arrived».
 WAKE_ABOUT = {
     "reminder": "your standing reminder",
+    # The room agreed to start fresh, or `new_at` was reached: nothing is typed for either into Claude Code.
+    "fresh": "a fresh session is due",
     "worker": "a conversation worker needs input",
     "intake": "a private request needs you",
     "goal": "a goal arrived for you",
@@ -8018,6 +8020,10 @@ def _type_into_the_agent(args: argparse.Namespace, act: str) -> int:
     ok(detail)
     print(dim("  the agent sees it as though you had typed it; it takes a"
               " moment and costs a turn"))
+    if act == "new" and (kept := compaction.agreed(root)):
+        # THE ROOM IS WAITING TO READ IT: «This agent is told» was its last word (review R21f-3).
+        compaction.forget_agreed(root)
+        _send_body(profile, f"starts a fresh session now: {kept['how']}", {})
     return 0
 
 

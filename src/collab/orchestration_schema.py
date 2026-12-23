@@ -559,7 +559,7 @@ KINDS: dict[str, Spec] = {
                             # words and never a text (`goal_evidence.GIVEN` says each).
                             "given": choice("native", "peer", "passed_on", "switched_off", "other_program",
                                             "no_status_line", "record", "too_long", "busy", "own_goal",
-                                            "asking", "draft", "unknown_prompt", "fault")},
+                                            "asking", "draft", "changed", "unknown_prompt", "fault")},
                            ("goal_id", "revision", "stage")), actor="target", audience="target"),
     "goal.progress": Spec(_body({"goal_id": ident, "revision": REVISION,
                                  "stage": choice("started", "working", "blocked", "stopped",
