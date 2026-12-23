@@ -282,7 +282,7 @@ def test_the_lock_still_identifies_a_daemon_without_proc(no_proc, profile):
     lock = exclusive.DaemonLock(profile.dir)
     assert lock.acquire()
     try:
-        _record(profile, os.getpid())
+        (profile.dir / "daemon.pid").write_text(exclusive.stamp())      # as a listener writes it, which holds the lock
         assert exclusive.taken(profile.dir) is True
         assert d.provably_ours(profile) == os.getpid()
         assert d.is_running(profile) == os.getpid()
