@@ -327,7 +327,7 @@ def process_owned_home(cwd: Path | None = None) -> Path | None:
     matches = []
     for home in workspace_home(cwd).glob("agents/*/.collab*"):
         lock = _held_by(home)
-        if lock is not None and decode(lock.owner) == who:
+        if lock is not None and decode(lock.owner).same_as(who):
             matches.append(home)
     return matches[0] if len(matches) == 1 else None
 
