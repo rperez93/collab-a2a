@@ -252,11 +252,26 @@ def _home(tmp_path, n):
 
 
 def _end_all(tmp_path):
-    for path in tmp_path.rglob("sessions/*/hub.json"):
-        pid = json.loads(path.read_text()).get("pid") or 0
+    """Every hub of this test, by the folder in its environment. By the record alone, which may name another where a test
+    fails half way, two were found alive an hour later."""
+    ours = []
+    for path in Path("/proc").glob("[0-9]*"):
         try:
-            if pid and str(tmp_path) in Path(f"/proc/{pid}/environ").read_text(errors="replace"):
-                os.kill(pid, signal.SIGTERM)
+            if b"hub_main" in (path / "cmdline").read_bytes() and str(tmp_path) in (path / "environ").read_text(errors="replace"):
+                ours.append(int(path.name))
+                os.kill(ours[-1], signal.SIGTERM)
+        except OSError:
+            pass
+    deadline = time.monotonic() + 5
+    while any(Path(f"/proc/{pid}/environ").exists() for pid in ours) and time.monotonic() < deadline:
+        try:
+            ours = [pid for pid in ours if str(tmp_path) in Path(f"/proc/{pid}/environ").read_text(errors="replace")]
+        except OSError:
+            ours = [pid for pid in ours if Path(f"/proc/{pid}/environ").exists()]
+        time.sleep(0.05)
+    for pid in ours:
+        try:
+            os.kill(pid, signal.SIGKILL)
         except OSError:
             pass
 
