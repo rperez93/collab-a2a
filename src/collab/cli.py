@@ -866,6 +866,7 @@ def _cmd_host(args: argparse.Namespace, resuming: contextlib.ExitStack) -> int:
              "ngrok can serve — `collab config ngrok_domain <domain>` fixes it")
 
     port = args.port or free_port()
+    started = None                      # the hub started here; none where another resume was first
     # True when another `collab host` resumed this session while this one
     # waited its turn: there is then nothing left to resume or spawn, only
     # the rest of the command to carry out against the hub that is now up.
@@ -998,7 +999,7 @@ def _cmd_host(args: argparse.Namespace, resuming: contextlib.ExitStack) -> int:
                else owner.spawn_env(env))
 
         from .server.session import spawn_hub
-        spawn_hub(cfg, env, log)
+        started = exclusive.stamp_for(child) if (child := spawn_hub(cfg, env, log)) else None
     # The hub is spawned and `hub.json` names it, so a second resume now sees
     # it running. Let go here: what follows is a wait of up to 45 seconds.
     resuming.close()
@@ -1033,10 +1034,12 @@ def _cmd_host(args: argparse.Namespace, resuming: contextlib.ExitStack) -> int:
             # gap, and the hub then exits within a second with «address
             # already in use». This loop asked only «does it answer», so that
             # one-second failure cost the whole 45, and said nothing but «did
-            # not come up». Asked of the process the session record names —
-            # recorded with its start stamp at spawn, so a reused pid is not
-            # mistaken for it — and only once a pid is on record.
-            if cfg.pid and not cfg.hub_stamp().alive():
+            # not come up». THE ONE STARTED HERE, with its start stamp, so a reused
+            # pid is not mistaken for it: right after a `collab kill` the record may
+            # still name the hub before, and a good start was given up. And only if
+            # no other runs: a listener may have brought one back meanwhile, and
+            # ours then left the session to it.
+            if (started is None or not started.alive()) and cfg.pid and not cfg.hub_stamp().alive():
                 exited = True
                 break
             time.sleep(0.4)

@@ -395,3 +395,32 @@ def test_the_host_that_resumes_waits_for_a_hub_that_is_being_brought_back(tmp_pa
         if liar is not None:
             liar.__exit__()
         _end_all(tmp_path)
+
+
+def test_a_start_is_not_given_up_for_the_hub_before_that_the_record_still_names(tmp_path, monkeypatch):
+    import contextlib
+    import io
+
+    from collab import config
+    from collab.cli import main
+    from collab.server import session as S
+    for name, value in (("COLLAB_CONFIG", tmp_path / "config.json"), ("COLLAB_PEERS_DIR", tmp_path / "peers"), ("COLLAB_HOME", tmp_path / ".collab")):
+        monkeypatch.setenv(name, str(value))
+    monkeypatch.delenv("COLLAB_NAME", raising=False)
+    monkeypatch.setattr(config, "repo_root", lambda cwd=None: tmp_path)
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / ".git").mkdir()
+    real = S.spawn_hub
+
+    def spawn(cfg, *args, **kwargs):
+        child = real(cfg, *args, **kwargs)
+        # As where the hub before was still ending: the record goes on naming it, and it is gone by now.
+        S.update_fields(cfg.dir, pid=2 ** 22 - 7, pid_stamp=f"{2 ** 22 - 7}\x1f1\x1fgone")
+        return child
+    monkeypatch.setattr(S, "spawn_hub", spawn)
+    out = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            assert main(["host", *_HOST, "--name", "alice"]) == 0, out.getvalue()[-1500:]
+    finally:
+        _end_all(tmp_path)
