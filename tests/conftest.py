@@ -45,6 +45,31 @@ if not os.environ.get("COLLAB_CONFIG"):
     os.environ.setdefault("COLLAB_STATE_DIR", os.path.join(_FLOOR, "state"))
     os.environ.setdefault("COLLAB_NO_WORKER", "1")
 
+# A PROCESS THAT DIES OF A SIGNAL SAYS WHERE, in a file that outlives its test: `crash_floor/sitecustomize.py`. One that
+# is given a PYTHONPATH of its own misses that file and still writes its stacks to its stderr.
+os.environ.setdefault("PYTHONFAULTHANDLER", "1")
+_CRASHES_ARE_OURS = not os.environ.get("COLLAB_TEST_CRASHES")   # and not of a run that started this one
+if _CRASHES_ARE_OURS:
+    os.environ["COLLAB_TEST_CRASHES"] = _tempfile.mkdtemp(prefix="collab-crashes-")
+_CRASHES = os.environ["COLLAB_TEST_CRASHES"]
+os.environ["PYTHONPATH"] = os.pathsep.join(
+    [os.path.join(os.path.dirname(os.path.abspath(__file__)), "crash_floor"), *filter(None, [os.environ.get("PYTHONPATH")])])
+
+
+def pytest_terminal_summary(terminalreporter):
+    """Said at the end of the run, whatever the tests made of it; the folder is kept only then."""
+    died = []
+    for name in sorted(os.listdir(_CRASHES)) if os.path.isdir(_CRASHES) else ():
+        with open(os.path.join(_CRASHES, name), encoding="utf-8", errors="replace") as kept:
+            if "Fatal Python error" in (text := kept.read()):
+                died.append((name, text))
+    for name, text in died:
+        terminalreporter.section(f"A PYTHON DIED OF A SIGNAL: {os.path.join(_CRASHES, name)}")
+        terminalreporter.write(text[:6000] + "\n")
+    if not died and _CRASHES_ARE_OURS:
+        _shutil.rmtree(_CRASHES, ignore_errors=True)
+
+
 # «.invalid» IS NEVER LOOKED UP. A test that wants a hub which is not there names one so, and the name went to the
 # machine's own name server: with that one slow for a minute, a dashboard's poll was still waiting when its test ended,
 # and eighteen tests of two files failed that pass everywhere else (2026-12-22). The ending is kept for names that do
