@@ -1,5 +1,8 @@
 # Bundle Update Log
 
+## 2026-12-23 (2.5.0, continued: back sooner once the hub is well)
+* **Update (later than the pin)**: Recorded in [the client daemon](architecture/client-daemon.md) that a route check which fails at once brings a pause of four seconds at most for the first five minutes of an absence. The pin and verification stamps are unchanged.
+
 ## 2026-12-21 (2.5.0, continued: a session can move to another machine)
 * **Not yet in the bundle, later than the pin**: a member's machine can keep a copy of a session (`collab standby`), and the host can hand the session to it while both are reachable (`collab handoff`). A host proves itself to members with a signing key, and a new one through a chain of signed grants; a returning host asks whether it still holds the session before its hub publishes anything. The pages here on [the hub](architecture/hub.md), [the state directory](architecture/state-directory.md) and [the security model](operating/security-model.md) describe none of it, and are not claimed as verified against it: see `docs/state-storage.md`, `docs/security.md`, `docs/proxy-hosting.md` and `docs/troubleshooting.md`. The pin and verification stamps are unchanged.
 

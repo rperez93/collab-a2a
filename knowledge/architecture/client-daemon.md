@@ -96,6 +96,11 @@ specific failure. They carry a `stale_after` for the reason set out in
 | `SNAPSHOT_REFRESH` | 9 s | A participant's `hello` is published *before* their own feed subscribes, so a roster read triggered by that event still shows them offline. The timer catches it. |
 | `ACTIVITY_REFRESH` | 300 s | An unchanged activity is re-asserted on this interval, so its `updated_at` means *still true* rather than *last edited*. |
 
+Later than the pin: the pause is 4 s at most (`QUICK_CAP`) while the route
+check fails within a second, for the first five minutes of an absence; after
+that it grows to 30 s as before. It starts again at 0.5 s for an absence that
+follows a feed live for 30 s or longer.
+
 # What must refresh the snapshot, and what happened when it did not
 
 `REFRESHES_THE_SNAPSHOT` is the set of event kinds that pull a fresh snapshot
