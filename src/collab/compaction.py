@@ -190,6 +190,11 @@ def apply(root: Path, action: str, *, runner: Callable[..., Any] | None = None,
         pane.target, runner, expect_pid=pane.pid, expect_command=pane.command)
     if not holds:
         return 1, what
+    if action == "clear" and program == wake.LOOKED_AT and wake.message_waits(pane.target, runner):
+        # IT WOULD GO BEHIND THAT ONE: the message was answered first, and then gone with the rest (review R21e-4). An
+        # agent that runs `collab new` in its own turn does not see what its person has queued.
+        return 1, ("nothing typed: a message is queued there behind the running turn, and it would be answered and then "
+                   "thrown away; end the turn, read it, and run this again")
     code, said = wake.send_keys(pane.target, line, program=program, runner=runner)
     if code != 0:
         return 1, said
