@@ -398,6 +398,14 @@ def test_an_old_hub_is_named_as_the_hosts_to_fix():
         "`collab host --resume` publishes a session that was kept local"
 
 
+def test_a_newer_hub_asks_for_nothing_of_its_host():
+    """It is the reader's collab that is behind. Whoever stayed on the old one told a host who had just updated to end the
+    session and start it again, for as long as they stayed on it."""
+    from collab import __version__
+
+    assert sb.hub_note({"version": __version__, "hub_version": "99.0.0"}) == "hub v99.0.0 is newer — collab update here"
+
+
 def test_a_hub_that_never_said_its_version_is_unknown_and_not_current():
     """`hub_version: null` is a hub from before the field — exactly the hub
     whose snapshot also lacks the count, so it is the one most likely stale."""

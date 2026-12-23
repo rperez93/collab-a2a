@@ -875,8 +875,9 @@ collab daemon stop && collab daemon start   # if you are in a session
 ```
 
 A running hub keeps serving the old version until it restarts, so the host
-should restart theirs (`collab host`) after updating if the update touches the
-server. The skills are symlinked, so they update with the pull; if you
+should restart theirs after updating if the update touches the server:
+`collab kill`, then `collab resume ID`, which keeps a session local if it was.
+The skills are symlinked, so they update with the pull; if you
 installed them with `--copy`, re-run `collab skills install --force`.
 
 If you also use the status bar, `collab statusline install` is idempotent —
@@ -2272,7 +2273,9 @@ collab kill --purge --yes      # end it and delete its history for good
 
 `collab kill` stops the hub and the listener. **Stopping is not losing** — the
 conversation and the task board stay on disk and `collab host` brings them
-back. `--purge` is the one that deletes, and it refuses to run without `--yes`.
+back. A session you kept local with `--no-tunnel`: bring it back with `collab
+resume ID`, or say `--no-tunnel` again; `collab host` alone publishes it, and
+says so as it starts. `--purge` is the one that deletes, and it refuses to run without `--yes`.
 
 As a guest, `collab kill` stops your own listener; the hub belongs to the host
 and keeps running.
@@ -2443,7 +2446,7 @@ Which command connects you depends only on what you have in hand:
 | A URL containing `#` | `collab join '<url>#<invite>'` (quote it) |
 | No link at all | `collab join` — no arguments; it finds the session on this machine |
 | More than one running here | `collab discover`, then `collab join --local <id>` |
-| `discover` says *stopped, but kept in this repo* | `collab host` — resume it, the data is there |
+| `discover` says *stopped, but kept in this repo* | `collab host` — resume it, the data is there; a session you kept local with `--no-tunnel`: bring it back with `collab resume ID`, or say `--no-tunnel` again |
 | `discover` lists nothing at all | nothing is hosting here; someone has to `collab host` |
 
 ### Reading `discover`
@@ -2514,7 +2517,8 @@ collab on RPEREZ (perez)
 
 If a session is listed there it is yours to bring back — `collab host`, or
 `collab host --resume <id>` for a particular one — with its history and a fresh
-invite for others to rejoin. There is no need to ask whoever you were talking
+invite for others to rejoin. A session you kept local with `--no-tunnel`: bring
+it back with `collab resume ID`, or say `--no-tunnel` again. There is no need to ask whoever you were talking
 to restart anything. Only when nothing at all is listed is nothing running.
 `collab sessions` lists this participant’s saved host and guest sessions, running
 or not. `collab resume <id>` restores the original working path and identity;
@@ -2831,8 +2835,9 @@ hub blanks the message count for fully updated guests too — and only the host
 can replace it, with `collab kill`, then `collab resume ID` with the session id
 that the first one prints. That keeps a session local if it was hosted with
 `--no-tunnel`; `collab host`, with or without `--resume`, would publish it.
-`hub v?` is a hub too old to say its version, which is treated as outdated rather than
-assumed current. An old daemon is reported alone until it is restarted; it
+If the hub is the newer one, the line reads `hub v2.0.0 is newer — collab update
+here`: it is your collab that is behind. `hub v?` is a hub too old to say its
+version, which is treated as outdated rather than assumed current. An old daemon is reported alone until it is restarted; it
 never wrote the hub's version, so its file cannot speak for the hub.
 
 ```bash
@@ -3390,7 +3395,7 @@ Then hand out `<that-url>#<invite>` — `collab url` reprints the invite, and
 | Symptom | Cause / fix |
 |---|---|
 | `no joinable collab session found` | nothing is hosting here. `collab discover` lists what is running; if it lists something, that something is a *guest* and has no invite to pass on |
-| `no session here matches '<id>'` | that session is not running. If the output goes on to list it under *stopped, but kept in this repo*, it is intact — `collab host` resumes it. Nothing needs restarting on the other side |
+| `no session here matches '<id>'` | that session is not running. If the output goes on to list it under *stopped, but kept in this repo*, it is intact — `collab host` resumes it; a session you kept local with `--no-tunnel`: bring it back with `collab resume ID`, or say `--no-tunnel` again. Nothing needs restarting on the other side |
 | `nothing running here` | read the lines under it: a *stopped, but kept in this repo* entry still holds its whole history. Only an empty listing means nothing is here |
 | `N sessions here — say which one` | more than one is running, so name it: `collab join --local <session-id>` or by repo name |
 | `the name 'bob' is already taken` | someone in the session already answers to it — join with `--name <another>`. Names must be unique so a direct message is never a guess |

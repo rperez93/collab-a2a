@@ -724,8 +724,10 @@ def _release_own_tunnel_for_the_proxy(previous: Any, mode: str, primary: bool,
     if primary:
         fields["proxy_primary"] = True
     update_fields(previous.dir, **fields)
+    # A HUB KEPT LOCAL HAS NO PUBLIC ADDRESS to release, whatever domain is on record beside it.
+    public = bool(previous.public_url or own_tunnel.alive())
     what = previous.domain or "its public address"
-    note = f"stopping the session's running hub to move it, releasing {what}"
+    note = "stopping the session's running hub to move it, " + (f"releasing {what}" if public else "which had no public address")
     print(f"       {dim(note)}")
 
     def gone(*who: Any) -> bool:
@@ -760,7 +762,7 @@ def _release_own_tunnel_for_the_proxy(previous: Any, mode: str, primary: bool,
              f" (pid {latest.pid if latest else '?'}); nothing was started beside it")
         print(dim("  stop it with `collab kill`, then run this again"))
         return 1
-    ok(f"released {what}")
+    ok(f"released {what}" if public else "stopped the hub, to start it behind the shared proxy")
     return None
 
 
@@ -768,7 +770,7 @@ def _release_own_tunnel_for_the_proxy(previous: Any, mode: str, primary: bool,
 def cmd_host(args: argparse.Namespace) -> int:
     from .server.session import (STARTING, HubConfig, create_session,
                                  hosted_sessions, hub_listens, join_line,
-                                 resume_session, session_summary)
+                                 resume_session, says_whether_local, session_summary)
     from .config import host_domain, ngrok_domain, ngrok_domain_ignored
     from .server.tunnel import free_port, local_ip, ngrok_path, ngrok_version
 
@@ -827,6 +829,7 @@ def cmd_host(args: argparse.Namespace) -> int:
         previous[0].home = str(Path(previous[0].home).resolve())
         os.environ["COLLAB_HOME"] = previous[0].home
         os.chdir(directory)
+        on_record = says_whether_local(previous[0])     # before anything below writes the default there
         if (code := _release_own_tunnel_for_the_proxy(
                 previous[0], args.tunnel or ("proxy" if primary else ""),
                 primary, no_tunnel)) is not None:
@@ -847,6 +850,13 @@ def cmd_host(args: argparse.Namespace) -> int:
             return 1
         domain, source = host_domain(args.domain, previous[0].domain,
                                      previous[0].domain_from, ngrok_domain())
+        if not no_tunnel and (previous[0].no_tunnel or not on_record):
+            # SAID, SINCE NOBODY ASKED FOR IT: `collab host` decides afresh whether to publish, and a host who only wanted
+            # their session back had one that they kept local on the internet without a word (review R36-1).
+            warn(("this session was kept local until now; " if on_record else
+                  "this session's record does not say whether it was kept local until now; ")
+                 + "from this start on it is published, at a public address. To keep it local: `collab kill`, "
+                 f"then `collab resume {previous[0].session_id} --no-tunnel`")
         cfg = resume_session(previous[0], port, bind=args.bind, domain=domain)
         cfg.domain_from = source
         if args.title:
@@ -3729,8 +3739,10 @@ def cmd_resume(args: argparse.Namespace) -> int:
                 return 1
             local = local or (cfg.no_tunnel and not args.tunnel)
             # Written before the host starts: it saves the whole record on its way, and one that failed there would
-            # have left the default as if somebody had chosen it.
-            update_fields(cfg.dir, no_tunnel=local)
+            # have left the default as if somebody had chosen it. `--tunnel` is left for the host to write, which
+            # says that a session was kept local until now by what is still on record.
+            if local:
+                update_fields(cfg.dir, no_tunnel=True)
             host_args = build_parser().parse_args([
                 "host", "--resume", args.session_id, "--home", str(home),
                 "--no-update-check",

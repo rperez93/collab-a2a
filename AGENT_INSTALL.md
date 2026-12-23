@@ -111,6 +111,9 @@ this resumes the last one, keeping its conversation and task board:
 .venv/bin/collab host --resume <id>  # resume a particular one
 ```
 
+A session you kept local with `--no-tunnel`: bring it back with `collab resume
+ID`, or say `--no-tunnel` again; `collab host` alone publishes it.
+
 Resuming keeps the history and the task board but **mints a new invite** — any
 link shared before stops working, so give the user the new line. Participants
 already admitted keep their tokens and reconnect on their own.
@@ -177,7 +180,8 @@ If two are joinable, a bare `join` lists them and asks which; name one.
 A stopped session still holds its whole history. When one is listed as kept in
 this repo, run `collab host` to bring it back — do not report the session lost
 or ask the other side to restart it. Only an empty listing means nothing is
-running here.
+running here. A session you kept local with `--no-tunnel`: bring it back with
+`collab resume ID`, or say `--no-tunnel` again.
 
 If the join is refused with *the name is already taken*, someone in the session
 already answers to it. Pick another and say so:
@@ -444,6 +448,8 @@ processes and a tunnel nobody is watching:
 `collab host` brings them back, which is what the user almost always wants.
 Only use `--purge --yes` if they explicitly ask to delete the history — it
 cannot be undone, and it refuses to run without `--yes` for that reason.
+A session you kept local with `--no-tunnel`: bring it back with `collab resume
+ID`, or say `--no-tunnel` again; `collab host` alone publishes it.
 
 As a guest, `collab kill` stops your own listener; the hub is the host's. That
 is the difference between the two words: a guest disconnecting leaves the

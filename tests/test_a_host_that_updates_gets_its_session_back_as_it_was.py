@@ -6,6 +6,9 @@ import json
 import os
 import signal
 import socket
+import subprocess
+import sys
+import threading
 import time
 
 import pytest
@@ -117,3 +120,69 @@ def test_a_record_that_does_not_say_whether_it_was_local_is_asked_about_and_not_
         assert done.returncode == 0 and alice.record("hub.json")["no_tunnel"] is False, "one kept local is published when that is said"
     finally:
         alice("kill")
+
+
+def test_who_publishes_a_session_that_was_kept_local_is_told_as_it_starts(tmp_path):
+    """`collab host`, bare or with `--resume`, decides afresh, so it published a session hosted `--no-tunnel` and printed
+    nothing of it (review R36-1). Nor may it say so where nothing changes."""
+    alice = Person(tmp_path, "alice")
+    alice.env.pop("COLLAB_NO_TUNNEL")
+    alice.env["PATH"] = str(tmp_path / "no ngrok here")  # whatever is decided, nothing is published by this test
+
+    def back(*argv):
+        alice("kill")
+        done = alice(*argv, "--no-daemon", *(["--no-update-check"] if argv[0] == "host" else []))
+        said = " ".join((done.stdout + done.stderr).split())
+        assert done.returncode == 0, said
+        return said, said.index("from this start on it is published") if "from this start on it is published" in said else -1
+
+    try:
+        said, at = back("host", "--no-tunnel", "--keep", "--name", "alice")
+        assert at < 0, "a fresh one"
+        path = next(alice.home.rglob("sessions/*/hub.json"))
+        session, way_back = path.parent.name, f"`collab kill`, then `collab resume {path.parent.name} --no-tunnel`"
+        for publishes in (["host"], ["host", "--resume"], ["host", "--resume", session], ["resume", session, "--tunnel"]):
+            said, at = back(*publishes)
+            assert "[warn] this session was kept local until now; from" in said and way_back in said, said
+            assert at < said.index(f"resumed {session}"), "before anything is started"
+            assert alice.record("hub.json")["no_tunnel"] is False
+            for again in (publishes, ["resume", session]):
+                assert back(*again)[1] < 0, "it was public by then"
+            assert back("resume", session, "--no-tunnel")[1] < 0 and alice.record("hub.json")["no_tunnel"] is True, "the way back it names"
+        assert back("host", "--no-tunnel")[1] < 0 and back("resume", session)[1] < 0
+
+        for publishes in (["host"], ["host", "--resume"], ["resume", session, "--tunnel"]):
+            assert alice("kill").returncode == 0
+            until = time.monotonic() + 20
+            while (data := json.loads(path.read_text())) and exclusive.decode(data["pid_stamp"]).alive():
+                assert time.monotonic() < until         # it writes there as it ends
+                time.sleep(0.05)
+            data.pop("no_tunnel")
+            path.write_text(json.dumps(data))
+            said, at = back(*publishes)
+            assert "record does not say whether it was kept local until now; from" in said and way_back in said and at > 0, said
+
+        back("resume", session, "--no-tunnel")
+        assert back("host", "--fresh")[1] < 0, "a new one, beside one that was kept local"
+    finally:
+        alice("kill")
+
+
+@pytest.mark.parametrize("url, says", [("", "which had no public address"), ("https://a.example", "releasing its public address")])
+def test_a_local_hub_that_is_moved_releases_no_public_address(tmp_path, monkeypatch, capsys, url, says):
+    from collab import cli
+    from collab.server.session import create_session
+    monkeypatch.setenv("COLLAB_HOME", str(tmp_path / ".collab"))
+    monkeypatch.setenv("COLLAB_CONFIG", str(tmp_path / "c.json"))
+    monkeypatch.setenv("COLLAB_PEERS_DIR", str(tmp_path / "peers"))
+    hub = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
+    threading.Thread(target=hub.wait, daemon=True).start()
+    try:
+        cfg = create_session("alice", 9000)
+        cfg.pid, cfg.pid_stamp, cfg.public_url, cfg.no_tunnel = hub.pid, exclusive.stamp_for(hub.pid).encode(), url, not url
+        cfg.save()
+        assert cli._release_own_tunnel_for_the_proxy(cfg, "proxy", False, False) is None
+        said = capsys.readouterr().out
+        assert says in said and ("releas" in said) == bool(url), said
+    finally:
+        hub.kill()

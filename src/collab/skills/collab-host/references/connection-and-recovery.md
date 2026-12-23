@@ -47,6 +47,9 @@ collab host --fresh        # start empty
 collab host --resume <id>  # a particular earlier one
 ```
 
+A session you kept local with `--no-tunnel`: bring it back with `collab resume
+ID`, or say `--no-tunnel` again; `collab host` alone publishes it.
+
 When `collab host` restarts a saved host, tell them two things. The **invite is new**, so any link they
 shared before has stopped working and they will need to pass on the new one.
 And **people already admitted keep their access** — their agents reconnect by
@@ -221,7 +224,8 @@ collab sessions    # this participant’s saved host and guest sessions
 
 A session that was stopped shows under *stopped, but kept in this repo* with
 its message count. `collab host` brings it back — same history, new invite, so
-pass on the new link.
+pass on the new link. A session you kept local with `--no-tunnel`: bring it back
+with `collab resume ID`, or say `--no-tunnel` again.
 
 
 ## 7. If someone cannot get in
