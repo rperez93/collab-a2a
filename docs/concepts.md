@@ -65,6 +65,11 @@ keeps the id, the history, and the tasks.
 saved identity. A stopped host restarts with its history; a guest reconnects
 only while its host is reachable. Use `--home <state-folder>` to select your
 own saved state from a new workspace or coding-agent thread.
+A session you host comes back as it was: kept local if it was, on the same
+address and port, under your name there – so guests on other machines are back
+by themselves – with a new link. If the port is taken by then it comes up on
+another and says so. `collab host --resume` keeps a local session local too, and
+chooses the address, the port and your name afresh.
 
 After a host's `collab resume`, the command waits up to 15 seconds for the hub to
 reach the session's public address from outside, and says at once that it does.

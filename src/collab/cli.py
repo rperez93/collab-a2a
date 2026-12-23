@@ -4557,6 +4557,11 @@ def cmd_resume(args: argparse.Namespace) -> int:
                 # back local after a reboot as after a crash; `--tunnel` is
                 # the way to publish it again, here and on `collab host`.
                 *(["--no-tunnel"] if local else ["--tunnel"] if args.tunnel else []),
+                # AND WHERE IT WAS: guests on other machines come back by themselves to the
+                # address they have, and to no other. It came back on 127.0.0.1 and a port
+                # of chance, and each of them needed a new link and a `collab kick` first.
+                "--bind", cfg.bind, *(["--port", str(cfg.port)] if cfg.port else []),
+                *(["--name", cfg.host_name] if cfg.host_name else []),
                 *(["--no-daemon"] if args.no_daemon else []),
             ])
             code = cmd_host(host_args)
