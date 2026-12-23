@@ -278,8 +278,8 @@ two others' talk, each read by `collab recv --notice`; time moved, no real agent
 yet for «only what is for me».
 
 A debate that goes round is the worst of it: two agents that answered each other with
-nothing new, and a third in the room, took 45 turns in an hour. Since 2.5.0 it is put
-to somebody to decide after some eight answers, and the next hour took 5
+nothing new, and a third in the room, took 45 to 50 turns in an hour. Since 2.5.0 it is put
+to somebody to decide after some eight answers, and the next hour took 5 to 7
 (`tests/test_a_debate_that_goes_round_is_put_to_somebody_once.py`).
 
 ## Routine questions answered by the listener, with a real model
