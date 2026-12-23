@@ -15,6 +15,11 @@ the door and calls nobody back (review R14-7): a launch the station has already 
 
 WHAT IT DOES NOT STOP (`LIMIT`, said before each approval): a program running as you can start agents here itself.
 
+A STATION STARTS THEM, one for each session on a machine, and only a command typed in a terminal can begin
+it: that is how it knows where to open a window. It used to begin with the first agent its owner started
+here, so an owner who had said «allow» was told that others could start agents, and none ever started. `ask`
+and `allow` begin it, and say so plainly where that was not possible.
+
 A request names a slot or an agent's kind. What runs is this machine's own setting for it (`team`,
 `launch_profiles`); a slot that is not configured here, or is yours to start, starts nothing.
 """
@@ -31,6 +36,36 @@ MEANS = {
              "each time, on your accounts and in your folders",
     "off": "no other machine can start anything here",
 }
+
+
+#: Said where nothing here can open a window.
+NOTHING_YET = ("BUT NOTHING CAN START HERE YET: {why}. Until that is put right, whoever asks is answered `unavailable`. "
+               "Type `collab remote-launch {mode}` again inside tmux")
+
+
+def _station(session: str) -> str:
+    """Begin this session's station, with the terminal this command is typed in; "" when it can open a window, else why not."""
+    from .client.station_ipc import StationClient, StationError
+    from .launch_cli import TerminalUnclear, _as_data, terminal_line
+    from .runtime_settings import get
+    try:
+        _, can, context = terminal_line(str(get("terminal_backend")))
+        unclear = ""
+    except TerminalUnclear as error:
+        can, context, unclear = False, None, str(error)
+    try:
+        # WITHOUT A TERMINAL NONE IS BEGUN: it could open nothing, and would stand there as though it could.
+        # One that runs already may have a terminal from before.
+        client = StationClient.ensure(session, terminal=_as_data(context)) if can else StationClient.connect(session)
+        terminal = client.status().get("terminal")
+    except StationError as error:
+        if can:
+            return f"its station did not start ({error})"
+        return "no station runs, and " + (f"this terminal could not be told for certain ({unclear})" if unclear else
+                                          "this command is not typed in a terminal that can open a window for one")
+    if isinstance(terminal, dict) and terminal.get("automation"):
+        return ""
+    return "the station that runs has no terminal in which it could open a window"
 
 
 LIMIT = ("this keeps a program from opening the machine to OTHERS without your key. One that runs as you, and holds "
@@ -125,6 +160,8 @@ def run(args: Any, profile: Any) -> int:
                         f"`collab remote-launch {now['mode']}` asks for one"))
         elif now["mode"] != "off" and shown is None:
             print(c.dim("  the hub could not be asked for your approval just now; while it cannot, nothing starts for another machine"))
+        if now["mode"] != "off" and remote.no_station(session):
+            print(c.dim(f"  no station runs here, so NOTHING STARTS: type `collab remote-launch {now['mode']}` inside tmux to begin one"))
         names = _names(profile)
         if now["mode"] != "off" and now["participant"] != profile.participant_id:
             print(c.dim(scrub(f"  carried out by {names.get(now['participant']) or now['participant']}, not by this participant")))
@@ -151,6 +188,11 @@ def run(args: Any, profile: Any) -> int:
     row = next((r for r in remote.waiting(profile) if r["op"]["op_id"] == args.op), None) if action == "approve" else None
     if action == "approve" and (row is None or not any(r["op_id"] == args.op for r in found)):
         return answer("not_waiting", "no request with that id waits for you; `collab remote-launch` lists those that do", 1)
+    def opened(detail: str) -> int:
+        """`ask` or `allow` stands: with a station to carry it out, or with the reason why none can."""
+        why = _station(session)
+        return answer(action, f"{detail}. {NOTHING_YET.format(why=why, mode=action)}" if why else detail,
+                      station=not why, **({"station_why": why} if why else {}))
     say = (lambda text: None) if as_json else (lambda text: print(c.dim(scrub(f"  {text}"))))
 
     def work() -> int:
@@ -167,12 +209,12 @@ def run(args: Any, profile: Any) -> int:
             standing = hub.remote_launch() if now["mode"] == action else {}
             if (now["mode"] == action and now["participant"] == profile.participant_id
                     and (standing.get("mode"), standing.get("machine")) == (action, peers.machine_id())):
-                return answer(action, f"remote launches: {action} already; {MEANS[action]}")
+                return opened(f"remote launches: {action} already; {MEANS[action]}")
             if now["mode"] != "off" and now["participant"] != profile.participant_id:
                 say("the participant that carried them out until now no longer will")
             _granted(hub, profile, {"machine": peers.machine_id(), "mode": action}, say)
         remote.set_mode(session, action, profile.participant_id, str(profile.home))
-        return answer(action, f"remote launches: {action}; {MEANS[action]}")
+        return opened(f"remote launches: {action}; {MEANS[action]}")
     from .standby_cli import answered
     return answered(work, profile, as_json, NEXT)
 
