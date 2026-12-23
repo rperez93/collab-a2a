@@ -4609,9 +4609,14 @@ class Daemon:
         """PUT this participant's capability document (S2.1). Never raises."""
         from . import capabilities
         from .hub_client import HubError
+        if force:
+            self._takes_no_capabilities = False         # another connection, and perhaps another hub's build
+        if self._takes_no_capabilities:
+            return
         try:
             await asyncio.to_thread(capabilities.publish, self.profile, force=force)
         except (HubError, OSError, ValueError) as exc:
+            self._takes_no_capabilities = getattr(exc, "status", None) == 404
             logger.warning("publishing capabilities failed (%s)", type(exc).__name__)
 
     #: How often this machine's copy of the session is brought up to date, if it
@@ -4848,6 +4853,10 @@ class Daemon:
     #: The wake command and binding the capability document last carried,
     #: or None before the first publish. Class-level for `__new__` tests.
     _binding_seen: Any = None
+    #: The hub of this connection has no such route (404: one older than capabilities). NOT ASKED AGAIN before the next
+    #: connection: a listener beside a 2.0.3 hub sent its document at every beat, some 24 new connections in 40
+    #: seconds, and each was refused.
+    _takes_no_capabilities: bool = False
 
     async def _publish_binding_if_moved(self) -> None:
         """Publish the capability document AT ONCE when the thread binding
@@ -4869,13 +4878,14 @@ class Daemon:
 
         try:
             now = await asyncio.to_thread(state)
-            if now == self._binding_seen:
+            if now == self._binding_seen or self._takes_no_capabilities:
                 return
             await asyncio.to_thread(capabilities.publish, self.profile)
             # Read AFTER publishing: building the document binds, and may
             # itself move the generation – that is the one now published.
             self._binding_seen = await asyncio.to_thread(state)
         except (HubError, OSError, ValueError) as exc:
+            self._takes_no_capabilities = getattr(exc, "status", None) == 404
             logger.warning("publishing the binding failed (%s)", type(exc).__name__)
 
     def _maybe_read_capabilities(self) -> None:
