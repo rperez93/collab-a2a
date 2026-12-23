@@ -380,11 +380,11 @@ machine's records is one you should read before publishing.
   request, else the oldest whose request is nobody's. An open event feed is a
   participant's request being answered, however long it has nothing to say: no
   number of strangers ends a member's feed. One participant has 64 requests open,
-  feeds included. Beyond them its oldest feed or read is ended, which is the feed
-  of its own listener where so many of its commands are under way at the same
-  moment: the listener comes back by itself. A request that changes something is
-  never ended once the hub has it; where there are 64 of those the next is
-  answered `503`, and nothing was done of it. Sixteen participants can fill
+  feeds included. Beyond them the oldest of its feeds is ended if it has more than
+  one, else a request that has hung for five seconds; one that changes something is
+  never ended once the hub has it. Where there is none of these the next waits up
+  to ten seconds for a place, 256 of them at most, and is then answered `503`, and
+  nothing was done of it. Sixteen participants can fill
   the thousand, and one holder of a reusable invite can be sixteen: then whoever
   has most open loses its oldest to one who has fewer, and the host is always let
   in, so that it can remove them. Only somebody with as many open as anybody is
