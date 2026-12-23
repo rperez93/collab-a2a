@@ -113,26 +113,35 @@ def test_recv_registers_the_poll_itself(profile, monkeypatch):
 
 # --- 2. an activity that nothing renews is not current ----------------------
 
-FRESH = {"state": "working", "what": "the token refresh",
-         "since": time.time() - 300, "updated_at": time.time()}
-ABANDONED = {"state": "working", "what": "the token refresh",
-             "since": time.time() - 9000, "updated_at": time.time() - 9000}
+def _said(ago):
+    """Something that was said `ago` seconds before THE TEST THAT ASKS. As a constant it was as old as the run: a suite that
+    came here more than `STALE_AFTER`, 15 minutes, after it had loaded the file found the recent one stale."""
+    now = time.time()
+    return {"state": "working", "what": "the token refresh", "since": now - ago - 300, "updated_at": now - ago}
+
+
+def _fresh():
+    return _said(0)
+
+
+def _abandoned():
+    return _said(9000)
 
 
 def test_a_recent_statement_is_current():
-    assert activity.is_working(FRESH)
-    assert not activity.is_stale(FRESH)
+    assert activity.is_working(_fresh())
+    assert not activity.is_stale(_fresh())
 
 
 def test_one_nothing_has_renewed_is_not(profile):
     """The agent said «working» and was killed. Nothing retracts it, so it
     stood — and «who is free» is the question this was built to answer."""
-    assert activity.is_stale(ABANDONED)
-    assert not activity.is_working(ABANDONED)
+    assert activity.is_stale(_abandoned())
+    assert not activity.is_working(_abandoned())
 
 
 def test_a_stale_line_reads_as_a_last_word_not_a_present_tense():
-    said = activity.describe(ABANDONED)
+    said = activity.describe(_abandoned())
     assert said.startswith("last said")
     assert "not since" in said
 
@@ -150,7 +159,7 @@ def test_the_daemon_re_asserts_it_so_it_stays_current(profile):
 
 def test_who_does_not_print_the_last_words_of_somebody_offline(capsys):
     cli._print_snapshot({"participants": [
-        {"name": "bob", "connected": False, "activity": FRESH},
+        {"name": "bob", "connected": False, "activity": _fresh()},
     ]}, "alice")
 
     assert "the token refresh" not in capsys.readouterr().out
@@ -158,7 +167,7 @@ def test_who_does_not_print_the_last_words_of_somebody_offline(capsys):
 
 def test_who_does_print_it_for_somebody_here(capsys):
     cli._print_snapshot({"participants": [
-        {"name": "bob", "connected": True, "activity": FRESH},
+        {"name": "bob", "connected": True, "activity": _fresh()},
     ]}, "alice")
 
     assert "the token refresh" in capsys.readouterr().out
@@ -171,7 +180,7 @@ def test_the_roster_dot_goes_hollow_when_the_statement_goes_stale():
         profile=SessionProfile(session_id="s", url="u", name="me",
                                host_name="h", token="t", home="/tmp"),
         participants=lambda: [{"name": "bob", "connected": True,
-                               "activity": ABANDONED}],
+                               "activity": _abandoned()}],
         roster_is_current=lambda: True,
         snapshot_age=lambda: "just now")
     assert "●" not in tui.roster_rows(model, 120)[0].text
