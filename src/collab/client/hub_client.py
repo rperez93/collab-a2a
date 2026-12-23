@@ -43,6 +43,20 @@ class SessionNotSaid(HubError):
     token was sent, and nothing follows from it but to try again."""
 
 
+def _passed_by(base: str) -> str:
+    """What to add where an address of this machine did not answer and the environment names a proxy that was not used: in a
+    sandbox with a network of its own the proxy may be the only way there, and 2.4.3 took it (review R29b-2). The
+    variable's name and not its value, which may hold a password."""
+    from urllib.request import getproxies
+
+    from ..peers import is_loopback
+    named = getproxies() if is_loopback(base) else {}
+    scheme = base.partition(":")[0].lower()
+    which = next((f"{one.upper()}_PROXY" for one in (scheme, "all") if named.get(one)), "")
+    return (f". collab goes to an address of this machine directly: it did not use the proxy that {which} names in the environment"
+            if which else "")
+
+
 class HubClient:
     #: The session this client means to talk to; "" asks nothing. For a client made without `__init__` too.
     session = ""
@@ -107,7 +121,7 @@ class HubClient:
         except (WrongSession, SessionNotSaid):
             raise
         except HubError as exc:
-            raise HubError('cannot establish host compatibility; Collab 2.0.0 or newer stable 2.x is required on both sides — upgrade/restart the host or check its address. No invite or bearer was submitted') from exc
+            raise HubError('cannot establish host compatibility; Collab 2.0.0 or newer stable 2.x is required on both sides — upgrade/restart the host or check its address. No invite or bearer was submitted' + _passed_by(self.base_url)) from exc
         if reason := incompatibility(peer, role='host'):
             raise HubError(reason + '; no invite or bearer was submitted')
         if self.session and not self._asks:

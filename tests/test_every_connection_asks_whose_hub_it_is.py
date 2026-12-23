@@ -598,3 +598,20 @@ async def test_the_question_by_a_request_has_a_limit_for_the_whole_answer(monkey
             assert resource.getrusage(resource.RUSAGE_SELF).ru_utime - spent < 0.5
     finally:
         server.close()
+
+
+@pytest.mark.parametrize("variable, base, said", [("HTTP_PROXY", "http://127.0.0.1:1", "HTTP_PROXY"), ("all_proxy", "http://localhost:1", "ALL_PROXY"),
+                                                  ("HTTPS_PROXY", "http://127.0.0.1:1", ""), ("HTTP_PROXY", "http://hub.invalid:1", ""), ("", "http://127.0.0.1:1", "")])
+def test_a_proxy_that_was_passed_by_is_named_where_nobody_answers(monkeypatch, variable, base, said):
+    """Where this machine's address is reached only through it, 2.4.3 worked, and nothing said why this does not (R29b-2)."""
+    for one in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy", "NO_PROXY", "no_proxy"):
+        monkeypatch.delenv(one, raising=False)
+    if variable:
+        monkeypatch.setenv(variable, "http://me:secret@127.0.0.1:1")
+
+    def refused(*_, **__):
+        raise HubError("connection refused")
+    monkeypatch.setattr(HubClient, "_bounded_request", refused)     # a closed port takes five seconds to say so on some machines
+    with HubClient(base, "tok", session=OURS) as hub, pytest.raises(HubError, match="cannot establish host compatibility") as end:
+        hub.tasks()
+    assert ("did not use the proxy" in str(end.value)) is bool(said) and said in str(end.value) and "secret" not in str(end.value)
