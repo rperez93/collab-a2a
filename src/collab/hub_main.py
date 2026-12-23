@@ -262,8 +262,7 @@ class _Server(uvicorn.Server):
         await super().startup(sockets=sockets)
         if self.started:
             say_it_listens(self.folder)
-            # NOW, and not while the port could still be somebody else's: whoever reads the
-            # registry goes there with an invite or a token of theirs.
+            # NOW, and not before: the registry names a hub that listens.
             self.registry.start()
 
 
@@ -326,8 +325,7 @@ def main() -> int:
 
     # THE FIRST THING THIS HUB WRITES, as soon as the session is its own. Brought
     # back by the listener of an older collab, which writes nothing of it, it was
-    # taken for an older hub until its tunnel was up, and `collab resume` sent the
-    # host token to whoever had the port (review R27c-1).
+    # taken for an older hub until its tunnel was up (review R27c-1).
     cfg.ready_stamp = STARTING
     update_fields(cfg.dir, ready_stamp=STARTING)
 
