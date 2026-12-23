@@ -185,7 +185,7 @@ public.
 | `POST` | `/ext/collab/v1/files/{id}/ack` | confirm receipt → deletes temporary files when collection completes; retained documents stay |
 | `DELETE` | `/ext/collab/v1/files/{id}` | withdraw (sender or host) |
 | `POST` | `/ext/collab/v1/revoke` | remove a participant (**host only**) |
-| `GET` | `/ext/collab/v1/health` | liveness; no auth |
+| `GET` | `/ext/collab/v1/health` | liveness. Public: `status`, `session_id`, `host`, `tunnel_restarts`, `seq`, `uptime_seconds`. With a participant's token also `url`, the public address, and `connected`, the ids of who is connected |
 
 Finite `/participants` and `/snapshot` JSON responses negotiate gzip above
 1 KiB and up to 2 MiB; SSE and file streams remain unbuffered. Both responses

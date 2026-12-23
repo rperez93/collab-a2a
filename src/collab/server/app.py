@@ -1705,16 +1705,21 @@ def create_app(
         return {"removed": name}
 
     @app.get(f"{EXT_PREFIX}/health", tags=["collab"])
-    async def health() -> dict[str, Any]:
+    async def health(request: Request) -> dict[str, Any]:
+        """Whether this hub is there, and for which session: to anybody.
+
+        THE SESSION'S ID STAYS IN IT FOR EVERYBODY: 2.4.4 asks for it on each connection, before its token goes out.
+        WHO IS CONNECTED AND THE PUBLIC ADDRESS only to a participant: a stranger was told them (review R11-3), and no
+        client we released reads either."""
+        known = {"url": live_url(), "connected": sorted(hub.connected())} if request.user.is_authenticated else {}
         return {
             "status": "ok",
             "session_id": session_id,
             "host": host_name,
-            "url": live_url(),
             "tunnel_restarts": getattr(supervisor, "restarts", 0),
-            "connected": sorted(hub.connected()),
             "seq": store.max_seq(),
             "uptime_seconds": round(time.time() - app.state.started_at, 1),
+            **known,
         }
 
     from ..skill_sharing import register_routes as register_skill_routes
