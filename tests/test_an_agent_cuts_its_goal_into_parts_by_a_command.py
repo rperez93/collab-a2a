@@ -301,3 +301,32 @@ def test_a_part_is_never_put_in_the_users_voice():
     row = {"goal_id": "g_1", "revision": 2, "intake": '{"id": "in_1"}', "brief": json.dumps(
         {"objective": "x", "acceptance": ["c"], "reassigned": True, "part": {"of": "g_w", "did": "given"}})}
     assert G.brief_line(row, "ann", 'your user through their orchestrator "ann"', "make it so") == G.brief_line(row, "ann")
+
+
+@here_only
+def test_an_agent_at_work_on_a_part_that_a_second_split_drops_is_told_to_stop_as_by_a_cancel(team, monkeypatch, capsys):  # noqa: F811
+    """The part is cancelled all the same, and by whichever operation: its agent went on with work that nobody wants.
+    One that was never typed the part, and one that dropped its own, are told nothing."""
+    kept = {}
+
+    def life(daemons):
+        whole = goal(team, "bob", "do it all")
+        parts = [{**PARTS[0], "to": "ann"}, {"part": "ui", "objective": "the page", "checks": ["it shows"], "to": "hal"},
+                 {"part": "own", "objective": "the rest", "checks": ["ok"], "to": "bob"},
+                 {"part": "late", "objective": "the end", "checks": ["ok"], "to": "ann", "after": ["ui"]}]
+        assert split(team, "bob", whole, parts, monkeypatch) == 0, said(capsys)
+        kept.update(ids(team))
+        for who, name in (("ann", "db"), ("hal", "ui"), ("bob", "own")):
+            team.until(lambda: team.handed(who, f"Collab goal {kept[name]}"), f"{name} before {who}")
+        from collab.client import intake
+        made = team.rows(f"SELECT intake_id FROM intake_goals WHERE goal_id='{whole}'")[0][0]
+        intake.change(team.profiles["ann"], made, "please do it otherwise")
+        intake.claim(team.profiles["hal"], made)
+        intake.ready(team.profiles["hal"], made, "do it otherwise", ["c"])
+        assert goal_cli.run(SimpleNamespace(goal_action="set", intake=made, to="", json=False), team.profiles["hal"]) == 0
+        assert split(team, "bob", whole, [parts[1], {"part": "new", "objective": "more", "checks": ["ok"]}], monkeypatch) == 0, said(capsys)
+        team.pass_time(daemons, 300, 20)
+    team.live_with(life, 300)
+    told = {who: [line for line in team.lines(who, "STOP WORK ON IT")] for who in ("ann", "hal", "bob")}
+    assert [len(told[who]) for who in ("ann", "hal", "bob")] == [1, 0, 0], told
+    assert f'goal {kept["db"]}, which you were given, was cancelled by "bob"' in told["ann"][0]

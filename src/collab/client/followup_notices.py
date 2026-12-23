@@ -156,14 +156,16 @@ def _moved(env: Any, me: str) -> str:
 
 
 def _was_cancelled(env: Any, me: str) -> list[str]:
-    """The goals that somebody else took back with this event, a whole's parts with it: `_stands` knows which were ours."""
+    """The goals that somebody else took back with this event, a whole's parts with it: `_stands` knows which were ours.
+    A SECOND SPLIT TAKES BACK the parts it no longer names, and says so of each: their agents went on, told nothing."""
     body = env.body if env.kind == KIND_OP and isinstance(env.body, dict) else {}
     op, outcome = body.get("op"), body.get("outcome")
-    if not (isinstance(op, dict) and op.get("kind") == "goal.cancel" and isinstance(outcome, dict) and outcome.get("result") == "cancelled") \
-            or not me or env.sender_id == me:
+    how = (op.get("kind"), outcome.get("result")) if isinstance(op, dict) and isinstance(outcome, dict) else ()
+    if how not in (("goal.cancel", "cancelled"), ("goal.split", "split")) or not me or env.sender_id == me:
         return []
     parts = outcome.get("parts")
-    ids = [_goal_op(env)[1], *(p.get("goal_id") for p in (parts if isinstance(parts, list) else []) if isinstance(p, dict))]
+    ids = [*([_goal_op(env)[1]] if how[0] == "goal.cancel" else []),
+           *(p.get("goal_id") for p in (parts if isinstance(parts, list) else []) if isinstance(p, dict) and p.get("did") == "cancelled")]
     return [goal for goal in ids if isinstance(goal, str) and followup._ID.match(goal)][:40]
 
 
