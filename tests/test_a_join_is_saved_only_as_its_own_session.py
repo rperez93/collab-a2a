@@ -432,6 +432,11 @@ def test_after_a_mistaken_join_a_members_own_link_brings_it_back(home, tmp_path,
         profile, _, _ = onboard.join_session(f"{ours.url}/#{'i' * 32}", name="ann")
         ours.say("before")
         _until(lambda: "before" in [e.text for e in Inbox(profile.dir).after(0, 200)])
+        pid = onboard.is_running(profile)
+        with pytest.raises(HubError, match="nothing was joined: your listener here is connected"):
+            onboard.join_session(f"{other.url}/#{'i' * 32}", name="ann")
+        assert onboard.is_running(profile) == pid and not [*profile.dir.glob("before-*")] and SessionProfile.load("s_test").token == profile.token
+        daemon.stop(profile)
         onboard.join_session(f"{other.url}/#{'i' * 32}", name="ann")
         ours.say("while away")
         back, _, status = onboard.join_session(f"{ours.url}/#{'i' * 32}", name="ann")

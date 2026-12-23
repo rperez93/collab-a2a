@@ -517,6 +517,33 @@ def _save(profile: SessionProfile) -> None:
                        f"ask the host to run `collab kick {shlex.quote(profile.name)}` and join again, or join under another name") from exc
 
 
+def _not_over_one_that_hears(base: str, session: str, name: str) -> None:
+    """Refuse a join UNDER THE NAME OF A MEMBERSHIP WHOSE LISTENER HEARS ITS SESSION NOW, at another address than `base`.
+
+    A session's own hub lets nobody in under a name that is connected. So whoever would let us in there is another hub,
+    whatever session it names: one at an address our session had left said the right id, and the join ended the listener
+    that was happily in the session, wrote over its profile, and showed the saved token (review R30-1). THE HUB THE LISTENER
+    IS AT IS ASKED, and not the status file: after a hub was killed that file says «live» for a while yet, and that is just
+    when a member has to join again. Stopping a listener is for one that is not connected."""
+    from .. import routes
+    from ..config import session_dir
+    from .daemon import provably_ours
+    saved = _at(session_dir(session))
+    if saved is None or not saved.token or saved.is_host or saved.name != name or _place(saved.url) == _place(base) or provably_ours(saved) is None:
+        return
+    try:
+        with HubClient(saved.url, saved.token, timeout=5.0, session=session, **routes.options(saved)) as there:
+            said = there.participants()
+        hears = any(one.get("id") == said["you_id"] and one.get("connected") for one in said["participants"])
+    except (HubError, ValueError, OSError, KeyError, TypeError, AttributeError):
+        return
+    if hears:
+        raise HubError(f"nothing was joined: your listener here is connected to {session} as {name!r}, at {saved.url}, and what is saved "
+                       "stays as it was. A session's own hub lets nobody in under a name that is connected, so if this address lets you in, "
+                       "it is not that session's hub. If you do want to go over to it, run `collab daemon stop` first, or join with --name "
+                       "and another name")
+
+
 def _give_way(profile: SessionProfile) -> None:
     """End the listener that this folder had, NOW THAT THE NEW PROFILE IS WRITTEN and not before: a join that could not be
     saved had ended it for nothing (review R30-2). It has the token of before, which the hub has retired: refused from then
@@ -533,7 +560,7 @@ def _give_way(profile: SessionProfile) -> None:
     _save(profile)
 
 
-def _before_joining(client: HubClient, base: str) -> None:
+def _before_joining(client: HubClient, base: str, wanted: str) -> None:
     """Refuse what will be refused BEFORE the hub lets us in, so that nobody is left behind there under our name. Asked
     only where something saved could be in the way, of what this address says it serves; its word is not believed, and
     the join's answer is looked at again."""
@@ -546,6 +573,7 @@ def _before_joining(client: HubClient, base: str) -> None:
     except (HubError, ValueError):
         return
     _not_over_a_host(named)
+    _not_over_one_that_hears(base, named, wanted)
     if profile := _elsewhere(base, named):
         _listener(profile)
         _room(profile.dir).rmdir()              # can one be made at all? Refused after the answer, a name is left behind
@@ -677,8 +705,10 @@ def _join(url: str, name: str | None, focus: str, room: str, start_daemon: bool,
                     if room_for_it is not None:
                         room_for_it.rmdir()
                     room_for_it = None
+            if resume and back is None:
+                _not_over_one_that_hears(base, client.session, wanted)      # before the saved token is shown there
             if not resume:
-                _before_joining(client, base)
+                _before_joining(client, base, wanted)
             elif back is None:
                 _takes(session_dir(client.session))
             result = client.join(invite, wanted, hello, resume_token=resume)
@@ -705,6 +735,8 @@ def _join(url: str, name: str | None, focus: str, room: str, start_daemon: bool,
     except ValueError as exc:
         raise HubError(f"{exc}; nothing was saved") from exc
     _not_over_a_host(session, "saved")
+    if back is None:
+        _not_over_one_that_hears(base, session, result["name"])
     try:
         kept = _keep_beside(base, session, back, (result.get("snapshot") or {}).get("seq"), room_for_it)
     except (HubError, OSError) as exc:
