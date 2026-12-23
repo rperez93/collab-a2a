@@ -23,6 +23,14 @@ from test_a_goal_store_is_set_aside_only_when_provably_damaged import (  # noqa:
 from whole_daemon import World, until
 
 
+def _damage(path):
+    """IN ONE STEP. Written in place the file is empty for a moment, and a listener that opens it then makes a new store of
+    it, over the damage: nothing was set aside, and a test here failed about once in eight."""
+    hurt = path.with_name("hurt")
+    hurt.write_bytes(path.read_bytes()[:4096] + b"\xff" * 20000)
+    hurt.replace(path)
+
+
 @pytest.fixture
 def world(live_server, tmp_path):
     return World(live_server, tmp_path / "cal")
@@ -93,7 +101,7 @@ def test_the_goals_of_a_damaged_store_are_reported_though_it_will_not_read(world
     def meanwhile(daemon):
         goal = world.goal("one")
         until(lambda: _stage(world, goal) == "stored", "the goal held")
-        path.write_bytes(path.read_bytes()[:4096] + b"\xff" * 20000)
+        _damage(path)
         until(lambda: _stage(world, goal) == "stopped", "the issuer told", 30)
         assert _said(world, goal)[0].startswith("store_damaged: ")
         after = world.goal("two")                 # and the fresh store is not reported on
@@ -210,7 +218,7 @@ def test_a_damaged_stores_goals_are_reported_by_the_next_daemon(world, monkeypat
                 daemon._goal_store_shut = lambda why: None
                 raise RuntimeError("the process ended here")
             monkeypatch.setattr(goal_delivery, "set_aside", killed)
-        path.write_bytes(path.read_bytes()[:4096] + b"\xff" * 20000)
+        _damage(path)
         until(lambda: list(path.parent.glob("*.damaged-*")), "the store set aside", 20)
         if cut == "before the hub answered":
             until(lambda: daemon._goals_account_at, "the hub asked in vain", 20)
@@ -271,7 +279,7 @@ def test_a_stop_does_not_wait_for_a_slow_hub_to_be_asked(world, monkeypatch):
         until(lambda: all(_stage(world, g) == "stored" for g in goals), "the goals held")
         time.sleep(d.OP_FORWARD_EVERY)          # past the feed's own second look at them
         monkeypatch.setattr(HubClient, "goal", slow)
-        path.write_bytes(path.read_bytes()[:4096] + b"\xff" * 20000)
+        _damage(path)
         until(lambda: asked, "the hub asked", 30)
         stopped_at.append(time.monotonic())
 
@@ -341,7 +349,7 @@ def test_a_full_outbox_keeps_the_debt_until_it_has_room(world, monkeypatch, wher
         goals.append(world.goal("one"))
         until(lambda: _stage(world, goals[0]) == "stored", "the goal held")
         monkeypatch.setattr(operations, "MAX_QUEUED", 0)
-        path.write_bytes(path.read_bytes()[:4096] + b"\xff" * 20000)
+        _damage(path)
         until(lambda: daemon._goals_account_at, "a report the outbox did not take", 30)
         time.sleep(2 * d.STATUS_HEARTBEAT)
         assert owed() and daemon._goals_to_account, "taken for paid"
@@ -390,7 +398,7 @@ def test_one_read_the_hub_did_not_answer_does_not_cost_a_minute(world, monkeypat
         first = world.goal("one")
         until(lambda: _stage(world, first) == "stored", "the goal held")
         monkeypatch.setattr(HubClient, "goal", goal)
-        path.write_bytes(path.read_bytes()[:4096] + b"\xff" * 20000)
+        _damage(path)
         until(lambda: _said(world, first), "the issuer told", 20)
         assert lost
 
