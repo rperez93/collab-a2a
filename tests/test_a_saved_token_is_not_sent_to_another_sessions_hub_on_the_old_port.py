@@ -159,7 +159,22 @@ def test_a_join_at_the_old_port_leaves_the_saved_token_here_and_goes_on_as_a_new
     assert {p["session_id"] for p in saved} == {moved["session"], olgas["session_id"]}
     assert next(p for p in saved if p["session_id"] == moved["session"])["token"] == token
     said = " ".join((said.stdout + said.stderr).split())
-    assert f"This address was {moved['session']}'s when you joined there" in said and f"collab resume {moved['session']}" in said, said[:1500]
+    assert f"This address was {moved['session']}'s when you joined there" in said and f"`collab daemon stop` and then `collab resume {moved['session']}`" in said, said[:1500]
+
+
+def test_the_way_back_that_the_join_names_leads_back(moved):
+    """«`collab resume ID` looks for that hub» was refused, word for word: the session just joined was still active (round 30)."""
+    cal, olgas = moved["cal"], moved["olga"].record("hub.json")
+    try:
+        said = cal("join", f"{moved['url']}/#{olgas['invite']}", "--name", "cal", "--no-update-check")
+        assert said.returncode == 0, said.stdout + said.stderr
+        at_once = cal("resume", moved["session"], "--no-daemon")
+        assert "still active" in at_once.stdout + at_once.stderr
+        assert cal("daemon", "stop").returncode == 0
+        back = cal("resume", moved["session"], "--no-daemon")
+        assert back.returncode == 0, back.stdout + back.stderr
+    finally:
+        cal("daemon", "stop")
 
 
 def test_a_listener_whose_hub_has_gone_sends_its_token_to_nobody_else(tmp_path):

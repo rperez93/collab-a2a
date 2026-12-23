@@ -117,6 +117,19 @@ one stay with it. `collab join` keeps your old membership whole in a folder
 beside the new one and says where; if the link was not your session's, join
 again by your session's own link, under the same name, and it is put back.
 
+A join ends no listener that is connected. If yours hears the session at
+another address and a link leads elsewhere under your own name, `collab join`
+says so and joins nothing: a session's own hub lets nobody in under a name that
+is connected, so the link leads to another hub. Run `collab daemon stop` first
+if you do want to go over to it.
+
+One join runs at a time in a repository, until its listener is up; a second one
+waits for it, up to a minute.
+
+If you join again in the same place **under another name**, messages that your
+conversation worker still had queued go out under the new one. If they are to
+go out under the old name, join as that one first.
+
 If `collab join` stops because **a listener is running that it cannot prove is
 this session's**, it names the process and the pid file. LOOK FIRST at what
 that process is (`ps -p NUMBER -o args=`): `collab daemon stop --session ID`
