@@ -75,7 +75,7 @@ async def test_the_worker_is_given_every_message_as_before_and_nothing_is_sent(c
     calls = provider(monkeypatch)
     _publishes(service)
     given = []
-    for index, chosen in enumerate(("off", "count", "on")):
+    for index, chosen in enumerate(("off", "count")):
         mode["is"] = chosen
         _look(service, state)                               # from now on
         first = 10 * index + 1
@@ -87,9 +87,9 @@ async def test_the_worker_is_given_every_message_as_before_and_nothing_is_sent(c
         given.append([m["text"] for m in calls[-1]["events"]])
         assert state.outbox() == [] and state.snapshot()["cursor"] == first + 2
         service.task = None
-    assert given[0] == given[1] == given[2] == ["what are you working on?", "thanks", SECRET]
-    assert [r["messages"] for r in _lines(service)] == [3, 3]
-    assert _total(service, "answerable") == {"status": 2}
+    assert given[0] == given[1] == ["what are you working on?", "thanks", SECRET]
+    assert [r["messages"] for r in _lines(service)] == [3]
+    assert _total(service, "answerable") == {"status": 1}
 
 
 def test_what_is_written_is_counts_under_closed_words(conversation, mode):  # noqa: F811

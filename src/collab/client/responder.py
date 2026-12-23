@@ -22,8 +22,8 @@ old statement is not passed on as an answer. The caller hands over what is
 PUBLISHED (this participant's row in the snapshot), never the local file behind
 it, which can name this machine's paths.
 
-WHOEVER SENDS THESE ANSWERS (R3.9's last step, not built) must let the worker see ONLY WHAT WAS
-LOOKED AT HERE. A turn reads its page 150 ms and a delivery after the look that began it: a
+WHOEVER SENDS THESE ANSWERS (`worker_service.Conversation._recognise`) must let the worker see ONLY
+WHAT WAS LOOKED AT HERE. A turn reads its page 150 ms and a delivery after the look that began it: a
 message that came in between was answered by the model and then, at the next look, by the
 daemon. Two answers under two delivery keys, which the hub rightly keeps. It happened to the
 prototype in a full suite, and in 22 of 75 bursts with the look made late; with the worker's page
