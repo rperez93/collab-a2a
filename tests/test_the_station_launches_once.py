@@ -43,6 +43,7 @@ class FakeBackend:
         self.fail_with: Exception | None = None
         self.panes: list[MarkedPane] = []
         self.children: dict = {}
+        self.everyone: list = []            # a slot started twice has had two
         self.arranged: list[str] = []
         self._lock = threading.Lock()
 
@@ -55,12 +56,15 @@ class FakeBackend:
             self.opened.append((slot, list(argv), dict(env), cwd))
             child = subprocess.Popen(["sleep", "600"])
             self.children[slot] = child
+            self.everyone.append(child)
         stamp = stamp_for(child.pid)
         return OpenResult(WindowIdentity("tmux", slot, SESSION, "", "@1", "%1", child.pid,
                                          stamp.encode()), True, "opened")
 
     def stop_children(self):
-        for child in self.children.values():
+        """ALL IT EVER STARTED: of a slot started again only the later one was ended, and a `sleep 600` outlived its test.
+        By the handle of each: until it has been waited for here, its number is nobody else's."""
+        for child in self.everyone:
             if child.poll() is None:
                 child.kill()
             child.wait()
