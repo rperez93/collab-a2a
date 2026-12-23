@@ -202,14 +202,33 @@ def _drip(conn):
         time.sleep(0.05)
 
 
+def _goes_on(conn):
+    while True:
+        conn.sendall(b"HTTP/1.1 100 Continue\r\n\r\n" * 400)
+
+
+def _extensions(conn):
+    conn.sendall(b"HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n")
+    while True:
+        conn.sendall(b"1;" + b"x" * 10000 + b"\r\n \r\n")
+
+
+def _single_bytes(conn):
+    conn.sendall(b"HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n")
+    while True:
+        conn.sendall(b"1\r\n \r\n" * 1000)
+
+
 def _hints(conn):
     while True:
         conn.sendall(b"HTTP/1.1 103 Early Hints\r\n\r\n" * 400)
 
 
-@pytest.mark.parametrize("raw, seconds", [(_flood, 1.5), (_hints, 1.5), (_no_line, 1.5), (_drip, 7), (lambda conn: time.sleep(20), 7), (lambda conn: conn.sendall(b"no\r\n\r\n"), 1.5)],
-                         ids=["a flood", "hints without an end", "no line's end", "a drip", "silence", "nonsense"])
+@pytest.mark.parametrize("raw, seconds", [(_flood, 1.5), (_hints, 1.5), (_goes_on, 1.5), (_extensions, 1.5), (_single_bytes, 2), (_no_line, 1.5), (_drip, 7), (lambda conn: time.sleep(20), 7), (lambda conn: conn.sendall(b"no\r\n\r\n"), 1.5)],
+                         ids=["a flood", "hints without an end", "continues without an end", "long extensions", "chunks of a byte", "no line's end", "a drip", "silence", "nonsense"])
 def test_one_that_answers_badly_costs_little_and_is_sent_nothing(raw, seconds):
+    """With the body alone counted: «100» or «103» without an end 5.0 s and a whole core, long chunk extensions 3.1 s,
+    chunks of a byte 1.0 s (review R29-5). With every byte counted: 0.07, 0.00 and 0.20 s, the server's part included."""
     with Server(raw=raw) as there, HubClient(there.url(), "tok", session=OURS) as hub:
         before, started = resource.getrusage(resource.RUSAGE_SELF), time.monotonic()
         with pytest.raises(SessionNotSaid):
