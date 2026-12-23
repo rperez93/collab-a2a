@@ -21,6 +21,7 @@ A guest's `collab resume` looks for a route first (`routes.healthy`), which take
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import resource
 import socket
@@ -47,7 +48,13 @@ class Server:
         self.times = times                              # how often `raw` answers; always, if below 0
         self.listener = socket.create_server(("127.0.0.1", 0))
         self.port = self.listener.getsockname()[1]
-        threading.Thread(target=self._serve, daemon=True).start()
+        self.open, self.threads = [], []
+        self._start(self._serve)
+
+    def _start(self, what, *args):
+        thread = threading.Thread(target=what, args=args, daemon=True)
+        self.threads.append(thread)
+        thread.start()
 
     def _serve(self):
         while True:
@@ -56,11 +63,13 @@ class Server:
             except OSError:
                 return
             self.connections += 1
-            threading.Thread(target=self._talk, args=(conn, self.connections), daemon=True).start()
+            self.open.append(conn)
+            self._start(self._talk, conn, self.connections)
 
     def _talk(self, conn, number):
         try:
-            conn = self.tls.wrap_socket(conn, server_side=True) if self.tls else conn
+            if self.tls:                                # which takes the socket's file from it
+                conn = self.open[number - 1] = self.tls.wrap_socket(conn, server_side=True)
             with conn, conn.makefile("rb") as lines:
                 while first := lines.readline():
                     head = {}
@@ -90,7 +99,21 @@ class Server:
         return self
 
     def __exit__(self, *exc):
-        self.listener.close()
+        """Nothing of it outlives its test. CLOSED ALONE, a listener goes on for a thread that waits in `accept`: 91 of them
+        stood in one suite to its end. `shutdown` is what wakes them."""
+        self._end(self.listener)
+        self.threads[0].join(5)                         # it opens no other after this
+        for conn in self.open:
+            self._end(conn)
+        for thread in self.threads:
+            thread.join(5)
+        assert not [t for t in self.threads if t.is_alive()], "a thread of the stand-in hub was left"
+
+    @staticmethod
+    def _end(sock):
+        with contextlib.suppress(OSError):
+            sock.shutdown(socket.SHUT_RDWR)
+        sock.close()
 
     def url(self, path=""):
         return f"{'https' if self.tls else 'http'}://127.0.0.1:{self.port}{path}"
@@ -343,7 +366,7 @@ def _hints(conn):
         conn.sendall(b"HTTP/1.1 103 Early Hints\r\n\r\n" * 400)
 
 
-@pytest.mark.parametrize("raw, seconds", [(_flood, 1.5), (_hints, 1.5), (_goes_on, 1.5), (_extensions, 1.5), (_single_bytes, 2), (_no_line, 1.5), (_drip, 7), (lambda conn: time.sleep(20), 7), (lambda conn: conn.sendall(b"no\r\n\r\n"), 1.5)],
+@pytest.mark.parametrize("raw, seconds", [(_flood, 1.5), (_hints, 1.5), (_goes_on, 1.5), (_extensions, 1.5), (_single_bytes, 2), (_no_line, 1.5), (_drip, 7), (lambda conn: conn.recv(1), 7), (lambda conn: conn.sendall(b"no\r\n\r\n"), 1.5)],
                          ids=["a flood", "hints without an end", "continues without an end", "long extensions", "chunks of a byte", "no line's end", "a drip", "silence", "nonsense"])
 def test_one_that_answers_badly_costs_little_and_is_sent_nothing(raw, seconds):
     """With the body alone counted: «100» or «103» without an end 5.0 s and a whole core, long chunk extensions 3.1 s,
