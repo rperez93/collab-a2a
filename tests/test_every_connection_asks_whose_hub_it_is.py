@@ -13,7 +13,7 @@ import httpx
 import pytest
 
 from collab.client.asks_first import install
-from collab.client.hub_client import HubClient, HubError, WrongSession
+from collab.client.hub_client import HubClient, HubError, SessionNotSaid, WrongSession
 from collab.compatibility import advertisement
 
 OURS, PREFIX = "s_ours", "/ext/collab/v1"
@@ -83,11 +83,28 @@ def test_the_token_travels_on_the_connection_that_was_asked(chunked, path):
 
 @pytest.mark.parametrize("session", ["s_theirs", "", None, 3])
 def test_nothing_is_sent_to_another_sessions_hub_or_one_that_does_not_say(session):
+    error, words = ((WrongSession, "another session answers.*nothing was sent to it.*collab resume s_ours") if session == "s_theirs" else
+                    (SessionNotSaid, "did not say which session it is .its answer names no session.*nothing was sent to it.*try again"))
     with Server(session) as there, HubClient(there.url(), "tok", session=OURS) as hub:
         for _ in range(2):
-            with pytest.raises(WrongSession, match="nothing was sent to it.*collab resume s_ours"):
+            with pytest.raises(error, match=words):
                 hub.tasks()
         assert there.seen and {p for _, p, _ in there.seen} == {PREFIX + "/health"}
+
+
+@pytest.mark.parametrize("by_a_request", [False, True])
+@pytest.mark.parametrize("status", [404, 429, 502, 503])
+def test_an_outage_is_told_as_one_and_not_as_another_sessions_hub(status, by_a_request):
+    """«Another session answers …, this session's hub is on another port now» sent people looking for a hub that was
+    away for a minute (review R29-3)."""
+    with Server(raw=lambda conn: conn.sendall(b"HTTP/1.1 %d Away\r\ncontent-length: 0\r\n\r\n" % status)) as there, \
+            HubClient(there.url(), "tok", session=OURS) as hub:
+        if by_a_request:
+            hub._asks = False
+            hub._client._transport._pool._network_backend = hub._client._transport._pool._network_backend.inner
+        with pytest.raises(SessionNotSaid, match=f"did not say which session it is.*{status}.*try again") as refused:
+            hub.tasks()
+        assert "another session" not in str(refused.value) and "another port" not in str(refused.value)
 
 
 def test_a_connection_opened_later_is_asked_too():
@@ -141,7 +158,7 @@ def _hints(conn):
 def test_one_that_answers_badly_costs_little_and_is_sent_nothing(raw, seconds):
     with Server(raw=raw) as there, HubClient(there.url(), "tok", session=OURS) as hub:
         before, started = resource.getrusage(resource.RUSAGE_SELF), time.monotonic()
-        with pytest.raises(HubError):
+        with pytest.raises(SessionNotSaid):
             hub.tasks()
         after, took = resource.getrusage(resource.RUSAGE_SELF), time.monotonic() - started
         print(f"\n{took:.2f} s, {after.ru_utime - before.ru_utime:.3f} s CPU, {(after.ru_maxrss - before.ru_maxrss) / 1024:.1f} MiB more at the highest")
@@ -293,7 +310,7 @@ async def test_the_question_by_a_request_has_a_limit_for_the_whole_answer(monkey
     try:
         async with httpx.AsyncClient(timeout=10.0) as client:
             began, spent = time.monotonic(), resource.getrusage(resource.RUSAGE_SELF).ru_utime
-            with pytest.raises(asks_first.WrongHub):
+            with pytest.raises(asks_first.NotSaid, match="no answer within" if waits else "names no session"):
                 await asyncio.wait_for(asks_first.by_a_request(client, f"http://127.0.0.1:{server.sockets[0].getsockname()[1]}", "s_mine"), 10)
             assert (0.9 < time.monotonic() - began < 3) if waits else time.monotonic() - began < 1
             assert resource.getrusage(resource.RUSAGE_SELF).ru_utime - spent < 0.5

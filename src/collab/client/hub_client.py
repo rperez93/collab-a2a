@@ -34,7 +34,13 @@ class HubError(RuntimeError):
 
 
 class WrongSession(HubError):
-    """Another session's hub answers at the saved address. Nothing that carries the token was sent."""
+    """ANOTHER SESSION'S HUB answers at the saved address: it says so. Nothing that carries the token was sent. The one
+    error after which an address may be taken for passed on (`join_session`)."""
+
+
+class SessionNotSaid(HubError):
+    """Whoever is at the saved address did not say which session it is: an outage, most often. Nothing that carries the
+    token was sent, and nothing follows from it but to try again."""
 
 
 class HubClient:
@@ -79,17 +85,31 @@ class HubClient:
         try:
             peer = self._bounded_request('GET', f'{EXT_PREFIX}/compatibility',
                 maximum=64 * 1024, label='compatibility', authenticated=False)
-        except WrongSession:
+        except (WrongSession, SessionNotSaid):
             raise
         except HubError as exc:
             raise HubError('cannot establish host compatibility; Collab 2.0.0 or newer stable 2.x is required on both sides — upgrade/restart the host or check its address. No invite or bearer was submitted') from exc
         if reason := incompatibility(peer, role='host'):
             raise HubError(reason + '; no invite or bearer was submitted')
         if self.session and not self._asks:
-            said = self._bounded_request('GET', f'{EXT_PREFIX}/health', maximum=256 * 1024, label='health', authenticated=False)
-            if not isinstance(said, dict) or said.get("session_id") != self.session:
-                raise self._wrong()
+            self._ask_by_a_request()
         self._verified_url = self.base_url
+
+    def _ask_by_a_request(self) -> None:
+        """Where no connection can be asked (`asks_first.install`)."""
+        try:
+            said = self._bounded_request('GET', f'{EXT_PREFIX}/health', maximum=256 * 1024, label='health', authenticated=False)
+        except HubError as exc:
+            raise self._unsaid(str(exc)) from exc
+        named = said.get("session_id") if isinstance(said, dict) else None
+        if not isinstance(named, str) or not named:
+            raise self._unsaid("its answer names no session")
+        if named != self.session:
+            raise self._wrong()
+
+    def _unsaid(self, seen: str) -> SessionNotSaid:
+        return SessionNotSaid(f"the hub at {self.base_url} did not say which session it is ({seen}), and nothing was sent to it. If it is only "
+                              "away for a moment, try again; if it stays so, `collab status` and the session's host say more")
 
     def _wrong(self) -> WrongSession:
         return WrongSession(f"another session answers at the saved address {self.base_url}, and nothing was sent to it. This session's hub is "
@@ -98,7 +118,9 @@ class HubClient:
 
     def _failed(self, exc: Exception, said: str) -> HubError:
         """An httpx failure as what it is here: a connection that did not say it is this session's hub's was not used."""
-        from .asks_first import WrongHub
+        from .asks_first import NotSaid, WrongHub
+        if isinstance(exc.__cause__, NotSaid):
+            return self._unsaid(str(exc.__cause__))
         return self._wrong() if isinstance(exc.__cause__, WrongHub) else HubError(f"{said}: {exc}")
 
     def _request(self, method: str, path: str, **kw: Any) -> Any:
@@ -487,7 +509,7 @@ class HubClient:
                     follow_redirects=False,
                 )
             except httpx.HTTPError as exc:
-                raise HubError(f"upload failed: {exc}") from exc
+                raise self._failed(exc, "upload failed") from exc
         if r.is_redirect:
             raise HubError(f"upload refused: the hub answered {r.status_code} "
                            "with a redirect, which is not followed")
@@ -549,7 +571,7 @@ class HubClient:
                     raise
                 return dest, digest.hexdigest()
         except httpx.HTTPError as exc:
-            raise HubError(f"download failed: {exc}") from exc
+            raise self._failed(exc, "download failed") from exc
 
     def ack_file(self, file_id: str) -> dict[str, Any]:
         return self._request("POST", f"{EXT_PREFIX}/files/{file_id}/ack")

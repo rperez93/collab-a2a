@@ -202,3 +202,68 @@ def test_a_listener_whose_hub_has_gone_sends_its_token_to_nobody_else(tmp_path):
         if other is not None:
             other.terminate()
             other.wait(20)
+
+
+
+@pytest.mark.parametrize("first", ["503", "silence", "nonsense"])
+def test_a_member_whose_hub_is_away_for_one_answer_is_no_stranger_to_it_afterwards(tmp_path, first):
+    """One bad answer to the question was taken for «passed on»: the join dropped the saved token, went on as anybody, and
+    was refused, since that name belongs to somebody who is offline: itself (review R29-1)."""
+    import http.client
+    import http.server
+    import threading
+    alice, cal = Person(tmp_path, "alice"), Person(tmp_path, "cal")
+    left = [0]
+
+    class Front(http.server.BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, *a):
+            pass
+
+        def _pass(self):
+            body = self.rfile.read(int(self.headers.get("content-length") or 0))
+            if left[0] and self.path.endswith("/health"):
+                left[0] -= 1
+                self.close_connection = True
+                if first == "silence":
+                    time.sleep(6)
+                elif first == "503":
+                    self.send_response(503)
+                    self.send_header("content-length", "0")
+                    self.end_headers()
+                else:
+                    self.wfile.write(b"no\\r\\n\\r\\n")
+                return
+            hub = http.client.HTTPConnection("127.0.0.1", port, timeout=20)
+            hub.request(self.command, self.path, body, {k: v for k, v in self.headers.items() if k.lower() != "host"})
+            answer = hub.getresponse()
+            said = answer.read()
+            self.send_response(answer.status)
+            self.send_header("content-type", answer.headers.get("content-type", "application/json"))
+            self.send_header("content-length", str(len(said)))
+            self.end_headers()
+            self.wfile.write(said)
+        do_GET = do_POST = do_PUT = _pass
+    try:
+        assert alice("host", "--no-daemon", "--no-update-check", "--no-tunnel", "--keep", "--name", "alice").returncode == 0
+        record = alice.record("hub.json")
+        port = record["port"]
+        front = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Front)
+        threading.Thread(target=front.serve_forever, daemon=True).start()
+        again = "join", f"http://127.0.0.1:{front.server_port}/#{record['invite']}", "--name", "cal", "--no-daemon", "--no-update-check"
+        cal.env["COLLAB_PEERS_DIR"] = str(tmp_path / "peers of cal")      # by that address, and not by the machine's registry
+        done = cal(*again)
+        assert done.returncode == 0, done.stdout + done.stderr
+        member, folder = cal.record("profile.json"), next(cal.home.rglob("sessions/*/profile.json")).parent
+        left[0] = 1
+        done = cal(*again)
+        said = " ".join((done.stdout + done.stderr).split())
+        assert done.returncode != 0 and "did not say which session it is" in said and "belongs to a participant" not in said, said[:900]
+        assert left[0] == 0 and cal.record("profile.json") == member and sorted(p.name for p in folder.parent.iterdir()) == [folder.name]
+        done = cal(*again)
+        assert done.returncode == 0 and cal.record("profile.json")["participant_id"] == member["participant_id"], done.stdout + done.stderr
+        front.shutdown()
+        front.server_close()
+    finally:
+        alice("kill")
