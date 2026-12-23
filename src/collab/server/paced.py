@@ -246,9 +246,17 @@ class PacedAnswers:
                 kept = self.arrived.get(member, 0) + (0 if a_file else more)     # a file goes to the disk as it comes
                 # WHAT IS SMALL ALWAYS PASSES: whoever fills the total keeps nobody's messages out.
                 if size > most or size > PIECE and (kept > CALLER or sum(self.arrived.values()) + more > ALL):
-                    largest = MAX_FILE_BYTES if a_file else BODY
-                    return await no_more(413, f"the request is over {largest // 1024 ** 2} MB" if size > most else
-                                         "too much of your other requests has not arrived whole yet; ask again when it has")
+                    said_why = (f"the request is over {(MAX_FILE_BYTES if a_file else BODY) // 1024 ** 2} MB" if size > most else
+                                "too much of your other requests has not arrived whole yet; ask again when it has")
+                    # HEARD OUT, and dropped as it comes, if it is only somewhat too large: hung up on while it
+                    # still sends, an honest client sees a broken connection and not the sentence that says why.
+                    while message.get("more_body") and size <= 4 * most:
+                        try:
+                            message = await asyncio.wait_for(receive(), ARRIVING)
+                        except asyncio.TimeoutError:
+                            break
+                        size, asked.moved = size + len(message.get("body") or b""), time.monotonic()
+                    return await no_more(413, said_why)
                 if more and not a_file:
                     self.arrived[member] = kept
                     asked.kept += more

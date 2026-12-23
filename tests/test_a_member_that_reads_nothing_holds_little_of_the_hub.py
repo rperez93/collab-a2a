@@ -487,11 +487,10 @@ def test_the_largest_file_still_goes_through_and_a_larger_body_is_told_so(hub): 
     headers = {**HEADERS, "Authorization": "Bearer bob-token"}
     r = httpx.post(f"{hub.cfg.local_url}{V1}/files", files={"file": ("big.bin", b"z" * MAX_FILE_BYTES)}, timeout=60, headers=headers)
     assert r.status_code == 200, r.text
-    with contextlib.suppress(httpx.WriteError):         # the hub may hang up while the rest is still being sent
-        r = httpx.post(f"{hub.cfg.local_url}{V1}/messages", timeout=60, headers=headers, json={"text": "x" * (paced.BODY + 10), "room": "general"})
-        assert r.status_code == 413 and "over 4 MB" in r.json()["detail"]
-        r = httpx.post(f"{hub.cfg.local_url}{V1}/files", files={"file": ("big.bin", b"z" * (MAX_FILE_BYTES + 2 * 1024 ** 2))}, timeout=60, headers=headers)
-        assert r.status_code == 413 and "over 10 MB" in r.json()["detail"], "one number, however much over it"
+    for path, sent, limit in (("/messages", {"json": {"text": "x" * (paced.BODY + 10), "room": "general"}}, "4 MB"),
+                              ("/files", {"files": {"file": ("big.bin", b"z" * (MAX_FILE_BYTES + 2 * 1024 ** 2))}}, "10 MB")):
+        r = httpx.post(f"{hub.cfg.local_url}{V1}{path}", timeout=60, headers=headers, **sent)
+        assert r.status_code == 413 and f"over {limit}" in r.json()["detail"], "one number, and said, not hung up on"
 
 
 def test_a_stream_that_a_post_was_answered_with_is_a_feed_and_makes_room():
