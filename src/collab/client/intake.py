@@ -28,8 +28,9 @@ import json
 import re
 import secrets
 import threading
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 #: Intakes remembered locally per participant. The hub caps a requester's open
 #: intakes far below this; 64 keeps the file small and every live one in it.
@@ -37,7 +38,7 @@ MAX_KEPT = 64
 
 FINAL = ("cancelled", "committed", "superseded")
 
-_lock = threading.Lock()
+_lock = threading.RLock()
 
 
 class IntakeError(RuntimeError):
@@ -105,10 +106,38 @@ def known(profile: Any) -> dict[str, dict[str, Any]]:
     return {k: v for k, v in data.items() if isinstance(k, str) and isinstance(v, dict)}
 
 
+_inside = threading.local()
+
+
+@contextmanager
+def _alone(profile: Any) -> Iterator[None]:
+    """Nobody else changes this participant's record meanwhile, IN THIS PROCESS OR ANOTHER. A command and the listener
+    are two, and each reads the whole file and writes the whole file: with both at it some 26 of 60 rows were lost
+    (2026-12-22). The lost row of a request whose answer was lost too was its only trace, and the same command typed
+    again made a second one. Entered again by the same thread it is held already.
+
+    NOT COVERED: which lines were shown (`notified`) is worked out by its writers BEFORE they come here, so of two at
+    one moment the later leaves out what the other had just noted, and one line may be shown twice. No request is lost
+    or made twice by it."""
+    with _lock:
+        if getattr(_inside, "held", False):
+            yield
+            return
+        with _path(profile).with_name("intakes.lock").open("a") as lock:
+            with contextlib.suppress(ImportError, OSError):
+                import fcntl
+                fcntl.flock(lock, fcntl.LOCK_EX)            # the system's own: let go of when the file is closed, or its holder dies
+            _inside.held = True
+            try:
+                yield
+            finally:
+                _inside.held = False
+
+
 def remember(profile: Any, intake_id: str, **fields: Any) -> dict[str, Any]:
     """Merge `fields` into this intake's local row; keep the newest `MAX_KEPT`."""
     from ..atomic import discard, scratch
-    with _lock:
+    with _alone(profile):
         data = known(profile)
         row = data.pop(intake_id, {"notified": []})
         role = fields.pop("role", None)
@@ -188,43 +217,51 @@ def create(profile: Any, text: str, *, to: str = "", supersedes: dict[str, Any] 
     # second request. Kept here by a digest of what was asked — never the
     # words — and the queued op itself is sent again.
     import hashlib
-    from .operations import Outbox
+    from .operations import Backpressure, Outbox
     asked = hashlib.sha256(json.dumps([text, to, supersedes, reply_room]).encode()).hexdigest()[:24]
-    rows = known(profile)
-    # WHILE IT IS OPEN, NOT ONLY WHILE IT IS QUEUED (F9). Once the hub had
-    # recorded it the digest no longer matched a queued row, and the same
-    # command typed again – by a person who did not see the first answer –
-    # made a second request for the same thing.
-    same = next((k for k, row in reversed(list(rows.items()))
-                 if row.get("asked") == asked and row.get("state") not in CLOSED), None)
-    queued = Outbox(profile.dir).get(rows[same]["op_id"]) if same and rows[same].get("op_id") else None
-    if same and queued is not None and queued["state"] in ("refused", "withdrawn") or (
-            same and queued is not None and queued["state"] == "expired"
-            and queued["answer"].get("code") != "expired_unanswered"):
-        # NEVER RECORDED: over. The same words now are a new request.
-        remember(profile, same, state="refused")
-        same = None
-    if same and not (queued is not None and queued["state"] == "queued"):
-        # RECORDED – or sent and never answered, which may have been: it is
-        # that request, said as such. Recorded by the listener with nobody
-        # in front of it, the row here still said «queued»; now it does not.
-        if rows[same].get("state") == "queued":
-            remember(profile, same, state="received")
-        return {"id": same, "revision": int(rows[same].get("revision") or 1),
-                "result": "already_sent",
-                "state": "received" if rows[same].get("state") == "queued" else str(rows[same].get("state") or "")}
-    if same:
-        intake_id, op = same, queued["op"]
-    else:
-        intake_id = supersedes["id"] if supersedes else new_id()
-        body: dict[str, Any] = {"id": intake_id, "text": text}
-        if reply_room:
-            body["reply_room"] = reply_room
-        if supersedes:
-            body["supersedes"] = supersedes
-        op = build(profile, "intake.create", body, target=to)
-    remember(profile, intake_id, role="requester", revision=1, state="queued", asked=asked,
-             op_id=op["op_id"])
+    # LOOKED FOR AND WRITTEN DOWN IN ONE: typed twice at one moment, each found none and made its own.
+    with _alone(profile):
+        rows = known(profile)
+        # WHILE IT IS OPEN, NOT ONLY WHILE IT IS QUEUED (F9). Once the hub had
+        # recorded it the digest no longer matched a queued row, and the same
+        # command typed again – by a person who did not see the first answer –
+        # made a second request for the same thing.
+        same = next((k for k, row in reversed(list(rows.items()))
+                     if row.get("asked") == asked and row.get("state") not in CLOSED), None)
+        queued = Outbox(profile.dir).get(rows[same]["op_id"]) if same and rows[same].get("op_id") else None
+        if same and queued is not None and queued["state"] in ("refused", "withdrawn") or (
+                same and queued is not None and queued["state"] == "expired"
+                and queued["answer"].get("code") != "expired_unanswered"):
+            # NEVER RECORDED: over. The same words now are a new request.
+            remember(profile, same, state="refused")
+            same = None
+        if same and not (queued is not None and queued["state"] == "queued"):
+            # RECORDED – or sent and never answered, which may have been: it is
+            # that request, said as such. Recorded by the listener with nobody
+            # in front of it, the row here still said «queued»; now it does not.
+            if rows[same].get("state") == "queued":
+                remember(profile, same, state="received")
+            return {"id": same, "revision": int(rows[same].get("revision") or 1),
+                    "result": "already_sent",
+                    "state": "received" if rows[same].get("state") == "queued" else str(rows[same].get("state") or "")}
+        if same:
+            intake_id, op = same, queued["op"]
+        else:
+            intake_id = supersedes["id"] if supersedes else new_id()
+            body: dict[str, Any] = {"id": intake_id, "text": text}
+            if reply_room:
+                body["reply_room"] = reply_room
+            if supersedes:
+                body["supersedes"] = supersedes
+            op = build(profile, "intake.create", body, target=to)
+            try:
+                # IN THE OUTBOX BEFORE IT IS WRITTEN DOWN HERE. The other way round a second command found the note with
+                # nothing behind it and said «already sent»; so did every one after a crash between the two.
+                Outbox(profile.dir).enqueue(op)
+            except Backpressure as full:
+                raise IntakeError(str(full)) from None
+        remember(profile, intake_id, role="requester", revision=1, state="queued", asked=asked,
+                 op_id=op["op_id"])
     try:
         outcome = _submitted(profile, op)
     except IntakeError as exc:

@@ -108,6 +108,68 @@ def test_a_request_on_its_way_is_not_called_gone_by_the_listener_that_looks_for_
     assert team.rows("SELECT id FROM intakes") == [(again["id"],)]
 
 
+def _elsewhere(code, *args):
+    """Python in a PROCESS OF ITS OWN, as the listener and each typed command are; it says when it is ready."""
+    return subprocess.Popen([sys.executable, "-c", code, *map(str, args)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+
+
+def test_the_listener_writing_at_that_moment_does_not_wipe_out_that_the_request_was_made(team, monkeypatch):  # noqa: F811
+    """Each reads the whole record and writes the whole record. The listener's was the last, without the request that
+    was made in between; its answer was lost; the same command typed again made a second one."""
+    ann, real, lost = team.profiles["ann"], HubClient.submit_op, []
+
+    def submit(self, op):
+        answer = real(self, op)
+        if op["kind"] == "intake.create" and not lost:
+            lost.append(op["op_id"])
+            raise HubError("the answer is lost")
+        return answer
+    monkeypatch.setattr(HubClient, "submit_op", submit)
+    listener = _elsewhere("""
+import sys, time
+from pathlib import Path
+from types import SimpleNamespace
+from collab import atomic
+from collab.client import intake
+scratch = atomic.scratch
+def slowly(path):
+    print("read", flush=True)
+    time.sleep(1.5)
+    return scratch(path)
+atomic.scratch = slowly
+intake.remember(SimpleNamespace(dir=Path(sys.argv[1])), "in_other", role="candidate")
+""", ann.dir)
+    assert listener.stdout.readline() == "read\n"
+    with pytest.raises(intake.IntakeError):
+        intake.create(ann, "the q3 report", to=team.people["hal"].id)
+    assert listener.wait(20) == 0
+    team.clock.ahead += 70
+    again = intake.create(ann, "the q3 report", to=team.people["hal"].id)
+    assert team.rows("SELECT id FROM intakes") == [(again["id"],)]
+    assert set(intake.known(ann)) == {again["id"], "in_other"}, "one wiped out what the other wrote"
+
+
+def test_the_same_request_typed_in_two_places_at_one_moment_is_one(team):  # noqa: F811
+    ann = team.profiles["ann"]
+    code = """
+import sys
+from collab.client import intake
+from collab.config import SessionProfile
+profile = SessionProfile.load_from(__import__("pathlib").Path(sys.argv[1]))
+print("ready", flush=True)
+sys.stdin.readline()
+print(intake.create(profile, "the q3 report", to=sys.argv[2])["id"], flush=True)
+"""
+    both = [_elsewhere(code, ann.dir, team.people["hal"].id) for _ in range(4)]
+    assert [p.stdout.readline() for p in both] == ["ready\n"] * 4
+    for p in both:
+        p.stdin.write("\n")
+        p.stdin.flush()
+    said = {p.stdout.readline().strip() for p in both}
+    assert [p.wait(30) for p in both] == [0] * 4
+    assert team.rows("SELECT id FROM intakes") == [(one,) for one in said] and len(said) == 1
+
+
 @pytest.mark.parametrize("ended", ["refused", "expired", "withdrawn"])
 def test_a_request_that_never_got_there_is_not_asked_for_for_ever(team, monkeypatch, ended):  # noqa: F811
     from collab.client import intake_notices, operations

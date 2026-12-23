@@ -70,3 +70,54 @@ def test_the_words_of_an_error_decide_nothing(profile, fault):
 
     intake_notices.pass_once(profile, Hub(), {})
     assert intake.known(profile)[OPEN]["state"] == "received"
+
+
+class _NotThere:
+    """A hub that does not know the request; `meanwhile` is what happens while it is asked."""
+
+    def __init__(self, meanwhile=lambda: None):
+        self.meanwhile = meanwhile
+
+    def intake(self, intake_id):
+        from collab.client.hub_client import OpRefused
+        self.meanwhile()
+        raise OpRefused(404, "unknown_intake", "no intake of yours")
+
+
+@pytest.mark.parametrize("meanwhile, now, then", [
+    ("nothing", "queued", "queued"), ("landed", "queued", "gone"), ("its answer came", "received", "received"), ("refused", "queued", "gone")])
+def test_a_request_that_is_on_its_way_is_not_given_up(profile, meanwhile, now, then):
+    """`now`: after the look during which that happened; `then`: after the next one, if the hub still does not know it."""
+    from collab.client.operations import Outbox
+    op = intake.build(profile, "intake.create", {"id": OPEN, "text": "x"})
+    box = Outbox(profile.dir)
+    box.enqueue(op)
+    intake.remember(profile, OPEN, role="requester", revision=1, state="queued", op_id=op["op_id"], asked="d")
+    happens = {"nothing": lambda: None, "landed": lambda: box.settle(op["op_id"], "recorded", {}),
+               "its answer came": lambda: intake.remember(profile, OPEN, state="received"),
+               "refused": lambda: box.settle(op["op_id"], "refused", {"code": "x"})}[meanwhile]
+    intake_notices.pass_once(profile, _NotThere(happens), {})
+    assert intake.known(profile)[OPEN]["state"] == now
+    if meanwhile != "its answer came":
+        intake_notices.pass_once(profile, _NotThere(), {})
+    assert intake.known(profile)[OPEN]["state"] == then
+
+
+def test_a_look_right_after_a_request_is_written_down_finds_it_on_its_way(profile, monkeypatch):
+    """It was written down and only then put in the outbox. A look between the two found no operation behind it and gave
+    it up; typed again it was a second request."""
+    from collab.client import operations
+    real, looks = intake.remember, []
+
+    def remember(profile, intake_id, **fields):
+        row = real(profile, intake_id, **fields)
+        if fields.get("state") == "queued":
+            looks.append(1)
+            intake_notices.pass_once(profile, _NotThere(), {})
+        return row
+    monkeypatch.setattr(intake, "remember", remember)
+    monkeypatch.setattr(operations, "submit", lambda profile, op: {"state": "queued"})
+    for _ in range(2):
+        with pytest.raises(intake.IntakeError):
+            intake.create(profile, "the q3 report")
+    assert looks and len(intake.known(profile)) == 1

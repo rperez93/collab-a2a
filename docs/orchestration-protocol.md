@@ -143,6 +143,8 @@ the requester and to the handler once it has claimed – so a participant a
 request is addressed to reads nothing of it until it claims. A material change is a new revision of the
 same intake (`supersedes`; `collab intake change`), and its handler is told once; a reply to an older revision is refused, a question
 answered twice keeps its first answer, and a cancelled request never revives.
+The same command typed again while the request is open is that request and not a second one, in two
+places at one moment too. Two of Collab's processes that show a request's lines at one moment may show one line twice.
 A goal set before intakes were required stays: it can still be reported,
 verified and cancelled, but revising it needs a ready intake, because a
 revision is new agreed work.
