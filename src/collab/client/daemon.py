@@ -201,8 +201,8 @@ def provably_ours(profile: SessionProfile) -> int | None:
     this exists to reap are the ones where a daemon will NEVER start again.
     That is what makes them orphans. Their bare pid files stay bare for ever.
 
-    So identification is positive and any one of three will do: the lock says
-    held, the recorded start time is present and matches, or the process says
+    So identification is positive: the recorded start time decides where it can
+    be compared; else any one of two will do: the lock says held, or the process says
     in its own argv and environment that it is this session's daemon in this
     home. Nothing else is touched.
     The cost is a genuine pre-lock orphan that no longer goes quietly — a leak,
@@ -216,9 +216,12 @@ def provably_ours(profile: SessionProfile) -> int | None:
         return None
     if pid is None or not _alive(pid):
         return None
+    # THE START TIME FIRST, where there is one to compare. The lock says that a listener runs, and not that it is this
+    # pid: it is taken before the pid is written, and until then the file names the one before, whose number may be
+    # somebody else's by now. Asked first, it let a join end a process that the file itself said was another.
+    if began and (since := exclusive.started_at(pid)):
+        return pid if since == began else None
     if exclusive.taken(profile.dir) is True:
-        return pid
-    if began and exclusive.started_at(pid) == began:
         return pid
     if _names_itself_our_daemon(pid, profile):
         return pid
