@@ -95,6 +95,10 @@ class Crowd:
 
     def __init__(self, most: int) -> None:
         self.most, self.here = most, {}         # both ends of a socket -> its connection
+        # THE SAME, IN THE ORDER IN WHICH THEY WOULD MAKE ROOM, the first first: those without a request, and those whose
+        # request is nobody's. All were looked through for each new one, 1,000 of them 2,600 times a second.
+        self.idle: dict[Any, Any] = {}
+        self.asking: dict[Any, Any] = {}
         crowd = self
 
         class Bounded(AutoHTTPProtocol):        # type: ignore[misc, valid-type]
@@ -111,6 +115,7 @@ class Crowd:
                 self.since = self.loop.time()
                 self.ends = ends({"client": self.client, "server": self.server})
                 crowd.here[self.ends] = self
+                self.rests()
                 self.expect()
                 if len(crowd.here) > crowd.most:
                     # NOT ITSELF: who it is, is known only by its request.
@@ -120,16 +125,36 @@ class Crowd:
                 """No request is being answered on it."""
                 return self.cycle is None or self.cycle.response_complete
 
+            def rests(self) -> None:
+                self.since = self.loop.time()
+                crowd.asking.pop(self.ends, None)
+                crowd.idle.pop(self.ends, None)
+                if crowd.here.get(self.ends) is self:
+                    crowd.idle[self.ends] = self
+
+            def asks(self) -> None:
+                """A new request: nobody's until its token was read."""
+                self.since, self.owner, self.host, self.carried = self.loop.time(), "", False, False
+                crowd.idle.pop(self.ends, None)
+                crowd.asking.pop(self.ends, None)
+                if crowd.here.get(self.ends) is self:
+                    crowd.asking[self.ends] = self
+
             def data_received(self, data: bytes) -> None:
                 before = self.cycle
                 super().data_received(data)
-                if self.cycle is not before:    # a new request: nobody's until its token was read
-                    self.since, self.owner, self.host, self.carried = self.loop.time(), "", False, False
+                if self.cycle is not before:
+                    self.asks()
                 self.expect()
+
+            def on_response_complete(self) -> None:
+                before = self.cycle
+                super().on_response_complete()
+                self.asks() if self.cycle is not before else self.rests()
 
             def expect(self) -> None:
                 if self.late is None and self.waits():
-                    self.since = self.loop.time()
+                    self.rests()
                     self.late = self.loop.call_later(HEAD, self.ended, self.cycle)
 
             def ended(self, was: Any) -> None:
@@ -151,6 +176,8 @@ class Crowd:
     def gone(self, one: Any) -> None:
         if self.here.get(one.ends) is one:
             del self.here[one.ends]
+            self.idle.pop(one.ends, None)
+            self.asking.pop(one.ends, None)
 
     def end(self, one: Any) -> None:
         # TAKEN OFF HERE, not when its loss is told: all that came in one turn of
@@ -216,15 +243,13 @@ class Crowd:
         One that came in this moment is not «without a request» yet: what comes in one
         turn of the loop would each end the one before it, a member's among them. For
         those there is an eighth over the number, and beyond that they go too."""
-        now, full, rows = new.loop.time(), len(self.here) > self.most + self.most // 8, []
-        for c in self.here.values():
-            if c is new or (c.owner or c.carried) and not c.waits():
-                continue
-            rank = 1 if not c.waits() else 0 if now - c.since >= NEW else 2
-            if rank < 2 or full:
-                rows.append((rank, c.since, id(c), c))
-        if rows:
-            self.end(min(rows)[3])
+        idle = next((c for c in self.idle.values() if c is not new), None)
+        if idle is None or new.loop.time() - idle.since < NEW:
+            asking = next((c for c in self.asking.values() if c is not new and not c.carried), None)
+            if asking is not None or len(self.here) <= self.most + self.most // 8:
+                idle = asking
+        if idle is not None:
+            self.end(idle)
 
     def share(self, new: Any) -> bool:
         """End the oldest of the participant with most open, if this one has fewer: the oldest that may be."""
@@ -247,6 +272,8 @@ class Crowd:
         if one is None:
             return True                         # served by something else, a test's client
         one.owner, one.host = member, host
+        if member:
+            self.asking.pop(connection, None)
         if len(self.here) <= self.most:
             return True
         self.make_room(one)
