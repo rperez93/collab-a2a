@@ -518,3 +518,31 @@ def test_a_later_save_does_not_relabel_which_boot_the_pid_was_written_in(
     said = reboot.swept(tmp_path)
     data = json.loads((session / "hub.json").read_text())
     assert data["pid"] == 0 and any("hub" in line for line in said)
+
+
+# --- macOS, by the form of the samples above; nobody here could run it ---------
+
+#: As `sysctl -n kern.boottime` prints a `struct timeval`: the form of the samples above, which this file has had since
+#: the stamp was made. NOT TAKEN FROM A MAC by whoever wrote this.
+MACOS = "{ sec = 1788794192, usec = 123456 } Sun Sep  7 05:16:32 2026"
+
+
+def _mac(seconds, words="Sun Sep  7 05:16:33 2026"):
+    return f"{{ sec = {seconds}, usec = 654321 }} {words}"
+
+
+@pytest.mark.parametrize("recorded, another", [
+    (MACOS, False), (_mac(1788794193), False), (_mac(1788794192 - 60), False),
+    (_mac(1788794192 + 3600, "Sun Sep  7 06:16:32 2026"), True), (_mac(1788794192 - 3600, "Sun Sep  7 04:16:32 2026"), True),
+    ("{ sec = soon } some day", True), ("2 days ago", True), ("", False)])
+def test_a_mac_whose_clock_was_corrected_is_still_in_the_same_boot(monkeypatch, recorded, another):
+    """Compared letter by letter, one second made a listener that still ran somebody of another boot: a join did not end
+    it, and the member heard nothing (review R30c-5). What cannot be read is compared as it is written."""
+    monkeypatch.setattr(exclusive, "_boot", MACOS)
+    assert exclusive.from_another_boot(recorded) is another
+
+
+def test_text_that_cannot_be_read_is_the_same_boot_only_word_for_word(monkeypatch):
+    monkeypatch.setattr(exclusive, "_boot", "{ sec = soon } some day")
+    assert not exclusive.from_another_boot("{ sec = soon } some day") and exclusive.from_another_boot("{ sec = soon } another day")
+    assert exclusive.from_another_boot(MACOS)

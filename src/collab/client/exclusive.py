@@ -71,6 +71,7 @@ from __future__ import annotations
 import contextlib
 import errno
 import os
+import re
 import subprocess
 import threading
 from dataclasses import dataclass
@@ -884,17 +885,18 @@ def from_another_boot(recorded: str) -> bool:
         return False
     if recorded == here:
         return False
-    then, now = _btime(recorded), _btime(here)
+    then, now = _booted_at(recorded), _booted_at(here)
     if then is not None and now is not None:
         return abs(then - now) > BTIME_SLACK
     return True
 
 
-def _btime(value: str) -> int | None:
-    """The seconds out of a `btime:` boot id, or None for any other shape."""
-    if not value.startswith("btime:"):
-        return None
-    try:
-        return int(value.partition(":")[2])
-    except ValueError:
-        return None
+def _booted_at(value: str) -> int | None:
+    """The second of the boot, out of Linux's `btime:<seconds>` or what macOS prints for `kern.boottime`,
+    `{ sec = 1788794192, usec = 0 } Sun Sep  7 05:16:32 2026`; None for any other shape, a uuid above all.
+
+    THE SAME SLACK FOR BOTH: macOS keeps that value beside a clock that can be stepped as well. Compared letter by letter,
+    a listener that still ran would have been one of another boot after a correction of one second, and a join would not
+    have ended it (review R30c-5). NOT RUN ON macOS: nobody here has one."""
+    found = re.match(r"btime:\s*(\d{1,12})$|\{ sec = (\d{1,12}), usec = \d+ \}", value)
+    return int(found[1] or found[2]) if found else None
