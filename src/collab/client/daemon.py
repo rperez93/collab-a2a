@@ -3068,11 +3068,32 @@ class Daemon:
     def _tell_of_a_fresh_session(self, text: str, proposal: dict[str, Any] | None = None) -> None:
         """By the monitor where one follows, and otherwise by the wake's own line, when nothing more urgent goes.
         It was left for a monitor alone: an agent reached through its pane was never told at all."""
+        self._notice_of = {"id": proposal["id"], "since": time.time()} if proposal else None
         if watchers(self.profile) or not self.waker.config().enabled:
             self.waker.offer_reminder(text)
+            self._left_for_a_monitor = text
         else:
             self._fresh_notice = wake.FRESH_NOTICE + text
-            self._notice_of = {"id": proposal["id"], "since": time.time()} if proposal else None
+
+    #: The same word where it was left for a monitor to print, and what the room is still to be told of a word that was
+    #: dropped.
+    _left_for_a_monitor: str = ""
+    _owed_to_the_room: str = ""
+
+    def _take_back_what_was_left(self) -> None:
+        """The monitor's copy too, while nobody has printed it (review R21g-3). What is printed is read."""
+        text, self._left_for_a_monitor = self._left_for_a_monitor, ""
+        if text and (wake.reminder_waiting(self.paths.root) or {}).get("text") == text:
+            with contextlib.suppress(OSError):
+                self.waker.reminder_drop.unlink(missing_ok=True)
+
+    async def _keep_the_word_true(self) -> None:
+        """Each beat: a word that is true no more is dropped, and the room hears of it. «This agent is told» stood there
+        of one that never was (review R21g-2)."""
+        self._the_notice_stands()
+        said, self._owed_to_the_room = self._owed_to_the_room, ""
+        if said:
+            await self._say_in_the_room(said)
 
     def _heed_a_late_decline(self, env: Envelope) -> None:
         """This agent's own «no» after the room had settled, and before it was told: then it is not told (R21e-5)."""
@@ -3082,23 +3103,31 @@ class Daemon:
         if not (isinstance(said, dict) and env.sender_id == self.profile.participant_id
                 and str(said.get("vote") or "").strip().lower() == "decline"):
             return
-        if self._fresh_notice and self._notice_of and said.get("proposal") == self._notice_of["id"]:
-            self._fresh_notice = ""
+        if self._notice_of and said.get("proposal") == self._notice_of["id"]:
+            self._fresh_notice = ""                         # the room reads the «no» itself
+            self._take_back_what_was_left()
         if (kept := compaction.agreed(self.paths.root)) and kept.get("proposal") == said.get("proposal"):
             compaction.forget_agreed(self.paths.root)       # told already or not: what it starts later is its own affair
 
     def _the_notice_stands(self) -> bool:
         """Is the word that waits still true? It could wait for hours behind a question, and was then told to a
         conversation that had begun since. Not with `new` off, nor longer after the room settled than a proposal
-        stands: counted from when it was MADE, a last vote in its last seconds left none to be told in."""
-        from ..config import new_consensus_minutes, new_enabled
+        stands: counted from when it was MADE, a last vote in its last seconds left none to be told in. And TEN MINUTES
+        AT LEAST: a wake that could not be typed is tried again after two, and with `new_consensus_minutes` at one or
+        two the word was dropped before its second try (review R21g-1)."""
+        from ..config import CONSENSUS_MINUTES_DEFAULT, new_consensus_minutes, new_enabled
 
-        if self._fresh_notice and (not new_enabled() or self._notice_of is not None
-                                   and time.time() - self._notice_of["since"] > new_consensus_minutes() * 60):
+        off = not new_enabled()
+        if off:
+            self._take_back_what_was_left()
+        if self._fresh_notice and (off or self._notice_of is not None and time.time() - self._notice_of["since"]
+                                   > max(new_consensus_minutes(), CONSENSUS_MINUTES_DEFAULT) * 60):
             logger.info("the agent was not told of a fresh session in time, and is not told now")
             if self._notice_of is not None:
                 from .. import compaction
                 compaction.forget_agreed(self.paths.root)
+                self._owed_to_the_room = "this agent was not told of the fresh session, and keeps its own: " + (
+                    "`collab config new` was turned off here" if off else "its prompt was not free in time")
             self._fresh_notice = ""
         return bool(self._fresh_notice)
 
@@ -4267,6 +4296,7 @@ class Daemon:
         # settles when everybody has answered, and everybody
         # answering is not a thing this beat can hurry.
         await self._settle_any_proposal()
+        await self._keep_the_word_true()
         # BEFORE the learnings work below and after the wake: the
         # figures have to be watched on every beat for the two
         # staleness measures to mean anything, and the decay is a

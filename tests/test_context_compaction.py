@@ -454,6 +454,8 @@ class _Daemon:
     _put_off = frozenset()
     _tell_of_a_fresh_session = d.Daemon._tell_of_a_fresh_session
     _the_notice_stands = d.Daemon._the_notice_stands
+    _take_back_what_was_left = d.Daemon._take_back_what_was_left
+    _left_for_a_monitor = ""
     _say_that_a_fresh_session_is_due = d.Daemon._say_that_a_fresh_session_is_due
     _no_fresh_session_is_due = d.Daemon._no_fresh_session_is_due
     _fresh_notice, _told_at, _fresh_due = "", 0.0, 0
