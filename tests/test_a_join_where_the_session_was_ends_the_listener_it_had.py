@@ -20,8 +20,9 @@ def _pid(person):
     return int((next(person.home.rglob("sessions/*/profile.json")).parent / "daemon.pid").read_text().split()[0])
 
 
-@pytest.mark.parametrize("ours", [True, False], ids=["its own listener", "a process it cannot prove"])
-def test_the_listener_that_is_heard_is_the_new_ones(tmp_path, ours):
+@pytest.mark.parametrize("ours, locked", [(True, True), (False, False), (False, True)],
+                         ids=["its own listener", "a process it cannot prove", "a stranger's, while a listener holds the lock"])
+def test_the_listener_that_is_heard_is_the_new_ones(tmp_path, ours, locked):
     alice, cal = Person(tmp_path, "alice"), Person(tmp_path, "cal")
     held, somebody = 0, subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
     try:
@@ -41,10 +42,15 @@ def test_the_listener_that_is_heard_is_the_new_ones(tmp_path, ours):
         folder = next(cal.home.rglob("sessions/*/profile.json")).parent
         if not ours:
             # It has ended without a word, and its number in a bare file is somebody else's by now.
-            os.kill(held, signal.SIGKILL)
-            time.sleep(0.5)
-            (folder / "daemon.lock").unlink(missing_ok=True)
-            (folder / "daemon.pid").write_text(f"{somebody.pid}\n")
+            if locked:
+                # THE LOCK IS TAKEN BEFORE THE NUMBER IS WRITTEN: until then the file names the listener before, with the
+                # time it began, and that number is somebody else's by now. The lock proved whatever stood there.
+                (folder / "daemon.pid").write_text(f"{somebody.pid}\n1\n")
+            else:
+                os.kill(held, signal.SIGKILL)
+                time.sleep(0.5)
+                (folder / "daemon.lock").unlink(missing_ok=True)
+                (folder / "daemon.pid").write_text(f"{somebody.pid}\n")
         done = cal("join", f"http://127.0.0.1:{again['port']}/#{again['invite']}", "--name", "cal", "--no-update-check")
         said = done.stdout + done.stderr
         assert done.returncode == 0 and cal.record("profile.json")["token"] != token, said[-1500:]
@@ -54,7 +60,7 @@ def test_the_listener_that_is_heard_is_the_new_ones(tmp_path, ours):
         assert "did not report live" not in said, said[-1500:]
         assert _pid(cal) != held and json.loads((folder / "status.json").read_text())["state"] == "live"
     finally:
-        if held and ours:
+        if held and (ours or locked):
             try:
                 os.kill(held, signal.SIGKILL)
             except OSError:
