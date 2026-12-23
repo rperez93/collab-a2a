@@ -1,4 +1,22 @@
-"""The question is asked on the connection that is then used, when it is opened (`client/asks_first`)."""
+"""The question is asked on the connection that is then used, when it is opened (`client/asks_first`).
+
+WHAT EACH CALLER DOES with the two refusals (reviews R29-1 and R29-3). In all of them ONE bad answer is asked about again on
+a new connection within the same five seconds, and whoever got through a single 503 in 2.4.3 gets through it here.
+
+| caller                          | «it names another session»                        | «no usable answer», twice                       |
+|---------------------------------|---------------------------------------------------|-------------------------------------------------|
+| `collab join`, a saved member   | goes on as somebody new; what is saved is kept    | ends, exit 1, «try again»; nothing changes      |
+| `collab join`, anybody else     | has no token to keep back, and is not asked       | the same                                        |
+| `collab resume` of a guest      | refused; nothing is saved                         | refused; nothing is saved                       |
+| `collab host`, resuming         | cannot be: our own hub is known to listen there   | the word to the room is a warning; it is hosted |
+| `collab send` and every command | ends, exit 1, says where to look                  | ends, exit 1, «try again»                       |
+| a listener, host's or guest's   | drops the feed, looks for its hub, tries again    | drops the feed, looks for its hub, tries again  |
+| approvals                       | «could not be confirmed», nothing sent; tried anew| the same                                        |
+| remote delivery                 | the pass ends, every row kept; the next pass      | the same                                        |
+
+A guest's `collab resume` looks for a route first (`routes.healthy`), which takes one bad answer for «not reachable», as in
+2.4.3. ONLY the join acts on the difference, and only on the first column.
+"""
 from __future__ import annotations
 
 import asyncio
@@ -22,9 +40,10 @@ OURS, PREFIX = "s_ours", "/ext/collab/v1"
 class Server:
     """Plain sockets, so that a test says which connection each request came on and how it is answered."""
 
-    def __init__(self, session=OURS, *, close_after_health=False, silent_close=0, chunked=False, tls=None, raw=None):
+    def __init__(self, session=OURS, *, close_after_health=False, silent_close=0, chunked=False, tls=None, raw=None, times=-1):
         self.session, self.close, self.chunked, self.raw, self.silent_close = session, close_after_health, chunked, raw, silent_close
         self.seen, self.connections, self.tls = [], 0, tls
+        self.times = times                              # how often `raw` answers; always, if below 0
         self.listener = socket.create_server(("127.0.0.1", 0))
         self.port = self.listener.getsockname()[1]
         threading.Thread(target=self._serve, daemon=True).start()
@@ -50,7 +69,8 @@ class Server:
                     lines.read(int(head.get("content-length") or 0))
                     path = first.decode().split()[1]
                     self.seen.append((number, path, bool(head.get("authorization"))))
-                    if path.endswith("/health") and self.raw:
+                    if path.endswith("/health") and self.raw and self.times:
+                        self.times -= 1
                         return self.raw(conn)
                     said = {"session_id": self.session} if path.endswith("/health") else advertisement() if path.endswith("/compatibility") else {"tasks": []}
                     body, end = json.dumps(said).encode(), path.endswith("/health") and self.close
@@ -108,6 +128,84 @@ def test_an_outage_is_told_as_one_and_not_as_another_sessions_hub(status, by_a_r
         with pytest.raises(SessionNotSaid, match=f"did not say which session it is.*{status}.*try again") as refused:
             hub.tasks()
         assert "another session" not in str(refused.value) and "another port" not in str(refused.value)
+
+
+def _503(conn):
+    conn.sendall(b"HTTP/1.1 503 Away\r\ncontent-length: 0\r\n\r\n")
+
+
+def _command(url):
+    with HubClient(url, "tok", session=OURS) as hub:
+        hub.tasks()
+
+
+def _command_that_cannot_ask_its_connections(url):
+    with HubClient(url, "tok", session=OURS) as hub:
+        hub._client._transport._pool._network_backend, hub._asks = hub._asks.inner, None
+        hub.tasks()
+
+
+def _listener(url, asked=True):
+    from collab.client.asks_first import prove
+    from collab.compatibility import check_host
+
+    async def run():
+        async with httpx.AsyncClient() as client:
+            asks = install(client, lambda: url, lambda: OURS) if asked else None
+            await prove(client, url, OURS, asks, check_host)
+            await client.get(url + PREFIX + "/events", headers={"Authorization": "Bearer tok"})
+    asyncio.run(run())
+
+
+def _listener_that_cannot(url):
+    _listener(url, asked=False)
+
+
+def _approvals(url):
+    from types import SimpleNamespace
+
+    from collab.client import passkey_adapter
+
+    async def run():
+        with pytest.MonkeyPatch.context() as patched:
+            patched.setattr(passkey_adapter.routes, "options", lambda profile: {})
+            patched.setattr(passkey_adapter.routes, "generation", lambda profile: 1)
+            hub = passkey_adapter.ApprovalTransport(SimpleNamespace(url=url, participant_id="p_" + "a" * 12, session_id=OURS, token="tok"))
+            try:
+                with pytest.raises(passkey_adapter.AdapterError) as end:
+                    await hub.request("GET", "capabilities")
+                if "could not be confirmed" in str(end.value):
+                    raise end.value                     # else it was answered, by a server that knows no approvals
+            finally:
+                await hub.close()
+    asyncio.run(run())
+
+
+CALLERS = [_command, _command_that_cannot_ask_its_connections, _listener, _listener_that_cannot, _approvals]
+
+
+@pytest.mark.parametrize("who", CALLERS)
+@pytest.mark.parametrize("bad", [_503, lambda conn: None, lambda conn: conn.sendall(b"no\r\n\r\n")], ids=["503", "closed", "nonsense"])
+def test_everybody_comes_through_one_bad_answer(who, bad):
+    with Server(raw=bad, times=1) as there:
+        who(there.url())
+        first = next(n for n, (_, _, token) in enumerate(there.seen) if token)
+        assert [p for _, p, _ in there.seen[:first]].count(PREFIX + "/health") >= 2, there.seen
+
+
+@pytest.mark.parametrize("who", CALLERS)
+def test_an_answer_that_names_another_session_is_not_asked_about_again(who):
+    with Server("s_theirs") as there:
+        with pytest.raises((HubError, httpx.ConnectError, WrongHub, ValueError)):
+            who(there.url())
+        assert [p for _, p, _ in there.seen].count(PREFIX + "/health") == 1 and not any(token for _, _, token in there.seen)
+
+
+@pytest.mark.parametrize("silent", [0, 1000])
+def test_an_approval_goes_out_behind_something_that_ends_every_connection(silent):
+    with Server(silent_close=silent) as there:
+        _approvals(there.url())
+        assert [token for _, _, token in there.seen].count(True) == 1, there.seen
 
 
 def test_a_connection_opened_later_is_asked_too():

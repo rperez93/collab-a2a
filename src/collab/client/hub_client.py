@@ -116,7 +116,20 @@ class HubClient:
         self._verified_url = self.base_url
 
     def _ask_by_a_request(self) -> None:
-        """Where no connection can be asked (`asks_first.install`)."""
+        """Where no connection can be asked (`asks_first.install`); once more after a bad answer, as there."""
+        import time
+
+        from .asks_first import PAUSE, SECONDS
+        until = time.monotonic() + SECONDS
+        try:
+            return self._ask_once()
+        except SessionNotSaid:
+            if time.monotonic() + PAUSE >= until:
+                raise
+        time.sleep(PAUSE)
+        self._ask_once()
+
+    def _ask_once(self) -> None:
         try:
             said = self._bounded_request('GET', f'{EXT_PREFIX}/health', maximum=256 * 1024, label='health', authenticated=False)
         except HubError as exc:

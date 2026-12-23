@@ -206,9 +206,10 @@ def test_a_listener_whose_hub_has_gone_sends_its_token_to_nobody_else(tmp_path):
 
 
 @pytest.mark.parametrize("first", ["503", "silence", "nonsense"])
-def test_a_member_whose_hub_is_away_for_one_answer_is_no_stranger_to_it_afterwards(tmp_path, first):
+def test_a_member_whose_hub_is_away_for_a_moment_is_no_stranger_to_it_afterwards(tmp_path, first):
     """One bad answer to the question was taken for «passed on»: the join dropped the saved token, went on as anybody, and
-    was refused, since that name belongs to somebody who is offline: itself (review R29-1)."""
+    was refused, since that name belongs to somebody who is offline: itself (review R29-1). One it comes through, as in
+    2.4.3; two, or one that takes all of the five seconds, end the join with everything as it was."""
     import http.client
     import http.server
     import threading
@@ -256,7 +257,13 @@ def test_a_member_whose_hub_is_away_for_one_answer_is_no_stranger_to_it_afterwar
         done = cal(*again)
         assert done.returncode == 0, done.stdout + done.stderr
         member, folder = cal.record("profile.json"), next(cal.home.rglob("sessions/*/profile.json")).parent
-        left[0] = 1
+        if first != "silence":
+            left[0] = 1
+            done = cal(*again)
+            assert done.returncode == 0 and left[0] == 0, done.stdout + done.stderr
+            assert cal.record("profile.json")["participant_id"] == member["participant_id"]
+            member = cal.record("profile.json")
+        left[0] = 1 if first == "silence" else 2
         done = cal(*again)
         said = " ".join((done.stdout + done.stderr).split())
         assert done.returncode != 0 and "did not say which session it is" in said and "belongs to a participant" not in said, said[:900]

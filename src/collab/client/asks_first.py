@@ -15,6 +15,10 @@ lie between, and an honest one must not be locked out for how it answers. One th
 by the first request, which carries no token: from then on no connection of that client is asked, and the question goes
 out once, by a request.
 
+ONE BAD ANSWER IS ASKED ABOUT AGAIN, on a new connection and within the same five seconds: a tunnel says 503 for a moment,
+and whoever got through that before this question existed gets through it now. An answer that names ANOTHER session is
+an answer, and is not asked about again.
+
 httpx has no public place for this, and httpcore under it has one: `network_backend`. Where it is not found, or the
 address is reached through a proxy of the environment's, `install` says so and the caller asks by a request.
 """
@@ -35,6 +39,8 @@ _said = False
 
 #: The whole exchange: a hub answers it from memory.
 SECONDS = 5.0
+#: Between a bad answer and the second try, both within `SECONDS`.
+PAUSE = 0.25
 #: What `/health` may weigh. Hubs before 2.4.1 list who is connected.
 MOST = 256 * 1024
 
@@ -134,7 +140,17 @@ class Asks(_Asks, httpcore.NetworkBackend):
         return _Tls(self, stream, connect, base, session) if tls else self.asked(stream, connect, base, session)
 
     def asked(self, stream, connect, base, session):
-        until, talk, data = time.monotonic() + SECONDS, _exchange(base), None
+        until = time.monotonic() + SECONDS
+        try:
+            return self._ask(stream, connect, base, session, until)
+        except NotSaid:
+            if time.monotonic() + PAUSE >= until:
+                raise
+        time.sleep(PAUSE)
+        return self._ask(connect(), connect, base, session, until)
+
+    def _ask(self, stream, connect, base, session, until):
+        talk, data = _exchange(base), None
         try:
             while True:
                 left = until - time.monotonic()
@@ -202,7 +218,17 @@ class AsyncAsks(_Asks, httpcore.AsyncNetworkBackend):
         return _AsyncTls(self, stream, connect, base, session) if tls else await self.asked(stream, connect, base, session)
 
     async def asked(self, stream, connect, base, session):
-        until, talk, data = time.monotonic() + SECONDS, _exchange(base), None
+        until = time.monotonic() + SECONDS
+        try:
+            return await self._ask(stream, connect, base, session, until)
+        except NotSaid:
+            if time.monotonic() + PAUSE >= until:
+                raise
+        await self.inner.sleep(PAUSE)
+        return await self._ask(await connect(), connect, base, session, until)
+
+    async def _ask(self, stream, connect, base, session, until):
+        talk, data = _exchange(base), None
         try:
             while True:
                 left = until - time.monotonic()
@@ -295,23 +321,31 @@ async def by_a_request(client: Any, base: str, session: str) -> None:
     import asyncio
 
     from ..compatibility import request_headers
-    body = bytearray()
 
-    async def ask() -> int:
+    async def ask() -> None:
+        body = bytearray()
         async with client.stream("GET", base.rstrip("/") + EXT_PREFIX + "/health", timeout=SECONDS, follow_redirects=False,
                                  headers=request_headers(extra={"Accept-Encoding": "identity"})) as response:
             async for chunk in response.aiter_raw():
                 body.extend(chunk)
                 if len(body) > MOST:
                     break
-        return response.status_code
+        _settle((response.status_code, bytes(body), True), session)
+
+    async def twice() -> None:
+        try:
+            return await ask()
+        except Exception as exc:
+            if not isinstance(exc, NotSaid) and not ended_without_a_word(exc):
+                raise
+        await asyncio.sleep(PAUSE)
+        await ask()
     try:
         # THE WHOLE OF IT IN `SECONDS`: httpx counts them anew for each read, and an answer that came a byte at a time
         # held the listener for as long as it dripped.
-        status = await asyncio.wait_for(ask(), SECONDS)
+        await asyncio.wait_for(twice(), SECONDS)
     except asyncio.TimeoutError as exc:
         raise _failed(exc) from exc
-    _settle((status, bytes(body), True), session)
 
 
 def ended_without_a_word(exc: BaseException | None) -> bool:

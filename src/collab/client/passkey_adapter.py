@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass, field
-from functools import wraps
+from functools import partial, wraps
 import hashlib
 import hmac
 import json
@@ -162,7 +162,8 @@ class ApprovalTransport:
         self.client = httpx.AsyncClient(transport=transport, trust_env=False, follow_redirects=False,
             limits=httpx.Limits(max_connections=8, max_keepalive_connections=2),
             timeout=SECONDS, **routes.options(profile))
-        asks_first.install(self.client, lambda: self.base, lambda: profile.session_id)
+        self._asks = asks_first.install(self.client, lambda: self.base, lambda: profile.session_id)
+        self._asked = self._asks is None            # another transport, a test's: nothing opens a connection there
         self.slots = asyncio.Semaphore(8)
 
     def check(self):
@@ -194,6 +195,14 @@ class ApprovalTransport:
             if self.slots.locked():
                 raise AdapterError("Approval transport is busy")
             async with self.slots:
+                self.check()
+                if not self._asked:
+                    # What ends every connection after its answer without a word would fail
+                    # the first request here, which is never sent twice. So the first one is
+                    # a question, as in the listener (review R29-4).
+                    await asks_first.prove(self.client, self.base, self.profile.session_id, self._asks, partial(
+                        asks_first.by_a_request, session=self.profile.session_id))
+                    self._asked = True
                 self.check()
                 async with self.client.stream(method, self.base + PREFIX + path,
                         headers=request_headers(self._token, {"Accept-Encoding": "identity", "Content-Type": "application/json"}),
