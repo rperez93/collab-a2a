@@ -3138,7 +3138,7 @@ how many others are connected**:
 ●  collab  v1.2.0  alice (host)  +2             the host's own view
 ●  collab  v1.2.0  bob → alice  +3  ↑update     a newer collab is available
 ●  collab  daemon v1.1.0 — collab daemon stop, then start  bob → alice  +3
-●  collab  v1.2.0  bob → alice  +3  hub v1.1.0 — the host runs collab kill, then collab host --resume
+●  collab  v1.2.0  bob → alice  +3  hub v1.1.0 — the host runs collab kill, then collab resume ID
 ```
 
 It prints nothing at all when there is no session.
@@ -3201,8 +3201,11 @@ the one writing the file the line reads: `collab daemon stop` then `collab
 daemon start` in that repo puts it on the new code. `hub v1.1.0 — …` is the
 **host's** hub, whose snapshot every participant's figures come from — an old
 hub blanks the message count for fully updated guests too — and only the host
-can replace it, with `collab kill` then `collab host --resume`. `hub v?` is a
-hub too old to say its version, which is treated as outdated rather than
+can replace it, with `collab kill`, then `collab resume ID` with the session id
+that the first one prints. That brings it back on the address and port it had,
+and local if it was hosted with `--no-tunnel`; `collab host --resume` takes a free
+port, and before 2.5.0 it published a session that was kept local.
+`hub v?` is a hub too old to say its version, which is treated as outdated rather than
 assumed current. An old daemon is reported alone until it is restarted; it
 never wrote the hub's version, so its file cannot speak for the hub.
 

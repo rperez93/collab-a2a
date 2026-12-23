@@ -502,7 +502,10 @@ def hub_note(status: Any) -> str:
     if hub is not None and str(hub) == __version__:
         return ""
     shown = f"v{hub}" if hub else "v?"
-    return f"hub {shown} — the host runs collab kill, then collab host --resume"
+    # `collab resume`, WHICH KEEPS IT AS IT WAS. This said `collab host --resume`, which takes a port of chance, and which
+    # before 2.5.0, as the host of an old hub may still have it, publishes a session that was kept local. It needs the
+    # session's id, for which there is no room here: `collab kill` prints it.
+    return f"hub {shown} — the host runs collab kill, then collab resume ID"
 
 
 def compose(**kwargs: Any) -> list[Any]:

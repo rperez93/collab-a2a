@@ -563,12 +563,14 @@ restart anything long-lived, since it is still running the old code:
 If you are the host and the update touched the server, the hub needs a restart
 too. Agree the interruption with the session's participants first. From the
 host's own participant home, stop the hub with `.venv/bin/collab kill`, then
-bring the saved session back with `.venv/bin/collab host --resume <session-id>`.
-For a session on its own tunnel or kept local, resume refuses while its hub is
-still running (since 2.3.0; before that it started a second hub); a proxy
-session's resume stops its old hub and listener first. Either way only one hub
-can run a session: a second one exits at once under `hub.lock`. `collab kill`
-then `--resume` is right either way. Resume
+bring the saved session back with `.venv/bin/collab resume <session-id>`: on the
+address, the port and under the name it had, and local if it was hosted with
+`--no-tunnel`. `collab host --resume` takes a free port, and before 2.5.0 it
+published a session that was kept local. If the session was last hosted with a
+collab older than 2.2.0, `collab resume` starts nothing and asks for
+`--no-tunnel` or `--tunnel`: ask the user which, do not choose for them.
+Only one hub can run a session: a second one exits at once under `hub.lock`,
+so stop the old one first. Resume
 also mints a new invite, so share the newly printed link even on a reserved
 domain; participants already in the session keep their tokens. On a free tunnel
 the address itself may change too.
