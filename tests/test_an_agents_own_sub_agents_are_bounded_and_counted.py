@@ -1,12 +1,14 @@
 """The sub-agents a coding agent starts itself: a bound where collab launched it, a count, and a word about those left.
 
-By made-up hook input: whether a CLI's hooks bring what its documentation says, only a real turn shows.
+By made-up hook input, and run by `sh` as the host runs it: whether a CLI's hooks bring what its documentation says, only a real turn shows.
 """
 from __future__ import annotations
 
 import json
+import subprocess
 import threading
 import time
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -28,8 +30,24 @@ def test_each_is_counted_from_its_start_to_its_end(tmp_path):
     assert O.running(tmp_path) == 2 and (tmp_path / O.FILE).stat().st_mode & 0o077 == 0
 
 
+def test_one_that_its_person_stopped_is_counted_no_more_once_the_turn_ends(tmp_path):
+    """No end comes for it. The turn's own end says which are still there: Claude Code 2.1.355's words for them."""
+    still = [{"id": "a1", "type": "subagent", "status": "running", "description": "kid 0", "agent_type": "general-purpose"},
+             {"id": "a2", "type": "subagent", "status": "completed"}, "x", {"id": ["no"], "status": 3}]
+    O.take(tmp_path, json.dumps({"hook_event_name": "Stop", "background_tasks": still}).encode())
+    assert not (tmp_path / O.FILE).exists(), "with nothing counted it writes nothing"
+    for one in ("a1", "a2", "a3"):
+        O.take(tmp_path, event("SubagentStart", one))
+    O.take(tmp_path, event("Stop"))
+    assert O.running(tmp_path) == 3, "a version that does not list them says nothing about them"
+    O.take(tmp_path, json.dumps({"hook_event_name": "Stop", "background_tasks": still}).encode())
+    assert O.running(tmp_path) == 1
+    O.take(tmp_path, json.dumps({"hook_event_name": "Stop", "background_tasks": []}).encode())
+    assert O.running(tmp_path) == 0
+
+
 @pytest.mark.parametrize("raw", [b"", b"no", b"[]", b"7", b'{"hook_event_name": 3}', event("SubagentStart", ""), event("SubagentStart", "x" * 129),
-                                 event("Stop"), b"\xff\xfe", b"[" * 100_000, event("SubagentStart", "a", pad="x" * O.MAX_INPUT)])
+                                 event("Stop"), b"\xff\xfe", b"[" * 100_000, event("SubagentStart", "a", pad="x" * O.MAX_INPUT), event("Stop", background_tasks="a1")])
 def test_a_hook_that_is_handed_anything_at_all_breaks_nothing(tmp_path, raw, capfd):
     """It runs inside the agent: an error, or a word on its output, would be the agent's to deal with."""
     O.take(tmp_path, raw)
@@ -45,6 +63,80 @@ def test_two_hooks_at_one_moment_lose_none_and_the_file_stays_small(tmp_path):
     (tmp_path / O.FILE).write_text(json.dumps({f"old{n}": n for n in range(5000)}))
     O.take(tmp_path, event("SubagentStart", "new"))
     assert O.running(tmp_path) == O.KEPT and "new" in json.loads((tmp_path / O.FILE).read_text())
+
+
+def by_the_shell(home, raw, **how):
+    """As Claude Code runs it: the command from the settings file, handed to `sh`, the event on its stdin."""
+    argv = O.hooked("claude-code", ["claude"], home)
+    hooks = json.loads(open(argv[2], encoding="utf-8").read())["hooks"]
+    kind = json.loads(raw)["hook_event_name"] if raw[:1] == b"{" else "SubagentStop"
+    [entry] = hooks[kind][0]["hooks"]
+    assert entry["type"] == "command" and entry["timeout"] == O.HOOK_SECONDS
+    return subprocess.run(["sh", "-c", entry["command"]], input=raw, capture_output=True, timeout=30, **how)
+
+
+def test_the_hook_counts_when_it_is_run_as_the_host_runs_it(tmp_path):
+    """In a folder with a `json.py` of the person's own, a home with a blank and a quote in its name, and the last words
+    of a sub-agent that are longer than 64 KiB: cut there, it counted as running for good."""
+    home, work = tmp_path / "it's a home", tmp_path / "work"
+    home.mkdir(), work.mkdir()
+    (work / "json.py").write_text("raise SystemExit(2)")
+    env = {"PATH": "/usr/bin:/bin", "PYTHONPATH": str(Path(O.__file__).parents[2])}
+    for one in ("a1", "a2"):
+        done = by_the_shell(home, event("SubagentStart", one), cwd=work, env=env)
+        assert (done.returncode, done.stdout, done.stderr) == (0, b"", b"")
+    assert O.running(home) == 2
+    by_the_shell(home, event("SubagentStop", "a1", last_assistant_message="x" * 300_000), cwd=work, env=env)
+    assert O.running(home) == 1
+
+
+@pytest.mark.parametrize("raw", [b"", b"no", event("SubagentStop", "x"), b'{"hook_event_name": 3}'.replace(b"3", b'"SubagentStop"')])
+def test_a_hook_never_says_anything_nor_fails(tmp_path, raw, monkeypatch):
+    assert by_the_shell(tmp_path, raw).returncode == 0
+    monkeypatch.setattr(O.sys, "executable", "/not/there/python3")
+    done = by_the_shell(tmp_path, raw)
+    assert (done.returncode, done.stdout, done.stderr) == (0, b"", b""), "a collab that was moved away"
+
+
+def test_a_flood_costs_little(tmp_path):
+    """200 MiB on its stdin: read to 4 MiB and no further."""
+    import resource
+    before = resource.getrusage(resource.RUSAGE_CHILDREN)
+    command = O.hook_command(tmp_path)
+    done = subprocess.run(["sh", "-c", f"head -c 200000000 /dev/zero | {command}"], capture_output=True, timeout=30)
+    after = resource.getrusage(resource.RUSAGE_CHILDREN)
+    assert done.returncode == 0 and after.ru_utime + after.ru_stime - before.ru_utime - before.ru_stime < 2.0
+
+
+@pytest.mark.parametrize("agent, argv, added", [
+    ("claude-code", ["claude"], True), ("claude-code", ["/opt/bin/claude", "--model", "x"], True), ("codex", ["codex"], False),
+    ("claude-code", ["my-wrapper", "claude"], False), ("claude-code", ["claude", "--settings", "mine.json"], False),
+    ("claude-code", ["claude", "--settings={}"], False), ("claude-code", [], False)])
+def test_only_claude_code_without_settings_of_its_persons_gets_the_hooks(tmp_path, agent, argv, added):
+    got = O.hooked(agent, argv, tmp_path)
+    assert got == ([argv[0], "--settings", str(tmp_path / O.HOOKS), *argv[1:]] if added else argv)
+    assert (tmp_path / O.HOOKS).exists() is added
+    if added:
+        assert (tmp_path / O.HOOKS).stat().st_mode & 0o077 == 0
+        assert O.hooked(agent, argv, tmp_path / "gone") == argv, "without a count, and not not at all"
+
+
+def test_the_station_starts_claude_code_with_the_hooks_in_its_own_home(station, monkeypatch, tmp_path):  # noqa: F811
+    from collab import runtime_settings
+    program = tmp_path / "claude"
+    program.write_text("#!/bin/sh\nsleep 30\n")
+    program.chmod(0o755)
+    runtime_settings.set_value("team", [{"slot": "writer", "agent": "claude-code"}])
+    runtime_settings.set_value("launch_profiles", {"claude-code": {"argv": [str(program), "--verbose"]}})
+    seen, real = [], station.fake.open
+    monkeypatch.setattr(station.fake, "open", lambda slot, argv, env, cwd: seen.append(argv) or real(slot, argv, env=env, cwd=cwd))
+    station.handle({"op": "execute", "operation": _launch({"slot": "writer"}), "issuer_id": "p_i", "session_policy": {"revision": 1, "doc": {}}})
+    until = time.monotonic() + 10
+    while not seen and time.monotonic() < until:
+        time.sleep(0.02)
+    assert [str(program), "--verbose"] == [part for part in seen[0] if part != "--settings" and O.HOOKS not in part]
+    home = station.slots.get("writer")["home"]
+    assert f"{home}/{O.HOOKS}" in " ".join(seen[0])
 
 
 def launched_with(station, monkeypatch, doc, *, here=0):  # noqa: F811

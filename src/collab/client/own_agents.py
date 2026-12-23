@@ -10,22 +10,36 @@ CLI's own defaults hold: the owner wants every agent to use its sub-agents if it
 For codex there is a setting of its own, not used yet: a CLI may refuse to start over a setting it does not know, and
 only a real start shows that. For the Antigravity CLI none is documented. An agent its person started is left alone.
 
-THE COUNT is by the CLI's own hooks (`SubagentStart`, `SubagentStop`), each of which hands its event here on stdin; seen in
-one turn of Claude Code 2.1.355: both came for each of two sub-agents, with the same `agent_id`, and none for a refused one. A hook
+THE COUNT is by the CLI's own hooks (`SubagentStart`, `SubagentStop`), each of which hands its event here on stdin; and by
+`Stop`, at the end of each turn, which lists the sub-agents still running: for one that its person stops from `/tasks` no
+`SubagentStop` came, and it counted for good (measured with 2.1.355 and a stand-in for the API, 2026-12-22). An agent
+that collab launches gets them with `--settings FILE` (`hooked`), a file in its participant's own folder: NOTHING IS WRITTEN
+INTO ANYBODY'S SETTINGS, and the person's own hooks and settings hold beside it. So an agent its person started is not counted.
+Seen in one turn of Claude Code 2.1.355: both came for each of two sub-agents, with the same `agent_id`, and none for a refused one. A hook
 must never hold up or break the agent it runs in: whatever comes, `take` answers nothing and raises nothing.
 """
 from __future__ import annotations
 
 import contextlib
 import json
+import os
+import shlex
+import sys
 import time
 from pathlib import Path
 from typing import Any, Mapping
 
 FILE = "own-agents.json"
 
-#: What one hook may hand over, and how many are remembered: Claude Code runs 64 at once at the most by default.
-MAX_INPUT, KEPT = 64 * 1024, 256
+#: What one hook may hand over, and how many are remembered: Claude Code runs 64 at once at the most by default. The end
+#: of a sub-agent brings the last thing it said: cut at 64 KiB it was no JSON, and the sub-agent counted as running for good.
+MAX_INPUT, KEPT = 4 * 1024 * 1024, 256
+
+#: The events that count.
+KINDS = ("SubagentStart", "SubagentStop", "Stop")
+
+#: The settings file with the hooks, in the participant's folder, and the seconds Claude Code gives one.
+HOOKS, HOOK_SECONDS = "own-agents-hooks.json", 5
 
 #: The environment variables that bound Claude Code's own: how many at once, and how deep.
 CLAUDE = {"children_per_agent": "CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS", "delegation_depth": "CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH"}
@@ -42,6 +56,35 @@ def bounds(agent: str, limits: Mapping[str, Any], env: Mapping[str, str]) -> dic
         if type(limits.get(key)) is int and limits[key] > 0 and not env.get(name)}
 
 
+def hook_command(home: Any) -> str:
+    """The line Claude Code hands to a shell. `-P`: the agent's folder may hold a `json.py`. It says nothing and ends
+    well whatever happens, a collab that was moved away too: an exit of 2 would hold a sub-agent up."""
+    safe = ["-P"] if sys.version_info >= (3, 11) else []
+    return f"{shlex.join([sys.executable, *safe, '-m', 'collab.client.own_agents', str(home)])} >/dev/null 2>&1 || :"
+
+
+def hooked(agent: str, argv: list[str], home: Any) -> list[str]:
+    """The command line with the hooks. As it is for another CLI, for a command that is not `claude` itself, and
+    where its person gives it settings of their own: only one file is taken."""
+    if agent != "claude-code" or not argv or os.path.basename(argv[0]) != "claude" or any(
+            part == "--settings" or part.startswith("--settings=") for part in argv):
+        return argv
+    from ..atomic import discard, scratch
+    path = Path(home) / HOOKS
+    one = [{"hooks": [{"type": "command", "command": hook_command(home), "timeout": HOOK_SECONDS}]}]
+    try:
+        tmp = scratch(path)
+        try:
+            tmp.write_text(json.dumps({"hooks": {kind: one for kind in KINDS}}), encoding="utf-8")
+            tmp.chmod(0o600)
+            tmp.replace(path)
+        finally:
+            discard(tmp)
+    except OSError:
+        return argv                                         # it starts without a count
+    return [argv[0], "--settings", str(path), *argv[1:]]
+
+
 def _read(path: Path) -> dict[str, Any]:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
@@ -54,9 +97,11 @@ def take(home: Any, raw: bytes, now: float | None = None) -> None:
     """One hook's event. Never raises, and says nothing: what a hook prints, its CLI may read as an answer."""
     with contextlib.suppress(Exception):
         event = json.loads(raw[:MAX_INPUT])
-        kind, one = event.get("hook_event_name"), event.get("agent_id")
-        if kind not in ("SubagentStart", "SubagentStop") or not isinstance(one, str) or not 0 < len(one) <= 128:
+        kind, one, still = event.get("hook_event_name"), event.get("agent_id"), event.get("background_tasks")
+        if kind not in KINDS or (not isinstance(still, list) if kind == "Stop" else not isinstance(one, str) or not 0 < len(one) <= 128):
             return
+        if kind == "Stop" and not (Path(home) / FILE).exists():
+            return                                          # nothing is counted: most turns end here
         from ..atomic import discard, scratch
         path = Path(home) / FILE
         with path.with_name(FILE + ".lock").open("a") as lock:
@@ -64,7 +109,12 @@ def take(home: Any, raw: bytes, now: float | None = None) -> None:
                 import fcntl
                 fcntl.flock(lock, fcntl.LOCK_EX)
             data = _read(path)
-            if kind == "SubagentStart":
+            if kind == "Stop":
+                there = {row.get("id") for row in still if isinstance(row, dict) and row.get("status") == "running"}
+                if data.keys() <= there:
+                    return
+                data = {k: v for k, v in data.items() if k in there}
+            elif kind == "SubagentStart":
                 data[one] = round(time.time() if now is None else now, 3)
                 data = dict(sorted(data.items(), key=lambda row: row[1])[-KEPT:])
             elif data.pop(one, None) is None:
@@ -128,4 +178,15 @@ def line(count: int, alive: bool | None) -> str:
     return f"{count} sub-agent{'' if one else 's'} of its own"
 
 
-__all__ = ["alive", "bounds", "forget", "line", "running", "said", "take"]
+def main(argv: list[str], stdin: Any) -> int:
+    if len(argv) == 1:
+        with contextlib.suppress(Exception):
+            take(argv[0], stdin.read(MAX_INPUT + 1))
+    return 0
+
+
+__all__ = ["alive", "bounds", "forget", "hook_command", "hooked", "line", "main", "running", "said", "take"]
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:], sys.stdin.buffer))

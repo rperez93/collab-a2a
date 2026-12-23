@@ -1305,7 +1305,7 @@ def _start_slot(station: Station, plan: dict[str, Any], *, progress: dict[str, A
     # enrolment by the one process that knows which CLI it is about to start.
     Store(profile.dir).bind_participant(slot["agent"])
     station.slots.put(name, {**(station.slots.get(name) or {}), "stage": "opening"})
-    identity = _open(station, backend, name, plan["argv"], env, plan["cwd"])
+    identity = _open(station, backend, name, own_agents.hooked(slot["agent"], plan["argv"], home), env, plan["cwd"])
     if not station.slots.alive({"stamp": identity.stamp}):
         raise _Outcome("failed", "missing_cli", f"{plan['argv'][0]} exited as soon as it started")
     station.slots.put(name, {**(station.slots.get(name) or {}), "state": "started", "stage": "open",
