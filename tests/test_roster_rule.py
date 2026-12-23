@@ -35,7 +35,7 @@ import time
 
 import pytest
 
-from collab import config
+from collab import batch, config
 from collab.client import tui
 from collab.config import SessionProfile
 
@@ -91,8 +91,25 @@ class Screen:
         return lambda *a, **kw: None
 
 
+class _Still:
+    """`time`, with the hour stopped: a sweep's figures are as old at its last frame as at its first."""
+
+    def __init__(self) -> None:
+        self.at = time.time()
+
+    def __getattr__(self, name):
+        return getattr(time, name)
+
+    def time(self) -> float:
+        return self.at
+
+
 @pytest.fixture
 def cfg(tmp_path, monkeypatch):
+    # A BATCH FIGURE OLDER THAN 30 SECONDS IS DRAWN AS «?» with its age, and rightly. A sweep stamps its own once
+    # and draws 228 frames: three seconds alone, and 174 with six busy threads in the process. «The session's row
+    # is missing: batch ? 46s old» was the clock's word and said nothing of the row.
+    monkeypatch.setattr(batch, "time", _Still())
     path = tmp_path / "config.json"
     monkeypatch.setattr(config, "global_config_path", lambda: path)
     config._CACHE.clear()
@@ -107,7 +124,7 @@ def _viewer(tmp_path, view: str, people: int) -> tui.Tui:
                              host_name="alice", token="t", home=str(home))
     profile.save()
     model = tui.Model(profile=profile)
-    now = time.time()
+    now = batch.time.time()             # the clock by which their age is judged
     # One wide name, so the column measure is exercised on a participant row
     # and not only on the status row's glyphs.
     names = ["bob", "alice", "機能追加"] + [f"agent{i:02d}" for i in range(people)]
