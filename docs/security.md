@@ -390,6 +390,10 @@ keep that from becoming «a teammate can run a command on my computer»:
   host proved, so that a new host cannot keep it open by its own records. Run
   `collab remote-launch allow` or `ask` again if you wish. Typed inside tmux, they also
   begin the station that starts the agents, and say so where that was not possible.
+  `off` ends that station again, and so does `collab kill`, unless an agent it started
+  still runs: that agent is yours to close, and both then say which one it is. Once its
+  pane is closed, `collab kill SESSION_ID` ends the station, from any folder.
+  `collab sessions` names a station whose session has nobody left on this machine.
   **What the host can still do** once you have opened it: the
   host holds these records and routes the launches. Under `allow` it can start
   your configured agents, within your own limits, in any member's name. Under

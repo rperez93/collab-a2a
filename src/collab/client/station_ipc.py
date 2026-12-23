@@ -635,7 +635,12 @@ class StationClient:
                           name=name, agent=agent)
 
     def stop(self) -> None:
+        """End it AND CLOSE the agents it started."""
         self._call("stop")
+
+    def end_unused(self, *, listeners: bool = False) -> dict[str, Any]:
+        """End it unless an agent it started still runs: `{"state", "agents": [{"slot", "name"}], "unseen"?}`."""
+        return self._call("end_unused", listeners=listeners)
 
 
 def _pid_alive(pid: int) -> bool:
