@@ -388,6 +388,10 @@ machine's records is one you should read before publishing.
   The TLS entrance for the local network keeps 256 connections of its own and
   closes what comes beyond them: a stranger on that network who keeps it full
   leaves its members the public route.
+  `collab proxy` keeps 4,000 for all the sessions behind it by the same rule. It
+  does not know who is asking, but sees whether a token is shown: a request
+  without one is a stranger's and makes room first. A flood of requests costs it
+  more than it costs a hub, and delays everybody while it lasts.
 - **What a hub tells a stranger.** Without a token `/health` says that the hub is
   there and which session it serves, which every client asks before its token goes
   out. Who is connected and the public address are for participants.
