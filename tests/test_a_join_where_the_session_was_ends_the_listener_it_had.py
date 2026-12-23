@@ -104,3 +104,77 @@ def test_a_join_that_could_not_be_saved_is_not_made(tmp_path):
             folder.chmod(0o700)
             cal("daemon", "stop")
         alice("kill")
+
+
+STAND_IN = """
+import http.server, json, sys
+from collab.compatibility import advertisement
+sid, seen = sys.argv[2], sys.argv[3]
+class H(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def do(self):
+        sent = self.rfile.read(int(self.headers.get("content-length") or 0)).decode()
+        with open(seen, "a") as f: f.write(f"{self.command} {self.path} {self.headers.get('authorization')} {sent}\\n")
+        said = advertisement() if self.path.endswith("/compatibility") else {"session_id": sid, "name": "cal", "id": "p_x", "token": "theirs",
+                                                                             "host": "eve", "snapshot": {}, "status": "ok"}
+        body = json.dumps(said).encode()
+        self.send_response(200); self.send_header("content-type", "application/json"); self.send_header("content-length", str(len(body)))
+        self.end_headers(); self.wfile.write(body)
+    do_GET = do_POST = do
+http.server.ThreadingHTTPServer.allow_reuse_address = True
+http.server.ThreadingHTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
+"""
+
+
+def _until(so, seconds=40):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        try:
+            if so():
+                return
+        except (OSError, ValueError, StopIteration):
+            pass
+        time.sleep(0.2)
+    raise AssertionError("waited in vain")
+
+
+def test_a_listener_that_hears_its_session_is_ended_by_no_join(tmp_path):
+    """The session has moved to another port and the listener with it; what stands on the old port says the session's id and
+    lets everybody in. The join ended the live listener and wrote over the membership, with nothing kept (R30-1)."""
+    alice, cal, seen = Person(tmp_path, "alice"), Person(tmp_path, "cal"), tmp_path / "seen"
+    stand_in = None
+    try:
+        assert alice("host", "--no-daemon", "--no-update-check", "--no-tunnel", "--keep", "--name", "alice").returncode == 0
+        first = alice.record("hub.json")
+        old = first["port"]
+        link = f"http://127.0.0.1:{old}/#{first['invite']}"
+        assert cal("join", link, "--name", "cal", "--no-update-check").returncode == 0
+        held, folder = _pid(cal), next(cal.home.rglob("sessions/*/profile.json")).parent
+        os.kill(first["pid"], signal.SIGKILL)
+        time.sleep(1)
+        stand_in = subprocess.Popen([sys.executable, "-c", STAND_IN, str(old), "s_somebody", str(seen)], env=alice.env, cwd=tmp_path)
+        time.sleep(1)
+        assert alice("host", "--resume", first["session_id"], "--no-daemon", "--no-update-check", "--no-tunnel", "--keep").returncode == 0
+        assert alice.record("hub.json")["port"] != old
+        _until(lambda: cal.record("profile.json")["url"].endswith(str(alice.record("hub.json")["port"]))
+               and json.loads((folder / "status.json").read_text())["state"] == "live")
+        stand_in.kill()
+        stand_in.wait()
+        seen.unlink(missing_ok=True)
+        stand_in = subprocess.Popen([sys.executable, "-c", STAND_IN, str(old), first["session_id"], str(seen)], env=alice.env, cwd=tmp_path)
+        time.sleep(1)
+        before = cal.record("profile.json")
+        done = cal("join", link, "--name", "cal", "--no-update-check")
+        said = " ".join((done.stdout + done.stderr).split())
+        assert done.returncode != 0 and "your listener here is connected to" in said and "Traceback" not in said, said[-1500:]
+        assert cal.record("profile.json") == before and _pid(cal) == held
+        os.kill(held, 0)
+        assert before["token"] not in seen.read_text(), "the saved token was shown"
+        assert alice("send", "still there").returncode == 0
+        _until(lambda: b"still there" in b"".join(p.read_bytes() for p in folder.glob("inbox*")), 15)
+    finally:
+        if stand_in is not None:
+            stand_in.kill()
+            stand_in.wait()
+        cal("daemon", "stop")
+        alice("kill")
