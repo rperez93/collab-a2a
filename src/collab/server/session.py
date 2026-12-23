@@ -141,6 +141,10 @@ class HubConfig:
     #: The pid of the hub that has finished its start-up and serves (H7); 0
     #: until then. `collab host` waits for it to equal `pid`.
     ready_pid: int = 0
+    #: The same by the hub's STAMP, which is `pid_stamp` then and only then (`hub_listens`). A number is used again, in a
+    #: container that is started again as a rule, and a record that a hub of an earlier collab left does not name the
+    #: next. "" from a collab that does not write it: 2.4.3 does, under this name.
+    ready_stamp: str = ""
     home: str = ""
     #: The hub and the tunnel again, STAMPED — the pid with the start time and
     #: the boot that say whether it is still the same process. See
@@ -449,6 +453,15 @@ def session_summary(cfg: HubConfig) -> dict[str, int]:
         }
     finally:
         store.close()
+
+
+#: In `ready_stamp` while a hub of this build starts, so that its silence is not taken for an older one's.
+STARTING = "starting"
+
+
+def hub_listens(cfg: HubConfig) -> bool:
+    """Has the hub on record written down that it serves, and does it still run?"""
+    return bool(cfg.ready_stamp) and cfg.ready_stamp == cfg.pid_stamp and cfg.hub_stamp().alive()
 
 
 def port_moved(cfg: HubConfig) -> str:
@@ -919,9 +932,9 @@ def spawn_hub(cfg: "HubConfig", env: dict[str, str], log_path: Path,
     # clears the record of the last deliberate stop: from now on its going
     # away is news again.
     if fresh.started:
-        update_fields(cfg.dir, pid=child.pid, pid_stamp=fresh.encode(), stopped=None, ready_pid=0)
+        update_fields(cfg.dir, pid=child.pid, pid_stamp=fresh.encode(), stopped=None, ready_pid=0, ready_stamp=STARTING)
     else:
-        update_fields(cfg.dir, pid=0, pid_stamp="", stopped=None, ready_pid=0)
+        update_fields(cfg.dir, pid=0, pid_stamp="", stopped=None, ready_pid=0, ready_stamp=STARTING)
     return child.pid
 
 

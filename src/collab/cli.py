@@ -822,8 +822,8 @@ def cmd_host(args: argparse.Namespace) -> int:
 
 
 def _cmd_host(args: argparse.Namespace, resuming: contextlib.ExitStack) -> int:
-    from .server.session import (HubConfig, InviteBusy, create_session,
-                                 hosted_sessions, join_line,
+    from .server.session import (STARTING, HubConfig, InviteBusy, create_session,
+                                 hosted_sessions, hub_listens, join_line,
                                  resume_session, save_keeping_invite, session_summary)
     from .config import host_domain, ngrok_domain, ngrok_domain_ignored
     from .server.tunnel import free_port, local_ip, ngrok_path, ngrok_version
@@ -984,6 +984,7 @@ def _cmd_host(args: argparse.Namespace, resuming: contextlib.ExitStack) -> int:
         # counts as the flag, as the README promises.
         cfg.no_tunnel = bool(args.no_tunnel) or os.environ.get("COLLAB_NO_TUNNEL") == "1"
         cfg.port_was, cfg.port_untold = 0, True             # see `port_moved`: nobody has been told this port yet
+        cfg.ready_stamp = STARTING                          # and what the hub before wrote proves nothing of the next
         save_keeping_invite(cfg)
 
         # NAMED HERE OR NOT AT ALL. The hub is detached and reparented just as the
@@ -1016,9 +1017,10 @@ def _cmd_host(args: argparse.Namespace, resuming: contextlib.ExitStack) -> int:
             # READY, NOT MERELY CONNECTED (H7): the hub's socket listens from
             # the moment it claims its port, so a connection is no sign it
             # serves. Probed once the hub has recorded that its start-up ran
-            # — the tunnel's result is on record by then. A hub that records
-            # nothing (an older build) is probed as before.
-            if cfg.pid and cfg.ready_pid != cfg.pid and getattr(cfg, "pid_stamp", ""):
+            # — the tunnel's result is on record by then. BY ITS STAMP: a number,
+            # and the session's id, which the process list shows, can be somebody
+            # else's.
+            if not hub_listens(cfg):
                 raise HubError("not ready yet")
             with HubClient(cfg.local_url, timeout=2.0) as probe:
                 probe.health()

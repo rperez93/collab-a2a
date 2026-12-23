@@ -22,7 +22,7 @@ from . import __version__, diagnostics, logcap, owner as ownership, peers
 from .client.daemon_files import DaemonPaths, capture_logging_into, setup_logging
 from .config import follow_agent_enabled
 from .server.app import create_app
-from .server.session import (HubConfig, InviteBusy, invite_on_disk,
+from .server.session import (STARTING, HubConfig, InviteBusy, hub_listens, invite_on_disk,
                              reconcile_invite, save_keeping_invite,
                              update_fields)
 from .server.store import Store
@@ -156,6 +156,13 @@ def save_at_start(cfg: HubConfig) -> None:
         logger.warning("%s; saving without it", exc)
         cfg.invite = invite_on_disk(cfg.dir) or cfg.invite
         cfg.save()
+
+
+def say_it_listens(folder: Path) -> None:
+    """This process, in the record, as the hub that serves (`session.hub_listens`)."""
+    from .client import exclusive
+    mine = exclusive.stamp_for().encode()
+    update_fields(folder, pid=os.getpid(), pid_stamp=mine, ready_pid=os.getpid(), ready_stamp=mine)
 
 
 class RegistryHeartbeat:
@@ -382,7 +389,7 @@ def main() -> int:
     from .server.session import update_fields as _update_fields
     _update_fields(cfg.dir, stopped=None)
 
-    cfg.pid = os.getpid()
+    cfg.pid, cfg.ready_stamp = os.getpid(), STARTING
     # BOTH of the files this process and its children write to, capped while
     # they run. `ngrok.log` had no cap at all — ngrok's stdout, appended to for
     # as long as the tunnel stays up, 224 KB in a live session's first hour —
@@ -482,8 +489,7 @@ def main() -> int:
         after the tunnel's result is on record): this hub serves now. `collab
         host` waits for this, not for a connection — the socket listens from
         `claim_port`, long before anything answers on it (review H7)."""
-        from .server.session import update_fields
-        update_fields(cfg.dir, ready_pid=os.getpid())
+        say_it_listens(cfg.dir)
 
     def handed_over() -> None:
         global _STOP_WHY
