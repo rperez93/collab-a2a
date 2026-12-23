@@ -822,7 +822,12 @@ def _show(hub, goal_id: str | None, names: dict[str, str], snapshot: dict[str, A
     if goal.get("late_results"):
         print(dim(f"  {goal['late_results']} late result(s) from a former holder kept as evidence"))
     for p in goal.get("proposals") or []:
-        print(dim(f"  your kept-aside edit {p['id']} ({p['kind']}, on r{p['based_on']})"))
+        # SHOWN TO BOTH ITS PARTIES, and it is one's own to only one of them: whoever's change stood was told
+        # that an edit of theirs had been kept aside, and it was the other's.
+        by = p.get("issuer_id")
+        whose = "your kept-aside edit" if by == getattr(profile, "participant_id", None) else \
+            f"{who(by)}'s edit, kept aside because yours was first:" if by else "a kept-aside edit"
+        print(dim(scrub(f"  {whose} {p['id']} ({p['kind']}, on r{p['based_on']})")))
     for quiet in goal.get("quiet") or []:
         print(dim(f"  {quiet}"))
     if _pause_line(snapshot, names):
