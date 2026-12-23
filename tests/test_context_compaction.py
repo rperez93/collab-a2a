@@ -38,6 +38,7 @@ import asyncio
 import contextlib
 import io
 import json
+import os
 
 import pytest
 
@@ -580,13 +581,23 @@ def test_new_at_types_nothing_into_claude_code_and_tells_the_agent_once_for_each
     assert daemon.applied == ["compact"], "a summary is typed as it was"
 
 
-def test_the_status_says_that_a_fresh_session_waits_for_the_agent(profile, monkeypatch, capsys):
+@pytest.mark.parametrize("age, state, runs, shown", [
+    (0, "live", True, True), (20, "live", True, True), (0, "stopped", False, False), (3 * 86400, "live", False, False), (3, "live", False, False)])
+def test_the_status_says_that_a_fresh_session_waits_for_the_agent(tmp_path, monkeypatch, capsys, age, state, runs, shown):
+    """From what a listener itself writes. One that was killed never takes it back: the line stood there three days later."""
     from collab import cli
-    monkeypatch.setattr(cli, "read_status", lambda p: {"context_new_due": 92})
-    monkeypatch.setattr(cli.SessionProfile, "current", classmethod(lambda c: profile))
+    from collab.client import daemon_files
+    from test_global_figures import _bare_daemon
+    daemon = _bare_daemon(tmp_path)
+    daemon.snapshot, daemon._fresh_due, daemon.state = {"participants": []}, 92, state
+    daemon.write_status()
+    path = daemon_files.DaemonPaths(daemon.profile.dir).status
+    said = json.loads(path.read_text())
+    path.write_text(json.dumps({**said, "heartbeat": said["heartbeat"] - age}))
+    monkeypatch.setattr(cli, "is_running", lambda profile: os.getpid() if runs else None)
+    monkeypatch.setattr(cli.SessionProfile, "current", classmethod(lambda c: daemon.profile))
     cli.main(["status"])
-    assert "at 92%, so a fresh session is due" in capsys.readouterr().out
-    assert '"context_new_due": self._fresh_due' in __import__("inspect").getsource(d.Daemon.write_status)
+    assert ("at 92%, so a fresh session is due" in capsys.readouterr().out) is shown
 
 
 @pytest.mark.parametrize("name", ["agy", "codex", "gemini", "2.1.355"])

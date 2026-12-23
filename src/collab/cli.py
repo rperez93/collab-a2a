@@ -5742,7 +5742,8 @@ def cmd_status(args: argparse.Namespace) -> int:
     # happens while nobody is watching.
     print(f"  {'wake':<16} {payload['wake']}")
     print(f"  {'reminder':<16} {payload['reminder']}")
-    if type(due := status.get("context_new_due")) is int:
+    # NOT FROM A LISTENER THAT IS GONE: a killed one never takes its figure back, and the line stood here for good.
+    if type(due := status.get("context_new_due")) is int and payload["state"] != "offline":
         print(f"  {'context':<16} at {due}%, so a fresh session is due. Collab types none into Claude Code by itself:"
               " it waits for the agent, or you, to run `collab new`")
     if figures := payload.get("learnings"):
