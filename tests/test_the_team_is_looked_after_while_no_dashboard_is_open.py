@@ -181,10 +181,9 @@ def test_a_stall_is_asked_about_once_a_long_test_is_let_be_and_a_reviewer_that_s
     assert kept["tested"] not in str(kept["asked"]) and len(kept["asked"]) == 1
     assert len(team.lines("cal", "Collab question about")) == 1 and team.lines("bob", "Collab question about") == [], \
         "the long test was interrupted, or the one that stalled never heard"
-    assert kept["offers"][0] >= 1 and kept["offers"][1:] == [0, 0], "offered to the one that is idle, and to nobody at work"
+    assert kept["offers"] == [1, 0, 0], "offered once to the one that is idle, and to nobody at work"
 
 
-@pytest.mark.xfail(strict=True, reason="offered again every `task_pickup_repeat`, five minutes, for as long as nobody takes it")
 def test_a_task_that_nobody_takes_is_offered_to_an_idle_agent_once(story):
     """«The task offered once.» Each offer is a turn of the agent's, and the second says nothing the first did not."""
     team = story
