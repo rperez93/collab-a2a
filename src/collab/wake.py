@@ -615,6 +615,12 @@ LOOK_EVERY = 0.05
 EMPTY, DRAFT, ASKING, UNKNOWN = "empty", "draft", "asking", "unknown"
 
 
+#: And for a line that must not go behind a person's own (`send_keys`, `first`): `/clear`. Behind a queued message it
+#: had that one answered first, and then thrown away with the rest (review R21e-4). An agent that runs `collab new` in
+#: its own turn does not see what its person has queued.
+MESSAGE_QUEUED = ("nothing typed: a message is queued there behind the running turn, and it would be answered and then "
+                  "thrown away; end the turn, read it, and run this again")
+
 _RULE = re.compile("\u2500{10}")
 _ASKS = re.compile(r"\b(?:esc to (?:cancel|close|clear|go back)|enter to (?:confirm|submit|select))\b", re.I)
 _CHOICE = re.compile("^ *\u276f|^\u2594{10}")
@@ -723,9 +729,10 @@ def _look(target: str, runner=None) -> _Look | None:
 
 def _queued(rows: list[str], row: int, hint: bool) -> bool:
     """Claude Code says it twice (2.1.355): «Press up to edit queued messages» in grey in the empty prompt, and
-    «⎿  Queued · ctrl+x ctrl+s to send now» as the last line above it."""
+    «⎿  Queued · ctrl+x ctrl+s to send now» as the last line above it. A NARROW PANE CUTS BOTH (review R30b-1): at 16
+    columns, the fewest that are typed into, «Press up to e…» is left, and no «Queued». No other hint begins so."""
     above = [r for r in rows[:row] if r.strip() and not _RULE.match(r)]
-    return hint and _bare(rows[row][1:]).startswith("Pressuptoeditqueued") or bool(above and re.match(r"\s*⎿\s+Queued\b", above[-1]))
+    return hint and _bare(rows[row][1:]).startswith("Pressuptoe") or bool(above and re.match(r"\s*⎿\s+Queued\b", above[-1]))
 
 
 def _until(ready: Callable[[], Any], seconds: float) -> Any:
@@ -741,13 +748,7 @@ def shows(target: str, runner=None) -> str:
     return look.shows if look is not None else ""
 
 
-def message_waits(target: str, runner=None) -> bool:
-    """Is a message queued in this pane of Claude Code, to be read when the turn under way ends?"""
-    look = _look(target, runner)
-    return look is not None and look.queued
-
-
-def send_keys(target: str, line: str, *, program: str = "", runner=None) -> tuple[int, str]:
+def send_keys(target: str, line: str, *, program: str = "", runner=None, first: bool = False) -> tuple[int, str]:
     """Type one line into a pane and submit it. WHETHER THE AGENT IS STILL THERE IS NOT CHECKED HERE.
 
     Split out of `deliver_to_tmux` when a second caller appeared \u2014 compacting
@@ -799,6 +800,8 @@ def send_keys(target: str, line: str, *, program: str = "", runner=None) -> tupl
                DRAFT: f"{DRAFT_THERE}, or a suggestion stands there without its colour"}.get(
             was.shows if was else UNKNOWN, f"{NOT_FREE}, or Claude Code shows it in a way collab does not know")
         return TRY_AGAIN, why
+    if first and was.queued:
+        return TRY_AGAIN, MESSAGE_QUEUED
     if was.shows == EMPTY:
         code, said = _tmux(["send-keys", "-t", target, "-l", "--", text], runner)
         if code != 0:

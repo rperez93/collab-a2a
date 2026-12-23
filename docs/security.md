@@ -158,8 +158,11 @@ once and say why. **On its own collab never types `/clear` into Claude Code**, n
 the room agreed to and not at `new_at`: the agent is told, and runs `collab new` itself.
 That command is typed at once, whoever runs it; `--agent NAME` lets anything that runs as
 you on this machine do it for any of your agents here. Only while you have a message queued
-there it types nothing: that would be answered first, and then gone with the rest. NEEDS YOU and `collab status` say what is in
-the way, and that a fresh session is due. Measured on 2026-12-22 with 2.1.355
+there it types nothing: that would be answered first, and then gone with the rest. It
+knows a queue by that version's own words for it; one that words it otherwise is typed to
+as before, and so is a message sent in the tenth of a second between the look and the Enter.
+NEEDS YOU and `collab status` say what is in the way, and that a fresh session is due.
+Measured on 2026-12-22 with 2.1.355
 and no model.
 
 What this does not cover: a version of Claude Code that draws its prompt otherwise
