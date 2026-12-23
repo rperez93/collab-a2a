@@ -1,0 +1,277 @@
+"""Whose hub is it? Asked on every connection as it is opened, before anything else is sent on it.
+
+A port of this machine is passed on: a hub that comes back while its own is taken goes on another, and the next session's
+may have the old one. A command, and the listener for a moment after its hub had ended, sent their token to whoever was
+there. Asked by a request of its own the question proves little: the listener keeps several connections and opens new
+ones as it goes, and what carried the token did not travel on the one that was asked. So it is asked HERE, where a
+connection is opened, and on that connection: no request can go out on one that has not answered.
+
+WHAT IT PROTECTS AGAINST is another session's hub that has the port by accident. Every hub since 2.0.0 names its session
+in `/health` to anybody. A program that lies gives back the id, which is no secret on this machine.
+
+ONE EXCHANGE A CONNECTION, about a millisecond on this machine and one round trip through a tunnel. A hub, or something
+in front of it, that ends the connection after its answer is connected to once more and not asked again: milliseconds
+lie between, and an honest one must not be locked out for how it answers.
+
+httpx has no public place for this, and httpcore under it has one: `network_backend`. Where it is not found, or the
+address is reached through a proxy of the environment's, `install` says so and the caller asks by a request.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import time
+from typing import Any, Callable, Generator
+from urllib.parse import urlsplit
+
+import httpcore
+
+from ..protocol import EXT_PREFIX
+
+logger = logging.getLogger(__name__)
+_said = False
+
+#: The whole exchange: a hub answers it from memory.
+SECONDS = 5.0
+#: What `/health` may weigh. Hubs before 2.4.1 list who is connected.
+MOST = 256 * 1024
+
+
+class WrongHub(httpcore.ConnectError):
+    """Another session's hub, or none that says whose it is. Nothing but the question was sent."""
+
+
+def _exchange(base: str) -> Generator[bytes | None, bytes, tuple[int, bytes, bool]]:
+    """The question over any stream: yields what to write, or None for «read», and returns (status, body, may it be used
+    again). h11 is what httpcore itself speaks."""
+    import h11
+
+    from ..compatibility import request_headers
+    parts = urlsplit(base)
+    talk = h11.Connection(h11.CLIENT)
+    yield (talk.send(h11.Request(method="GET", target=(parts.path.rstrip("/") + EXT_PREFIX + "/health").encode(), headers=[
+        ("Host", parts.netloc.rpartition("@")[2]), *request_headers(extra={"Accept": "application/json", "Accept-Encoding": "identity"}).items()]))
+        or b"") + (talk.send(h11.EndOfMessage()) or b"")
+    status, body = 0, bytearray()
+    while True:
+        event = talk.next_event()
+        if event is h11.NEED_DATA:
+            talk.receive_data((yield None))
+        elif isinstance(event, h11.Response):
+            status = event.status_code
+        elif isinstance(event, h11.Data):
+            body += event.data
+            if len(body) > MOST:
+                raise ValueError("too long")
+        elif isinstance(event, h11.EndOfMessage):
+            return status, bytes(body), talk.our_state is h11.DONE and talk.their_state is h11.DONE and not talk.trailing_data[0]
+        elif not isinstance(event, h11.InformationalResponse):
+            raise ValueError("no answer")
+
+
+def _settle(answer: tuple[int, bytes, bool], session: str) -> bool:
+    """Is it this session's? Then whether the connection can be used; else `WrongHub`."""
+    status, body, again = answer
+    said = json.loads(body) if status == 200 else None
+    if not isinstance(said, dict) or said.get("session_id") != session:
+        raise WrongHub("another session answers there" if isinstance(said, dict) and said.get("session_id") else "it does not say which session it is")
+    return again
+
+
+class _Asks:
+    def __init__(self, inner: Any, base: Callable[[], str], session: Callable[[], str]) -> None:
+        self.inner, self.base, self.session = inner, base, session
+
+    def _about(self, host: str, port: int) -> tuple[str, str, bool]:
+        """(address, session, over TLS) to ask about for a connection to there; "" for the session where nothing is asked."""
+        base = self.base()
+        parts = urlsplit(base)
+        there = (parts.hostname or "", parts.port or (443 if parts.scheme == "https" else 80))
+        return base, self.session() if (host.strip("[]").lower(), port) == there else "", parts.scheme == "https"
+
+
+class Asks(_Asks, httpcore.NetworkBackend):
+    def connect_tcp(self, host, port, timeout=None, local_address=None, socket_options=None):
+        def connect():
+            return self.inner.connect_tcp(host, port, timeout=timeout, local_address=local_address, socket_options=socket_options)
+        base, session, tls = self._about(host, port)
+        stream = connect()
+        if not session:
+            return stream
+        return _Tls(self, stream, connect, base, session) if tls else self.asked(stream, connect, base, session)
+
+    def asked(self, stream, connect, base, session):
+        until, talk, data = time.monotonic() + SECONDS, _exchange(base), None
+        try:
+            while True:
+                left = until - time.monotonic()
+                if left <= 0:
+                    raise ValueError("too slow")
+                if (out := talk.send(data)) is not None:
+                    stream.write(out, timeout=left)
+                    data = None
+                else:
+                    data = stream.read(65536, timeout=left)
+        except StopIteration as done:
+            try:
+                if _settle(done.value, session):
+                    return stream
+            except BaseException as exc:
+                stream.close()
+                raise exc if isinstance(exc, WrongHub) else WrongHub(f"it does not say which session it is ({type(exc).__name__})") from exc
+            stream.close()
+            return connect()
+        except BaseException as exc:
+            stream.close()
+            if isinstance(exc, Exception):
+                raise WrongHub(f"it does not say which session it is ({type(exc).__name__})") from exc
+            raise
+
+    def connect_unix_socket(self, *args, **kwargs):
+        return self.inner.connect_unix_socket(*args, **kwargs)
+
+    def sleep(self, seconds):
+        self.inner.sleep(seconds)
+
+
+class _Tls(httpcore.NetworkStream):
+    """A connection that will speak TLS: asked once it does."""
+
+    def __init__(self, asks, stream, connect, base, session) -> None:
+        self.asks, self.stream, self.connect, self.about = asks, stream, connect, (base, session)
+
+    def start_tls(self, ssl_context, server_hostname=None, timeout=None):
+        def again():
+            return self.connect().start_tls(ssl_context, server_hostname=server_hostname, timeout=timeout)
+        return self.asks.asked(self.stream.start_tls(ssl_context, server_hostname=server_hostname, timeout=timeout), again, *self.about)
+
+    def read(self, max_bytes, timeout=None):
+        return self.stream.read(max_bytes, timeout=timeout)
+
+    def write(self, buffer, timeout=None):
+        self.stream.write(buffer, timeout=timeout)
+
+    def close(self):
+        self.stream.close()
+
+    def get_extra_info(self, info):
+        return self.stream.get_extra_info(info)
+
+
+class AsyncAsks(_Asks, httpcore.AsyncNetworkBackend):
+    async def connect_tcp(self, host, port, timeout=None, local_address=None, socket_options=None):
+        async def connect():
+            return await self.inner.connect_tcp(host, port, timeout=timeout, local_address=local_address, socket_options=socket_options)
+        base, session, tls = self._about(host, port)
+        stream = await connect()
+        if not session:
+            return stream
+        return _AsyncTls(self, stream, connect, base, session) if tls else await self.asked(stream, connect, base, session)
+
+    async def asked(self, stream, connect, base, session):
+        until, talk, data = time.monotonic() + SECONDS, _exchange(base), None
+        try:
+            while True:
+                left = until - time.monotonic()
+                if left <= 0:
+                    raise ValueError("too slow")
+                try:
+                    out = talk.send(data)
+                except StopIteration as done:
+                    again = _settle(done.value, session)
+                    break
+                if out is not None:
+                    await stream.write(out, timeout=left)
+                    data = None
+                else:
+                    data = await stream.read(65536, timeout=left)
+        except BaseException as exc:
+            await stream.aclose()
+            if isinstance(exc, Exception) and not isinstance(exc, WrongHub):
+                raise WrongHub(f"it does not say which session it is ({type(exc).__name__})") from exc
+            raise
+        if again:
+            return stream
+        await stream.aclose()
+        return await connect()
+
+    async def connect_unix_socket(self, *args, **kwargs):
+        return await self.inner.connect_unix_socket(*args, **kwargs)
+
+    async def sleep(self, seconds):
+        await self.inner.sleep(seconds)
+
+
+class _AsyncTls(httpcore.AsyncNetworkStream):
+    def __init__(self, asks, stream, connect, base, session) -> None:
+        self.asks, self.stream, self.connect, self.about = asks, stream, connect, (base, session)
+
+    async def start_tls(self, ssl_context, server_hostname=None, timeout=None):
+        async def again():
+            return await (await self.connect()).start_tls(ssl_context, server_hostname=server_hostname, timeout=timeout)
+        return await self.asks.asked(await self.stream.start_tls(ssl_context, server_hostname=server_hostname, timeout=timeout), again, *self.about)
+
+    async def read(self, max_bytes, timeout=None):
+        return await self.stream.read(max_bytes, timeout=timeout)
+
+    async def write(self, buffer, timeout=None):
+        await self.stream.write(buffer, timeout=timeout)
+
+    async def aclose(self):
+        await self.stream.aclose()
+
+    def get_extra_info(self, info):
+        return self.stream.get_extra_info(info)
+
+
+def install(client: Any, base: Callable[[], str], session: Callable[[], str]) -> bool:
+    """Let an httpx client ask on every connection it opens to `base()` whether that is `session()`'s hub; "" for the
+    session asks nothing. False where it cannot: another transport, or a proxy of the environment's in between."""
+    import httpx
+    transport = getattr(client, "_transport", None)
+    pool = getattr(transport, "_pool", None)
+    inner = getattr(pool, "_network_backend", None)
+    if type(pool) not in (httpcore.ConnectionPool, httpcore.AsyncConnectionPool) or inner is None:
+        if isinstance(transport, (httpx.HTTPTransport, httpx.AsyncHTTPTransport)):
+            _say_that_it_cannot(httpx.__version__)
+        return False
+    try:
+        if client._transport_for_url(httpx.URL(base())) is not transport:
+            return False                                    # through a proxy of the environment's
+    except httpx.InvalidURL:
+        return False
+    except AttributeError:
+        _say_that_it_cannot(httpx.__version__)
+        return False
+    pool._network_backend = (AsyncAsks if isinstance(pool, httpcore.AsyncConnectionPool) else Asks)(inner, base, session)
+    return True
+
+
+def _say_that_it_cannot(version: str) -> None:
+    """Once in a process, and where a person or a log has it: the question is then asked once, by a request, and what
+    travels on a later connection is not asked about."""
+    global _said
+    if not _said:
+        _said = True
+        logger.warning("httpx %s has no place known to collab for a question on each connection; whose hub it is, is asked once", version)
+
+
+async def by_a_request(client: Any, base: str, session: str) -> None:
+    """The same question by a request of its own, for a client that `install` said False of; `WrongHub` where the answer
+    is not this session's. What is sent after it may travel on another connection."""
+    from ..compatibility import request_headers
+    body = bytearray()
+    async with client.stream("GET", base.rstrip("/") + EXT_PREFIX + "/health", timeout=SECONDS, follow_redirects=False,
+                             headers=request_headers(extra={"Accept-Encoding": "identity"})) as response:
+        async for chunk in response.aiter_raw():
+            body += chunk
+            if len(body) > MOST:
+                break
+    try:
+        _settle((response.status_code, bytes(body), True), session)
+    except ValueError as exc:
+        raise WrongHub("it does not say which session it is") from exc
+
+
+__all__ = ["WrongHub", "by_a_request", "install"]

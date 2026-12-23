@@ -27,7 +27,7 @@ from . import context as ctx
 from . import exclusive
 from .daemon_files import (DaemonPaths, effective_state, is_running,
                            open_log, read_status)
-from .hub_client import HubClient, HubError
+from .hub_client import HubClient, HubError, WrongSession
 
 DAEMON_READY_TIMEOUT = 20.0
 
@@ -562,6 +562,19 @@ def join_session(
             room_for_it = _room(back.parent)
     try:
         with HubClient(base) as client:
+            if resume:
+                client.session = (back.parent.name if back is not None else
+                                  next(p.session_id for p in _saved() if p.token == resume))
+                try:
+                    client.check_host()
+                except WrongSession:
+                    # THE ADDRESS WAS PASSED ON to another session's hub: on record, and not that session's any more. Its
+                    # token stays here, and the join goes on as anybody's.
+                    client.session = ""
+                    resume, back = "", None
+                    if room_for_it is not None:
+                        room_for_it.rmdir()
+                    room_for_it = None
             if not resume:
                 _before_joining(client, base)
             result = client.join(invite, wanted, hello, resume_token=resume)

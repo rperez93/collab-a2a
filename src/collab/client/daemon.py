@@ -35,7 +35,7 @@ from ..protocol import (EXT_PREFIX, KIND_CHAT, KIND_HELLO, KIND_PRESENCE, KIND_A
                         KIND_PROJECT, KIND_SYSTEM, KIND_TASK, Envelope,
                         now_iso, scrub)
 from ..stats import STATS_FILE, read_stats, write_stats
-from . import exclusive
+from . import asks_first, exclusive
 # THE FILES ARE READ FROM daemon_files, AND RE-EXPORTED FROM HERE. Everything
 # that is not the daemon — `collab status`, the viewer, the join, the status
 # line — reads the pid file, `status.json` and the watchers directory, and
@@ -3326,9 +3326,18 @@ class Daemon:
                         # seconds, now 6.
                         limits=httpx.Limits(max_connections=8, max_keepalive_connections=8),
                         **routes.options(self.profile)) as client:
+                    # EVERY CONNECTION ASKS WHOSE HUB IT IS, as it is opened. What is due
+                    # when a hub ends goes out on new ones, before the stream's end is seen
+                    # here, to whoever has the port by then.
+                    asks = asks_first.install(client, lambda: self.profile.url, lambda: self.profile.session_id)
                     # Persisted v1 profiles skip /join entirely. Check the
                     # running host before heartbeat/worker code can use a token.
                     await check_host(client, self.profile.url)
+                    if not asks:
+                        # Through a proxy of the environment's the connections are the
+                        # proxy's. Asked once then, by a request, and before the first
+                        # that carries the token.
+                        await asks_first.by_a_request(client, self.profile.url, self.profile.session_id)
                     self._http = client
                     self._route_changed = asyncio.Event()
                     await self._refresh_snapshot(client)

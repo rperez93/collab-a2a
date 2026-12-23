@@ -274,7 +274,7 @@ def _require_own_profile(args: argparse.Namespace) -> SessionProfile:
 
 def _client(profile: SessionProfile) -> HubClient:
     from .routes import options
-    return HubClient(profile.url, profile.token, **options(profile))
+    return HubClient(profile.url, profile.token, session=profile.session_id, **options(profile))
 
 
 def _skill_list_notice() -> None:
@@ -995,7 +995,7 @@ def cmd_host(args: argparse.Namespace) -> int:
     )
     # The listener recognises itself by id, so look ours up before it starts.
     try:
-        with HubClient(profile.url, profile.token, timeout=5.0) as probe:
+        with HubClient(profile.url, profile.token, timeout=5.0, session=profile.session_id) as probe:
             profile.participant_id = probe.participants().get("you_id", "")
     except HubError:
         pass
@@ -1023,7 +1023,7 @@ def cmd_host(args: argparse.Namespace) -> int:
     try:
         # Always announce: it is what puts our repo, branch and focus on the
         # roster, which is the first thing an arriving agent reads.
-        with HubClient(profile.url, profile.token) as client:
+        with HubClient(profile.url, profile.token, session=profile.session_id) as client:
             client.send(Envelope(kind=KIND_HELLO, sender=name, room=DEFAULT_ROOM,
                                  text=args.focus, body=ctx_gather(args.focus)))
     except HubError as exc:
