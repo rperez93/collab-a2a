@@ -28,7 +28,9 @@ def test_a_burst_is_answered_whole_either_way_and_no_program_is_started(running)
         assert run["put_to_the_main_agent"] == 1 and run["model_calls"] >= 1
         assert run["answered_by_daemon"] + run["answered_by_worker"] == 10
     assert (today["answered_by_daemon"], daemon["answered_by_daemon"]) == (0, 5)
-    assert daemon["bytes_to_the_model"] < today["bytes_to_the_model"]
+    # MESSAGES, AND NOT BYTES: every call carries some 2 KiB that are the same, and a burst that fell into two
+    # calls weighed more with half its messages gone (7,237 against 5,018, once in some eight runs).
+    assert daemon["messages_put_to_the_model"] == today["messages_put_to_the_model"] - 5
 
 
 def test_the_model_is_not_given_a_message_the_daemon_has_not_looked_at(tmp_path):
