@@ -4066,7 +4066,12 @@ def cmd_kill(args: argparse.Namespace) -> int:
                         print(dim(f"  {how}"))
                     return 1
                 cleared = True
-            stopped = stop_daemon(current)
+            from .client.daemon import NotTheListener
+            try:
+                stopped = stop_daemon(current)
+            except NotTheListener as exc:
+                fail(str(exc))
+                return 1
             # AFTER THE LISTENER, which would start it again: the process that
             # keeps this standby's address open (H6.4). Ended by its own stamp,
             # never by a bare number; if it will not end, nothing is removed.
@@ -7939,7 +7944,12 @@ def cmd_daemon(args: argparse.Namespace) -> int:
                           "recorded_state": recorded.get("state")}, indent=2))
         return 0
     if args.action == "stop":
-        print("stopped" if stop_daemon(profile) else "was not running")
+        from .client.daemon import NotTheListener
+        try:
+            print("stopped" if stop_daemon(profile) else "was not running")
+        except NotTheListener as exc:
+            fail(str(exc))
+            return 1
         _say_what_is_left(profile, getattr(args, "disarm", False))
         return 0
     status = onboard.ensure_daemon(profile, follow=not _keeping(args))
