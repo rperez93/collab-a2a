@@ -78,6 +78,34 @@ MAX_DOOR = 20000
 #: pinned a core in asyncio's accept loop (review of #119). Said at start.
 DESCRIPTOR_FLOOR = 4096
 
+#: Connections kept at most, of those the door admits. To make room for one more every one is looked at: with 20,000
+#: that was 9 ms each, and four thousand too many were 36 s of a core. An open feed is one, for every participant of
+#: every session on this machine.
+KEPT = 4000
+
+
+def at_the_door(app, crowd):
+    """`app` behind the hub's own bound (`server.connections`). Nothing here let go of a connection that says nothing:
+    as many as the door admits, from anybody and with no token, answered every session on this machine 503 for as long
+    as they stayed (2.4.5).
+
+    WHO IS ASKING ONLY THE HUB KNOWS, but whether a token is shown is seen here. A request without one is a stranger's
+    and ends where room is needed; one with a false token is answered by the hub before its body is read, and holds
+    nothing. So no number of strangers ends a member's feed here either."""
+    from .server.connections import CONNECTION, behind_a_proxy
+
+    async def door(scope, receive, send) -> None:
+        if scope["type"] == "http":
+            shown = any(name == b"authorization" for name, _ in scope["headers"])
+            if not crowd.admit(scope.get(CONNECTION), "shows a token" if shown else ""):
+                said = b"this proxy has all the connections it keeps; try again shortly\n"
+                await send({"type": "http.response.start", "status": 503, "headers": [
+                    (b"content-type", b"text/plain"), (b"content-length", str(len(said)).encode()), (b"connection", b"close")]})
+                await send({"type": "http.response.body", "body": said})
+                return
+        await app(scope, receive, send)
+    return behind_a_proxy(door, crowd)
+
 
 def descriptor_budget(resource_module=None) -> tuple[int, int]:
     """Raise the soft descriptor limit as far as the system allows, and return
@@ -244,7 +272,10 @@ def main(argv: list[str] | None = None) -> int:
             "only %d file descriptors are available (hard limit); half-open "
             "connections can exhaust them — raise `ulimit -Hn` to at least %d",
             descriptors, DESCRIPTOR_FLOOR)
-    config = uvicorn.Config(proxy.build_app(routes), host="127.0.0.1", port=port,
+    from .server.connections import Crowd
+    crowd = Crowd(min(door, KEPT))
+    config = uvicorn.Config(at_the_door(proxy.build_app(routes), crowd), host="127.0.0.1", port=port,
+                            interface="asgi3", proxy_headers=False, http=crowd.protocol,
                             log_level="warning", lifespan="on",
                             # Or uvicorn gives its loggers their own stderr
                             # handlers, which write `proxy.log` around the cap
@@ -255,7 +286,9 @@ def main(argv: list[str] | None = None) -> int:
                             # A ceiling at the door derived from the real
                             # descriptor limit, so a flood is refused with 503
                             # before the process runs out of descriptors.
-                            limit_concurrency=door)
+                            # An eighth over what is kept, which is what `Crowd` lets
+                            # stand for a moment before the oldest have made room.
+                            limit_concurrency=door + door // 8)
     for name in ("uvicorn.error", "uvicorn", "asyncio"):
         logging.getLogger(name).addFilter(_OnceEvery())
     server = uvicorn.Server(config)
