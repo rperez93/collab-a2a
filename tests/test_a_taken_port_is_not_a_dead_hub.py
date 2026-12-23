@@ -548,8 +548,9 @@ def test_the_registry_names_a_hub_only_once_it_listens(tmp_path):
         hub.wait(20)
 
 
-@pytest.mark.parametrize("ends", [False, True], ids=["it comes up", "it loses the port"])
-def test_the_host_that_resumes_waits_for_a_hub_that_is_being_brought_back(tmp_path, ends):
+@pytest.mark.parametrize("ends, older", [(False, False), (True, False), (True, True)],
+                         ids=["it comes up", "it loses the port", "it loses the port, and an older listener brought it back"])
+def test_the_host_that_resumes_waits_for_a_hub_that_is_being_brought_back(tmp_path, ends, older):
     """Its port is on record and nobody of ours listens there yet: the host token went to whoever did (review R27b-3)."""
     env, home = _home(tmp_path, 0)
 
@@ -559,8 +560,16 @@ def test_the_host_that_resumes_waits_for_a_hub_that_is_being_brought_back(tmp_pa
 
     def record():
         return json.loads(next(home.rglob("sessions/*/hub.json")).read_text())
-    slow = ("import time, sys; import collab.hub_main as h; real = h.create_app;"
-            " h.create_app = lambda *a, **k: (time.sleep(5), real(*a, **k))[1]; sys.argv[1:] = [%r]; sys.exit(h.main())")
+    # Slow where a tunnel's start is: the port is bound, and the record not yet saved whole.
+    slow = ("import time, sys; import collab.hub_main as h; real = h.claim_port;"
+            " h.claim_port = lambda cfg: (real(cfg), time.sleep(5))[0]; sys.argv[1:] = [%r]; sys.exit(h.main())")
+    #: What the listener of 2.4.2 writes of the hub it starts, and what it does not.
+    spawn = ("import os, sys, json, subprocess; from pathlib import Path; from collab.client.exclusive import stamp_for;"
+             " at = next(Path(os.environ['COLLAB_HOME']).glob('sessions/*/hub.json')); child = subprocess.Popen([sys.executable, '-c', sys.argv[2]],"
+             " stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True); d = json.loads(at.read_text()); d.pop('ready_stamp');"
+             " d.update(pid=child.pid, pid_stamp=stamp_for(child.pid).encode()); at.write_text(json.dumps(d))" if older else
+             "import os, sys; from pathlib import Path; from collab.server.session import HubConfig, spawn_hub;"
+             " cfg = HubConfig.load(sys.argv[1]); spawn_hub(cfg, dict(os.environ), Path(cfg.dir) / 'hub.log', command=[sys.executable, '-c', sys.argv[2]])")
     liar = None
     try:
         assert collab("host", *_HOST, "--name", "alice").returncode == 0
@@ -568,9 +577,7 @@ def test_the_host_that_resumes_waits_for_a_hub_that_is_being_brought_back(tmp_pa
         os.kill(first["pid"], signal.SIGKILL)
         time.sleep(0.5)
         # As its listener brings it back.
-        subprocess.run([sys.executable, "-c", "import os, sys; from pathlib import Path; from collab.server.session import HubConfig, spawn_hub;"
-                        " cfg = HubConfig.load(sys.argv[1]); spawn_hub(cfg, dict(os.environ), Path(cfg.dir) / 'hub.log', command=[sys.executable, '-c', sys.argv[2]])",
-                        first["session_id"], slow % first["session_id"]], env=env, cwd=home / "repo", check=True)
+        subprocess.run([sys.executable, "-c", spawn, first["session_id"], slow % first["session_id"]], env=env, cwd=home / "repo", check=True)
         if ends:
             deadline = time.monotonic() + 15
             while liar is None:
