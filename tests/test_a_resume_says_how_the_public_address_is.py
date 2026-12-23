@@ -219,5 +219,6 @@ def test_a_record_that_cannot_be_read_does_not_undo_the_resume(tmp_path, monkeyp
 def test_a_member_whose_address_died_is_told_to_ask_for_a_fresh_link(failures, is_host, moved, says):
     from types import SimpleNamespace as S
     from collab.client.daemon import Daemon
-    hint = Daemon._hint(S(state="reconnecting", failures=failures, profile=S(is_host=is_host), _hub_address=lambda: moved))
+    hint = Daemon._hint(S(state="reconnecting", failures=failures, profile=S(is_host=is_host), _hub_address=lambda: moved,
+                          _away_since=None))
     assert says in hint and bool(hint) is bool(says)

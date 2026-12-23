@@ -56,6 +56,12 @@ logger = logging.getLogger(__name__)
 
 BACKOFF_START = 0.5
 BACKOFF_CAP = 30.0
+#: The cap while the route check fails within `QUICK` seconds, for the first `QUICK_FOR` of an absence: a check that
+#: cost nothing needs no long rest, and half a minute of it was what a person waited for a hub that was well again.
+#: NOT FOR EVER: a hub that is off for the night would be asked every few seconds, through a tunnel that counts.
+QUICK_CAP = 4.0
+QUICK = 1.0
+QUICK_FOR = 300.0
 #: The hub sends a keepalive every 15s; if we see nothing for well over that,
 #: the connection is dead rather than quiet.
 READ_TIMEOUT = 45.0
@@ -403,6 +409,10 @@ async def _on_its_own_thread(work: Callable[[], Any]) -> Any:
     named = getattr(getattr(work, "func", work), "__name__", "work")
     threading.Thread(target=run, daemon=True, name=f"collab-own-{named}").start()
     return await done
+
+
+class NoRoute(RuntimeError):
+    """No address of the session answered the route check as its hub does."""
 
 
 class RouteMoved(RuntimeError):
@@ -2101,7 +2111,10 @@ class Daemon:
         """Something actionable once retrying has clearly stopped helping."""
         if self.state == "unauthorized":
             return "you were removed from the session, or it was recreated — ask for a new link"
-        if self.state == "reconnecting" and self.failures >= 8 and not self.profile.is_host:
+        # A MINUTE TOO, and not the count alone: with `QUICK_CAP` eight failures are half a minute, too soon to send
+        # anybody to a person for a link.
+        if self.state == "reconnecting" and self.failures >= 8 and not self.profile.is_host \
+                and (self._away_since is None or time.monotonic() - self._away_since >= 60):
             # A LOCAL HOST NEEDS NOBODY INTERRUPTED. If the session is running
             # on this machine we will follow it to its new address ourselves
             # within a cycle or two, and telling the agent to go and ask a human
@@ -5241,11 +5254,17 @@ class Daemon:
             return False
         return pid == os.getpid() and exclusive.same_process(began, os.getpid())
 
+    #: When the feed was first missed since it was last live, by the monotonic clock.
+    _away_since: float | None = None
+    #: When this feed became live; None while there is none.
+    connected_since: float | None = None
+
     async def _connect_forever(self) -> None:
         backoff = BACKOFF_START
         let_off = float("-inf")
         self._http = None
         while not self._stop.is_set():
+            began = time.monotonic()
             try:
                 from .. import routes
                 self._host_moved, asked = False, self.profile.url
@@ -5253,7 +5272,7 @@ class Daemon:
                 if self.profile.url != asked:
                     continue                # another host meanwhile: what was chosen is the former one's
                 if not selected:
-                    raise RuntimeError("no authenticated session route is reachable")
+                    raise NoRoute("no authenticated session route is reachable")
                 if selected != self.profile.url:
                     self.profile.url = selected
                     self._save_profile()
@@ -5312,6 +5331,10 @@ class Daemon:
             except Exception as exc:  # any drop is a reconnect, not a crash
                 self._http = None
                 self.state = "reconnecting"
+                # THE PAUSE OF AN EARLIER ABSENCE IS OVER once the feed was live for longer than any pause: only a
+                # stream that ended without an error reset it, so one drop, hours later, waited half a minute.
+                if self.connected_since is not None and time.time() - self.connected_since >= BACKOFF_CAP:
+                    backoff = BACKOFF_START
                 self.connected_since = None
                 # A FEED WE LEFT OURSELVES IS NO FAILURE: the hub has just answered. Counted, the first connection to
                 # a hub that moved doubled the pause its absence had already brought to `BACKOFF_CAP`, and the
@@ -5322,6 +5345,11 @@ class Daemon:
                     let_off, backoff = time.monotonic(), BACKOFF_START
                 else:
                     self.failures += 1
+                now = time.monotonic()
+                self._away_since = now if self._away_since is None else self._away_since
+                cap = QUICK_CAP if (isinstance(exc, NoRoute) and now - began < QUICK
+                                    and now - self._away_since < QUICK_FOR) else BACKOFF_CAP
+                backoff = min(backoff, cap)
                 # REVIVE FIRST, THEN FOLLOW. Reviving writes the new
                 # address into hub.json; reading it beforehand meant the
                 # host published the pre-move address on the very cycle
@@ -5344,7 +5372,7 @@ class Daemon:
                 delay = backoff * (0.5 + random.random())
                 with contextlib.suppress(asyncio.TimeoutError):
                     await asyncio.wait_for(self._stop.wait(), timeout=delay)
-                backoff = backoff if left else min(backoff * 2, BACKOFF_CAP)
+                backoff = backoff if left else min(backoff * 2, cap)
 
     #: The term the host named in the last preflight, not yet trusted.
     _term_offered: int | None = None
@@ -5391,7 +5419,7 @@ class Daemon:
             if self.failures:
                 diagnostics.log("reconnected", after_failures=self.failures,
                                 resumed_from=resume)
-            self.failures = 0
+            self.failures, self._away_since = 0, None
             self.write_status()
 
             async for event in source.aiter_sse():

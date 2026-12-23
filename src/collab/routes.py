@@ -23,8 +23,9 @@ from .protocol import EXT_PREFIX
 # A route document contains three URLs and one small Ed25519 certificate.
 # This bound also applies to corrupt local files and hostile health responses.
 MAX_ROUTE_BYTES = 16 * 1024
-#: What may come before that body: more than the headers of any hub or proxy.
-HEAD_BYTES = 64 * 1024
+#: What may come before that body: twice what common proxies let a header block weigh. NOT MORE: «103» sent a line at
+#: a time costs a read for each, and with 64 KiB a listener paid 2.1 % of a core for a hub that did so.
+HEAD_BYTES = 16 * 1024
 LOCAL_DEADLINE = 0.75
 PUBLIC_DEADLINE = 5.0
 MAX_REGISTRY_ENTRIES = 1024

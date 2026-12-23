@@ -358,3 +358,93 @@ def test_a_route_check_ends_at_a_length_and_not_at_its_deadline(tmp_path, monkey
         hang_up(server)
     peer.join(5)
     assert b"/health" in asked[0] and took < 2 and used < 1
+
+
+def _pauses(profile, monkeypatch, *, took=0, away=0, live=0):
+    """The pauses of a listener whose route check fails; with `live`, the fifth drop is of a feed live for so long."""
+    import time
+    from collab.client import daemon as module
+    daemon, said, clock = Daemon(profile), [], [1000.0]
+
+    class Clock:
+        monotonic = staticmethod(lambda: clock[0])
+        time = staticmethod(lambda: clock[0])
+
+        def __getattr__(self, name):
+            return getattr(time, name)
+
+    class Stop:
+        def is_set(self):
+            return len(said) == 7
+
+        async def wait(self):
+            raise asyncio.TimeoutError
+
+    async def select(_profile):
+        clock[0] += took
+        return profile.url if live and len(said) == 4 else ""
+
+    async def stream(_client):
+        daemon.connected_since, daemon._away_since = clock[0], None
+        clock[0] += live
+        raise RuntimeError("the hub went away")
+
+    async def nothing(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr(module, "time", Clock())
+    monkeypatch.setattr(routes, "select", select)
+    monkeypatch.setattr(module, "check_host", nothing)
+    for name, what in (("_stop", Stop()), ("_refresh_snapshot", nothing), ("_stream_once", stream),
+                       ("_revive_hub_if_host", lambda: None), ("_follow_url_change", lambda: None),
+                       ("_away_since", clock[0] - away)):
+        monkeypatch.setattr(daemon, name, what, raising=False)
+    monkeypatch.setattr(module.diagnostics, "log", lambda event, **kw: event == "feed_dropped" and said.append(
+        kw["retry_in"]))
+    try:
+        asyncio.run(daemon._connect_forever())
+    finally:
+        daemon.inbox.close()
+    return said
+
+
+#: A route check that failed, and how: how long it took, how long the hub has been away, and the pauses it brings.
+@pytest.mark.parametrize("took, away, pauses", [
+    (0, 0, [0.5, 1.0, 2.0, 4.0, 4.0, 4.0, 4.0]), (5, 0, [0.5, 1.0, 2.0, 4.0, 8.0, 16.0, 30.0]),
+    (0, 400, [0.5, 1.0, 2.0, 4.0, 8.0, 16.0, 30.0])])
+def test_a_check_that_failed_at_once_needs_no_long_rest(profile, monkeypatch, took, away, pauses):
+    """How long a listener took to come back once its hub was well again, in seconds: median of eight (the longest).
+
+        the hub, before             2.4.3        the long pause   this one      CPU at the first time, in the same order
+        «103» without end, 10 s     8.7 (35)     11 (35)          2.8 (4.3)     44 %, 8.1 %, 4.6 %
+        «503», 10 s                 16 (23)      12 (17)          1.1 (2.9)     0.2 %, 0.6 %, 0.7 %
+        «103» without end, 60 s     25 (36)      9.8 (27)         2.6 (4.2)     15 %, 0.7 %, 1.1 %
+        «503», 60 s                 17 (33)      17 (36)          2.1 (5.3)     0.2 %, 0.6 %, 0.7 %
+
+    A listener whose hub is well uses 0.4 %, 1.0 % and 1.1 % in the same run.
+
+    A check that took its time, and a hub that has been away for longer than `QUICK_FOR`, keep the long pause."""
+    from collab.client import daemon as module
+    assert _pauses(profile, monkeypatch, took=took, away=away) == pauses
+    assert module.QUICK_CAP == 4.0
+
+
+@pytest.mark.parametrize("live, first", [(31, 0.5), (3, 4.0)])
+def test_an_absence_begins_with_a_short_pause_whatever_the_last_one_ended_with(profile, monkeypatch, live, first):
+    """Only a stream that ended without an error reset the pause: a listener that had been live for hours waited as long
+    for its hub's next restart as at the end of the absence before. One that was live for a moment only still does."""
+    assert _pauses(profile, monkeypatch, live=live)[4] == first
+
+
+def test_nobody_is_sent_for_a_new_link_before_a_minute(profile, monkeypatch):
+    """Eight failures were a minute; with the short pause they are less than half of one."""
+    import time
+    daemon = Daemon(profile)
+    monkeypatch.setattr(daemon, "_hub_address", lambda: "")
+    try:
+        daemon.state, daemon.failures, daemon._away_since = "reconnecting", 9, time.monotonic() - 30
+        assert daemon._hint() == ""
+        daemon._away_since -= 31
+        assert "fresh link" in daemon._hint()
+    finally:
+        daemon.inbox.close()
