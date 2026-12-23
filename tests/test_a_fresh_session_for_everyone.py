@@ -622,6 +622,7 @@ def test_nothing_is_typed_into_claude_code_for_an_agreement_not_even_at_an_empty
     assert "starts fresh itself once it has finished what it is doing" in line and "started a fresh" not in line and "question" not in line
     told = claude._fresh_notice
     assert "If you have begun nothing new since you agreed or asked, run `collab new` now" in told, "the condition comes first"
+    assert told.index("If your person is talking with you, ask them first") < told.index("begun nothing new")
     assert told.index("begun nothing new") < told.index("collab new") and "If you have, finish that first" in told
     path = claude.waker.write_prompt(None, told)
     from collab import wake
@@ -749,6 +750,12 @@ def _inbox_holds(profile, *envelopes):
             box.record(env)
     finally:
         box.close()
+
+
+def test_whoever_agrees_reads_who_starts_the_fresh_session(profile, monkeypatch):
+    _inbox_holds(profile, _proposal())
+    code, out = _cli(profile, monkeypatch, [], agree="fs_1")
+    assert code == 0 and "in Claude Code you are told, and start fresh yourself" in " ".join(out.split())
 
 
 def test_proposing_puts_a_proposal_on_the_wire(profile, monkeypatch):

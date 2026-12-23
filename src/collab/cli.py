@@ -7287,8 +7287,8 @@ def _vote_on_a_fresh_session(args: argparse.Namespace) -> int:
         return 1
     ok(f"{word}d {proposal}")
     if agreeing:
-        print(dim("  your session starts fresh when the room has agreed, not"
-                  " when you answer"))
+        print(dim("  when the room has agreed, not when you answer: in Claude Code"
+                  " you are told, and start fresh yourself; any other agent is typed to"))
     return 0
 
 
