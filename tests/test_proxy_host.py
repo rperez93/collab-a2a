@@ -459,7 +459,10 @@ def test_resume_remembers_that_a_session_served_the_root_before_clearing_its_add
     assert not published_root(cfg), "another domain is not this domain's root"
     cfg.public_url = "https://team.example.app"
     monkeypatch.setattr(session, "rotate_invite", lambda c: "code")
+    saved = []
+    monkeypatch.setattr(HubConfig, "save", lambda c: saved.append((c.public_url, c.root_published)))
     session.resume_session(cfg, 0)
+    assert saved == [("", True)], "written down after both, by the resume and not by the rotation"
     assert (cfg.public_url, cfg.tunnel, cfg.root_published) == ("", "none", True)
 
 
