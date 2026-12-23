@@ -372,7 +372,7 @@ def test_the_host_can_remove_those_who_took_every_connection(small):
         r = httpx.post(f"{small.cfg.local_url}{V1}/revoke", json={"name": name}, timeout=20,
                        headers={**HEADERS, "Authorization": f"Bearer {small.cfg.host_token}"})
         assert r.status_code == 200, r.text
-    until = time.monotonic() + 10
+    until = time.monotonic() + 30                       # they are gone in 5 s; with the machine at a load of 30 it took a little over 10
     while _connections(small):
         assert time.monotonic() < until
         time.sleep(0.2)
