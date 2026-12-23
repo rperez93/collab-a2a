@@ -475,6 +475,41 @@ def test_whoever_asks_a_machine_without_a_station_is_told_soon_and_not_when_the_
     world.run(meanwhile)
 
 
+def test_a_request_that_a_station_may_have_taken_is_never_called_unavailable_for_want_of_one(world, monkeypatch):
+    """It took the request and its answer was lost; then it ended. Whoever asked was to be told `unavailable` after half a
+    minute, would have asked again, and had two agents."""
+    monkeypatch.setattr(remote, "NO_STATION", 1.0)
+    taken = []
+
+    class Silent:
+        def execute(self, op, **fields):
+            taken.append(op["op_id"])
+            _nobody_answers(world, monkeypatch)             # and is gone from here on
+            raise station_ipc.StationError("the station did not answer in time", "timeout")
+
+    def meanwhile(daemon):
+        _open(world, "allow")
+        monkeypatch.setattr(station_ipc.StationClient, "connect", classmethod(lambda cls, sid: Silent()))
+        op = world.ask({"slot": "builder"})
+        until(lambda: taken, "the request handed over", 20)
+        time.sleep(4)
+        assert taken == [op] and world.states(op) == [], "it may be opening a window"
+
+    world.run(meanwhile)
+
+
+def test_a_folder_that_cannot_be_written_is_said_and_the_setting_stands(world, monkeypatch, capsys):
+    from collab import launch_cli
+    _key(world, monkeypatch)
+    monkeypatch.setattr(launch_cli, "terminal_line", lambda setting: ("", True, {"automation": True, "stop": False}))
+
+    def full(cls, sid, *, terminal=None):
+        raise PermissionError(13, "Permission denied", "spawn.lock")
+    monkeypatch.setattr(station_ipc.StationClient, "ensure", classmethod(full))
+    assert _run("allow", world.profile) == 0 and remote.published(world.profile) == "allow"
+    assert "its station did not start" in (said := capsys.readouterr().out) and "Permission denied" in said
+
+
 def test_a_station_that_begins_in_time_carries_it_out_once(world, monkeypatch):
     monkeypatch.setattr(remote, "NO_STATION", 20.0)
 

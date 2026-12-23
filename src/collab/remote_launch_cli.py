@@ -58,7 +58,7 @@ def _station(session: str) -> str:
         # One that runs already may have a terminal from before.
         client = StationClient.ensure(session, terminal=_as_data(context)) if can else StationClient.connect(session)
         terminal = client.status().get("terminal")
-    except StationError as error:
+    except (StationError, OSError) as error:                # the setting stands already: said, and no traceback
         if can:
             return f"its station did not start ({error})"
         return "no station runs, and " + (f"this terminal could not be told for certain ({unclear})" if unclear else

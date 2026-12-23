@@ -288,8 +288,7 @@ def asking(profile: Any, *, now: float | None = None) -> list[dict[str, Any]]:
 
 
 def no_station(session_id: str) -> bool:
-    """Does none answer here? ASKED BEFORE ANYTHING IS HANDED OVER: a request that a station may have
-    taken is never said to have found none."""
+    """Does none answer here? One that is there and stuck does not either, and serves nobody."""
     from .station_ipc import StationClient, StationError, StationNotRunning
     try:
         StationClient.connect(session_id)
@@ -300,20 +299,32 @@ def no_station(session_id: str) -> bool:
     return False
 
 
-def _alone(profile: Any, op_id: str, alone: bool) -> bool:
-    """Note whether the request found no station; True once it has found none for `NO_STATION`."""
+def _alone(profile: Any, op_id: str) -> bool:
+    """Note that the request found no station; True once it has found none for `NO_STATION`.
+
+    NEVER FOR ONE THAT WAS HANDED TO A STATION. One that took it and whose answer was lost may be opening a window:
+    called `unavailable` once that station had ended, whoever asked would ask again and have two agents. Such a
+    request stays for a later pass, or ends with its own time."""
     now = time.time()
     with _file(Path(profile.dir) / QUEUE) as data:
         rows = _rows(data)
-        if op_id not in rows:
+        if op_id not in rows or rows[op_id].get("tried"):
             return False
-        if not alone:
-            rows[op_id].pop("alone_since", None)
-        since = rows[op_id].setdefault("alone_since", now) if alone else now
+        since = rows[op_id].setdefault("alone_since", now)
         if type(since) not in (int, float) or since > now:  # damaged, or the clock was put back
             since = rows[op_id]["alone_since"] = now
         data["rows"] = rows
-    return alone and now - since >= NO_STATION
+    return now - since >= NO_STATION
+
+
+def _handing(profile: Any, op_id: str) -> None:
+    """Note, BEFORE it is handed to a station, that it was: afterwards is too late to know."""
+    with _file(Path(profile.dir) / QUEUE) as data:
+        rows = _rows(data)
+        if op_id in rows:
+            rows[op_id].pop("alone_since", None)
+            rows[op_id]["tried"] = True
+        data["rows"] = rows
 
 
 def pass_once(profile: Any, *, offset: float = 0.0) -> None:
@@ -327,6 +338,7 @@ def pass_once(profile: Any, *, offset: float = 0.0) -> None:
     if (ours := found["mode"] != "off" and found["participant"] == profile.participant_id):
         if (shown := proof(session_id)) is None and not all(r["until"] <= time.time() + offset for r in waiting(profile)):
             return                                          # the hub does not say now: nothing starts, and nothing ends
+    none = None                                             # asked once a pass, and only where something may start
     for row in waiting(profile):
         op, over = row["op"], row["until"] <= time.time() + offset
         why = admits(session_id, op, shown) if ours else "off"
@@ -337,12 +349,14 @@ def pass_once(profile: Any, *, offset: float = 0.0) -> None:
             ended = {"state": "needs_local_action", "class": "denied"} if why else {"state": "unavailable", "class": "other"}
             if not forward.report_ending(profile, op, ended):
                 continue                                    # the hub did not hear it: next pass
-        elif (none := no_station(session_id)) and _alone(profile, op["op_id"], True):
-            if not forward.report_ending(profile, op, {"state": "unavailable", "class": "other"}):
-                continue
-        elif none or (not _alone(profile, op["op_id"], False)
-                      and forward.hand_over(profile, op, row["issuer"], hub_seq=row["seq"], remote=True) is None):
-            continue                                        # none yet, or not taken: next pass
+        elif none := no_station(session_id) if none is None else none:
+            if not (_alone(profile, op["op_id"])
+                    and forward.report_ending(profile, op, {"state": "unavailable", "class": "other"})):
+                continue                                    # none yet, or the hub did not hear it: next pass
+        else:
+            _handing(profile, op["op_id"])
+            if forward.hand_over(profile, op, row["issuer"], hub_seq=row["seq"], remote=True) is None:
+                continue                                    # not known to be taken: next pass
         with _file(Path(profile.dir) / QUEUE) as data:
             rows = _rows(data)
             if op["op_id"] in rows:
