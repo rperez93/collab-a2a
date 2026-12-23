@@ -53,11 +53,16 @@ def _exchange(base: str) -> Generator[bytes | None, bytes, tuple[int, bytes, boo
     yield (talk.send(h11.Request(method="GET", target=(parts.path.rstrip("/") + EXT_PREFIX + "/health").encode(), headers=[
         ("Host", parts.netloc.rpartition("@")[2]), *request_headers(extra={"Accept": "application/json", "Accept-Encoding": "identity"}).items()]))
         or b"") + (talk.send(h11.EndOfMessage()) or b"")
-    status, body = 0, bytearray()
+    status, body, taken = 0, bytearray(), 0
     while True:
         event = talk.next_event()
         if event is h11.NEED_DATA:
-            talk.receive_data((yield None))
+            data = yield None
+            # EVERY BYTE COUNTED, and not the body alone: «103» without an end before the
+            # answer cost two thirds of a core for as long as the question was out.
+            if (taken := taken + len(data)) > MOST + 65536:
+                raise ValueError("too long")
+            talk.receive_data(data)
         elif isinstance(event, h11.Response):
             status = event.status_code
         elif isinstance(event, h11.Data):

@@ -131,8 +131,13 @@ def _drip(conn):
         time.sleep(0.05)
 
 
-@pytest.mark.parametrize("raw, seconds", [(_flood, 1.5), (_no_line, 1.5), (_drip, 7), (lambda conn: time.sleep(20), 7), (lambda conn: conn.sendall(b"no\r\n\r\n"), 1.5)],
-                         ids=["a flood", "no line's end", "a drip", "silence", "nonsense"])
+def _hints(conn):
+    while True:
+        conn.sendall(b"HTTP/1.1 103 Early Hints\r\n\r\n" * 400)
+
+
+@pytest.mark.parametrize("raw, seconds", [(_flood, 1.5), (_hints, 1.5), (_no_line, 1.5), (_drip, 7), (lambda conn: time.sleep(20), 7), (lambda conn: conn.sendall(b"no\r\n\r\n"), 1.5)],
+                         ids=["a flood", "hints without an end", "no line's end", "a drip", "silence", "nonsense"])
 def test_one_that_answers_badly_costs_little_and_is_sent_nothing(raw, seconds):
     with Server(raw=raw) as there, HubClient(there.url(), "tok", session=OURS) as hub:
         before, started = resource.getrusage(resource.RUSAGE_SELF), time.monotonic()
