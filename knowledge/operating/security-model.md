@@ -111,6 +111,16 @@ it, so the client never follows one another machine could have chosen.
 `http://127.0.0.1.evil.example/` and `http://user@127.0.0.1@evil/` both contain
 `127.0.0.1` and neither is loopback; anything that does not parse is refused.
 
+Later than the pin (2.4.3): `collab host` sends the host's token only once the
+hub it has started has recorded that it listens, and a hub whose port is taken
+comes up on another one. (2.4.4): before a saved token goes out on a
+connection, the client asks `/health` there, without the token, whose hub it
+is, and sends nothing where another session answers. That guards against
+another session's hub that has the port by accident; a program that answers
+with the session's id, which is no secret on the machine, is not told apart by
+it. An address written as this machine's is gone to directly, whatever proxy
+the environment names.
+
 # What it does not protect against
 
 Stated plainly, because the limits are the useful half of a trust

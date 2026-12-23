@@ -115,7 +115,8 @@ ask the host to run `collab kick NAME` and join again; after a kick you are a
 new participant, and direct messages, files and held work addressed to the old
 one stay with it. `collab join` keeps your old membership whole in a folder
 beside the new one and says where; if the link was not your session's, join
-again by your session's own link, under the same name, and it is put back.
+again by your session's own link, under the same name, and it is put back; where the
+session's hub runs on the same machine, do it by hand, as `collab join` says there.
 
 If `collab join` says that **you are in the session already** and that your
 listener hears it at another address, there is nothing to join: leave it at that.
