@@ -70,3 +70,37 @@ def test_the_listener_that_is_heard_is_the_new_ones(tmp_path, ours, locked):
         somebody.kill()
         somebody.wait()
         alice("kill")
+
+
+def test_a_join_that_could_not_be_saved_is_not_made(tmp_path):
+    """The session's folder takes nothing new. The hub had answered and retired the token, the listener had been ended, and
+    then came a traceback: the member had neither, and at the next join its name was somebody's who is offline (R30-2)."""
+    alice, cal = Person(tmp_path, "alice"), Person(tmp_path, "cal")
+    folder = None
+    try:
+        assert alice("host", "--no-daemon", "--no-update-check", "--no-tunnel", "--keep", "--name", "alice").returncode == 0
+        first = alice.record("hub.json")
+        args = "join", f"http://127.0.0.1:{first['port']}/#{first['invite']}", "--name", "cal", "--no-update-check"
+        assert cal(*args).returncode == 0
+        held, before = _pid(cal), cal.record("profile.json")
+        folder = next(cal.home.rglob("sessions/*/profile.json")).parent
+        os.kill(first["pid"], signal.SIGKILL)           # so that it is offline when the hub is back
+        time.sleep(1)
+        os.kill(held, signal.SIGSTOP)
+        assert alice("host", "--resume", first["session_id"], "--port", str(first["port"]), "--no-daemon", "--no-update-check", "--no-tunnel",
+                     "--keep").returncode == 0
+        again = alice.record("hub.json")
+        folder.chmod(0o500)
+        done = cal("join", f"http://127.0.0.1:{again['port']}/#{again['invite']}", *args[2:])
+        folder.chmod(0o700)
+        said = done.stdout + done.stderr
+        assert done.returncode != 0 and "nothing was joined" in said and "Traceback" not in said, said[-1500:]
+        assert cal.record("profile.json")["token"] == before["token"] and _pid(cal) == held
+        os.kill(held, 0)
+        done = cal("join", f"http://127.0.0.1:{again['port']}/#{again['invite']}", *args[2:])
+        assert done.returncode == 0 and cal.record("profile.json")["participant_id"] == before["participant_id"], done.stdout + done.stderr
+    finally:
+        if folder is not None:
+            folder.chmod(0o700)
+            cal("daemon", "stop")
+        alice("kill")

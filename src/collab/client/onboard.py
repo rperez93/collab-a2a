@@ -440,14 +440,7 @@ def _keep_beside(base: str, session: str, back: Path | None = None, seq: Any = N
         # history would be in the way of the one put back.
         profile = SessionProfile(session, "an address that is not on record any more", "", "", "", home=str(where.parent.parent))
     if profile is None:
-        # THE SAME PLACE, and the listener is stopped there too: the join gave this member a new token, and it has the
-        # one before. It was refused from then on, the new one found it running and did not come up, and the member heard
-        # nothing. One that is not proved to be ours is left alone, and is no reason to refuse a return.
-        from .daemon import provably_ours
-        saved = _at(where)
-        if saved is not None and provably_ours(saved) is not None:
-            _stopped(saved)
-        return ""
+        return ""                                       # the same place: its listener is ended later (`_give_way`)
     address, stopped = _recorded(profile)[0], _stopped(profile)
     unsent, silent = 0, False
     if (where / "worker.db").exists():
@@ -497,6 +490,47 @@ def _keep_beside(base: str, session: str, back: Path | None = None, seq: Any = N
             f"to get your old name back, ask the host to run `collab kick {shlex.quote(profile.name)}` and join again as "
             f"that name. If this is NOT your session, join again by your own session's link under the same name, and collab puts it back. By hand: `collab daemon stop`, move everything in {where} but the `before-` folders "
             f"away, move what is in {kept.name} there, and `collab daemon start`")
+
+
+def _takes(folder: Path) -> None:
+    """Refuse a join whose answer could not be saved, BEFORE it is asked for: the hub retires the token it is made with. A
+    folder that took nothing new cost the member its listener and its name, in a traceback (review R30-2). A file is
+    written and not only made: a full disk still gives those away."""
+    from ..atomic import discard, scratch
+    try:
+        folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+        probe = scratch(folder / "profile.json")
+        try:
+            probe.write_bytes(b" " * 16384)
+        finally:
+            discard(probe)
+    except OSError as exc:
+        raise HubError(f"nothing was joined: what the hub answers could not be saved in {folder} ({exc}). Put that right, then "
+                       "join again") from exc
+
+
+def _save(profile: SessionProfile) -> None:
+    try:
+        profile.save()
+    except OSError as exc:
+        raise HubError(f"the hub has let you in as {profile.name!r}, and that could not be saved ({exc}). Once this is put right, "
+                       f"ask the host to run `collab kick {shlex.quote(profile.name)}` and join again, or join under another name") from exc
+
+
+def _give_way(profile: SessionProfile) -> None:
+    """End the listener that this folder had, NOW THAT THE NEW PROFILE IS WRITTEN and not before: a join that could not be
+    saved had ended it for nothing (review R30-2). It has the token of before, which the hub has retired: refused from then
+    on, it kept the new one from coming up, and the member heard nothing. One that is not proved to be ours is left alone,
+    and is no reason to refuse a return. Saved once more after it: at its end it may have written what it had in memory."""
+    from .daemon import provably_ours
+    if provably_ours(profile) is None:
+        return
+    try:
+        _stopped(profile)
+    except HubError as exc:
+        raise HubError(f"you are in as {profile.name!r}, and that is saved; but the listener from before does not end, and none "
+                       f"hears this session until it has. End it, then `collab daemon start` ({exc})") from exc
+    _save(profile)
 
 
 def _before_joining(client: HubClient, base: str) -> None:
@@ -614,6 +648,8 @@ def _join(url: str, name: str | None, focus: str, room: str, start_daemon: bool,
 
     stays = ""
     claimed, back, room_for_it = (hinted or {}).get("session_id", ""), None, None
+    from ..config import session_dir
+    _takes(session_dir("probe").parent)
     for folder in _folders():
         _make_whole(folder)
     if not (resume := _resume_token(base, claimed, wanted)):
@@ -643,6 +679,8 @@ def _join(url: str, name: str | None, focus: str, room: str, start_daemon: bool,
                     room_for_it = None
             if not resume:
                 _before_joining(client, base)
+            elif back is None:
+                _takes(session_dir(client.session))
             result = client.join(invite, wanted, hello, resume_token=resume)
     except HubError as exc:
         if room_for_it is not None:
@@ -687,7 +725,8 @@ def _join(url: str, name: str | None, focus: str, room: str, start_daemon: bool,
         participant_id=result.get("id", ""),
         working_path=str(Path(cwd or Path.cwd()).resolve()),
     )
-    profile.save()
+    _save(profile)
+    _give_way(profile)
     if not follow:
         ownership.keep(profile.dir)
     # Preserve the user's original route separately from the route selected
