@@ -23,6 +23,7 @@ from __future__ import annotations
 import subprocess
 import json
 import os
+from types import SimpleNamespace
 
 import pytest
 
@@ -591,3 +592,26 @@ def test_a_process_reaped_while_it_is_asked_about_is_not_alive(monkeypatch, reap
     finally:
         child.kill()
         child.wait()
+
+
+@pytest.mark.parametrize("gone_after", ["the first question", "the zombie's", "the start time's"])
+def test_a_listener_reaped_while_it_is_asked_about_is_not_alive(tmp_path, monkeypatch, gone_after):
+    """Reaped between two questions it had no /proc entry: no zombie, no start time to compare, and so alive. Asked in
+    a tight loop beside 1,500 ends, «alive» followed «not alive» in 786 of them."""
+    from collab import lockfile
+    from collab.client import daemon_files
+    there = [True]
+
+    def ask(answer, last):
+        def asked(*_args):
+            said = answer()
+            there[0] = there[0] and not last
+            return said
+        return asked
+    monkeypatch.setattr(lockfile, "process_alive", ask(lambda: there[0], gone_after == "the first question"))
+    monkeypatch.setattr(exclusive, "is_zombie", ask(lambda: False, gone_after == "the zombie's"))
+    monkeypatch.setattr(exclusive, "same_process", ask(lambda: True, gone_after == "the start time's"))
+    monkeypatch.setattr(exclusive, "taken", lambda _where: None)
+    profile = SimpleNamespace(dir=tmp_path)
+    daemon_files.DaemonPaths(tmp_path).pid.write_text("4242\nstamp\nboot\n")
+    assert daemon_files.is_running(profile) is None
