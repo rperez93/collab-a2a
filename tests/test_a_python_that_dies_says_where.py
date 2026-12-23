@@ -11,7 +11,10 @@ def _run(tmp_path, code):
 
 
 def test_a_death_is_written_with_every_threads_stack_and_an_ordinary_end_leaves_nothing(tmp_path):
-    code, [said] = _run(tmp_path, "import threading, time, os, signal\n"
+    # A LIMIT OF ONE BYTE, which the kernel takes for «no dump»: WSL keeps the newest few memory dumps of whatever dies on
+    # the machine, and a death on purpose in every suite would push out the one that somebody needs.
+    code, [said] = _run(tmp_path, "import resource, threading, time, os, signal\n"
+                                  "resource.setrlimit(resource.RLIMIT_CORE, (1, 1))\n"
                                   "def beside(): time.sleep(20)\n"
                                   "threading.Thread(target=beside, daemon=True).start()\n"
                                   "os.kill(os.getpid(), signal.SIGSEGV)\n")
