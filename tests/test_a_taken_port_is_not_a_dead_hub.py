@@ -347,3 +347,51 @@ def test_a_hub_is_ready_by_its_stamp_and_only_while_it_runs(tmp_path, monkeypatc
         assert HubConfig.load(cfg.session_id, cfg.home).ready_stamp == STARTING
     finally:
         os.kill(child, signal.SIGKILL)
+
+
+_SLOW = {"serving": "h.create_app = lambda *a, **k: (time.sleep(4), app(*a, **k))[1]", "its port": "h.claim_port = lambda cfg: (time.sleep(4), claim(cfg))[1]"}
+
+
+@pytest.mark.parametrize("slow, older", [("serving", False), ("its port", False)])
+def test_the_host_that_resumes_waits_for_a_hub_that_is_being_brought_back(tmp_path, slow, older):
+    """The port on record is the one it was on, until the hub has claimed one: somebody else had it, and was sent the host
+    token (review R27b-3)."""
+    env, home = _home(tmp_path, 0)
+
+    def collab(*argv):
+        return subprocess.run([sys.executable, "-c", _CLI, *argv], cwd=home / "repo", env=env, capture_output=True, text=True, timeout=120,
+                              stdin=subprocess.DEVNULL)
+
+    def record():
+        return json.loads(next(home.rglob("sessions/*/hub.json")).read_text())
+    #: What the listener of 2.4.2 writes of the hub it starts, and what it does not.
+    spawn = ("import os, sys, json, subprocess; from pathlib import Path; from collab.client.exclusive import stamp_for;"
+             " at = next(Path(os.environ['COLLAB_HOME']).glob('sessions/*/hub.json')); child = subprocess.Popen([sys.executable, '-c', sys.argv[2]],"
+             " stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True); d = json.loads(at.read_text()); d.pop('ready_stamp');"
+             " d.update(pid=child.pid, pid_stamp=stamp_for(child.pid).encode()); at.write_text(json.dumps(d))" if older else
+             "import os, sys; from pathlib import Path; from collab.server.session import HubConfig, spawn_hub;"
+             " cfg = HubConfig.load(sys.argv[1]); spawn_hub(cfg, dict(os.environ), Path(cfg.dir) / 'hub.log', command=[sys.executable, '-c', sys.argv[2]])")
+    liar = None
+    try:
+        assert collab("host", *_HOST, "--name", "alice").returncode == 0
+        first = record()
+        os.kill(first["pid"], signal.SIGKILL)
+        deadline = time.monotonic() + 10
+        while slow == "its port" and liar is None:
+            try:
+                liar = _Liar(home, first["port"])
+            except OSError:                             # the killed hub's own is not quite gone
+                assert time.monotonic() < deadline
+                time.sleep(0.02)
+        hub = f"import time, sys; import collab.hub_main as h; app, claim = h.create_app, h.claim_port; {_SLOW[slow]}; sys.argv[1:] = [{first['session_id']!r}]; sys.exit(h.main())"
+        subprocess.run([sys.executable, "-c", spawn, first["session_id"], hub], env=env, cwd=home / "repo", check=True)
+        time.sleep(2)                                   # it has loaded, and is slow at the one or the other
+        done = collab("resume", first["session_id"], "--no-daemon")
+        said = done.stdout + done.stderr
+        assert done.returncode == 0, said[-1500:]
+        assert liar is None or liar.tokens() == [], liar.tokens()
+        assert (record()["port"] != first["port"]) is (liar is not None)
+    finally:
+        if liar is not None:
+            liar.__exit__()
+        _end_all(tmp_path)

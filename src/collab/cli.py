@@ -4298,7 +4298,7 @@ def _after_resume(session_id: str, home: Path) -> None:
 def cmd_resume(args: argparse.Namespace) -> int:
     """Resume exactly one saved session, preserving identity and working path."""
     from .saved_sessions import saved_sessions, working_directory
-    from .server.session import HubConfig
+    from .server.session import HubConfig, hub_listens
 
     home = (_home_from(args.home) if args.home else collab_home()).resolve()
     rows = saved_sessions(home)
@@ -4399,6 +4399,15 @@ def cmd_resume(args: argparse.Namespace) -> int:
         except (Exception, RecursionError) as unread:         # noqa: BLE001
             warn(f"resume report: could not be read ({type(unread).__name__}); what is held on "
                  "this machine is NOT shown – `collab status` lists it once the session is up")
+        # A HUB THAT ITS LISTENER HAS JUST BROUGHT BACK is on record with the port it was on until it has claimed one, and
+        # that port may be somebody else's by now: the host's token went to whoever had it (review R27b-3). One that ends
+        # meanwhile is started below. Not asked of the hub of an older collab, which writes nothing of it.
+        until = time.monotonic() + 45
+        while (cfg and cfg.ready_stamp and cfg.hub_stamp().alive() and not hub_listens(cfg)
+               and time.monotonic() < until):
+            time.sleep(0.2)
+            cfg = HubConfig.load(args.session_id, home) or cfg
+            cfg.home = str(home)
         if cfg and not cfg.hub_stamp().alive():
             host_args = build_parser().parse_args([
                 "host", "--resume", args.session_id, "--home", str(home),
@@ -4414,6 +4423,10 @@ def cmd_resume(args: argparse.Namespace) -> int:
             if code == 0:
                 _after_resume(args.session_id, home)
             return code
+        ours = cfg is not None and hub_listens(cfg)
+        if cfg is not None and cfg.ready_stamp and not ours:
+            fail("the hub is starting and does not serve yet; try again in a moment")
+            return 1
         if profile is None:
             fail("saved session has no participant profile; cannot resume credentials")
             return 1
@@ -4422,9 +4435,9 @@ def cmd_resume(args: argparse.Namespace) -> int:
         from .client.daemon import saved_hub_address
         from .client.hub_client import HubClient
         from . import routes
-        address = saved_hub_address(profile, prefer_local=True) or profile.url
+        address = cfg.local_url if ours else saved_hub_address(profile, prefer_local=True) or profile.url
         try:
-            if routes.load(profile):
+            if routes.load(profile) and not ours:
                 # Reuse the daemon's credential-free, pinned-TLS selection and
                 # bounded public fallback for a saved multi-route session.
                 address = routes.for_resume(profile)
