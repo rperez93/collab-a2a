@@ -1676,18 +1676,27 @@ def reap_owned(station: Station) -> tuple[list[str], list[str]]:
         if entry.get("started_by") != "station":
             continue
         window = entry.get("window")
-        own = _backend_of(station, window, backend)
+        own, why = _backend_of(station, window, backend), ""
         if isinstance(window, dict) and getattr(own, "automation", False):
-            with contextlib.suppress(Exception):
-                own.close(WindowIdentity.from_dict(window))
             # Closing a pane signals its process; the process's exit follows
             # by a few milliseconds. Waited for, bounded, before judging it.
-            deadline = time.monotonic() + CLOSE_WAIT
-            while station.slots.alive(entry) and time.monotonic() < deadline:
+            # ASKED AGAIN IN THAT TIME WHERE IT DID NOT CLOSE. Asked once, a terminal that was slow to answer left the
+            # agent running, and the reason was thrown away. Each time it looks anew whose pane that is.
+            deadline, closed, again = time.monotonic() + CLOSE_WAIT, False, 0.0
+            while True:
+                if not closed and time.monotonic() >= again:
+                    try:
+                        outcome = own.close(WindowIdentity.from_dict(window))
+                        closed, why = bool(outcome), "" if outcome else str(outcome.reason)
+                    except Exception as exc:                  # noqa: BLE001 – kept, and said if it does not close
+                        why = str(exc) or type(exc).__name__
+                    again = time.monotonic() + 0.5
+                if not station.slots.alive(entry) or time.monotonic() >= deadline:
+                    break
                 time.sleep(0.05)
         if station.slots.alive(entry):
             station.slots.put(slot, {**entry, "state": "orphaned",
-                                     "detail": "stop could not close its window; it is still running"})
+                                     "detail": "stop could not close its window; it is still running" + (f" ({why[:160]})" if why else "")})
             orphaned.append(slot)
             continue
         if entry.get("home"):

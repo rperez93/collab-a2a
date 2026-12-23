@@ -188,10 +188,56 @@ def test_one_slot_one_marked_pane_running_this_machines_command(tmp_path, monkey
     assert panes.count("builder") == 1
     # Stopping the station closes what it opened, and only that.
     stopped = station.handle({"op": "stop"})
-    assert stopped["reaped"] == ["builder"] and stopped["orphaned"] == []
+    assert stopped["reaped"] == ["builder"] and stopped["orphaned"] == [], station.slots.get("builder")
     panes = subprocess.run(["tmux", "-S", sock, "list-panes", "-a", "-F", "#{pane_id}"],
                            capture_output=True, text=True, timeout=10).stdout.split()
     assert panes == [anchor]
+
+
+@pytestmark_tmux
+@pytest.mark.parametrize("answers", ["the second time", "never"])
+def test_a_tmux_that_does_not_answer_at_once_is_asked_again_when_the_station_stops(tmp_path, monkeypatch, tmux_server, answers):
+    """It was asked once, what went wrong was thrown away, and three seconds later the agent was called one that could
+    not be closed: left running, and nobody told why."""
+    from collab.client.terminal_backend import BackendError
+    from collab.client.tmux_backend import TmuxBackend
+    sock, anchor = tmux_server
+    _fake_cli(tmp_path)
+    monkeypatch.setenv("PATH", f"{tmp_path / 'bin'}{os.pathsep}{os.environ['PATH']}")
+    runtime_settings.set_value("team", [{"slot": "builder", "agent": "codex"}])
+    runtime_settings.set_value("launch_profiles", {"codex": {"argv": ["fake-agent"]}})
+    from collab.client.dispatch_journal import DispatchJournal
+    station = station_mod.Station("s_slow")
+    station.journal = DispatchJournal(station.dir / "journal")
+    station.handle({"op": "set_terminal", "terminal": {"backend": "tmux", "decision": "tmux", "reason": "test", "automation": True,
+                                                       "stop": False, "socket": sock, "pane": anchor}})
+    monkeypatch.setattr(station_mod, "_local_route", lambda sid: ("http://127.0.0.1:1#i", str(tmp_path)))
+
+    def enrol(station, slot, home, link, env, cwd):
+        profile = SessionProfile(session_id="s_slow", url="http://127.0.0.1:1", name=slot, host_name="h", token="t", home=str(home),
+                                 participant_id=f"p_{slot}", working_path=cwd)
+        profile.save(make_current=False)
+        return profile
+    monkeypatch.setattr(station_mod, "_enrol", enrol)
+    op = {"op_id": schema.new_op_id(), "kind": "launch.request", "session": "s_slow", "body": {"slot": "builder"}}
+    assert _settled(station, station.handle({"op": "execute", "operation": op, "issuer_id": "p_x",
+                                             "session_policy": {"legacy": True}}))["state"] == "joined"
+    asked, real = [], TmuxBackend._rows
+
+    def rows(self):
+        asked.append(1)
+        if len(asked) == 1 or answers == "never":
+            raise BackendError("tmux did not answer within 2 s")
+        return real(self)
+    monkeypatch.setattr(TmuxBackend, "_rows", rows)
+    began = time.monotonic()
+    stopped = station.handle({"op": "stop"})
+    assert time.monotonic() - began < 2 * station_mod.CLOSE_WAIT
+    if answers == "never":
+        assert stopped["orphaned"] == ["builder"] and "tmux did not answer within 2 s" in station.slots.get("builder")["detail"]
+        assert len(asked) < 12, "asked without a pause"
+    else:
+        assert (stopped["reaped"], stopped["orphaned"]) == (["builder"], [])
 
 
 @pytestmark_tmux
