@@ -265,3 +265,32 @@ def test_a_client_that_goes_elsewhere_or_has_another_transport_is_let_be():
     with Server("s_theirs") as there, httpx.Client() as client:
         assert install(client, lambda: "http://127.0.0.1:1", lambda: OURS)
         assert client.get(there.url(PREFIX + "/tasks")).status_code == 200 and len(there.seen) == 1
+
+
+@pytest.mark.parametrize("how, waits", [("drips", True), ("floods", False)])
+async def test_the_question_by_a_request_has_a_limit_for_the_whole_answer(monkeypatch, how, waits):
+    """Each read had its five seconds, and an answer that came a byte at a time held the listener for as long as it did."""
+    from collab.client import asks_first
+    monkeypatch.setattr(asks_first, "SECONDS", 1.0)
+
+    async def answer(reader, writer):
+        try:
+            await reader.readuntil(b"\r\n\r\n")
+            writer.write(b"HTTP/1.1 200 OK\r\nContent-Length: 900000000\r\n\r\n")
+            while True:
+                writer.write(b" " if how == "drips" else b" " * 65536)
+                await writer.drain()
+                if how == "drips":
+                    await asyncio.sleep(0.05)
+        except OSError:
+            pass
+    server = await asyncio.start_server(answer, "127.0.0.1", 0)
+    try:
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            began, spent = time.monotonic(), resource.getrusage(resource.RUSAGE_SELF).ru_utime
+            with pytest.raises(asks_first.WrongHub):
+                await asyncio.wait_for(asks_first.by_a_request(client, f"http://127.0.0.1:{server.sockets[0].getsockname()[1]}", "s_mine"), 10)
+            assert (0.9 < time.monotonic() - began < 3) if waits else time.monotonic() - began < 1
+            assert resource.getrusage(resource.RUSAGE_SELF).ru_utime - spent < 0.5
+    finally:
+        server.close()

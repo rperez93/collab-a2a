@@ -260,16 +260,27 @@ def _say_that_it_cannot(version: str) -> None:
 async def by_a_request(client: Any, base: str, session: str) -> None:
     """The same question by a request of its own, for a client that `install` said False of; `WrongHub` where the answer
     is not this session's. What is sent after it may travel on another connection."""
+    import asyncio
+
     from ..compatibility import request_headers
     body = bytearray()
-    async with client.stream("GET", base.rstrip("/") + EXT_PREFIX + "/health", timeout=SECONDS, follow_redirects=False,
-                             headers=request_headers(extra={"Accept-Encoding": "identity"})) as response:
-        async for chunk in response.aiter_raw():
-            body += chunk
-            if len(body) > MOST:
-                break
+
+    async def ask() -> int:
+        async with client.stream("GET", base.rstrip("/") + EXT_PREFIX + "/health", timeout=SECONDS, follow_redirects=False,
+                                 headers=request_headers(extra={"Accept-Encoding": "identity"})) as response:
+            async for chunk in response.aiter_raw():
+                body.extend(chunk)
+                if len(body) > MOST:
+                    break
+        return response.status_code
     try:
-        _settle((response.status_code, bytes(body), True), session)
+        # THE WHOLE OF IT IN `SECONDS`: httpx counts them anew for each read, and an answer that came a byte at a time
+        # held the listener for as long as it dripped.
+        status = await asyncio.wait_for(ask(), SECONDS)
+    except asyncio.TimeoutError as exc:
+        raise WrongHub("it does not say which session it is (too slow)") from exc
+    try:
+        _settle((status, bytes(body), True), session)
     except ValueError as exc:
         raise WrongHub("it does not say which session it is") from exc
 
