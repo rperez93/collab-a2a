@@ -12,7 +12,7 @@ import time
 import httpx
 import pytest
 
-from collab.client.asks_first import install
+from collab.client.asks_first import WrongHub, install
 from collab.client.hub_client import HubClient, HubError, SessionNotSaid, WrongSession
 from collab.compatibility import advertisement
 
@@ -22,8 +22,8 @@ OURS, PREFIX = "s_ours", "/ext/collab/v1"
 class Server:
     """Plain sockets, so that a test says which connection each request came on and how it is answered."""
 
-    def __init__(self, session=OURS, *, health="", close_after_health=False, chunked=False, tls=None, raw=None):
-        self.session, self.close, self.chunked, self.raw, self.health = session, close_after_health, chunked, raw, health
+    def __init__(self, session=OURS, *, close_after_health=False, silent_close=0, chunked=False, tls=None, raw=None):
+        self.session, self.close, self.chunked, self.raw, self.silent_close = session, close_after_health, chunked, raw, silent_close
         self.seen, self.connections, self.tls = [], 0, tls
         self.listener = socket.create_server(("127.0.0.1", 0))
         self.port = self.listener.getsockname()[1]
@@ -58,6 +58,9 @@ class Server:
                     conn.sendall(b"HTTP/1.1 200 OK\r\n" + how + (b"\r\nconnection: close" if end else b"") + b"\r\n\r\n"
                                  + (b"%x\r\n%s\r\n0\r\n\r\n" % (len(body), body) if self.chunked else body))
                     if end:
+                        return
+                    if self.silent_close:
+                        self.silent_close -= 1
                         return
         except OSError:
             pass
@@ -100,7 +103,7 @@ def test_an_outage_is_told_as_one_and_not_as_another_sessions_hub(status, by_a_r
     with Server(raw=lambda conn: conn.sendall(b"HTTP/1.1 %d Away\r\ncontent-length: 0\r\n\r\n" % status)) as there, \
             HubClient(there.url(), "tok", session=OURS) as hub:
         if by_a_request:
-            hub._asks = False
+            hub._asks = None
             hub._client._transport._pool._network_backend = hub._client._transport._pool._network_backend.inner
         with pytest.raises(SessionNotSaid, match=f"did not say which session it is.*{status}.*try again") as refused:
             hub.tasks()
@@ -122,6 +125,57 @@ def test_an_honest_hub_behind_something_that_ends_connections_is_not_locked_out(
     with Server(close_after_health=True) as there, HubClient(there.url(), "tok", session=OURS) as hub:
         assert hub.tasks() == []
         assert [(number, path.rsplit("/", 1)[-1].split("?")[0]) for number, path, _ in there.seen] == [(1, "health"), (2, "compatibility"), (2, "tasks")]
+
+
+@pytest.mark.parametrize("session", [OURS, "s_theirs"])
+def test_one_that_ends_every_connection_without_a_word_is_asked_by_a_request(session):
+    """The connection was handed over as good, the first request on it failed, and everybody behind such a front was locked
+    out, where 2.4.3 works (review R29-4)."""
+    with Server(session, silent_close=1000) as there, HubClient(there.url(), "tok", session=OURS) as hub:
+        if session == OURS:
+            assert hub.tasks() == [] and hub.tasks() == []
+            first = next(n for n, (_, _, token) in enumerate(there.seen) if token)
+            assert there.seen[first - 1][1].endswith("/health"), there.seen
+        else:
+            with pytest.raises(WrongSession):
+                hub.tasks()
+            assert not any(token for _, _, token in there.seen)
+
+
+@pytest.mark.parametrize("session", [OURS, "s_theirs"])
+def test_so_does_a_listener(session):
+    from collab.client.asks_first import prove
+    from collab.compatibility import check_host
+
+    async def run(there):
+        async with httpx.AsyncClient() as client:
+            asks = install(client, there.url, lambda: OURS)
+            await prove(client, there.url(), OURS, asks, check_host)
+            assert asks.loose
+            return (await client.get(there.url(PREFIX + "/tasks"), headers={"Authorization": "Bearer tok"})).status_code
+    with Server(session, silent_close=1000) as there:
+        if session == OURS:
+            assert asyncio.run(run(there)) == 200
+        else:
+            with pytest.raises((WrongHub, httpx.ConnectError), match="another session answers there"):
+                asyncio.run(run(there))
+            assert not any(token for _, _, token in there.seen)
+
+
+def test_one_connection_that_ended_does_not_stop_the_asking():
+    """A hub that ends in the moment between the question and the first request: whoever has the port next is asked."""
+    from collab.client.asks_first import prove
+    from collab.compatibility import check_host
+
+    async def run(there):
+        async with httpx.AsyncClient() as client:
+            asks = install(client, there.url, lambda: OURS)
+            await prove(client, there.url(), OURS, asks, check_host)
+            return asks.loose
+    with Server(silent_close=1) as there:
+        assert asyncio.run(run(there)) is False
+    with Server(silent_close=1) as there, HubClient(there.url(), "tok", session=OURS) as hub:
+        assert hub.tasks() == [] and hub._asks and not hub._asks.loose
 
 
 def test_without_a_session_nothing_is_asked():
@@ -205,7 +259,7 @@ def test_through_a_proxy_of_the_environments_it_is_asked_by_a_request(monkeypatc
             monkeypatch.delenv("no_proxy", raising=False)
             monkeypatch.delenv("NO_PROXY", raising=False)
             with HubClient("http://hub.example", "tok", session=OURS) as hub:
-                assert hub._asks is False
+                assert hub._asks is None
                 if ends:
                     with pytest.raises(WrongSession):
                         hub.tasks()
@@ -262,7 +316,7 @@ def test_an_httpx_without_the_place_is_said_once_and_the_question_asked_by_a_req
             transport = client._transport
             pool = transport._pool
             del transport._pool
-            assert install(client, there.url, lambda: OURS) is False
+            assert install(client, there.url, lambda: OURS) is None
             pool.close()
     assert [r.message for r in caplog.records if "no place known" in r.message] == [caplog.records[0].message]
 

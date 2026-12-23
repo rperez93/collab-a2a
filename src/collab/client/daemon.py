@@ -3339,12 +3339,10 @@ class Daemon:
                     asks = asks_first.install(client, lambda: self.profile.url, lambda: self.profile.session_id)
                     # Persisted v1 profiles skip /join entirely. Check the
                     # running host before heartbeat/worker code can use a token.
-                    await check_host(client, self.profile.url)
-                    if not asks:
-                        # Through a proxy of the environment's the connections are the
-                        # proxy's. Asked once then, by a request, and before the first
-                        # that carries the token.
-                        await asks_first.by_a_request(client, self.profile.url, self.profile.session_id)
+                    # WHERE NO CONNECTION CAN BE ASKED, through a proxy of the environment's
+                    # or something that ends each after its answer, it is asked once by a
+                    # request, and before the first that carries the token.
+                    await asks_first.prove(client, self.profile.url, self.profile.session_id, asks, check_host)
                     self._http = client
                     self._route_changed = asyncio.Event()
                     await self._refresh_snapshot(client)
