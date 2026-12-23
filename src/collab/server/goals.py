@@ -30,6 +30,7 @@ import hashlib
 import json
 import secrets
 import sqlite3
+import time
 from typing import Any, Callable
 
 from ..orchestration_schema import encode
@@ -1222,7 +1223,6 @@ def listed(store, viewer_id: str, after: tuple[float, str] | None = None) -> dic
     reader's feed; past its budget a report makes no event (`report_budget`), so
     a goal somebody had worked on for long was taken for ended. Now one is on
     neither page only if it was set meanwhile, and that is always an event."""
-    import time as _time
 
     from .memory import catch_up
     catch_up(store)
@@ -1249,7 +1249,7 @@ def listed(store, viewer_id: str, after: tuple[float, str] | None = None) -> dic
             break
         found.append(goal)
         seen = {"at": set_at, "id": goal_id}
-    return {"goals": found, "more": more, "next": seen if more else None, "served_at": _time.time()}
+    return {"goals": found, "more": more, "next": seen if more else None, "served_at": time.time()}
 
 
 def read(store, goal_id: str, viewer_id: str, *, caught_up: bool = False,
@@ -1305,8 +1305,7 @@ def read(store, goal_id: str, viewer_id: str, *, caught_up: bool = False,
             " ORDER BY at DESC, rowid DESC LIMIT 1", (goal_id, int(row["revision"]))).fetchone()
         report = ({"by": latest["reporter_id"], "evidence": json.loads(latest["evidence"]),
                    "at": latest["at"]} if latest is not None else None)
-        import time as _time
-        promises = promises_of(store._db, goal_id, int(row["revision"]), _time.time())
+        promises = promises_of(store._db, goal_id, int(row["revision"]), time.time())
         evidence_at = store._db.execute(
             "SELECT MAX(at) FROM goal_evidence_arrivals WHERE goal_id=? AND revision=?",
             (goal_id, int(row["revision"]))).fetchone()[0]

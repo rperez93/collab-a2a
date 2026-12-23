@@ -31,6 +31,7 @@ import pytest
 from collab import diagnostics, goal_cli, orchestration_schema as schema, peers, wake
 from collab.client import daemon as d, goal_delivery, intake, intake_notices, thread_binding
 from collab.client.hub_client import HubClient, OpRefused
+from collab.client.review_wiring import ReviewWiring
 from collab.protocol import KIND_OP
 from test_the_dashboard_shows_private_intake import _polled, _viewer
 from whole_daemon import World, until
@@ -44,7 +45,10 @@ PARTYS_OWN = r"(inbox|operations)\.db(-wal|-shm)?|inbox\.jsonl|intake-notice-[0-
 #: Every module whose clock decides whether something is due. THE HUB'S OWN AMONG THEM: a
 #: reviewer counts from the time the hub says it is, and with that standing still a day went
 #: by in which nothing could be called quiet. Silence proved nothing (see the control below).
-CLOCKED = ("wake", "task_pickup", "worker_notices", "client.daemon", "client.review_wiring", "client.review_sender",
+#: Every module of the two sides that writes a time the other reads. ONE THAT IS MISSING TELLS THE REAL ONE: without
+#: `server.goals` a reviewer that had just read the list of goals believed it was two hours earlier, and nothing was
+#: overdue until it read the roster. «Never asked» was the end of it, once in some fifteen runs.
+CLOCKED = ("server.goals", "wake", "task_pickup", "worker_notices", "client.daemon", "client.review_wiring", "client.review_sender",
            "client.goal_delivery", "client.goal_trace", "client.followup_notices", "client.capabilities", "server.operations",
            "server.store", "server.review", "server.budget", "server.authority", "server.hub", "server.app",
            "server.auth", "server.capabilities")
@@ -82,6 +86,9 @@ class Team(World):
             started(self, *args, **{"now": self_clock, **kw})
         self_clock = self.clock.time
         monkeypatch.setattr(wake.Waker, "__init__", waker)
+        # AND NOT BY THE WEB SERVER'S Date header, which is the real time and is what a daemon has where the roster did not change.
+        told = ReviewWiring.note_clock
+        monkeypatch.setattr(ReviewWiring, "note_clock", lambda review, headers, body, wall: told(review, {}, body, wall))
         write, look = d.Daemon.write_status, intake_notices.pass_once
 
         def beat(daemon):
