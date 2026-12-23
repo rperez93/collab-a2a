@@ -15,7 +15,7 @@ import pytest
 
 from collab import __version__, peers, proxy
 from collab.client import exclusive
-from collab.proxy_host import SharedProxy, older_than_this
+from collab.proxy_host import SharedProxy, older_than_this, why_an_older_one_stayed
 
 
 def test_an_older_version_is_known_by_its_number_and_by_naming_none():
@@ -137,6 +137,34 @@ def test_a_number_that_is_somebody_elses_by_now_is_not_ended(old_proxy):
         path.write_text(json.dumps(data))
         SharedProxy("s_ours", timeout=20).start()
         assert stranger.poll() is None and proxy.ProxyState.load().pid not in (stranger.pid, old_proxy.pid)
+    finally:
+        stranger.kill()
+        stranger.wait()
+
+
+@pytest.mark.parametrize("says", ["its number", "its number and the boot", "its number and its start"])
+def test_a_record_that_does_not_prove_whose_process_it_names_ends_nobody(old_proxy, says):
+    """A field that is not on record is taken for one that agrees. With a bare number there, whoever had it by then was ended
+    (review R35-2). It is left alone, and `collab host` says so and not that other sessions are behind it."""
+    stranger = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
+    try:
+        whole = exclusive.stamp_for(stranger.pid)
+        assert whole.started and whole.boot
+        path = proxy.state_path()
+        data = json.loads(path.read_text())
+        data["pid"] = stranger.pid
+        data["stamp"] = exclusive.Stamp(stranger.pid, whole.started if "start" in says else "", whole.boot if "boot" in says else "").encode()
+        old_proxy.terminate()
+        old_proxy.wait(20)
+        path.write_text(json.dumps(data))
+        assert exclusive.decode(data["stamp"]).alive(), "else this tries nothing"
+        SharedProxy("s_ours", timeout=20).start()
+        time.sleep(0.3)
+        assert stranger.poll() is None and proxy.ProxyState.load().pid == stranger.pid
+        said = why_an_older_one_stayed(proxy.ProxyState.load())
+        assert f"process {stranger.pid}" in said and "left alone" in said and "other sessions" not in said
+        assert "other sessions are behind it" in why_an_older_one_stayed(proxy.ProxyState(pid=whole.pid, stamp=whole.encode(), version="1.0.0"))
+        assert not why_an_older_one_stayed(proxy.ProxyState(version=__version__))
     finally:
         stranger.kill()
         stranger.wait()
