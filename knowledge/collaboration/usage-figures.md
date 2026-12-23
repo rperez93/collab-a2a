@@ -220,6 +220,13 @@ armed on.
 `compact_at` summarises the session and keeps working in it; `new_at` starts a
 fresh one and keeps nothing.
 
+Later than the pin (2.4.3): into Claude Code the daemon types only where the
+prompt stands empty – a question, a dialog or a draft there, and nothing is
+typed – and at `new_at` it types nothing there at all: the agent is told in one
+line and runs `collab new` itself. Claude Code's prompt stands empty while it
+works, so a `/clear` typed for a percentage waited behind work a person had
+just given and took it along. Other agents are typed to as before.
+
 Which makes the owner stamp above load-bearing in a second way. `read_stats`
 gives back only figures stamped as this agent's, so two agents in one checkout
 cannot compact each other on the strength of a file one of them wrote.
@@ -277,6 +284,13 @@ over, because the alternative is an authority.
 Proposals and votes are matched by participant id and never by name, one
 proposal may be open at a time, and an unanswered one expires after
 `new_consensus_minutes`.
+
+Later than the pin (2.4.2): an agent is started fresh only if it agreed itself
+or made the proposal; a majority decides for the room and never for an agent
+that did not agree, and who is asked is counted from a roster read after the
+proposal came. (2.4.3): the verdict types nothing into Claude Code. An agent
+there is told that the room agreed and starts fresh itself, since only it can
+know whether work came in after it gave its word.
 
 # Why this concept goes stale sooner than most
 

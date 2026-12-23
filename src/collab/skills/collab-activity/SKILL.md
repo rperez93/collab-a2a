@@ -253,8 +253,9 @@ the line: it says whether the wake is armed against something with no prompt to
 type at, whether the pane has changed under it, or, in Claude Code, that a question
 or a dialog is open there or something is already written in the prompt.
 **In Claude Code you may get a line «a fresh session is due»**: your context reached the
-user's `new_at`, or the room agreed to start fresh. Nothing was typed for it. Finish what
-you are doing, then run `collab new`.
+user's `new_at`, or the room agreed to start fresh. Nothing was typed for it. If your
+person is talking with you, ask them first; otherwise finish what you are doing, then run
+`collab new`.
 `collab config compact_at <percent>` and `collab config new_at <percent>` make
 the user's own daemon do these without being asked; those are theirs to set
 too.
