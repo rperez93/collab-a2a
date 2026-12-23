@@ -693,7 +693,8 @@ def save_keeping_invite(cfg: HubConfig) -> None:
         current = invite_on_disk(cfg.dir)
         if current:
             cfg.invite = current
-        cfg.save()
+        with record_lock(cfg.dir):
+            cfg.save()
 
 
 def invite_on_disk(session_dir: Path) -> str:
@@ -945,6 +946,35 @@ def spawn_hub(cfg: "HubConfig", env: dict[str, str], log_path: Path,
     return child.pid
 
 
+@contextlib.contextmanager
+def record_lock(session_dir: Path | str, wait: float = 2.0):
+    """One at a time over a read of `hub.json`, the change and the write of the whole. Two that did it at once each wrote
+    what they had read, and one change was lost: with a link rotated without a pause, 1 hub of 24 lost the word that it
+    listens. On the folder itself, so that no file is left; and WITHOUT the lock where there is none to have, or one is
+    not let go: a record written late is worse than one written beside another."""
+    try:
+        import fcntl
+        fd = os.open(session_dir, os.O_RDONLY)
+    except (ImportError, OSError):
+        yield
+        return
+    try:
+        until = time.monotonic() + wait
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() > until:
+                    break
+                time.sleep(0.005)
+            except OSError:
+                break
+        yield
+    finally:
+        os.close(fd)
+
+
 def update_fields(session_dir: Path, **fields: Any) -> bool:
     """Change exactly these keys in a `hub.json`, leaving every other one alone.
 
@@ -961,6 +991,11 @@ def update_fields(session_dir: Path, **fields: Any) -> bool:
     A file that cannot be read is left alone rather than replaced by whatever
     this process happens to be holding.
     """
+    with record_lock(session_dir):
+        return _update(session_dir, fields)
+
+
+def _update(session_dir: Path, fields: dict[str, Any]) -> bool:
     path = Path(session_dir) / "hub.json"
     try:
         data = json.loads(path.read_text())

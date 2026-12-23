@@ -280,7 +280,7 @@ def test_the_hosts_listener_publishes_the_hubs_address_not_its_own(tmp_path, mon
     monkeypatch.setattr(
         "collab.server.session.HubConfig.load",
         classmethod(lambda cls, sid, home: types.SimpleNamespace(
-            invite="inv", pid=os.getpid(), public_url="",
+            invite="inv", pid=os.getpid(), public_url="", ready_stamp="",
             local_url="http://127.0.0.1:50321")))             # where it really is
 
     daemon._announce_locally()

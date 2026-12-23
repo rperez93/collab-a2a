@@ -170,7 +170,7 @@ def save_at_start(cfg: HubConfig) -> None:
         cfg.save()
 
 
-def say_it_listens(folder: Path) -> None:
+def say_it_listens(cfg: HubConfig) -> None:
     """This process, in the record, as the hub that serves (`session.hub_listens`)."""
     from .client import exclusive
     from .server.session import invite_lock
@@ -179,9 +179,9 @@ def say_it_listens(folder: Path) -> None:
     # the other's was lost, once in 24 starts with a link rotated without a pause.
     held = contextlib.ExitStack()
     with contextlib.suppress(InviteBusy):
-        held.enter_context(invite_lock(folder))
+        held.enter_context(invite_lock(cfg.dir))
     with held:
-        update_fields(folder, pid=os.getpid(), pid_stamp=mine, ready_pid=os.getpid(), ready_stamp=mine)
+        update_fields(cfg.dir, pid=os.getpid(), pid_stamp=mine, ready_pid=os.getpid(), ready_stamp=mine, port=cfg.port, bind=cfg.bind)
 
 
 class RegistryHeartbeat:
@@ -214,7 +214,7 @@ class RegistryHeartbeat:
         # AND THAT IT SERVES, once it does: a whole save by another process may have put
         # an older word back. `say_it_listens` has set `serves` by then, and not before.
         if self.serves and not hub_listens(latest):
-            say_it_listens(self.cfg.dir)
+            say_it_listens(self.cfg)
         try:
             peers.announce(
                 session_id=latest.session_id, name=latest.host_name, role="host",
@@ -520,7 +520,7 @@ def main() -> int:
         after the tunnel's result is on record): this hub serves now. `collab
         host` waits for this, not for a connection — the socket listens from
         `claim_port`, long before anything answers on it (review H7)."""
-        say_it_listens(cfg.dir)
+        say_it_listens(cfg)
         registry.serves = True
 
     def handed_over() -> None:

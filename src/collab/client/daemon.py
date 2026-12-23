@@ -2187,9 +2187,13 @@ class Daemon:
         invite, hub_pid, local_url = "", 0, ""
         url = self.profile.url
         if self.profile.is_host:
-            from ..server.session import HubConfig
+            from ..server.session import HubConfig, hub_listens
 
             cfg = HubConfig.load(self.profile.session_id, self.profile.home)
+            if cfg is not None and cfg.ready_stamp and not hub_listens(cfg):
+                # NOT WHILE ITS HUB STARTS OR IS GONE: the port on record is then anybody's to
+                # take, and a guest on this machine goes to it with its token.
+                return
             if cfg is None or not cfg.pid:
                 # NOTHING RATHER THAN SOMETHING WRONG. Without hub.json — or
                 # before the hub has recorded its pid — we do not know whose

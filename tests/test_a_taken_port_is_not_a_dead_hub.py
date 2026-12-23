@@ -734,3 +734,101 @@ def test_nor_is_one_that_takes_the_port_between_our_hubs_bind_and_its_listening(
             one.shutdown()
             one.server_close()
         _end_all(tmp_path)
+
+
+def test_the_listener_enters_no_hub_in_the_registry_that_does_not_listen(tmp_path, monkeypatch):
+    """It wrote the entry from hub.json every few seconds, whatever its hub was doing: 1.9 seconds after the hub had been
+    brought back there was one, and a guest's `collab resume` followed it to whoever had the port (review R27c-2)."""
+    from collab import peers
+    from collab.client import daemon as d
+    from collab.client.exclusive import stamp_for
+    from collab.config import SessionProfile
+    from collab.server.session import STARTING, create_session, update_fields
+    monkeypatch.setenv("COLLAB_HOME", str(tmp_path / ".collab"))
+    monkeypatch.setenv("COLLAB_PEERS_DIR", str(tmp_path / "peers"))
+    cfg = create_session("alice", 9000)
+    profile = SessionProfile(cfg.session_id, cfg.local_url, "alice", "alice", cfg.host_token, is_host=True, home=cfg.home)
+    listener, said, mine = d.Daemon.__new__(d.Daemon), [], stamp_for().encode()
+    listener.profile = profile
+    monkeypatch.setattr(peers, "announce", lambda **entry: said.append(entry["local_url"]))
+    for word, entries in ((STARTING, 0), ("another's", 0), (mine, 1), ("", 1)):        # "": an older collab's hub, which does not say
+        said.clear()
+        update_fields(cfg.dir, pid=os.getpid(), pid_stamp=mine, ready_stamp=word)
+        listener._announce_locally()
+        assert len(said) == entries, word
+
+
+def test_two_that_change_the_record_at_once_both_have_their_change(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from collab.server.session import HubConfig, create_session, update_fields
+    monkeypatch.setenv("COLLAB_HOME", str(tmp_path / ".collab"))
+    cfg = create_session("alice", 9000)
+
+    def change(field):
+        for n in range(1, 151):
+            assert update_fields(cfg.dir, **{field: n})
+            if getattr(HubConfig.load(cfg.session_id, cfg.home), field) != n:
+                return f"{field}: {n} was lost"
+    with ThreadPoolExecutor(3) as pool:
+        assert list(pool.map(change, ("port", "port_was", "secure_port"))) == [None] * 3
+
+
+def test_a_lock_that_is_not_let_go_holds_nobody_up_for_long(tmp_path, monkeypatch):
+    from collab.server.session import HubConfig, create_session, record_lock, update_fields
+    monkeypatch.setenv("COLLAB_HOME", str(tmp_path / ".collab"))
+    cfg = create_session("alice", 9000)
+    with record_lock(cfg.dir):
+        started = time.monotonic()
+        assert update_fields(cfg.dir, port=1) and HubConfig.load(cfg.session_id, cfg.home).port == 1
+        assert 1.5 < time.monotonic() - started < 4
+
+
+def test_a_link_rotated_while_a_hub_starts_is_the_one_that_stays(tmp_path):
+    """The hub saved the whole of what it had loaded before its tunnel came up, and `collab url` printed the retired link
+    from then on (review R27d-2)."""
+    env, home = _home(tmp_path, 0)
+
+    def collab(*argv):
+        return subprocess.run([sys.executable, "-c", _CLI, *argv], cwd=home / "repo", env=env, capture_output=True, text=True, timeout=120,
+                              stdin=subprocess.DEVNULL)
+
+    def record():
+        return json.loads(next(home.rglob("sessions/*/hub.json")).read_text())
+    try:
+        assert collab("host", *_HOST, "--name", "alice").returncode == 0
+        first = record()
+        os.kill(first["pid"], signal.SIGKILL)
+        time.sleep(0.5)
+        slow = (f"import time, sys; import collab.hub_main as h; real = h.claim_port; h.claim_port = lambda cfg: (real(cfg), time.sleep(4))[0];"
+                f" sys.argv[1:] = [{first['session_id']!r}]; sys.exit(h.main())")
+        subprocess.run([sys.executable, "-c", "import os, sys; from pathlib import Path; from collab.server.session import HubConfig, spawn_hub;"
+                        " cfg = HubConfig.load(sys.argv[1]); spawn_hub(cfg, dict(os.environ), Path(cfg.dir) / 'hub.log', command=[sys.executable, '-c', sys.argv[2]])",
+                        first["session_id"], slow], env=env, cwd=home / "repo", check=True)
+        time.sleep(2)
+        assert collab("url", "--rotate").returncode == 0
+        rotated = record()["invite"]
+        assert rotated != first["invite"] and record()["ready_stamp"] == "starting"
+        deadline = time.monotonic() + 20
+        while record()["ready_stamp"] != record()["pid_stamp"]:
+            assert time.monotonic() < deadline
+            time.sleep(0.1)
+        assert record()["invite"] == rotated and f"#{rotated}" in collab("url").stdout
+    finally:
+        _end_all(tmp_path)
+
+
+def test_the_word_that_a_hub_listens_names_its_port_and_address(tmp_path, monkeypatch):
+    """Whoever saved the whole of an older record had put those back too, and the word alone led to the port before."""
+    from collab.hub_main import RegistryHeartbeat
+    from collab.server.session import STARTING, HubConfig, create_session, hub_listens, update_fields
+    monkeypatch.setenv("COLLAB_HOME", str(tmp_path / ".collab"))
+    monkeypatch.setenv("COLLAB_PEERS_DIR", str(tmp_path / "peers"))
+    cfg = create_session("alice", 9000)
+    cfg.pid, cfg.port = os.getpid(), 9001
+    update_fields(cfg.dir, ready_stamp=STARTING, port=9000, bind="::1")
+    registry = RegistryHeartbeat(cfg)
+    registry.serves = True
+    registry.beat()
+    now = HubConfig.load(cfg.session_id, cfg.home)
+    assert hub_listens(now) and (now.port, now.bind) == (9001, "127.0.0.1")
