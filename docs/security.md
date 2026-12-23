@@ -365,6 +365,10 @@ machine's records is one you should read before publishing.
   past these is answered `429` with `Retry-After`, and `collab` asks again from
   2.4.5 on; a
   write is never refused for them (`server/paced.py`).
+- **Bodies that never end.** What a member sends is read whole before anything is
+  done of it. A file may weigh 10 MB and anything else 4, and some of it has to
+  arrive in every minute. Of those that have not arrived whole one participant has
+  at most 32 MiB, and all together 128; a request up to 64 KiB is always taken.
 - **Connections that say nothing.** Each is a file descriptor, and a hub without
   one left answers nobody. A connection has 20 seconds for the head of each
   request. A stranger's `/join` has 10 for the rest of it; any other request with
@@ -376,10 +380,11 @@ machine's records is one you should read before publishing.
   request, else the oldest whose request is nobody's. An open event feed is a
   participant's request being answered, however long it has nothing to say: no
   number of strangers ends a member's feed. One participant has 64 requests open,
-  feeds included; beyond them its oldest is ended,
-  which is the feed of its own listener where 65 of its commands are under way at
-  the same moment: the listener comes back by itself, and a command that was cut
-  off says so. Sixteen participants can fill
+  feeds included. Beyond them its oldest feed or read is ended, which is the feed
+  of its own listener where so many of its commands are under way at the same
+  moment: the listener comes back by itself. A request that changes something is
+  never ended once the hub has it; where there are 64 of those the next is
+  answered `503`, and nothing was done of it. Sixteen participants can fill
   the thousand, and one holder of a reusable invite can be sixteen: then whoever
   has most open loses its oldest to one who has fewer, and the host is always let
   in, so that it can remove them. Only somebody with as many open as anybody is
@@ -394,7 +399,8 @@ machine's records is one you should read before publishing.
   more than it costs a hub, and delays everybody while it lasts.
 - **What a hub tells a stranger.** Without a token `/health` says that the hub is
   there and which session it serves, which every client asks before its token goes
-  out. Who is connected and the public address are for participants.
+  out, and nothing else. The A2A card says more to anybody, as that protocol wants
+  it: the host's name, and the public address, also to whoever came by another.
 
 ## What collab does not protect against
 

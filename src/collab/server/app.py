@@ -1709,17 +1709,19 @@ def create_app(
         """Whether this hub is there, and for which session: to anybody.
 
         THE SESSION'S ID STAYS IN IT FOR EVERYBODY: 2.4.4 asks for it on each connection, before its token goes out.
-        WHO IS CONNECTED AND THE PUBLIC ADDRESS only to a participant: a stranger was told them (review R11-3), and no
-        client we released reads either."""
-        known = {"url": live_url(), "connected": sorted(hub.connected())} if request.user.is_authenticated else {}
+        ALL THE REST only to a participant: who is connected and the public address, the host's name, and how much is
+        being said here and since when (reviews R11-3 and R32-4). No client we released reads any of it."""
+        said = {"status": "ok", "session_id": session_id}
+        if not request.user.is_authenticated:
+            return said
         return {
-            "status": "ok",
-            "session_id": session_id,
+            **said,
             "host": host_name,
+            "url": live_url(),
             "tunnel_restarts": getattr(supervisor, "restarts", 0),
+            "connected": sorted(hub.connected()),
             "seq": store.max_seq(),
             "uptime_seconds": round(time.time() - app.state.started_at, 1),
-            **known,
         }
 
     from ..skill_sharing import register_routes as register_skill_routes
