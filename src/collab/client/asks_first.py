@@ -23,7 +23,6 @@ import json
 import logging
 import time
 from typing import Any, Callable, Generator
-from urllib.parse import urlsplit
 
 import httpcore
 
@@ -51,12 +50,14 @@ def _exchange(base: str) -> Generator[bytes | None, bytes, tuple[int, bytes, boo
     """The question over any stream: yields what to write, or None for «read», and returns (status, body, may it be used
     again). h11 is what httpcore itself speaks."""
     import h11
+    import httpx
 
     from ..compatibility import request_headers
-    parts = urlsplit(base)
+    # AS httpx SPELLS IT, for the address and the name in it: a name in other letters, a path with a space.
+    url = httpx.URL(base)
     talk = h11.Connection(h11.CLIENT)
-    yield (talk.send(h11.Request(method="GET", target=(parts.path.rstrip("/") + EXT_PREFIX + "/health").encode(), headers=[
-        ("Host", parts.netloc.rpartition("@")[2]), *request_headers(extra={"Accept": "application/json", "Accept-Encoding": "identity"}).items()]))
+    yield (talk.send(h11.Request(method="GET", target=url.raw_path.partition(b"?")[0].rstrip(b"/") + (EXT_PREFIX + "/health").encode(), headers=[
+        ("Host", url.netloc), *request_headers(extra={"Accept": "application/json", "Accept-Encoding": "identity"}).items()]))
         or b"") + (talk.send(h11.EndOfMessage()) or b"")
     status, body, taken = 0, bytearray(), 0
     while True:
@@ -108,19 +109,21 @@ class _Asks:
     def __init__(self, inner: Any, base: Callable[[], str], session: Callable[[], str]) -> None:
         self.inner, self.base, self.session = inner, base, session
 
-    def _about(self, host: str, port: int) -> tuple[str, str, bool]:
-        """(address, session, over TLS) to ask about for a connection to there; "" for the session where nothing is asked."""
+    def _about(self) -> tuple[str, str, bool]:
+        """(address, session, over TLS) to ask about; "" for the session where nothing is asked.
+
+        EVERY CONNECTION OF THIS CLIENT, and none let pass because its address looks like another: a client made for one
+        hub goes nowhere else. The two were compared, and a name with letters outside ASCII is connected to in another
+        spelling: it was never asked, in silence, and the token went out (review R29-2)."""
         base = self.base()
-        parts = urlsplit(base)
-        there = (parts.hostname or "", parts.port or (443 if parts.scheme == "https" else 80))
-        return base, self.session() if (host.strip("[]").lower(), port) == there else "", parts.scheme == "https"
+        return base, self.session(), base[:8].lower() == "https://"
 
 
 class Asks(_Asks, httpcore.NetworkBackend):
     def connect_tcp(self, host, port, timeout=None, local_address=None, socket_options=None):
         def connect():
             return self.inner.connect_tcp(host, port, timeout=timeout, local_address=local_address, socket_options=socket_options)
-        base, session, tls = self._about(host, port)
+        base, session, tls = self._about()
         stream = connect()
         if not session:
             return stream
@@ -188,7 +191,7 @@ class AsyncAsks(_Asks, httpcore.AsyncNetworkBackend):
     async def connect_tcp(self, host, port, timeout=None, local_address=None, socket_options=None):
         async def connect():
             return await self.inner.connect_tcp(host, port, timeout=timeout, local_address=local_address, socket_options=socket_options)
-        base, session, tls = self._about(host, port)
+        base, session, tls = self._about()
         stream = await connect()
         if not session:
             return stream
