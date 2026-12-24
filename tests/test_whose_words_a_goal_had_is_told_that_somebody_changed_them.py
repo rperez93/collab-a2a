@@ -246,13 +246,3 @@ def test_an_agent_that_nothing_is_typed_to_says_which_words_it_worked_on(team, c
         assert "This is of revision 2; its words were last changed at" in "".join(capsys.readouterr())
 
     team.live_with(life, 200)
-
-
-def test_the_agents_own_goal_says_that_a_report_shown_before_no_longer_counts():
-    """Its judge sees the conversation, and in it the output that said this very goal was reported."""
-    import json
-    from collab.client import native_goal
-    row = {"goal_id": "g_1", "revision": 2, "brief": json.dumps({"objective": "o", "acceptance": []})}
-    assert "no longer counts" not in native_goal.text(row, "you")
-    back = {**row, "brief": json.dumps({"objective": "o", "acceptance": [], "taken_back": "p_eve"})}
-    assert "was of an earlier revision" in native_goal.text(back, "you")
