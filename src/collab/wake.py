@@ -793,19 +793,35 @@ def send_keys(target: str, line: str, *, program: str = "", runner=None, first: 
     can be had, it is typed as before.
     """
     from .client import pane_lock
-    socket, pane = _where(target, runner)
+    socket, pane, tty = _where(target, runner)
     with pane_lock.typing(socket, pane) as ours:
         if ours is False:
             return TRY_AGAIN, SOMEBODY_TYPES
+        if over := _over_the_agent(tty):
+            return TRY_AGAIN, f"{NOT_FREE}; {over} is open over it, and would take the line for its own"
         return _type_line(target, line, program=program, runner=runner, first=first)
 
 
-def _where(target: str, runner=None) -> tuple[str, str]:
-    """The tmux server's socket and the pane's own id, or two blanks. THE ID AND NOT THE TARGET: a target may be a
-    window's name, and both who type have to name one pane alike."""
-    code, said = _tmux(["display-message", "-p", "-t", target, "#{socket_path}\t#{pane_id}"], runner)
+def _where(target: str, runner=None) -> tuple[str, str, str]:
+    """The tmux server's socket, the pane's own id and its terminal, or three blanks. THE ID AND NOT THE TARGET: a target
+    may be a window's name, and both who type have to name one pane alike."""
+    code, said = _tmux(["display-message", "-p", "-t", target, "#{socket_path}\t#{pane_id}\t#{pane_tty}"], runner)
     parts = said.split("\t")
-    return (parts[0], parts[1]) if code == 0 and len(parts) == 2 else ("", "")
+    return (parts[0], parts[1], parts[2]) if code == 0 and len(parts) == 3 else ("", "", "")
+
+
+def _over_the_agent(tty: str) -> str:
+    """The program that has the keys in front of an agent, "" for none or where it cannot be told (`client/pane_front.py`).
+
+    tmux NAMES THE FIRST OF THE GROUP IN FRONT, and an editor that an agent opened belongs to the agent's: the wake saw
+    the agent it was armed for, and its line was commands to the editor, on an open file. Claude Code's prompt is looked
+    at besides, and any other agent's is not.
+
+    ONLY OVER AN AGENT KNOWN HERE. A wake can be armed for any program that sits in a terminal; one that is not known
+    would be its own «other» for ever, and never woken again."""
+    from .client import pane_front
+    front = pane_front.look(tty)
+    return front.other.name if front is not None and front.agents and front.other is not None else ""
 
 
 def _type_line(target: str, line: str, *, program: str, runner, first: bool) -> tuple[int, str]:
