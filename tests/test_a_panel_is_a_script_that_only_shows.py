@@ -195,6 +195,21 @@ def test_one_that_reserves_much_and_touches_little_is_let_be_and_watching_it_cos
     assert (lines, why) == (["fine"], "") and cpu < 0.05 * wall
 
 
+@pytest.mark.skipif(not Path("/proc/self/stat").exists(), reason="by descent only where there is /proc")
+def test_what_a_child_with_a_session_of_its_own_holds_is_counted_too():
+    """It is in no group of the script's, and is found as its child alone. It is not ended with it: the page says so."""
+    child = "held = bytearray(b'x' * 60 * 2 ** 20)\nimport os, time\nprint(os.getpid(), flush=True)\ntime.sleep(60)"
+    script = subprocess.Popen([sys.executable, "-c", f"import subprocess, sys\nsubprocess.run([sys.executable, '-c', {child!r}], start_new_session=True)"],
+                              stdout=subprocess.PIPE, start_new_session=True)
+    started = int(script.stdout.readline())
+    try:
+        assert os.getsid(started) == started and P.Memory(script.pid).held() > 60 * 2 ** 20
+    finally:
+        os.kill(started, 9)
+        script.wait(5)
+        script.stdout.close()
+
+
 def test_where_there_is_no_proc_the_group_is_asked_of_ps(folder, monkeypatch):
     """As on macOS. Here `ps` is asked the same."""
     child = subprocess.Popen([sys.executable, "-c", "held = bytearray(b'x' * 60 * 2 ** 20)\nprint('up', flush=True)\nimport time; time.sleep(60)"],
