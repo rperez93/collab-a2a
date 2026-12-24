@@ -475,6 +475,17 @@ def hub_listens(cfg: HubConfig) -> bool:
     return bool(cfg.ready_stamp) and cfg.ready_stamp == cfg.pid_stamp and cfg.hub_stamp().alive()
 
 
+#: How long a command that brings a session back waits for its hub to end. A hub ends in under a second; on a machine
+#: that ran three test suites one took longer than the next command took to start.
+ENDING_WAIT = 45.0
+
+
+def is_ending(cfg: HubConfig) -> bool:
+    """Was the hub on record told to stop, and is it still there? `collab kill` writes the stop down, signals and does not
+    wait, and a hub that begins takes that word off the record."""
+    return isinstance(cfg.stopped, dict) and cfg.hub_stamp().alive()
+
+
 def port_moved(cfg: HubConfig) -> str:
     """What `collab status` and `collab url` say of a hub that is not on the port it was on; "" for one that is.
 
