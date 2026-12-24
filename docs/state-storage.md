@@ -207,15 +207,25 @@ started: by `collab host --resume`, or by the daemon that revives it.
   every 5 to 15 seconds while nobody answers there, and every 5 minutes while
   the standby says it is still waiting. Once the new host proves that it holds the session,
   the old hub takes no more writes, records that in its file and ends.
+- What it still had to send as a member goes to the new host again as it is, and not as proposals. An edit to
+  a goal that has moved on since is then kept aside like anybody's.
 
-**What a restored backup can still do:** until the new host answers it, two hosts
-take writes. This does not end by itself if the new host never answers, if the
-backup is older than the standby's address, or if the session has since moved on
-to a third machine: the backup then asks the second one, where nothing serves any
-more, although the session has a host. Members who have met the new host
-refuse the old one. A member who has not cannot tell them apart, and what they
-write there stays in the old host's file and never reaches the session. So do not
-start a restored host unless you know that the session never left it.
+### Before you start a host from a backup
+
+**Do not, unless you know that the session never left that machine.** A backup made before a handoff does not know
+of it, and until its hub hears of the new host, two hosts take writes:
+
+- **It answers them as stored.** They are, in its own file, and they never reach the session.
+- **Nobody is told.** Their authors have a «yes», and their machines do not send them again.
+- **Its log says so once**, when it has heard of the new host and lets go: «what was written to it here since is in this
+  file only», in `hub.log`. Nothing in the file is lost, and nothing brings it over by itself. After you have
+  started a host from a backup, look there; if the line is there, tell whoever wrote in that time.
+
+It hears of the new host within some 15 seconds, or five minutes where the standby last said that it was still waiting, once the
+new host can be reached. **It is not ended by anything** if the new host never answers, if the backup is
+older than the standby's address, or if the session has since moved on to a third machine: the backup then asks the
+second one, where nothing serves any more, although the session has a host. Members who have met the
+new host refuse the old one. A member who has not cannot tell them apart.
 
 ### How a member knows the host
 
