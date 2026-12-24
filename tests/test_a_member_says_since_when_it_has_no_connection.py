@@ -75,7 +75,7 @@ def test_where_something_answers_that_is_said_and_not_no_connection(tmp_path, mo
         return httpx.HTTPStatusError("x", request=ask, response=httpx.Response(code, request=ask))
     wrapped = httpx.ConnectError("another session answers there")
     wrapped.__cause__ = WrongHub("another session answers there")
-    for fault, how in ((RuntimeError(WRONG_SESSION), "another_session"), (wrapped, "another_session"), (status(401), "refused"),
+    for fault, how in ((RuntimeError(WRONG_SESSION), "another_session"), (wrapped, "another_session"), (status(401), "refused"), (status(426), "unreadable"),
                        (RuntimeError("hub rejected our token (removed from the session?)"), "refused"),
                        (RuntimeError("host returned invalid health data"), "unreadable"),
                        (httpx.ConnectError("refused"), ""), (httpx.ReadTimeout("x"), ""), (status(502), ""), (KeyError("a fault of ours"), ""),
@@ -87,7 +87,7 @@ def test_where_something_answers_that_is_said_and_not_no_connection(tmp_path, mo
         assert first.startswith(what) and "connected until" in first and "no connection" not in first
         assert remedy in third and "collab resume" not in third and "nobody takes the session over" in third
         said.add(first)
-    assert len(said) == 3 and away.seen(_status(now, how="something else"))["how"] == ""
+    assert len(said) == 4 and away.seen(_status(now, how="something else"))["how"] == ""
     one = _daemon(tmp_path, monkeypatch)
     one._away_how = "refused"
     assert one._away()["how"] == "refused"
@@ -95,9 +95,12 @@ def test_where_something_answers_that_is_said_and_not_no_connection(tmp_path, mo
 
 @pytest.mark.parametrize("head, body, how", [
     ("200 OK", '{"session_id": "s_other"}', "another_session"), ("200 OK", "<html>sign in</html>", "unreadable"), ("200 OK", "[]", "unreadable"),
-    ("403 Forbidden", "", "refused"), ("404 Not Found", "ERR_NGROK_3200", ""), ("502 Bad Gateway", "", ""), ("200 OK", '{"session_id": "s_ours"}', None)])
+    ("403 Forbidden", "", "unreadable"), ("426 Upgrade Required", "", "unreadable"),
+    ("200 OK", '{"session_id": "s_ours", "authority": "relinquished"}', "moved"), ("404 Not Found", "ERR_NGROK_3200", ""), ("502 Bad Gateway", "", ""), ("200 OK", '{"session_id": "s_ours"}', None)])
 def test_the_choice_of_an_address_keeps_what_answered_at_those_it_did_not_take(head, body, how):
-    """It said only that none was the session's hub, so «another session's hub answers there» was never said to anybody."""
+    """It said only that none was the session's hub, so «another session's hub answers there» was never said to anybody.
+    NEVER «refuses this participant»: the check names nobody, and a sign-in wall's 403 told a person that they had
+    perhaps been removed."""
     import asyncio
     from collab import routes
 
@@ -118,6 +121,68 @@ def test_the_choice_of_an_address_keeps_what_answered_at_those_it_did_not_take(h
     fits, heard = asyncio.run(asked())
     assert fits is (how is None) and routes.worst(heard) == (how or "")
     assert away.answered(d.NoRoute("no authenticated session route is reachable", routes.worst(heard))) == (how or "")
+
+
+@pytest.mark.parametrize("heard, told", [
+    ([], ""), ([""], ""), (["another_session"], "another_session"), (["another_session", ""], ""), (["", "unreadable"], ""),
+    (["another_session", "another_session"], "another_session"), (["another_session", "unreadable"], "unreadable"),
+    (["", "moved"], "moved"), (["moved", "another_session"], "moved")])
+def test_one_stale_address_does_not_speak_for_the_others(heard, told):
+    from collab import routes
+    assert routes.worst(heard) == told
+
+
+def test_of_two_addresses_one_answers_wrongly_and_one_is_silent(tmp_path, monkeypatch):
+    """Another program on an old local port; and the session's own address, which merely did not answer in time."""
+    import asyncio
+    from collab import routes
+
+    async def asked():
+        async def wrong(reader, writer):
+            await reader.readuntil(b"\r\n\r\n")
+            body = b'{"session_id": "s_other"}'
+            writer.write(b"HTTP/1.1 200 OK\r\nContent-Length: %d\r\nConnection: close\r\n\r\n" % len(body) + body)
+            await writer.drain()
+            writer.close()
+
+        async def silent(reader, writer):
+            await reader.read(-1)
+            writer.close()
+        old, real = [await asyncio.start_server(how, "127.0.0.1", 0) for how in (wrong, silent)]
+        old_at, real_at = (f"http://127.0.0.1:{x.sockets[0].getsockname()[1]}" for x in (old, real))
+        monkeypatch.setattr(routes, "PUBLIC_DEADLINE", 1.0)
+        monkeypatch.setattr(routes, "trusted_local", lambda session: old_at)
+        monkeypatch.setattr(routes, "load", lambda profile: {"public_url": "", "original_user_url": real_at, "standby_url": "", "standby_until": 0})
+        heard = []
+        listening = routes.HEARD.set(heard)
+        try:
+            chosen = await routes.select(SimpleNamespace(session_id="s_ours", url=real_at, dir=tmp_path, token="t"))
+        finally:
+            routes.HEARD.reset(listening)
+            old.close()
+            real.close()
+        return chosen, heard
+    chosen, heard = asyncio.run(asked())
+    assert (chosen, heard) == ("", ["another_session", ""]) and routes.worst(heard) == ""
+
+
+def test_an_answer_that_is_no_object_is_a_no_whoever_asks(monkeypatch):
+    """With no session id known, a list passed for one that named none, and was then asked for its `authority`."""
+    import asyncio
+    from collab import routes
+
+    async def asked():
+        async def answer(reader, writer):
+            await reader.readuntil(b"\r\n\r\n")
+            writer.write(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n[]")
+            await writer.drain()
+            writer.close()
+        server = await asyncio.start_server(answer, "127.0.0.1", 0)
+        try:
+            return await routes.healthy(f"http://127.0.0.1:{server.sockets[0].getsockname()[1]}", None, timeout=5)
+        finally:
+            server.close()
+    assert asyncio.run(asked()) is False
 
 
 def test_a_copy_is_named_where_one_is_kept(tmp_path, monkeypatch):

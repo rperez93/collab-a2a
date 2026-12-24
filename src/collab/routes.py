@@ -406,22 +406,29 @@ def _count(client, most):
             pool._network_backend = Backend(inner)
 
 
-#: What answered at the addresses that were NOT chosen, for whoever put a list here before it asked `select`. A choice
-#: says only that none was the session's hub, and a person was told «no connection» of an address where another
-#: session's hub answers. It changes nothing in the choice.
+#: What each address came to that was NOT chosen, "" for silence, for whoever put a list here before it asked `select`.
+#: A choice says only that none was the session's hub, and a person was told «no connection» of an address where
+#: another session's hub answers. It changes nothing in the choice.
 HEARD: contextvars.ContextVar[list | None] = contextvars.ContextVar("collab_routes_heard", default=None)
 
 
-def _heard(how):
-    """Note it and say no: `another_session`, `refused` or `unreadable`."""
+def _heard(how=""):
+    """Note it and say no: `another_session`, `unreadable`, `moved`, or "" for one that gave no answer of a host's."""
     if (said := HEARD.get()) is not None:
         said.append(how)
     return False
 
 
 def worst(heard):
-    """The one to tell a person of several: the surest first."""
-    return next((how for how in ("another_session", "refused", "unreadable") if how in heard), "")
+    """What to tell a person of all of them. ONE STALE ADDRESS DOES NOT SPEAK FOR THE REST: another program on an old
+    port was taken for the session's fate while its real address had merely not answered in time. So nothing is said
+    unless every address answered, and of answers that differ only that they were of no use. But that the session has
+    MOVED its own former host says, and it is so whoever else is silent."""
+    if "moved" in heard:
+        return "moved"
+    if not heard or "" in heard:
+        return ""
+    return "another_session" if set(heard) == {"another_session"} else "unreadable"
 
 
 async def healthy(candidate, session_id, *, verify=True, timeout=LOCAL_DEADLINE):
@@ -439,8 +446,10 @@ async def healthy(candidate, session_id, *, verify=True, timeout=LOCAL_DEADLINE)
                     headers=request_headers(extra={"Accept-Encoding": "identity"}),
                     follow_redirects=False) as response:
                 if response.status_code != 200:
-                    # A TUNNEL'S OWN «nothing there» is a 404 or a 502, and is no answer of a host's.
-                    return _heard("refused") if response.status_code in (401, 403, 426) else False
+                    # A TUNNEL'S OWN «nothing there» is a 404 or a 502, and is no answer of a host's. NEVER «REFUSED»: this
+                    # check names nobody, so a 401 turns a stranger away – a sign-in wall, a proxy – and not this
+                    # participant. That only the feed can hear, which carries the token (`away.answered`).
+                    return _heard("unreadable" if response.status_code in (401, 403, 426) else "")
                 if response.headers.get("content-encoding", "identity") != "identity":
                     return _heard("unreadable")
                 data = bytearray()
@@ -453,16 +462,16 @@ async def healthy(candidate, session_id, *, verify=True, timeout=LOCAL_DEADLINE)
                 except (ValueError, RecursionError):
                     return _heard("unreadable")         # the page of whatever stands in between, as a rule
                 said = value.get("session_id") if isinstance(value, dict) else None
-                if said != session_id:
+                if not isinstance(value, dict) or said != session_id:
                     return _heard("another_session" if isinstance(said, str) and said else "unreadable")
                 # A host that has handed the session over still answers for it,
                 # and every read; a daemon that took it for healthy stayed
                 # there, reading a session nobody writes any more (H6.6).
-                return value.get("authority") != "relinquished"
+                return value.get("authority") != "relinquished" or _heard("moved")
     try:
         return await asyncio.wait_for(read(), timeout)
     except (httpx.HTTPError, asyncio.TimeoutError, ValueError, RecursionError, ssl.SSLError):
-        return False
+        return _heard()
 
 
 async def _preferred_local(profile, state):
@@ -479,11 +488,14 @@ async def _preferred_local(profile, state):
         try:
             context = tls_context(state.get("local_certificate"))
             remaining = deadline - asyncio.get_running_loop().time()
-            if remaining > 0 and await healthy(secure, profile.session_id, verify=context,
-                             timeout=remaining):
+            if remaining <= 0:
+                _heard()
+            elif await healthy(secure, profile.session_id, verify=context, timeout=remaining):
                 return secure
         except (ValueError, ssl.SSLError):
-            pass
+            _heard()                            # not asked at all
+    elif secure:
+        _heard()
     return ""
 
 
@@ -518,6 +530,7 @@ async def select(profile):
     for index, candidate in enumerate(viable):
         remaining = deadline - asyncio.get_running_loop().time()
         if remaining <= 0:
+            _heard()                            # no time left to ask this one
             break
         # Share the finite public budget so a silent new address cannot use
         # it all before the original explicit URL gets a chance to recover.
@@ -553,6 +566,7 @@ async def _successor(profile, state, tried=()):
         # before the daemon that asks here has been served at the new address.
         if proved is not None and proved > 1:
             return where
+        _heard()                                # a standby that does not hold the session, as a rule
     return ""
 
 
