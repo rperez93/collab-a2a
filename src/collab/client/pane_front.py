@@ -14,6 +14,13 @@ tool that an agent runs has pipes or nothing there. Not one that the agent was s
 waits for it. And `line_mode` is the terminal's own word that whoever is in front takes whole lines and not keys, which every
 agent's full screen turns off. IT IS A PROXY: a program may well read whole lines.
 
+`unseen` IS ONE OF ANOTHER USER'S, which does not say what it has: `sudo`, and whatever runs under it. NEVER `other`. It counted as
+having the keys, and an MCP server started as `sudo docker run -i …` is in front for as long as its agent lives, with pipes and nothing
+else: every draft for that agent needed overruling, and the listener's lines were «not now» for good, so it was never woken again. A
+person's words are kept from it only where the terminal takes whole lines, as at a password; the listener does not ask.
+WHAT THAT LETS THROUGH: a program under `sudo` that takes keys (`sudo vim`, opened from the agent) looks the same as that server, and is
+typed into.
+
 NOTHING HERE FIRES because an agent is busy, asks something or has a draft. What it cannot know is None. Between this look and the
 keys somebody can still open an editor; nothing outside the terminal can close that gap."""
 from __future__ import annotations
@@ -49,6 +56,7 @@ class Front:
     other: Program | None = None        # one that is no agent and has the terminal for its own
     shell: Program | None = None        # where neither: the shell that would run a line
     line_mode: bool | None = None       # None: the terminal did not say
+    unseen: Program | None = None       # another user's, which does not say whether it has the terminal
 
 
 def is_agent(args: str) -> str:
@@ -79,9 +87,10 @@ def look(tty: str) -> Front | None:
     from ..wake import SHELLS
     others = [Program(pid, _name(args)) for pid, args in front if not is_agent(args) and pid not in started_from]
     shells = [one for one in others if one.name in SHELLS] if not agents else []
-    has_it = [one for one in others if one not in shells and _has_the_terminal(one, tty)]
+    said = [(one, _has_the_terminal(one, tty)) for one in others if one not in shells]
+    has_it, unseen = ([one for one, has in said if has is wanted] for wanted in (True, None))
     # The last that was started is the one on top: a shell in an editor's window, and what runs in that.
-    return Front(agents, has_it[-1] if has_it else None, shells[-1] if shells else None, _line_mode(tty))
+    return Front(agents, *(some[-1] if some else None for some in (has_it, shells)), _line_mode(tty), unseen[-1] if unseen else None)
 
 
 def _processes(tty: str) -> list[tuple[int, int, str, str]]:
@@ -106,7 +115,8 @@ def _above(pid: int, parents: dict[int, int]) -> set[int]:
     return found
 
 
-def _has_the_terminal(one: Program, tty: str) -> bool:
+def _has_the_terminal(one: Program, tty: str) -> bool | None:
+    """None for another user's: its files are not ours to read."""
     if not Path("/proc/self/fd").is_dir():
         return one.name in _OPENED
 
@@ -115,7 +125,7 @@ def _has_the_terminal(one: Program, tty: str) -> bool:
     try:
         return at(0) and (at(1) or at(2))
     except PermissionError:
-        return True                                         # another user's: `sudo`, which asks for a password
+        return None
     except OSError:
         return False                                        # it has ended, or closed its own
 

@@ -21,9 +21,11 @@ There are four ways to know that, all asked with the pane held and directly befo
 
 * The pane is not the one on record (`_where`): each tmux server counts from %0, so after a new one the number on record
   is somebody else's pane. Told by the pane's own process, its number AND its start, never by a clock.
-* No agent is in front: a shell would run the words as commands.
-* Another program has the terminal, or the agent's own program reads no keys (`pane_front`). THIS ALONE a person can
-  overrule, by one key for that one send (`composer`): it can be wrong, and the other three cannot.
+* No agent is in front: a shell would run the words as commands. WHATEVER IS THERE INSTEAD, no list of shells decides it:
+  a shell that was not on the list could be overruled, one key had it run the words, and `ssh`, `docker` and `su` have
+  one inside. An agent that Collab does not know is refused with them.
+* Over the agent another program has the terminal, or the agent's own program reads no keys (`pane_front`). THIS ALONE a
+  person can overrule, by one key for that one send (`composer`): it can be wrong, and the other three cannot.
 * The agent there is another process than the one on record, and nothing ties it to this participant: neither its folder
   nor Collab's mark in its environment. One that its person started anew in the same folder is typed into, and the line
   says so.
@@ -63,6 +65,9 @@ LISTENER = 1.0
 KEYS_MAX = 1000
 
 NOT_TYPED = "not typed"
+
+#: Programs that are no shell and often have one inside, for the words of a refusal alone: which is overruled knowing it.
+_MAY_HOLD_A_SHELL = frozenset({"ssh", "mosh", "mosh-client", "docker", "podman", "kubectl", "su", "sudo", "nsenter", "machinectl", "script"})
 
 
 @dataclass(frozen=True)
@@ -213,21 +218,30 @@ def _look(target: Pane, pane_process: int, tty: str, anyway: str = "") -> str:
     pane = target.pane
     if now is None:
         raise NotTyped(f"what runs in pane {pane} cannot be told; `c` in the team panel goes there")
-    if not now.agents and now.other is None:
-        what = f"a shell ({now.shell.name})" if now.shell else "nothing that reads"
-        raise NotTyped(f"no agent there: pane {pane} is {what}, which would run your words as commands. "
-                       "`c` in the team panel goes there; `collab bring` starts the agent again")
-    agent = _on_record(target, pane_process, now.agents) if now.agents else None
+    if not now.agents:
+        there = now.other or now.unseen
+        what = (f"is a shell ({now.shell.name}), which would run your words as commands" if now.shell else
+                f"is {there.name}, which would take your words for its own, and may run them as commands" if there else "has nothing that reads")
+        raise NotTyped(f"no agent there: pane {pane} {what}. `c` in the team panel goes there; `collab bring` starts the agent again")
+    agent = _on_record(target, pane_process, now.agents)
     if now.other is not None and now.other.name in SHELLS:
         raise NotTyped(f"a shell ({now.other.name}) was opened over {target.name} in pane {pane}, and would run your words as commands: leave it first "
                        "(`c` in the team panel goes there)")
     if now.other is not None:
         token = f"{now.other.name}:{now.other.pid}"
         if token != anyway:
-            whose = f"{now.other.name} has the keys in {target.name}'s pane {pane}" if agent else f"no agent is in pane {pane}, {now.other.name} is"
-            raise NotTyped(f"{whose}, and would take your words for its own. Close it (`c` in the team panel goes there)", token)
+            inside = ", or run them as commands in a shell inside it" if now.other.name in _MAY_HOLD_A_SHELL else ""
+            raise NotTyped(f"{now.other.name} has the keys in {target.name}'s pane {pane}, and would take your words for its own{inside}. Close it "
+                           "(`c` in the team panel goes there)", token)
         return f"at your word into {now.other.name}, not into {target.name}"
     said, first = agent
+    if now.unseen is not None and now.line_mode is not False:
+        # Of the two that may read here, the one that is not the agent: `sudo` at its password.
+        token = f"{now.unseen.name}:{now.unseen.pid}"
+        if token != anyway:
+            raise NotTyped(f"{now.unseen.name} runs over {target.name} in pane {pane} as another user, and the terminal takes whole lines, as at a "
+                           "password: it may take your words for its own. `c` in the team panel goes there", token)
+        return f"at your word: {now.unseen.name} may have read it, and not {target.name}"
     if now.line_mode is not False:
         token = f"{first.name}:{first.pid}:lines"
         if token != anyway:

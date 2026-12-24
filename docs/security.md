@@ -380,16 +380,21 @@ the destination «TYPED INTO ITS PANE on this machine». This is yours alone:
   composer when:
   - the pane is not the one on record. tmux counts panes from `%0` again when it is started
     anew, so the same number may be somebody else's pane;
-  - a shell has the terminal, with no agent there or opened over one: it would run your words
-    as commands;
+  - no agent is there, whatever is there instead, or a shell was opened over one: a shell would
+    run your words as commands, and `ssh` or `docker` may have one inside. So is an agent that
+    Collab does not know by its program's name;
   - an agent is there that nothing ties to this one: it is not the process on record, it does
     not work in its folder and does not carry its `COLLAB_HOME`. One that you started again in
     the same pane and folder is typed into, and the line says that it is another process;
   - the window has `synchronize-panes` on, which copies keys to all its panes;
-  - another program has the terminal, such as an editor opened from the agent's prompt, or the
-    terminal is not in the mode in which an agent takes keys (`codex exec …`). This can be
-    wrong, so here Ctrl-G types that draft all the same, once. The line then names the program
-    that was in front.
+  - over the agent another program has the terminal, such as an editor opened from its prompt, or
+    the terminal is not in the mode in which an agent takes keys (`codex exec …`). This can be
+    wrong, so here, and nowhere else in this list, Ctrl-G types that draft all the same, once.
+    The line then names the program that was in front.
+- *What it cannot see.* A program that runs as another user does not say whether it has the
+  terminal. An MCP server under `sudo` is one, for as long as its agent lives, so such a program
+  counts only while the terminal takes whole lines, as at a password. `sudo vim`, opened from the
+  agent, is therefore typed into.
 - *An agent that is busy, asks something or has a draft is typed into.* Shown once for each on
   Linux with Claude Code 2.1.358, against a stand-in for its API: idle, in a turn, running a
   tool, with a question open and with a draft, no rule stood in the way; with an editor opened
