@@ -1,8 +1,9 @@
-"""PAUSED HERE (H6.5): what a member's machine says while it cannot reach the host, in one set of words.
+"""NO CONNECTION FROM HERE (H6.5): what a member's listener says when it has had none for a while, in one set of words.
 
 It showed «reconnecting…» after a minute as after a day, and a person could not tell a passing drop from a session
-that waits for its host. What it must not say: that the host is lost, which one machine cannot know, or that
-anybody takes over. And nothing of it may be said, or change, while a host answers, whatever became of a standby.
+that waits. What it must not say: that the host cannot be reached or is lost, which it does not know – a hub that
+refuses it leaves it in the same state –, that this MACHINE has no connection, where another member's listener may
+have one, or that anybody takes over. And nothing of it while the session answers, whatever became of a standby.
 """
 from __future__ import annotations
 
@@ -38,7 +39,7 @@ def test_it_is_said_after_a_minute_and_not_at_a_passing_drop(tmp_path, monkeypat
 
 
 @pytest.mark.parametrize("why", [{"state": "live"}, {"state": "unauthorized"}, {"host": True}])
-def test_nothing_is_said_while_the_host_answers_nor_ever_on_its_own_machine(tmp_path, monkeypatch, why):
+def test_nothing_is_said_while_the_session_answers_nor_by_the_hosts_own_listener(tmp_path, monkeypatch, why):
     """A healthy host is not paused because its standby went away: no standby is asked about here at all."""
     assert _daemon(tmp_path, monkeypatch, **why)._away() is None
 
@@ -55,11 +56,11 @@ def test_one_absence_has_one_beginning_though_the_wall_clock_is_stepped(tmp_path
 def test_the_words_say_what_this_machine_saw_and_promise_nothing():
     now = time.time()
     said = away.lines(away.seen(_status(now)), now)
-    assert re.fullmatch(r"paused here: this machine cannot reach the host since (\d\d \w+ )?\d\d:\d\d", said[0])
-    assert "up to event 1948" in said[1] and "collab resume" in said[2] and "nobody takes it over by itself" in said[2]
-    assert not any(re.search(r"\b(lost|dead|gone|promot|elected)\b", line) for line in said), said
+    assert re.fullmatch(r"no connection to the session from here since (\d\d \w+ )?\d\d:\d\d", said[0])
+    assert "up to event 1948" in said[1] and said[2].startswith("if its hub has stopped") and "nobody takes the session over" in said[2]
+    assert not any(re.search(r"\b(lost|dead|gone|promoted|elected|paused|machine cannot|reach the host)\b", line) for line in said), said
     never = away.short(away.seen(_status(now, ever=False)), now)
-    assert "has not reached the host since its listener began" in never, "nobody here knows of the time before"
+    assert "yet, since this listener began" in never, "nobody here knows of the time before"
     copied = away.lines(away.seen(_status(now, copy={"seq": 1900, "taken_at": now - 3000.0})), now)
     assert len(copied) == 4 and "does not become the host by it" in copied[3]
 
@@ -91,18 +92,18 @@ def test_the_dashboard_says_all_of_it_and_nothing_when_the_host_answers():
         return [text for text, _ in health.render(ctx, 200, 40)]
     shown = drawn(_status(now), "reconnecting")
     assert shown[1:4] == away.lines(away.seen(_status(now)), now)
-    assert not any("paused here" in line for line in drawn({"state": "live", "heartbeat": now, "away": None}, "live"))
+    assert not any("no connection" in line for line in drawn({"state": "live", "heartbeat": now, "away": None}, "live"))
 
 
 def test_a_standbys_address_says_it_in_the_same_words_and_still_looks_like_no_hub():
     """To anybody who asks: so the one sentence, and nothing of the session."""
-    now = time.time()
-    words = away.short(away.seen(_status(now)), now)
+    words = away.TO_ANYBODY
+    assert not re.search(r"\d", words), "since when is no stranger's to know"
 
-    def ask(where, paused):
-        return Door("s_secret", ("private", "public"), None, paused).answer(f"GET {EXT_PREFIX}{where} HTTP/1.1".encode())
+    def ask(where, unconnected):
+        return Door("s_secret", ("private", "public"), None, unconnected).answer(f"GET {EXT_PREFIX}{where} HTTP/1.1".encode())
     status, said = ask("/health", lambda: words)
-    assert (status, said["paused"], said["error"]) == (503, words, "standby")
+    assert (status, said["connection"], said["error"]) == (503, words, "standby")
     assert "s_secret" not in json.dumps(said) and "1948" not in json.dumps(said)
-    assert all("paused" not in ask(*how)[1] for how in (("/health", lambda: ""), ("/health", None), ("/identity", lambda: words)))
+    assert all("connection" not in ask(*how)[1] for how in (("/health", lambda: ""), ("/health", None), ("/identity", lambda: words)))
     assert ask("/identity", lambda: words)[0] == 503

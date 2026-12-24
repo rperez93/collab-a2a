@@ -63,6 +63,9 @@ TUNNEL_CHECK = 15.0
 POLL = 60.0
 WAKE_GAP = 2.0
 
+#: Seconds for which an answer about this machine's own listener stands.
+ASKED_AGAIN = 2.0
+
 #: Connections at once, seconds one has for its whole exchange, and the longest
 #: head. Anybody may knock.
 MAX_CONNECTIONS = 128
@@ -89,8 +92,8 @@ class Door:
     silent keeps nobody out. Thousands of new ones a second still can, for
     moments – the host's question is then one of them."""
 
-    def __init__(self, session: str, key: tuple[str, str], woken: Any = None, paused: Any = None) -> None:
-        self.session, self.key, self.woken, self.paused = session, key, woken, paused
+    def __init__(self, session: str, key: tuple[str, str], woken: Any = None, unconnected: Any = None) -> None:
+        self.session, self.key, self.woken, self.unconnected = session, key, woken, unconnected
         self.here: dict[Any, None] = {}         # open exchanges, oldest first
         self._loop: Any = None
         self._stop: Any = None
@@ -170,12 +173,12 @@ class Door:
                          "signature": succession.sign(self.key[0], "standby", {
                              "session": self.session, "nonce": nonce})}
         said = {"error": "standby", "detail": "this machine keeps a copy of a session and does not hold it"}
-        if method == b"GET" and where.endswith(f"{EXT_PREFIX}/health".encode()) and self.paused is not None:
+        if method == b"GET" and where.endswith(f"{EXT_PREFIX}/health".encode()) and self.unconnected is not None:
             # STILL 503, as everything here: an answer that looked like a hub's would be sent tokens. TO ANYBODY WHO ASKS,
-            # so the one sentence and nothing of the session: not its id, not how far the copy goes.
+            # so the one sentence and nothing of the session: not its id, not since when, not how far the copy goes.
             with contextlib.suppress(OSError, ValueError):
-                if words := self.paused():
-                    said["paused"] = words
+                if words := self.unconnected():
+                    said["connection"] = words
         return 503, said
 
 
@@ -465,13 +468,17 @@ def main() -> int:
         supervisor = TunnelSupervisor(int(chosen["port"]), log_path=str(directory / "tunnel.log"),
                                       domain=str(chosen["domain"]))
 
-    def paused() -> str:
-        """What this machine's own listener says of the host, by the file it writes; "" while it reaches it."""
+    known: list[Any] = [-1.0, ""]
+
+    def unconnected() -> str:
+        """What this participant's own listener says, by the file it writes; "" while it has its feed. LOOKED UP ONCE IN
+        `ASKED_AGAIN` seconds: anybody may ask, and each question read the file."""
         from .client import away
         from .client.daemon_files import read_status
-        said = away.seen(read_status(profile))
-        return away.short(said, time.time()) if said else ""
-    door = Door(profile.session_id, Keys(directory).signing(), lambda: publisher.wake(), paused)
+        if time.monotonic() >= known[0]:
+            known[:] = time.monotonic() + ASKED_AGAIN, away.TO_ANYBODY if away.seen(read_status(profile)) else ""
+        return known[1]
+    door = Door(profile.session_id, Keys(directory).signing(), lambda: publisher.wake(), unconnected)
 
     def ended(why: str) -> None:
         logger.warning("%s; its address is no longer served", why)
