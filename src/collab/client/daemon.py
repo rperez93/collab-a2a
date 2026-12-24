@@ -695,7 +695,7 @@ class Daemon:
             from ..routes import options
             from .hub_client import HubClient
             from .operations import send
-            from .goal_delivery import pay_owed
+            from .goal_delivery import offer_refused, pay_owed
             pay_owed(self.profile)          # what had no room, now that some may have gone
             due = box.due()
             if not due:
@@ -704,6 +704,8 @@ class Daemon:
                            state_dir=getattr(self.profile, "dir", None), **options(self.profile)) as hub:
                 for op_id in due:
                     outcome = send(box, op_id, hub, background=True)
+                    if outcome.get("state") in ("refused", "expired"):
+                        offer_refused(self.profile, (box.get(op_id) or {}).get("op"), outcome)
                     if outcome.get("reason") in ("no_answer", "deferred"):
                         break           # the hub is not answering: the rest wait their turn
             return len(due)
