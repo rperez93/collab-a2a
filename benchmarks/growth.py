@@ -16,7 +16,11 @@ its proposal to its verification. So this is a session in use, not an idle one.
 
 A SAMPLE A MINUTE, on disk at once (`samples.jsonl`): whatever ends the run, a restart of the machine included, the file up to then
 is the result, and `read` says how far it goes. WHAT LIES IN SWAP IS COUNTED: a machine that ran short took half of every process
-out of memory twelve minutes into a run, and by the resident figure alone each had shrunk, and would have grown as its pages came back. Time is the machine's own count since it started, since a clock on the wall is set
+out of memory twelve minutes into a run, and by the resident figure alone each had shrunk, and would have grown as its pages came back.
+
+A MINUTE IN WHICH THE MACHINE SWAPPED ANYTHING OUT IS SET ASIDE, by a rule made before the run and not after a look at it: it is marked in
+what is read, and neither its processor time nor its memory is judged. What disturbed the machine is so seen in the record. How many
+minutes were set aside is said beside the result. Time is the machine's own count since it started, since a clock on the wall is set
 now and then. What a process's children used is in its processor time once it has waited for them.
 
 EVERY PROCESS IS ON RECORD BY NUMBER, START AND BOOT (`started.jsonl`) and is ended by that alone, never by a pattern: first by
@@ -72,6 +76,16 @@ def held(pid: int) -> dict[str, int] | None:
                 "own": int(status["RssAnon"].split()[0]) * 1024, "swap": int(status.get("VmSwap", "0").split()[0]) * 1024, "threads": int(status["Threads"]), "fds": len(os.listdir(f"/proc/{pid}/fd"))}
     except (OSError, KeyError, ValueError, IndexError):
         return None
+
+
+def machine() -> dict[str, int]:
+    """What the whole machine has left, in MiB, and its counters of pages swapped, which only go up."""
+    found: dict[str, int] = {}
+    with contextlib.suppress(OSError, ValueError, KeyError):
+        mem = {line.split(":")[0]: int(line.split()[1]) // 1024 for line in Path("/proc/meminfo").read_text().splitlines()}
+        found = {"free": mem["MemFree"], "available": mem["MemAvailable"], "swap_used": mem["SwapTotal"] - mem["SwapFree"]}
+        found |= {name: int(value) for name, value in map(str.split, Path("/proc/vmstat").read_text().splitlines()) if name in ("pswpin", "pswpout")}
+    return found
 
 
 def disk(folder: Path) -> int:
@@ -130,6 +144,7 @@ def judge(head: dict, rows: list[dict], end: dict | None, *, warm: float = WARM)
     MEMORY IS WHAT IS RESIDENT AND WHAT IS IN SWAP: the plan's bounds speak of the first alone, which can only be less. Growth is of
     a process's OWN pages, both ways; the rest is files that every process shares and the system takes back at will. GROWTH IS A SLOPE over all of it and not the last figure less the first: Python takes memory a mebibyte at a time, and one such
     step in eight hours is none. A process that was started again counts from there: what the first one held says nothing of it."""
+    aside = {b["t"] for a, b in zip(rows, rows[1:]) if b.get("machine", {}).get("pswpout", 0) > a.get("machine", {}).get("pswpout", float("inf"))}
     tick, wanted = head.get("tick", 100), float(head.get("hours", 0)) * 3600
     lasted = rows[-1]["t"] if rows else 0.0
     found: dict[str, dict] = {}
@@ -142,13 +157,18 @@ def judge(head: dict, rows: list[dict], end: dict | None, *, warm: float = WARM)
         if len(kept) < 3:
             found[label] = {"samples": len(kept), "started_again": len(numbers) - 1}
             continue
-        each = [(b["cpu"] - a["cpu"]) / tick / (t2 - t1) * 100 for (t1, a), (t2, b) in zip(kept, kept[1:]) if t2 > t1]
-        (t0, first), (t9, last) = kept[0], kept[-1]
+        spent = [(b["cpu"] - a["cpu"], t2 - t1) for (t1, a), (t2, b) in zip(kept, kept[1:]) if t2 > t1 and t2 not in aside]
+        each = [ticks / tick / seconds * 100 for ticks, seconds in spent]
+        first, last = kept[0][1], kept[-1][1]
         # WHERE ANY SAYS WHAT IS IN SWAP, those that do not say nothing of memory.
-        holds = [(t, p) for t, p in kept if "swap" in p] or kept
+        holds = [(t, p) for t, p in kept if t not in aside]
+        holds = [(t, p) for t, p in holds if "swap" in p] or holds
+        if len(holds) < 3 or not spent:
+            found[label] = {"samples": len(holds), "started_again": len(numbers) - 1}
+            continue
         found[label] = {
             "samples": len(kept), "started_again": len(numbers) - 1, "gone": label not in rows[-1]["procs"],
-            "cpu": (last["cpu"] - first["cpu"]) / tick / (t9 - t0) * 100, "cpu_p95": p95(each),
+            "cpu": sum(ticks for ticks, _ in spent) / tick / sum(seconds for _, seconds in spent) * 100, "cpu_p95": p95(each),
             "rss": max(p["rss"] + p.get("swap", 0) for _, p in holds) / MIB, "swap": max(p.get("swap", 0) for _, p in holds) / MIB,
             "growth": slope([(t / 3600, (p["own"] + p.get("swap", 0)) / MIB) for t, p in holds]),
             "fds": [first["fds"], last["fds"], max(p["fds"] for _, p in kept)],
@@ -161,7 +181,8 @@ def judge(head: dict, rows: list[dict], end: dict | None, *, warm: float = WARM)
                          "met": None if not of else of[worst] <= most})
     late = [b["t"] - a["t"] for a, b in zip(rows, rows[1:])]
     return {"hours": lasted / 3600, "asked": wanted / 3600, "whole": bool(end and end.get("why") == "its time was up"),
-            "ended": end.get("why") if end else "", "samples": len(rows), "gap": max(late, default=0.0), "load": [row["load"] for row in rows],
+            "ended": end.get("why") if end else "", "samples": len(rows), "gap": max(late, default=0.0), "aside": sum(t >= warm for t in aside), "aside_early": sum(t < warm for t in aside),
+            "least_free": min((row["machine"]["available"] for row in rows if row.get("machine")), default=None), "load": [row["load"] for row in rows],
             "processes": found, "bounds": verdicts, "disk": [rows[0]["disk"], rows[-1]["disk"]] if rows else [0, 0],
             "sent": rows[-1].get("sent", 0) if rows else 0, "woken": rows[-1].get("woken", 0) if rows else 0, "failed": rows[-1].get("failed", 0) if rows else 0}
 
@@ -173,6 +194,8 @@ def words(head: dict, said: dict) -> str:
     if said["load"]:
         out.append(f"load average {min(said['load']):.1f} to {max(said['load']):.1f}, median {statistics.median(said['load']):.1f} · {said['sent']} commands of work, {said['failed']} failed, {said['woken']} times an agent was woken and read"
                    f" · on disk {said['disk'][0] / MIB:.1f} -> {said['disk'][1] / MIB:.1f} MiB")
+    if said["least_free"] is not None:
+        out.append(f"minutes set aside because the machine swapped: {said['aside']} after the warm-up, {said['aside_early']} in it; it had {said['least_free']} MiB left at the least")
     out.append(f"{'':16}{'CPU %':>7}{'p95':>7}{'MiB most':>10}{'in swap':>9}{'MiB/h':>8}   descriptors   threads")
     for name, f in said["processes"].items():
         if "cpu" not in f:
@@ -328,7 +351,7 @@ class Run:
             self.say(f"{label} (process {self.known[label]}) IS GONE")
         self.lost -= set(procs)
         self.write("samples.jsonl", {"kind": "sample", "t": round(time.monotonic() - began, 2), "wall": time.strftime("%F %T"), "load": round(os.getloadavg()[0], 2),
-                                     "procs": procs, "disk": disk(self.world.root), "sent": self.sent, "failed": self.failed, "woken": self.woken})
+                                     "procs": procs, "machine": machine(), "disk": disk(self.world.root), "sent": self.sent, "failed": self.failed, "woken": self.woken})
 
     def go(self) -> None:
         began, turn, tasks = time.monotonic(), 0, 0

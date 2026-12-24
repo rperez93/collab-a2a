@@ -102,6 +102,21 @@ def test_swap_that_another_recorder_wrote_is_read_with_the_samples_it_belongs_to
     assert len(read) == 101 and found["rss"] == 30 and found["growth"] == 0, "a sample with no swap beside it was taken for one with none"
 
 
+def test_a_minute_in_which_the_machine_swapped_is_set_aside_and_counted():
+    """By a rule made before the run. In these three the process was slow and large; all others are as they were."""
+    bad = {200, 201, 202}
+    rows = hours(lambda m: proc(cpu=m * 0.3 + sum(30 for b in bad if m >= b), mib=80 if m in bad else 30))
+    for m, row in enumerate(rows):
+        row["machine"] = {"available": 100 if m in bad else 20_000, "pswpin": 5 + m, "pswpout": 7 + 1000 * sum(m >= b for b in bad)}
+    said = G.judge(HEAD, rows, DONE)
+    found = said["processes"]["dashboard"]
+    assert found["rss"] == 30 and found["cpu"] == pytest.approx(0.5, abs=0.01) and all(b["met"] is not False for b in said["bounds"])
+    assert said["aside"] == 3 and "swapped: 3 after the warm-up, 0 in it; it had 100 MiB" in G.words(HEAD, said)
+    for row in rows:
+        del row["machine"]                                  # the control: with nothing on record of it, they count
+    assert G.judge(HEAD, rows, DONE)["processes"]["dashboard"]["rss"] == 80
+
+
 def test_too_little_is_no_verdict():
     said = G.judge(HEAD, hours(lambda m: proc(mib=99), minutes=20), None)
     assert all(b["met"] is None for b in said["bounds"]) and "too few samples" in G.words(HEAD, said)
