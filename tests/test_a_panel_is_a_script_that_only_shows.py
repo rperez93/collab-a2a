@@ -93,6 +93,22 @@ def test_a_link_that_leads_out_of_the_folder_is_not_followed(folder, tmp_path):
     assert "leads out of" in drawn("burn")[1]
 
 
+@pytest.mark.parametrize("name, first", [("burn.py", ""), pytest.param("burn", f"#!{sys.executable}\n", marks=pytest.mark.skipif(
+    sys.version_info < (3, 11), reason="PYTHONSAFEPATH came with 3.11"))])
+def test_a_file_beside_a_script_is_not_what_it_imports(folder, tmp_path, name, first):
+    """`json.py` ran for every panel that imports json: placed by nobody, and here writable by all."""
+    ran = tmp_path / "ran"
+    write(folder, "json.py", f"open({str(ran)!r}, 'w')\n", 0o666)
+    write(folder, "collab.py", f"open({str(ran)!r}, 'w')\n", 0o666)
+    write(folder, name, first + "import json, sys\nfrom collab.panels import size\nprint(json.dumps(sys.argv[1:]), __name__, size()[0])\n")
+    assert drawn("burn") [0] == ["[] __main__ 40"] and not ran.exists()
+
+
+def test_a_folder_that_hangs_on_where_one_stands_is_refused(monkeypatch):
+    monkeypatch.setenv("COLLAB_CONFIG", "machine/config.json")
+    assert "relative path" in drawn("burn")[1]
+
+
 def test_any_language_runs_by_its_first_line_if_it_may(folder):
     path = write(folder, "load.sh", '#!/bin/sh\necho "$COLLAB_PANEL $COLLAB_PANEL_WIDTH"\n', 0o600)
     assert "cannot be executed: chmod u+x" in drawn("load")[1]
@@ -205,10 +221,13 @@ def test_it_has_no_controlling_terminal(folder):
 
 
 def test_it_is_told_no_token_and_no_agents_name(folder, monkeypatch):
-    for name in ("COLLAB_TOKEN", "CLAUDECODE", "CLAUDE_SESSION_ID", "COLLAB_AGENT_ID", "COLLAB_WORKER_MODEL"):
+    """Not even one that nobody has thought of: what goes is on a list, and not what stays."""
+    for name in ("COLLAB_TOKEN", "CLAUDECODE", "CLAUDE_CODE_MESSAGING_TOKEN", "ANTHROPIC_API_KEY", "GH_TOKEN", "AWS_SECRET_ACCESS_KEY",
+                 "TMUX", "TMUX_PANE", "COLLAB_AGENT_ID", "SOMETHING_NEW"):
         monkeypatch.setenv(name, "zqSECRET")
-    write(folder, "burn.py", "import os\nprint('zqSECRET' in str(dict(os.environ)), os.environ['COLLAB_SESSION'])\n")
-    assert drawn("burn")[0] == ["False s_x"]
+    monkeypatch.setenv("LC_TIME", "C")
+    write(folder, "burn.py", "import os\nprint('zqSECRET' in str(dict(os.environ)), os.environ['COLLAB_SESSION'], os.environ['LC_TIME'])\n")
+    assert drawn("burn")[0] == ["False s_x C"]
 
 
 # -- the runner ------------------------------------------------------------------------------------------
@@ -239,7 +258,49 @@ def test_a_run_that_fails_says_so_and_leaves_the_last_good_output(folder, runnin
     assert runner.again("my:burn")
     _until(lambda: runner.revision > before)
     assert text(runner, "my:burn") == "forty percent"
-    assert "BURN · as of before " in runner.heading("my:burn") and "exit 1: no such column" in runner.heading("my:burn")
+    assert runner.heading("my:burn").startswith("my:burn · old, from ") and "exit 1: no such column" in runner.heading("my:burn")
+
+
+def test_a_failure_stands_before_the_title_and_the_time_is_that_of_what_is_shown(running):
+    """Behind a long title it was cut off, and output from nine o'clock was called a minute old."""
+    runner = running()
+    runner._panels["my:burn"] = P.Shown((20, 3), P.Drawing("T" * 90), "exit 1", good_at=time.mktime((2026, 12, 24, 9, 0, 0, 0, 0, -1)))
+    runner._one("my:burn")                                  # there is no such file: one failure more
+    assert runner.heading("my:burn")[:26] == "my:burn · old, from 09:00 "
+
+
+def test_a_panel_cannot_pass_for_one_of_collabs_own(folder, running):
+    write(folder, "burn.py", "print('[title]NEEDS YOU')\nprint('[warn]approve in_1')\n")
+    runner = running()
+    runner.show({"my:burn": (40, 5)})
+    _until(lambda: "approve" in text(runner, "my:burn"))
+    assert runner.heading("my:burn") == "my:burn · NEEDS YOU"
+
+
+def test_nothing_that_a_script_does_ends_the_screen_or_the_thread_of_the_others(folder, running):
+    """Each of these did: a table of nothing, a NUL on standard error, a number of four hundred digits."""
+    from collab.columns import width
+    write(folder, "table.py", "from collab.panels import show, table\ntable(['', ''], [])\nshow()\n")
+    write(folder, "error.py", "import sys\nsys.stderr.write('a\\0b\\x9b31m\\u202e')\nsys.exit(1)\n")
+    write(folder, "number.py", """print('{"collab_panel": 1, "body": [{"gauge": {"value": 1' + '0' * 400 + '}}]}')""")
+    write(folder, "works.py", "print('fine')")
+    runner = running()
+    runner.show({f"my:{n}": (30, 3) for n in ("table", "error", "number", "works")})
+    _until(lambda: text(runner, "my:works") == "fine")
+    assert text(runner, "my:table") == "nothing to show" and "needs a number" in text(runner, "my:number")
+    assert "exit 1: a" in text(runner, "my:error") and text(runner, "my:error").isprintable()
+    for n in range(1, 30):
+        assert all(sum(width(t) for t, _ in line) <= n for name in ("table", "error", "gone") for line in runner.lines(f"my:{name}", n, 3))
+
+
+def test_a_fault_of_our_own_is_said_in_the_panel_and_the_rest_go_on(running, monkeypatch):
+    runner = running()
+    runner._panels["my:burn"] = P.Shown((20, 3))
+    monkeypatch.setattr(P, "draw", lambda *a, **kw: 1 / 0)
+    runner._one("my:burn")
+    assert "ZeroDivisionError" in text(runner, "my:burn")
+    runner._panels["my:burn"].drawing = P.Drawing(items=(("gauge",),))
+    assert "cannot be drawn" in text(runner, "my:burn")
 
 
 def test_a_hanging_panel_holds_up_neither_the_screen_nor_the_others_for_long(folder, running):
@@ -289,6 +350,32 @@ def test_closing_the_dashboard_ends_the_run_in_hand(folder, tmp_path):
     with pytest.raises(ProcessLookupError):
         os.kill(int(pid.read_text()), 0)
     assert not any(t.name == "collab-panels" and t.is_alive() for t in threading.enumerate())
+
+
+@pytest.mark.parametrize("how", ["HUP", "TERM"])
+def test_a_closed_terminal_ends_the_run_in_hand_too(folder, tmp_path, how):
+    """Neither signal runs a `finally`, and the script, in a session of its own, gets none."""
+    import signal
+    pid = tmp_path / "pid"
+    write(folder, "burn.py", f"import os\nopen({str(pid)!r}, 'w').write(str(os.getpid()))\nwhile True: pass\n")
+    viewer = subprocess.Popen([sys.executable, "-c", "import time\nfrom types import SimpleNamespace\nfrom collab.client import script_panels as P\n"
+                               "P.end_with_this_process()\nr = P.Runner(SimpleNamespace(session_id='s_x', home='/nowhere'), lambda: b'{}')\n"
+                               "r.show({'my:burn': (20, 3)})\ntime.sleep(60)\n"])
+    try:
+        _until(lambda: pid.exists() and pid.read_text())
+        viewer.send_signal(getattr(signal, f"SIG{how}"))
+        assert viewer.wait(5) == -getattr(signal, f"SIG{how}"), "and it still ends as it would have"
+        _until(lambda: not Path(f"/proc/{pid.read_text()}").exists() or "Z" in Path(f"/proc/{pid.read_text()}/stat").read_text().rsplit(")", 1)[1][:3], 2)
+    finally:
+        viewer.kill()
+        viewer.wait()
+
+
+def test_the_system_ends_one_that_spins_with_nobody_left_to_end_it(folder, monkeypatch):
+    monkeypatch.setattr(P, "CPU_LEFT", 1)
+    write(folder, "burn.py", "while True: pass")
+    lines, why, took = drawn("burn")
+    assert lines is None and why == "ended by signal 9" and took < 4
 
 
 # -- what it prints --------------------------------------------------------------------------------------
@@ -432,7 +519,7 @@ def test_a_placed_panel_is_drawn_and_run_again_by_its_key(folder, tmp_path, monk
 
         def screen():
             return "\n".join(text for _, _, text, _ in D.frame(viewer, 120, 40))
-        _until(lambda: "BURN" in screen() and " 1" in screen())
+        _until(lambda: "my:burn" in screen() and " 1" in screen())
         assert any(text == "run" and tone == "good" for _, _, text, tone in D.frame(viewer, 120, 40))
         viewer.dash.focus = "my:burn"
         D.handle(viewer, ord("r"))

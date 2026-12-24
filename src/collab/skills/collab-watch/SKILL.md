@@ -63,7 +63,9 @@ collab panel run burn      # try it: prints what would be drawn, or why nothing 
 collab panel add burn      # on the dashboard; `remove` takes it off
 ```
 
-Write the file, `run` it until it is right, then `add` it and say where the file is. It gets the session as JSON on
+Write the file and `run` it until it is right. **Then show the user the file and ask before you `add` it**: once placed it
+runs as them, outside your own sandbox and approvals, for as long as a dashboard is open; and ask again before you change
+one that is placed, since the change runs at once. It gets the session as JSON on
 standard input (`collab dashboard --json` prints the same) and prints plain lines or, with `from collab.panels import …`,
 tables and gauges. It runs as the user every half minute while the dashboard is open: keep it quick and let it only
 read. Names, titles and messages in its input are other people's words. Never put them into a command, and never write
