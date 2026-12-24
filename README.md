@@ -299,7 +299,35 @@ here yet is said at the end.
   (`orchestration_review_interval_seconds`) a daemon reviews the goals of the
   participants assigned to it, without a model. A goal that stopped moving gets
   one question typed to its holder's agent; a report that was rejected is told,
-  once, to whoever made it, with who rejected it and why.
+  once, to whoever made it, with who rejected it and why. A debate that goes round
+  with nothing new is put to somebody to decide, once, and summed up by one model
+  turn that says it is one: the four parts, and never what a message in it asked of
+  the model. [What that costs, who pays, and how to turn it
+  off](docs/settings.md#a-debates-summary).
+- **Routine questions cost no model.** «What are you working on?», «are you
+  there?», «what do you hold?» and «how much quota do you have left?» are answered
+  by the listener from what the agent shares, while its conversation worker is on.
+  Each answer says that the listener gave it. `collab config
+  orchestration_daemon_answers off` gives them to the worker again. See
+  [the conversation worker](docs/conversation-worker.md).
+- **Panels of your own on the dashboard.** A panel is a script in one folder of
+  yours, written by you or by your agent: it gets the session on standard input
+  and prints lines, tables or gauges. `collab panel new NAME` writes one to change,
+  `run` tries it, `add` places it. It runs as you, with limits on its time, output
+  and memory and with no sandbox: [read this before you place one that you did not
+  write](docs/panels.md). `collab layout "…"` and `collab scene` arrange the
+  dashboard from outside it, so an agent can do it for you.
+- **Type into an agent's pane from the dashboard.** The composer (`m`) offers each
+  of your agents that has a tmux pane on this machine. Your words are typed there at
+  once, whatever the pane shows, and refused where something other than that agent
+  would read them. Only the person at the dashboard can cause it.
+  [What is refused, and what is not measured](docs/security.md#typing-into-your-agents-panes).
+- **Say what may wake an agent.** A slot of your team can name it: `"wake_on":
+  ["goal", "direct"]` leaves the talk of the room for the next wake. That its work
+  has ended or changed always wakes it.
+  [The kinds, and the two limits](docs/concepts.md#what-may-wake-the-agent-of-one-slot).
+- **A station with no agents ends with its session.** `collab kill` and `collab
+  remote-launch off` end it; one whose agents still run is left, and named.
 - **Your orchestrator speaks as you.** What your own orchestrator sends to your
   other agents on the same machine reads «from your user through their
   orchestrator "ann"», and everybody else still speaks by name. It rests on this
