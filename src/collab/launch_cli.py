@@ -417,7 +417,7 @@ def run_bare(overview: Callable[[], None], *, terminal: str = "", prompt: Callab
              out: Callable[[str], None] = print) -> int:
     """Show the plan; on Enter host if needed, ask the station for each slot, open the dashboard."""
     from . import cli, runtime_settings
-    from .config import SessionProfile
+    from .config import SessionProfile, resolve_name
     from .server.session import HubConfig
 
     team = runtime_settings.get("team")
@@ -462,6 +462,11 @@ def run_bare(overview: Callable[[], None], *, terminal: str = "", prompt: Callab
     # named the one, and Enter published the other, which was kept local.
     kept = None
     if not live:
+        # THE FOLDER FIRST, by `collab host`'s own choice of it, which then stands: it names the folder in COLLAB_HOME, and
+        # is not asked again. Made after Enter, where another agent has this checkout's folder, it went to one of its own,
+        # and started a new session, public perhaps, where the plan had shown a saved one that was kept local. It creates nothing.
+        if (code := cli._own_state_dir(cli.build_parser().parse_args(["host"]), resolve_name(None))) is not None:
+            return code
         from .config import collab_home
         from .server.session import hosted_sessions, says_whether_local
         kept = next(iter(hosted_sessions(collab_home())), None)
