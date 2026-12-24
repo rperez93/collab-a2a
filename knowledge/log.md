@@ -1,5 +1,9 @@
 # Bundle Update Log
 
+## 2026-12-24 (2.5.0, continued: what may wake an agent, who types into its pane, a dashboard one extends)
+* **Update (later than the pin)**: Recorded in [the wake page](collaboration/wake.md) that a team slot's `wake_on` narrows what wakes its agent, that a line is typed only into a pane whose process is the one on record by number and start, not while somebody else types there and not under a program opened over the agent, and that whoever sent a remote request is told what became of it, which that page still called planned. The pin and verification stamps are unchanged.
+* **Not yet in the bundle, later than the pin**: the listener answers four routine questions itself (`docs/conversation-worker.md`); a debate that goes round is put to somebody and summed up by one model turn (`docs/settings.md`); a reasoning turn of Claude Code's is held to 4,000 tokens out; any member of a shared session may change a goal from a request of its own (`docs/orchestration-protocol.md`); panels that are scripts, `collab panel`, `collab layout` and `collab scene` (`docs/panels.md`); typing into an agent's pane from the dashboard (`docs/security.md`); a station with no agents ends with its session. No concept page describes these, and none is claimed as verified against them. The pin and verification stamps are unchanged.
+
 ## 2026-12-23 (2.5.0, continued: back sooner once the hub is well)
 * **Update (later than the pin)**: Recorded in [the client daemon](architecture/client-daemon.md) that a route check which fails at once brings a pause of four seconds at most for the first five minutes of an absence. The pin and verification stamps are unchanged.
 

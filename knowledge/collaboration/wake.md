@@ -333,3 +333,19 @@ default, with `remote_delivery off` as the hub host's off switch (enforced at
 prepare and consume). See
 [receiver consent](../../docs/remote-requests.md) for commands,
 trust boundary, expiry and prompt retention. Historical pins remain unchanged.
+
+## What may wake, and into which pane (later than the pin)
+
+A slot of the user's team may name what wakes its agent (`wake_on`): a goal, a
+direct message, a mention, a rejected report, a blocker, or none. It only
+narrows, and only where the slot has it; what does not wake waits for the next
+wake, and that work has ended or changed always wakes. See
+[the wake in the concepts page](../../docs/concepts.md#what-may-wake-the-agent-of-one-slot).
+
+A line is typed only where the pane's own process is the one on record, by its
+number and its start: a number alone comes round again. Nor is it typed while a
+person's words from the dashboard go into that pane (one lock for both), nor
+under a program that was opened over the agent; both are «not now», tried again.
+
+Whoever sent a remote request is told its outcome (`collab remote result ID`),
+which the section above still calls planned. Historical pins remain unchanged.
