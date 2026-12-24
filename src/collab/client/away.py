@@ -1,14 +1,16 @@
-"""PAUSED HERE: what a member's machine says while it cannot reach the session's host (H6.5, 4.11).
+"""NO CONNECTION FROM HERE: what a member's own listener says when it has had none to the session for a while (H6.5, 4.11).
 
-ONE MACHINE KNOWS ONLY WHAT IT SEES. That it cannot reach the host is not that the host is lost: a tunnel may be
-down, or this machine's own network. So every line says «this machine», and since when, and no line says that the
-host is gone. The session is not decided anew from here either: nobody takes it over because a clock ran out
-(`server/quorum.py` has what would have to be true first, and is switched on by nothing).
+IT SAYS WHAT IT KNOWS, and that is little. Its feed is not open. Whether the host is there it does not know: every
+fault ends in the same state here, a tunnel that is down and a network of its own, but also a hub that refuses, or
+another session's at that address. So no line says that the host cannot be reached, or is lost, or is to blame. Nor
+«this machine»: another member's listener on it may be connected, on the host's own computer as well. The session is
+not decided anew from here either: nobody takes it over because a clock ran out (`server/quorum.py` has what would
+have to be true first, and is switched on by nothing).
 
-ONE SET OF WORDS, for the dashboard, `collab status` and what a standby's address answers (`standby_main.Door`).
-Said by a member's listener alone, in the status it writes; the host's own machine brings its hub back instead.
+THE WORDS ARE ALL IN THIS FILE, for the dashboard, `collab status` and what a standby's address answers
+(`standby_main.Door`). Not «paused»: a session is paused by its policy, on purpose, and that is another thing.
 
-IT CHANGES NOTHING FOR A HOST THAT ANSWERS. A standby that went away is no reason to say any of this, on any machine.
+IT CHANGES NOTHING FOR A SESSION THAT ANSWERS. A standby that went away is no reason to say any of this.
 """
 from __future__ import annotations
 
@@ -17,13 +19,13 @@ import time
 from pathlib import Path
 from typing import Any
 
-#: Seconds without the host before it is said. A listener comes back from an ordinary drop within half a minute.
+#: Seconds without a connection before it is said. A listener comes back from an ordinary drop within half a minute.
 AFTER = 60.0
 
 
 def noted(directory: Path | str, *, gone: float, since: float, ever: bool, seq: int) -> dict[str, Any] | None:
-    """What the listener writes into its status: `gone` seconds without the host, `since` a wall-clock time. `ever`: it
-    had reached the host in this life; otherwise `since` is when it began to try, and nobody knows of the time before."""
+    """What the listener writes into its status: `gone` seconds without a connection, `since` a wall-clock time. `ever`: it
+    had one in this life; otherwise `since` is when it began to try, and nobody knows of the time before."""
     if gone < AFTER:
         return None
     said: dict[str, Any] = {"since": since, "ever": ever, "last_seq": seq}
@@ -58,21 +60,27 @@ def _when(at: float, now: float) -> str:
 
 
 def short(said: dict[str, Any], now: float) -> str:
-    """The one sentence that is the same everywhere."""
+    """The one sentence that begins it everywhere."""
     at = _when(said["since"], now)
-    return (f"paused here: this machine cannot reach the host since {at}" if said["ever"] else
-            f"paused here: this machine has not reached the host since its listener began at {at}")
+    return f"no connection to the session from here since {at}" if said["ever"] else \
+        f"no connection to the session from here yet, since this listener began at {at}"
 
 
 def lines(said: dict[str, Any], now: float) -> list[str]:
     """All of it: what is seen, what is held here, and what can be done."""
     found = [short(said, now),
-             f"this machine has the session up to event {said['last_seq']}; what is sent from here now does not reach the others",
-             "the host brings it back on its own machine with `collab resume ID`; nobody takes it over by itself"]
+             f"held here up to event {said['last_seq']}; what is sent from here may not reach the others until there is one",
+             "if its hub has stopped, the host brings it back with `collab resume ID` on its machine; nobody takes the session "
+             "over by itself"]
     if copy := said.get("copy"):
         found.append(f"a copy is kept here, as of {_when(copy['taken_at'], now)} (event {copy['seq']}); this machine does "
                      "not become the host by it")
     return found
 
 
-__all__ = ["AFTER", "lines", "noted", "seen", "short"]
+#: What a standby's address answers ANYBODY who asks. Without a time: since when, by this machine's clock, is a
+#: stranger's to know neither of the session nor of the machine.
+TO_ANYBODY = "no connection to the session from here now"
+
+
+__all__ = ["AFTER", "TO_ANYBODY", "lines", "noted", "seen", "short"]

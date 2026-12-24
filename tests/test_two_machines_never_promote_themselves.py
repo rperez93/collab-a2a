@@ -57,7 +57,8 @@ def voter(path, me, members, rule="", dies=lambda: None):
 
         def _goes_as_far(self, last_term, last_n):
             return rule == "blind" or super()._goes_as_far(last_term, last_n)
-    one = One(path, me, members)
+    # A FILE THAT IS THERE IS OPENED; one that is not is made once, by whoever set the machines up.
+    one = One(path, me) if Path(path).exists() else One.enrol(path, me, members)
     if rule == "forgets":
         one.db.executescript("DROP TRIGGER vote_is_given_once; UPDATE vote SET voted=''")
     return one
@@ -154,9 +155,9 @@ class Apart:
 
 
 class World:
-    def __init__(self, tmp_path, names="abc", kind=Here, rule="", seed=0):
+    def __init__(self, tmp_path, names="abc", kind=Here, rule="", seed=0, vote=""):
         self.rng, self.names = random.Random(seed), list(names)
-        self.nodes = {n: kind(tmp_path / f"{n}.db", n, self.names, rule) for n in self.names}
+        self.nodes = {n: kind(tmp_path / f"{n}.db", n, list(vote or names), rule) for n in self.names}
         self.group = dict.fromkeys(self.names, 0)
         self.late = []                          # messages that will arrive once more: (to, do, args)
         self.at, self.acked, self.effects, self.broken, self.count = {}, {}, {}, set(), 0
@@ -427,6 +428,62 @@ def test_the_machines_that_vote_change_by_one_and_one_change_at_a_time(tmp_path)
         assert not world.stand("c"), "it does not know that it is out, and nobody votes for it"
     finally:
         world.close()
+
+
+def test_a_machine_just_let_in_can_lead_though_a_voter_has_not_heard_of_it(tmp_path):
+    """a and b vote; a lets c in, settled by a and c; a is lost. b does not know c and refused it, c refused b, whose
+    record is behind: two of three were there, and nobody could ever be elected."""
+    world = World(tmp_path, "abc", vote="ab")
+    try:
+        assert world.stand("a") and world.write("a")
+        assert world.nodes["c"].ask("stand") == {"refused": "not_a_voter"}
+        world.group["b"] = 1
+        assert "said" in world.nodes["a"].ask("write", body={"members": ["a", "b", "c"]})
+        world.send("a")
+        assert world.state("a")["settled"] == 3, "by the two that have it, of three"
+        world.nodes["a"].kill()
+        world.group["b"] = 0
+        assert not world.stand("b"), "its record is behind"
+        assert world.stand("c") and world.write("c")
+        world.settle()
+        assert world.broken == set()
+    finally:
+        world.close()
+
+
+def test_one_process_has_a_voters_file(tmp_path):
+    """Two led one term, and each was told to carry out the same action."""
+    one = Apart(tmp_path / "a.db", "a", ["a"])
+    try:
+        assert one.ask("stand")["said"]["term"] == 1 and one.ask("look")["role"] == LEADS
+        with pytest.raises(Refused) as no:
+            Voter(tmp_path / "a.db", "a")
+        assert no.value.code == "held_elsewhere"
+        one.kill()                              # and a killed one leaves nothing behind that would keep it shut
+        Voter(tmp_path / "a.db", "a").close()
+    finally:
+        one.kill()
+
+
+def test_a_voter_whose_file_is_gone_does_not_vote_again(tmp_path):
+    path = tmp_path / "c.db"
+    one = Voter.enrol(path, "c", "abc")
+    assert one.asked(5, "a", 0, 0)["given"]
+    one.close()
+    with pytest.raises(Refused) as no:
+        Voter.enrol(path, "c", "abc")
+    assert no.value.code == "enrolled_already"
+    with pytest.raises(Refused) as no:
+        Voter(path, "b")
+    assert no.value.code == "not_this_machine"
+    for left in tmp_path.glob("c.db*"):
+        left.unlink()
+    for empty in (False, True):
+        if empty:
+            path.touch()
+        with pytest.raises(Refused) as no:
+            Voter(path, "c")
+        assert no.value.code == "no_record" and (path.exists() is empty), "and asking made none"
 
 
 # --- X0.7's three properties ----------------------------------------------------------------

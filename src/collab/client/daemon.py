@@ -1860,7 +1860,7 @@ class Daemon:
             "connected_since": self.connected_since,
             "failures": self.failures,
             "hint": self._hint(),
-            # PAUSED HERE: since when this machine cannot reach the host (`client/away.py`); None while it can.
+            # Since when there has been no connection to the session from here (`client/away.py`); None while there is.
             "away": self._away(),
             # Evidence for `collab wake status`: whether a wake is armed, what
             # it last did, and what it is waiting for. A feature that fires

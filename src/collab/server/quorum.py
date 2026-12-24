@@ -15,7 +15,13 @@ THE RULES ARE RAFT'S, written down and not invented here («do not invent a time
 * A voter takes an entry only after the one before it, by number and term, and gives up what differs from the leader's
   there. Never one that is settled.
 * THE VOTERS CHANGE by one machine at a time, and only once an entry of this term is settled: two changes under way
-  could have two majorities that share nobody.
+  could have two majorities that share nobody. A vote is NOT refused to one that is missing from the voter's own list:
+  the voter may not have heard of the change yet, and with the leader lost then, two of three were there and nobody
+  could be elected, for good. A machine that was taken out is kept out by its record, which lacks that very entry.
+* ONE PROCESS HAS A VOTER'S FILE, for as long as it runs (`held_elsewhere`). Two of them led one term together, the
+  term being in the file and who leads in memory, and an action was carried out by both.
+* A FILE THAT IS GONE IS NOT BEGUN ANEW (`no_record`): it held the votes given, and an empty one gives them again. Only
+  `Voter.enrol` makes one, for a machine that never voted.
 
 NO CLOCK IS READ. When to stand is the caller's: standing at a wrong moment costs a term and breaks nothing.
 
@@ -25,8 +31,15 @@ SHOWN TO BE THREE COMPUTERS: whoever enrols them says so.
 A REFUSED ENTRY IS NOT AN ENTRY THAT IS NOT THERE. One that reached a voter and no majority may be settled by the next
 leader. Its writer can only be told that it is not known (`NOT_KNOWN`).
 
-WHAT IS MISSING, and why this holds no session: the hub's writes do not pass through a record like this one. That is a
-change of its own, after a design that somebody else has read.
+WHAT IS MISSING, and why this holds no session:
+
+* The hub's writes do not pass through a record like this one. That is a change of its own, after a design that
+  somebody else has read.
+* STANDING ENDS A HEALTHY LEADER'S TERM. One that cannot win – a standby that is behind, a machine that was taken out –
+  still raises the term, and the leader gives way: whoever keeps standing pauses the session for good. Raft asks
+  first, without raising the term, whether it could win and whether the others hear a leader. TO BE BUILT before any
+  of this is switched on: a healthy host must never be paused by a standby.
+* An OLDER COPY of a voter's file, from a backup, is not told from the file itself, and forgets as an empty one does.
 """
 from __future__ import annotations
 
@@ -44,6 +57,8 @@ NOT_KNOWN = "not_known"
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS vote (
     one     INTEGER PRIMARY KEY CHECK (one = 1),
+    me      TEXT NOT NULL,
+    first   TEXT NOT NULL,
     term    INTEGER NOT NULL,
     voted   TEXT NOT NULL,
     settled INTEGER NOT NULL
@@ -84,18 +99,50 @@ def majority(members: Iterable[str]) -> int:
 
 
 class Voter:
-    """One machine's vote and record, in a file of its own. `members`: the machines that vote at the beginning; from the
-    first change on, the record says who they are."""
+    """One machine's vote and record, in a file of its own. The machines that vote at the beginning are in it from its
+    enrolment; from the first change on, the record says who they are."""
 
-    def __init__(self, path: Path | str, me: str, members: Iterable[str]) -> None:
-        self.me, self.first = me, tuple(sorted(set(members)))
+    @classmethod
+    def enrol(cls, path: Path | str, me: str, members: Iterable[str]) -> "Voter":
+        """The file of a machine that has never voted. One that has is refused: it is opened, or it is lost."""
+        db = sqlite3.connect(str(path), isolation_level=None, timeout=0)
+        try:
+            # ALL OR NOTHING: a machine that died here has no file that could be taken for one.
+            db.executescript("BEGIN IMMEDIATE;" + SCHEMA)
+            if db.execute("INSERT OR IGNORE INTO vote VALUES (1, ?, ?, 0, '', 0)",
+                          (me, json.dumps(sorted(set(members))))).rowcount != 1:
+                raise Refused("enrolled_already", f"{path} is a voter's file already")
+            db.execute("COMMIT")
+        except sqlite3.OperationalError as exc:
+            raise Refused("held_elsewhere", f"{path} is in use ({exc})") from None
+        finally:
+            db.close()                          # and what was not committed is not there
+        return cls(path, me)
+
+    def __init__(self, path: Path | str, me: str) -> None:
+        self.me = me
         self.role = FOLLOWS                     # in memory: whoever starts again leads nobody
         self.votes: set[str] = set()
         self.ran: set[str] = set()              # actions it was told to carry out; after a restart its term is over
         self.held: dict[str, int] = {}          # as a leader: how far each machine is known to have this record
-        self.db = sqlite3.connect(str(path), isolation_level=None)
-        self.db.executescript("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;" + SCHEMA)
-        self.db.execute("INSERT OR IGNORE INTO vote VALUES (1, 0, '', 0)")
+        lost = Refused("no_record", f"{path} holds no votes: this machine may have voted, and must not vote as if it had not")
+        if not Path(path).exists():             # opening it would make it
+            raise lost
+        self.db = sqlite3.connect(str(path), isolation_level=None, timeout=0)
+        try:
+            # HELD UNTIL THIS PROCESS ENDS, however it ends: the lock is the system's, and in this mode never let go.
+            self.db.executescript("PRAGMA locking_mode=EXCLUSIVE; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;"
+                                  " BEGIN EXCLUSIVE; COMMIT;")
+            row = self.db.execute("SELECT me, first FROM vote").fetchone()
+        except sqlite3.OperationalError as exc:
+            self.db.close()
+            if "no such table" in str(exc):
+                raise lost from None
+            raise Refused("held_elsewhere", f"another process has {path} ({exc})") from None
+        if row is None or row[0] != me:
+            self.db.close()
+            raise lost if row is None else Refused("not_this_machine", f"{path} is the file of {row[0]}, and this is {me}")
+        self.first = tuple(json.loads(row[1]))
 
     def close(self) -> None:
         self.db.close()
@@ -164,8 +211,7 @@ class Voter:
         with self._disk():
             self._heard(term)
             now, voted = self.db.execute("SELECT term, voted FROM vote").fetchone()
-            given = (term == now and voted in ("", candidate) and candidate in self.members()
-                     and self._goes_as_far(last_term, last_n))
+            given = term == now and voted in ("", candidate) and self._goes_as_far(last_term, last_n)
             if given:
                 self.db.execute("UPDATE vote SET voted=?", (candidate,))
         return {"term": self.term, "from": self.me, "given": given}
