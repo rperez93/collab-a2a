@@ -1,5 +1,8 @@
 # Bundle Update Log
 
+## 2026-12-24 (2.5.0, continued: a goal that no thread can take)
+* **Not yet in the bundle, later than the pin**: a goal for an agent that is there and cannot be addressed is let go by its daemon for whoever claims it, and whoever gave it is told (`docs/orchestration-protocol.md`, «A goal for an agent that cannot be addressed is offered»). The pin and verification stamps are unchanged.
+
 ## 2026-12-24 (2.5.0, continued: a restored host says what it alone holds)
 * **Not yet in the bundle, later than the pin**: a host started from a backup made before a handoff lists what it took and may alone hold when it hears of its successor (`server/held_here.py`, `docs/state-storage.md`), and `collab status` and the dashboard on that machine say so; whoever wrote is told nothing. No concept page describes it, and none is claimed as verified against it. The pin and verification stamps are unchanged.
 
