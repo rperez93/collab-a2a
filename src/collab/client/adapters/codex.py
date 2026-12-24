@@ -3,7 +3,8 @@
 THE ID IS THE PIN. There is no process to look at, so nothing here says that a thread has exited or was replaced: another
 thread is another id in the armed wake, and that comparison is `thread_binding.revalidate`'s, the same for every kind.
 
-NOT MEASURED: whether a queued line reaches the process that has the thread open (docs/orchestration-protocol.md).
+THAT A QUEUED LINE REACHES THE PROCESS THAT HAS THE THREAD OPEN was verified with codex-cli 0.151 (2026-09-01, the recipe in
+`wake.py`) and NOT MEASURED AGAIN with 0.179.0, the version of the table in docs/orchestration-protocol.md (2026-12-22).
 """
 from __future__ import annotations
 

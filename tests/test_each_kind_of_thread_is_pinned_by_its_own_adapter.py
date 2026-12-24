@@ -14,6 +14,7 @@ import pytest
 
 from collab.client import adapters, thread_binding
 from collab.client.adapters import agy, claude, codex, generic
+from collab.config import SessionProfile
 
 PANE = ["--target", "%7", "--expect-pid", "41", "--expect-command", "goose"]
 
@@ -107,7 +108,13 @@ def test_what_nobody_has_proved_says_so_and_falls_back_to_nothing(word, said):
         adapters.read(word, ["--target", "x"])
 
 
-def test_a_kind_on_record_that_is_not_known_here_has_no_adapter():
-    """A record of a later build's: `revalidate` answers «unsupported» of it, and asks no adapter."""
+def test_a_kind_on_record_that_is_not_known_here_has_no_adapter(tmp_path):
+    """A record of a later build's: `revalidate` answers «unsupported» of it, and asks no adapter. Not «stale_target», which
+    would say that the agent had gone."""
+    kept = SessionProfile(session_id="s_bind", url="http://127.0.0.1:1", name="ann", host_name="h", token="t",
+                          home=str(tmp_path / "ann"), participant_id="p_ann")
+    kept.save(make_current=False)
+    thread_binding._save(kept, {"handle": "th_later", "generation": 1, "target": {"adapter": "ghostty-tab", "tab": "7"}})
+    assert thread_binding.revalidate(kept, "th_later", 1)[0] == "unsupported"
     assert adapters.of({"adapter": "ghostty-tab"}) is None is adapters.of({})
     assert thread_binding.SUPPORTED == adapters.SUPPORTED == ("tmux-pane", "codex-thread") and thread_binding.Unsupported is adapters.Unsupported

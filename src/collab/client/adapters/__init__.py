@@ -7,7 +7,8 @@ can be reached in:
     pins(target)     that target with what proves later that it is still the same one
     exited(target)   why nothing can be bound to it, "" where there is somebody
     replaced(target) why it is not the one that was bound any more, "" where it is. Asked as the goal is given, never as it is queued
-    own_goal         does this CLI take a goal as an operation of its own? Else it is a line to read, and is labelled so
+    own_goal         does this CLI take a goal as an operation of its own? Else it is a line to read, and is labelled so.
+                     TRUE IS NOT ENOUGH for a second one: `native_goal` looks for the program `claude` as it types, by name
 
 THE CHOICE IS BY PLACE FIRST: a wake names a pane or a thread and says nothing of whose program it is. In a pane the program
 that it was armed on says which CLI it is (`of`), and that decides what is the CLI's own; how a pane is pinned is the same
@@ -24,7 +25,7 @@ class Unsupported(RuntimeError):
     """This agent's thread cannot be bound: said to the person as is."""
 
 
-from . import agy, claude, codex, generic  # noqa: E402 – they raise the above
+from . import agy, claude, codex, generic  # noqa: E402 – below the class: `read` here is what raises it
 
 #: By what follows `--to` in the wake command that `collab wake set` writes.
 _BY_WORD = {"tmux": generic.PANE, "codex": codex.THREAD}

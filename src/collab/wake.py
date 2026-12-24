@@ -277,7 +277,7 @@ RECIPES: tuple[Recipe, ...] = (
         "Delivers into the OPEN session: it wakes an idle one and lands as the"
         " next user turn on a busy one. Needs the thread id, which Codex puts"
         " in $CODEX_THREAD_ID for the commands it runs — so arm this from"
-        " inside the session you want woken. Verified against codex-cli 0.151.",
+        " inside the session you want woken. Verified against codex-cli 0.151; not measured again with 0.179.",
         "https://developers.openai.com/codex/", OPEN_SESSION,
         ("CODEX_THREAD_ID", "CODEX_SESSION_ID"),
         "run `collab wake set --agent codex` from inside the Codex session,"

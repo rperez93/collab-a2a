@@ -16,6 +16,7 @@ import pytest
 
 from collab import wake
 from collab.client import capabilities, thread_binding
+from collab.client.adapters import generic  # noqa: F401 – read by `scripts/collab-dev`, which picks tests by what they import: a pane is pinned there
 from collab.client.daemon_files import DaemonPaths
 from collab.config import SessionProfile
 
