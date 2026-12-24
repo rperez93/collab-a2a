@@ -385,6 +385,15 @@ def superseded(db: sqlite3.Connection, goal_id: str) -> dict[str, Any] | None:
             "evidence": json.loads(last["evidence"]) if last is not None else [], "at": last["at"] if last is not None else row["at"]}
 
 
+def take_back(db: sqlite3.Connection, row: sqlite3.Row, by: str, now_at: int, now: float) -> bool:
+    """Note that the change `by` somebody, to revision `now_at`, takes back the report this goal had. Had it one?"""
+    if row["state"] != "reported":
+        return False
+    db.execute("INSERT OR REPLACE INTO goal_superseded (goal_id, revision, reporter_id, by_id, now_at, at) VALUES (?,?,?,?,?,?)",
+               (row["goal_id"], int(row["revision"]), row["reported_by"], by, now_at, now))
+    return True
+
+
 def _carry(db: sqlite3.Connection, goal_id: str, was: int, now_at: int, now: float) -> None:
     """What stands against its holder goes along with a change from the holder's OWN SIDE: how often its work was sent back,
     and what it promised and has not shown. All of it is counted by revision, and a holder cleared it by changing a word."""
@@ -1132,9 +1141,7 @@ def apply(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float
         own = of_the_side(db, issuer_id, owner(db, goal_id, record))
         _commit(db, goal_id, current + 1, "active", new, author_id=_given_by(db, goal_id) if "chosen" in body else issuer_id,
                 op_id=op["op_id"], now=now, reported_by="")
-        if row["state"] == "reported":
-            db.execute("INSERT OR REPLACE INTO goal_superseded (goal_id, revision, reporter_id, by_id, now_at, at) VALUES (?,?,?,?,?,?)",
-                       (goal_id, current, row["reported_by"], issuer_id, current + 1, now))
+        take_back(db, row, issuer_id, current + 1, now)
         if stays and own:
             _carry(db, goal_id, current, current + 1, now)
         if _words(new) == _words(record):
