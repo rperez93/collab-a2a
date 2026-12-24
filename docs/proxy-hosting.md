@@ -220,7 +220,7 @@ So the rule is held by the database (see «Which host may write a session» in
   must list the tables from the database itself so a new one cannot arrive
   unfenced. Measured: 0.6 to 1.1 µs a row, against a commit of about 2 ms.
 - A hub reads that row when it starts, before it opens a port or a tunnel, whoever started it. If the session is already served elsewhere, it ends there and the machine becomes a member. A relinquished host whose successor has not been heard from does start, tunnel included: it takes no writes, answers reads, hands its grant to the one machine named in it, and ends once that machine serves.
-- Every client asks an address which session answers, and under which term, before a token leaves. It keeps the highest term a host has proved, with that host's signing key. It sends nothing to a host that names a lower term, or a higher one without a chain of signed grants from the host it knows. Term 1 is served without proof, as older hubs give none.
+- Every client asks an address which session answers, and under which term, before a token leaves. It keeps the highest term a host has proved, with that host's signing key. It sends nothing to a host that names a lower term, or a higher one without a chain of signed grants from the host it knows. Term 1 is served without proof, as older hubs give none. It sends nothing to an address that names no session, and it goes to an address of its own machine directly, whatever proxy the environment names.
 
 **How an action is stopped from running twice.** An action outside the hub –
 starting an agent, typing a goal or a wake line, carrying out an approved

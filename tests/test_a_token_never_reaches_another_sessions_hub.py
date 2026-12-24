@@ -269,8 +269,31 @@ def test_the_listener_reconnecting_to_the_old_port_refuses_before_its_bearer_goe
         asyncio.run(run(hub.url))
     assert OTHER not in str(caught.value)
     asyncio.run(run(ours.url))
-    asyncio.run(run(old_port(identity=None, health=None).url))     # an older hub: proceeds
+    asyncio.run(run(old_port(identity=None, health=MINE).url))     # one without `/identity`
+    with pytest.raises(RuntimeError, match="did not say which session"):
+        asyncio.run(run(old_port(identity=None, health=None).url))
     assert hub.leaked() == [] and ours.leaked() == []
+
+
+def test_one_that_names_no_session_is_sent_nothing_where_only_a_request_can_ask(tmp_path, old_port, monkeypatch):
+    """A 404 to both questions, or an answer without the field, was «an older hub» and was sent the token wherever the
+    connection itself could not be asked: by the dashboard's reads, and by every command behind a proxy of the
+    environment's. No hub that passes `/compatibility` is so old: 2.0.0 names its session in `/health`."""
+    for health in (None, MINE):
+        hub = old_port(identity=None, health=health, served=True)
+        profile = _profile(tmp_path, hub.url)
+        with H.HubClient(profile.url, profile.token, session=profile.session_id) as client:
+            client._client._transport._pool._network_backend, client._asks = client._asks.inner, None
+            if health:
+                client.snapshot()
+                light_http.get_json(profile, "/ext/collab/v1/intakes", maximum=64 * 1024)
+                assert len(hub.leaked()) == 2           # the right one is served
+                continue
+            with pytest.raises(H.SessionUnproven):
+                client.snapshot()
+        with pytest.raises(light_http.LightError, match="did not say which session"):
+            light_http.get_json(profile, "/ext/collab/v1/intakes", maximum=64 * 1024)
+        assert hub.leaked() == [], hub.leaked()
 
 
 # --- the passkey approval transport (review R6-4) ---------------------------------------------
@@ -420,7 +443,7 @@ def test_a_host_silent_on_both_questions_is_no_answer_too(tmp_path):
     assert hub.leaked() == [], hub.leaked()
 
 
-def test_only_a_404_or_an_object_without_the_field_shows_an_older_hub():
+def test_only_a_404_or_an_object_without_the_field_says_that_no_session_is_named():
     from collab.compatibility import named_session
     assert named_session(200, {"session_id": MINE}) == MINE
     assert named_session(404, None) == "" == named_session(200, {"status": "ok"})

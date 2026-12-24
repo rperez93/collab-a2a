@@ -230,8 +230,6 @@ class HubClient:
     _verified_url: str | None = None
     _verified_at = 0.0
     _term_offered: int | None = None
-    #: Whether the host named the session when it was last asked.
-    _host_named = False
     #: What asks on each connection as it is opened (`asks_first`); None where nothing can.
     _asks = None
 
@@ -336,13 +334,11 @@ class HubClient:
         does not say; returns when it is, and then the refusal is real. The
         old proof is dropped first and only a new one replaces it.
 
-        THE WHOLE CHECK AGAIN, `/compatibility` with it, and a host that named
-        the session before must name it now. A program that says 404 to
-        everything says it to the session's two routes as well, which alone
-        reads as «an older hub that names no session» and lets it through."""
+        THE WHOLE CHECK AGAIN, `/compatibility` with it: a program that says 404
+        to everything says it to that and to the session's two routes as well."""
         if not self.session:
             return
-        named, self._verified_url = self._host_named, None
+        self._verified_url = None
         refused = SessionUnproven("the host refused this request and then did not say which session "
                                   "it answers for")
         try:
@@ -351,9 +347,6 @@ class HubClient:
             raise (refused if isinstance(exc, SessionUnproven) else exc) from None
         except HubError:                    # not a Collab hub at all, or no answer
             raise refused from None
-        if named and not self._host_named:
-            self._verified_url = None
-            raise refused
 
     def _check_session(self) -> None:
         """Does the host answer for `self.session`? Asked WITHOUT credentials,
@@ -361,17 +354,16 @@ class HubClient:
         the same three bounds as every read here (bytes, 15 s for the whole
         answer, 5 s between bytes).
 
-        The cases are `host_session`'s. A hub shown to name no session goes on
-        as before this check existed – an older hub must keep working. A
-        mismatch is never inferred from a missing answer, and since R6-6
-        neither is a match: no answer raises `SessionUnproven`.
+        The cases are `host_session`'s. A mismatch is never inferred from a
+        missing answer, and since R6-6 neither is a match: no answer, or none
+        that names a session, raises `SessionUnproven`.
         """
         from . import host_term
         proof = self._ask_host(host_term.known(self.state_dir))
         if proof.fault:
             raise (WrongSession() if proof.fault == "wrong" else
                    StaleHost(self.state_dir) if proof.fault == "stale" else SessionUnproven(proof.why))
-        self._term_offered, self._host_named = proof.proved, bool(proof.named)
+        self._term_offered = proof.proved
 
     def _accepted(self) -> None:
         """An authenticated answer came back good: the term it proved is remembered now."""
@@ -381,8 +373,9 @@ class HubClient:
             self._term_offered = None
 
     def host_session(self, known: Callable[[str], int] | None = None) -> str:
-        """The session this host says it answers for; `""` from an older hub
-        shown to name none. Raises `SessionUnproven` when it did not answer.
+        """The session this host says it answers for; `""` from one that says
+        it names none, to which no caller sends a token. Raises
+        `SessionUnproven` when it did not answer.
 
         `/identity` first (hubs since M5.5). Where that is a 404 (an older
         hub), a 429 (its bound of 60 a minute per address) or no answer,

@@ -158,7 +158,7 @@ def test_a_hub_that_names_no_term_goes_on_as_before_until_the_session_has_moved(
     named, other = {"session_id": MINE}, {"session_id": OTHER, "term": 9}
     for known in (0, 1):                                                             # an older build
         assert fault(known, (200, named)) == "" == fault(known, (404, None), (200, named))
-        assert fault(known, (404, None), (404, None)) == ""
+        assert fault(known, (404, None), (404, None)) == "unproven" == fault(known, (200, {}), (200, {}))   # no hub of 2.x
     # Handed over once, the session is held by a host that speaks terms (R7C-3): neither an
     # old build nor one that names no session at all is it.
     assert fault(3, (200, named)) == "stale" == fault(3, (404, None), (200, named))
