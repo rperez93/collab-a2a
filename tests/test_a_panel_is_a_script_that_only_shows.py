@@ -93,8 +93,7 @@ def test_a_link_that_leads_out_of_the_folder_is_not_followed(folder, tmp_path):
     assert "leads out of" in drawn("burn")[1]
 
 
-@pytest.mark.parametrize("name, first", [("burn.py", ""), pytest.param("burn", f"#!{sys.executable}\n", marks=pytest.mark.skipif(
-    sys.version_info < (3, 11), reason="PYTHONSAFEPATH came with 3.11"))])
+@pytest.mark.parametrize("name, first", [("burn.py", ""), ("burn", f"#!{sys.executable}\n"), ("burn", f"#!/usr/bin/env -S {sys.executable} -u\n")])
 def test_a_file_beside_a_script_is_not_what_it_imports(folder, tmp_path, name, first):
     """`json.py` ran for every panel that imports json: placed by nobody, and here writable by all."""
     ran = tmp_path / "ran"
@@ -102,6 +101,41 @@ def test_a_file_beside_a_script_is_not_what_it_imports(folder, tmp_path, name, f
     write(folder, "collab.py", f"open({str(ran)!r}, 'w')\n", 0o666)
     write(folder, name, first + "import json, sys\nfrom collab.panels import size\nprint(json.dumps(sys.argv[1:]), __name__, size()[0])\n")
     assert drawn("burn") [0] == ["[] __main__ 40"] and not ran.exists()
+
+
+@pytest.mark.parametrize("path", ["{absent}:", ":{absent}", ".:{absent}", "{here}"])
+@pytest.mark.parametrize("name, first", [("burn.py", ""), ("burn", f"#!{sys.executable}\n"), ("burn.sh", f"#!/bin/sh\nexec {sys.executable} -c 'print(1)'\n")])
+def test_no_entry_of_pythonpath_is_the_panels_folder(folder, tmp_path, monkeypatch, path, name, first):
+    """`export PYTHONPATH=$PYTHONPATH:/x` leaves an empty entry, which is the folder one stands in: a `sitecustomize.py` there ran
+    with every Python, before anything of ours."""
+    ran = tmp_path / "ran"
+    write(folder, "sitecustomize.py", f"open({str(ran)!r}, 'w')\n")
+    write(folder, name, first if name.endswith(".sh") else first + "print(1)\n")
+    kept = str(Path(P.__file__).parents[2])
+    monkeypatch.setenv("PYTHONPATH", path.format(absent="/nonexistent", here=folder) + ":" + kept)
+    assert drawn("burn")[0] == ["1"] and not ran.exists()
+    assert P.environment(PROFILE, "burn", 1, 1)["PYTHONPATH"].split(":")[-1] == kept
+    monkeypatch.setenv("PYTHONPATH", ":")
+    assert "PYTHONPATH" not in P.environment(PROFILE, "burn", 1, 1)
+
+
+@pytest.mark.parametrize("name, first", [("burn.sh", "#!/bin/sh\nexec {python} {tool}\n"),
+                                         ("burn.py", "import subprocess\nsubprocess.run(['{python}', '{tool}'], check=True)\n")])
+def test_a_program_that_a_panel_starts_finds_what_lies_beside_it(folder, tmp_path, name, first):
+    """As it does by hand. What keeps the panels' folder out of a panel's imports went on to every Python that it started."""
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    write(tools, "helpers.py", "said = 'found'\n")
+    write(folder, name, first.format(python=sys.executable, tool=write(tools, "report.py", "import helpers\nprint(helpers.said)\n")))
+    assert drawn("burn")[:2] == (["found"], "")
+
+
+@pytest.mark.parametrize("first, python", [
+    ("/usr/bin/python3", ["/usr/bin/python3"]), ("/usr/bin/env python3.12", ["/usr/bin/env", "python3.12"]),
+    ("/usr/bin/env -S python3 -u", ["/usr/bin/env", "python3", "-u"]), ("/usr/bin/env", None), ("/bin/sh", None), ("", None),
+    ("/usr/bin/env node", None), ("/opt/python/bin/ruby", None)])
+def test_which_first_lines_name_a_python(first, python):
+    assert P._python(first) == python
 
 
 def test_a_folder_that_hangs_on_where_one_stands_is_refused(monkeypatch):
@@ -208,6 +242,42 @@ def test_what_a_child_with_a_session_of_its_own_holds_is_counted_too():
         os.kill(started, 9)
         script.wait(5)
         script.stdout.close()
+
+
+@pytest.mark.skipif(not hasattr(os, "pidfd_open") or not Path("/proc/self/stat").exists(), reason="needs a handle on a process")
+def test_a_child_that_left_and_is_what_grew_is_ended_with_the_run(folder, tmp_path, monkeypatch):
+    """The heading said «cut at 512 MiB of memory», and what held it lived on; every run started one more."""
+    monkeypatch.setattr(P, "MAX_MEMORY", 100 * 1024 ** 2)
+    pid = tmp_path / "pid"
+    grows = f"import os\nopen({str(pid)!r}, 'w').write(str(os.getpid()))\n" + GROWS
+    write(folder, "burn.py", f"import subprocess, sys, time\nsubprocess.Popen([sys.executable, '-c', {grows!r}], start_new_session=True)\ntime.sleep(60)\n")
+    lines, why, _ = drawn("burn")
+    assert lines is None and why == "cut at 100 MiB of memory"
+    _until(lambda: _ended(int(pid.read_text())), 2)
+
+
+def _ended(pid):
+    try:
+        return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] in "ZX"
+    except (FileNotFoundError, ProcessLookupError):
+        return True
+
+
+@pytest.mark.skipif(not hasattr(os, "pidfd_open") or not Path("/proc/self/stat").exists(), reason="needs a handle on a process")
+def test_a_number_that_came_round_again_is_nobody_we_end():
+    stranger = subprocess.Popen(["sleep", "30"], start_new_session=True)
+    try:
+        memory = P.Memory(os.getpid())
+        memory._known[stranger.pid] = "1"                   # what had the number before was started at another time
+        memory.end_those_that_left()
+        time.sleep(0.1)
+        assert stranger.poll() is None
+        memory._known[stranger.pid] = memory._proc.process(stranger.pid).started
+        memory.end_those_that_left()                        # the control
+        assert stranger.wait(5) == -9
+    finally:
+        stranger.kill()
+        stranger.wait()
 
 
 def test_where_there_is_no_proc_the_group_is_asked_of_ps(folder, monkeypatch):
@@ -384,6 +454,46 @@ def test_a_closed_terminal_ends_the_run_in_hand_too(folder, tmp_path, how):
     finally:
         viewer.kill()
         viewer.wait()
+
+
+def _killed_viewer(pid):
+    """A dashboard that is ended by KILL while `my:burn` runs, once that has written its number."""
+    viewer = subprocess.Popen([sys.executable, "-c", "import time\nfrom types import SimpleNamespace\nfrom collab.client import script_panels as P\n"
+                               "r = P.Runner(SimpleNamespace(session_id='s_x', home='/nowhere'), lambda: b'{}')\n"
+                               "r.show({'my:burn': (20, 3)})\ntime.sleep(60)\n"])
+    try:
+        _until(lambda: pid.exists() and pid.read_text())
+    finally:
+        viewer.kill()
+        viewer.wait()
+    return int(pid.read_text())
+
+
+@pytest.mark.skipif(not P._leaves(), reason="needs a setpriv that has --pdeathsig")
+def test_a_script_that_waits_ends_with_a_dashboard_that_was_killed(folder, tmp_path):
+    """KILL runs nothing of ours, and one that waits never uses up its seconds of a core: it stayed for good, and one that grew
+    had the machine's memory to itself."""
+    pid = tmp_path / "pid"
+    write(folder, "burn.py", f"import os, time\nopen({str(pid)!r}, 'w').write(str(os.getpid()))\ntime.sleep(60)\n")
+    number = _killed_viewer(pid)
+    try:
+        _until(lambda: _ended(number), 2)
+    finally:
+        if not _ended(number):
+            os.kill(number, 9)
+
+
+def test_a_setpriv_that_cannot_is_not_used(folder, tmp_path, monkeypatch):
+    """Not every one knows the option: with it in the way no panel would have run."""
+    write(tmp_path, "setpriv", "#!/bin/sh\nexit 1\n")
+    monkeypatch.setenv("PATH", f"{tmp_path}:{os.environ['PATH']}")
+    P._leaves.cache_clear()
+    try:
+        assert P._leaves() == ""
+        write(folder, "burn.sh", "#!/bin/sh\necho here\n")
+        assert drawn("burn")[0] == ["here"]
+    finally:
+        P._leaves.cache_clear()
 
 
 def test_the_system_ends_one_that_spins_with_nobody_left_to_end_it(folder, monkeypatch):
