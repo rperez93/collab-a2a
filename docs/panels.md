@@ -73,6 +73,7 @@ Or JSON, which is what `collab.panels` prints:
 | What | Limit |
 |---|---|
 | One run | 5 seconds, 64 KiB of output and errors together |
+| Memory | 512 MiB, what it and its children really hold together |
 | What it is given | 256 KiB; the oldest messages are left out first |
 | How often | every 30 seconds unless it asks otherwise, and never sooner than ten times what the last run took |
 | At once | one script runs at a time; at most 6 panels of your own on screen |
@@ -80,8 +81,8 @@ Or JSON, which is what `collab.panels` prints:
 
 These figures were chosen, and are held by tests against scripts that flood, hang, spin and never read. The screen waits
 for none of them. A run that fails, or is cut, says so in the panel's heading and leaves the last
-good output under it. Closing the dashboard ends the run in hand. Two things are **not** bounded: the memory a
-script takes, and a child of its own that begins a session of its own (`setsid`), which is not ended with it.
+good output under it. Closing the dashboard ends the run in hand. **Not** bounded: a child that begins a session of its own (`setsid`), which is not ended with it. Memory is looked at
+some twenty times a second, so a script that takes gigabytes at once is past its limit for that moment.
 
 ## Changing the layout from outside
 

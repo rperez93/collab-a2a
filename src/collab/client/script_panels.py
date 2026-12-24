@@ -18,13 +18,15 @@ THE BOUNDS (`Runner`, `run`), and what each is for:
     SECONDS     a script that hangs
     MAX_OUTPUT  one that floods, both pipes together; the group is ended by KILL at once
     MAX_INPUT   one that never reads: written beside the reading, under the same seconds
+    MAX_MEMORY  one that grows, itself or in what it starts: what they really hold, looked at while it runs (`Memory`)
     REST        one that spins: never sooner again than ten times what the last run took
     ONE AT A TIME, on a thread that lives while a panel is on screen; the screen waits for none
 
 THE FIGURES ARE PROPOSED (2026-12-24): chosen by reading, and not yet set against a measurement of real panels.
 
 A RUN THAT FAILED says so in the panel's heading and leaves the last good output under it. NOT COVERED: a child that
-begins a session of its own is not in the group, and is not ended; and memory has no limit of its own.
+begins a session of its own is not in the group, and is not ended; and one that grows by gigabytes a second is past
+MAX_MEMORY by what it took between two looks.
 """
 from __future__ import annotations
 
@@ -50,6 +52,13 @@ NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}")
 SECONDS = 5.0
 MAX_OUTPUT = 64 * 1024
 MAX_INPUT = 256 * 1024
+#: What a script and its children may hold in memory together. MEASURED FOR WHAT IS ORDINARY by the address space they need
+#: (2026-12-24): python and git 64 MiB, python with eight threads 128. NOT `RLIMIT_AS`: one `fetch` in node wants 16 GiB of
+#: ADDRESSES, of which it touches little, so a limit that lets it run stops nothing, and one that stops something has node die
+#: by a signal, with a dump of its memory, at every run.
+MAX_MEMORY = 512 * 1024 * 1024
+#: Between two looks at it. Without /proc each look is a program (`ps`), so there are fewer.
+MEMORY_EVERY, MEMORY_EVERY_PS = 0.05, 0.5
 #: How long the pipes of a script that has ended may stay open: a child of its own that left the group holds them.
 DRAIN = 0.5
 EVERY, EVERY_MIN, EVERY_MAX = 30.0, 5.0, 3600.0
@@ -161,6 +170,48 @@ def _end(proc: subprocess.Popen) -> None:
     proc.wait()
 
 
+class Memory:
+    """What a script and everything it started hold, in bytes, as it runs.
+
+    BY DESCENT, AND REMEMBERED: a child whose parent has ended belongs to nobody's descent any more, and goes on growing.
+    One that is seen once is asked for by its number and its start time from then on. Without /proc by the group, in one
+    listing of all processes."""
+
+    def __init__(self, pid: int) -> None:
+        from ..resources import Sampler
+        self.pid, self._known = pid, {pid: ""}
+        self._proc = Sampler(max_processes=64) if Path("/proc/self/stat").exists() else None
+        self.every = MEMORY_EVERY if self._proc is not None else MEMORY_EVERY_PS
+
+    def held(self) -> int:
+        if self._proc is None:
+            return self._by_group()
+        look, total = self._proc, 0
+        look.reads_left, look.bytes_left, look.deadline = 1024, 2_000_000, None
+        waiting, seen = list(self._known), set()
+        while waiting and len(seen) < 64:
+            pid = waiting.pop()
+            if pid in seen:
+                continue
+            seen.add(pid)
+            found = look.process(pid)
+            if found is None or self._known.get(pid) not in ("", None, found.started):
+                self._known.pop(pid, None)                  # ended, and the number may be somebody else's
+                continue
+            self._known[pid] = found.started
+            total += found.rss_bytes
+            waiting += look.children(pid)[0]
+        return total
+
+    def _by_group(self) -> int:
+        try:
+            rows = subprocess.run(["ps", "-axo", "pgid=,rss="], capture_output=True, text=True, timeout=1.0, stdin=subprocess.DEVNULL).stdout
+        except (OSError, subprocess.SubprocessError):
+            return 0                                        # not known is not over: the seconds still hold
+        return sum(int(parts[1]) * 1024 for row in rows.splitlines()
+                   if len(parts := row.split()) == 2 and parts[0] == str(self.pid) and parts[1].isdigit())
+
+
 def execute(argv: list[str], data: bytes, *, env: Mapping[str, str], cwd: Path, seconds: float = SECONDS,
             cancel: threading.Event | None = None) -> Ran:
     """Run it, bounded. Never raises for what the script does."""
@@ -173,6 +224,8 @@ def execute(argv: list[str], data: bytes, *, env: Mapping[str, str], cwd: Path, 
         return Ran(why=f"it did not start ({exc.strerror or type(exc).__name__})")
     out, err, total, sent, why = bytearray(), bytearray(), 0, 0, ""
     until, ended = began + seconds, None
+    memory = Memory(proc.pid)
+    look_at = began + memory.every
     try:
         with selectors.DefaultSelector() as pipes:
             for pipe, keep in ((proc.stdout, out), (proc.stderr, err)):
@@ -188,6 +241,10 @@ def execute(argv: list[str], data: bytes, *, env: Mapping[str, str], cwd: Path, 
                     why = f"cut at {seconds:g} s"
                 elif total > MAX_OUTPUT:
                     why = f"cut at {MAX_OUTPUT // 1024} KiB of output"
+                elif ended is None and now >= look_at:
+                    if memory.held() > MAX_MEMORY:
+                        why = f"cut at {MAX_MEMORY // 1024 ** 2} MiB of memory"
+                    look_at = time.monotonic() + memory.every
                 if why:
                     break
                 if ended is None and proc.poll() is not None:
@@ -513,5 +570,5 @@ class Runner:
                 self.revision += 1
 
 
-__all__ = ["Drawing", "MAX_INPUT", "MAX_PLACED", "PREFIX", "PanelError", "Runner", "draw", "execute", "find", "folder", "is_script",
+__all__ = ["Drawing", "MAX_INPUT", "Memory", "MAX_PLACED", "PREFIX", "PanelError", "Runner", "draw", "execute", "find", "folder", "is_script",
            "names", "owned", "read"]
