@@ -328,8 +328,6 @@ the destination «TYPED INTO ITS PANE on this machine». This is yours alone:
   into an empty prompt, is for what Collab types by itself. Here your words go off with a
   draft that stands in the prompt, and if a question is open your Enter may answer it. Look
   first (`c` goes to the pane) if you do not know.
-<!-- NOT YET SHOWN BY EXECUTION: the rules below, and that none of them fires on a busy agent. To be shown in a private
-     tmux, with Claude Code against a stub of its API (claude-front.py); this line goes when that has been done. -->
 - *One thing is refused: that your words would reach something other than that agent.* It is
   told from processes and from the terminal, not from the screen. Your words stay in the
   composer when:
@@ -340,14 +338,16 @@ the destination «TYPED INTO ITS PANE on this machine». This is yours alone:
   - an agent is there that nothing ties to this one: it is not the process on record, it does
     not work in its folder and does not carry its `COLLAB_HOME`. One that you started again in
     the same pane and folder is typed into, and the line says that it is another process;
-  - the window has `synchronize-panes` on, which is meant to copy keys to all its panes;
+  - the window has `synchronize-panes` on, which copies keys to all its panes;
   - another program has the terminal, such as an editor opened from the agent's prompt, or the
     terminal is not in the mode in which an agent takes keys (`codex exec …`). This can be
     wrong, so here Ctrl-G types that draft all the same, once. The line then names the program
     that was in front.
-- *An agent that is busy, asks something or has a draft is meant to be typed into.* That these rules
-  leave it alone is **not yet shown by execution** with any agent. For codex and the
-  Antigravity CLI it is not measured at all.
+- *An agent that is busy, asks something or has a draft is typed into.* Shown once for each on
+  Linux with Claude Code 2.1.358, against a stand-in for its API: idle, in a turn, running a
+  tool, with a question open and with a draft, no rule stood in the way; with an editor opened
+  from its prompt, and for `claude -p`, one did. **For codex and the Antigravity CLI it is not
+  measured**, and neither is it on macOS.
 - *The look comes directly before the first key.* Between the two somebody can still end the
   agent or open an editor, and nothing outside the terminal can close that gap.
 - *Without `/proc`, as on macOS*, an editor is known by its name only, from a list that is not
