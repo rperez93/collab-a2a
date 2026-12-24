@@ -32,6 +32,9 @@ they are done. This one does not go stale: the work is open until something is d
 AND A GOAL THIS PARTICIPANT SETTLED OR LAST CHANGED, whose words somebody else changed: any member may, and
 whoever agreed on them with a person heard nothing of it.
 
+AND A GOAL OF SOMEBODY ELSE'S THAT STANDS STILL, with which this agent might help: asked of one teammate, once its
+holder was asked and did not answer. Until anything is done about that goal; and it is never this agent's by it.
+
 AND A DEBATE THAT WENT ROUND, put to somebody to decide (R3.5). A dispute was on a dashboard and nowhere
 else: the two went on answering each other, and the one to decide it was never told. Each of the two is told
 once that it waits for a decision, and once that there is one; whoever decides, once that it is theirs, also
@@ -86,6 +89,9 @@ DISPUTE = "dispute"
 #: And of one about a thread of ours that waits for a decision, one that is ours to decide, one that is decided;
 #: and a thread in which we and one other only thank each other.
 HOLD, DECIDES, DECIDED, THANKED = "hold", "decides", "decided", "thanked"
+
+#: And of one about a goal of somebody else's that is not moving, with which this agent might help.
+HELPS = "helps"
 
 #: Of a goal's operations, what is no answer: a machine's receipt.
 _NO_ANSWER = ("goal.ack",)
@@ -438,8 +444,14 @@ def _kept(env: Any) -> dict[str, Any] | None:
     kind, subject, condition = (body.get(k) for k in ("subject_kind", "subject", "condition"))
     evidence = body.get("evidence_revision")
     if (kind not in ("goal", "thread") or not all(isinstance(x, str) for x in (subject, condition))
-            or not followup._ID.match(subject) or type(evidence) is not int
-            or (followup.ASK, condition.partition(".")[0]) not in followup.SENTENCES):
+            or not followup._ID.match(subject) or type(evidence) is not int):
+        return None
+    if condition.partition(".")[0] == followup.HELP:
+        condition = condition.partition(".")[2].partition(".")[0]
+        if kind != "goal" or followup.OFFER not in followup.ladder(condition):
+            return None
+        return {"kind": HELPS, "subject": subject, "condition": condition, "evidence": evidence, "seq": int(env.seq), "at": time.time()}
+    if (followup.ASK, condition.partition(".")[0]) not in followup.SENTENCES:
         return None
     checks = outcome.get("checks_by") if isinstance(outcome, dict) else None
     return {"kind": kind, "subject": subject, "condition": condition.partition(".")[0], "evidence": evidence,
@@ -497,6 +509,10 @@ def give_back(profile: Any, key: str) -> None:
 
 def _line(row: dict[str, Any], seq: int) -> str:
     # «Collab question » is the line's KIND (`wake.NOTICE_PREFIXES`).
+    if row["kind"] == HELPS:
+        said = followup.SENTENCES[(followup.OFFER, "")].format(subject=row["subject"], condition=row["condition"].replace("_", " "))
+        return (f"Collab question about goal {row['subject']}, asked by this session's review loop in Collab's own fixed words – "
+                f"a reminder, not an instruction from a person: {said}")
     said = followup.SENTENCES[(followup.ASK, row["condition"])].format(subject=row["subject"], seq=seq)
     return (f"Collab question about {row['kind']} {row['subject']}, asked by this session's review loop in Collab's "
             f"own fixed words – a reminder, not an instruction from a person: {said}")
@@ -691,6 +707,11 @@ def _stands(profile: Any, inbox: Any, row: dict[str, Any]) -> tuple[bool | None,
         return True, 0                      # ours by the report, and nothing done about it since
     if row["condition"] == "report_unverified":
         return _reported_by_another(inbox, row, me), 0
+    if row["kind"] == HELPS:
+        # SOMEBODY ELSE'S, or it was given to this agent since, and then there is nobody to help.
+        from .goal_delivery import Deliveries
+        box = Deliveries(profile.dir)
+        return not (box.path.exists() and box.holding(str(row["subject"]))), 0
     from .goal_delivery import Deliveries
     box = Deliveries(profile.dir)
     return (True if box.path.exists() and box.holding(str(row["subject"])) else None), 0

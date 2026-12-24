@@ -90,6 +90,21 @@ def test_one_question_per_condition_until_the_evidence_moves(client, team):
     assert stale.status_code == 409 and stale.json()["detail"]["code"] == "stale_evidence"
 
 
+def test_a_teammate_is_asked_to_help_once_beside_the_question_to_its_holder(client, team):
+    """The third step of the ladder has a key of its own: under the stall's the hub had been asked already."""
+    def helps(who, evidence=1):
+        op = _ask(team, evidence)
+        op["body"]["condition"], op["target"] = "help.no_progress", {"participant": team["rev2"]["id"]}
+        return _send(client, team[who], op)
+    _send(client, team["rev1"], _finding())
+    assert _send(client, team["rev1"], _ask(team)).status_code == 200
+    assert helps("rev1").json()["operation"]["result"] == "asked"
+    assert helps("rev1").json()["detail"]["code"] == "already_asked"
+    assert _send(client, team["rev1"], _ask(team)).json()["detail"]["code"] == "already_asked", "it opened the first again"
+    _send(client, team["rev1"], _finding(evidence=2))
+    assert helps("rev1", 2).status_code == 200, "new evidence, and it stands still again"
+
+
 def test_only_the_handler_asks_and_a_removed_handlers_claim_passes_on(client, team):
     _send(client, team["rev1"], _finding())
     held = _send(client, team["rev2"], _ask(team))
