@@ -303,6 +303,31 @@ def test_the_host_of_one_session_is_shown_the_newer_one_that_enter_would_bring_b
     assert local.session_id in _drawn(hosting) and "none – this session stays on this machine" in _drawn(hosting)
 
 
+@pytest.mark.parametrize("theirs_too", [False, True])
+def test_the_plan_is_of_the_folder_that_collab_host_will_use(hosting, monkeypatch, tmp_path, theirs_too):
+    """Another agent has this checkout's folder, with a session in it that was kept local. The plan showed that one, and
+    `collab host` went to a folder of its own after Enter and started a new one, public by default."""
+    import os
+    from collab import cli, config, lockfile
+    from collab.server.session import create_session, update_fields
+    monkeypatch.delenv("COLLAB_HOME")
+    monkeypatch.setenv("COLLAB_STATE_DIR", str(tmp_path / "state"))
+    monkeypatch.setattr(cli, "_which_agent_to_join", lambda args: None)
+    held = SimpleNamespace(held=True, owned_by=lambda chain: False, claimed_by=lambda chain: None, name="bob", describe=lambda: "bob, somewhere")
+    monkeypatch.setattr(lockfile, "read", lambda home: held if home == config.base_home() else None)
+    mine, sessions = config.agent_home(config.resolve_name(None)), []
+    for home in (config.base_home(), mine)[:1 + theirs_too]:
+        with pytest.MonkeyPatch.context() as there:
+            there.setenv("COLLAB_HOME", str(home))
+            sessions.append(create_session("me", 9000))
+    update_fields(sessions[0].dir, no_tunnel=True)
+    used = []
+    monkeypatch.setattr(cli, "cmd_host", lambda args: hosting.hosted.append(args) or used.append(os.environ.get("COLLAB_HOME")) or 0)
+    assert hosting.press("") == ("", None) and used == [str(mine)]
+    assert sessions[0].session_id not in _drawn(hosting) and "makes the session reachable" in _drawn(hosting)
+    assert (sessions[1].session_id if theirs_too else "no session yet") in _drawn(hosting)
+
+
 @pytest.mark.parametrize("ngrok, keys, says", [(True, [""], ""), (True, ["t", ""], "--tunnel"), (True, ["t", "t", ""], "--no-tunnel"),
                                                (False, [""], ""), (False, ["t", ""], "--no-tunnel")])
 def test_a_record_that_does_not_say_is_shown_as_one_and_answered_by_the_key_alone(hosting, ngrok, keys, says):
