@@ -371,9 +371,7 @@ class Conversation:
             # OFF THE LOOP: a round reads a page of whole messages, whatever they weigh. And
             # NOT WAITED FOR: a look that waited let the turn that runs get ahead of it, and
             # what the main agent had queued then went out by another way.
-            self._counting = asyncio.create_task(asyncio.to_thread(self._recognise, store, state))
-            if daemon_answers() == "on" and (self._answering is None or self._answering.done()):
-                self._answering = asyncio.create_task(self._send_answers(self._counting, store, generation))
+            self._begin_look(store, state)
         if self.task is not None:
             if not self.task.done():
                 if self.delivery is not None and self.delivery.done():
@@ -422,6 +420,12 @@ class Conversation:
             self.task = asyncio.create_task(self._coalesced_turn(generation))
         else:
             self.task = asyncio.create_task(self.turn())
+
+    def _begin_look(self, store, state) -> asyncio.Task:
+        self._counting = asyncio.create_task(asyncio.to_thread(self._recognise, store, state))
+        if daemon_answers() == "on" and (self._answering is None or self._answering.done()):
+            self._answering = asyncio.create_task(self._send_answers(self._counting, store, state["generation"]))
+        return self._counting
 
     def _recognise(self, store, state) -> None:
         """Count the messages a daemon can answer with no model, and with `on` answer them (R3.9).
@@ -523,8 +527,15 @@ class Conversation:
         None WHERE THE CURSOR MOVED MEANWHILE: the agent has read on while the worker had let go. What
         lies behind the cursor is no longer in `answered_here`, so the page could hold a message that
         was answered; and `commit_turn` would refuse the turn, once its model had been paid."""
-        if self._counting is not None and not self._counting.done() and daemon_answers() == "on":
-            await asyncio.shield(self._counting)            # it never raises
+        if daemon_answers() == "on":
+            if self._counting is not None and not self._counting.done():
+                await asyncio.shield(self._counting)        # it never raises
+            # AND ONE LOOK OF ITS OWN at what came since. Without it a burst was two turns: the page ended at the last
+            # look, and what had come in the wait for the burst was left for another model call. What comes after this
+            # look waits, as it must.
+            now = store.snapshot()
+            if now.get("answering") and (now.get("recognised_to") or 0) < self.daemon.inbox.last_seq():
+                await asyncio.shield(self._begin_look(store, now))
         events = self.daemon.inbox.after(before["cursor"], limit=setting("worker_page_size"))
         state = store.snapshot()
         if any(state.get(key, 0) != before.get(key, 0) for key in ("cursor", "generation", "turn")):

@@ -177,16 +177,32 @@ def _given(ready):
 
 @pytest.mark.asyncio
 async def test_a_message_that_came_after_the_look_waits_for_the_next_and_has_one_answer(ready):
-    """The trap: it came between the look and the page of the turn that the look began."""
+    """The trap: it came between the look and the page of the turn. The turn looks once itself; this comes after that."""
     _say(ready.service, 1, JUDGMENT)
-    _look(ready.service, ready.state)
-    _say(ready.service, 2, "are you there?")
+    real = ready.service._begin_look
+
+    async def then_one_more(store, state):
+        await real(store, state)
+        ready.service._begin_look = real
+        _say(ready.service, 2, "are you there?")
+    ready.service._begin_look = then_one_more
     await ready.service.turn()
     assert _given(ready) == [1] and ready.state.cursor() == 1
     _look(ready.service, ready.state)
     await ready.service.turn()
     assert _given(ready) == [1] and ready.state.cursor() == 2
     assert [r["body"] for r in _answers(ready.state)] == [{"daemon_answer": "presence"}]
+
+
+@pytest.mark.asyncio
+async def test_what_comes_while_a_burst_is_waited_for_is_in_the_same_turn(ready):
+    """With this on, a burst was two model calls: the page ended at the look that the first message had begun."""
+    _say(ready.service, 1, JUDGMENT)
+    _look(ready.service, ready.state)
+    for seq, text in ((2, "are you there?"), (3, JUDGMENT), (4, JUDGMENT)):
+        _say(ready.service, seq, text)
+    await ready.service.turn()
+    assert len(ready.calls) == 1 and _given(ready) == [1, 3, 4] and ready.state.cursor() == 4 and len(_answers(ready.state)) == 1
 
 
 @pytest.mark.asyncio
@@ -303,13 +319,15 @@ def test_what_changed_while_the_listener_looked_is_asked_again_before_it_answers
 
 
 @pytest.mark.asyncio
-async def test_a_message_too_long_for_a_turn_waits_for_the_look_and_takes_no_answered_one_with_it(ready):
+async def test_a_message_too_long_for_a_turn_waits_for_the_look_and_takes_no_answered_one_with_it(ready, monkeypatch):
     """It is put to the agent by a path of its own, which commits a cursor of its own."""
     _say(ready.service, 1, "are you there?")
     _look(ready.service, ready.state)
     _say(ready.service, 2, "x" * (W.MAX_EVENTS_BYTES + 1))
     _say(ready.service, 3, "are you there?")
-    await ready.service.turn()
+    with monkeypatch.context() as patched:                  # as if all of it had come after the turn's own look
+        patched.setattr(ready.service, "_begin_look", lambda store, state: asyncio.sleep(0))
+        await ready.service.turn()
     assert ready.state.cursor() == 1 and ready.state.pending() == [], "it was not looked at yet"
     _look(ready.service, ready.state)
     await ready.service.turn()
