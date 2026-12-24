@@ -167,7 +167,7 @@ def test_an_agent_that_is_only_stopped_behind_its_shell_is_not_in_front(room):
         room.until(lambda: T._agent_in_front(tty) is False)
         assert "no agent there" in T.type_words(PROFILE, "p_c", "hello").detail
     finally:
-        os.kill(pid, signal.SIGCONT)
+        os.kill(pid, signal.SIGKILL)                        # not left to the end of the pane: stopped, it outlived it
 
 
 @needs_tmux
@@ -187,7 +187,7 @@ def test_an_agent_that_is_stopped_behind_a_script_is_not_typed_into(room):
         room.until(lambda: T._agent_in_front(tty) is False)
         assert not T.type_words(PROFILE, "p_c", "hello").ok
     finally:
-        os.kill(pid, signal.SIGCONT)
+        os.kill(pid, signal.SIGKILL)                        # not left to the end of the pane: stopped, it outlived it
 
 
 @needs_tmux
