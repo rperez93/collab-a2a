@@ -276,8 +276,8 @@ def session8(tmp_path_factory):
 
 def test_the_idle_dashboard_takes_at_most_one_percent_of_a_core(session8):
     """Plan: at most 1.0%, idle. The viewer a person opens, its one-second
-    refresh and its polls included. Measured: 0.67-0.69%, loaded
-    1.04%."""
+    refresh and its polls included. Measured: 0.36-0.47% (2026-12-24, load 4-7); 0.67-0.69% and loaded 1.04% while each paint
+    read the settings a dozen times (test_a_paint_reads_the_settings_once)."""
     assert session8.cpu["viewer"][0] <= allowed(0.010, session8), session8.cpu
 
 
@@ -348,7 +348,7 @@ def test_an_idle_participant_moves_under_a_mebibyte_a_minute(session8):
 def test_a_key_is_redrawn_within_100_ms_at_p95(session8):
     """Plan: key to redraw under 100 ms at p95. Sixty focus keys at random
     moments, timed from the write to the terminal until the marker has been
-    drawn at the new panel. Measured: 3.5-4.7 ms, loaded 12.5 ms."""
+    drawn at the new panel. Measured: 1.9 ms (2026-12-24); 3.5-4.7, loaded 12.5, before a paint read the settings once."""
     viewer, took = session8.viewer, []
     rng = random.Random(8)
     for n in range(60):
@@ -557,6 +557,120 @@ def test_a_timeline_row_costs_about_300_bytes(client, session, team, story, tmp_
     assert rows > 20_000 and per_row < 375, per_row
 
 
+# --- the dashboard otherwise than as it opens ---------------------------------------------------
+#
+# AFTER ALL THAT ASKS THE FIRST VIEWER: a layout is one setting for every dashboard of the machine, and takes its focus along.
+
+def _wakes(pid: int) -> int:
+    """How often its threads have waited and been woken."""
+    return sum(int(line.split()[1]) for task in Path(f"/proc/{pid}/task").glob("*/status") for line in task.read_text().splitlines()
+               if line.startswith("voluntary_ctxt_switches"))
+
+
+class Window:
+    """What one process cost over some seconds, those it waited for included."""
+
+    def __init__(self, pid: int, seconds: float) -> None:
+        before, wakes, began = _ticks(pid), _wakes(pid), time.monotonic()
+        time.sleep(seconds)
+        self.seconds = time.monotonic() - began
+        self.cpu = (_ticks(pid) - before) / TICK / self.seconds
+        self.wakes = (_wakes(pid) - wakes) / self.seconds
+        self.load, self.mib = os.getloadavg()[0], _rss(pid) / MIB
+
+    def __str__(self) -> str:
+        return f"CPU {self.cpu:.2%} of a core, {self.wakes:.0f} wakes a second, {self.mib:.1f} MiB, over {self.seconds:.0f} s at load {self.load:.1f}"
+
+
+@pytest.fixture
+def arranged(session8):
+    """`arranged(layout)`: the dashboard's layout for whatever opens next; put back at the end."""
+    path = Path(session8.world.env["COLLAB_CONFIG"])
+    kept = path.read_text()
+
+    def arrange(layout: dict, **more) -> None:
+        path.write_text(json.dumps({**json.loads(kept), "dashboard_layout": layout, **more}))
+    yield arrange
+    path.write_text(kept)
+
+
+def test_a_scene_at_two_frames_a_second_keeps_the_dashboard_under_one_percent(session8, arranged):
+    """Plan: at most 1.0% WITH scenes at two frames a second. The team map beside everything the dashboard opens with, and
+    messages in the room for it to move. Measured, 2026-12-24, three runs at load 4-6: 0.53-0.60%, and 0.40-0.50% with the scene standing still. It was
+    1.43%, over the plan: every panel was laid out again with each step, and the settings read a dozen times a paint."""
+    layout = {"default": {"split": "rows", "sizes": [30, 70], "children": [{"panel": "scene"}, {
+        "split": "columns", "sizes": [34, 66], "children": [
+            {"split": "rows", "sizes": [50, 25, 25], "children": [{"panel": "team"}, {"panel": "since_you_left"}, {"panel": "health"}]},
+            {"split": "rows", "sizes": [45, 55], "children": [{"panel": "tasks"}, {"panel": "conversation"}]}]}]},
+        "hidden": ["timeline", "goal"], "pinned": ["needs_you"]}
+    arranged(layout)
+    for n in range(1, 5):
+        assert session8.world.collab("send", f"zq {n} is moving", home=session8.homes[n]).returncode == 0
+    viewer = Viewer(session8.world, session8.homes[0], session8.session)
+    try:
+        assert viewer.wait(b"SCENE", 0, 30) and viewer.wait(b"zq 4 is moving", 0, 30), viewer.seen[-3:]
+        time.sleep(5)
+        chunks = len(viewer.seen)
+        found = Window(viewer.proc.pid, 30)
+        drawn = len({round(at * 4) for at, _ in viewer.seen[chunks:]}) / found.seconds
+        arranged(layout, watch_reduced_motion=True)
+        time.sleep(3)
+        still = Window(viewer.proc.pid, 20)
+    finally:
+        viewer.close()
+    print(f"\na scene: {found}; drawn {drawn:.1f} times a second\n  standing still: {still}")
+    assert drawn > 1.5, "the scene stood still, and nothing was measured"
+    assert found.cpu <= allowed(0.010, found)
+
+
+@pytest.mark.skipif(not shutil.which("tmux"), reason="needs tmux")
+def test_a_dashboard_that_nobody_looks_at_costs_no_more_than_one_in_view(session8):
+    """THE PLAN SAYS «A DETACHED DASHBOARD COSTS NOTHING», AND IT DOES NOT HOLD (`NOT_MET`): the viewer does not know that nobody is
+    there, and goes on. So this holds the bound of one in view. In a tmux session that no client is attached to. Measured,
+    2026-12-24, three runs at load 4-5: 0.37-0.43% and 5 wakes a second."""
+    world, socket = session8.world, str(session8.world.root / "budget.sock")
+    env = {**world.env, "COLLAB_HOME": str(session8.homes[0]), "TERM": "xterm-256color"}
+
+    def tmux(*args):
+        return subprocess.run(["tmux", "-S", socket, "-f", "/dev/null", *args], env=env, cwd=world.repo, capture_output=True, text=True, timeout=10, check=True).stdout.strip()
+    try:
+        tmux("new-session", "-d", "-x", "120", "-y", "40", sys.executable, "-c", VIEWER, session8.session)
+        pid = int(tmux("display-message", "-p", "#{pane_pid}"))
+        world.wait(lambda: "NEEDS YOU" in tmux("capture-pane", "-p"), "the dashboard in tmux", 30)
+        assert tmux("display-message", "-p", "#{session_attached}") == "0" and "dashboard" in Path(f"/proc/{pid}/cmdline").read_text()
+        time.sleep(5)
+        found = Window(pid, 30)
+    finally:
+        subprocess.run(["tmux", "-S", socket, "kill-server"], capture_output=True, timeout=10)
+    print(f"\nnobody attached: {found}")
+    assert found.cpu <= allowed(0.010, found)
+
+
+def test_six_panels_of_ones_own_cost_under_two_percent(session8, arranged):
+    """No bound of the plan's: they came after it. Each a Python script as `collab panel new` writes it, every thirty seconds, the
+    scripts' own time counted. Measured, 2026-12-24, three runs at load 4-5: 0.93-1.03%, so some 0.6 for the six. The bound is chosen, at twice that."""
+    from collab.panel_cli import EXAMPLE
+    folder = Path(session8.world.env["COLLAB_CONFIG"]).parent / "panels"
+    folder.mkdir(mode=0o700)
+    for n in range(6):
+        path = folder / f"p{n}.py"
+        path.write_text(EXAMPLE.replace("every=60", "every=30") % {"name": f"p{n}", "title": f"ZQ{n}"})
+        path.chmod(0o700)
+    arranged({"default": {"split": "columns", "sizes": [50, 50], "children": [
+        {"split": "rows", "sizes": [34, 33, 33], "children": [{"panel": f"my:p{n}"} for n in half]} for half in ((0, 1, 2), (3, 4, 5))]},
+        "hidden": ["scene", "timeline", "goal"], "pinned": ["needs_you"]})
+    viewer = Viewer(session8.world, session8.homes[0], session8.session)
+    try:
+        for n in range(6):
+            assert viewer.wait(f"ZQ{n}".encode(), 0, 30), viewer.seen[-3:]
+        found = Window(viewer.proc.pid, 60)
+    finally:
+        viewer.close()
+        shutil.rmtree(folder)
+    print(f"\nsix panels: {found}")
+    assert found.cpu <= allowed(0.020, found)
+
+
 # --- what is held elsewhere, what differs, and what nothing measures ---------------------------
 
 HERE = Path(__file__).stem
@@ -597,19 +711,18 @@ BUDGETS: dict[str, tuple[str, ...] | None] = {
         "test_a_full_outbox_says_what_waits_and_for_how_long_and_drops_nothing",),
     "reasoner killed at its deadline": (
         "test_a_reasoner_reply_is_never_executed::test_a_silent_reasoner_costs_the_deadline_and_nothing_else",),
-    "dashboard CPU with scenes at 2 frames a second": None,
+    "dashboard CPU with scenes at 2 frames a second": (
+        f"{HERE}::test_a_scene_at_two_frames_a_second_keeps_the_dashboard_under_one_percent",),
+    "six panels of one's own (beyond the plan)": (f"{HERE}::test_six_panels_of_ones_own_cost_under_two_percent",),
     "eight agents for eight hours": None,
     "24 h soak": None,
     "orchestration, 12 turns an hour per account": None,
     "no-action share of model turns": None,
     "hub under active traffic, a custom plugin, a replica backlog": None,
-    "a detached dashboard costs nothing": None,
+    "a detached dashboard costs nothing": (f"{HERE}::test_a_dashboard_that_nobody_looks_at_costs_no_more_than_one_in_view",),
 }
 
 NOT_MEASURED = {
-    "dashboard CPU with scenes at 2 frames a second":
-        "the default layout places no scene, and the idle window here is of the default; a second "
-        "window with one placed would fit in a test and has not been written",
     "eight agents for eight hours":
         "no test may run for hours; the hour's worth of work above finds a leak per frame, refresh or "
         "poll, and not one that needs time, a terminal or agents to show",
@@ -620,9 +733,13 @@ NOT_MEASURED = {
     "no-action share of model turns": "the same: it is a share of turns that do not exist yet",
     "hub under active traffic, a custom plugin, a replica backlog":
         "the plan names them without a figure, and replicas are not built: there is no bound to hold",
+}
+
+#: Measured, and NOT what the plan asks.
+NOT_MET = {
     "a detached dashboard costs nothing":
-        "a viewer in a detached tmux client goes on drawing its idle frames; nothing measures it there, "
-        "and nothing in the viewer asks whether it is attached",
+        "about 0.4% of a core, as one in view: nothing in the viewer asks tmux whether anybody is attached, and panels of one's own "
+        "go on running too",
 }
 
 #: Built with another figure than the plan's, on purpose, by the code's own words.
@@ -650,4 +767,6 @@ def test_every_budget_of_the_plan_is_held_by_a_test_that_exists_or_named_as_unme
     for budget, (module, name, planned, built) in DIFFERS.items():
         assert budget in BUDGETS and planned != built
         assert getattr(importlib.import_module(module), name) == built, f"{budget}: update DIFFERS"
+    assert set(NOT_MET) <= {b for b, where in BUDGETS.items() if where}, "not met, and by what measurement?"
+    print("\nMEASURED AND NOT MET:\n" + "\n".join(f"- {b}: {why}" for b, why in NOT_MET.items()))
     print("\nNOT MEASURED:\n" + "\n".join(f"- {b}: {why}" for b, why in NOT_MEASURED.items()))
