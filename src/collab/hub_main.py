@@ -328,6 +328,8 @@ def main() -> int:
     if cfg is None:
         print(f"no such session: {sys.argv[1]}", file=sys.stderr)
         return 1
+    from .server.session import says_whether_local
+    silent = not says_whether_local(cfg)            # asked before anything below can write the default there
 
     # ONE HUB PER SESSION, enforced by the hub itself (T_60789ecd1e22). A
     # resume and a daemon revive could each start one, and hub.json then named
@@ -445,6 +447,12 @@ def main() -> int:
     # The session's own record decides as well as the environment: a hub the
     # daemon revives does not inherit `collab host`'s environment, and must not
     # publish a session its host chose to keep local (`HubConfig.no_tunnel`).
+    # ONE FROM BEFORE 2.2.0 DOES NOT SAY, and the default reads as «published». `collab host` and `collab resume` ask, and
+    # write the answer; a listener that brings its hub back can ask nobody, and put a session on the internet that was
+    # hosted `--no-tunnel`. So it goes by whether there was a tunnel, or an attempt at one, and that is then on record:
+    # local, where there was none, with the way to publish it in what those two commands say.
+    if silent:
+        cfg.no_tunnel = not (cfg.public_url or cfg.tunnel_error or cfg.tunnel not in ("", "none"))
     tunnel_wanted = (os.environ.get("COLLAB_NO_TUNNEL") != "1"
                      and not cfg.no_tunnel)
     diagnostics.log("start", version=__version__, tunnel=tunnel_wanted)
