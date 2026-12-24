@@ -57,6 +57,11 @@ collab goal complete G_ID --pr <number> --commit <sha>       # when its checks p
 collab goal release G_ID --reason "<why>"                    # if you cannot finish it
 ```
 
+Any member of a shared session may change a goal's words, yours too. You are then
+given the new revision under the name of whoever changed it: work on that one, and
+report on its number. If you are told «STOP WORK ON IT», the goal was cancelled,
+split or given to somebody else: change nothing more for it, and say what is done.
+
 ## Divide useful work, preserve attention
 
 Delegate independent work when it helps the outcome. By default you may run up
