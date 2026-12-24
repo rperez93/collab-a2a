@@ -13,7 +13,7 @@ import sys
 import pytest
 
 from collab.client import adapters, thread_binding
-from collab.client.adapters import claude, codex, generic
+from collab.client.adapters import agy, claude, codex, generic
 
 PANE = ["--target", "%7", "--expect-pid", "41", "--expect-command", "goose"]
 
@@ -70,6 +70,18 @@ def test_claude_code_is_pinned_as_any_pane_and_is_the_only_one_given_a_goal_as_i
     for program in ("codex", "node", "goose", "Claude", "claude ", None, ["claude"]):
         assert not adapters.takes_own_goal({**target, "command": program}), program
     assert not adapters.takes_own_goal({"adapter": "codex-thread", "thread": "x", "command": "claude"}) and not adapters.takes_own_goal({})
+
+
+# -- agy: not measured -------------------------------------------------------------------------------
+
+def test_the_antigravity_cli_claims_nothing_that_was_not_measured(agent):
+    """All that it does is the pane's, by the very same functions; its own conversation id addresses nothing."""
+    target = adapters.read("tmux", ["--target", "%7", "--expect-pid", str(agent.pid), "--expect-command", "agy"])
+    assert adapters.of(target) is agy.PANE and not adapters.takes_own_goal(target) and "not measured" in agy.STANDS
+    for asked in ("read", "pins", "exited", "replaced"):
+        assert getattr(agy.Agy, asked) is getattr(generic.Pane, asked), asked
+    with pytest.raises(adapters.Unsupported, match="until the real CLIs have been measured"):
+        adapters.read("agy", ["--target", "a-conversation"])
 
 
 # -- codex: a thread by its own id -------------------------------------------------------------------

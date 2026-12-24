@@ -24,13 +24,13 @@ class Unsupported(RuntimeError):
     """This agent's thread cannot be bound: said to the person as is."""
 
 
-from . import claude, codex, generic  # noqa: E402 – they raise the above
+from . import agy, claude, codex, generic  # noqa: E402 – they raise the above
 
 #: By what follows `--to` in the wake command that `collab wake set` writes.
 _BY_WORD = {"tmux": generic.PANE, "codex": codex.THREAD}
 
 #: By the program that the wake was armed on. Every other is `generic`.
-_IN_A_PANE = {"claude": claude.PANE}
+_IN_A_PANE = {"claude": claude.PANE, "agy": agy.PANE}
 
 #: The kinds of target there are, as they stand in `binding.json`.
 SUPPORTED = (generic.KIND, codex.KIND)
