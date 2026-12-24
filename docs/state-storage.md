@@ -266,7 +266,8 @@ A guest resumes using its existing participant identity and bearer token; the
 host must still be reachable and accept that token. There is no new join or
 hosting fallback. A stopped hosted session restarts with its conversation and
 tasks intact and rotates its invite; a running hosted session reconnects without
-rotating it. `--no-tunnel` applies when restarting a hosted session, and
+rotating it. A hosted session that was kept local comes back local; `--no-tunnel` and
+`--tunnel` change that when it is restarted, and
 `--no-daemon` resumes without starting a listener. `--keep` makes the saved
 session survive the coding agent exiting; an existing keep marker remains in
 effect on later resumes. A live foreign agent or shell owner cannot be taken

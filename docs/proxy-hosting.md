@@ -183,7 +183,7 @@ reads this before approving a handoff. How to hand a session over is in
 [compatibility.md](compatibility.md).
 
 **Off, and staying off: automatic promotion.** The three-copy design passed
-the model, and a model is not the proof the plan asks for. It needs three
+the model, and a model is no proof. It needs three
 independent machines – several agents on one machine count once – a replica stream that a write can wait for, where today's copy only follows behind, and an implementation held to the same three
 properties against the real store; and each write would then cost a round
 trip to another machine (the table in the section above). Until that is
@@ -193,8 +193,7 @@ processes of one machine that are killed at every step; nothing in collab calls
 them, and no write passes through them. What they still lack is listed there: a
 machine that keeps standing for election can end a healthy leader's term.
 
-**What a member sees when it has no connection.** This is the «explicit paused
-mode» of the plan's row H6.5. After a minute its
+**What a member sees when it has no connection.** After a minute its
 dashboard (HEALTH) says «no connection to the session from here since 10:31»,
 how far it has the session, and that nobody takes it over by itself. It is what
 that one listener knows, and not that the host is lost: a tunnel may be down, or its
