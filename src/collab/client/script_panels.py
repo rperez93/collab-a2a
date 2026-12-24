@@ -12,7 +12,7 @@ what you can.
 WHAT IT GIVES IS SHOWN AND NOTHING ELSE. Plain lines with a few marks, or JSON; every control character is written
 out as its code point, as in a peer's text, and so is what it wrote to standard error. Never typed into a pane, never
 made an operation. It is started in a session of its own, with no controlling terminal: so it does not write on the screen
-past that BY ACCIDENT. One that means to can open the terminal by its name, or call tmux, like any program of yours.
+past that BY ACCIDENT. One that means to can open the terminal by its name, like any program of yours.
 
 IT IS NAMED BY COLLAB: a heading always begins with `my:` and its file's name. A title of its own stood in the same rule
 and colours as Collab's panels, and «NEEDS YOU» read as Collab asking.
