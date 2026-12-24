@@ -407,6 +407,23 @@ A reminder is not a message. It creates no task, moves no batch, publishes no
 activity and never reaches the hub, so it will not appear in `collab watch` or
 in anybody else's transcript.
 
+## My agent in tmux is not woken, and the log speaks of another terminal
+
+The listener's log (`collab logs`) says «pane %0 is process …, not … — this id belongs to a different terminal», or «no such
+pane '%2' — nothing answered for it», though the agent sits in its pane as before.
+
+**It may be the wrong tmux that was asked.** Each tmux server counts its panes from `%0`. A wake asks the server that `$TMUX` named
+where the listener was started, and the default one if it named none. So an agent in a server of its own (`tmux -L name`) is
+not woken by a listener that was started outside it. Nothing is typed into the other terminal: its process does not match.
+
+Start the listener from inside the agent's own pane, where `$TMUX` names the right server:
+
+```bash
+collab daemon stop && collab daemon start
+```
+
+Agents that collab starts itself are not affected: their listeners are started in their own tmux.
+
 ## `collab` printed the list of commands instead of starting my team
 
 That is what it does for anything that is not a person at a terminal: a pipe,
