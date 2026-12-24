@@ -47,6 +47,11 @@ from .scheduler import Choice, Row
 NOTHING, ASK, OFFER, HANDOFF, SETTLE, HUMAN = "nothing", "ask", "offer", "handoff", "settle", "human"
 STEPS = (NOTHING, ASK, OFFER, HANDOFF, SETTLE, HUMAN)
 
+#: What an offer's condition begins with, before the stall's own: `help.no_evidence`. A KEY OF ITS OWN at the hub, which
+#: takes one question for each: under the stall's it was asked already, of the holder. No finding has this name, and it
+#: has no ladder: nothing is followed up about an offer.
+HELP = "help"
+
 #: In `taken`: when somebody else's question was first SEEN on the hub's issue,
 #: for a hub that does not say when it was asked.
 SEEN = "seen"
@@ -134,8 +139,8 @@ SENTENCES: dict[tuple[str, str], str] = {
     (ASK, "report_unverified"): "{subject} is reported complete and nobody has verified it. Can you check its "
                                 "evidence? `collab goal verify {subject} --result verified` or `rejected` records it.",
     (ASK, debate.UNANSWERED): "Message {seq} asks a question and waits for your answer.",
-    (OFFER, ""): "{holder} holds {subject}, and it is not moving ({condition}). Can you help? It stays {holder}'s: "
-                 "ask what is needed before changing anything.",
+    (OFFER, ""): "{subject} is somebody else's and is not moving ({condition}). Can you help? It stays theirs: ask "
+                 "them what is needed before you change anything. `collab goal show {subject}` says whose it is.",
     (HANDOFF, ""): "Nobody held {subject}, and it is given to somebody who can take it.",
     (HUMAN, ""): "{subject} needs a person: {condition}. {reason}.",
     **dict.fromkeys(((HUMAN, debate.REPEATED), (HUMAN, debate.EXCHANGES)),

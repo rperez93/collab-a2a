@@ -260,3 +260,12 @@ def test_a_malformed_list_draws_nothing_and_ends_no_poll(tmp_path, monkeypatch, 
     assert not viewer.dash.reviews.get("assigned") and not viewer.dash.reviews.get("open")
     assert viewer.dash.disputes["open"] == 1, "the next list was still read"
     _panel(viewer, "team"), _panel(viewer, "health")
+
+
+def test_an_offer_of_help_about_a_stall_is_not_counted_as_another_one(monkeypatch):
+    from types import SimpleNamespace
+    from collab.client import dashboard, light_http
+    stall = {"issue": "finding", "subject_kind": "goal", "subject": "g_1", "condition": "no_evidence", "state": "asked"}
+    monkeypatch.setattr(light_http, "get_json", lambda *a, **kw: {"assignments": [], "issues": [{**stall, "condition": "help.no_evidence"}, stall], "more": {}})
+    found = dashboard._listed_reviews(SimpleNamespace())
+    assert found["open"] == 1 and [row["condition"] for row in found["issues"]] == ["no_evidence"]
