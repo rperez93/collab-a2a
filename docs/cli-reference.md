@@ -138,9 +138,10 @@ options:
 ```text
 usage: collab host [-h] [--name NAME] [--port PORT] [--bind BIND]
                    [--focus FOCUS] [--home FOLDER] [--title TITLE]
-                   [--domain DOMAIN] [--no-tunnel] [--tunnel {own,proxy,auto}]
-                   [--primary] [--no-daemon] [--keep] [--no-update-check]
-                   [--update] [--fresh] [--resume [SESSION_ID]]
+                   [--domain DOMAIN] [--no-tunnel]
+                   [--tunnel [{own,proxy,auto}]] [--primary] [--no-daemon]
+                   [--keep] [--no-update-check] [--update] [--fresh]
+                   [--resume [SESSION_ID]]
 
 options:
   -h, --help            show this help message and exit
@@ -153,10 +154,12 @@ options:
   --title TITLE         a name for the session, shown to everyone
   --domain DOMAIN       a reserved ngrok domain, so the URL survives a tunnel
                         restart
-  --no-tunnel           skip ngrok even if installed
-  --tunnel {own,proxy,auto}
-                        use a per-session tunnel, shared proxy, or the proxy
-                        setting
+  --no-tunnel           keep it local: no public address, now and whenever it
+                        is resumed, until --tunnel
+  --tunnel [{own,proxy,auto}]
+                        publish a session that was kept local; with a word:
+                        use a per-session tunnel, the shared proxy, or the
+                        proxy setting
   --primary             through the shared proxy, make this the session bare-
                         domain links reach (implies --tunnel proxy; refused if
                         another session already is)
@@ -200,7 +203,8 @@ options:
 ## resume
 
 ```text
-usage: collab resume [-h] [--home FOLDER] [--keep] [--no-daemon] [--no-tunnel]
+usage: collab resume [-h] [--home FOLDER] [--keep] [--no-daemon]
+                     [--no-tunnel | --tunnel]
                      [session_id]
 
 positional arguments:
@@ -214,6 +218,7 @@ options:
   --keep         keep this session after the coding agent exits
   --no-daemon    do not start listening
   --no-tunnel    disable tunnel when restarting a hosted session
+  --tunnel       publish a hosted session again, also one that was kept local
 ```
 
 ## lock
