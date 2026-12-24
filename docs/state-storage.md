@@ -212,20 +212,22 @@ started: by `collab host --resume`, or by the daemon that revives it.
 
 ### Before you start a host from a backup
 
-**Do not, unless you know that the session never left that machine.** A backup made before a handoff does not know
-of it, and until its hub hears of the new host, two hosts take writes:
+> **Do not bring a restored host up while its successor cannot be reached.** If the session was handed to another machine
+> after the backup was made, the restored host does not know of it. It serves, it answers «stored», and **what it accepts is
+> lost to whoever wrote it** once it hears of its successor.
 
-- **It answers them as stored.** They are, in its own file, and they never reach the session.
-- **Nobody is told.** Their authors have a «yes», and their machines do not send them again.
-- **Its log says so once**, when it has heard of the new host and lets go: «what was written to it here since is in this
-  file only», in `hub.log`. Nothing in the file is lost, and nothing brings it over by itself. After you have
-  started a host from a backup, look there; if the line is there, tell whoever wrote in that time.
+After a handoff, bringing the old host back from its backup looks like the natural thing to do, and a successor that does not
+answer may be a closed laptop. Open that one first. Then:
 
-It hears of the new host within some 15 seconds, or five minutes where the standby last said that it was still waiting, once the
-new host can be reached. **It is not ended by anything** if the new host never answers, if the backup is
-older than the standby's address, or if the session has since moved on to a third machine: the backup then asks the
-second one, where nothing serves any more, although the session has a host. Members who have met the
-new host refuse the old one. A member who has not cannot tell them apart.
+- **What the restored host accepted stays in its own file** and never reaches the session. Its log says so once, when it lets go:
+  «what was written to it here since is in this file only», in `hub.log`.
+- **Nobody is told.** The author's machine holds the write as recorded and does not send it again. If that line is in
+  the log, tell whoever wrote in that time.
+- **It ends by itself only if it can hear of its successor.** It asks at the address that its standby had published: every 5 to 15
+  seconds, or every 5 minutes where the standby last said that it was still waiting.
+- **A backup older than that address knows of no successor, and nothing ends it.** The same holds where the session has since moved
+  on to a third machine: the backup asks the second one, where nothing serves any more.
+- **Members who have met the new host refuse the old one.** One who has not cannot tell them apart.
 
 ### How a member knows the host
 
