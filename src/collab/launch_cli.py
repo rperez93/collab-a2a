@@ -109,8 +109,8 @@ def build_plan(*, directory: Path, team: list[dict[str, Any]], profiles: Mapping
             slots.append(SlotPlan(name, agent, "you", program))
         elif name in running:
             slots.append(SlotPlan(name, agent, f"running as {running[name]}", program))
-        elif slot["launch"] != "auto":
-            slots.append(SlotPlan(name, agent, _ACTIONS[slot["launch"]], program))
+        elif team_settings.launch_of(slot) != "auto":
+            slots.append(SlotPlan(name, agent, _ACTIONS[team_settings.launch_of(slot)], program))
         elif not which(program):
             slots.append(SlotPlan(name, agent, f"missing: {program} not on PATH", program))
         elif not automation:
@@ -1169,7 +1169,7 @@ def bring_new(profile: Any, brief: str, *, request_id: str = "", slot: str = "",
         body["agent_kind"] = agent
     else:
         free = [entry["slot"] for entry in team
-                if entry["launch"] == "on_demand" and entry["slot"] not in running and entry["slot"] != caller_slot]
+                if team_settings.launch_of(entry) == "on_demand" and entry["slot"] not in running and entry["slot"] != caller_slot]
         if len(free) != 1:
             return "refused", ("say which: " + (", ".join(f"--slot {name}" for name in free) if free
                                else "--agent KIND (no slot is waiting on demand)"))

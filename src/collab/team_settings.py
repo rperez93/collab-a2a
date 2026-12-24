@@ -111,11 +111,19 @@ def parse_team(value: Any) -> list[dict[str, Any]]:
         if (not isinstance(wake_on, list) or len(set(wake_on)) != len(wake_on)
                 or any(event not in WAKE_EVENTS for event in wake_on)):
             raise ValueError(f"{where}: wake_on takes each of {', '.join(WAKE_EVENTS)} at most once, or none")
-        slot = {"slot": name, "agent": agent, "launch": launch, **({"wake_on": list(wake_on)} if "wake_on" in raw else {})}
+        # AND SO THE MODE: filled in and saved, «auto» was the owner's word for an agent that is started with nobody asking
+        # (`client/auto_start.py`), and nobody had said it. `launch_of` has the default for everybody else.
+        slot = {"slot": name, "agent": agent, **({"launch": launch} if "launch" in raw else {}),
+                **({"wake_on": list(wake_on)} if "wake_on" in raw else {})}
         if "profile" in raw:
             slot["profile"] = _name(raw["profile"], f"{where}: profile")
         slots.append(slot)
     return slots
+
+
+def launch_of(slot: dict[str, Any]) -> str:
+    """What happens to this slot when the team is started: as it says, and `auto` where it says nothing."""
+    return str(slot.get("launch", "auto"))
 
 
 def parse_agent_names(value: Any) -> list[str]:
@@ -254,6 +262,6 @@ def match_slot(team: list[dict[str, Any]], agent_kind: str, taken: set[str] | fr
     leaves that agent alone, in both directions.
     """
     for slot in team:
-        if slot["agent"] == agent_kind and slot["slot"] not in taken and slot["launch"] != "disabled":
+        if slot["agent"] == agent_kind and slot["slot"] not in taken and launch_of(slot) != "disabled":
             return slot
     return None
