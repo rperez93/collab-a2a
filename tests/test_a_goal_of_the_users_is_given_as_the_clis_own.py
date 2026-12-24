@@ -317,7 +317,7 @@ while True:
 def pane(me, record, tmp_path, monkeypatch):
     if not shutil.which("tmux"):
         pytest.skip("needs tmux")
-    socket = f"collab-native-{tmp_path.name[-8:]}"
+    socket = f"collab-native-{os.getpid()}-{tmp_path.name[-8:]}"
 
     def tmux(args, runner=None):
         done = subprocess.run(["tmux", "-L", socket, "-f", "/dev/null", *args], capture_output=True, text=True, timeout=20)

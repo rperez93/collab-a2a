@@ -9,6 +9,7 @@ that CLI does – between two rules, the line wrapped, the cursor at its end –
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -72,7 +73,8 @@ while True:
 @pytest.fixture
 def pane(tmp_path, monkeypatch):
     """`pane(*how, wide=…)` starts the program; `pane.submitted()` is what it was given, and `pane.held()` what waits."""
-    socket, log = f"collab-enter-{tmp_path.name[-8:]}", tmp_path / "log"
+    # With this run's own number: the end of a folder's name is the same in two runs at once, and one ended the other's tmux.
+    socket, log = f"collab-enter-{os.getpid()}-{tmp_path.name[-8:]}", tmp_path / "log"
     (tmp_path / "prompt.py").write_text(PROMPT)
 
     def tmux(args, runner=None):
@@ -346,7 +348,7 @@ def test_claude_code_is_known_by_its_program_whatever_it_was_started_as(tmp_path
         (tmp_path / started).write_text(f"{program} 60\ntrue\n")
     elif started != path:
         (tmp_path / started).symlink_to(program)
-    socket = f"collab-name-{tmp_path.name[-8:]}"
+    socket = f"collab-name-{os.getpid()}-{tmp_path.name[-8:]}"
 
     def tmux(args, runner=None):
         done = subprocess.run(["tmux", "-L", socket, "-f", "/dev/null", *args], capture_output=True, text=True, timeout=20)
@@ -484,7 +486,7 @@ def test_a_line_is_not_left_for_the_shell_behind_a_run_that_reads_no_keys(tmp_pa
     (programs / "codex").write_text(f"#!{sys.executable}\nimport sys, time\nprint('at it', flush=True)\n"
                                     "import pathlib\nwhile not pathlib.Path(sys.argv[2]).exists(): time.sleep(0.05)\n")
     (programs / "codex").chmod(0o755)
-    socket = f"collab-lines-{tmp_path.name[-8:]}"
+    socket = f"collab-lines-{os.getpid()}-{tmp_path.name[-8:]}"
 
     def tmux(args, runner=None):
         done = subprocess.run(["tmux", "-L", socket, "-f", "/dev/null", *args], capture_output=True, text=True, timeout=20)
