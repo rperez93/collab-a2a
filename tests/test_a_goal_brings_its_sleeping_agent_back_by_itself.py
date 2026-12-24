@@ -127,13 +127,14 @@ def test_a_goal_starts_the_agent_that_had_gone_and_it_is_ended_when_that_is_done
 
     host.wait(lambda: named() is None, "its thread to be named no more", 60)
 
-    # THE KEY, for another of the guest's: asked at the real hub, carried out by the real station, and typed.
+    # THE KEY, with two of the guest's waiting: asked at the real hub, carried out by the real station, and the one it named typed.
     _guest_gives(guest, "helper", AFTER)
-    host.wait(waits, "the guest's next goal to wait for a person", 90)
+    host.wait(lambda: len(waits()) == 2, "the guest's next goal to wait beside the first", 90)
     pressed = _python(host, host.home, WAITS, session, "s")
     assert pressed.returncode == 0 and "refused" not in pressed.stdout, pressed.stdout + pressed.stderr
-    host.wait(lambda: _goals(host, AFTER), "the goal before the agent that ann had started", 150)
-    assert waits() == [] and len(_started(host)) == 3
+    host.wait(lambda: _goals(host, GUESTS), "the goal that the key named before the agent", 150)
+    [left] = waits()
+    assert left["runs"] is True and not _goals(host, AFTER) and len(_started(host)) == 3
 
 
 def came_session(home):
