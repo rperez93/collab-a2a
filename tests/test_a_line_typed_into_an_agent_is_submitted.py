@@ -421,7 +421,7 @@ def test_nothing_is_typed_while_a_persons_words_go_in_from_the_dashboard(pane):
     """Both in the same moment stood in one prompt, and were sent as one."""
     from collab.client import pane_lock
     pane()
-    where = wake._where("a")
+    where = wake._where("a")[:2]
     assert where[1].startswith("%"), "the pane's own id, and not the name it was called by"
     with pane_lock.typing(*where) as ours:
         assert ours is True
@@ -436,7 +436,7 @@ def test_the_pane_is_the_listeners_from_its_first_look_to_its_last(pane, monkeyp
     """Let go of between the look and the line, a prompt that was seen empty has a person's words in it by then."""
     from collab.client import pane_lock
     pane()
-    where, real, free = wake._where("a"), wake._tmux, []
+    where, real, free = wake._where("a")[:2], wake._tmux, []
 
     def asked(args, runner=None):
         if "capture-pane" in args or "send-keys" in args:
@@ -454,5 +454,32 @@ def test_the_pane_is_the_listeners_from_its_first_look_to_its_last(pane, monkeyp
 @needs_tmux
 def test_where_no_lock_can_be_had_the_line_is_typed_as_before(pane, monkeypatch):
     pane()
-    monkeypatch.setattr(wake, "_where", lambda target, runner=None: ("", ""))
+    monkeypatch.setattr(wake, "_where", lambda target, runner=None: ("", "", ""))
     assert wake.send_keys("a", WAKE_LINE, program="claude")[0] == 0 and pane.submitted() == [WAKE_LINE]
+
+
+@needs_tmux
+@pytest.mark.parametrize("program", ["claude", "codex"])
+def test_a_line_is_not_typed_into_an_editor_that_an_agent_opened(pane, monkeypatch, program):
+    """tmux named the agent, whose group the editor is in, and only Claude Code's prompt was looked at: into another agent
+    the line went, and was commands to the editor."""
+    from collab.client import pane_front
+    from collab.client.pane_front import Front, Program
+    pane(*(["other"] if program == "codex" else []))
+    monkeypatch.setattr(pane_front, "look", lambda tty: Front((Program(7, program),), Program(8, "vim")))
+    code, said = wake.send_keys("a", WAKE_LINE, program=program)
+    assert code == wake.TRY_AGAIN and said.startswith(wake.NOT_FREE) and "vim" in said
+    assert pane.held(0.3) == [] and pane.submitted(0) == []
+    monkeypatch.setattr(pane_front, "look", lambda tty: Front((Program(7, program),)))
+    assert wake.send_keys("a", "/compact", program=program)[0] == 0 and pane.submitted() == ["/compact"]
+
+
+@needs_tmux
+@pytest.mark.parametrize("front", [None, "itself"])
+def test_a_program_that_is_not_known_as_an_agent_is_typed_into_as_before(pane, monkeypatch, front):
+    """A wake can be armed for any program in a terminal. Taken for something over an agent, it was never woken again."""
+    from collab.client import pane_front
+    from collab.client.pane_front import Front, Program
+    pane("other")
+    monkeypatch.setattr(pane_front, "look", lambda tty: front and Front((), Program(9, "my-agent")))
+    assert wake.send_keys("a", "a line", program="my-agent")[0] == 0 and pane.submitted() == ["a line"]
