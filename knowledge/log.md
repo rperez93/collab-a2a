@@ -1,5 +1,8 @@
 # Bundle Update Log
 
+## 2026-12-24 (2.5.0, continued: a goal that no thread can take)
+* **Not yet in the bundle, later than the pin**: a goal for an agent that is there and cannot be addressed is let go by its daemon for whoever claims it, and whoever gave it is told (`docs/orchestration-protocol.md`, «A goal for an agent that cannot be addressed is offered»). The pin and verification stamps are unchanged.
+
 ## 2026-12-24 (2.5.0, continued: which target a request may name)
 * **Not yet in the bundle, later than the pin**: a member may ask which target a remote request can name on another's machine (`collab remote targets`), where that machine is open to launches in mode `allow`; the listener there answers with the bound name alone, and no agent is woken (`docs/remote-requests.md`). The pin and verification stamps are unchanged.
 

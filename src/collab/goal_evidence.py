@@ -43,6 +43,10 @@ STAGES = ("started", "working", "blocked", "stopped", "finished_anyway", "uncert
 NOTE_CLASSES = ("stale_target", "unsupported", "paused", "policy_unreadable", "uncertain",
                 "cancelled", "refused")
 
+#: The reason of the release by which a daemon offers a goal that its agent cannot be given (S2.4): the plan's own label.
+#: The hub takes a release with exactly these words for such an offer, and tells whoever gave the goal.
+OFFERED = "exact thread unsupported · awaiting claim"
+
 #: HOW A GOAL WAS GIVEN, one fixed word in its `goal.ack` `submitted`: "native", or why it was typed as a line.
 #: Whoever set it is the one who wonders. A goal of a peer's is only ever `peer`: what else is so on that machine
 #: is not theirs to learn (`native_goal.way` asks that first).
