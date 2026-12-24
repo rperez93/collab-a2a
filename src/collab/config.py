@@ -11,6 +11,7 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -662,6 +663,26 @@ class ConfigView(dict):
     __slots__ = ("baseline",)
 
 
+#: The settings as they were when `one_reading` began, for this thread alone.
+_HELD = threading.local()
+
+
+@contextlib.contextmanager
+def one_reading():
+    """Within it the settings are read ONCE, and every `load_config` answers that reading. For a paint: it asks a dozen times what
+    one file says, four times a second, and each asking looked at three files and copied them: 1.1 ms of the 1.35 that a whole
+    paint of an unchanged dashboard took (2026-12-24). A change made meanwhile is seen by the next. NOT AROUND ANYTHING THAT
+    WRITES: a setter edits what it reads."""
+    if getattr(_HELD, "view", None) is not None:            # within another: that one's
+        yield
+        return
+    _HELD.view = load_config()
+    try:
+        yield
+    finally:
+        _HELD.view = None
+
+
 def load_config() -> dict[str, Any]:
     """The settings in force for THIS agent: its own file over the machine's.
 
@@ -669,7 +690,10 @@ def load_config() -> dict[str, Any]:
     there is ignored, so one agent cannot change another's theme or tunnel.
     A fresh copy every time: setters edit what they get and hand it to
     save_config, and editing the cached dict made every such write a no-op.
+    (Within `one_reading` it is that one reading.)
     """
+    if (held := getattr(_HELD, "view", None)) is not None:
+        return held
     import copy
     files = load_agent_config(), load_kind_config(), load_machine_config()  # each read once
     merged = {}
