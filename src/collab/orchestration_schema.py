@@ -394,7 +394,8 @@ GENERATION = integer(0, 2**31 - 1)
 
 #: Where an operation is aimed. `thread` is the SCOPED HANDLE the receiving
 #: daemon issued (`th_…`), never a provider's own thread id — that never leaves
-#: the machine it belongs to. `generation` travels with the handle so a binding
+#: the machine it belongs to in any operation (`client/remote_targets.py` tells
+#: the target of a remote request to who may ask for it). `generation` travels with the handle so a binding
 #: replaced while the operation was queued is refused rather than redirected.
 TARGET = record({"participant": ident, "thread": ident, "generation": GENERATION,
                  "machine": ident})

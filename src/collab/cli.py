@@ -10392,12 +10392,12 @@ def build_parser() -> argparse.ArgumentParser:
     b.set_defaults(func=cmd_batch)
 
     remote = sub.add_parser("remote", help="review and accept remote prompt or goal offers locally")
-    remote.add_argument("action", choices=["pending", "show", "bind", "accept", "decline", "offer", "goal",
+    remote.add_argument("action", choices=["pending", "show", "bind", "accept", "decline", "offer", "targets", "goal",
                                            "reply", "sent", "result"])
     remote.add_argument("request_id", nargs="?")
     remote.add_argument("answer", nargs="?",
                         help="with reply: the receiving agent's answer, sent back to the requester")
-    remote.add_argument("--to", help="with offer: recipient name or participant id")
+    remote.add_argument("--to", help="with offer and targets: recipient name or participant id")
     remote.add_argument("--clear", action="store_true", help="with goal: stop offering a connection goal")
     remote.add_argument("--text", help="with offer: prompt or goal for the human to review;"
                                        " with reply: the answer (same as the positional answer)")

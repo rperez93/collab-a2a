@@ -482,18 +482,19 @@ options:
 usage: collab remote [-h] [--to TO] [--clear] [--text TEXT]
                      [--kind {prompt,goal}] [--target TARGET]
                      [--session SESSION]
-                     {pending,show,bind,accept,decline,offer,goal,reply,sent,result}
+                     {pending,show,bind,accept,decline,offer,targets,goal,reply,sent,result}
                      [request_id] [answer]
 
 positional arguments:
-  {pending,show,bind,accept,decline,offer,goal,reply,sent,result}
+  {pending,show,bind,accept,decline,offer,targets,goal,reply,sent,result}
   request_id
   answer                with reply: the receiving agent's answer, sent back to
                         the requester
 
 options:
   -h, --help            show this help message and exit
-  --to TO               with offer: recipient name or participant id
+  --to TO               with offer and targets: recipient name or participant
+                        id
   --clear               with goal: stop offering a connection goal
   --text TEXT           with offer: prompt or goal for the human to review;
                         with reply: the answer (same as the positional answer)
