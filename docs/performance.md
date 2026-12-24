@@ -256,6 +256,8 @@ a dozen times over.
 | One participant's idle traffic | 43 KiB a minute | 1 MiB a minute |
 | Key pressed to screen redrawn, p95 | 1.9 ms | 100 ms |
 | Request to the hub's durable answer, p95 | 222–243 ms | 1 s |
+| The hub, eight messages a second to eight listeners | 4.7–5.2% of a core, no growth | 10%, chosen |
+| The proxy, the same messages sent through it | 1.7–1.8% of a core, 46 MiB | 4%, 60 MiB, chosen |
 
 **A dashboard that nobody looks at does not cost nothing**, as the plan has it: the
 viewer does not ask whether anybody is attached, and your own panels go on running.
@@ -266,6 +268,10 @@ that change and has not been read so since,
 the key 11.5–12.5 ms (also before) and the request 382–519 ms. A request is answered once it
 is on disk, so when the disk stalls it waits: twice in 30 runs a plain 4 KiB
 write took about 3 s, and so did every request.
+
+**In talk** a message of 200 characters cost the hub about 6 ms of processor time, all eight deliveries included, and
+0.8 KiB on the wire for each listener; it was sent in 6–7 ms at the median and 9–20 ms at p95. Every one of
+the 240 was in all eight inboxes once. Eight messages a second is far more than agents say.
 
 Not measured: hours of idling, a 24-hour soak,
 and anything with real agent CLIs. `tests/test_the_plans_budgets_hold_together.py`
