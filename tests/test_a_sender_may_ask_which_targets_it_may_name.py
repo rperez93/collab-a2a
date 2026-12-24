@@ -20,8 +20,9 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
-from collab import __version__, remote_cli, wake
+from collab import __version__, peers, remote_cli, wake
 from collab.client import daemon as d, remote_launch, remote_targets
+from collab.client.hub_client import HubError
 from collab.compatibility import PROTOCOL_MAJOR, request_headers
 from collab.config import SessionProfile
 from collab.remote_delivery import working_directory
@@ -149,6 +150,69 @@ def test_each_side_asks_for_itself_and_takes_the_others_word_for_nothing(world, 
     assert put == []
 
 
+@pytest.mark.parametrize("during", [False, True])
+def test_whom_the_session_does_not_let_launch_is_not_told(world, monkeypatch, during):  # noqa: F811
+    """With one orchestrator a launch asked for by anybody else is refused, and the name was told to everybody all the same."""
+    _set(world, "allow")
+    _bind(world.profile)
+    hal = world.people["hal"].id
+
+    def single():
+        world.store.set_policy("single", orchestrator_id=hal, set_by="test")
+    refused = _ask(world, to="p_nobody")
+    if during:
+        monkeypatch.setattr(remote_targets, "told", lambda profile: (single(), [THREAD])[1])
+        world.run(lambda daemon: _same_no(_ask(world), refused))
+        return
+    single()
+
+    def meanwhile(daemon):
+        assert _ask(world, who="hal").json()["targets"] == [THREAD]
+        _same_no(_ask(world), refused)
+    world.run(meanwhile)
+
+
+@pytest.mark.parametrize("policy", [{"agents_from_other_machines": False}, {"kinds": ["goal.set"]}])
+def test_where_the_session_lets_nobody_launch_from_elsewhere_nobody_is_told(world, policy):  # noqa: F811
+    from collab.server.policy import DEFAULT_SESSION_POLICY
+    _set(world, "allow")
+    _bind(world.profile)
+    refused = _ask(world, to="p_nobody")
+    world.store.set_policy("shared", set_by="test", body={"policy": {**DEFAULT_SESSION_POLICY, **policy}})
+    world.run(lambda daemon: _same_no(_ask(world), refused))
+
+
+def _same_no(answer, refused):
+    assert (answer.status_code, answer.text) == (refused.status_code, refused.text) and answer.status_code == 409
+
+
+def test_another_members_yes_does_not_open_the_owners_machine(world, monkeypatch):  # noqa: F811
+    """The machine's id is only what a member says of itself, so a grant for it counts from its owner alone."""
+    _set(world, "allow")
+    put = []
+    monkeypatch.setattr(remote_targets, "answer", lambda profile, said: put.append(said))
+    with world.store._lock:
+        db = world.store._db
+        db.execute("INSERT OR REPLACE INTO machine_owners (machine_id, participant_id, at) VALUES (?,?,?)", (
+            peers.machine_id(), world.people["cal"].id, time.time()))
+        db.execute("UPDATE remote_launch_grants SET participant_id=?", (world.people["hal"].id,))
+        db.commit()
+    world.run(lambda daemon: _is_refused(_ask(world)))
+    assert put == []
+
+
+def test_whoever_was_removed_while_the_answer_was_on_its_way_does_not_get_it(world, monkeypatch):  # noqa: F811
+    _set(world, "allow")
+
+    def late(profile):
+        with world.store._lock:
+            world.store._db.execute("UPDATE participants SET revoked=1 WHERE id=?", (world.people["ann"].id,))
+            world.store._db.commit()
+        return [THREAD]
+    monkeypatch.setattr(remote_targets, "told", late)
+    world.run(lambda daemon: _is_refused(_ask(world)))
+
+
 def test_no_member_no_answer(world):  # noqa: F811
     _set(world, "allow")
     _bind(world.profile)
@@ -227,8 +291,8 @@ def test_a_listener_can_pass_on_names_only(world, monkeypatch, answer):  # noqa:
 # -- 4: by the listener, never the agent -----------------------------------------------------------------
 
 def test_nothing_is_typed_nothing_is_kept_and_no_turn_is_spent(world, tmp_path):  # noqa: F811
-    """The wake adapter here leaves a mark when it is run. An agent that a goal would start (`auto_start`) is reached by the
-    same door, the inbox and the operations, and the question comes through neither."""
+    """The wake adapter here leaves a mark when it is run. A slot marked for `auto_start` is in
+    test_asking_for_a_target_starts_no_agent."""
     _set(world, "allow")
     _bind(world.profile)
     mark = tmp_path / "woken"
@@ -262,10 +326,31 @@ def test_a_hub_that_asks_without_end_has_two_answers_at_a_time(monkeypatch):
         await asyncio.sleep(0.2)
         go.set()
         await asyncio.gather(*daemon._answering)
-        daemon._answer_the_hub(" " * 1025)                     # none of ours: not even read
+        daemon._answer_the_hub('{"what": "remote-targets"}' + " " * 1000)       # a good one, and too long
         assert all(task.done() for task in daemon._answering)
         return used
     assert asyncio.run(flood()) < 1.0 and len(began) == 2
+
+
+@pytest.mark.parametrize("data", ['{"what": "remote-targets"}', "not json"])
+def test_a_hub_that_asks_again_as_each_answer_ends_has_twelve_a_minute(monkeypatch, data):
+    """Two at once let one follow the other for ever: a thread and a connection each, on a machine that is closed too."""
+    began, now = [], [1000.0]
+    monkeypatch.setattr(d, "time", SimpleNamespace(**{**vars(time), "monotonic": lambda: now[0]}))
+    monkeypatch.setattr(remote_targets, "answer", lambda profile, said: began.append(said))
+
+    async def one_after_the_other():
+        daemon = d.Daemon.__new__(d.Daemon)
+        daemon.profile, tasks = None, 0
+        for step in range(60):
+            if step == 40:
+                assert tasks == d.Daemon.ANSWERS_A_MINUTE == asked.ASKED_PER_MINUTE
+                now[0] += 61
+            daemon._answer_the_hub(data)
+            tasks += len(daemon._answering)
+            await asyncio.gather(*daemon._answering)
+        return tasks
+    assert asyncio.run(one_after_the_other()) == 24 and len(began) == (24 if data[0] == "{" else 0)
 
 
 # -- 5: older ones --------------------------------------------------------------------------------------
@@ -283,7 +368,6 @@ def test_a_released_listener_does_not_know_the_question_and_loses_nothing_by_it(
         assert old("until(lambda: L.daemon.state == 'live')")
         with world.store._lock:                                # joining, it has said nothing of its machine: as this one's
             row = world.store._db.execute("SELECT meta FROM participants WHERE id=?", (cal,)).fetchone()
-            from collab import peers
             world.store._db.execute("UPDATE participants SET meta=? WHERE id=?", (
                 json.dumps({**json.loads(row[0] or "{}"), "machine_id": peers.machine_id()}), cal))
             world.store._db.commit()
@@ -315,7 +399,7 @@ def peer():
                         if not (got := conn.recv(65536)):
                             return
                         head += got
-                    if ROUTE.encode() not in head.split(b"\r\n")[0]:
+                    if how.get("on", ROUTE).encode() not in head.split(b"\r\n")[0]:
                         said = (b'{"session_id": "s_test", "term": 1}' if b"/identity" in head
                                 else json.dumps({"session_id": "s_test", "protocol_major": PROTOCOL_MAJOR, "version": __version__}).encode())
                         conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n" % len(said) + said)
@@ -324,8 +408,9 @@ def peer():
                     if how["does"] == "unknown":
                         conn.sendall(b"HTTP/1.1 404 Not Found\r\nContent-Length: 2\r\n\r\n{}")
                         continue
-                    if how["does"] == "lies":
-                        said = json.dumps({"to": "p_cal", "targets": ["\x1b[31m"]}).encode()
+                    if how["does"] in ("lies", "of another"):
+                        said = json.dumps({"to": "p_cal", "targets": ["\x1b[31m"]} if how["does"] == "lies"
+                                          else {"to": "p_hal", "targets": [THREAD]}).encode()
                         conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n" % len(said) + said)
                         continue
                     if how["does"] != "silent":
@@ -357,7 +442,7 @@ def peer():
     thread.join(5)
 
 
-@pytest.mark.parametrize("does, within", [("a flood", 1.0), ("silent", 3.0), ("a drip", 3.0), ("unknown", 1.0), ("lies", 1.0)])
+@pytest.mark.parametrize("does, within", [("a flood", 1.0), ("silent", 3.0), ("a drip", 3.0), ("unknown", 1.0), ("lies", 1.0), ("of another", 1.0)])
 def test_whatever_the_other_side_does_the_question_ends_soon_and_is_put_once(peer, tmp_path, monkeypatch, does, within):
     """With the ten seconds of the real deadline cut to two. Measured: a flood 0.01 s and 0.004 s of processor time, silence and
     a byte at a time 2.00 s and 0.003 s, no memory to speak of (under 1 MiB) in any."""
@@ -374,6 +459,40 @@ def test_whatever_the_other_side_does_the_question_ends_soon_and_is_put_once(pee
     print(f"{does}: {took:.2f} s, {used:.3f} s of processor, {(after.ru_maxrss - before.ru_maxrss) // 1024} MiB more")
     assert peer["asked"] == 1
     assert took < within and used < 0.5 and after.ru_maxrss - before.ru_maxrss < 16 * 1024
+
+
+@pytest.mark.parametrize("does, within", [("a flood", 3.0), ("a drip", 18.0)])
+def test_the_command_reads_who_is_there_within_bounds_too(peer, tmp_path, does, within):
+    """The command asks for the roster before it asks its question, and read it whole and for as long as it came. Measured: a
+    flood is cut at 4 MiB, a byte at a time after fifteen seconds."""
+    peer.update(does=does, on="/snapshot")
+    ann = SessionProfile(session_id="s_test", url=peer["url"], name="ann", host_name="alice", token="ann-token",
+                         home=str(tmp_path / "ann"), participant_id="p_ann")
+    began, before = time.monotonic(), resource.getrusage(resource.RUSAGE_SELF)
+    with pytest.raises(HubError):
+        remote_cli.run(SimpleNamespace(action="targets", to="cal"), ann)
+    after = resource.getrusage(resource.RUSAGE_SELF)
+    print(f"{does}: {time.monotonic() - began:.2f} s, {after.ru_utime - before.ru_utime:.3f} s of processor, "
+          f"{(after.ru_maxrss - before.ru_maxrss) // 1024} MiB more, asked {peer['asked']}")
+    assert peer["asked"] and time.monotonic() - began < within and after.ru_maxrss - before.ru_maxrss < 32 * 1024
+
+
+def test_one_member_is_asked_twelve_times_a_minute_whoever_asks(world, monkeypatch):  # noqa: F811
+    _set(world, "allow")
+    _bind(world.profile)
+    world.people["ida"] = world.store.add_participant("ida", "ida-token", meta={"orchestration": 1})
+
+    def meanwhile(daemon):
+        assert {_ask(world, who=who).status_code for who in ("ann", "hal") for _ in range(6)} == {200}
+        _is_refused(_ask(world, who="ida"))
+    world.run(meanwhile)
+
+
+def test_no_more_questions_are_open_than_the_session_has_room_for(world, monkeypatch):  # noqa: F811
+    _set(world, "allow")
+    _bind(world.profile)
+    monkeypatch.setattr(asked, "OPEN", 0)
+    world.run(lambda daemon: _is_refused(_ask(world)))
 
 
 def test_a_member_asks_six_times_a_minute(world):  # noqa: F811

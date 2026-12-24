@@ -6,7 +6,7 @@ sender still names the target, the receiver still reviews the request and approv
 permits nothing.
 
 WHO MAY ASK: a member of a session in which that machine's owner lets others start agents WITH NO QUESTION EACH TIME
-(`remote_launch_grants`, mode `allow`, by their enrolled key). In mode `ask` nobody is trusted beforehand, and nobody is
+(`remote_launch_grants`, mode `allow`, by their enrolled key), whom the session's own policy lets ask for a launch. In mode `ask` nobody is trusted beforehand, and nobody is
 told. Asked here so that no listener is bothered in vain, and again by the listener itself, which has the last word: its
 machine's own setting (`client/remote_targets.py`).
 
@@ -65,12 +65,24 @@ def install(app: Any, hub: Any, store: Any, require: Any) -> None:
     from ..remote_requests import MAX_TARGET_NAMES, target_names
     from .auth import RateLimiter
     from .operations import Refused, read_body
+    from .permissions import OPERATION_ACTIONS, Actor, allowed
+    from .policy import narrowest, session_layer
     path = f"{EXT_PREFIX}/remote-targets"
     asks, asked = RateLimiter(limit=ASKS_PER_MINUTE, window=60), RateLimiter(limit=ASKED_PER_MINUTE, window=60)
     #: Question id → (who was asked, where the answer is waited for).
     waiting: dict[str, tuple[str, asyncio.Future]] = {}
 
     def trusts(asker: str, of: str) -> bool:
+        # AND WHOM THE SESSION LETS ASK FOR A LAUNCH: with one orchestrator it is that one alone, and a member who was refused
+        # the launch was told the name. Not so in a pause, which ends in a while and takes nobody's trust. Before the lock,
+        # which `policy` takes too; and not by `launch_invites._allowed_by`, which knows no session of an earlier version.
+        policy = store.policy()
+        if not allowed(OPERATION_ACTIONS["launch.request"], Actor(asker), policy):
+            return False
+        if policy.mode != "legacy":
+            env = narrowest(session_layer(store))
+            if not env["agents_from_other_machines"] or env["kinds"] is not None and "launch.request" not in env["kinds"]:
+                return False
         with store._lock:
             return _trusts(store._db, asker, of)
 
