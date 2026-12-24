@@ -31,8 +31,9 @@ ONE ATTEMPT. Refused by the hub, the hour's turns spent, no CLI that can be aske
 the four parts or cites a message it was not given: there is no summary, then or later. Only a hub that did not
 answer is asked again.
 
-THE SAME ALLOWANCE as every reasoning turn (`paid_turn`): the session's turns an hour, one at a time on the
-machine, and the stop after one that went over its cap.
+THE SAME ALLOWANCE as every reasoning turn (`paid_turn`): this account's turns an hour, as the session's policy has
+them (`server/budget.py`: by account and by participant), one at a time on the machine, and the stop after one that
+went over its cap.
 """
 from __future__ import annotations
 
