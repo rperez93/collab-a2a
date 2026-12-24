@@ -222,6 +222,8 @@ So:
 - **Stopped session listed here** → run `collab host` (add `--resume <id>` to
   pick a specific one). Do **not** tell the user their session is gone, and do
   **not** ask the other person to restart something you can resume yourself.
+  A session you kept local with `--no-tunnel`: bring it back with `collab resume
+  ID`, or say `--no-tunnel` again; `collab host` alone publishes it.
 - **Genuinely nothing listed** → nothing is hosting on this machine. Say that,
   and offer the two ways forward: you host and share a link, or they host and
   send you one.

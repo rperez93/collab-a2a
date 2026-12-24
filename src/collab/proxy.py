@@ -160,6 +160,8 @@ class ProxyState:
     #: own log nobody would see it before the outage (review of #119).
     descriptors: int = 0
     error: str = ''
+    #: Which collab this proxy runs; "" is one from before 2.4.5, which does not say.
+    version: str = ""
 
     @classmethod
     def load(cls) -> "ProxyState":

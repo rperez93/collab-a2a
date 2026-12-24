@@ -1705,10 +1705,17 @@ def create_app(
         return {"removed": name}
 
     @app.get(f"{EXT_PREFIX}/health", tags=["collab"])
-    async def health() -> dict[str, Any]:
+    async def health(request: Request) -> dict[str, Any]:
+        """Whether this hub is there, and for which session: to anybody.
+
+        THE SESSION'S ID STAYS IN IT FOR EVERYBODY: 2.4.4 asks for it on each connection, before its token goes out.
+        ALL THE REST only to a participant: who is connected and the public address, the host's name, and how much is
+        being said here and since when (reviews R11-3 and R32-4). No client we released reads any of it."""
+        said = {"status": "ok", "session_id": session_id}
+        if not request.user.is_authenticated:
+            return said
         return {
-            "status": "ok",
-            "session_id": session_id,
+            **said,
             "host": host_name,
             "url": live_url(),
             "tunnel_restarts": getattr(supervisor, "restarts", 0),
@@ -1789,6 +1796,10 @@ def create_app(
             if task is not None:
                 task.cancel()
 
+    # BEHIND authentication, because it counts by participant (review R10P-1),
+    # and in front of every route.
+    from .paced import PacedAnswers
+    app.add_middleware(PacedAnswers)
     app.add_middleware(TokenGate)       # behind the next one, which says who is asking
     # Added last so it runs first: the routes above read request.user.
     app.add_middleware(

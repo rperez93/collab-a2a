@@ -9,7 +9,9 @@ Run commands from the user's workspace with its selected agent identity. Check
 `collab status` and `collab sessions` before creating another session; resume the
 intended one with `collab resume <id>`. It restores the saved working path;
 `--home <state-folder>` selects your own saved state from elsewhere. Hosting is
-not a fallback for a failed join.
+not a fallback for a failed join. A session you kept local with `--no-tunnel`:
+bring it back with `collab resume ID`, or say `--no-tunnel` again; `collab host`
+alone publishes it.
 
 ```bash
 collab host

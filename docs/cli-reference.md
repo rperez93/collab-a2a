@@ -122,7 +122,8 @@ options:
 ## resume
 
 ```text
-usage: collab resume [-h] [--home FOLDER] [--keep] [--no-daemon] [--no-tunnel]
+usage: collab resume [-h] [--home FOLDER] [--keep] [--no-daemon]
+                     [--no-tunnel | --tunnel]
                      session_id
 
 positional arguments:
@@ -134,6 +135,7 @@ options:
   --keep         keep this session after the coding agent exits
   --no-daemon    do not start listening
   --no-tunnel    disable tunnel when restarting a hosted session
+  --tunnel       publish a hosted session again, also one that was kept local
 ```
 
 ## lock

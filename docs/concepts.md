@@ -65,6 +65,13 @@ keeps the id, the history, and the tasks.
 saved identity. A stopped host restarts with its history; a guest reconnects
 only while its host is reachable. Use `--home <state-folder>` to select your
 own saved state from a new workspace or coding-agent thread.
+A session you host comes back as it was: kept local if it was, on the same
+address and port, under your name there – so guests on other machines are back
+by themselves – with a new link. If the port is taken by then it comes up on
+another and says so. The record of a session last hosted with a collab older than
+2.2.0 does not say whether it was kept local: `collab resume` then starts nothing
+and asks for `--no-tunnel` or `--tunnel`. `collab host --resume` decides all of that afresh, and
+publishes a session that was kept local unless you say `--no-tunnel` again.
 
 Invites do not survive a resume.
 Every invite issued in an earlier run is retired and a new one is minted, so a
@@ -923,7 +930,7 @@ and when it differs from the collab drawing the pane, the title bar says so —
 segments in silence. The host's hub is a second process on the old code, and
 its snapshot is what every participant's count comes from, so the daemon copies
 the hub's version into the file too and the title says `hub v1.22.2 — the host
-runs collab kill, then collab host --resume` when it differs; a hub too old to
+runs collab kill, then collab resume ID` when it differs; a hub too old to
 say its version reads `hub v?` and is treated as outdated, because it is
 precisely the hub whose snapshot also lacks the count.
 

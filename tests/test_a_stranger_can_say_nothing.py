@@ -158,6 +158,15 @@ def test_a_newer_client_still_learns_that_this_hub_is_an_older_one(live_server):
     assert r.status_code == 404
 
 
+def test_a_stranger_is_not_told_who_is_here(live_server):
+    """Review R11-3. What every released client reads of it, the session's id, stays: 2.4.4 asks for it on each connection."""
+    where = f"{live_server['base']}{V1}/health"
+    told = httpx.get(where, timeout=20).json()
+    assert set(told) == {"status", "session_id"}
+    mine = httpx.get(where, timeout=20, headers=request_headers(live_server["host_token"])).json()
+    assert set(mine) - set(told) == {"host", "url", "connected", "tunnel_restarts", "seq", "uptime_seconds"} and told["session_id"] == mine["session_id"] == "s_test"
+
+
 def test_what_a_stranger_needs_is_still_open(live_server):
     base = live_server["base"]
     for path in OPEN - {f"{V1}/join"}:

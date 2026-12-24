@@ -615,7 +615,7 @@ def test_main_wires_the_door_the_log_filter_and_the_low_limit_warning(registry, 
         assert proxy_main.main(["--no-tunnel", "--port", str(_free_port()),
                                 "--idle-exit", "1"]) == 0
 
-    assert seen["limit_concurrency"] == 448
+    assert seen["limit_concurrency"] == 448 + 448 // 8
     assert any(isinstance(f, proxy_main._OnceEvery)
                for f in logging.getLogger("asyncio").filters)
     assert "only 1024 file descriptors" in caplog.text

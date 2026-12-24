@@ -1,8 +1,11 @@
 """A hub's attachment to the machine proxy; hubs never own its process."""
 from __future__ import annotations
 
+import contextlib
 import logging
 import os
+import re
+import signal
 import subprocess
 import sys
 import threading
@@ -29,6 +32,43 @@ def proxy_env(base) -> dict:
     for name in ("COLLAB_HOME", "COLLAB_AGENT_KIND"):
         env.pop(name, None)
     return env
+
+
+def _number(version: str) -> tuple[int, ...]:
+    return tuple(int(n) for n in re.findall(r"\d+", version)[:3])
+
+
+def proved(state) -> bool:
+    """Does the record say enough of the proxy's process to end it: its start time and the boot, beside its number?
+
+    `Stamp.alive` takes a field that is not there for one that agrees, which is right for a question and wrong before a
+    signal: a record with a bare number was believed, and whoever had that number by then was ended (review R35-2)."""
+    stamp = exclusive.decode(state.stamp)
+    return bool(stamp and stamp.started and stamp.boot)
+
+
+def older_than_this(version: str) -> bool:
+    """Is this the version of an older collab than the one asking, by its number? One that names none is from before 2.4.5."""
+    from . import __version__
+    return _number(version) < _number(__version__)
+
+
+def newer_than_this(version: str) -> bool:
+    """That of a newer one is left alone, and `collab host` says that it is there."""
+    from . import __version__
+    return _number(version) > _number(__version__)
+
+
+def why_an_older_one_stayed(state) -> str:
+    """What `collab host` says of a proxy of an older collab that `SharedProxy._make_way` left in front of the session."""
+    if not older_than_this(state.version):
+        return ""
+    still = f"the shared proxy in front of this session is still that of collab {state.version or 'before 2.4.5'}"
+    if not proved(state):
+        return (f"{still}: its record does not say enough of process {state.pid} to prove that it is the proxy, so it was left alone. "
+                "See what that process is, and end it yourself if it is `collab.proxy_main`")
+    return (f"{still}, because other sessions are behind it. `collab kill` every session you host on this machine and "
+            "`collab resume` each: it is started anew with the first")
 
 
 def use_proxy(mode: str, setting: str) -> bool:
@@ -114,7 +154,7 @@ class SharedProxy:
         if not (self.domain and state.public_url
                 and urlsplit(state.public_url).hostname != self.domain):
             self._claim()
-        if self._alive(state):
+        if self._alive(state) and not self._make_way(state):
             self.public_url = self._url(state)
             return self.public_url
         command = [sys.executable, '-m', 'collab.proxy_main']
@@ -142,6 +182,42 @@ class SharedProxy:
         self.last_error = 'shared proxy did not start; inspect proxy/proxy.log in the peer registry'
         self.public_url = ''
         return ''
+
+    def _make_way(self, state) -> bool:
+        """End a running proxy of an OLDER collab that nobody else is behind, so that this session gets its own build's.
+
+        It runs on for a minute after its last session, and a hub started again within that minute, as whoever updates
+        does, stood behind the old one for good: 2.4.5's limits did not reach the very people it was for. With another
+        live session behind it it stays, since ending it would cut that one off; `collab host` says so.
+
+        WHOSE PROCESS IT IS: the one on record in this account's own registry, and only while it is still that one by
+        its number, its start time and the boot, all three on record (`proved`). Never by a name, and never twice: of
+        two hubs that start together the second still holds the old one's stamp, which names nobody any more.
+        WHO IS BEHIND IT: the sessions it would route to, which are those whose hub's process is alive and has said so
+        within `peers.STALE_AFTER`. Nobody is asked anything, so one that is slow to answer counts like any other. In
+        doubt it stays: the record of a hub that died, whose number somebody else has by now, may hold it for that long
+        and no longer. One that is just
+        starting and not entered yet may lose it, and has the new one at its next look (`ensure`)."""
+        if not older_than_this(state.version):
+            return False
+        others = [one for one in proxy.Routes().table() if one != self.session_id]
+        stamp = exclusive.decode(state.stamp)
+        if not proved(state):
+            logger.warning("the shared proxy on record (pid %d) could not be proved ours, and is left alone", state.pid)
+            return False
+        if others:
+            return False
+        logger.warning("ending the shared proxy of collab %s (pid %d): no other session is behind it",
+                       state.version or 'before 2.4.5', stamp.pid)
+        for sig, wait in ((signal.SIGTERM, 8.0), (signal.SIGKILL, 3.0)):
+            if not stamp.alive():               # by its start time as well: never a number alone
+                break
+            with contextlib.suppress(OSError):
+                os.kill(stamp.pid, sig)
+            until = time.monotonic() + wait
+            while stamp.alive() and time.monotonic() < until:
+                time.sleep(0.05)
+        return not stamp.alive()
 
     def ensure(self) -> tuple[str, bool]:
         previous = self.public_url

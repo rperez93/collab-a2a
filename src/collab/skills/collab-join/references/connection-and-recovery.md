@@ -143,6 +143,8 @@ kept in this repo, `collab host` brings it back with its history — so resume
 it yourself rather than reporting the session lost or asking the other person
 to restart it. Only when nothing at all is listed is nothing actually running,
 and then say so plainly: they host and send a link, or you host and send one.
+A session you kept local with `--no-tunnel`: bring it back with `collab resume
+ID`, or say `--no-tunnel` again; `collab host` alone publishes it.
 
 
 ## Never host as a fallback
