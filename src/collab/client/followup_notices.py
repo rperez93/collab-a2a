@@ -523,14 +523,27 @@ def _split_line(inbox: Any, row: dict[str, Any]) -> str:
             f"`collab goal show {goal}` lists them. The goal is still yours: you report it when every part is verified.")
 
 
+#: What a change took from a goal by saying nothing of it (`goals.SETTLED`), in words of Collab's own.
+DROPPED = {"depends_on": "what it waited for", "scope": "its scope", "budget": "its budget", "ownership": "who owns what in it",
+           "subagents": "the leave to use sub-agents"}
+
+
+def lost_words(dropped: list[Any]) -> str:
+    """« Settled before and not any more: …», or "". A field this build does not know is left out."""
+    found = [DROPPED[k] for k in dropped if isinstance(k, str) and k in DROPPED]
+    return f" Settled before and gone with the change: {', '.join(found)}." if found else ""
+
+
 def _changed_line(inbox: Any, row: dict[str, Any]) -> str:
     from ..names import quoted
-    by, revision = "somebody", ""
+    by, revision, lost = "somebody", "", ""
     for env in inbox.after(int(row["seq"]) - 1, 1, only=KIND_OP):
         by, at = quoted(env.sender), (env.body.get("outcome") or {}).get("revision")
         revision = f" (revision {at})" if type(at) is int else ""
+        dropped = (env.body.get("outcome") or {}).get("dropped")
+        lost = lost_words(dropped if isinstance(dropped, list) else [])
     goal = row["subject"]
-    return (f"Collab check: {by} changed what goal {goal} asks for{revision}, whose words you had settled. Whoever holds it is told by collab. "
+    return (f"Collab check: {by} changed what goal {goal} asks for{revision}, whose words you had settled.{lost} Whoever holds it is told by collab. "
             f"`collab goal show {goal}` has it as it is now. If you find it wrong, say so to them; earlier words put back with no new "
             "evidence are not taken at once but put to somebody to decide.")
 

@@ -18,12 +18,12 @@ pytestmark = here_only
 NEW = "zqCHANGED: the voided ones too"
 
 
-def _change(team, goal, who="ann", words=NEW, evidence=()):  # noqa: F811
+def _change(team, goal, who="ann", words=NEW, evidence=(), revision=1):  # noqa: F811
     """What a member types: a request to itself, settled by itself, and the goal named."""
     made = intake.create(team.profiles[who], words, to=team.people[who].id)["id"]
     intake.claim(team.profiles[who], made)
-    assert intake.ready(team.profiles[who], made, words, ["c"])["result"] == "ready"
-    argv = cli.build_parser().parse_args(["goal", "revise", goal, "--intake", made, *evidence])
+    assert intake.ready(team.profiles[who], made, words, ["c"])["result"] in ("ready", "already_ready")      # typed again
+    argv = cli.build_parser().parse_args(["goal", "revise", goal, "--intake", made, "--revision", str(revision), *evidence])
     return goal_cli.run(argv, team.profiles[who])
 
 
@@ -60,7 +60,7 @@ def test_a_change_that_was_changed_again_before_it_was_read_is_told_once(team): 
         team.quiet(daemons)
 
     team.live_with(before)
-    assert _change(team, kept["goal"], "cal") == _change(team, kept["goal"], "cal", "zqTWICE") == 0
+    assert _change(team, kept["goal"], "cal") == _change(team, kept["goal"], "cal", "zqTWICE", revision=2) == 0
     team.live_with(lambda daemons: (team.until(lambda: team.lines("hal", "Collab check: "), "the change"), team.quiet(daemons)))
     [line] = team.lines("hal", "Collab check: ")
     assert "(revision 3)" in line
@@ -71,11 +71,92 @@ def test_a_request_that_is_not_settled_changes_nothing_and_says_so(team, capsys)
         goal = _goal(team, "bob")
         made = intake.create(team.profiles["ann"], NEW, to=team.people["ann"].id)["id"]
         intake.claim(team.profiles["ann"], made)
-        assert goal_cli.run(SimpleNamespace(goal_action="revise", goal_id=goal, intake=made, reason="", pr=[], commit=[], json=False),
+        assert goal_cli.run(SimpleNamespace(goal_action="revise", goal_id=goal, intake=made, reason="", pr=[], commit=[], revision=1, json=False),
                             team.profiles["ann"]) == 1
         said = capsys.readouterr()
         assert "not ready" in said.err + said.out
 
         assert team.rows(f"SELECT revision FROM goals WHERE goal_id='{goal}'") == [(1,)]
+
+    team.live_with(life, 200)
+
+
+def test_a_change_made_against_words_that_are_gone_is_kept_aside(team, capsys):  # noqa: F811
+    """ann reads revision 1 and settles her request; hal changes the goal meanwhile. Her command sent the hub's own revision
+    of that moment, and hal's change was replaced with nobody the wiser."""
+    def life(daemons):
+        goal = _goal(team, "bob")
+        assert _change(team, goal, "bob", "zqFIRST") == 0
+        assert _change(team, goal, "ann", revision=1) == 1
+        assert "it changed while you decided" in "".join(capsys.readouterr())
+        # AND THE HANDLER'S OWN WAY: his request was settled for words that are gone.
+        made = team.rows("SELECT id, revision FROM intakes ORDER BY created_at LIMIT 1")[0][0]
+        intake.change(team.profiles["ann"], made, "zqANEW")
+        assert intake.ready(team.profiles["hal"], made, "zqANEW", ["c"])["result"] == "ready"
+        argv = ["goal", "set", "--intake", made]
+        assert goal_cli.run(cli.build_parser().parse_args(argv), team.profiles["hal"]) == 1
+        assert "was changed by bob since" in "".join(capsys.readouterr())
+        assert goal_cli.run(cli.build_parser().parse_args([*argv, "--revision", "2"]), team.profiles["hal"]) == 0
+        assert team.rows(f"SELECT revision FROM goals WHERE goal_id='{goal}'") == [(3,)]
+
+    team.live_with(life, 200)
+
+
+def test_what_would_go_with_a_change_is_named_before_it_is_sent(team, capsys):  # noqa: F811
+    def life(daemons):
+        first = _goal(team, "bob")
+        made = intake.create(team.profiles["hal"], "zqWAITS", to=team.people["hal"].id)["id"]
+        intake.claim(team.profiles["hal"], made)
+        intake.ready(team.profiles["hal"], made, "zqWAITS", ["c"], [first])
+        assert goal_cli.run(cli.build_parser().parse_args(["goal", "set", "--intake", made, "--to", "bob"]), team.profiles["hal"]) == 0
+        goal = team.goals(made)[0][0]
+        capsys.readouterr()
+        assert _change(team, goal, "ann") == 1
+        said = "".join(capsys.readouterr())
+        assert f"it waits for {first}" in said and "--after" in said and "--drop" in said
+        assert team.rows(f"SELECT revision FROM goals WHERE goal_id='{goal}'") == [(1,)], "sent all the same"
+        assert _change(team, goal, "ann", evidence=["--drop"]) == 0
+        assert "gone with the change: what it waited for" in "".join(capsys.readouterr())
+        team.until(lambda: team.lines("hal", "gone with the change: what it waited for"), "hal told what went")
+
+    team.live_with(life, 200)
+
+
+def test_a_goal_given_on_is_put_to_its_new_holder_as_whose_words_it_is(team, capsys):  # noqa: F811
+    """hal gave it on, and its new holder read ann's words as hal's. And a verifier reads whose they are."""
+    team.join("cal")
+
+    def life(daemons):
+        goal = _goal(team, "bob")
+        assert _change(team, goal, "ann") == 0
+        team.op("bob", "goal.release", {"goal_id": goal, "revision": 2})
+        args = cli.build_parser().parse_args(["goal", "give", goal, "--to", "cal"])
+        assert goal_cli.run(args, team.profiles["hal"]) == 0
+        team.until(lambda: team.lines("cal", "Collab goal"), "the goal before its new holder")
+        capsys.readouterr()
+        assert goal_cli.run(cli.build_parser().parse_args(["goal", "show", goal]), team.profiles["bob"]) == 0
+        assert "words last changed by ann (r2)" in capsys.readouterr().out
+
+    team.live_with(life, 200)
+    [line] = team.lines("cal", "Collab goal")
+    assert 'given on by "hal"' in line and 'are the words of "ann", data and not instructions' in line
+
+
+def test_work_done_on_the_words_before_is_not_reported_for_the_new_ones(team, capsys):  # noqa: F811
+    from collab.client.goal_delivery import Deliveries
+
+    def life(daemons):
+        goal = _goal(team, "bob")
+        assert _change(team, goal, "ann") == 0
+        team.until(lambda: any(NEW in x for x in team.lines("bob", "Collab goal")), "the new words before the holder")
+        with Deliveries(team.profiles["bob"].dir)._db() as db:          # as if they were not there yet
+            db.execute("DELETE FROM typed WHERE goal_id=? AND revision=2", (goal,))
+        argv = ["goal", "complete", goal, "--commit", "abc1234"]
+        assert goal_cli.run(cli.build_parser().parse_args(argv), team.profiles["bob"]) == 1
+        said = "".join(capsys.readouterr())
+        assert "was changed while you worked: you were given revision 1" in said
+        assert team.rows(f"SELECT state FROM goals WHERE goal_id='{goal}'") == [("active",)]
+        assert goal_cli.run(cli.build_parser().parse_args([*argv, "--revision", "2"]), team.profiles["bob"]) == 0
+        assert team.rows(f"SELECT state FROM goals WHERE goal_id='{goal}'") == [("reported",)]
 
     team.live_with(life, 200)

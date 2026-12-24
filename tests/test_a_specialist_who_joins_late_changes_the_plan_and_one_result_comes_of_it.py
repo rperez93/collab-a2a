@@ -107,7 +107,7 @@ def test_a_late_guests_skills_are_seen_its_revision_stands_and_the_goal_is_done_
         found = intake.create(team.profiles["friday"], FOUND, to=team.people["friday"].id)["id"]
         intake.claim(team.profiles["friday"], found)
         assert intake.ready(team.profiles["friday"], found, FOUND, ["c"])["result"] == "ready"
-        assert goal_cli.run(said("revise", first, intake=found, pr=[], commit=[]), team.profiles["friday"]) == 0
+        assert goal_cli.run(said("revise", first, intake=found, pr=[], commit=[], revision=1), team.profiles["friday"]) == 0
         team.until(lambda: team.handed("bob", FOUND), "what friday made of hal's goal before bob")
         assert 'from "friday"' in team.handed("bob", FOUND)[0]
         team.until(lambda: team.lines("hal", "changed what goal"), "hal told of it")

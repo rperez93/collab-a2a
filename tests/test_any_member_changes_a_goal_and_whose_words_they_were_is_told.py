@@ -16,6 +16,8 @@ and release rules as any revise.
 
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from collab import orchestration_schema as schema
@@ -91,7 +93,6 @@ def _revise(client, team, who, goal, brief, ref, expected=1, **extra):
 
 
 def _row(team, goal):
-    import json
     row = team["store"]._db.execute("SELECT * FROM goals WHERE goal_id=?", (goal,)).fetchone()
     return {**dict(row), "record": json.loads(row["record"])}
 
@@ -208,6 +209,98 @@ def test_f17_a_request_whose_goal_was_cancelled_may_set_a_new_one(client, team):
     new = _ok(_send(client, team["hal"], _op("goal.set", B, intake=again,
                                              target={"participant": team["dave"]["id"]})))
     assert new["result"] == "committed" and new["goal_id"] != goal
+
+
+def _read(client, team, goal, who="ann"):
+    return client.get(f"/ext/collab/v1/goals/{goal}", headers=_h(team[who]["token"])).json()["goal"]
+
+
+def _own(client, team, who, brief, **how):
+    return _ready(client, team, brief, requester=who, handler=who, **how)
+
+
+C, D = {"objective": "fix q5", "acceptance": ["q5"]}, {"objective": "fix q6", "acceptance": ["q6"]}
+
+
+def _given_on(client, team, frm, to, by, goal, revision):
+    _ok(_send(client, team[frm], _op("goal.release", {"goal_id": goal, "revision": revision})))
+    _ok(_reassign(client, team, by, goal, to, revision))
+
+
+def test_whoever_gave_a_goal_on_did_not_write_its_words(client, team):
+    """hal's words, then eve's; ann gives the goal to hal as it is; dave changes it. It was ann who was told that her words
+    were changed, and eve heard nothing."""
+    goal, _ = _goal(client, team)
+    _ok(_revise(client, team, "eve", goal, B, _own(client, team, "eve", B)))
+    _given_on(client, team, "dave", "ann", "ann", goal, 2)
+    assert _read(client, team, goal)["words_by"] == {"by": team["eve"]["id"], "revision": 2}
+    done = _ok(_revise(client, team, "dave", goal, C, _own(client, team, "dave", C), 3))
+    assert done["changed_for"] == [team["hal"]["id"], team["eve"]["id"]]
+    assert _read(client, team, goal)["words_by"] == {"by": team["dave"]["id"], "revision": 4}
+
+
+def test_whoever_wrote_the_words_is_a_party_to_the_dispute_over_them(client, team):
+    """Outside it, eve could be the one drawn to decide on her own words; and ann, who had only given it on, was inside."""
+    goal, ref = _goal(client, team)
+    _ok(_revise(client, team, "eve", goal, B, _own(client, team, "eve", B)))
+    _given_on(client, team, "dave", "ann", "ann", goal, 2)
+    kept = _ok(_revise(client, team, "hal", goal, A, _ready(client, team, A, supersedes=ref), 3))
+    assert kept["result"] == "dispute"
+    from collab.server import decisions
+    with team["store"]._lock:
+        found = decisions.find(team["store"]._db, kept["proposal_id"])
+    assert set(found["parties"]) == {team["hal"]["id"], team["eve"]["id"]}
+
+
+def test_what_a_change_takes_away_by_saying_nothing_of_it_is_said(client, team):
+    """The goal waited for another; the request that corrected one word did not say so, and the goal was begun at once."""
+    first, _ = _goal(client, team)
+    waits = {**A, "depends_on": [first]}
+    goal = _ok(_send(client, team["hal"], _op("goal.set", waits, intake=_ready(client, team, waits),
+                                              target={"participant": team["dave"]["id"]})))["goal_id"]
+    shown = _read(client, team, goal, "eve")
+    assert shown["depends_on"] == [first] and shown["waits_for"] and shown["scope"] is None, "to be seen by whoever would change it"
+    keeps = {**B, "depends_on": [first]}
+    assert "dropped" not in _ok(_revise(client, team, "eve", goal, keeps, _own(client, team, "eve", keeps)))
+    done = _ok(_revise(client, team, "eve", goal, C, _own(client, team, "eve", C), 2))
+    assert done["dropped"] == ["depends_on"] and not _read(client, team, goal)["waits_for"]
+    event = json.loads(team["store"]._db.execute("SELECT payload FROM events WHERE kind='op' ORDER BY seq DESC LIMIT 1").fetchone()[0])
+    assert event["body"]["outcome"]["dropped"] == ["depends_on"], "and in the event, for those who are told"
+
+
+def test_a_goal_that_no_request_set_was_set_by_none(client, team):
+    """A part: the first member to change it was taken for whoever had handled the request it came from."""
+    from collab.server.intake import set_by
+    goal, _ = _goal(client, team)
+    parts = [{"part": p, "objective": p, "acceptance": ["c"]} for p in ("a", "b")]
+    part = _ok(_send(client, team["hal"], _op("goal.split", {"goal_id": goal, "parts": parts}, expected_revision=1)))["parts"][0]["goal_id"]
+    _ok(_revise(client, team, "eve", part, B, _own(client, team, "eve", B)))
+    assert (set_by(team["store"]._db, goal), set_by(team["store"]._db, part)) == (team["hal"]["id"], "")
+    _ok(_revise(client, team, "dave", part, C, _own(client, team, "dave", C), 2))
+    assert _ok(_revise(client, team, "ann", part, D, _own(client, team, "ann", D), 3))["changed_for"] == [team["dave"]["id"]]
+    # CUT AGAIN, its words are the cutter's once more.
+    _ok(_revise(client, team, "eve", goal, B, _own(client, team, "eve", B)))
+    _ok(_send(client, team["hal"], _op("goal.split", {"goal_id": goal, "parts": parts}, expected_revision=2)))
+    assert "settled" not in _read(client, team, part)["part_of"]
+
+
+def test_the_sessions_own_goal_was_given_to_nobody_and_may_be_given_with_the_change(client, team):
+    """The other half of F16, as it is meant now: there is no holder to take it from. A mere hand-over could do it already."""
+    goal = _ok(_send(client, team["hal"], _op("goal.set", A, intake=_ready(client, team, A))))["goal_id"]
+    _ok(_revise(client, team, "eve", goal, B, _own(client, team, "eve", B), target={"participant": team["eve"]["id"]}))
+    assert _read(client, team, goal)["holder"] == team["eve"]["id"]
+
+
+def test_the_policy_bounds_a_change_by_its_kinds_and_by_its_own_revision(client, team):
+    from collab.server.policy import DEFAULT_SESSION_POLICY
+    from collab.orchestration_schema import KINDS
+    goal, _ = _goal(client, team)
+    own, before = _own(client, team, "eve", B), team["store"].policy().revision
+    team["store"].set_policy("shared", set_by="test", body={"policy": {**DEFAULT_SESSION_POLICY, "kinds": [k for k in KINDS if k != "goal.revise"]}})
+    assert _code(_revise(client, team, "eve", goal, B, own), 403) == "kind_not_permitted"
+    team["store"].set_policy("shared", set_by="test", body={"policy": DEFAULT_SESSION_POLICY})
+    assert _code(_revise(client, team, "eve", goal, B, own, policy_revision=before), 409) == "stale_policy"
+    assert _ok(_revise(client, team, "eve", goal, B, own))["result"] == "committed"
 
 
 def _reassign(client, team, who, goal, to, expected):

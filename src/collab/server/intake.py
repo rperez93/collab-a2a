@@ -362,8 +362,9 @@ def committed_goal(db: sqlite3.Connection, intake: dict[str, Any], goal: dict[st
     request that SET the goal, or any member could rewrite any goal by refining
     a request of their own and naming it. That is now meant. What bounds it: the
     words are settled first and are one revision with its author's name, whoever
-    held or wrote the goal is told (`goals.apply`), nobody takes it from its
-    holder by it, and words put back without new evidence are a dispute.
+    held or wrote the goal is told (`goals.apply`), nobody takes it from one who
+    was given it, and words put back without new evidence are a dispute. The
+    session's own goal was given to nobody, and may be given with the change.
 
     THE TARGET is not the brief's: `intake.ready` settles WHAT is to be done
     (3d37ef57), and who does it is named when the goal is committed — within
@@ -426,12 +427,15 @@ def committed_goal(db: sqlite3.Connection, intake: dict[str, Any], goal: dict[st
 
 
 def set_by(db: sqlite3.Connection, goal_id: str) -> str:
-    """Who handled the request that SET this goal; "" where none is known.
+    """Who handled the request that SET this goal; "" where none did, or none is known.
 
     NOT THE REQUEST ON ITS RECORD, which is the one its present words came from. Any member may
     change a goal's words, and by that alone would have become «whoever handled its request»."""
-    row = db.execute("SELECT i.handler_id FROM intake_goals g JOIN intakes i ON i.id=g.intake_id WHERE g.goal_id=?"
-                     " ORDER BY g.rowid LIMIT 1", (goal_id,)).fetchone()
+    # ONE THAT WROTE ITS FIRST REVISION: a part, and a goal from before requests, was set by none, and the first request
+    # that touched it later was taken for the one it came from.
+    row = db.execute("SELECT i.handler_id FROM intake_goals g JOIN intakes i ON i.id=g.intake_id JOIN goal_revisions r ON"
+                     " r.goal_id=g.goal_id AND r.revision=1 AND r.author_id=i.handler_id WHERE g.goal_id=? AND g.rowid="
+                     "(SELECT MIN(rowid) FROM intake_goals WHERE goal_id=g.goal_id)", (goal_id,)).fetchone()
     return str(row["handler_id"] or "") if row is not None else ""
 
 
