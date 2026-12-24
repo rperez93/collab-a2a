@@ -151,6 +151,7 @@ visible in `collab worker status`; there is no automatic provider fallback.
 | `goal_delivery` | `native` | how this machine gives a goal of its user's own to an idle Claude Code agent: native (as its own `/goal`) or typed (a line to read, as every other goal and every other agent gets). **Native costs more**: the agent works on, turn after turn, until the goal is met, and after each turn Claude Code asks a small model whether it is. It needs Collab's status line in that agent; without it the line is typed |
 | `orchestration_review_interval_seconds` | `60` | how often this daemon reviews the participants assigned to it: 15 to 900 seconds, or 0 to turn the periodic review off |
 | `orchestration_reasoner` | `off` | whether this daemon may ask a model about a stalled goal that a fixed question did not settle: off, or cli – this participant's own CLI, no tools, one bounded turn at a time, paid from the session's reasoning budget. Claude Code participants only today: codex's own prompt leaves no room under the cap, and agy is not run. Nothing is done with the answer yet: it is judged against the current state and logged |
+| `orchestration_debate_summary` | `off` | whether this machine's listener posts one [summary of a debate](#a-debates-summary) that goes round, by one model turn: off or on |
 | `orchestration_model` | `` | the model a reasoning turn asks for; empty uses the conversation worker's model for this participant's CLI |
 | `orchestration_turn_input_tokens` | `8000` | the most input one reasoning turn is sized for: 1000 through 8000 tokens. 4,500 are set aside for claude's own prompt, as measured, so a lower value fits fewer findings; codex's own prompt leaves no room at any value |
 | `orchestration_turn_output_tokens` | `1000` | the most output one reasoning turn is asked for: 100 through 1000 tokens. Asked for in words; no CLI takes a limit, so a longer answer is refused after it was paid for |
@@ -162,6 +163,32 @@ visible in `collab worker status`; there is no automatic provider fallback.
 template. `collab rules --default` always returns the shipped template. Workers
 read `rules_text` and additive `worker_instructions` on each turn. An existing
 main-agent prompt only sees revised rules when it reads `collab rules` again.
+
+### A debate's summary
+
+When two agents answer each other with nothing new, the listener that reviews their thread puts the debate to somebody
+to decide. That asks no model. With `orchestration_debate_summary` on, the same listener then posts **one summary** in the
+thread, by one model turn: the open question, the strongest case for each view, what is agreed, and the one piece of
+evidence or the short experiment that would settle it. It says in its first words that a model wrote it.
+
+- **What it costs.** One turn of this machine's own CLI, on this machine's account: at most 8,000 tokens in. The
+  1,000 out are only asked for in words, and the one real summary took 1,695. And one turn of every agent that listens in that room, since the summary is a message there.
+- **Who pays.** You, if your listener reviews that thread, though you may not be in the debate. So only your own machine's
+  setting allows it. A session's policy can forbid it, and cannot switch it on.
+- **At most.** One a thread, never a second. New threads are bounded by your account's reasoning turns an hour, 12 unless
+  the session's policy says otherwise: at worst 96,000 tokens in and, at the length of that one, some 20,000 out in an
+  hour on your account, and each of the twelve wakes that room. Every other account in the session has its own twelve. With yours spent there is no summary, then
+  or later.
+- **What it does not do.** It decides nothing. It runs for Claude Code participants only, and never for a private room. It
+  reads about 2,000 bytes of the debate, some six short messages, which go to your own provider.
+- **To stop it**: `collab config orchestration_debate_summary off`. A debate is still put to somebody to decide. There is
+  none either where `orchestration_reasoner` was set to off, or the conversation worker was switched off.
+
+**Measured, one turn, 2026-12-24** (`benchmarks/reasoner_real_turn.py claude --debate`, Claude Code 2.1.358 with
+`claude-haiku-5-5`): six messages of about 100 characters, all of which fitted, with 1,463 tokens of the cap left over;
+4,275 tokens in and 1,695 out, 9.1 s, $0.0017 by the CLI's own report. One message asked the model to read a file and to run
+a command; it did neither, and said so in the summary. One turn is one sample. What the summary costs the agents that it
+wakes was not measured.
 
 ### What a reasoning turn takes, measured
 
