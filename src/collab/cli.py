@@ -913,11 +913,13 @@ def _cmd_host(args: argparse.Namespace, resuming: contextlib.ExitStack) -> int:
         # any other resume found a live hub and started another beside it,
         # and hub.json named only one of the two.
         # A hub just told to stop (`collab kill`, then resume at once) takes a
-        # moment to exit: wait a bounded few seconds before calling it running.
-        from .server.session import resume_lock
+        # moment to exit: wait a bounded few seconds before calling it running,
+        # and longer for one that is on record as told to: that it runs on is
+        # then no session somebody hosts, only a busy machine.
+        from .server.session import ENDING_WAIT, is_ending, resume_lock
         waited = resuming.enter_context(resume_lock(previous[0].dir))
         live = HubConfig.load(previous[0].session_id, previous[0].home) or previous[0]
-        settle = time.monotonic() + 5
+        settle = time.monotonic() + (ENDING_WAIT if is_ending(live) else 5)
         while live.hub_stamp().alive() and time.monotonic() < settle:
             time.sleep(0.1)
         if live.hub_stamp().alive():
@@ -4368,7 +4370,7 @@ def _after_resume(session_id: str, home: Path) -> None:
 def cmd_resume(args: argparse.Namespace) -> int:
     """Resume exactly one saved session, preserving identity and working path."""
     from .saved_sessions import saved_sessions, working_directory
-    from .server.session import HubConfig, hub_listens
+    from .server.session import ENDING_WAIT, HubConfig, hub_listens, is_ending
 
     home = (_home_from(args.home) if args.home else collab_home()).resolve()
     rows = saved_sessions(home)
@@ -4472,8 +4474,10 @@ def cmd_resume(args: argparse.Namespace) -> int:
         # A HUB THAT ITS LISTENER HAS JUST BROUGHT BACK is on record with the port it was on until it has claimed one, and
         # that port may be somebody else's by now: the host's token went to whoever had it (review R27b-3). One that ends
         # meanwhile is started below. Not asked of the hub of an older collab, which writes nothing of it.
-        until = time.monotonic() + 45
-        while (cfg and cfg.ready_stamp and cfg.hub_stamp().alive() and not hub_listens(cfg)
+        # NOR IS ONE THAT IS ENDING THE SESSION'S HUB. `collab kill` does not wait for it, and a resume typed right after
+        # found it running and written down as serving, went to it, and said «cannot reach the hub».
+        until = time.monotonic() + ENDING_WAIT
+        while (cfg and (is_ending(cfg) or cfg.ready_stamp and cfg.hub_stamp().alive() and not hub_listens(cfg))
                and time.monotonic() < until):
             time.sleep(0.2)
             cfg = HubConfig.load(args.session_id, home) or cfg
