@@ -413,7 +413,7 @@ HEARD: contextvars.ContextVar[list | None] = contextvars.ContextVar("collab_rout
 
 
 def _heard(how=""):
-    """Note it and say no: `another_session`, `unreadable`, `moved`, or "" for one that gave no answer of a host's."""
+    """Note it and say no: `another_session`, `unreadable`, `says_moved`, or "" for one that gave no answer of a host's."""
     if (said := HEARD.get()) is not None:
         said.append(how)
     return False
@@ -422,10 +422,11 @@ def _heard(how=""):
 def worst(heard):
     """What to tell a person of all of them. ONE STALE ADDRESS DOES NOT SPEAK FOR THE REST: another program on an old
     port was taken for the session's fate while its real address had merely not answered in time. So nothing is said
-    unless every address answered, and of answers that differ only that they were of no use. But that the session has
-    MOVED its own former host says, and it is so whoever else is silent."""
-    if "moved" in heard:
-        return "moved"
+    unless every address answered, and of answers that differ only that they were of no use. But where one SAYS THAT
+    THE SESSION HAS MOVED, that is told whoever else is silent, as what it says: this check proves nobody, and any
+    program that knows the session's id can say it."""
+    if "says_moved" in heard:
+        return "says_moved"
     if not heard or "" in heard:
         return ""
     return "another_session" if set(heard) == {"another_session"} else "unreadable"
@@ -467,7 +468,7 @@ async def healthy(candidate, session_id, *, verify=True, timeout=LOCAL_DEADLINE)
                 # A host that has handed the session over still answers for it,
                 # and every read; a daemon that took it for healthy stayed
                 # there, reading a session nobody writes any more (H6.6).
-                return value.get("authority") != "relinquished" or _heard("moved")
+                return value.get("authority") != "relinquished" or _heard("says_moved")
     try:
         return await asyncio.wait_for(read(), timeout)
     except (httpx.HTTPError, asyncio.TimeoutError, ValueError, RecursionError, ssl.SSLError):
