@@ -1635,9 +1635,9 @@ def figures(profile: Any) -> dict[str, Any]:
     from .wake_on import left_waiting
     path = Path(profile.dir) / "goal-deliveries.db"
     empty = {"pending": 0, "delivered": 0, "uncertain": [], "unsupported": [], "held": [],
-             "waiting": [], "still": [], "in_the_way": in_the_way(profile.dir) + _fresh_session_due(profile), "refused": 0,
-             # NOT ONLY THIS PARTICIPANT'S: of every slot here whose list has no «goal».
-             "unwoken": left_waiting(profile)[:FIGURES_NAMED]}
+             "waiting": [], "still": [], "in_the_way": in_the_way(profile.dir) + _fresh_session_due(profile), "refused": 0}
+    if unwoken := left_waiting(profile)[:FIGURES_NAMED]:    # not only this participant's: of every slot here with a list that holds back
+        empty["unwoken"] = unwoken
     if not path.exists():
         return empty
     try:

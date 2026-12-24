@@ -39,6 +39,8 @@ ROOM = "room"
 #: How long a goal may wait for something else to wake its agent before the person here is told (NEEDS YOU).
 TOLD_AFTER = 15 * 60.0
 
+MANY = 50
+
 #: The events that are somebody's talk. Another kind is not known here, and wakes.
 _TALK = ("chat", "task", "project")
 
@@ -82,10 +84,18 @@ def rule(directory: Path | str, session_id: str) -> Rule | None:
 
 
 def mentioned(text: str, name: str) -> bool:
-    """`@` and the whole name. Not by `\\b`: names have dashes in them, and «@ann-2» is not «ann»."""
+    """`@` and the whole name. Not by `\\b`: names have dashes in them, and «@ann-2» is not «ann».
+
+    ONLY WHAT STANDS BEHIND AN `@` IS CLEANED for the comparison. The whole of each message was, at every beat for as long as
+    it was held: 25 ms for forty of 4,000 characters (2026-12-24). More than MANY of them are not looked through: it wakes."""
     from ..names import key
     name = key(name).casefold()
-    return bool(name) and re.search(rf"(?<![\w@]){re.escape('@' + name)}(?![\w-])", key(text).casefold()) is not None
+    if not name or "@" not in text:
+        return False
+    if text.count("@") > MANY:
+        return True
+    whole = re.compile(re.escape(name) + r"(?![\w-])")
+    return any(whole.match(key(text[at.end():at.end() + 4 * len(name) + 16]).casefold()) for at in re.finditer(r"(?<![\w@])@", text))
 
 
 def message(line: str, name: str) -> str:
