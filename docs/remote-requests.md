@@ -40,7 +40,8 @@ and the receiver still reviews and approves it.
 
 Everybody else gets one refusal, in the same words whatever the reason: the
 machine is closed or set to `ask`, the session does not let you ask for launches
-(with one orchestrator, only that one may), nobody there is listening, the listener is of
+(with one orchestrator, only that one may; a pause of the session does not
+count), nobody there is listening, the listener is of
 an older version, or there is no such participant. The question takes
 ten seconds at most and is not repeated; reading who is in the session comes
 before it and takes fifteen at most. Then ask the person. A request that names
