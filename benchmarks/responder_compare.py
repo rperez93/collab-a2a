@@ -3,8 +3,8 @@
 The same scripted messages are sent to one participant twice, over a real hub on
 loopback:
 
-    worker    as today: the conversation worker answers everything
-    daemon    `client/responder.py` answers what it recognises; the rest is the worker's
+    worker    `orchestration_daemon_answers` off: the conversation worker answers everything
+    daemon    `on`, collab's own way since 2.5.0: `client/responder.py` answers what it recognises; the rest is the worker's
 
 in two shapes, because the worker already puts what arrives together into one call:
 
@@ -18,10 +18,9 @@ PATH, and reports every program it started. Everything else is the real thing: t
 hub, the feed, `worker.db`, the turn, the outbox and its delivery, and the daemon's
 own pace – a look when a message arrives and every three seconds.
 
-THE DAEMON'S SIDE IS A PROTOTYPE, in this file (`Answering`). In collab it is not
-switched on, and will not be before a count of real messages says how often such
-questions come (`orchestration_daemon_answers`, `count`). WHAT IS MEASURED HERE IS A
-COST FOR EACH MESSAGE OF A SCRIPT SOMEBODY WROTE, not a share of anybody's traffic:
+BOTH SIDES ARE COLLAB'S OWN (`worker_service.Conversation`), and only the setting differs. Until
+2.5.0 the daemon's was a prototype in this file; the runs with a real model in docs/performance.md
+were made with that. WHAT IS MEASURED HERE IS A COST FOR EACH MESSAGE OF A SCRIPT SOMEBODY WROTE, not a share of anybody's traffic:
 the mix below is a choice, and the saving follows it.
 
     env PYTHONPATH=$PWD/src python3 benchmarks/responder_compare.py
@@ -153,62 +152,6 @@ def _real_model(seen, ledger):
     worker_runtime.run_turn = turn
 
 
-class _Inbox:
-    """The inbox as a turn sees it: without what the daemon has answered, AND WITHOUT WHAT IT HAS
-    NOT LOOKED AT. A turn reads its page 150 ms and a delivery after the look that began it: what came
-    in between was answered by the model and, at the next look, by the daemon (in a full suite,
-    2026-12-22; 22 of 75 bursts with the look made late). It is there at the next turn."""
-
-    def __init__(self, inner, answered):
-        self._inner, self._answered, self._looked_to = inner, answered, 0
-
-    def after(self, seq, *args, **kw):
-        return [e for e in self._inner.after(seq, *args, **kw) if e.seq <= self._looked_to and e.seq not in self._answered]
-
-    def __getattr__(self, name):
-        return getattr(self._inner, name)
-
-
-def _answering(daemon):
-    from collab import worker
-    from collab.client import responder
-    from collab.client.worker_service import Conversation
-
-    class Answering(Conversation):
-        """A PROTOTYPE: the reply in the outbox and the message marked as answered in one
-        transaction, the reply under a key made from the message, so that neither this
-        machine nor the hub keeps two."""
-
-        async def tick(self):
-            store, whole = worker.Store(self.root), self.daemon.inbox._inner
-            state = store.snapshot()
-            for event in whole.after(state.get("looked_to", 0), limit=200):
-                now = time.time()
-                found = responder.answer(event, self.daemon.profile.participant_id, self._held(store, event, now), now)
-                with store._db() as db:
-                    state = store._state(db)
-                    if isinstance(found, responder.Reply):
-                        db.execute("INSERT OR IGNORE INTO records VALUES (?,?,?,?)", (f"answer:{event.seq}:1", "outbox", json.dumps(
-                            {"text": found.text, "to": "", "to_id": found.to_id, "room": found.room, "routing_version": 1,
-                             "body": {"daemon_answer": found.kind}}), now))
-                        state["answered_here"] = [*state.get("answered_here", []), event.seq]
-                        self._answered.setdefault(event.sender_id, []).append(now)
-                    state["looked_to"] = event.seq
-                    store._save(db, state)
-            state = store.snapshot()
-            self.daemon.inbox._answered.update(state.get("answered_here", []))
-            self.daemon.inbox._looked_to = state.get("looked_to", 0)
-            # SENT BEFORE THE LOOK, not left for it. A reply that waits in the outbox makes
-            # the look «urgent»: it skips the 150 ms that gather a burst, the first call
-            # then takes the one message that is there, and every other waits for the gap.
-            # Left for it, the worker's own answers in a burst took 6.4 s and not 0.2 s.
-            await self._flush(store, store.snapshot()["generation"])
-            await super().tick()
-
-    daemon.inbox = _Inbox(daemon.inbox, set())
-    return Answering(daemon)
-
-
 class _Http:
     """The client, which can die the moment before or after its first answer is taken."""
 
@@ -259,7 +202,7 @@ async def _participate(spec):
         daemon = SimpleNamespace(profile=profile, inbox=Inbox(root), snapshot={"participants": people, "tasks": []},
                                  _http=_Http(client, spec.get("die", "")))
         whole = daemon.inbox
-        service = _answering(daemon) if spec["arm"] == "daemon" else Conversation(daemon)
+        service = Conversation(daemon)
         arrived = asyncio.Event()
 
         async def feed():
@@ -345,7 +288,8 @@ class Bench:
         home = self.root / name
         if not home.exists():
             (home / "no programs").mkdir(parents=True)
-            (home / "config.json").write_text(json.dumps({"worker_turn_gap": self.gap, "share_stats": True}))
+            (home / "config.json").write_text(json.dumps({
+                "worker_turn_gap": self.gap, "share_stats": True, "orchestration_daemon_answers": "on" if arm == "daemon" else "off"}))
             (home / "id").write_text(self.store.add_participant(name, f"{name}-token").id)
         spec = {"dir": str(home / "state"), "url": self.url, "token": f"{name}-token", "id": (home / "id").read_text(), "name": name,
                 "people": self.people, "arm": arm, "die": die, "real": self.real}

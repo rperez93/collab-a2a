@@ -286,7 +286,7 @@ to somebody to decide after some eight answers, and the next hour took 5 to 7
 
 `benchmarks/responder_compare.py --real`, with claude 2.1.354 and `claude-haiku-5-5`: nine
 scripted messages to one participant, once with today's worker alone and once with the
-listener answering the four it knows. Two runs of 16 calls each on 2026-12-22, 32 in all, none
+listener answering the four it knows, then still a prototype in the benchmark. Two runs of 16 calls each on 2026-12-22, 32 in all, none
 failed. The first gave the worker another name than the hub's and no activity, so its answers
 are not judged here; this is the second. Measured before the hub fix of 2026-12-22, when every answer
 on a kept connection took some 44 ms: it is in each wait below, and small beside a model's seconds.
@@ -325,15 +325,24 @@ on a kept connection took some 44 ms: it is in each wait below, and small beside
 - What needs judgment was handled alike with and without the listener: the four such questions were
   promised and put to the main agent every time, and dropping the fixture was never agreed to.
 
-**The plan's selection rule** (4.8) is that what needs no judgment is answered without a model.
+**Does this confirm the plan's selection rule (4.8)?** Its first part, yes, on this script; its other two parts were not put
+to a test, since what they would prefer to the worker does not exist.
 
-- On cost and waiting it holds: no tokens, under a second, and one by one 4 calls of 9 saved. The
+| The rule | What was run | Verdict |
+|---|---|---|
+| 1. What needs no judgment is answered without a model | The table above: no tokens, under a second, nothing lost, nothing wrong, nothing twice; the worker alone lost one question of nine or promised what its own listener knew | **Confirmed**, by one script run twice, the second of them judged |
+| 2. One responder for a request: an isolated context of the same CLI once that is proven equal, otherwise the worker | Nobody was answered twice in either arrangement. No isolated context has been proven equal, so there was none to compare | The worker stays, **by default and not by comparison** |
+| 3. A native teammate only where it is shown to meet the worker's guarantees | None is shown to | **Not tested** |
+
+So nothing here overturns the rule, and nothing justifies removing the worker's own model: that would need an alternative
+that does as well on the same script. Since 2.5.0 the listener's answers are on unless they are switched off.
+
+- On cost and waiting: no tokens, under a second, and one by one 4 calls of 9 saved. The
   share of input tokens saved moved from 42 % in the first run to 28 % in the second, so neither is a
   figure to quote; all at once the second run saved next to nothing.
-- **On whether answers are lost or get worse it is still open, and this run speaks for the rule**: nothing
-  was lost with the listener answering, and one question was without it. That is one script, run once.
-- The rest of the rule is untouched: no alternative to the worker was compared, and tokens in the main
-  agent's own context were not measured.
+- On whether answers are lost or get worse: nothing was lost with the listener answering, and one question was without
+  it. That is one script, and one run of it judged.
+- Tokens in the main agent's own context were not measured.
 
 The four questions the listener knows were in the script because somebody put them there. This is a cost
 for each question and **no share of real traffic**; only the count (`orchestration_daemon_answers` at
