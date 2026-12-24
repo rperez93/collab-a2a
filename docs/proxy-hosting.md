@@ -190,15 +190,17 @@ trip to another machine (the table in the section above). Until that is
 shown, no setting turns it on. The voting rules themselves are written
 (`server/quorum.py`) and held to those three properties on real files, in
 processes of one machine that are killed at every step; nothing in collab calls
-them, and no write passes through them.
+them, and no write passes through them. What they still lack is listed there: a
+machine that keeps standing for election can end a healthy leader's term.
 
-**What a member sees when the host cannot be reached.** After a minute its
-dashboard (HEALTH) says «paused here: this machine cannot reach
-the host since 10:31», how far this machine has the session, and that nobody
-takes it over by itself. It is what that one machine sees, and not that the host
-is lost: a tunnel may be down, or its own network. A standby's address answers
-the same sentence on `/health`, still with `503`. A host that answers is never
-paused by this, whatever becomes of its standby. The asynchronous copy serves the planned handoff and nothing else. No command starts a session from it after a host is lost.
+**What a member sees when it has no connection.** After a minute its
+dashboard (HEALTH) says «no connection to the session from here since 10:31»,
+how far it has the session, and that nobody takes it over by itself. It is what
+that one listener knows, and not that the host is lost: a tunnel may be down, its
+own network, or the hub may have refused it. A standby's address says on
+`/health` that it has none now, without a time and still with `503`. Nothing of
+this is said, or changes, while the session answers, whatever becomes of a
+standby. The asynchronous copy serves the planned handoff and nothing else. No command starts a session from it after a host is lost.
 
 **How a write without authority is stopped.** The hub writes from more than
 forty places in ten modules; a check at each would be forgotten at the next.
