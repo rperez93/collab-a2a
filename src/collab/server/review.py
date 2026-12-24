@@ -541,6 +541,16 @@ def _asked_already(subject: str, condition: str, evidence: int) -> Exception:
                    "ask again when the evidence changes")
 
 
+def _whose_checks(db: sqlite3.Connection, kind: str, subject: str, op: dict[str, Any]) -> dict[str, Any]:
+    """Of a question about a goal: who changed its checks, for the line that is typed to whoever is asked to verify."""
+    row = db.execute("SELECT record, reported_by FROM goals WHERE goal_id=?", (subject,)).fetchone() if kind == "goal" else None
+    if row is None:
+        return {}
+    from . import goals
+    return goals.checks_said(db, subject, holder=goals.owner(db, subject, json.loads(row["record"])), reporter=row["reported_by"],
+                             verifier=str((op.get("target") or {}).get("participant") or ""))
+
+
 def apply(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float, *,
           policy: Any, presence: Callable[[str], bool | None] | None = None) -> dict[str, Any]:
     from .operations import Refused
@@ -611,7 +621,7 @@ def apply(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float
                    " VALUES (?,?,?,?,?,?,?,'open',?,?,?,?)",
                    (*key, evidence, generation, issuer_id, asked, now, asked_at))
         return {"result": "asked" if op["kind"] == "followup.sent" else "recorded", "generation": generation,
-                "handler": issuer_id}
+                "handler": issuer_id, **(_whose_checks(db, kind, subject, op) if op["kind"] == "followup.sent" else {})}
     if row["state"] != "open":
         raise Refused(409, "issue_resolved",
                       f"{subject}/{condition} was resolved at evidence revision {evidence}; "
@@ -640,7 +650,7 @@ def apply(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float
         handler = issuer_id
     db.execute("UPDATE review_issues SET asked=1, asked_at=?, handler_id=?, generation=? WHERE " + _KEY,
                (now, handler, generation, *key))
-    return {"result": "asked", "generation": generation, "handler": handler}
+    return {"result": "asked", "generation": generation, "handler": handler, **_whose_checks(db, kind, subject, op)}
 
 
 __all__ = ["KINDS", "MAX_ASSIGNMENTS", "MAX_OPEN_ISSUES", "MAX_RESOLVED_ISSUES", "SCHEMA", "Seat",

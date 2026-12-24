@@ -179,6 +179,17 @@ CREATE TABLE IF NOT EXISTS goal_items_shown (
     item          BLOB NOT NULL,
     PRIMARY KEY (goal_id, revision, item)
 ) WITHOUT ROWID;
+-- A REPORT THAT A CHANGE TOOK BACK: of which revision, whose change, and to which revision. The report itself stays in
+-- `goal_reports`. Not worked out from there: one that was REJECTED before the change was not taken back by it.
+CREATE TABLE IF NOT EXISTS goal_superseded (
+    goal_id     TEXT NOT NULL,
+    revision    INTEGER NOT NULL,
+    reporter_id TEXT NOT NULL,
+    by_id       TEXT NOT NULL,
+    now_at      INTEGER NOT NULL,
+    at          REAL NOT NULL,
+    PRIMARY KEY (goal_id, revision)
+) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS proposals (
     id           TEXT PRIMARY KEY,
     subject      TEXT NOT NULL,
@@ -331,6 +342,60 @@ def words_by(db: sqlite3.Connection, goal_id: str) -> dict[str, Any] | None:
         " goal_revisions o, goals g WHERE g.goal_id=? AND o.goal_id=g.goal_id AND o.digest != (SELECT digest FROM goal_revisions"
         " WHERE goal_id=g.goal_id AND revision=g.revision)), 0) ORDER BY revision LIMIT 1", (goal_id, goal_id)).fetchone()
     return {"by": row["author_id"], "revision": int(row["revision"])} if row is not None else None
+
+
+def checks_by(db: sqlite3.Connection, goal_id: str) -> dict[str, Any] | None:
+    """`words_by`, of the CHECKS alone: what the holder is held to, and the verifier goes by."""
+    row = db.execute(
+        "SELECT author_id, revision FROM goal_revisions WHERE goal_id=? AND revision > COALESCE((SELECT MAX(o.revision) FROM"
+        " goal_revisions o WHERE o.goal_id=? AND json_extract(o.content, '$.acceptance') IS NOT (SELECT json_extract(n.content,"
+        " '$.acceptance') FROM goal_revisions n JOIN goals g ON g.goal_id=n.goal_id AND g.revision=n.revision WHERE n.goal_id=?)), 0)"
+        " ORDER BY revision LIMIT 1", (goal_id, goal_id, goal_id)).fetchone()
+    return {"by": row["author_id"], "revision": int(row["revision"])} if row is not None else None
+
+
+def of_the_side(db: sqlite3.Connection, one: str, of: str) -> bool:
+    """Is `one` that member, or an agent of its side: launched by it, for it, or on the machine of its party?"""
+    from ..parties import within
+    from .launch_invites import host_marks, marks
+    return bool(one and of) and (one == of or within({**host_marks(db), **marks(db)}, one, of))
+
+
+def checks_said(db: sqlite3.Connection, goal_id: str, **roles: str) -> dict[str, Any]:
+    """`{"checks_by": {by, revision, side}}` where somebody changed the checks since the goal was set, else {}. `side`: which
+    of `roles` (holder, reporter, verifier) that one is, or is of the side of.
+
+    SAID AND NOT REFUSED (decided 2026-12-24): any member may change them, its holder too, and with two members a
+    refusal would leave nobody to verify. So it is said where somebody verifies."""
+    found = checks_by(db, goal_id)
+    if found is None or found["revision"] <= 1:
+        return {}
+    return {"checks_by": {**found, "side": [role for role, who in roles.items() if of_the_side(db, found["by"], who)]}}
+
+
+def superseded(db: sqlite3.Connection, goal_id: str) -> dict[str, Any] | None:
+    """The report that a change of the goal took back, with its evidence, while nobody has reported since; else None."""
+    row = db.execute("SELECT s.* FROM goal_superseded s WHERE s.goal_id=? AND NOT EXISTS (SELECT 1 FROM goal_reports r WHERE"
+                     " r.goal_id=s.goal_id AND r.revision>=s.now_at) ORDER BY s.revision DESC LIMIT 1", (goal_id,)).fetchone()
+    if row is None:
+        return None
+    last = db.execute("SELECT evidence, at FROM goal_reports WHERE goal_id=? AND revision=? ORDER BY at DESC, rowid DESC LIMIT 1",
+                      (goal_id, row["revision"])).fetchone()
+    return {"by": row["reporter_id"], "revision": int(row["revision"]), "changed_by": row["by_id"], "changed_to": int(row["now_at"]),
+            "evidence": json.loads(last["evidence"]) if last is not None else [], "at": last["at"] if last is not None else row["at"]}
+
+
+def _carry(db: sqlite3.Connection, goal_id: str, was: int, now_at: int, now: float) -> None:
+    """What stands against its holder goes along with a change from the holder's OWN SIDE: how often its work was sent back,
+    and what it promised and has not shown. All of it is counted by revision, and a holder cleared it by changing a word."""
+    db.execute("INSERT OR REPLACE INTO goal_sent_back (goal_id, revision, generation, times, at) SELECT goal_id, ?, generation, times, at"
+               " FROM goal_sent_back WHERE goal_id=? AND revision=?", (now_at, goal_id, was))
+    for kind in [p["evidence_kind"] for p in promises_of(db, goal_id, was, now) if not p["kept"]]:
+        db.execute("INSERT OR REPLACE INTO goal_promises (goal_id, revision, evidence_kind, promiser_id, due_at, note, at) SELECT goal_id, ?,"
+                   " evidence_kind, promiser_id, due_at, note, at FROM goal_promises WHERE goal_id=? AND revision=? AND evidence_kind=?",
+                   (now_at, goal_id, was, kind))
+        db.execute("INSERT INTO goal_renewals (goal_id, revision, evidence_kind, at) SELECT goal_id, ?, evidence_kind, at FROM goal_renewals"
+                   " WHERE goal_id=? AND revision=? AND evidence_kind=?", (now_at, goal_id, was, kind))
 
 
 #: What a request settles beside the words and checks, which a new one that is silent about it takes away.
@@ -711,8 +776,21 @@ def _own_party(db: sqlite3.Connection, who: str) -> Callable[[str], bool]:
 PASSED = 3
 
 
-#: Who set a goal `g`. A PART IS WHOSE THE WHOLE IS: whoever cut it wrote the parts, and that is as a rule the holder itself.
-SET_BY = "COALESCE((SELECT w.author_id FROM goal_parts p JOIN goals w ON w.goal_id=p.parent WHERE p.goal_id=g.goal_id), g.author_id)"
+#: Who GAVE the goal of an assignment `a` to its holder: giving is a revision, and the assignment names it. NEVER WHO CHANGED
+#: ITS WORDS SINCE: any member may, and a stranger's one word sent an agent's own user behind strangers, while the holder
+#: put a stranger's goal ahead by a change of its own. Only a release and a give move a goal in anybody's order.
+#: A PART IS WHOSE THE WHOLE IS: whoever cut it wrote the parts, and that is as a rule the holder itself. A whole that
+#: nobody was given is its first setter's.
+SET_BY = ("COALESCE((SELECT (SELECT r.author_id FROM goal_revisions r WHERE r.goal_id=p.parent AND r.revision=COALESCE((SELECT n.from_revision"
+          " FROM goal_assignments n WHERE n.goal_id=p.parent ORDER BY n.generation DESC LIMIT 1), 1)) FROM goal_parts p WHERE"
+          " p.goal_id=a.goal_id), (SELECT r.author_id FROM goal_revisions r WHERE r.goal_id=a.goal_id AND r.revision=a.from_revision))")
+
+
+def _given_by(db: sqlite3.Connection, goal_id: str) -> str:
+    """Whoever gave it to the holder it has or had last; its first setter where it was given to nobody."""
+    row = db.execute("SELECT author_id FROM goal_revisions WHERE goal_id=? AND revision=COALESCE((SELECT from_revision FROM goal_assignments"
+                     " WHERE goal_id=? ORDER BY generation DESC LIMIT 1), 1)", (goal_id, goal_id)).fetchone()
+    return row["author_id"] if row is not None else ""
 
 
 def _begun_by(db: sqlite3.Connection, who: str, own: Callable[[str], bool]) -> list[float]:
@@ -829,10 +907,12 @@ def place(db: sqlite3.Connection, goal_id: str, kept: dict[str, Any] | None = No
 
 
 def left_waiting(db: sqlite3.Connection, *cancelled: str) -> list[dict[str, str]]:
-    """The goals not begun that wait for one just cancelled (`for`), each with who set it last: to be told."""
-    return [{"goal": row["goal_id"], "setter": row["author_id"], "for": goal_id} for goal_id in cancelled for row in db.execute(
-        "SELECT goal_id, author_id, record, stage FROM goals WHERE state='active' AND instr(record, ?) > 0",
-        (json.dumps(goal_id),)).fetchall()
+    """The goals not begun that wait for one just cancelled (`for`), each with who is to be told: whoever made its last
+    revision, and whoever SET it, who heard nothing once somebody else had changed a word."""
+    return [{"goal": row["goal_id"], "setter": who, "for": goal_id} for goal_id in cancelled for row in db.execute(
+        "SELECT g.goal_id, g.author_id, g.record, g.stage, (SELECT r.author_id FROM goal_revisions r WHERE r.goal_id=g.goal_id AND"
+        " r.revision=1) AS first FROM goals g WHERE g.state='active' AND instr(g.record, ?) > 0",
+        (json.dumps(goal_id),)).fetchall() for who in dict.fromkeys((row["author_id"], row["first"])) if who
         if row["stage"] not in STARTED and goal_id in (json.loads(row["record"]).get("depends_on") or [])][:32]
 
 
@@ -943,6 +1023,13 @@ def apply(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float
             # AND THE PARTS BY NAME: their holders know them by their own ids, and were told nothing.
             return {"goal_id": goal_id, "revision": current + 1, "result": "cancelled", **({"parts": parts} if parts else {}),
                     **({"left_waiting": left} if left else {})}
+        if "intake" in op and row["state"] == "reported" and body.get("over_report") is not True:
+            # REPORTED DONE WHILE THE CHANGE WAS BEING SETTLED. A report makes no revision, so the number its author read is
+            # still the goal's, and the change took back a report that its author had never seen. Kept aside, as any
+            # edit against what has moved; whoever means it says so.
+            return {"goal_id": goal_id, "revision": current, "result": "conflict", "was": "reported",
+                    "proposal_id": _propose(db, subject=goal_id, based_on=current, current=current, kind="conflict", issuer_id=issuer_id,
+                                            against_id=row["reported_by"], op=op, now=now)}
         _check_target(db, op)
         wanted = (op.get("target") or {}).get("participant")
         held = _assignment(db, goal_id)
@@ -1040,10 +1127,16 @@ def apply(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float
         if (new.get("depends_on") or []) != (record.get("depends_on") or []):
             check_dependencies(db, goal_id, new.get("depends_on"))
         wrote = (words_by(db, goal_id) or {"by": row["author_id"]})["by"]       # before this revision is one of them
-        # WHOEVER SET THE GOAL REMAINS ITS AUTHOR where a daemon only chose who has it next: what
-        # its author is told, they are told, and not the daemon's owner.
-        _commit(db, goal_id, current + 1, "active", new, author_id=row["author_id"] if "chosen" in body else issuer_id,
+        # WHOEVER GAVE THE GOAL REMAINS ITS AUTHOR where a daemon only chose who has it next: what
+        # its author is told, they are told, and not the daemon's owner. Nor whoever changed a word since.
+        own = of_the_side(db, issuer_id, owner(db, goal_id, record))
+        _commit(db, goal_id, current + 1, "active", new, author_id=_given_by(db, goal_id) if "chosen" in body else issuer_id,
                 op_id=op["op_id"], now=now, reported_by="")
+        if row["state"] == "reported":
+            db.execute("INSERT OR REPLACE INTO goal_superseded (goal_id, revision, reporter_id, by_id, now_at, at) VALUES (?,?,?,?,?,?)",
+                       (goal_id, current, row["reported_by"], issuer_id, current + 1, now))
+        if stays and own:
+            _carry(db, goal_id, current, current + 1, now)
         if _words(new) == _words(record):
             goal_parts.follow(db, goal_id, current, current + 1)
         if wanted and (held is None or held["assignee_id"] != wanted
@@ -1066,14 +1159,20 @@ def apply(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float
             # goes to everybody.
             from .intake import set_by
             has = _assignment(db, goal_id)
-            told = [who for who in dict.fromkeys((set_by(db, goal_id), wrote)) if who and who != issuer_id
+            told = [who for who in dict.fromkeys((set_by(db, goal_id), wrote, row["reported_by"])) if who and who != issuer_id
                     and not (has is not None and has["state"] == "active" and has["assignee_id"] == who)]
             if told:
                 past["changed_for"] = told
+            if new.get("acceptance") != record.get("acceptance"):
+                past["checks_changed"] = True
+                if own:
+                    past["by_holder"] = True    # what it is held to, by the one who is held to it
         if "intake" in op and (dropped := [k for k in SETTLED if record.get(k) and not new.get(k)]):
             # SAID, for whoever reads the answer or the event: a request that is silent about what the goal waited for
             # took that away, and the goal was begun at once (review of the goal change, 1).
             past["dropped"] = dropped
+        if row["state"] == "reported":
+            past["was"] = "reported"
         for eid in dict.fromkeys(cited):
             db.execute("INSERT OR IGNORE INTO goal_evidence (goal_id, evidence_id, revision)"
                        " VALUES (?,?,?)", (goal_id, eid, current + 1))
@@ -1186,8 +1285,13 @@ def apply(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float
 
     if kind == "goal.verify":
         if row["state"] != "reported":
+            if row["state"] == "active" and (gone := superseded(db, goal_id)) is not None:
+                from ..names import quoted
+                raise Refused(409, "report_taken_back", f"the report on revision {gone['revision']} of {goal_id} no longer counts: "
+                              f"{quoted(_name(db, gone['changed_by']))} changed the goal since (revision {gone['changed_to']})")
             raise Refused(409, "nothing_reported", f"{goal_id} has no report to verify")
         may_verify(row, holder)
+        checks = checks_said(db, goal_id, holder=holder, reporter=row["reported_by"], verifier=issuer_id)
         verified = body["result"] == "verified"
         db.execute("UPDATE goals SET state=?, closed_by=?, reported_by=?, updated_at=?"
                    " WHERE goal_id=?",
@@ -1201,11 +1305,11 @@ def apply(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float
                        " ON CONFLICT(goal_id, revision, generation) DO UPDATE SET times=times+1, at=excluded.at",
                        (goal_id, current, int(held["generation"]) if held is not None else 0, now))
         if verified:
-            return {"goal_id": goal_id, "revision": current, "result": "verified"}
+            return {"goal_id": goal_id, "revision": current, "result": "verified", **checks}
         # COUNTED AND SAID, never refused: the work may be good all the same.
         times = db.execute("SELECT times FROM goal_sent_back WHERE goal_id=? AND revision=? AND generation=?", (
             goal_id, current, int(held["generation"]) if held is not None else 0)).fetchone()[0]
-        return {"goal_id": goal_id, "revision": current, "result": "rejected",
+        return {"goal_id": goal_id, "revision": current, "result": "rejected", **checks,
                 "sent_back": {"times": int(times), "allowed": _limit(db, "retries_per_task")}}
 
     raise Refused(400, "kind_not_enabled", kind)
@@ -1359,6 +1463,8 @@ def read(store, goal_id: str, viewer_id: str, *, caught_up: bool = False,
             "SELECT at FROM goal_begun WHERE goal_id=? AND revision=? AND generation=?",
             (goal_id, int(row["revision"]), int(held["generation"]) if held is not None else 0)).fetchone()
         keyed_by, words = evidence_seq(store._db, goal_id), words_by(store._db, goal_id)
+        checks, taken_back = checks_said(store._db, goal_id, holder=holder, reporter=row["reported_by"], verifier=viewer_id), \
+            superseded(store._db, goal_id) if row["state"] == "active" else None
         from .launch_invites import within_the_host
         same_machine = bool(row["closed_by"]) and row["state"] == "verified" and within_the_host(
             store._db, row["closed_by"], {row["reported_by"] or ""})
@@ -1380,6 +1486,10 @@ def read(store, goal_id: str, viewer_id: str, *, caught_up: bool = False,
             **{k: record.get(k) or None for k in SETTLED if k != "subagents"},
             # WHOSE THE WORDS ARE, and since which revision. `author` is whoever made the last one.
             "words_by": words,
+            # AND WHOSE THE CHECKS, where they changed: `{by, revision, side}`, for whoever is about to verify.
+            **checks,
+            # A REPORT that a change took back: kept, with its evidence, and counting for nothing.
+            "superseded": taken_back,
             "target": record.get("target") or None, "intake": record.get("intake") or None,
             "author": row["author_id"], "reported_by": row["reported_by"],
             "closed_by": row["closed_by"], "updated_at": row["updated_at"],
