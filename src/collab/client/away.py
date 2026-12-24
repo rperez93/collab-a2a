@@ -28,7 +28,7 @@ AFTER = 60.0
 
 def answered(fault: BaseException | None) -> str:
     """Did something ANSWER where the host should be, by the fault that ended a try: "another_session", "refused", "moved",
-    "unreadable", or "" where nothing did, or where it is not known. A NARROW READING, on purpose: a fault that is none of
+    "says_moved", "unreadable", or "" where nothing did, or where it is not known. A NARROW READING, on purpose: a fault that is none of
     these known ones is no answer, and the ordinary sentence stands. Where no address was the session's hub, the check of
     them has kept what did answer (`NoRoute.heard`)."""
     from .hub_client import WRONG_SESSION
@@ -68,9 +68,14 @@ def noted(directory: Path | str, *, gone: float, since: float, ever: bool, seq: 
     return said
 
 
-#: What answers in the host's place, and what can be done of each. Beside them `short` and `lines` have the ordinary case.
+#: ONLY THE HOST CAN PRINT A LINK (`collab url`): any other member asked for one has none to give.
+NEW_HOST = "ask whoever hosts the session now for the link (`collab url` there)"
+
+#: What answers in the host's place, and what can be done of each. `moved` is proved, by the host's term (`StaleHost`);
+#: `says_moved` is the word of whatever answers, and is said as that. Beside them `short` and `lines` have the ordinary case.
 ANSWERS = {
-    "moved": ("the session has moved from the host this participant knew", "ask any member for the link as it is now"),
+    "moved": ("the session has moved from the host this participant knew", NEW_HOST),
+    "says_moved": ("the address this participant knew says that the session has moved", NEW_HOST),
     "another_session": ("another session's hub answers where the host was", "ask the host for the link as it is now (`collab url` there)"),
     "refused": ("the host answers here and refuses this participant", "if you were removed, or the session was made anew, ask the host "
                                                                      "for a new link"),
