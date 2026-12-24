@@ -499,6 +499,12 @@ session is being handed to another host» is the same while a handoff runs.
 Nothing was recorded and the request waits. See
 [Which host may write a session](state-storage.md#which-host-may-write-a-session).
 
+## I put a host's machine back from a backup
+
+If the session was handed to another machine after that backup was made, do not start the host there. It would take
+messages that never reach the session, and nobody would be told. If it has run already, look in its `hub.log` for «in this file
+only». [What happens then, and when nothing ends it](state-storage.md#before-you-start-a-host-from-a-backup).
+
 ## A handoff stopped half way
 
 - **«The handoff was not finished»**, or «not finished in time»: the old host

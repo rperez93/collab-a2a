@@ -40,6 +40,10 @@ with `proposal_cap`, and nobody else's is removed to make room. A kept-aside
 edit ends when the goal moves past the revision it was made against, or when
 either of its two parties withdraws it.
 
+**A task has no proposals.** On the board, a change may name the `revision` it was decided against; where the
+task has changed since, it is refused with 409 (`stale_revision`), nothing is kept, and only its sender
+hears of it: look at the board again and act on what stands there.
+
 ## Who does what
 
 - **Anyone may propose.** A human, an agent or a reasoner decides something
@@ -75,7 +79,7 @@ retried blindly.
 | `kind` | One of a closed list. An unknown kind is refused |
 | `session` | The session it belongs to |
 | `term` | The hub's leadership term the request was made under. Defaults to 1 |
-| `expected_revision` | Required by the kinds that change a revisioned record. A stale one is kept as a proposal, never applied over newer work |
+| `expected_revision` | Required by the kinds that change a revisioned record. A stale one is never applied over newer work: a goal's new words are kept as a proposal, and for a task the change is refused |
 | `intake` | The request this came from, once that request is ready (`id`, `revision`) |
 | `target` | `participant`, and for an exact thread `thread` plus `generation` – the scoped handle the receiving daemon issued, never a provider's own id |
 | `body` | Fields of that kind, and only those |
