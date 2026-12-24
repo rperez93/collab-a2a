@@ -140,6 +140,20 @@ class Summing(Paid):
             self._unlock()
         return self._post() if self._record["ready"] is not None else found
 
+    def give_back(self) -> bool:
+        """End what an earlier run left open, WHATEVER THE SETTINGS ARE NOW: a turn that was begun is settled as unknown,
+        one that was only reserved is released. True once nothing of ours is open; another turn on this machine is not
+        waited for, and then it is asked again."""
+        if self._record["current"] is None:
+            return True
+        if not self._lock():
+            return False
+        try:
+            self._clear_up()
+        finally:
+            self._unlock()
+        return self._record["current"] is None
+
     # -- which -------------------------------------------------------------------------
 
     def _open(self) -> dict[str, dict[str, Any]]:

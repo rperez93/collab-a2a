@@ -34,6 +34,7 @@ logger = logging.getLogger(__name__)
 SHOWN_FOR = 3600.0
 
 FILE = "turns.json"                     # `turn_runner.FILE`, asked for without loading it
+DEBATE_FILE = "turns-debate.json"       # `debate_summary.FILE`, the same
 
 
 def _reserved(path: Path) -> bool:
@@ -76,6 +77,9 @@ class ReviewTurns:
         self._offered = 0
         self._said: deque = deque(maxlen=4)
         self._left_over = _reserved(Path(profile.dir) / FILE)
+        #: The same of a summary: a listener that died in the middle of one left its reservation open, and the hub
+        #: charges that in full until somebody settles it.
+        self._left_summary = _reserved(Path(profile.dir) / DEBATE_FILE)
         self._stopping = threading.Event()
         #: Set while no step runs: what a stop waits for, shortly.
         self.at_rest = threading.Event()
@@ -91,11 +95,14 @@ class ReviewTurns:
 
     def due(self) -> bool:
         """Asked on the beat. Off, and with nothing left by an earlier run, there is never anything."""
-        return not self._stopping.is_set() and (self._on() or self._left_over or self._runner is not None or self._debates())
+        return not self._stopping.is_set() and (self._on() or self._left_over or self._left_summary or self._runner is not None
+                                                or self._debates())
 
     def _debates(self) -> bool:
+        """Does a debate stand that a summary is due to be looked for? ONCE A PASS: a debate may stand for a day, and a
+        step was begun for it on a thread every ten seconds that did nothing."""
         stands = getattr(self.followups, "debates", None)
-        return stands is not None and stands() and summary_on()
+        return stands is not None and self.followups.passes != self._summed and stands() and summary_on()
 
     def lines(self) -> list[str]:
         until = time.time() - SHOWN_FOR
@@ -121,6 +128,8 @@ class ReviewTurns:
             if self._stopping.is_set():
                 return None
             on = self._on()
+            if self._left_summary:
+                self._left_summary = not self._the_summing().give_back()
             if not on and self._runner is None and not self._left_over:
                 self._sum_up()                              # a debate stands, and that is all there is
                 return None
@@ -144,19 +153,25 @@ class ReviewTurns:
 
     def _sum_up(self) -> None:
         """Once a pass: a debate is put to somebody after one, and the hub is asked for the list no oftener."""
-        if not self._debates() or (passes := self.followups.passes) == self._summed:
+        if not self._debates():
             return
+        passes = self.followups.passes
         if self._worker_off():
+            self._summed = passes
             return
-        if self._summing is None:
-            from .debate_summary import Summing
-            self._summing = Summing(self.profile, hub=self._hub)
+        summing = self._the_summing()
         if self._stopping.is_set():
             return
-        did = self._summing.tick().did
+        did = summing.tick().did
         logger.debug("the debates' summary: %s", did)
         if did != "elsewhere":
             self._summed = passes
+
+    def _the_summing(self) -> Any:
+        if self._summing is None:
+            from .debate_summary import Summing
+            self._summing = Summing(self.profile, hub=self._hub)
+        return self._summing
 
     def _worker_off(self) -> bool:
         """Somebody chose that no conversation worker runs here: that no model speaks for this participant by itself."""
