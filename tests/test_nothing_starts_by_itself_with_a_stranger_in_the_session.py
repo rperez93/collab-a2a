@@ -49,8 +49,10 @@ def world(station, monkeypatch, tmp_path):  # noqa: F811
 
 def _inert(world, word):
     """Nothing starts, whoever asks; nothing is kept waiting; nothing is offered."""
-    box = world.goal()
+    box, put, real = world.goal(), [], world._call
+    world.monkeypatch.setattr(world, "_call", lambda op, **fields: put.append(op) or real(op, **fields))
     line = world.look()
+    assert put == [], "the listener does not even ask the station"
     assert world.asked == [] and not world.runs() and "no agent was started for it" in line
     world.asks(world.profile, "op_" + "1" * 32, "g_1")
     assert world.answer["state"] == "needs_local_action" and not world.runs()
@@ -76,6 +78,7 @@ def test_among_ourselves_it_starts(world):
                          ids=["here", "away", "says it is on this machine", "without a name"])
 def test_with_a_stranger_in_the_session_nothing_acts_and_the_giver_is_told_why(world, who):
     world.roster({**who, "machine_id": peers.machine_id()} if who["machine_id"] == "ours" else who)
+    assert not A.away(world.profile), "its thread is published, and a goal bound, as before there was any of this"
     assert "only in a session with nobody but that machine's own side" in _inert(world, "stranger")
 
 
@@ -210,6 +213,8 @@ def test_a_goal_whose_every_later_start_fails_is_reported_like_any_other(world):
     world.look(15)
     world.arms(world.st, world.profile, None, pid=4194297)
     world.record()
+    world.roster(GUS)
+    world.look(200)                                           # what is written down of it now is that he is there
     world.roster()
     began = len(world.asked)
     assert goal_delivery.settle_unbound(world.profile, now=2_000_000_000.0) == [], "before the next look, it is not given up on"
