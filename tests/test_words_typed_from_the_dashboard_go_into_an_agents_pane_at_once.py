@@ -9,7 +9,9 @@ In a real tmux, with a program of an agent's name that writes down what it reads
 from __future__ import annotations
 
 import ast
+import os
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -47,9 +49,9 @@ with open(sys.argv[1], "a", buffering=1) as log:
         if got == b"!edit":
             subprocess.call([sys.executable, os.path.join(os.path.dirname(sys.argv[0]), "less-known"), sys.argv[1] + ".edited"])
             continue
-        if got == b"!shell":
+        if got in (b"!shell", b"!shell+m"):                 # with a group of its own in front, and in the agent's
             termios.tcsetattr(0, termios.TCSANOW, before)
-            subprocess.call(["/bin/sh"])
+            subprocess.call(["/bin/sh", *(["+m"] if b"+" in got else [])])
             continue
         if got == b"!tool":
             subprocess.Popen(["sleep", "5"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
@@ -64,7 +66,7 @@ class Room:
 
     def __init__(self, tmp):
         self.tmp, self.socket, self.log = tmp, str(tmp / "t.sock"), tmp / "log"
-        self.edited = tmp / "log.edited"
+        self.edited, self.started = tmp / "log.edited", []
         for log in (self.log, self.edited):
             log.write_text("")
         for name in ("codex", "less-known"):
@@ -88,6 +90,7 @@ class Room:
         ups = self.log.read_text().count("up")
         self.tmux("send-keys", "-t", self.pane, f"{sys.executable} {self.tmp / name} {self.log} {slow}", "Enter")
         self.until(lambda: self.log.read_text().count("up") > ups)
+        self.started += [stamp_for(one.pid) for one in self.front().agents]
         if record and self.front().agents:
             self.record()
 
@@ -110,6 +113,9 @@ def room(tmp_path, monkeypatch):
         yield made
     finally:
         subprocess.run(["tmux", "-S", made.socket, "kill-server"], capture_output=True, timeout=10)
+        for one in made.started:                            # behind a shell of its own it outlived the pane
+            if one.alive():
+                os.kill(one.pid, signal.SIGKILL)
 
 
 @needs_tmux
@@ -185,8 +191,6 @@ def test_an_agent_that_is_only_stopped_behind_its_shell_is_not_in_front(room):
     room.tmux("send-keys", "-t", room.pane, "set -m", "Enter")
     room.start()
     pid = room.front().agents[0].pid
-    import os
-    import signal
     os.kill(pid, signal.SIGSTOP)
     try:
         room.until(lambda: not room.front().agents)
@@ -199,8 +203,6 @@ def test_an_agent_that_is_only_stopped_behind_its_shell_is_not_in_front(room):
 def test_an_agent_that_is_stopped_behind_a_script_is_not_typed_into(room):
     """A script has no job control: the stopped agent stays «in front», and what is typed would wait unread. (Stopped as the
     pane's own program it does not stay so: tmux wakes it.)"""
-    import os
-    import signal
     room.tmux("respawn-pane", "-k", "-t", room.pane, "/bin/sh", "-c", f"{sys.executable} {room.tmp / 'codex'} {room.log}; true")
     room.until(lambda: "up" in room.log.read_text())
     room.target = replace(room.target, stamp=stamp_for(int(room.tmux("display-message", "-p", "-t", room.pane, "#{pane_pid}"))).encode())
@@ -305,10 +307,11 @@ def test_an_editor_opened_from_the_agents_prompt_is_not_typed_into_unless_its_pe
 
 
 @needs_tmux
-def test_a_shell_opened_over_the_agent_is_never_typed_into(room):
+@pytest.mark.parametrize("word", ["!shell", "!shell+m"])
+def test_a_shell_opened_over_the_agent_is_never_typed_into(room, word):
     room.start()
-    room.tmux("send-keys", "-t", room.pane, "-l", "!shell")
-    room.until(lambda: room.front().other is not None)
+    room.tmux("send-keys", "-t", room.pane, "-l", word)
+    room.until(lambda: (room.front().other if "+" in word else room.front().shell) is not None)
     ran = room.tmp / "ran"
     said = T.type_words(PROFILE, "p_c", f"touch {ran}")
     time.sleep(0.3)
@@ -538,7 +541,6 @@ def test_what_is_on_record_of_a_pane_is_read_where_it_is_written(tmp_path, monke
     ann = SessionProfile(session_id="s_x", url="http://127.0.0.1:1", name="ann", host_name="h", token="t", home=str(tmp_path / "ann"),
                          participant_id="p_a", working_path=str(tmp_path / "work"))
     ann.save(make_current=False)
-    import os
     wake.write_config(DaemonPaths(ann.dir).root, wake.WakeConfig(command=[
         "/usr/bin/collab", "wake", "deliver", "--to", "tmux", "--target", "%3", "--expect-pid", str(os.getpid()), "--expect-command", "codex"]))
     thread_binding.bind_from_wake(ann)
