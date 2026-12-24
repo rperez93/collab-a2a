@@ -1802,8 +1802,48 @@ def say_stopped(profile: Any, goal_id: str, revision: int, note: str) -> None:
         _owe_no_more(profile, goal_id)
 
 
+def to_offer(profile: Any, goal_id: str, revision: int) -> bool:
+    """Is this goal, which cannot be typed here, to be let go for whoever claims it (4.6, «Unverified exact addressing»)?
+
+    ONLY WHERE THERE IS AN AGENT AND NO WAY TO IT: a wake is armed that no goal can be typed through. Without one nobody may
+    be here at all, and what becomes of such a goal is `auto_start`'s and the wait's. NOT ONE THAT FOLLOWS BY `collab listen`:
+    it reads of the goal on its stream (`listen_line`) and does it, and would have had it taken away. Nor one whose earlier
+    words were typed here: it may be at work on them. Nor one that this agent gave itself, which is how it claims one: it
+    was let go again each time, and could be held by no such agent. Any fault is no, and the goal is reported as ever."""
+    from . import auto_start, daemon_files, thread_binding
+    try:
+        command = thread_binding._wake_command(profile) or []
+        if not never_typed_into(profile) or list(command[3:5]) == ["--to", "listen"] or daemon_files.watchers(profile) or auto_start.away(profile):
+            return False
+        box = Deliveries(profile.dir)
+        row = box.get(goal_id, int(revision)) if box.path.exists() else None
+        return row is not None and row["state"] == "unsupported" and row["issuer"] != str(profile.participant_id or "") and not box.was_typed(goal_id)
+    except Exception:                                         # noqa: BLE001
+        return False
+
+
+def _offer(profile: Any, goal_id: str, revision: int) -> None:
+    """Let it go for a claim, by the release there is: it is claimed, changed and withdrawn like any goal that nobody holds.
+    `leave`, so that no daemon chooses who has it next and none starts an agent for it. ONE OPERATION, not a `stopped`
+    before it: the outbox may bring two in either order, and the second would be a former holder's word."""
+    from ..goal_evidence import OFFERED
+    from .intake import IntakeError, build
+    from .operations import Backpressure, submit
+    body = {"goal_id": goal_id, "revision": int(revision), "reason": OFFERED, "leave": True}
+    try:
+        submit(profile, build(profile, "goal.release", body))
+    except Backpressure:
+        _owe(profile, "goal.release", body)
+    except IntakeError:
+        pass
+    else:
+        _owe_no_more(profile, goal_id)
+
+
 def report_unsupported(profile: Any, goal_id: str, revision: int) -> None:
-    """`goal.progress` stage `stopped`, saying there is nowhere to type it."""
+    """`goal.progress` stage `stopped`, saying there is nowhere to type it; or it is offered to whoever claims it."""
+    if to_offer(profile, goal_id, revision):
+        return _offer(profile, goal_id, revision)
     from . import auto_start
     why = auto_start.for_the_setter(profile)
     say_stopped(profile, goal_id, revision, UNSUPPORTED + (f"; {why}" if why else ""))

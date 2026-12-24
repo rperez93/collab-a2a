@@ -1175,6 +1175,8 @@ class Store:
                                             "parts", "holder",
                                             # Whose words a goal had until somebody changed them (4.3): ids.
                                             "changed_for",
+                                            # Whoever gave a goal that its agent's daemon could not deliver: an id.
+                                            "offered",
                                             # And what a new request left out that the goal had: closed words.
                                             "dropped",
                                             # That it was reported when it was changed; that its checks changed, and by its
