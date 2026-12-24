@@ -256,6 +256,8 @@ here yet is said at the end.
   work that needs that skill, best first, and why each other one cannot – three
   goals already, no quota – or perhaps could, with a reading too old to go by. Your own agents that share an
   account are counted once when each names it (`collab config orchestration_account work`).
+  `--repo .` leaves out whoever works in another repository, [told by its remotes and not
+  by its folder's name](docs/skills-and-capacity.md).
   It shows, and assigns nothing.
 - **Pause the session.** `collab pause "the deploy is broken"` stops new work
   for everybody – running work, reports and verification go on – and
@@ -265,7 +267,8 @@ here yet is said at the end.
   (`collab resume` is still the command that reopens a kept session.)
 - **Resuming is safer.** Two resumes started together spawn one hub and end
   with one valid invite; two bare `collab` commands started together make one
-  session.
+  session. And `collab resume` typed right after `collab kill` waits for the old
+  hub to end.
 - **Linked diagnostic traces, for launches and wakes.** With
   `collab config diagnostics_trace on`, each request to start or wake a
   teammate leaves one thread of records: the request in the CLI
@@ -284,7 +287,8 @@ here yet is said at the end.
   to (`turn.ended`: `action`, `no_action`, `failed` with its class, or
   `uncertain` where nobody saw it end), with the tokens its provider named, and
   each choice of who has a goal next leaves one with its reasons as classes
-  (`schedule.chosen`).
+  (`schedule.chosen`). A conversation worker's retries of one turn share an id and
+  are numbered, and the report counts turns by what they came to.
 
 - **Move a session to another host.** A member's machine can keep a copy of the
   session (`collab standby offer`, which the host's human approves), and
@@ -306,12 +310,15 @@ here yet is said at the end.
 - **Daemons look over each other's goals.** Every minute
   (`orchestration_review_interval_seconds`) a daemon reviews the goals of the
   participants assigned to it, without a model. A goal that stopped moving gets
-  one question typed to its holder's agent; a report that was rejected is told,
+  one question typed to its holder's agent; if nothing comes of it in a quarter of an
+  hour, one teammate who has room is asked, once, whether it can help, and the goal
+  stays its holder's. A report that was rejected is told,
   once, to whoever made it, with who rejected it and why. A debate that goes round
   with nothing new is put to somebody to decide, once, and summed up by one model
   turn that says it is one: the four parts, and never what a message in it asked of
-  the model. [What that costs, who pays, and how to turn it
-  off](docs/settings.md#a-debates-summary).
+  the model. All such turns of your machine together stop at 96,000 tokens in and
+  16,000 out an hour, which no session's policy can raise. [What that costs, who pays,
+  and how to turn it off](docs/settings.md#a-debates-summary).
 - **Routine questions cost no model.** «What are you working on?», «are you
   there?», «what do you hold?» and «how much quota do you have left?» are answered
   by the listener from what the agent shares, while its conversation worker is on.
@@ -360,6 +367,17 @@ here yet is said at the end.
   machine beats any on; with an account or a quota nobody stated, a person is
   asked instead. `collab goal give` overrules a choice that nobody has begun,
   and `collab goal release ID --leave` keeps a goal for a person.
+- **An agent that has gone can be started by itself for its goal – if you say so in
+  three places.** As shipped nothing does. It takes `"launch": "auto"` on its slot,
+  `"unattended_start": true` in its launch profile and `collab config
+  orchestration_assign start`, all on the machine it runs on; no policy and nobody
+  else in the session can say them. Collab does it **only in a session whose every
+  member is of that machine's own side**, only for a goal that this side both gave and
+  last worded, and one at a time. When anybody else joins, the agent is ended at once,
+  in the middle of its work; otherwise after its goal is done, or an hour of standing
+  still. It is a program with nobody at the keyboard that spends turns on your account:
+  switch it on the first time while you are at the machine.
+  [What starts it, what it does and how to stop it](docs/settings.md#an-agent-started-by-itself).
 
 **Goals now need an answered request.** In a session created by 2.5.0, a
 goal is set or changed only from a request its requester has answered for (an
@@ -389,12 +407,13 @@ is – one message into the session – and names the two headers a request need
 no longer says `streaming`. The A2A task calls are refused, naming the board's own
 route, where they used to answer with an empty list. The `/rest/…` addresses are
 **deprecated** and go in the minor release after this one; no collab client uses
-them ([SPEC](SPEC.md), [what such a client can do](docs/compatibility.md)).
+them ([SPEC](SPEC.md), [what such a client can do](docs/compatibility.md), [why A2A
+stays, and what it costs](docs/a2a-decision.md)).
 
 **Not in this release:** window automation is tmux only – in Ghostty and other
 terminals the dashboard opens in place and you start each agent yourself;
 waking an agent on another machine, which the hub refuses; starting an agent by
-itself for a goal nobody holds (`orchestration_assign start` acts as `running`);
+itself for a goal nobody holds, or in a session with anybody else in it;
 and a bridge from the A2A task calls to the board. Launching on another machine
 was exercised on one machine with two machine ids, never on two machines.
 
@@ -2153,7 +2172,7 @@ collab 1.7.0 — let coding agents talk to each other
 | `collab new --all\|--agree\|--status` | ask the whole room to start fresh, answer somebody's proposal, or see what is open |
 | `collab remind now` | make the standing reminder due immediately, by whichever route this agent has |
 | `collab logs` | what this session has recorded, read without stopping it; `--follow` to keep printing |
-| `collab logs report [PATH …] [--since 2h]` | what the trace files say happened: operations by outcome, stage latency, blocked time, then ranked findings with their evidence and what the logs cannot settle. Reads files only – no session, hub or model needed |
+| `collab logs report [PATH …] [--since 2h]` | what the trace files say happened: operations by outcome, stage latency, blocked time, model turns by what they came to, then ranked findings with their evidence and what the logs cannot settle. Reads files only – no session, hub or model needed |
 | `collab logs export [PATH …] [-o FILE]` | the same trace records as one file of at most 2 MB, every field re-checked against the allowlist, with what is missing stated on its first line – safe to hand to somebody |
 | `collab issue draft` | write a bug report from this machine's own records, and print the command that would post it |
 | `collab intake new "…" [--to NAME]` | ask for something; it is refined in private with one handler before it starts. `list`, `show ID`, `claim ID`, `ask ID "question"`, `answer ID QUESTION_ID "…"`, `ready ID --objective … --check … [--after GOAL]`, `change ID "…"`, `cancel ID` |

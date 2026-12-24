@@ -156,6 +156,12 @@ collab goal verify G_ID --result verified --note 'ran it'  # not by whoever repo
   out. A decision is a record and changes no goal; whoever carries it out does.
   It is opened again only on evidence it has not weighed:
   `collab dispute reopen d_… --reason "…" --evidence pr:239`.
+- A goal of yours that is said to wait for the person of its agent's machine waits
+  for that person, on purpose. Tell your user so, and start or wake nobody for it.
+- A line from «this session's review loop» that a goal of somebody else's is not
+  moving, and whether you can help, gives you nothing to hold: the goal stays
+  theirs. `collab goal show G_ID` says whose it is; ask them what is needed before
+  you change anything. If you cannot help, go on with your own work.
 - An agent that follows by `collab listen` has no thread a goal can be typed
   into. A goal for it is reported «unsupported» to the session – after 30
   seconds, in case a wake is about to be armed – and one line on the listen

@@ -75,7 +75,8 @@ provider and model, tokens and cost where the provider reports them,
 deferrals and skill requests together), the exception class of any failure as
 `error_class` with the provider failure's `kind` and `decision: true` when it
 was put to the main agent, and
-the duration. It never holds message text, names or provider output. Lines are
+the duration. `op` and `try` say which operation it was an attempt at and the how manieth: every retry
+of one turn has the same `op`, and the turn's record in the trace has it too. It never holds message text, names or provider output. Lines are
 written by a background thread off a bounded queue, so a worker turn never
 waits on the disk; code reading the file back in the same process calls
 `collab.logcap.flush()` first. While `orchestration_daemon_answers` is `count` or `on`
@@ -94,7 +95,9 @@ allowance for the CLI's own prompt was wrong and the next turn would be sized by
 the same one. The stop is a file, `turns-stopped.json`, and lasts across restarts.
 `collab reasoning resume` takes it away: it shows that turn's figures and asks for
 a one-time code, at a terminal you opened yourself, outside your coding agent and
-outside tmux. The listener sees it at its next look, with no restart. Like `daemon.log`, `hub.log` and
+outside tmux. The listener sees it at its next look, with no restart. What all the reasoning turns of this machine used in
+the last hour is one file for the machine, `reasoning-hour.json` beside its turn lock in the state directory: ids, times and
+figures ([the ceiling it holds](settings.md#a-debates-summary)). Removing it forgets that hour. Like `daemon.log`, `hub.log` and
 `ngrok.log`, it is capped at 10 MB including its rotated `worker.log.1`.
 
 Two private files (0600) in the participant's directory serve the goals given as

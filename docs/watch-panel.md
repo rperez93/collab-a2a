@@ -240,7 +240,8 @@ message: your words are typed there and entered, at once
 ([what that means](security.md#typing-into-your-agents-panes)). Afterwards the line says into which pane and when, which program was in
 front, and that nothing is known of its being read. Your words can stand there unsent: an agent that is slow to read
 may take them and their Enter for one paste. If something other than that agent would get them, nothing is typed, the
-line says what is there, and your draft stays.
+line says what is there, and your draft stays. Where the agent is there and only another program seems to have its keys, or
+the agent's own seems to read none, Ctrl-G types that draft all the same, once.
 
 `m` opens the composer at the foot of the viewer. Its first line always names
 who you speak as and where the message goes – `to: room general`,

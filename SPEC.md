@@ -295,9 +295,10 @@ answers for (`GET /ext/collab/v1/identity`, else `/health`'s `session_id`); a
 host answering for another session – a hub that took the port this session's
 hub left – gets no bearer, and an operation stays queued for the listener to
 send once it has the hub's new address. A host that gives no answer – a timeout,
-an error, anything but a 404 or an object without the field – gets no bearer
-either. One that shows it is older, by a 404 or an answer naming no session, is
-used as before, until the client has been served under a term above 1: from then
+an error – gets no bearer either, and nor does one that names no session, by a
+404 to both or an answer without the field: every host since 2.0.0 names it. A
+host that names its session and no term is older than terms and is used as term
+1, until the client has been served under a term above 1: from then
 on a host naming a lower term, or none, is a former one and gets nothing. A
 host that names a higher term must prove it, or it gets no bearer either. A
 client asks again before it takes any refusal of an operation as final.

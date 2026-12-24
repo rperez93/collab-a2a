@@ -348,8 +348,8 @@ kept**; `worker.log` has the turn's status and figures.
 With `orchestration_refine` set to `first-pass` – and `orchestration_reasoner` on as well – a
 short request addressed to you is refined without waking your agent. Off, the default, your
 agent is told of every request and refines it itself. Both are settings that any program running
-as you can switch on. What it can then spend is bounded by the session's reasoning turns an hour,
-and what it can start is a goal for your own agent, from the request of somebody who could have
+as you can switch on. What it can then spend is bounded by the session's reasoning turns an hour
+and by this machine's own hour, and what it can start is a goal for your own agent, from the request of somebody who could have
 set that goal.
 
 One reasoning turn reads the request and may do one of two things: ask its requester **one**
