@@ -1,5 +1,8 @@
 # Bundle Update Log
 
+## 2026-12-24 (2.5.0, continued: a record of every model turn)
+* **Not yet in the bundle, later than the pin**: with `diagnostics_trace` on, each model turn leaves one record of what it came to (`turn.ended`: `action`, `no_action`, `failed`, `uncertain`), and each choice of who has a goal next one of its own (`schedule.chosen`), with ids, figures and classes and nobody's words. `collab logs report` counts turns by their outcome and takes none for an operation left incomplete. The pin and verification stamps are unchanged.
+
 ## 2026-12-23 (2.5.0, continued: back sooner once the hub is well)
 * **Update (later than the pin)**: Recorded in [the client daemon](architecture/client-daemon.md) that a route check which fails at once brings a pause of four seconds at most for the first five minutes of an absence. The pin and verification stamps are unchanged.
 
