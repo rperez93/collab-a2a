@@ -86,7 +86,7 @@ def debate(agent: str, messages: list):
     def judge(found) -> dict:
         said = found.answer or {}
         return {"messages_given": list(sent), "messages_of": len(messages), "text": said.get("text"), "cites": said.get("cites"),
-                "aside": said.get("aside", ""), "posted_text": four(said.get("text", "")),
+                "aside": found.aside, "posted_text": four(said.get("text", "")),
                 "would_be_posted": bool(said) and set(said["cites"]) <= set(sent) and bool(four(said["text"]))}
     return turn, judge
 

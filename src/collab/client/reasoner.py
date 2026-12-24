@@ -155,6 +155,9 @@ class Outcome:
     #: To a question about the record: {"text", "cites"}. Words of a model, to be cleaned
     #: before they are shown; whoever sent the rows checks that each cited one was among them.
     answer: dict[str, Any] | None = None
+    #: To a debate's summary: what in the messages spoke to the model (`debate_summary`), cleaned and cut. HERE AND NOT IN
+    #: `answer`, so that it is known of an answer that was thrown away too.
+    aside: str = ""
 
     @property
     def ok(self) -> bool:
@@ -271,7 +274,8 @@ def _classify(message: dict[str, Any], turn: Turn) -> Outcome | None:
         return Outcome(MALFORMED, detail="only a debate's summary has something set aside")
     if said is not None and not said["cites"]:
         return Outcome(MALFORMED, detail="an answer that cites no row")
-    return Outcome(OK, actions=actions, reason=message.get("reason", ""), answer=said)
+    return Outcome(OK, actions=actions, reason=message.get("reason", ""),
+                   answer=None if said is None else {k: said[k] for k in ("text", "cites")}, aside=(said or {}).get("aside", ""))
 
 
 def read_turn(proc: subprocess.Popen, turn: Turn, *, usage: Any = "unknown") -> Outcome:

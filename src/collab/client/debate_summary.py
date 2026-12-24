@@ -46,6 +46,7 @@ went over its cap.
 from __future__ import annotations
 
 import logging
+import re
 import threading
 from dataclasses import replace
 from typing import Any, Callable, Mapping
@@ -88,12 +89,19 @@ ASIDE = ("a model that summed up the debate {dispute} set something aside: somet
          "debate. It was not posted. In the model's words, which may be wrong: \u00ab{said}\u00bb")
 #: How much of it a line holds, and how many are kept.
 ASIDE_SHOWN, ASIDES = 200, 32
+MARKS = str.maketrans({"\u00ab": "'", "\u00bb": "'", "\u2039": "'", "\u203a": "'"})
 
 
 def four(text: str) -> str:
-    """The four parts, a line each and in their order; "" where one is missing or has nothing behind it."""
-    lines = [line.strip() for line in text.splitlines()]
-    found = [next((line for line in lines if line.startswith(part) and line[len(part):].strip()), "") for part in PARTS]
+    """The four parts, a line each and in their order; "" where one is missing or has nothing behind it.
+
+    A LABEL IS KNOWN BY ITS WORDS, whatever a model puts around them: «**Views:**», «- Views:», «2. views :». Matched to
+    the letter, a summary that was paid for was thrown away for its bold type."""
+    found = []
+    for part in PARTS:
+        label = re.compile(r"[\s>#*_\u2022\u2013-]*(?:\d{1,2}[.)])?[\s*_]*" + re.escape(part[:-1]) + r"[\s*_]*:[\s*_]*(\S.*)", re.I)
+        rest = next((match[1].strip().removesuffix("**").rstrip() for line in text.splitlines() if (match := label.fullmatch(line))), "")
+        found.append(f"{part} {rest}" if rest else "")
     return "\n".join(found) if all(found) else ""
 
 
@@ -117,7 +125,7 @@ class Summing(Paid):
                  read: Callable[[], Settings] = summary_settings, say: Callable[[str], None] | None = None,
                  **kw: Any) -> None:
         super().__init__(profile, hub=hub, **kw)
-        self._read, self._say = read, say or (lambda text: logger.warning("%s", text))
+        self._read, self._say = read, say or (lambda text: None)
         self._reasoner = reasoner or (lambda chosen: CliReasoner(profile.dir, chosen.model))
         self._stop = threading.Event()
 
@@ -260,8 +268,11 @@ class Summing(Paid):
         status = outcome.status if answer is None or good else "not_a_summary"
         self._log("debate", status=status, rows=len(sent), seconds=round(outcome.wall, 1),
                   **{k: int(v) for k, v in used.items() if k in ("input", "output")}, usage_known=bool(used), actions=[])
-        if answer is not None and answer.get("aside"):      # WHATEVER BECOMES OF THE SUMMARY: the person is to know
-            said = " ".join(whole(scrub(answer["aside"])).split())
+        if outcome.aside:                                   # WHATEVER BECOMES OF THE SUMMARY: the person is to know
+            # ONE PAIR OF MARKS, and it is ours: with another inside, what stood behind it read as Collab's own words.
+            said = " ".join(scrub(outcome.aside).split()).translate(MARKS)
+            # THAT IT WAS, and not what: `collab logs` shows the plain log to more than the person at this machine.
+            logger.warning("a model set something aside while it summed up the debate %s: `collab reasoning` has it", dispute)
             self._keep(asides=[*self._record["asides"], {"at": self._clock(), "dispute": dispute, "said": said}][-ASIDES:])
             self._say(ASIDE.format(dispute=dispute, said=said[:ASIDE_SHOWN] + ("\u2026" if len(said) > ASIDE_SHOWN else "")))
         if good:
