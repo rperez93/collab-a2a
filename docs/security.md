@@ -331,6 +331,8 @@ the destination «TYPED INTO ITS PANE on this machine». This is yours alone:
 - *One thing is refused*: a pane with no agent in front, because a shell would run your
   words as commands. That is told from its processes, not from the screen. An agent that
   you started again in the same pane is typed into, and the line says it is another process.
+- *Collab's own listener may be typing there in that moment.* It is waited for a second, then your words
+  are typed all the same and the line says so.
 - *It says «typed», and nothing more.* Whether the agent read it is not known. It is never
   typed twice by itself.
 - **Whoever can type into your dashboard can drive your agents with all that they may do.**

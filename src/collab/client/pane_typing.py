@@ -12,7 +12,9 @@ a participant says of itself. The tmux server's socket has to be this user's.
 
 AT ONCE, WHATEVER THE PANE SHOWS, by the owner's word (2026-12-24, asked twice). Its screen is not looked at: a draft
 that stands in the prompt goes off with the words, and at an open question the Enter may be the answer. The listener's
-own typing keeps its rule of 2.4.3 (`wake.send_keys`) and shares nothing with this.
+own typing keeps its rule of 2.4.3 (`wake.send_keys`) and shares one lock with this, so that the two do not mix in one
+prompt (`pane_lock`). It is waited for `LISTENER` seconds and no longer: then the words are typed all the same, and the
+line says that the listener was typing.
 
 ONE REFUSAL, on a fact about processes and never on the screen: where no agent is. In a pane that is a shell again the
 words would run as commands. So the program in front of the pane has to be an agent's (`_agent_in_front`), or it is
@@ -35,6 +37,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterator
 
+from . import pane_lock
+
 #: One tmux command, and one look at the pane's processes.
 SECONDS = 2.0
 #: Between the words and their Enter. READ TOGETHER they are a paste to Claude Code, the Enter a part of it, and the
@@ -43,6 +47,8 @@ SECONDS = 2.0
 #: its line then stands in the prompt unsent, and the person sees that there. `wake.send_keys` looks at the prompt for
 #: this reason, and that look is what the owner declined here.
 APART = 0.2
+#: How long a line of the listener's is waited for. Its own may take seven seconds and more; a person is not kept.
+LISTENER = 1.0
 #: Up to here a line is typed as keys, so that `/compact` is a command; longer, or of several lines, it is one paste.
 KEYS_MAX = 1000
 
@@ -180,13 +186,6 @@ def _is_agent(args: str) -> bool:
 
 # --- typing ---------------------------------------------------------------------------------------------
 
-@contextlib.contextmanager
-def _alone(socket: str, pane: str) -> Iterator[None]:
-    """THE PLACE FOR A LOCK that the listener's typing would take too, so that the two never mix in one prompt. None is
-    taken today: a wake that types in the same tenth of a second can stand between the words."""
-    yield
-
-
 def type_words(profile: Any, participant_id: str, text: str) -> Any:
     """Type it and press Enter, once. A `composer.Receipt`: what is known of it, and never that it was read."""
     from .composer import Receipt
@@ -208,7 +207,7 @@ def type_words(profile: Any, participant_id: str, text: str) -> Any:
         return Receipt(False, NOT_TYPED, str(no))
     began = False
     try:
-        with _alone(socket, target.pane):
+        with pane_lock.typing(socket, target.pane, wait=LISTENER) as alone:
             if in_mode:                                     # tmux would take the keys for itself
                 _tmux(socket, "send-keys", "-t", target.pane, "-X", "cancel")
             began = True
@@ -223,6 +222,8 @@ def type_words(profile: Any, participant_id: str, text: str) -> Any:
             return Receipt(False, NOT_TYPED, str(exc))
         return Receipt(False, "perhaps typed", f"{exc}; look at pane {target.pane} before you type it again", unknown=True)
     other = " · another process than the one on record" if target.pid and pid != target.pid else ""
+    if alone is False:
+        other += " · collab's listener was typing there too: look at the pane"
     return Receipt(True, f"typed into pane {target.pane} {time.strftime('%H:%M')}{other} · read or begun: not reported")
 
 

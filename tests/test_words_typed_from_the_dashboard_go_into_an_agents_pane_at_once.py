@@ -195,6 +195,78 @@ def test_one_that_may_have_been_typed_is_not_called_not_typed_and_is_not_tried_a
     assert sum("-l" in args for args in calls) == 1
 
 
+# -- beside the listener ------------------------------------------------------------------------------------
+
+@needs_tmux
+def test_a_line_of_the_listeners_is_waited_for_a_second_and_then_typed_beside_and_said(room, monkeypatch):
+    """Held for as long as a line of its may take: a person is not kept, and is told."""
+    from collab.client import pane_lock
+    room.start()
+    monkeypatch.setattr(T, "LISTENER", 0.3)
+    with pane_lock.typing(room.socket, room.pane) as listener:
+        assert listener is True
+        began = time.monotonic()
+        said = T.type_words(PROFILE, "p_c", "hello")
+        assert 0.3 <= time.monotonic() - began < 2.0 and said.ok and "collab's listener was typing there too" in said.state
+    room.until(lambda: room.read() == b"hello\r")
+    assert "listener" not in T.type_words(PROFILE, "p_c", "again").state
+
+
+@needs_tmux
+def test_a_line_that_is_nearly_done_is_let_finish(room):
+    import threading
+
+    from collab.client import pane_lock
+    room.start()
+    held, order = threading.Event(), []
+
+    def listener():
+        with pane_lock.typing(room.socket, room.pane):
+            held.set()
+            time.sleep(0.3)
+            order.append(room.read())
+    other = threading.Thread(target=listener)
+    other.start()
+    held.wait(5)
+    said = T.type_words(PROFILE, "p_c", "hello")
+    other.join(5)
+    assert said.ok and "listener" not in said.state and order == [b""], "the words went in between"
+
+
+def test_both_sides_have_one_name_for_a_pane_however_its_server_is_spelt(tmp_path, monkeypatch):
+    """Under two names there is no lock. And a pane of the same number on another server is another pane."""
+    from collab.client import pane_lock
+    monkeypatch.setattr(pane_lock, "FILES", 2 ** 60)
+    (tmp_path / "a.sock").touch()
+    (tmp_path / "b.sock").touch()
+    (tmp_path / "link").symlink_to(tmp_path / "a.sock")
+    name = pane_lock.path(str(tmp_path / "a.sock"), "%3")
+    assert pane_lock.path(str(tmp_path / "link"), "%3") == name == pane_lock.path(str(tmp_path / "." / "a.sock"), "%3")
+    assert len({name, pane_lock.path(str(tmp_path / "b.sock"), "%3"), pane_lock.path(str(tmp_path / "a.sock"), "%4")}) == 3
+
+
+def test_whoever_does_not_wait_is_told_at_once_and_one_that_died_holds_nothing(tmp_path):
+    from collab.client import pane_lock
+    server = tmp_path / "a.sock"
+    server.touch()
+    code = ("import sys, time\nfrom collab.client import pane_lock\nwith pane_lock.typing(sys.argv[1], '%3') as got:\n"
+            "    print(got, flush=True)\n    time.sleep(60)\n")
+    other = subprocess.Popen([sys.executable, "-c", code, str(server)], stdout=subprocess.PIPE, text=True)
+    try:
+        assert other.stdout.readline().strip() == "True"
+        began = time.monotonic()
+        with pane_lock.typing(str(server), "%3") as got:
+            assert got is False and time.monotonic() - began < 0.1
+    finally:
+        other.kill()
+        other.wait()
+        other.stdout.close()
+    with pane_lock.typing(str(server), "%3") as got:
+        assert got is True
+    with pane_lock.typing(str(tmp_path / "gone"), "%3") as got:
+        assert got is None, "no server, no lock, and no error"
+
+
 # -- who can cause it, and where the pane comes from -------------------------------------------------------
 
 def test_nothing_but_the_dashboards_composer_leads_here():
