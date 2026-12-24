@@ -2190,8 +2190,9 @@ class Waker:
                 os.replace(batch.path, self.done / batch.name)
         self._trim()
 
-    def drop_handled(self, batch: Batch, upto: int) -> Batch | None:
-        """Leave out of `batch` what a conversation worker has already handled.
+    def drop_handled(self, batch: Batch, upto: int, answered: Iterable[int] = ()) -> Batch | None:
+        """Leave out of `batch` what a conversation worker has already handled, and what the listener
+        has `answered` itself (R3.9): that lies past the worker's cursor while the worker has let go.
 
         R2: a batch taken while the worker had let go of the inbox and whose
         delivery FAILED is kept for retry — and the worker's cursor is not
@@ -2201,7 +2202,8 @@ class Waker:
         go. For-main lines (the hub's alarm, a remote outcome) always stay.
         None when nothing is left — the file is filed as done.
         """
-        if upto <= 0:
+        answered = frozenset(answered)
+        if upto <= 0 and not answered:
             return batch
         try:
             raw = batch.path.read_text(encoding="utf-8")
@@ -2213,7 +2215,7 @@ class Waker:
                 seq = json.loads(line).get("seq")
             except (ValueError, AttributeError, RecursionError):
                 seq = None
-            if isinstance(seq, int) and seq <= upto and not _for_main_line(line):
+            if isinstance(seq, int) and (seq <= upto or seq in answered) and not _for_main_line(line):
                 dropped += 1
                 continue
             kept.append(line)

@@ -21,6 +21,12 @@ MAX_PENDING = 1000
 #: The main agent's own recent sends kept as worker context (T_c144c7ad2773).
 MAIN_SENT_KEEP = 16
 MAIN_SENT_BYTES = 16_384
+#: What the listener answered itself (R3.9), for the worker to know: fewer and smaller, since each is a
+#: sentence of the roster's.
+ANSWERS_KEEP = 8
+ANSWERS_BYTES = 4000
+#: How the outbox id of such an answer begins; the number of the message it answers follows.
+ANSWER = "answer:"
 DEFAULT_MODELS = {"codex": "gpt-5.6-luna", "claude": "claude-haiku-5-5",
                   "agy": "gemini-4-hydrogen-low"}
 # Automatic delegation has no private task context. Permit coordination only;
@@ -700,8 +706,20 @@ class Store:
         state["main_sent"] = ledger
 
     @staticmethod
+    def _note_answer(state: dict, record_id: str, reply: Any, asked: dict[str, Any]) -> None:
+        """What the listener answered itself (R3.9), so that the worker neither says it again nor
+        contradicts it. Bounded as `main_sent` is, in a list of its own: `Conversation._visible_answers`."""
+        ledger = [e for e in state.get("listener_sent", []) if e.get("id") != record_id]
+        ledger.append({"id": record_id, "to": asked["sender"], "to_id": reply.to_id, "room": reply.room,
+                       "question": reply.kind, "text": reply.text[:1000], "at": time.time(), "status": "queued"})
+        ledger = ledger[-ANSWERS_KEEP:]
+        while ledger and len(json.dumps(ledger, ensure_ascii=False).encode()) > ANSWERS_BYTES:
+            ledger.pop(0)
+        state["listener_sent"] = ledger
+
+    @staticmethod
     def _mark_sent(state: dict, record_id: str, status: str) -> None:
-        for entry in state.get("main_sent", []):
+        for entry in (*state.get("main_sent", []), *state.get("listener_sent", [])):
             if entry.get("id") == record_id:
                 entry["status"] = status
 
@@ -836,6 +854,16 @@ class Store:
             state = self._state(db)
             self._mark_sent(state, record_id, "failed")  # the worker must not assume it arrived
             self._save(db, state)
+            if record_id.startswith(ANSWER) and isinstance(asked := data.get("asked"), dict):
+                # NOBODY HAS ANSWERED IT NOW, and the worker has passed it or is about to: a turn that
+                # runs left it out of its page and moves the cursor over it. So it is the agent's, with
+                # who asked, as any question the worker puts to it; `collab worker answer` goes there.
+                self._add(db, "escalation", {
+                    "reason": "blocker", "seq": asked["seq"],
+                    "decision_source": {k: asked[k] for k in ("sender_id", "sender", "room", "broadcast")},
+                    "question": (f"The listener answered message #{asked['seq']} for you, a routine question, and the hub "
+                                 f"refused that answer ({reason}). Nobody has answered it: do so if it still matters.")})
+                return
             target = (f"{data['subject']} {data['subject_id']}" if data.get("kind") == "comment"
                       else "@" + data["to"] if data.get("to") else "#" + (data.get("room") or "general"))
             if data.get("recipient_id"):
