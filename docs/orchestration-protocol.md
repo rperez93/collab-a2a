@@ -506,6 +506,8 @@ A daemon reserves a reasoning turn before it asks a model anything. The hub hold
 
 Only a new reasoning turn asks for a reservation. Messages, delivery, cancellation, recovery and checks that use no model continue with the budget spent. Worker turns are not counted here.
 
+**A policy can only lower what a machine spends.** In shared mode any member's human may change these limits, so a daemon holds a ceiling of its own over all reasoning turns of its machine, 96,000 input and 16,000 output tokens an hour, and asks it before it asks the hub.
+
 The hub never sees the call to the provider. It cannot stop a daemon that does not ask. It keeps at most 10,000 reservations; past that a new one is refused `reservations_full`.
 
 ### Reporting from the command line

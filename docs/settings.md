@@ -178,10 +178,13 @@ evidence or the short experiment that would settle it. It says in its first word
   move with the model: `orchestration_model`, or, where that is empty, the conversation worker's.
 - **Who pays.** You, if your listener reviews that thread, though you may not be in the debate. So only your own machine's
   setting allows it. A session's policy can forbid it, and cannot switch it on.
-- **At most.** One a thread, never a second. New threads are bounded by your account's reasoning turns an hour, 12 unless
-  the session's policy says otherwise: at most 96,000 tokens in an hour on your account, and each of the twelve
-  wakes that room. What comes out is some 15,000 in that hour at the most. Every other
-  account in the session has its own twelve. With yours spent there is no summary, then or later.
+- **At most.** One a thread, never a second. **All the reasoning turns of this machine together** may use 96,000 tokens in
+  and 16,000 out in an hour, and **no session's policy raises that**: this machine counts its own turns, over all its agents
+  and sessions, before it asks the hub. A turn is counted at 8,000 in and 4,000 out until it reports what it used. The
+  session's policy can only allow less: as shipped 12 turns, 96,000 in and 12,000 out an hour for an account, where a turn
+  that reports nothing counts as 1,000 out. Each turn wakes that room. Two of your machines with one provider account have an
+  hour each. One turn whose input was estimated too low goes over by that much, and then every later one is stopped until
+  you say so. With the hour spent there is no summary, then or later. `collab reasoning` shows what was used.
 - **What it does not do.** It decides nothing. It runs for Claude Code participants only, and never for a private room. It
   reads about 2,000 bytes of the debate, some six short messages, which go to your own provider.
 - **What can be lost.** Each of the four parts is one line: of one that the model spreads over several, only the first is
@@ -240,7 +243,7 @@ turn's figures in front of whoever types the code.
 **What keeps it off, and what does not.** It is off unless switched on. The switch is a setting
 like any other: any program running as you can set it, your coding agent included, and what it can
 then spend is bounded by the session's reasoning turns an hour (12 unless the policy says
-otherwise). The code that `resume` asks for keeps an agent from going on by accident or at a
+otherwise) and by this machine's own hour, which no policy raises. The code that `resume` asks for keeps an agent from going on by accident or at a
 peer's suggestion; it does not stop a program that sets out to ([what the code is and is
 not](security.md)).
 

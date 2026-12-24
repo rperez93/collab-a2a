@@ -36,7 +36,9 @@ discarded and counted as one failed turn (4.9):
 * `refused` — the reasoner said `error` (its `code` is the class, the
   worker's own exit classes); `auth` — that error was `auth`, which holds that
   participant only; `unavailable` — the process could not start or ended
-  without answering.
+  without answering;
+* `cut` — the answer came to our own limit of output tokens and is lost. Paid
+  for, and no fault of the CLI's: the next turn does not wait for it.
 
 USAGE the provider did not report is `"unknown"` — never 0 and never omitted:
 the budget (R3.7) charges an unknown turn IN FULL until its window expires.
@@ -93,8 +95,8 @@ QUESTION, STALL = "question.answer", "debate.stall"
 IN_WORDS = frozenset({QUESTION, STALL})
 
 #: Outcome statuses.
-OK, MALFORMED, OVERSIZED, SILENT, LATE, REFUSED, AUTH, UNAVAILABLE = (
-    "ok", "malformed", "oversized", "silent", "late", "refused", "auth", "unavailable")
+OK, MALFORMED, OVERSIZED, SILENT, LATE, REFUSED, AUTH, UNAVAILABLE, CUT = (
+    "ok", "malformed", "oversized", "silent", "late", "refused", "auth", "unavailable", "cut")
 
 #: Default output budget per turn (4.4, `orchestration_turn_output_tokens`).
 OUTPUT_TOKENS = 1000
@@ -455,6 +457,6 @@ def children_cpu() -> float:
     return used.ru_utime + used.ru_stime
 
 
-__all__ = ["AUTH", "FakeReasoner", "LATE", "MALFORMED", "OK", "OVERSIZED", "Outcome", "REASONS",
+__all__ = ["AUTH", "CUT", "FakeReasoner", "LATE", "MALFORMED", "OK", "OVERSIZED", "Outcome", "REASONS",
            "REFUSED", "Reasoner", "SILENT", "Turn", "UNAVAILABLE", "answer", "crash", "delay",
            "flood", "malformed", "read_turn", "refuse", "silence"]

@@ -51,12 +51,12 @@ time.sleep(step.get("sleep", 0))
 if step.get("stderr"):
     sys.stderr.write(step["stderr"])
 said, use = step.get("said"), step.get("usage")
-if said is not None:
+if said is not None or step.get("record"):
     if provider == "codex":
         pathlib.Path(args[args.index("--output-last-message") + 1]).write_text(said if isinstance(said, str) else json.dumps(said))
         print(json.dumps({{"type": "turn.completed", "usage": use}}))
     elif provider == "claude":
-        print(json.dumps({{"type": "result", "is_error": step.get("error", False), "structured_output": said, "usage": use}}))
+        print(json.dumps({{"type": "result", "is_error": step.get("error", False), "structured_output": said, "usage": use, **step.get("record", {{}})}}))
     else:
         print(json.dumps({{"event": "result", "result": {{"status": "SUCCESS", "structured_output": said, "usage": use}}}}))
 sys.stdout.flush()
@@ -275,6 +275,28 @@ def test_a_cli_that_fails_is_classed_and_its_words_are_not_kept(stubs, step, sta
     found = reasoner.run(_turn())
     assert (found.status, found.sent, found.actions) == (status, True, ()) and detail in found.detail, found
     assert "SECRET" not in repr(found)
+
+
+#: The last record of Claude Code 2.1.358 for an answer that the API cut at its limit, as it was printed on 2026-12-24 against a
+#: stand-in for that API, with `--max-turns 1`: exit 1, nothing on stderr.
+_CUT = {"subtype": "error_max_turns", "is_error": True, "num_turns": 2, "stop_reason": "max_tokens",
+        "errors": ["Reached maximum number of turns (1)"]}
+
+
+@pytest.mark.parametrize("step,own,status,detail", [
+    ({"exit": 1, "record": _CUT}, "", R.CUT, "cut at 4,000 tokens"), ({"exit": 1, "record": _CUT}, "900", R.CUT, "cut at 900 tokens"),
+    ({"record": _CUT}, "", R.CUT, "cut at 4,000 tokens"),
+    ({"exit": 1, "record": {**_CUT, "stop_reason": "tool_use"}}, "", R.UNAVAILABLE, "wanted a second request"),
+    ({"exit": 1, "record": {"subtype": "error_during_execution", "is_error": True}}, "", R.UNAVAILABLE, "ended without answering"),
+    ({"said": SAID, "record": {"stop_reason": "max_tokens"}}, "", R.OK, "")])
+def test_a_turn_that_our_own_limit_ended_says_so_and_was_paid_for(stubs, monkeypatch, step, own, status, detail):
+    """«The CLI ended without answering», it said, and with a limit too low every turn would have been paid for and lost with
+    nothing naming the limit. An answer that came whole stands."""
+    monkeypatch.setenv("CLAUDE_CODE_MAX_OUTPUT_TOKENS", own)
+    reasoner = stubs.on("claude")
+    stubs.plays(usage={"input_tokens": 9, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0, "output_tokens": 4000}, **step)
+    found = reasoner.run(_turn())
+    assert (found.status, found.sent, found.usage) == (status, True, {"input": 9, "output": 4000}) and detail in found.detail, found
 
 
 @pytest.mark.parametrize("agent,given,wanted", [

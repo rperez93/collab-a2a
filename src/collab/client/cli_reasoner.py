@@ -54,7 +54,7 @@ from .. import worker, worker_runtime
 from ..bounded_process import WorkerRuntimeError, _exchange
 from ..orchestration_schema import (MAX_ACTIONS, MAX_REASONER_LINE, MAX_REASONER_OUTPUT, REASONER_VERSION, Invalid, shown,
                                     validate_reasoner_message)
-from .reasoner import AUTH, LATE, MALFORMED, OVERSIZED, IN_WORDS, REFUSED, STALL, UNAVAILABLE, Outcome, Turn, _classify
+from .reasoner import AUTH, CUT, LATE, MALFORMED, OVERSIZED, IN_WORDS, REFUSED, STALL, UNAVAILABLE, Outcome, Turn, _classify
 from .turn import CLI_TOKENS, room, whole
 
 #: The most one turn of claude's may produce, its thinking with it. CHOSEN, NOT MEASURED, at over twice the most that the three
@@ -227,6 +227,29 @@ def _held(agent: str, args: list[str], env: dict[str, str]) -> list[str]:
     return [*args, "--max-turns", "1"]
 
 
+def _ended_by_us(agent: str, output: bytes, limit: str) -> Outcome | None:
+    """What claude's last record says where one of the two limits of `_held` ended the turn, else None.
+
+    IT WAS SAID OF THE CLI, «ended without answering», and the next turn waited as after an outage; with a limit too low for its
+    model every turn was paid for and lost, and nothing named the limit. 2.1.358 against a stand-in for its API, an answer cut:
+    exit 1, `error_max_turns`, `stop_reason` «max_tokens»."""
+    if agent != "claude":
+        return None
+    last: dict[str, Any] = {}
+    for line in output.splitlines():
+        try:
+            record = json.loads(line)
+        except (ValueError, RecursionError):
+            continue
+        if isinstance(record, dict) and record.get("type") == "result":
+            last = record
+    if last.get("stop_reason") == "max_tokens":
+        return Outcome(CUT, detail=f"cut at {int(limit):,} tokens" if limit.isdecimal() else "cut at its limit of tokens")
+    if last.get("subtype") == "error_max_turns":
+        return Outcome(UNAVAILABLE, detail="the CLI wanted a second request for its answer, and is held to one")
+    return None
+
+
 def _failed(exc: WorkerRuntimeError) -> Outcome:
     """The bounded run's error as an outcome. By its words, which the worker also reads
     (`worker_service._INVALID`): a test runs each one."""
@@ -330,7 +353,8 @@ class CliReasoner:
 
         def observe(output: bytes) -> None:
             # BEFORE the exit status and the answer are judged: a turn that failed was paid for.
-            seen.update(usage=usage(agent, output, model), size=len(output))
+            seen.update(usage=usage(agent, output, model), size=len(output),
+                        ended=_ended_by_us(agent, output, env.get("CLAUDE_CODE_MAX_OUTPUT_TOKENS", "")))
         with tempfile.TemporaryDirectory(prefix="collab-reasoner-") as temp:
             scratch = Path(temp)                            # never the repository: its rules and hooks load from there
             env = {**os.environ, "PWD": temp, "COLLAB_WORKER": "1", "COLLAB_WORKER_MODEL": model}
@@ -350,6 +374,9 @@ class CliReasoner:
                 found = Outcome(UNAVAILABLE, detail="cancelled", sent=seen["started"])
             except WorkerRuntimeError as exc:
                 found = _failed(exc)
+            # NOT OVER AN ANSWER THAT CAME WHOLE, whatever the record says beside it.
+            if not found.ok and seen.get("ended") is not None:
+                found = seen["ended"]
         return found, seen["usage"], seen["size"]
 
     def _exchange(self, args, data, scratch, env, timeout, result, observe, seen) -> bytes:
