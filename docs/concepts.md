@@ -1053,7 +1053,9 @@ a single orchestrator, only the orchestrator. There are two ways:
   `collab goal set --intake ID` commits it as the goal's next revision.
 - **From a request of your own**, for a goal that somebody else set. Make one
   (`collab intake new`), settle it (`collab intake claim`, `collab intake ready`), and
-  name both: `collab goal revise GOAL_ID --intake ID`.
+  name both, and the revision you read: `collab goal revise GOAL_ID --intake ID
+  --revision N`. What the goal had settled and your request does not say, such as a goal
+  it waits for, is named first and goes only with `--drop`.
 
 Either way the words are settled first and stand under the name of whoever changed
 them. The goal stays with its holder, whose agent is handed the new words. Whoever had

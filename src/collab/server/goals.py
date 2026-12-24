@@ -320,6 +320,23 @@ def owner(db, goal_id: str, record: dict[str, Any]) -> str:
     return (record.get("target") or {}).get("participant") or record.get("issuer", "")
 
 
+def words_by(db: sqlite3.Connection, goal_id: str) -> dict[str, Any] | None:
+    """Who wrote the words this goal has, and at which revision: `{by, revision}`.
+
+    NOT `goals.author_id`, which is whoever made the LAST revision. Giving the goal on with its words as they are is one,
+    and whoever did that was then told «your words were changed», was a party to a dispute over words they had never
+    written, and stood before the next holder as their author. So: the first of the present unbroken run of the same words."""
+    row = db.execute(
+        "SELECT author_id, revision FROM goal_revisions WHERE goal_id=? AND revision > COALESCE((SELECT MAX(o.revision) FROM"
+        " goal_revisions o, goals g WHERE g.goal_id=? AND o.goal_id=g.goal_id AND o.digest != (SELECT digest FROM goal_revisions"
+        " WHERE goal_id=g.goal_id AND revision=g.revision)), 0) ORDER BY revision LIMIT 1", (goal_id, goal_id)).fetchone()
+    return {"by": row["author_id"], "revision": int(row["revision"])} if row is not None else None
+
+
+#: What a request settles beside the words and checks, which a new one that is silent about it takes away.
+SETTLED = ("scope", "depends_on", "budget", "ownership", "subagents")
+
+
 def last_seq(db: sqlite3.Connection) -> int:
     """The highest seq the event log has given out – inside an operation's
     commit, that operation's own event, which is written before it is applied.
@@ -1008,7 +1025,9 @@ def apply(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float
             # stops the flipping and asks for the evidence that would decide.
             proposal = _propose(db, subject=goal_id, based_on=current, current=current,
                                 kind="dispute", issuer_id=issuer_id,
-                                against_id=row["author_id"], op=op, now=now)
+                                # AGAINST WHOEVER WROTE the words it would replace, and not whoever gave the goal on
+                                # since: the one left out was then outside the dispute, and could be the one to decide it.
+                                against_id=(words_by(db, goal_id) or {"by": row["author_id"]})["by"], op=op, now=now)
             return {"goal_id": goal_id, "revision": current, "result": "dispute",
                     "proposal_id": proposal}
         if "intake" in op:
@@ -1020,6 +1039,7 @@ def apply(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float
             committed_goal(db, op["intake"], new, goal_id, issuer_id, revising=True)
         if (new.get("depends_on") or []) != (record.get("depends_on") or []):
             check_dependencies(db, goal_id, new.get("depends_on"))
+        wrote = (words_by(db, goal_id) or {"by": row["author_id"]})["by"]       # before this revision is one of them
         # WHOEVER SET THE GOAL REMAINS ITS AUTHOR where a daemon only chose who has it next: what
         # its author is told, they are told, and not the daemon's owner.
         _commit(db, goal_id, current + 1, "active", new, author_id=row["author_id"] if "chosen" in body else issuer_id,
@@ -1046,10 +1066,14 @@ def apply(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float
             # goes to everybody.
             from .intake import set_by
             has = _assignment(db, goal_id)
-            told = [who for who in dict.fromkeys((set_by(db, goal_id), row["author_id"])) if who and who != issuer_id
+            told = [who for who in dict.fromkeys((set_by(db, goal_id), wrote)) if who and who != issuer_id
                     and not (has is not None and has["state"] == "active" and has["assignee_id"] == who)]
             if told:
                 past["changed_for"] = told
+        if "intake" in op and (dropped := [k for k in SETTLED if record.get(k) and not new.get(k)]):
+            # SAID, for whoever reads the answer or the event: a request that is silent about what the goal waited for
+            # took that away, and the goal was begun at once (review of the goal change, 1).
+            past["dropped"] = dropped
         for eid in dict.fromkeys(cited):
             db.execute("INSERT OR IGNORE INTO goal_evidence (goal_id, evidence_id, revision)"
                        " VALUES (?,?,?)", (goal_id, eid, current + 1))
@@ -1334,7 +1358,7 @@ def read(store, goal_id: str, viewer_id: str, *, caught_up: bool = False,
         begun = store._db.execute(
             "SELECT at FROM goal_begun WHERE goal_id=? AND revision=? AND generation=?",
             (goal_id, int(row["revision"]), int(held["generation"]) if held is not None else 0)).fetchone()
-        keyed_by = evidence_seq(store._db, goal_id)
+        keyed_by, words = evidence_seq(store._db, goal_id), words_by(store._db, goal_id)
         from .launch_invites import within_the_host
         same_machine = bool(row["closed_by"]) and row["state"] == "verified" and within_the_host(
             store._db, row["closed_by"], {row["reported_by"] or ""})
@@ -1352,6 +1376,10 @@ def read(store, goal_id: str, viewer_id: str, *, caught_up: bool = False,
             "acceptance": record.get("acceptance") or [],
             # MAY ITS HOLDER USE SUB-AGENTS OF ITS OWN: asked for with the brief. Null where nobody said.
             "subagents": True if record.get("subagents") is True else None,
+            # WHAT ELSE ITS REQUEST SETTLED: whoever changes the goal has to settle it again, and must see it first.
+            **{k: record.get(k) or None for k in SETTLED if k != "subagents"},
+            # WHOSE THE WORDS ARE, and since which revision. `author` is whoever made the last one.
+            "words_by": words,
             "target": record.get("target") or None, "intake": record.get("intake") or None,
             "author": row["author_id"], "reported_by": row["reported_by"],
             "closed_by": row["closed_by"], "updated_at": row["updated_at"],
