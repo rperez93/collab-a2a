@@ -151,6 +151,50 @@ def test_a_child_that_a_panel_leaves_does_not_outlive_its_run(folder, tmp_path):
     _until(lambda: not Path(f"/proc/{pid}").exists() or "Z" in Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1][:3], 5)
 
 
+GROWS = "import time\nheld = []\nfor _ in range(400):\n    held.append(bytearray(b'x' * 2 ** 20))\n    time.sleep(0.005)\ntime.sleep(60)\n"
+
+
+@pytest.mark.parametrize("body", [
+    GROWS, f"import subprocess, sys\nsubprocess.run([sys.executable, '-c', {GROWS!r}])\n",
+    # The one between ends at once: what grows is nobody's child any more, and holds none of the pipes.
+    f"import subprocess, sys, time\nsubprocess.run([sys.executable, '-c', 'import subprocess, sys; subprocess.Popen([sys.executable, \"-c\", sys.argv[1]], "
+    f"stdout=-3, stderr=-3, stdin=-3); __import__(\"time\").sleep(0.3)', {GROWS!r}])\ntime.sleep(60)\n"],
+    ids=["itself", "its child", "a child whose parent has ended"])
+def test_a_panel_that_grows_is_ended_by_what_it_holds_with_all_it_started(folder, monkeypatch, body):
+    """Its address space says nothing: node reserves 16 GiB for one `fetch`, and touches little of it."""
+    monkeypatch.setattr(P, "MAX_MEMORY", 100 * 1024 ** 2)
+    write(folder, "burn.py", body)
+    (lines, why, _), wall, cpu = _cost(lambda: drawn("burn"))
+    print(f"\n{why}: {wall:.2f} s, {cpu * 1000:.0f} ms of CPU here")
+    assert lines is None and why == "cut at 100 MiB of memory" and wall < 4.5
+
+
+def test_one_that_reserves_much_and_touches_little_is_let_be_and_watching_it_costs_little(folder, monkeypatch):
+    monkeypatch.setattr(P, "MAX_MEMORY", 100 * 1024 ** 2)
+    write(folder, "burn.py", "import mmap, time\nheld = mmap.mmap(-1, 4 * 1024 ** 3)\ntime.sleep(1)\nprint('fine')\n")
+    (lines, why, _), wall, cpu = _cost(lambda: drawn("burn"))
+    print(f"\nwatched for {wall:.2f} s: {cpu * 1000:.1f} ms of CPU here")
+    assert (lines, why) == (["fine"], "") and cpu < 0.05 * wall
+
+
+def test_where_there_is_no_proc_the_group_is_asked_of_ps(folder, monkeypatch):
+    """As on macOS. Here `ps` is asked the same."""
+    child = subprocess.Popen([sys.executable, "-c", "held = bytearray(b'x' * 60 * 2 ** 20)\nprint('up', flush=True)\nimport time; time.sleep(60)"],
+                             stdout=subprocess.PIPE, start_new_session=True)
+    try:
+        assert child.stdout.readline() == b"up\n"
+        memory = P.Memory(child.pid)
+        monkeypatch.setattr(memory, "_proc", None)
+        by_ps = memory.held()
+        by_proc = P.Memory(child.pid).held()
+        print(f"\nby ps {by_ps / 2 ** 20:.0f} MiB, by /proc {by_proc / 2 ** 20:.0f} MiB")
+        assert by_ps > 60 * 2 ** 20 and abs(by_ps - by_proc) < 5 * 2 ** 20
+    finally:
+        child.kill()
+        child.wait()
+        child.stdout.close()
+
+
 def test_it_has_no_controlling_terminal(folder):
     """With one it could write on the screen past every check, or read the keys."""
     write(folder, "burn.py", "import os\ntry:\n    os.open('/dev/tty', os.O_RDWR)\n    print('has one')\nexcept OSError:\n"
