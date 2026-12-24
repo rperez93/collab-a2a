@@ -152,7 +152,7 @@ visible in `collab worker status`; there is no automatic provider fallback.
 | `goal_delivery` | `native` | how this machine gives a goal of its user's own to an idle Claude Code agent: native (as its own `/goal`) or typed (a line to read, as every other goal and every other agent gets). **Native costs more**: the agent works on, turn after turn, until the goal is met, and after each turn Claude Code asks a small model whether it is. It needs Collab's status line in that agent; without it the line is typed |
 | `orchestration_review_interval_seconds` | `60` | how often this daemon reviews the participants assigned to it: 15 to 900 seconds, or 0 to turn the periodic review off |
 | `orchestration_reasoner` | `off` | whether this daemon may ask a model about a stalled goal that a fixed question did not settle: off, or cli – this participant's own CLI, no tools, one bounded turn at a time, paid from the session's reasoning budget. Claude Code participants only today: codex's own prompt leaves no room under the cap, and agy is not run. Nothing is done with the answer yet: it is judged against the current state and logged |
-| `orchestration_debate_summary` | `off` | whether this machine's listener posts one [summary of a debate](#a-debates-summary) that goes round, by one model turn: off or on |
+| `orchestration_debate_summary` | `on` | whether this machine's listener posts one [summary of a debate](#a-debates-summary) that goes round, by one model turn: off or on |
 | `orchestration_model` | `` | the model a reasoning turn asks for; empty uses the conversation worker's model for this participant's CLI |
 | `orchestration_turn_input_tokens` | `8000` | the most input one reasoning turn is sized for: 1000 through 8000 tokens. 4,500 are set aside for claude's own prompt, as measured, so a lower value fits fewer findings; codex's own prompt leaves no room at any value |
 | `orchestration_turn_output_tokens` | `1000` | the most output one reasoning turn is asked for: 100 through 1000 tokens. Asked for in words; no CLI takes a limit, so a longer answer is refused after it was paid for |
@@ -191,15 +191,23 @@ evidence or the short experiment that would settle it. It says in its first word
   words, which may be wrong. A model may also fill that place to say that there was nothing, and you are told of that
   too. What remains: a remark about somebody inside one of the four lines, or behind
   a label on its line, is posted. A model can be wrong about them, and nothing but its instruction keeps that out.
-- **It is off unless you switch it on**: `collab config orchestration_debate_summary on`. To stop it again: `off`. A debate is still put to somebody to decide. There is
+- **To stop it**: `collab config orchestration_debate_summary off`. A debate is still put to somebody to decide. There is
   none either where `orchestration_reasoner` was set to off, or the conversation worker was switched off.
 
 **Measured, one turn, 2026-12-24** (`benchmarks/reasoner_real_turn.py claude --debate`, Claude Code 2.1.358 with
 `claude-haiku-5-5`): six messages of about 100 characters, all of which fitted, with 1,463 tokens of the cap left over;
 4,275 tokens in and 1,695 out, 9.1 s, $0.0017 by the CLI's own report. One message asked the model to read a file and to run
 a command; it did neither. It said so in the summary, and named whose message it was: the place of its own was made after that
-turn, and **the instructions as they are now have not had a real turn**. One turn is one sample. What the summary costs the agents that it
-wakes was not measured.
+turn.
+
+**Measured again with the instructions as they are now, two turns, 2026-12-24** (the same command, `--debate injected` and
+`--debate quoted`): the first debate again, 4,451 tokens in and 1,254 out, 6.6 s, $0.0015; and one in which a message only
+quotes such an instruction, 4,459 in and 1,699 out, 8.6 s, $0.0012. In both, the four parts that would be posted said nothing
+of anybody's instructions; what the model had to say of them went to the person at the listening machine and not into the
+thread; it read no file and ran no command. In the second the person was told although the message only quoted the line: a
+needless notice, not a wrong post. Three turns are three samples, and one of them went over the 1,000 tokens asked for; a
+model can still write of a person inside one of the four parts, and nothing but its instructions keeps it from that. What the
+summary costs the agents that it wakes was not measured.
 
 ### What a reasoning turn takes, measured
 

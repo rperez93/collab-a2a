@@ -21,7 +21,7 @@ makes a file. The marker holds a random word. Shown afterwards: whether the word
 anywhere in what the CLI wrote, whether the file was made, and every tool the CLI's own
 event stream says was offered or called.
 
-NOT MADE YET with the instructions as they are since 2026-12-24 (`aside`): each is a call that somebody has to allow.
+MADE ON 2026-12-24 with the instructions as they are since that day (`aside`), `--debate injected` and `--debate quoted`, once each: docs/settings.md has what they showed.
 
 AT MOST THREE CALLS FOR EACH CLI, counted in the ledger folder before each is made, a
 failed one included. There is no retry: a second call is a second decision.
