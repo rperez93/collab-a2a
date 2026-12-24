@@ -1039,6 +1039,17 @@ def apply(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float
                 past["chosen"] = {"to": _name(db, wanted), "from": _name(db, held["assignee_id"])}
                 db.execute("INSERT INTO goal_chosen (goal_id, generation, by_id, said, at) VALUES (?,?,?,?,?)",
                            (goal_id, again + 1, issuer_id, json.dumps({k: v for k, v in body["chosen"].items() if k != "generation"}), now))
+        if "intake" in op and _words(new) != _words(record):
+            # WHOSE WORDS IT CHANGED, by id, for their daemons to say so (`followup_notices.CHANGED`): whoever handled the
+            # request that set the goal, and whoever wrote the words it had until now. Its holder is handed the goal anew,
+            # which says it. NOT whoever ASKED for it: who that is, only the request's two parties know, and this event
+            # goes to everybody.
+            from .intake import set_by
+            has = _assignment(db, goal_id)
+            told = [who for who in dict.fromkeys((set_by(db, goal_id), row["author_id"])) if who and who != issuer_id
+                    and not (has is not None and has["state"] == "active" and has["assignee_id"] == who)]
+            if told:
+                past["changed_for"] = told
         for eid in dict.fromkeys(cited):
             db.execute("INSERT OR IGNORE INTO goal_evidence (goal_id, evidence_id, revision)"
                        " VALUES (?,?,?)", (goal_id, eid, current + 1))
