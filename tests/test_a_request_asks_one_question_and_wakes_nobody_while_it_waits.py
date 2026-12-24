@@ -362,12 +362,18 @@ def test_a_question_nobody_answers_wakes_nobody_for_a_day_and_holds_up_nothing(t
         kept["asked"] = asked = team.question(made)
         team.quiet(daemons)
         lines = {n: team.typed(n) for n in daemons}
-        done, passes = team.operations(), dict(team.passes)
+        done = team.operations()
         began = team.clock.time()
+        looks = [dict(team.passes)]                         # of the first hour, of the rest, and of its last ten steps
         team.pass_time(daemons, 3_600)
-        team.pass_time(daemons, 82_800, 600)
+        looks.append(dict(team.passes))
+        team.pass_time(daemons, 76_800, 600)
+        looks.append(dict(team.passes))
+        team.pass_time(daemons, 6_000, 600)
+        looks.append(dict(team.passes))
         assert team.clock.time() - began >= 86_400
-        kept["passes"] = {n: team.passes.get(n, 0) - passes.get(n, 0) for n in daemons}
+        first, middle, last = ({n: now.get(n, 0) - was.get(n, 0) for n in daemons} for was, now in zip(looks, looks[1:]))
+        kept["passes"] = {n: (first[n], middle[n] + last[n], last[n]) for n in daemons}
         assert {n: team.typed(n) for n in daemons} == lines
         assert team.operations() == done and team.reservations() == []
         assert team.shown("ann").count(QUESTION) == 1, "still there to be answered"
@@ -382,9 +388,12 @@ def test_a_question_nobody_answers_wakes_nobody_for_a_day_and_holds_up_nothing(t
 
     team.live_with(life, 400)
     print("\npasses over the open request in the day:", kept["passes"])
-    # OF 198 STEPS, EVERY OTHER ONE AT LEAST. A look runs on a thread and may fall into the next step: 155 and 157 of them in
-    # one good run, 148 in one that failed at the bound there was, 150 (2026-12-24).
-    assert min(kept["passes"]["ann"], kept["passes"]["hal"]) >= 99, "the day was not looked through"
+    # EVERY OTHER STEP AT LEAST, of the 60 of the first hour and of the 138 of the rest APART, and one of the last ten. A look
+    # runs on a thread and may fall into the next step: 155 and 157 in all in one good run, 148 in one that failed at the
+    # bound there was, 150 of the sum (2026-12-24). And in a sum the first hour hid a reviewer that stopped looking.
+    for name in ("ann", "hal"):
+        first, rest, last = kept["passes"][name]
+        assert first >= 30 and rest >= 69 and last >= 1, f"{name} did not look the day through: {kept['passes'][name]}"
     assert len(team.lines("ann", kept["asked"])) == 1
 
 
