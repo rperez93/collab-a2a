@@ -75,6 +75,17 @@ def within(launched: Mapping[str, Mapping[str, Any]], checker: str, of: str) -> 
     return checker != of and not independent(launched, checker, of)
 
 
+def beneath(launched: Mapping[str, Mapping[str, Any]], one: str, of: str) -> bool:
+    """Is `one` that member itself, or an agent launched by it or for it, through however many? FROM `of` DOWNWARDS, and
+    not `within`: two agents of one machine are one party, and what is said of the one's work is not the other's."""
+    seen, todo = {one}, [one]
+    while todo and len(seen) < DEEPEST:
+        above = launched.get(todo.pop()) or {}
+        todo += (new := {up for k in ("by", "on") if isinstance(up := above.get(k), str) and up} - seen)
+        seen |= new
+    return bool(one and of) and of in seen
+
+
 def brought_by(launched: Mapping[str, Mapping[str, Any]], who: str) -> list[str]:
     """All whom `who` carried in, and those they did: what stays behind when `who` is removed."""
     return sorted(one for one in launched if who in _up(launched, one)[1:])
@@ -97,4 +108,4 @@ def tag(mark: Any, names: Mapping[str, str]) -> str:
     return f"{whose}, for {names[by]}" if isinstance(by, str) and by != on and by in names else whose
 
 
-__all__ = ["LABEL", "apart", "behind", "brought_by", "independent", "party", "said", "standing", "tag", "within"]
+__all__ = ["LABEL", "apart", "behind", "beneath", "brought_by", "independent", "party", "said", "standing", "tag", "within"]

@@ -258,8 +258,8 @@ def _was_changed(env: Any, me: str) -> str:
     op, outcome = body.get("op"), body.get("outcome")
     if not (isinstance(op, dict) and op.get("kind") == "goal.revise" and isinstance(outcome, dict) and outcome.get("result") == "committed"):
         return ""
-    goal, told = outcome.get("goal_id"), outcome.get("changed_for")
-    told = [*(told if isinstance(told, list) else []), outcome.get("taken_from")]
+    goal = outcome.get("goal_id")
+    told = [who for key in ("changed_for", "taken_from") if isinstance(outcome.get(key), list) for who in outcome[key]]
     return goal if (me and me in told and env.sender_id != me and isinstance(goal, str)
                     and followup._ID.match(goal)) else ""
 
@@ -573,8 +573,8 @@ def _changed_line(inbox: Any, row: dict[str, Any]) -> str:
         outcome = env.body.get("outcome") or {}
         lost = lost_words(outcome)
         if "intake" not in (env.body.get("op") or {}):
-            return (f"Collab check: {by} had goal {goal} begun anew{revision}, its words as they were, and you had reported it done: that report is kept "
-                    f"and no longer counts. Nothing is asked of you. `collab goal show {goal}` has both.")
+            return (f"Collab check: {by} had goal {goal} begun anew{revision}, its words as they were. It had been reported done, and you had set it or made that "
+                    f"report, which is kept and no longer counts. Nothing is asked of you. `collab goal show {goal}` has both.")
         if outcome.get("checks_changed") is True:
             lost = (" THE CHECKS changed, and it was its holder's side that changed them." if outcome.get("by_holder") is True else
                     " Its checks changed too.") + lost

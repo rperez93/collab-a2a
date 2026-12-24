@@ -1102,8 +1102,9 @@ settled the former ones is told, once. Of two changes made at the same moment th
 is kept aside. A change moves no goal in its holder's order. It may change the checks, and
 whoever verifies is told who changed them last, the holder perhaps. A goal that is reported
 done is changed or given on only with `--over-report`: the report is kept, counts no
-longer, its holder reports anew, and whoever had reported it is told. Words that the goal had before, put back without new evidence
-(`--pr`, `--commit`), are not taken at once: somebody decides.
+longer, its holder reports anew, and whoever had reported or set it is told. Words that
+the goal had before, put back without new evidence (`--pr`, `--commit`), are not taken at
+once: somebody decides.
 
 Changing a goal does not make it yours to cut into parts: `goal split` is for its holder
 and for whoever handled the request that set it. `goal give` hands it on once its holder
