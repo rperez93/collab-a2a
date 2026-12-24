@@ -72,6 +72,8 @@ class State:
         #: The last frame's cells and what they were built from; see frame().
         self.frame_key: tuple = ()
         self.cells: list = []
+        #: Of those, the scene's: what it was drawn from, where it stands, and which of the cells are its own.
+        self.scene_part: tuple | None = None
         self.conversation_key: tuple = ()
         self.conversation_rows: list = []
         #: The `:` line while it is open (text), else None; and the layout
@@ -490,10 +492,11 @@ def poll_station(tui) -> None:
     threading.Thread(target=ask, daemon=True, name="collab-dashboard-station").start()
 
 
-def record() -> layout.LayoutRecord:
-    """The stored dashboard_layout when valid, else DEFAULT. Parsed once per change."""
+def record(config: Any = None) -> layout.LayoutRecord:
+    """The stored dashboard_layout when valid, else DEFAULT. Parsed once per change. `config`: the settings, where the caller
+    has read them: each reading copies them whole, a stored layout with them, and a frame asks four times a second."""
     from ..config import load_config
-    stored = load_config().get("dashboard_layout")
+    stored = (load_config() if config is None else config).get("dashboard_layout")
     key = repr(stored)
     if _RECORD.get("key") != key:
         chosen = DEFAULT
@@ -506,9 +509,9 @@ def record() -> layout.LayoutRecord:
     return _RECORD["record"]
 
 
-def tree(dash: "State | None" = None) -> layout.Node:
+def tree(dash: "State | None" = None, config: Any = None) -> layout.Node:
     from .tui import layout_backend
-    rec = dash.override if dash is not None and dash.override is not None else record()
+    rec = dash.override if dash is not None and dash.override is not None else record(config)
     per_terminal = rec.tmux is not None or rec.ghostty is not None
     return rec.tree_for(layout_backend() if per_terminal else "")
 
@@ -601,7 +604,10 @@ def frame(tui, width: int, height: int, *, now: float | None = None) -> list[tup
         # time measured 7 ms a frame under the profiler, most of it column
         # arithmetic on text that had not moved.
         return dash.cells
+    if dash.cells and key[:-1] == dash.frame_key[:-1]:
+        return _step(dash, key)
     ctx = context(tui, now=now)
+    dash.scene_part = None
     cells: list[tuple[int, int, str, str]] = []
     model = tui.model
     # EVERY STRING ON THESE ROWS IS SANITISED HERE. The panels go through
@@ -650,8 +656,10 @@ def frame(tui, width: int, height: int, *, now: float | None = None) -> list[tup
                     cells.append((body_top + place.y + 1 + row, at, text, tone))
                     at += columns(text)
             continue
-        for row, (text, tone) in enumerate(panels.render(name, ctx, place.width - 2, place.height - 1)):
-            cells.append((body_top + place.y + 1 + row, place.x + 1, text, tone))
+        drawn = _drawn_in(name, ctx, place)
+        if name == "scene":
+            dash.scene_part = (ctx, place, len(cells), len(cells) + len(drawn))
+        cells += drawn
     keys = KEYS if width >= len(KEYS) + 2 else KEYS_SHORT
     if dash.prompt is not None and dash.prompt_kind == "!":
         foot = (f"!{dash.prompt}▏   feedback on seq {dash.feedback_seq}: "
@@ -667,6 +675,24 @@ def frame(tui, width: int, height: int, *, now: float | None = None) -> list[tup
     cells.append((height - 1, 0, clip(display_line(" " + foot), width - 1), "warn" if dash.notice else "dim"))
     dash.frame_key, dash.cells = key, cells
     return cells
+
+
+def _drawn_in(name: str, ctx: Any, place: Any) -> list[tuple[int, int, str, str]]:
+    return [(HEAD_ROWS + place.y + 1 + row, place.x + 1, text, tone)
+            for row, (text, tone) in enumerate(panels.render(name, ctx, place.width - 2, place.height - 1))]
+
+
+def _step(dash: State, key: tuple) -> list[tuple[int, int, str, str]]:
+    """The same frame with the scene one step on, AND NOTHING ELSE LAID OUT AGAIN. Twice a second every panel was, for the one that
+    moves: 1.43% of a core where the plan allows 1.0 (2026-12-24, eight participants, 120×40)."""
+    from dataclasses import replace
+    dash.frame_key = key
+    if dash.scene_part is not None:                         # placed, and yet not on screen while one panel is zoomed
+        ctx, place, at, until = dash.scene_part
+        drawn = _drawn_in("scene", replace(ctx, tick=key[-1]), place)
+        dash.cells = [*dash.cells[:at], *drawn, *dash.cells[until:]]
+        dash.scene_part = (ctx, place, at, at + len(drawn))
+    return dash.cells
 
 
 def _status_key(status: Any) -> str:
@@ -730,14 +756,18 @@ def _frame_key(tui, width: int, height: int, now: float | None) -> tuple:
     replaced only when their content changed (`Model.refresh_side`, `_drawn`),
     so their identity stands for their content; ages on screen move with a
     30-second bucket, a countdown by the second (`_moving_key`); the scene,
-    when it is placed, moves with its frame number.
+    when it is placed, moves with its frame number, WHICH IS THE LAST OF THE KEY:
+    where only that differs, only the scene is drawn again (`_step`). So what else a
+    scene is drawn from stands before it: which scene, and whether it moves at all.
     """
     from ..config import load_config
-    from .scenes import frame_tick
+    from .scenes import frame_tick, reduced_motion
     model, dash = tui.model, tui.dash
     events = model.events
     now = time.time() if now is None else now
-    scene = "scene" in layout.panels_in(tree(dash))
+    config = load_config()
+    scene = "scene" in layout.panels_in(tree(dash, config))
+    still = scene and reduced_motion()
     return (width, height, dash.focus, dash.zoom, dash.blocked_only, dash.selected, dash.notice,
             _Same(model.snapshot), _Same(getattr(model, "own_stats", None)), _Same(dash.recap),
             # The daemon's status.json figures the panels draw, BY CONTENT: the
@@ -748,10 +778,11 @@ def _frame_key(tui, width: int, height: int, now: float | None) -> tuple:
             _Same(dash.held_goals), _Same(dash.own_names), _Same(dash.own_agents), _Same(dash.offers), _Same(dash.reviews),
             _Same(dash.disputes), _moving_key(getattr(model, "status", None), now),
             events[-1].seq if events else None, len(events),
-            repr(load_config().get("dashboard_layout")), _Same(dash.override), dash.prompt, dash.prompt_kind,
+            repr(config.get("dashboard_layout")), _Same(dash.override), dash.prompt, dash.prompt_kind,
             _Same(dash.asked), dash.asked_up, dash.scripts.revision if dash.scripts is not None else 0,
             model.state() if hasattr(model, "state") else "", int(now // 30),
-            frame_tick(time.monotonic(), 2, dash.started) if scene else 0)
+            still, str(config.get("dashboard_scene")) if scene else "",
+            frame_tick(time.monotonic(), 2, dash.started) if scene and not still else 0)
 
 
 def draw(tui, win, height: int, width: int) -> None:
