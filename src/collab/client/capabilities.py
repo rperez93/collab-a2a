@@ -103,6 +103,10 @@ def build(profile: Any, *, skills_count: int | None = None, wake_armed: bool | N
     # what makes the participant a reviewer in the rule everybody computes.
     from .review_loop import interval
     doc["review"] = "periodic" if interval(get("orchestration_review_interval_seconds")) else "off"
+    # WHICH REPOSITORY (R3.11), as keys that others compare and nobody reads: absent where it has no remote to go by.
+    from . import repo_access
+    if repo := repo_access.of(profile):
+        doc["repo"] = repo
     # THIS MACHINE'S OWN WORD ON GOALS NOBODY HOLDS (E), only when its owner said
     # one: left at `session` it publishes nothing, and the session's policy
     # stands for it. A build whose settings do not know the name says nothing.

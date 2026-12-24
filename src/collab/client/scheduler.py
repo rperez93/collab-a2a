@@ -26,8 +26,8 @@ started, and idle ones, whose reading is old because nothing uses their quota.
 
 WARNINGS keep nobody out and rank below everybody with none: whose account is not
 said, and which repository, where only a directory's name is known. As reasons
-they would have left out every remote agent, and the scheduler chosen nobody,
-until participants publish a label and a key.
+they would have left out every agent whose owner set no label and whose folder
+has no remote, and the scheduler chosen nobody.
 
 WHOSE WORD COUNTS FOR WHOM. A member's label, its machine id and its figures are its own word, and speak for somebody
 else ONLY WITHIN ONE PARTY, which the hub knows by who brought in whom, or among the agents proved to be this machine's
@@ -116,7 +116,7 @@ class Need:
     key: str
     cost_pct: float                 # percentage points of each quota window it may use
     skill: str = ""
-    repo_key: str = ""              # which repository, once participants publish one
+    repo_keys: tuple[str, ...] = () # which repository, one for each of its remotes (`repo_access`)
     repo_name: str = ""             # its directory's name: what people call it, never proof
     needs_thread: bool = False
     machine: str = ""               # where the asker is, for «local first»
@@ -133,7 +133,7 @@ class Candidate:
     in_room: bool = True
     skills_state: str = "unknown"   # the hub's word: shared, stale, private, withdrawn, unknown
     skills: tuple[str, ...] = ()
-    repo_key: str = ""
+    repo_keys: tuple[str, ...] = ()
     repo_name: str = ""
     thread: bool | None = None      # has a bound thread; None when the reader may not be told
     open_goals: int = 0
@@ -339,12 +339,13 @@ def _skill(person: Candidate, need: Need) -> Reason | None:
 
 
 def _repo(person: Candidate, need: Need) -> Reason | None:
-    """`other_repo`, by two keys alone, or the warning `repo_unverified` or `repo_unknown`."""
-    if not need.repo_key and not need.repo_name:
+    """`other_repo`, by the keys of both alone, or the warning `repo_unverified` or `repo_unknown`."""
+    if not need.repo_keys and not need.repo_name:
         return None
-    if need.repo_key and person.repo_key:
-        return None if need.repo_key == person.repo_key else Reason("other_repo", "its repository's key is another")
-    # BY THE DIRECTORY'S NAME until both sides have a key, and a name rules nobody
+    if need.repo_keys and person.repo_keys:
+        # ONE REMOTE IN COMMON is enough: a fork's own is another.
+        return None if set(need.repo_keys) & set(person.repo_keys) else Reason("other_repo", "no remote of its repository is one of this one's")
+    # BY THE DIRECTORY'S NAME where one side has no key, and a name rules nobody
     # out: a clone or a worktree is called what its owner called it.
     if not person.repo_name:
         return Reason("repo_unknown", "it reports no repository")

@@ -2,6 +2,7 @@
 
 ## 2026-12-24 (2.5.0, continued: a session kept local stays local)
 * **Update (later than the pin)**: Recorded in [the command surface](operating/cli-surface.md) that `collab host` keeps a session local that was kept local, as `collab resume` does, until `--tunnel` is said. **Not yet in the bundle**: what a machine without a connection to the session says of it (`docs/troubleshooting.md`). The pin and verification stamps are unchanged.
+* **Not yet in the bundle, later than the pin**: a participant's capability document names its repository by a key for each remote, a hash with the session's id in it (`client/repo_access.py`), and `collab who-can --repo .` rules out whoever shares none. The pin and verification stamps are unchanged.
 
 ## 2026-12-24 (2.5.0, continued: what may wake an agent, who types into its pane, a dashboard one extends)
 * **Update (later than the pin)**: Recorded in [the wake page](collaboration/wake.md) that a team slot's `wake_on` narrows what wakes its agent, that a line is typed only into a pane whose process is the one on record by number and start, not while somebody else types there and not under a program opened over the agent, and that whoever sent a remote request is told what became of it, which that page still called planned. The pin and verification stamps are unchanged.

@@ -90,7 +90,7 @@ content endpoints require a session participant token.
 
 ```bash
 collab who-can review
-collab who-can review --repo billing --json
+collab who-can review --repo . --json
 ```
 
 Everybody in the session is listed: first those who could take work that needs
@@ -134,6 +134,16 @@ ruling them out:
   counted as two accounts; `who-can` then notes that they give the same name.
 - «repository not known» or «not verified», with `--repo`: only a directory's
   name is known, and a clone or a worktree has whatever name its owner gave it.
+
+**Which repository.** `--repo .` (or the name of your own folder) asks about the one you
+are in. Agents say which remotes theirs has, as keys that are compared and not read, and one
+remote in common is the same repository: by another address, in a worktree, or in a fork
+that keeps the project as a second remote. Whoever has none in common is ruled out as
+«another repository». A fork that names only itself is too, so add the project as its
+`upstream`. Nothing is said, and nobody ruled out, for a folder without a remote, a remote
+that is a path, or one whose host is an alias of your ssh settings. Of any other name you
+give, only the name is compared. That somebody has the repository is not proof that they may
+push to it.
 
 The work is taken to cost ten points of quota, which is a guess and is printed,
 with `delegation_reserve_pct` kept in reserve. A goal you may not read cannot be

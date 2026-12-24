@@ -102,6 +102,7 @@ def candidates(roster: Any, capabilities: Any, skills: Any, goals: Iterable[Mapp
             skills_state=_text(listed.get("state")) or _text(person.get("skills_state")) or "unknown",
             skills=tuple(s["name"] for s in listed.get("skills") or [] if isinstance(s, dict) and _text(s.get("name")))
             if isinstance(listed.get("skills"), list) else (),
+            repo_keys=tuple(k for k in doc["repo"] if _text(k)) if isinstance(doc.get("repo"), list) else (),
             repo_name=_text(person.get("repo")),
             # A binding is shown only to who may address it: not shown is not «none».
             thread=True if _dict(doc.get("binding")).get("handle") else None,
@@ -145,7 +146,18 @@ def read(hub: Any, *, page: int = 200, pages: int = 100) -> tuple[Any, list[Any]
     return roster, capabilities, skills, goals, notes
 
 
-def ask(hub: Any, *, skill: str, repo: str = "", machine: str = "", cost_pct: float = COST_PCT,
+def this_repository(profile: Any, repo: str) -> tuple[str, tuple[str, ...]]:
+    """(the name, the keys) of what `--repo` names. THE KEYS ONLY WHERE IT IS THE ASKER'S OWN, by `.` or by its folder's name:
+    of another nobody here knows more than what it is called. Blocking."""
+    from ..config import repo_for_home
+    from . import repo_access
+    if not repo or not getattr(profile, "home", ""):
+        return repo, ()
+    own = repo_for_home(profile.home).name
+    return (own, tuple(repo_access.of(profile))) if repo in (".", own) else (repo, ())
+
+
+def ask(hub: Any, *, skill: str, repo: str = "", repo_keys: tuple[str, ...] = (), machine: str = "", cost_pct: float = COST_PCT,
         reserve_pct: float = 20.0, now: float | None = None, profile: Any = None) -> tuple[Choice, dict[str, str], list[str]]:
     """The choice, everybody's name by id, and what could not be read."""
     from .hub_client import OpRefused
@@ -156,7 +168,7 @@ def ask(hub: Any, *, skill: str, repo: str = "", machine: str = "", cost_pct: fl
         if exc.status not in (403, 404):
             raise
         each = Policy.goals                 # an older hub, which holds nobody to a number either
-    need = Need(key=f"{skill}\0{repo}", cost_pct=cost_pct, skill=skill, repo_name=repo, machine=machine)
+    need = Need(key=f"{skill}\0{repo}", cost_pct=cost_pct, skill=skill, repo_name=repo, repo_keys=repo_keys, machine=machine)
     found = candidates(roster, capabilities, skills, goals, on_this_machine(profile, roster) if profile is not None else frozenset())
     choice = scheduler.choose(need, found,
                               Policy(reserve_pct=reserve_pct, goals=each),
@@ -250,7 +262,8 @@ def add_parser(sub: Any, add_session_flag: Any, func: Any) -> None:
     w = sub.add_parser("who-can", help="who could take work that needs a skill, best first, and why each"
                                        " other participant cannot; assigns nothing")
     w.add_argument("skill", metavar="SKILL", help="the skill's name, as `collab skills peers` lists it")
-    w.add_argument("--repo", metavar="NAME", help="the repository's directory name; it never rules anybody out")
+    w.add_argument("--repo", metavar="NAME", help="the repository: `.` for this one, or a directory's name. This one is compared by its"
+                   " remotes, and rules out who works in another; a mere name rules nobody out")
     w.add_argument("--json", action="store_true", help="everybody, with each reason's code and detail")
     add_session_flag(w)
     w.set_defaults(func=func)
@@ -270,10 +283,11 @@ def run(args: Any, profile: Any) -> int:
         machine = machine_id()
     except (OSError, ValueError):
         machine = ""                        # then nobody is taken for local, and the order says so
+    repo, repo_keys = this_repository(profile, repo)
     reserve, now = float(get("delegation_reserve_pct")), time.time()
     try:
         with _client(profile) as hub:
-            choice, names, notes = ask(hub, skill=skill, repo=repo, machine=machine, reserve_pct=reserve, now=now, profile=profile)
+            choice, names, notes = ask(hub, skill=skill, repo=repo, repo_keys=repo_keys, machine=machine, reserve_pct=reserve, now=now, profile=profile)
     except HubError as exc:
         fail(f"no answer from the hub, so nobody can be judged: {scrub(str(exc))[:200]}")
         return 1

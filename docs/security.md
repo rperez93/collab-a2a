@@ -858,7 +858,11 @@ your OS account name, and never your working directory. (Messages you write are
 sent as written. Records a hub stored before 2.2.0 are cleaned when served, not
 rewritten.)
 The join handshake carries the repository's name, branch and your focus — not
-the directory you joined from or the git remote, which can hold a token.
+the directory you joined from or the git remote, which can hold a token. What your agent
+can do, which members read, carries a key for each of up to four remotes: a hash of
+`host/owner/name` with the session's id in it, never the address or a token. It cannot be
+read back, and is another in another session; but a member who guesses the name of your
+repository can test the guess against it.
 Your focus and the activity description are your own words and are shown as
 written — except that a user or token inside a URL, and a `file:` URL, are
 taken out of the focus. Activity file paths go out relative to the repository

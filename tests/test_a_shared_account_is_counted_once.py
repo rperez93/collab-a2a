@@ -180,11 +180,11 @@ def test_a_directory_name_matches_a_repository_with_a_warning_and_a_key_without(
     assert _ids(other) == ["ann"] and _warned(other, "ann") == ["repo_unknown"]
     assert "billing-wt2" in _row(other, "ann").warnings[0].detail
     assert _warned(choose(need, [_agent("ann")], Policy(), NOW), "ann") == ["repo_unknown"]
-    keyed = replace(need, repo_key="k1")
-    pair = [_agent("ann", 5, machine=HERE, repo_name="billing"), _agent("bob", 60, repo_key="k1", repo_name="elsewhere")]
+    keyed = replace(need, repo_keys=("k1",))
+    pair = [_agent("ann", 5, machine=HERE, repo_name="billing"), _agent("bob", 60, repo_keys=("k1",), repo_name="elsewhere")]
     found = choose(keyed, pair, Policy(), NOW)
     assert _ids(found) == ["bob", "ann"] and _warned(found, "ann") == ["repo_unverified"] and _warned(found, "bob") == []
-    assert _codes(choose(keyed, [_agent("ann", repo_key="k2", repo_name="billing")], Policy(), NOW), "ann") == ["other_repo"]
+    assert _codes(choose(keyed, [_agent("ann", repo_keys=("k2",), repo_name="billing")], Policy(), NOW), "ann") == ["other_repo"]
 
 
 # --- what rules somebody out, and when it ends ------------------------------------------------
