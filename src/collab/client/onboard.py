@@ -643,8 +643,12 @@ def _not_over_one_that_hears(client: HubClient, session: str, name: str) -> None
         if name != saved.name and here is not None and here in {
                 _place(its_own[one]) for one in ("public_url", "local_url", "secure_local_url") if its_own.get(one)}:
             return
-        if name != saved.name and _who_answers(client) == (session, True):
-            return
+        if name != saved.name:
+            # ASKED OF THE STRANGER, whose failure to answer is not our own hub's: taken for that, one bad answer of its
+            # let the join go out, and somebody was let in there of whom nothing was then saved here.
+            with contextlib.suppress(HubError, ValueError, OSError, KeyError, TypeError, AttributeError):
+                if _who_answers(client) == (session, True):
+                    return
     except (HubError, ValueError, OSError, KeyError, TypeError, AttributeError):
         return
     raise HubError(f"nothing was joined: you are in {session} already, as {saved.name!r}, and your listener hears it at {saved.url}. There "
