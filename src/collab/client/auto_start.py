@@ -174,12 +174,24 @@ def not_for_it(profile: Any, row: dict[str, Any]) -> bool:
     BY WHAT IS KNOWN ALREADY, since it is asked at every beat: whose a new one is, the next look finds out (`_sort`), a quarter
     of a minute later at most."""
     slot = mine(profile)
-    return slot is not None and started(slot) and not _known(profile, row) and not _let_in(slot, row)
+    if slot is None or _known(profile, row) or _let_in(slot, row):
+        return False
+    return started(slot) or _held_here(profile, slot, row["goal_id"])
+
+
+def _held_here(profile: Any, slot: dict[str, Any], goal_id: str) -> bool:
+    """Did this goal wait for the person already when the agent there was BROUGHT? Then it waits on.
+
+    A `collab bring` is a person's or another agent's, and nobody can tell which: typed by an agent, it let go of all that
+    waited for the key. ONLY WHAT WAITED THEN, in whatever words since; a goal that comes afterwards is typed as to any agent
+    that somebody brought. And only while the three words stand: without them nothing here starts by itself, and none waits."""
+    from .station import SlotBook
+    return (SlotBook.alive(slot) and any(one == goal_id for one, _ in _theirs(_read(profile))) and not why_not(str(slot["slot"])))
 
 
 def _let_in(slot: dict[str, Any], row: dict[str, Any]) -> bool:
     """Did a person give this goal, in this revision, to this agent by the key (`station._by_key`)?"""
-    return f"{row['goal_id']}:{row['revision']}" in ((slot.get("auto") or {}).get("let_in") or [])
+    return f"{row['goal_id']}:{row['revision']}" in (slot.get("let_in") or [])
 
 
 def started(row: dict[str, Any]) -> bool:
@@ -245,7 +257,7 @@ def _theirs(data: dict[str, Any]) -> list[list[Any]]:
 
 def for_a_person(profile: Any) -> list[dict[str, Any]]:
     """For NEEDS YOU: the goals of another side that wait for an agent of ANY slot of this machine to be started,
-    `{"goal_id", "revision", "by", "participant", "name", "runs"}`, `runs` where one that was started by itself is there; and of such a one how many messages of others wait,
+    `{"goal_id", "revision", "by", "participant", "name", "runs"}`, `runs` where one is there; and of one that was started by itself how many messages of others wait,
     `{"messages", "participant", "name", "runs"}`. The dashboard a person has open is seldom that of the agent
     that has gone. Blocking, and raises nothing: a figure, by which nothing is let in."""
     from ..runtime_settings import get
@@ -259,14 +271,14 @@ def for_a_person(profile: Any) -> list[dict[str, Any]]:
         session_id = str(profile.session_id)
         for slot, row in slots(session_id).items():
             who = row.get("participant_id")
-            if not who or SlotBook.alive(row) and not started(row) or why_not(slot):
+            if not who or why_not(slot):
                 continue
             where = _directory(session_id, who)
             theirs = _theirs(_read_file(where / FILE)) if where else []
             # STILL WAITING, by the store: a listener that has ended takes nothing back.
             out += [{"goal_id": goal["goal_id"], "revision": goal["revision"], "by": goal["issuer"], "participant": who,
                      "name": str(row.get("name") or slot), "runs": SlotBook.alive(row)} for goal in (Deliveries(where).unbound() if theirs else [])
-                    if [goal["goal_id"], goal["revision"]] in theirs]
+                    if [goal["goal_id"], goal["revision"]] in theirs and not _let_in(row, goal)]
             if where and started(row) and (unread := _held_messages(where, session_id)):
                 out.append({"messages": unread, "participant": who, "name": str(row.get("name") or slot), "runs": True})
     except Exception:                                         # noqa: BLE001
@@ -311,12 +323,17 @@ def look(profile: Any, *, holds: Any, now: float | None = None) -> str:
         return ""
     from .station import SlotBook
     if SlotBook.alive(row):
-        if not isinstance(row.get("auto"), dict):
-            return ""
         from .goal_delivery import Deliveries
+        by_itself, held_ids = isinstance(row.get("auto"), dict), {one for one, _ in _theirs(_read(profile))}
+        if not by_itself and (not held_ids or why_not(str(row["slot"]))):
+            return ""
         box = Deliveries(profile.dir)
-        waiting = [g for g in box.pending() if json.loads(g["brief"]).get("unbound") and not _let_in(row, g)] if box.path.exists() else []
-        if waiting or _theirs(_read(profile)):
+        waiting = [g for g in box.pending() if json.loads(g["brief"]).get("unbound") and not _let_in(row, g)
+                   and (by_itself or g["goal_id"] in held_ids)] if box.path.exists() else []
+        if not by_itself:
+            _sort(profile, waiting, holds)                   # one of them may be ours by now, or changed again
+            return ""
+        if waiting or held_ids:
             _sort(profile, waiting, holds)                   # ours are bound at the next beat, and another's is said
         return _end_if_over(profile, row, now)
     if somebody_there(profile):

@@ -675,6 +675,40 @@ def test_the_key_gives_a_goal_to_the_one_that_runs_in_the_words_it_was_shown_wit
     assert _beat(world) == [] and "look again" in _press(world, monkeypatch, rows=shown) and _beat(world) == []
 
 
+@pytest.mark.parametrize("command", ["bring --slot", "bring --wake"])
+def test_what_waited_for_the_key_goes_on_waiting_for_an_agent_that_is_brought_meanwhile(world, told, monkeypatch, command):
+    """An agent of ours can type that command, with nobody there, and every guest's goal that had waited was typed."""
+    world.goal("g_8", issuer="p_gus", op_id=GUEST)
+    world.goal("g_1", seq=2, issuer="p_gus", op_id="op_" + "8" * 32)
+    world.look()
+    op = _launch({"slot": "builder"}) if command == "bring --slot" else _wake("p_builder")
+    assert _by(world.st, op, "p_hal")["state"] == "joined" and "auto" not in world.st.slots.get("builder")
+    assert _beat(world) == [] and world.look(15) == ""
+    # IN OTHER WORDS OF THE GUEST'S it is the same goal; and one that comes now is typed, as to any agent.
+    world.goal("g_8", seq=3, revision=2, issuer="p_gus", op_id="op_" + "6" * 32)
+    world.goal("g_9", seq=4, issuer="p_gus", op_id="op_" + "5" * 32)
+    assert _beat(world) == ["g_9"]
+    world.look(15)
+    assert _beat(world) == ["g_9"]
+    # GIVEN BY OURS, in our words, it is ours.
+    _revised(world, 2, by=world.hal, body=WORDS, to="p_builder")
+    world.look(15)
+    assert sorted(_beat(world)) == ["g_1", "g_9"]
+    # AND BY THE KEY.
+    assert _lines(world)[0].startswith("s gives builder this one: goal g_8 ") and "has that goal now" in _press(world, monkeypatch)
+    assert sorted(_beat(world)) == ["g_1", "g_8", "g_9"] and "to_start" not in goal_delivery.figures(world.hal)
+    assert "auto" not in world.st.slots.get("builder")
+
+
+def test_with_the_setting_taken_back_nothing_waits_for_a_key_any_more(world, told):
+    world.goal("g_8", issuer="p_gus", op_id=GUEST)
+    world.look()
+    assert _execute(world.st, _launch({"slot": "builder"}))["state"] == "joined"
+    assert _beat(world) == []
+    world.says(assign="running")
+    assert _beat(world) == ["g_8"]
+
+
 def test_only_the_key_is_known_as_the_key():
     """What «human» rests on: no command sends that reason with a goal."""
     human = {"kind": "wake.request", "body": {"reason": "human", "goal_id": "g_1"}}
