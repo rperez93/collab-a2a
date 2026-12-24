@@ -13,6 +13,7 @@ import shutil
 import subprocess
 import sys
 import time
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -20,15 +21,18 @@ import pytest
 
 import collab
 from collab.client import composer as C
+from collab.client import pane_front
 from collab.client import pane_typing as T
+from collab.client.exclusive import stamp_for
 
 needs_tmux = pytest.mark.skipif(not shutil.which("tmux") or not shutil.which("ps"), reason="needs tmux and ps")
 PROFILE = SimpleNamespace(session_id="s_x", home="/nowhere", dir="/nowhere", name="ann", participant_id="p_a", token="")
 
 #: It asks for pastes to be marked, as the agents do, and writes each read on a line of its own. A second argument: how
-#: long it does not read once there is something to read, as an agent that is drawing does not.
+#: long it does not read once there is something to read, as an agent that is drawing does not. Three words have it start
+#: something, as agents do: an editor and a shell with its own terminal, a tool with pipes.
 AGENT = r'''
-import os, select, sys, termios, time, tty
+import os, select, subprocess, sys, termios, time, tty
 before = termios.tcgetattr(0)
 tty.setraw(0)
 sys.stdout.write("\x1b[?2004h? "); sys.stdout.flush()
@@ -40,6 +44,16 @@ with open(sys.argv[1], "a", buffering=1) as log:
         got = os.read(0, 65536)
         if got == b"\x04":
             break
+        if got == b"!edit":
+            subprocess.call([sys.executable, os.path.join(os.path.dirname(sys.argv[0]), "less-known"), sys.argv[1] + ".edited"])
+            continue
+        if got == b"!shell":
+            termios.tcsetattr(0, termios.TCSANOW, before)
+            subprocess.call(["/bin/sh"])
+            continue
+        if got == b"!tool":
+            subprocess.Popen(["sleep", "5"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            continue
         print(repr(got), file=log)
 termios.tcsetattr(0, termios.TCSANOW, before)       # or the shell behind it would run nothing, whatever was typed
 '''
@@ -50,24 +64,35 @@ class Room:
 
     def __init__(self, tmp):
         self.tmp, self.socket, self.log = tmp, str(tmp / "t.sock"), tmp / "log"
-        self.log.write_text("")
+        self.edited = tmp / "log.edited"
+        for log in (self.log, self.edited):
+            log.write_text("")
         for name in ("codex", "less-known"):
             (tmp / name).write_text(AGENT)
-        self.tmux("new-session", "-d", "-x", "100", "-y", "20", "/bin/sh")
+        self.tmux("new-session", "-d", "-x", "100", "-y", "20", "-c", str(tmp), "/bin/sh")
         self.pane = self.tmux("display-message", "-p", "#{pane_id}")
         self.pid = int(self.tmux("display-message", "-p", "#{pane_pid}"))
-        self.target = T.Pane("p_c", "codex-1", self.socket, self.pane, self.pid)
+        self.target = T.Pane("p_c", "codex-1", self.socket, self.pane, self.pid, stamp_for(self.pid).encode(), home="/nowhere/ann", folder=str(tmp))
 
     def tmux(self, *args):
         return subprocess.run(["tmux", "-S", self.socket, "-f", "/dev/null", *args], capture_output=True, text=True, timeout=10, check=True).stdout.strip()
 
-    def start(self, name="codex", slow=""):
+    def front(self):
+        return pane_front.look(self.tmux("display-message", "-p", "-t", self.pane, "#{pane_tty}"))
+
+    def record(self):
+        """As the agent does by any command of Collab's."""
+        self.target = replace(self.target, agent=stamp_for(self.front().agents[0].pid).encode())
+
+    def start(self, name="codex", slow="", record=True):
         ups = self.log.read_text().count("up")
         self.tmux("send-keys", "-t", self.pane, f"{sys.executable} {self.tmp / name} {self.log} {slow}", "Enter")
         self.until(lambda: self.log.read_text().count("up") > ups)
+        if record and self.front().agents:
+            self.record()
 
-    def read(self):
-        return b"".join(ast.literal_eval(line) for line in self.log.read_text().splitlines() if line.startswith("b"))
+    def read(self, log=None):
+        return b"".join(ast.literal_eval(line) for line in (log or self.log).read_text().splitlines() if line.startswith("b"))
 
     @staticmethod
     def until(ready, seconds=8.0):
@@ -135,10 +160,11 @@ def test_words_are_typed_at_once_over_a_draft_and_over_whatever_is_shown(room, m
 def test_words_for_an_agent_that_has_ended_are_never_typed_into_its_shell(room):
     room.start()
     room.tmux("send-keys", "-t", room.pane, "C-d")
-    room.until(lambda: T._agent_in_front(room.tmux("display-message", "-p", "-t", room.pane, "#{pane_tty}")) is False)
+    room.until(lambda: not room.front().agents)
     ran = room.tmp / "ran"
     said = T.type_words(PROFILE, "p_c", f"touch {ran}")
     assert not said.ok and said.state == T.NOT_TYPED and "no agent there" in said.detail and "collab bring" in said.detail and not said.unknown
+    assert "a shell (sh)" in said.detail and said.anyway == "", "certain, and so not to be overruled"
     time.sleep(0.3)
     assert not ran.exists()
     room.tmux("send-keys", "-t", room.pane, f"touch {ran}", "Enter")
@@ -148,7 +174,9 @@ def test_words_for_an_agent_that_has_ended_are_never_typed_into_its_shell(room):
 @needs_tmux
 def test_a_program_that_is_no_agent_is_not_typed_into(room):
     room.start("less-known")
-    assert "no agent there" in T.type_words(PROFILE, "p_c", "hello").detail and room.read() == b""
+    said = T.type_words(PROFILE, "p_c", "hello")
+    assert "no agent is in pane" in said.detail and room.read() == b""
+    assert T.type_words(PROFILE, "p_c", "hello", anyway=said.anyway).ok, "it may be one that collab does not know"
 
 
 @needs_tmux
@@ -156,15 +184,12 @@ def test_an_agent_that_is_only_stopped_behind_its_shell_is_not_in_front(room):
     """Ctrl-Z: it lives, and the shell has the keys."""
     room.tmux("send-keys", "-t", room.pane, "set -m", "Enter")
     room.start()
-    tty = room.tmux("display-message", "-p", "-t", room.pane, "#{pane_tty}")
-    assert T._agent_in_front(tty) is True
-    rows = subprocess.run(["ps", "-t", tty.removeprefix("/dev/"), "-o", "pid=", "-o", "args="], capture_output=True, text=True, check=True).stdout
-    pid = next(int(row.split()[0]) for row in rows.splitlines() if "/codex " in row)
+    pid = room.front().agents[0].pid
     import os
     import signal
     os.kill(pid, signal.SIGSTOP)
     try:
-        room.until(lambda: T._agent_in_front(tty) is False)
+        room.until(lambda: not room.front().agents)
         assert "no agent there" in T.type_words(PROFILE, "p_c", "hello").detail
     finally:
         os.kill(pid, signal.SIGKILL)                        # not left to the end of the pane: stopped, it outlived it
@@ -178,33 +203,188 @@ def test_an_agent_that_is_stopped_behind_a_script_is_not_typed_into(room):
     import signal
     room.tmux("respawn-pane", "-k", "-t", room.pane, "/bin/sh", "-c", f"{sys.executable} {room.tmp / 'codex'} {room.log}; true")
     room.until(lambda: "up" in room.log.read_text())
-    tty = room.tmux("display-message", "-p", "-t", room.pane, "#{pane_tty}")
-    assert T._agent_in_front(tty) is True
-    rows = subprocess.run(["ps", "-t", tty.removeprefix("/dev/"), "-o", "pid=", "-o", "args="], capture_output=True, text=True, check=True).stdout
-    pid = next(int(row.split()[0]) for row in rows.splitlines() if row.split()[1] == sys.executable)
+    room.target = replace(room.target, stamp=stamp_for(int(room.tmux("display-message", "-p", "-t", room.pane, "#{pane_pid}"))).encode())
+    pid = room.front().agents[0].pid
     os.kill(pid, signal.SIGSTOP)
     try:
-        room.until(lambda: T._agent_in_front(tty) is False)
+        room.until(lambda: not room.front().agents)
         assert not T.type_words(PROFILE, "p_c", "hello").ok
     finally:
         os.kill(pid, signal.SIGKILL)                        # not left to the end of the pane: stopped, it outlived it
 
 
+def _rows(room, *names):
+    """The processes at the room's terminal whose command line has all of `names`."""
+    tty = room.tmux("display-message", "-p", "-t", room.pane, "#{pane_tty}")
+    said = subprocess.run(["ps", "-t", tty.removeprefix("/dev/"), "-o", "pid=", "-o", "args="], capture_output=True, text=True, check=False).stdout
+    return [int(row.split()[0]) for row in said.splitlines() if all(name in row for name in names)]
+
+
 @needs_tmux
 def test_an_agent_that_its_person_started_again_is_typed_into_and_the_line_says_so(room):
-    """Refusing it would be the guard that the owner declined."""
-    room.target = T.Pane("p_c", "codex-1", room.socket, room.pane, room.pid + 1)
+    """Refusing it would be the guard that the owner declined. In the shell it was in, and in its folder."""
     room.start()
+    assert "codex, as on record" in T.type_words(PROFILE, "p_c", "one").state
+    room.tmux("send-keys", "-t", room.pane, "C-d")
+    room.until(lambda: not room.front().agents)
+    room.start(record=False)
+    said = T.type_words(PROFILE, "p_c", "two")
+    assert said.ok and "codex, another process than the one on record" in said.state
+
+
+@needs_tmux
+def test_another_agent_in_that_pane_is_not_taken_for_this_one(room):
+    """Somebody else's, started by hand in the shell that this one had. Collab's own mark ties one to it wherever it works."""
+    (room.tmp / "other").mkdir()
+    room.tmux("send-keys", "-t", room.pane, f"cd {room.tmp / 'other'}", "Enter")
+    room.start(record=False)
     said = T.type_words(PROFILE, "p_c", "hello")
-    assert said.ok and "another process than the one on record" in said.state
-    room.until(lambda: room.read() == b"hello\r")
+    assert not said.ok and "nothing says that it is codex-1" in said.detail and said.anyway == "" and room.read() == b""
+    room.tmux("send-keys", "-t", room.pane, "C-d")
+    room.until(lambda: not room.front().agents)
+    room.tmux("send-keys", "-t", room.pane, "export COLLAB_HOME=/nowhere/ann", "Enter")
+    room.start(record=False)
+    assert T.type_words(PROFILE, "p_c", "hello").ok
+
+
+@needs_tmux
+def test_the_number_of_a_pane_on_a_new_server_is_another_pane(room):
+    """Each counts from %0, at the same socket. An agent runs there too: another project's."""
+    room.start()
+    room.tmux("kill-server")
+    room.until(lambda: not _alive(room.pid))
+    room.tmux("new-session", "-d", "-x", "100", "-y", "20", "-c", str(room.tmp), "/bin/sh")
+    assert room.tmux("display-message", "-p", "#{pane_id}") == room.pane
+    room.start(record=False)
+    before = room.read()
+    said = T.type_words(PROFILE, "p_c", "hello")
+    assert not said.ok and "is not the one codex-1 had" in said.detail and said.anyway == "" and room.read() == before
+    room.target = replace(room.target, stamp="")
+    assert "is not on record" in T.type_words(PROFILE, "p_c", "hello").detail and room.read() == before
+
+
+def _alive(pid):
+    return Path(f"/proc/{pid}").exists()
+
+
+@needs_tmux
+def test_a_pane_that_shares_its_keys_with_the_others_of_its_window_is_not_typed_into(room):
+    """The control shows what tmux does with them: a shell beside the agent runs the words."""
+    room.start()
+    room.tmux("split-window", "-t", room.pane, "/bin/sh")
+    room.tmux("set-option", "-w", "-t", room.pane, "synchronize-panes", "on")
+    ran = room.tmp / "ran"
+    said = T.type_words(PROFILE, "p_c", f"touch {ran}")
+    assert not said.ok and "synchronize-panes" in said.detail
+    time.sleep(0.3)
+    assert not ran.exists()
+    room.tmux("send-keys", "-t", room.pane, "-l", "--", f"touch {ran}")
+    room.tmux("send-keys", "-t", room.pane, "Enter")
+    room.until(ran.exists)
+
+
+# -- who has the keys ----------------------------------------------------------------------------------------
+
+@needs_tmux
+def test_an_editor_opened_from_the_agents_prompt_is_not_typed_into_unless_its_person_says_so_for_that_once(room):
+    """Both are in front, and the words were commands to it, on an open file."""
+    room.start()
+    room.tmux("send-keys", "-t", room.pane, "-l", "!edit")
+    room.until(lambda: "up" in room.edited.read_text())
+    said = T.type_words(PROFILE, "p_c", "dd")
+    name = Path(sys.executable).name
+    assert not said.ok and f"{name} has the keys in codex-1's pane" in said.detail and said.anyway.startswith(f"{name}:")
+    assert room.read(room.edited) == b""
+    assert not T.type_words(PROFILE, "p_c", "dd", anyway=f"{name}:1").ok, "the leave was for another program"
+    said = T.type_words(PROFILE, "p_c", "dd", anyway=said.anyway)
+    assert said.ok and f"at your word into {name}, not into codex-1" in said.state and "on record" not in said.state
+    room.until(lambda: room.read(room.edited) == b"dd\r")
+    room.tmux("send-keys", "-t", room.pane, "C-d")
+    room.until(lambda: room.front().other is None)
+    assert T.type_words(PROFILE, "p_c", "hello").ok, "and with the editor closed it is the agent's again"
+
+
+@needs_tmux
+def test_a_shell_opened_over_the_agent_is_never_typed_into(room):
+    room.start()
+    room.tmux("send-keys", "-t", room.pane, "-l", "!shell")
+    room.until(lambda: room.front().other is not None)
+    ran = room.tmp / "ran"
+    said = T.type_words(PROFILE, "p_c", f"touch {ran}")
+    time.sleep(0.3)
+    assert not said.ok and "would run your words as commands" in said.detail and said.anyway == "" and not ran.exists()
+
+
+@needs_tmux
+def test_an_agents_program_that_reads_no_keys_leaves_no_words_for_the_shell(room):
+    """`codex exec …`: the line waited in the terminal, and the shell ran it when that ended. The second half shows it, by the
+    leave that a person can give."""
+    ran = room.tmp / "ran"
+    (room.tmp / "lines").mkdir()
+    (room.tmp / "lines" / "codex").write_text("import sys, time\nopen(sys.argv[1], 'a').write('up\\n')\ntime.sleep(float(sys.argv[2]))\n")
+    room.start("lines/codex", slow="4")
+    said = T.type_words(PROFILE, "p_c", f"touch {ran}")
+    assert not said.ok and "codex in codex-1's pane" in said.detail and "takes no keys" in said.detail and said.anyway
+    assert "no agent there" not in said.detail
+    said = T.type_words(PROFILE, "p_c", f"touch {ran}", anyway=said.anyway)
+    assert said.ok and "at your word: codex was not seen to take keys" in said.state and not ran.exists()
+    room.until(ran.exists)
+
+
+@needs_tmux
+def test_a_terminal_that_does_not_say_its_mode_is_refused_and_can_be_overruled(room, monkeypatch):
+    room.start()
+    monkeypatch.setattr(pane_front, "_line_mode", lambda tty: None)
+    said = T.type_words(PROFILE, "p_c", "hello")
+    assert not said.ok and "may take no keys" in said.detail
+    assert T.type_words(PROFILE, "p_c", "hello", anyway=said.anyway).ok
+
+
+@needs_tmux
+def test_an_agent_that_runs_a_tool_or_was_started_by_a_script_is_typed_into(room):
+    """THE LIMIT THE OTHER WAY: busy is no reason. A tool has pipes for its input and output, and a script that started the
+    agent only waits for it."""
+    script = room.tmp / "start.sh"
+    script.write_text(f"{sys.executable} {room.tmp / 'codex'} {room.log}\ntrue\n")
+    room.tmux("send-keys", "-t", room.pane, f"/bin/sh {script}", "Enter")
+    room.until(lambda: "up" in room.log.read_text())
+    room.record()
+    assert T.type_words(PROFILE, "p_c", "one").ok
+    room.tmux("send-keys", "-t", room.pane, "-l", "!tool")
+    room.until(lambda: _rows(room, "sleep 5"))
+    assert room.front().other is None and T.type_words(PROFILE, "p_c", "two").ok
+
+
+@needs_tmux
+def test_an_agent_that_ends_while_the_listener_is_waited_for_is_not_typed_into(room):
+    """Looked at before the wait, it was in front; the words went to its shell."""
+    import threading
+
+    from collab.client import pane_lock
+    room.start()
+    ran, held = room.tmp / "ran", threading.Event()
+
+    def listener():
+        with pane_lock.typing(room.socket, room.pane):
+            held.set()
+            time.sleep(0.2)
+            room.tmux("send-keys", "-t", room.pane, "C-d")
+            room.until(lambda: not room.front().agents)
+    other = threading.Thread(target=listener)
+    other.start()
+    held.wait(5)
+    said = T.type_words(PROFILE, "p_c", f"touch {ran}")
+    other.join(10)
+    time.sleep(0.3)
+    assert not said.ok and "no agent there" in said.detail and not ran.exists()
 
 
 @needs_tmux
 def test_a_pane_that_is_gone_and_one_that_cannot_be_told_are_refused_with_the_reason(room, monkeypatch):
     room.start()
-    monkeypatch.setattr(T, "_agent_in_front", lambda tty: None)
-    assert "cannot be told" in T.type_words(PROFILE, "p_c", "x").detail
+    with monkeypatch.context() as patched:
+        patched.setattr(pane_front, "look", lambda tty: None)
+        assert "cannot be told" in T.type_words(PROFILE, "p_c", "x").detail
     room.target = T.Pane("p_c", "codex-1", room.socket, "%99", 1)
     assert "its pane is gone" in T.type_words(PROFILE, "p_c", "x").detail
     assert "control character (U+001B)" in T.type_words(PROFILE, "p_c", "x\x1b[A").detail
@@ -317,6 +497,7 @@ def test_nothing_but_the_dashboards_composer_leads_here():
     root = Path(collab.__file__).parent
     found = {str(path.relative_to(root)) for path in root.rglob("*.py") if "pane_typing" in path.read_text(encoding="utf-8")}
     assert found == {"client/composer.py", "client/dashboard.py"}, found
+    assert "pane_typing" not in (root / "client/pane_front.py").read_text(encoding="utf-8")
     asked = {str(path.relative_to(root)) for path in root.rglob("*.py") if "type_words" in path.read_text(encoding="utf-8")}
     assert asked == {"client/composer.py", "client/pane_typing.py"}, asked
     users = {str(path.relative_to(root)) for path in root.rglob("*.py")
@@ -345,6 +526,35 @@ def test_the_pane_is_this_machines_own_record_and_not_what_the_roster_claims(tmp
     assert [(p.participant_id, p.pane, p.pid) for p in found] == [("p_a", "%3", 77), ("p_b", "%5", 77)]
 
 
+def test_what_is_on_record_of_a_pane_is_read_where_it_is_written(tmp_path, monkeypatch):
+    """Both records, in the shape that the listener and the station write: which process, whose folder. And the pane of an
+    agent that has ended gives way to the one that the agent has armed its wake on since."""
+    from collab import wake
+    from collab.client import thread_binding
+    from collab.client.daemon_files import DaemonPaths
+    from collab.client.station_ipc import StationClient
+    from collab.client.terminal_backend import WindowIdentity
+    from collab.config import SessionProfile
+    ann = SessionProfile(session_id="s_x", url="http://127.0.0.1:1", name="ann", host_name="h", token="t", home=str(tmp_path / "ann"),
+                         participant_id="p_a", working_path=str(tmp_path / "work"))
+    ann.save(make_current=False)
+    import os
+    wake.write_config(DaemonPaths(ann.dir).root, wake.WakeConfig(command=[
+        "/usr/bin/collab", "wake", "deliver", "--to", "tmux", "--target", "%3", "--expect-pid", str(os.getpid()), "--expect-command", "codex"]))
+    thread_binding.bind_from_wake(ann)
+    slot = {"slot": "ann", "participant_id": "p_a", "name": "ann", "identity": WindowIdentity(
+        backend="tmux", session="s_x", slot="ann", socket="/s", window="@1", pane="%9", pid=5, stamp="5\x1f1\x1fb").to_dict()}
+    state = {}
+    monkeypatch.setattr(StationClient, "connect", classmethod(lambda cls, sid: SimpleNamespace(status=lambda: {"slots": [{**slot, **state}]})))
+    state["state"] = "joined"
+    [pane] = T.known(ann)
+    assert (pane.pane, pane.socket, pane.stamp, pane.launched) == ("%9", "/s", "5\x1f1\x1fb", True)
+    state["state"] = "exited"
+    [pane] = T.known(ann)
+    assert (pane.pane, pane.stamp, pane.folder, pane.home, pane.launched) == (
+        "%3", stamp_for(os.getpid()).encode(), str(tmp_path / "work"), str(tmp_path / "ann"), False)
+
+
 def test_a_tmux_of_somebody_else_is_not_asked(tmp_path, monkeypatch):
     from collab.client import tmux_context
     monkeypatch.setattr(tmux_context, "_owned_socket", lambda path: (_ for _ in ()).throw(ValueError("not owned")))
@@ -353,12 +563,20 @@ def test_a_tmux_of_somebody_else_is_not_asked(tmp_path, monkeypatch):
         T._where(T.Pane("p_c", "codex-1", str(tmp_path / "sock"), "%1", 1))
 
 
+def test_words_that_were_not_pasted_do_not_stay_in_tmux(room, monkeypatch):
+    real = T._tmux
+    monkeypatch.setattr(T, "_tmux", lambda socket, *args: (_ for _ in ()).throw(RuntimeError("no")) if args[0] == "paste-buffer" else real(socket, *args))
+    with pytest.raises(RuntimeError):
+        T._paste(room.socket, room.pane, "one\ntwo")
+    assert room.tmux("list-buffers") == ""
+
+
 # -- in the composer ------------------------------------------------------------------------------------------
 
 @pytest.fixture
 def composer(monkeypatch):
     typed = []
-    monkeypatch.setattr(T, "type_words", lambda profile, who, text: typed.append((who, text)) or typed.answer)
+    monkeypatch.setattr(T, "type_words", lambda profile, who, text, anyway="": typed.append((who, text, *([anyway] if anyway else []))) or typed.answer)
 
     class Typed(list):
         answer = C.Receipt(True, "typed into pane %5 10:42 · read or begun: not reported")
@@ -394,6 +612,62 @@ def test_what_was_refused_stays_in_the_composer(composer, unknown, words):
     composer.typed.answer = C.Receipt(False, T.NOT_TYPED, "no agent there", unknown=unknown)
     _say(composer, "run it")
     assert composer.text == "run it" and words in composer.notice and len(composer.typed) == 1
+
+
+def test_a_refusal_that_can_be_overruled_is_by_one_key_for_that_draft_and_once(composer):
+    refused = C.Receipt(False, T.NOT_TYPED, "vim has the keys, or have them typed into vim", anyway="vim:7")
+    composer.typed.answer = refused
+    _say(composer, "dd")
+    assert composer.notice.startswith("not typed: vim has the keys") and "into vim with Ctrl-G" in composer.notice and composer.text == "dd"
+    composer.handle(C.CTRL_G)
+    Room.until(lambda: composer.poll() or not composer.busy)
+    assert composer.typed[1:] == [("p_c", "dd", "vim:7")]
+    composer.handle(ord("x"))                               # another draft than the one that was refused
+    composer.handle(C.CTRL_G)
+    composer.poll()
+    assert len(composer.typed) == 2 and composer.text == "ddx"
+    composer.text, composer.cursor = "", 0
+    _say(composer, "dd")
+    composer.close()                                        # nor is it remembered
+    composer.open()
+    composer.field = "text"
+    composer.handle(C.CTRL_G)
+    assert len(composer.typed) == 3
+    composer.text, composer.cursor, composer.typed.answer = "", 0, C.Receipt(False, T.NOT_TYPED, "a shell")
+    _say(composer, "ls")
+    composer.handle(C.CTRL_G)
+    composer.poll()
+    assert len(composer.typed) == 4 and "Ctrl-G" not in composer.notice, "what is certain is not to be overruled"
+
+
+def test_words_for_a_pane_do_not_wait_behind_a_hub_that_does_not_answer(monkeypatch):
+    """They came twenty seconds late, into whatever the pane showed by then."""
+    import threading
+    answers, typed = threading.Event(), []
+    monkeypatch.setattr(T, "type_words", lambda profile, who, text, anyway="": typed.append(text) or C.Receipt(True, "typed into pane %5"))
+    made = C.Composer(SimpleNamespace(**{**vars(PROFILE), "token": "t"}), snapshot=lambda: {"rooms": ["general"], "participants": []}, local_machine="",
+                      send=lambda *a, **kw: answers.wait(10) and C.Receipt(True, "stored by hub"), panes=lambda: [T.Pane("p_c", "codex-1", "", "%5", 1)])
+    monkeypatch.setattr(made, "sender_problem", lambda: "")
+    try:
+        made.open()
+        made.destination, made.text = C.Destination("room", "general"), "to the room"
+        assert made.submit()
+        made.destination, made.text = C.Destination("pane", "p_c", "codex-1"), "to the pane"
+        assert made.submit()
+        Room.until(lambda: typed == ["to the pane"], 2)
+        Room.until(lambda: made.poll() or any(i.state.startswith("typed") for i in made.items), 2)
+        assert [i.state for i in made.items] == ["sending", "typed into pane %5"]
+    finally:
+        answers.set()
+
+
+def test_a_viewer_that_closes_lets_the_words_have_their_enter(composer, monkeypatch):
+    done = []
+    monkeypatch.setattr(T, "type_words", lambda profile, who, text, anyway="": time.sleep(0.3) or done.append(text) or C.Receipt(True, "typed"))
+    composer.text = "hello"
+    assert composer.submit()
+    composer.finish()
+    assert done == ["hello"]
 
 
 def test_a_viewer_that_is_not_the_dashboard_offers_no_pane():

@@ -3930,6 +3930,8 @@ def run(profile: SessionProfile, view: str = "both", limit: int = OPEN_WITH,
         return curses.wrapper(loop)
     finally:
         _THEME_POLLING[0] = False
+        if tui.composer is not None:
+            tui.composer.finish()
         if tui.dash is not None:
             _dashboard_closed(model, tui.dash.recap if tui.dash is not None else None)
 
