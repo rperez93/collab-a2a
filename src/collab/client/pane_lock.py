@@ -1,5 +1,5 @@
 """One lock for a pane, for the two that type into it: a listener's own lines (`wake.send_keys`) and a person's words from
-the dashboard (`pane_typing`). Without it, both in the same moment stood in one prompt, mixed, and were sent as one.
+the dashboard (its composer). Without it, both in the same moment stood in one prompt, mixed, and were sent as one.
 
 ONE FUNCTION MAKES THE NAME, and both sides call it: under two names there would be no lock. It is made of the tmux
 server's socket AS A FILE (device and inode) and the pane's id. Not of the socket's path, which one side has from tmux and
