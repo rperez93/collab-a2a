@@ -13,6 +13,8 @@ KIND = "tmux-pane"
 class Pane:
     """See `adapters` for what each of these is asked for."""
 
+    own_goal = False
+
     def read(self, words: list[str]) -> dict[str, Any] | None:
         """`--target PANE --expect-pid N --expect-command NAME`."""
         if len(words) == 6 and words[1] and words[2] == "--expect-pid" and str(words[3]).isdigit() \

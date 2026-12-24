@@ -123,10 +123,10 @@ def _at(kept: dict[str, Any]) -> float:
 
 def record(profile: Any, *, now: float | None = None) -> tuple[Path | None, str]:
     """(the record of the session in the bound pane, "") or (None, why there is none to go by)."""
-    from . import thread_binding
+    from . import adapters, thread_binding
     bound = thread_binding.load(profile)
     target = bound["target"] if bound else {}
-    if target.get("adapter") != "tmux-pane" or target.get("command") != "claude":
+    if not adapters.takes_own_goal(target):
         return None, "other_program"
     kept = _read(Path(profile.dir) / SESSION)
     if not kept:
@@ -395,10 +395,10 @@ def _pane(profile: Any) -> str:
 def _type(profile: Any, line: str, runner: Any = None) -> tuple[bool, str]:
     """Type a command into the bound pane, if it is Claude Code's at this moment. (typed at all, what tmux said)."""
     from .. import wake
-    from . import thread_binding
+    from . import adapters, thread_binding
     bound = thread_binding.load(profile)
     target = bound["target"] if bound else {}
-    if target.get("adapter") != "tmux-pane" or target.get("command") != "claude" or not line.startswith("/goal "):
+    if not adapters.takes_own_goal(target) or not line.startswith("/goal "):
         return False, "not Claude Code's pane"
     held, why = wake.pane_holds_an_agent(target["pane"], runner, expect_pid=str(target["pid"]), expect_command="claude",
                                          expect_stamp=str(target.get("stamp") or ""))

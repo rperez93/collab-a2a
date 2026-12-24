@@ -13,6 +13,8 @@ KIND = "codex-thread"
 class Thread:
     """See `adapters` for what each of these is asked for."""
 
+    own_goal = False                    # `/goal` opens its model picker, and the next Enter changes the model (`native_goal`)
+
     def read(self, words: list[str]) -> dict[str, Any] | None:
         """`--target THREAD`, and nothing after it."""
         return {"adapter": KIND, "thread": words[1]} if len(words) == 2 and words[1] else None

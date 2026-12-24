@@ -7,6 +7,7 @@ can be reached in:
     pins(target)     that target with what proves later that it is still the same one
     exited(target)   why nothing can be bound to it, "" where there is somebody
     replaced(target) why it is not the one that was bound any more, "" where it is. Asked as the goal is given, never as it is queued
+    own_goal         does this CLI take a goal as an operation of its own? Else it is a line to read, and is labelled so
 
 THE CHOICE IS BY PLACE FIRST: a wake names a pane or a thread and says nothing of whose program it is. In a pane the program
 that it was armed on says which CLI it is (`of`), and that decides what is the CLI's own; how a pane is pinned is the same
@@ -23,10 +24,13 @@ class Unsupported(RuntimeError):
     """This agent's thread cannot be bound: said to the person as is."""
 
 
-from . import codex, generic  # noqa: E402 – they raise the above
+from . import claude, codex, generic  # noqa: E402 – they raise the above
 
 #: By what follows `--to` in the wake command that `collab wake set` writes.
 _BY_WORD = {"tmux": generic.PANE, "codex": codex.THREAD}
+
+#: By the program that the wake was armed on. Every other is `generic`.
+_IN_A_PANE = {"claude": claude.PANE}
 
 #: The kinds of target there are, as they stand in `binding.json`.
 SUPPORTED = (generic.KIND, codex.KIND)
@@ -46,8 +50,18 @@ def read(word: str, words: list[str]) -> dict[str, Any]:
 
 def of(target: dict[str, Any]) -> Any:
     """The adapter of a target that was read or is on record; None for a kind that is not known here."""
-    kind = target.get("adapter")
-    return codex.THREAD if kind == codex.KIND else generic.PANE if kind == generic.KIND else None
+    kind, program = target.get("adapter"), target.get("command")
+    if kind == codex.KIND:
+        return codex.THREAD
+    if kind != generic.KIND:
+        return None
+    return _IN_A_PANE.get(program, generic.PANE) if isinstance(program, str) else generic.PANE
 
 
-__all__ = ["SUPPORTED", "Unsupported", "of", "read"]
+def takes_own_goal(target: dict[str, Any]) -> bool:
+    """Is a goal given to it as the CLI's own, where all else allows that (`native_goal`)? Not known is no."""
+    adapter = of(target)
+    return adapter is not None and adapter.own_goal
+
+
+__all__ = ["SUPPORTED", "Unsupported", "of", "read", "takes_own_goal"]

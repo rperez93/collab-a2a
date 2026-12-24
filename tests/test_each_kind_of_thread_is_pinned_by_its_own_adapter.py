@@ -13,7 +13,7 @@ import sys
 import pytest
 
 from collab.client import adapters, thread_binding
-from collab.client.adapters import codex, generic
+from collab.client.adapters import claude, codex, generic
 
 PANE = ["--target", "%7", "--expect-pid", "41", "--expect-command", "goose"]
 
@@ -54,6 +54,22 @@ def test_a_process_that_has_the_number_of_the_bound_one_is_not_it(agent):
 def test_a_pane_without_its_process_or_its_program_is_no_address(words):
     with pytest.raises(adapters.Unsupported, match="cannot be bound to a tmux thread"):
         adapters.read("tmux", words)
+
+
+# -- claude: a pane, and a goal of its own ------------------------------------------------------------
+
+def test_claude_code_is_pinned_as_any_pane_and_is_the_only_one_given_a_goal_as_its_own(agent):
+    """`/goal` typed into another CLI is something else there: codex takes it for its model picker."""
+    target = adapters.read("tmux", ["--target", "%7", "--expect-pid", str(agent.pid), "--expect-command", "claude"])
+    assert adapters.of(target) is claude.PANE and adapters.takes_own_goal(target)
+    pinned = claude.PANE.pins(target)
+    assert pinned == {**target, "stamp": pinned["stamp"]} and claude.PANE.replaced(pinned) == ""
+    agent.kill()
+    agent.wait()
+    assert claude.PANE.replaced(pinned) == generic.PANE.replaced(pinned) != ""
+    for program in ("codex", "node", "goose", "Claude", "claude ", None, ["claude"]):
+        assert not adapters.takes_own_goal({**target, "command": program}), program
+    assert not adapters.takes_own_goal({"adapter": "codex-thread", "thread": "x", "command": "claude"}) and not adapters.takes_own_goal({})
 
 
 # -- codex: a thread by its own id -------------------------------------------------------------------
