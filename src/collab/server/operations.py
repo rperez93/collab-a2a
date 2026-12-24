@@ -200,7 +200,7 @@ def _machine(meta: dict[str, Any]) -> str:
 
 def owning_machine(db, op: dict[str, Any], issuer_id: str, now: float,
                    chosen: dict[str, str] | None = None,
-                   connected: Any = None) -> str:
+                   presence: Any = None) -> str:
     """Refuse what M1 does not allow, inside the commit; else the owner machine.
 
     Read on the transaction's own connection, under its write lock, so a
@@ -249,7 +249,7 @@ def owning_machine(db, op: dict[str, Any], issuer_id: str, now: float,
             # REMOTE LAUNCH (S2.6): the hub picks the one station on that
             # machine its owner opened to remote launches, and records it.
             from .remote_launch import executor
-            picked = executor(db, there, now, connected)
+            picked = executor(db, there, now, presence)
         elif here != there:
             raise Refused(403, "remote_not_enabled",
                           "this build wakes only on the requester's own machine")
@@ -608,11 +608,25 @@ def install(app, hub, store, session_id: str, require) -> None:
                     logger.warning("overdue disputes could not be ended", exc_info=True)
         app.state.dispute_sweep_task = asyncio.create_task(sweep())
 
+    @app.on_event("startup")
+    async def _end_unheard_launches() -> None:
+        # Whoever asked another machine is told by the hub where that machine says nothing.
+        async def sweep() -> None:
+            from . import authority, remote_launch
+            while True:
+                await asyncio.sleep(remote_launch.SWEEP_SECONDS)
+                try:
+                    if await asyncio.to_thread(authority.writable, store):
+                        await remote_launch.expire(hub, store, session_id, time.time())
+                except Exception:                                      # noqa: BLE001
+                    logger.warning("launches that ended unheard could not be ended", exc_info=True)
+        app.state.launch_sweep_task = asyncio.create_task(sweep())
+
     @app.on_event("shutdown")
     async def _stop_expiring_disputes() -> None:
-        task = getattr(app.state, "dispute_sweep_task", None)
-        if task is not None:
-            task.cancel()
+        for name in ("dispute_sweep_task", "launch_sweep_task"):
+            if (task := getattr(app.state, name, None)) is not None:
+                task.cancel()
 
     async def _submit(user, raw: Any) -> dict[str, Any]:
         try:
@@ -923,7 +937,7 @@ def install(app, hub, store, session_id: str, require) -> None:
                 check=lambda db: (store._require_policy(decided.revision),
                                   _goal_still_open(db, op), _place(db, env, op),
                                   owning_machine(db, op, user.id, now, chosen,
-                                                 hub.is_connected))[-1])
+                                                 hub.presence))[-1])
         except PolicyChanged as exc:
             # Checked inside the commit: a mode change landing between the
             # permission check above and this write refuses the write.

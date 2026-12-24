@@ -189,7 +189,8 @@ def classify(kind: str, payload: dict[str, Any], sender_id: str,
         if state not in ENDINGS.get(op_kind, ()) and "notice" not in detail:
             return None
         detail.update({"state": state, "class": op_body.get("class", "")})
-        return {"at": at, "actor_id": sender_id, "kind": op_kind,
+        # Nobody's id: the hub's own word, of a launch that ended unheard (`remote_launch.expire`).
+        return {"at": at, "actor_id": sender_id or "collab", "kind": op_kind,
                 "subject": str(op_body.get("of", "")), "revision": 0, "detail": detail}
     if result not in DECISIONS.get(op_kind, ()):
         return None
