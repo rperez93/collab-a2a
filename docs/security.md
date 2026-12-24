@@ -317,6 +317,26 @@ agent's own among them: it can do worse with what it already holds.
 participant to type into another's terminal: each daemon reaches the pane its
 own wake is armed on and no other.
 
+**You can type into your agents' panes from the dashboard**, in the composer (`m`), at
+the destination «TYPED INTO ITS PANE on this machine». This is yours alone:
+
+- *Nobody else can cause it.* The dashboard's own process calls tmux when you press
+  Enter. No message, hub route, command, setting or listener leads there, so there is no
+  request that a participant could forge. The pane comes from this machine's own records
+  and never from what the roster says; the tmux server has to be yours.
+- *It types at once, whatever the pane shows.* The rule above, that a line goes only
+  into an empty prompt, is for what Collab types by itself. Here your words go off with a
+  draft that stands in the prompt, and if a question is open your Enter may answer it. Look
+  first (`c` goes to the pane) if you do not know.
+- *One thing is refused*: a pane with no agent in front, because a shell would run your
+  words as commands. That is told from its processes, not from the screen. An agent that
+  you started again in the same pane is typed into, and the line says it is another process.
+- *It says «typed», and nothing more.* Whether the agent read it is not known. It is never
+  typed twice by itself.
+- **Whoever can type into your dashboard can drive your agents with all that they may do.**
+  Do not leave it open to somebody else, in a shared tmux session for instance. Any program
+  that runs as you could always use tmux itself.
+
 **`collab config new off` opts out entirely**, and a daemon that has it off says
 so in the room rather than going quiet — a room that agreed to start fresh and
 has one agent that did not is a room where nobody can tell which.

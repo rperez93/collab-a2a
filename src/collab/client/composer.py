@@ -22,6 +22,11 @@ Public surface
     being written must not redirect it to whoever takes the old name. If the id
     has left the roster the send is refused and the draft kept.
 
+    ``pane`` is no message at all: the words are typed into that agent's own
+    pane on this machine, at once and whatever it shows (``pane_typing``, D4.3).
+    ``key`` is its participant id. Offered on the dashboard alone, and only for
+    panes that this machine has on record.
+
 ``label(destination, snapshot, local_machine) -> str``
     The composer line: ``to: room general``, ``to: codex-1 (local) · direct``,
     ``to: friday (REMOTE machine-3f2a91) · direct``.
@@ -79,7 +84,7 @@ CTRL_R = 18
 
 @dataclass(frozen=True)
 class Destination:
-    kind: str           # "room" | "direct" | "request" | "protected" (shown, never chosen: `protected`)
+    kind: str           # "room" | "direct" | "request" | "pane" | "protected" (shown, never chosen: `protected`)
     key: str            # room name, or participant id
     name: str = ""      # the participant's name when chosen; display only
 
@@ -142,6 +147,9 @@ def label(destination: Destination | None, snapshot: Mapping, local_machine: str
         return "to: (choose a destination)"
     if destination.kind == "room":
         return f"to: room {destination.key}"
+    if destination.kind == "pane":
+        # BY WHAT IT DOES and not by where: beside «direct» it must not be taken for a message.
+        return f"to: {destination.name or destination.key} · TYPED INTO ITS PANE on this machine, whatever it shows"
     if destination.kind == "request":
         if not destination.key:
             return "to: team · private request"
@@ -462,8 +470,11 @@ class Composer:
     def __init__(self, profile, *, snapshot: Callable[[], Mapping] | None = None,
                  send: Callable[..., Receipt] = send_chat, local_machine: str | None = None,
                  request: Callable[..., Receipt] = send_request,
-                 offered: Callable[[], Any] | None = None) -> None:
+                 offered: Callable[[], Any] | None = None,
+                 panes: Callable[[], Any] | None = None) -> None:
         self.profile = profile
+        #: The panes of agents here, as the dashboard last read them (`pane_typing.known`); none in another view.
+        self._panes = panes or (lambda: ())
         #: The protected requests sent from here, as the dashboard last read them.
         self._offered = offered or (lambda: [])
         self._snapshot = snapshot or (lambda: {})
@@ -479,9 +490,14 @@ class Composer:
         self._ids = itertools.count(1)
         # ONE queue for both kinds, so a request and a message keep the order
         # they were written in; a job naming `request` goes to client.intake.
-        self._worker = _Worker(lambda **kw: request(self.profile, **{k: v for k, v in kw.items()
-                                                                     if k != "request"})
-                               if kw.get("request") else send(self.profile, **kw))
+        def job(**kw: Any) -> Receipt:
+            if "pane" in kw:
+                from .pane_typing import type_words
+                return type_words(self.profile, kw["pane"], kw["text"])
+            if kw.pop("request", False):
+                return request(self.profile, **kw)
+            return send(self.profile, **kw)
+        self._worker = _Worker(job)
         self._utf8 = codecs.getincrementaldecoder("utf-8")(errors="replace")
         self._enter = False
 
@@ -522,12 +538,16 @@ class Composer:
 
     # -- keys -------------------------------------------------------------------------
 
+    def _choices(self) -> list[Destination]:
+        panes = [Destination("pane", p.participant_id, p.name) for p in self._panes()]
+        return choices(self.snapshot, self.profile) + sorted(panes, key=lambda d: d.name)
+
     def open(self) -> None:
         self.is_open = True
         self.notice = ""
         if self.destination is None:
             self.field = "destination"
-            options = choices(self.snapshot, self.profile)
+            options = self._choices()
             self.destination = options[0] if options else None
 
     def close(self) -> None:
@@ -552,7 +572,7 @@ class Composer:
         return True
 
     def _destination_key(self, key: int) -> None:
-        options = choices(self.snapshot, self.profile)
+        options = self._choices()
         if key in (curses.KEY_UP, curses.KEY_DOWN, curses.KEY_LEFT, curses.KEY_RIGHT) and options:
             step = -1 if key in (curses.KEY_UP, curses.KEY_LEFT) else 1
             at = next((i for i, d in enumerate(options) if d.kind == getattr(self.destination, "kind", None)
@@ -619,7 +639,8 @@ class Composer:
         if self.destination is None:
             self.notice = "choose a destination first (Tab)"
             return False
-        problem = self.sender_problem()
+        # TYPING SPEAKS TO NOBODY IN THE SESSION, as nobody: no credential is asked for.
+        problem = self.sender_problem() if self.destination.kind != "pane" else ""
         if problem:
             self.notice = problem + " · draft kept"
             return False
@@ -627,6 +648,8 @@ class Composer:
         job: dict[str, Any]
         if self.destination.kind == "request":
             job = {"request": True, "text": text, "to_id": self.destination.key}
+        elif self.destination.kind == "pane":
+            job = {"pane": self.destination.key, "text": text}
         elif self.destination.kind == "room":
             room = self.destination.key
         else:
@@ -636,7 +659,7 @@ class Composer:
                                "draft kept – choose another destination")
                 return False
             to, to_id = str(person.get("name") or ""), self.destination.key
-        if self.destination.kind != "request":
+        if self.destination.kind not in ("request", "pane"):
             job = {"text": text, "to": to, "to_id": to_id, "room": room}
         shown = label(self.destination, self.snapshot, self.local_machine)
         item = Sent(next(self._ids), self.destination, text, shown, since=time.monotonic())
@@ -692,8 +715,8 @@ class Composer:
         if item.state != "sending":
             return      # already settled (a late failure after the backstop)
         item.state, item.detail, item.failed, item.unknown = state, detail, True, unknown
-        what = ("outcome unknown – check the conversation before resending" if unknown
-                else "not sent")
+        what = ("perhaps typed" if unknown else "not typed") if item.destination.kind == "pane" else (
+            "outcome unknown – check the conversation before resending" if unknown else "not sent")
         # THE DRAFT COMES BACK. Into the editor if it is empty; otherwise it
         # waits in `unsent` (Ctrl-R) rather than overwrite what the person has
         # started typing since.

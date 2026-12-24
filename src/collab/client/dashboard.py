@@ -122,6 +122,10 @@ class State:
         self.goals_at = float("-inf")
         self.goals_busy = False
         self.goals_every = GOALS_EVERY
+        #: Panes of agents on this machine that the composer may type into (`pane_typing.known`), read off the UI
+        #: thread as it opens.
+        self.panes: list[Any] = []
+        self.panes_busy = False
 
 
 _RECORD: dict[str, Any] = {}
@@ -424,6 +428,25 @@ def poll_goals(tui) -> None:
             dash.goals_busy = False
 
     threading.Thread(target=read, daemon=True, name="collab-dashboard-goals").start()
+
+
+def look_for_panes(tui) -> None:
+    """Which agents here have a pane, as `m` opens the composer. OFF THE UI THREAD: it asks the station. Where the words
+    go is asked again as they are typed; this is what there is to choose from."""
+    dash = tui.dash
+    if dash.panes_busy:
+        return
+    dash.panes_busy = True
+
+    def look() -> None:
+        try:
+            from .pane_typing import known
+            dash.panes = known(tui.model.profile)
+        except Exception:  # noqa: BLE001 – none to choose, and everything else in the composer stands
+            dash.panes = []
+        finally:
+            dash.panes_busy = False
+    threading.Thread(target=look, name="collab-dashboard-panes", daemon=True).start()
 
 
 def poll_station(tui) -> None:

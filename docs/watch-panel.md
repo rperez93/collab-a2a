@@ -228,6 +228,12 @@ window instead; the tmux prefix and `z` return. Windows you opened and panes you
 split beside an agent are left where they are, the pane you were in is active
 again afterwards, and asking for the layout you already have changes nothing.
 
+On the dashboard the composer also offers each of your agents that has a tmux pane on this
+machine as `to: codex-1 · TYPED INTO ITS PANE on this machine, whatever it shows`. That is no
+message: your words are typed there and entered, at once
+([what that means](security.md)). Afterwards the line says into which pane and when, and that
+nothing is known of its being read.
+
 `m` opens the composer at the foot of the viewer. Its first line always names
 who you speak as and where the message goes – `to: room general`,
 `to: codex-1 (local) · direct`, `to: friday (REMOTE machine-3f2a91) · direct` –
