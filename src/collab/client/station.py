@@ -270,6 +270,8 @@ class Station:
                            hub_seq=seq if isinstance(seq, int) and not isinstance(seq, bool) else None,
                            remote="remote" in request,
                            route=request.get("route") if isinstance(request.get("route"), dict) else None)
+        if op == "end_started":
+            return end_started(self, str(request.get("participant") or ""), str(request.get("stamp") or ""), str(request.get("why") or ""))
         if op == "adopt":
             return self.adopt(request)
         raise StationRefused(f"unknown request {str(op)[:40]!r}", "unknown_op")
@@ -811,7 +813,7 @@ def execute(station: Station, operation: Any, issuer_id: str, *,
                         "detail": f"the station's journal cannot be written ({type(exc).__name__})"}
             try:
                 plan = (_launch_plan(station, op, progress, remote=remote, route=route) if op["kind"] == "launch.request"
-                        else _wake_plan(station, op, progress))
+                        else _wake_plan(station, op, progress, issuer_id))
                 if remote:
                     plan["still"] = lambda: admits(station.session_id, op, shown)
                 if "immediate" in plan:
@@ -837,7 +839,8 @@ def execute(station: Station, operation: Any, issuer_id: str, *,
                 if "called" in previous:
                     keep["called"] = previous["called"]     # chosen once, and "" is a choice too
                 station.slots.put(name, {**keep, "agent": plan["slot"]["agent"], "state": "reserved",
-                                         "op_id": op_id, "started_by": "station"})
+                                         "op_id": op_id, "started_by": "station",
+                                         **({"auto": plan["auto"]} if plan.get("auto") else {})})
                 with station._state_lock:
                     station._inflight[name] = op_id
             except _Outcome as outcome:
@@ -1415,7 +1418,51 @@ def _launch_plan(station: Station, op: dict[str, Any], progress: dict[str, Any],
     return _resolve(station, slot, route)
 
 
-def _wake_plan(station: Station, op: dict[str, Any], progress: dict[str, Any]) -> dict[str, Any]:
+def _automatic(station: Station, slot: str) -> None:
+    """May the agent of `slot` be started with nobody asking for it (`auto_start`)? `_Outcome` with why not.
+
+    UNDER `_acting`, with the reservation that follows: two listeners that ask at one moment start one agent."""
+    from .auto_start import why_not
+    if why := why_not(slot):
+        raise _Outcome("needs_local_action", "denied", f"not started by itself: {why}")
+    with station._state_lock:
+        inflight = set(station._inflight)
+    for name, entry in station.slots.all().items():
+        if name != slot and isinstance(entry.get("auto"), dict) and (name in inflight or station.slots.alive(entry)):
+            raise _Outcome("failed", "capacity", f"not started by itself: slot {name} runs, which was, and only one is at once")
+
+
+def end_started(station: Station, participant: str, stamp: str, why: str) -> dict[str, Any]:
+    """End the agent of one slot, IF THIS STATION STARTED IT BY ITSELF and it is still that one (`stamp`).
+
+    What a person started, attached or started again is not touched, whoever asks. The slot, its member and its listener
+    stay: the next goal for it starts it again. The window is closed through the backend, which looks whose it is."""
+    from .terminal_backend import WindowIdentity
+    with station._acting:
+        entry = station.slots.find_participant(participant)
+        if entry is None or not isinstance(entry.get("auto"), dict) or not stamp or entry.get("stamp") != stamp:
+            raise StationRefused("that agent was not started by itself, or is another by now", "not_started")
+        slot = entry["slot"]
+        with station._state_lock:
+            if slot in station._inflight:
+                raise StationRefused("that slot is being started", "busy")
+        if station.slots.alive(entry):
+            own = _backend_of(station, entry.get("window"), station.backend())
+            if not getattr(own, "automation", False) or not isinstance(entry.get("window"), dict):
+                raise StationRefused("its window cannot be reached from here", "no_terminal")
+            closed = own.close(WindowIdentity.from_dict(entry["window"]))
+            until = time.monotonic() + CLOSE_WAIT
+            while station.slots.alive(entry) and time.monotonic() < until:
+                time.sleep(0.05)
+            if station.slots.alive(entry):
+                raise StationRefused(f"it still runs ({str(closed.reason)[:120]})", "still_running")
+        detail = f"slot {slot} was started by itself for goal {entry['auto'].get('goal') or '?'} and ended: {why[:80] or 'it was over'}"
+        station.slots.put(slot, {**{k: v for k, v in entry.items() if k not in ("auto", "class")}, "state": "exited",
+                                 "detail": detail, "ended": round(time.time(), 3)})
+    return {"state": "exited", "slot": slot, "detail": detail}
+
+
+def _wake_plan(station: Station, op: dict[str, Any], progress: dict[str, Any], issuer: str = "") -> dict[str, Any]:
     from .. import team_settings
     participant = op["target"]["participant"]
     entry = station.slots.find_participant(participant)
@@ -1440,6 +1487,10 @@ def _wake_plan(station: Station, op: dict[str, Any], progress: dict[str, Any]) -
     team, profiles = _settings()
     slot = next((s for s in team if s["slot"] == entry["slot"]), None) or {
         "slot": entry["slot"], "agent": entry.get("agent", ""), "launch": "on_demand"}
+    # ITS OWN LISTENER ASKS, and the agent is gone: nobody did (`auto_start`).
+    by_itself = issuer == participant
+    if by_itself:
+        _automatic(station, entry["slot"])
     if entry.get("started_by") != "station" or slot["launch"] in ("attach", "disabled"):
         raise _Outcome("needs_local_action", "", f"{entry['slot']} is stopped and is yours to start")
     try:
@@ -1451,7 +1502,8 @@ def _wake_plan(station: Station, op: dict[str, Any], progress: dict[str, Any]) -
                        f"{entry['slot']} is stopped and its profile does not allow an unattended start")
     if not entry.get("home"):
         raise _Outcome("unavailable", "stale_target", "the slot's participant state is gone")
-    return {**_resolve(station, slot), "start_daemon": True}
+    return {**_resolve(station, slot), "start_daemon": True,
+            **({"auto": {"goal": str(op["body"].get("goal_id") or ""), "at": round(time.time(), 3)}} if by_itself else {})}
 
 
 def _station_home(home: str) -> bool:

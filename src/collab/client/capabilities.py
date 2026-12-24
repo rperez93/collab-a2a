@@ -129,8 +129,9 @@ def build(profile: Any, *, skills_count: int | None = None, wake_armed: bool | N
     # generation, never a pane, a pid or a thread id. An agent whose thread
     # cannot be bound publishes none, and a goal cannot be addressed to it.
     try:
-        from . import thread_binding
-        bound = thread_binding.public(thread_binding.bind_from_wake(profile)) if wake_armed else None
+        from . import auto_start, thread_binding
+        # NOBODY IS THERE, AND ONE IS STARTED FOR A GOAL: named, the thread of the one that has gone would refuse it.
+        bound = thread_binding.public(thread_binding.bind_from_wake(profile)) if wake_armed and not auto_start.away(profile) else None
     except Exception:                                         # noqa: BLE001
         bound = None
     if bound:
