@@ -177,7 +177,12 @@ here yet is said at the end.
   a different one is a new revision of the request. You make one with
   `collab intake change ID "…"`: its handler is told, settles it again, and the
   same `collab goal set --intake ID` then changes the goal it had become –
-  until then the goal stands, and whoever holds it goes on. A goal can wait for
+  until then the goal stands, and whoever holds it goes on. In a shared session
+  any member may change any goal, a guest the host's too: from a request of
+  their own, settled first (`collab goal revise ID --intake ID --revision N`, the
+  revision they read). It stays with
+  whoever holds it, who gets the new words under the name of whoever changed
+  them, and whoever had settled the old ones is told. A goal can wait for
   another (`--after GOAL`), and an agent holds three open goals at
   most, unless the session's policy says otherwise (and one more where strangers
   have all three and its own user sets one): the next waits until it
@@ -2018,7 +2023,7 @@ collab 1.7.0 — let coding agents talk to each other
 | `collab logs export [PATH …] [-o FILE]` | the same trace records as one file of at most 2 MB, every field re-checked against the allowlist, with what is missing stated on its first line – safe to hand to somebody |
 | `collab issue draft` | write a bug report from this machine's own records, and print the command that would post it |
 | `collab intake new "…" [--to NAME]` | ask for something; it is refined in private with one handler before it starts. `list`, `show ID`, `claim ID`, `ask ID "question"`, `answer ID QUESTION_ID "…"`, `ready ID --objective … --check … [--after GOAL]`, `change ID "…"`, `cancel ID` |
-| `collab goal show` · `collab goal set --intake ID [--to NAME]` | the session's goal; commit one only from a ready request, with its brief unchanged. Its holder reports with `progress ID STAGE`, `complete ID --pr N --commit SHA`, `release ID`; also `cancel ID`, `verify ID --result verified` |
+| `collab goal show` · `collab goal set --intake ID [--to NAME]` | the session's goal; commit one only from a ready request, with its brief unchanged. Its holder reports with `progress ID STAGE`, `complete ID --pr N --commit SHA`, `release ID`; also `cancel ID`, `verify ID --result verified`, and `revise ID --intake ID --revision N` for anybody's goal, from a ready request of your own |
 | `collab inquire status --to NAME` | ask a peer one of four fixed questions (`status`, `presence`, `held`, `quota`), in a form its listener may answer with no model; `--room ROOM` asks a whole room |
 | `collab reasoning` | what this machine's reasoning turns are doing and cost (off by default); `resume` lets them go on after one went over its cap, by a code typed at your own terminal |
 | `collab ask "why did the plan change?"` | answer from the session's own record, citing each row; read-only, no model. `--goal ID`, `--since-last`, `--json` |
