@@ -257,9 +257,27 @@ def test_nothing_is_loaded_or_asked_where_no_debate_stands_or_the_worker_was_swi
     store.configure({"agent": "claude", "scope": "a test"})
     store.off()
     assert turns.due() is True and turns.round() is None and turns._summing is None and turns._runner is None
+    assert turns.due() is False, "looked at once a pass, and a debate may stand for a day"
     store.path.unlink()
+    ladder.passes = 2
+    assert turns.due() is True
     turns.round()
     assert turns._summing is not None and turns._runner is None, "the reasoner's own turns stay off"
+    assert turns.due() is False
+
+
+@pytest.mark.parametrize("state, ends", [("reserved", "released"), ("started", "settled")])
+def test_a_summary_that_a_dead_listener_left_open_is_ended_at_its_next_start_whatever_the_settings_are(table, state, ends):
+    """Only `turns.json` was looked at, and the turn stayed open at the hub, charged in full."""
+    from collab.client.review_turns import ReviewTurns
+    died = table.summing()
+    current = died._granted(died._reserve(table.world.on, "debate.stall"))
+    assert died._keep(current={**current, "state": state}) and table.world.states() == ["reserved"]
+    turns = ReviewTurns(died.profile, SimpleNamespace(passes=0, debates=lambda: False), hub=lambda: table.world.hub("cal"))
+    assert turns.due() is True
+    turns.round()
+    assert table.world.states() == [ends] and turns.due() is False
+    assert table.reasoner.turns == [] and json.loads(died.path.read_text())["current"] is None
 
 
 def test_a_summary_is_never_taken_for_the_word_of_the_agents_own_user(table, monkeypatch):
