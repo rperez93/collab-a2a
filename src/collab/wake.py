@@ -370,8 +370,8 @@ RECIPES: tuple[Recipe, ...] = (
 #: Programs that mean «the agent is gone and this is a bare shell». Typing a
 #: sentence into one of these does not wake anybody: it runs the first word as
 #: a command, which at best fails and at worst is a command.
-SHELLS = frozenset({"sh", "bash", "zsh", "fish", "dash", "ksh", "csh", "tcsh",
-                    "ash", "busybox", "nu", "elvish", "xonsh", "screen", "tmux"})
+SHELLS = frozenset({"sh", "bash", "rbash", "zsh", "fish", "dash", "ksh", "mksh", "csh", "tcsh", "yash",
+                    "ash", "busybox", "nu", "elvish", "xonsh", "pwsh", "screen", "tmux"})
 
 
 def _tmux(args: list[str], runner=None) -> tuple[int, str]:

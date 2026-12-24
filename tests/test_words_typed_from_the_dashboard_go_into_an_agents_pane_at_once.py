@@ -26,13 +26,15 @@ from collab.client import composer as C
 from collab.client import pane_front
 from collab.client import pane_typing as T
 from collab.client.exclusive import stamp_for
+from collab.wake import SHELLS
 
 needs_tmux = pytest.mark.skipif(not shutil.which("tmux") or not shutil.which("ps"), reason="needs tmux and ps")
 PROFILE = SimpleNamespace(session_id="s_x", home="/nowhere", dir="/nowhere", name="ann", participant_id="p_a", token="")
 
 #: It asks for pastes to be marked, as the agents do, and writes each read on a line of its own. A second argument: how
 #: long it does not read once there is something to read, as an agent that is drawing does not. Three words have it start
-#: something, as agents do: an editor and a shell with its own terminal, a tool with pipes.
+#: something, as agents do: an editor and a shell with its own terminal, a tool with pipes. Two more start one whose files
+#: cannot be read, as another user's.
 AGENT = r'''
 import os, select, subprocess, sys, termios, time, tty
 before = termios.tcgetattr(0)
@@ -55,6 +57,17 @@ with open(sys.argv[1], "a", buffering=1) as log:
             continue
         if got == b"!tool":
             subprocess.Popen(["sleep", "5"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            continue
+        if got in (b"!theirs", b"!password"):
+            # As another user's process looks from here: its files cannot be read. The kernel does that to one that says so.
+            theirs = "import ctypes, sys; ctypes.CDLL(None).prctl(4, 0); print('up', file=open(sys.argv[1], 'a'), flush=True); sys.stdin.readline()"
+            command = [sys.executable, "-c", theirs, sys.argv[1] + ".theirs"]
+            if got == b"!theirs":                           # for as long as this lives, with pipes: an MCP server under sudo
+                server = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            else:                                           # with the terminal, for a line of it: sudo's password
+                termios.tcsetattr(0, termios.TCSANOW, before)
+                subprocess.call(command)
+                tty.setraw(0)
             continue
         print(repr(got), file=log)
 termios.tcsetattr(0, termios.TCSANOW, before)       # or the shell behind it would run nothing, whatever was typed
@@ -179,10 +192,36 @@ def test_words_for_an_agent_that_has_ended_are_never_typed_into_its_shell(room):
 
 @needs_tmux
 def test_a_program_that_is_no_agent_is_not_typed_into(room):
+    """AND NO KEY OVERRULES IT, on a list of shells or not: with `mksh` in the pane one key had it run the words, and `ssh` or
+    `docker` may have a shell inside. The first half of the owner's rule is an agent that is there."""
     room.start("less-known")
+    name = Path(sys.executable).name
+    now = room.front()
+    assert not now.agents and now.other is not None and now.other.name == name and name not in SHELLS
     said = T.type_words(PROFILE, "p_c", "hello")
-    assert "no agent is in pane" in said.detail and room.read() == b""
-    assert T.type_words(PROFILE, "p_c", "hello", anyway=said.anyway).ok, "it may be one that collab does not know"
+    assert not said.ok and "no agent there" in said.detail and f"is {name}, which would take your words" in said.detail and said.anyway == ""
+    for forged in (f"{name}:{now.other.pid}", f"{name}:{now.other.pid}:lines"):
+        assert not T.type_words(PROFILE, "p_c", "hello", anyway=forged).ok
+    assert room.read() == b""
+
+
+@pytest.mark.parametrize("name, inside", [("vim", False), ("ssh", True)])
+def test_what_may_have_a_shell_inside_is_named_so_before_it_is_overruled(monkeypatch, name, inside):
+    front = pane_front.Front((pane_front.Program(7, "codex"),), pane_front.Program(8, name), line_mode=False)
+    monkeypatch.setattr(pane_front, "look", lambda tty: front)
+    with pytest.raises(T.NotTyped) as no:
+        T._look(T.Pane("p_c", "codex-1", "/s", "%1", 7, launched=True), 7, "/dev/pts/0")
+    assert ("in a shell inside it" in str(no.value)) is inside and no.value.anyway == f"{name}:8"
+
+
+@pytest.mark.parametrize("name", ["mksh", "yash", "pwsh", "rbash"])
+def test_a_shell_opened_over_the_agent_is_known_by_these_names_too(monkeypatch, name):
+    """Missing from the list, one key had it run the words."""
+    front = pane_front.Front((pane_front.Program(7, "codex"),), pane_front.Program(8, name), line_mode=False)
+    monkeypatch.setattr(pane_front, "look", lambda tty: front)
+    with pytest.raises(T.NotTyped) as no:
+        T._look(T.Pane("p_c", "codex-1", "/s", "%1", 7, launched=True), 7, "/dev/pts/0")
+    assert "would run your words as commands" in str(no.value) and no.value.anyway == ""
 
 
 @needs_tmux
@@ -304,6 +343,40 @@ def test_an_editor_opened_from_the_agents_prompt_is_not_typed_into_unless_its_pe
     room.tmux("send-keys", "-t", room.pane, "C-d")
     room.until(lambda: room.front().other is None)
     assert T.type_words(PROFILE, "p_c", "hello").ok, "and with the editor closed it is the agent's again"
+
+
+@needs_tmux
+@pytest.mark.skipif(not Path("/proc/self/fd").is_dir() or os.geteuid() == 0, reason="needs /proc, and a user from whom something is hidden")
+def test_a_server_of_the_agents_that_runs_as_another_user_keeps_nobody_from_typing(room):
+    """`sudo docker run -i …` as an MCP server is there for the agent's whole life, and cannot be asked what it has. Taken for a
+    program with the keys, it cost a second key for every draft, and THE LISTENER NEVER WOKE THAT AGENT AGAIN."""
+    from collab import wake
+    room.start()
+    room.tmux("send-keys", "-t", room.pane, "-l", "!theirs")
+    theirs = room.tmp / "log.theirs"
+    room.until(theirs.exists)
+    now = room.front()
+    assert now.other is None and now.unseen is not None and now.agents
+    with pytest.raises(PermissionError):                    # the control: it is hidden, as another user's would be
+        os.readlink(f"/proc/{now.unseen.pid}/fd/0")
+    said = T.type_words(PROFILE, "p_c", "hello")
+    assert said.ok and "codex, as on record" in said.state
+    assert wake._over_the_agent(room.tmux("display-message", "-p", "-t", room.pane, "#{pane_tty}")) == ""
+
+
+@needs_tmux
+@pytest.mark.skipif(not Path("/proc/self/fd").is_dir() or os.geteuid() == 0, reason="needs /proc, and a user from whom something is hidden")
+def test_a_password_that_another_users_program_waits_for_is_not_given_the_words(room):
+    """The case for which such a process was refused at all; one key overrules it, since it may be the agent that reads."""
+    room.start()
+    room.tmux("send-keys", "-t", room.pane, "-l", "!password")
+    theirs = room.tmp / "log.theirs"
+    room.until(theirs.exists)
+    said = T.type_words(PROFILE, "p_c", "hello")
+    name = Path(sys.executable).name
+    assert not said.ok and f"{name} runs over codex-1" in said.detail and "password" in said.detail and said.anyway.startswith(f"{name}:")
+    said = T.type_words(PROFILE, "p_c", "hello", anyway=said.anyway)
+    assert said.ok and f"at your word: {name} may have read it" in said.state and "on record" not in said.state
 
 
 @needs_tmux
