@@ -500,6 +500,10 @@ QUESTION_OPEN = "nothing typed: a question is open"
 NOT_FREE = "nothing typed: the agent's prompt is not free"
 DRAFT_THERE = f"{NOT_FREE}; something is written in it already"
 
+#: What it says while something else goes in, a person's words from the dashboard or a line of another command of ours:
+#: over in a moment, and nothing to act on.
+SOMEBODY_TYPES = "nothing typed: something else is being typed into that pane at this moment"
+
 #: Where the daemon keeps what stands in the way, for whoever has to act on it.
 IN_THE_WAY_FILE = "in-the-way.json"
 
@@ -782,7 +786,30 @@ def send_keys(target: str, line: str, *, program: str = "", runner=None, first: 
     finds it: the same line, or any whole line of a wake, is given the Enter it
     lacks. And NO SECOND ENTER, whatever is seen after the first: while there is
     text in the prompt a question takes none, and the first one empties it.
+
+    ONE AT A TIME IN A PANE (`client/pane_lock.py`): a person types into it from their dashboard
+    too, and is not looked at there. Held from the first look to the last, or a prompt seen empty is
+    not empty when the line goes in. While they type it is «not now», with no waiting; where no lock
+    can be had, it is typed as before.
     """
+    from .client import pane_lock
+    socket, pane = _where(target, runner)
+    with pane_lock.typing(socket, pane) as ours:
+        if ours is False:
+            return TRY_AGAIN, SOMEBODY_TYPES
+        return _type_line(target, line, program=program, runner=runner, first=first)
+
+
+def _where(target: str, runner=None) -> tuple[str, str]:
+    """The tmux server's socket and the pane's own id, or two blanks. THE ID AND NOT THE TARGET: a target may be a
+    window's name, and both who type have to name one pane alike."""
+    code, said = _tmux(["display-message", "-p", "-t", target, "#{socket_path}\t#{pane_id}"], runner)
+    parts = said.split("\t")
+    return (parts[0], parts[1]) if code == 0 and len(parts) == 2 else ("", "")
+
+
+def _type_line(target: str, line: str, *, program: str, runner, first: bool) -> tuple[int, str]:
+    """What `send_keys` says, with the pane to itself."""
     # A «;» AT THE END IS tmux'S, not the line's, unless it is escaped.
     text = line[:-1] + "\\;" if line.endswith(";") else line
     if program.strip().lower() != LOOKED_AT:

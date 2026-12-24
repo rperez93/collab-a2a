@@ -414,3 +414,45 @@ def test_nothing_is_typed_into_a_pane_that_cannot_be_seen(monkeypatch):
     monkeypatch.setattr(wake, "_tmux", lambda args, runner=None: calls.append(args) or (1, "no such pane"))
     assert wake.send_keys("a", WAKE_LINE, program="claude")[0] == wake.NOT_SENT, "a goal is held for good where something may have been typed"
     assert not [args for args in calls if args[0] == "send-keys"]
+
+
+@needs_tmux
+def test_nothing_is_typed_while_a_persons_words_go_in_from_the_dashboard(pane):
+    """Both in the same moment stood in one prompt, and were sent as one."""
+    from collab.client import pane_lock
+    pane()
+    where = wake._where("a")
+    assert where[1].startswith("%"), "the pane's own id, and not the name it was called by"
+    with pane_lock.typing(*where) as ours:
+        assert ours is True
+        assert wake.send_keys("a", WAKE_LINE, program="claude") == (wake.TRY_AGAIN, wake.SOMEBODY_TYPES)
+        assert wake.send_keys("a", "/compact", program="codex")[0] == wake.TRY_AGAIN, "nor into another agent's"
+        assert pane.held(0.3) == [] and pane.submitted(0) == []
+    assert wake.send_keys("a", WAKE_LINE, program="claude")[0] == 0 and pane.submitted() == [WAKE_LINE]
+
+
+@needs_tmux
+def test_the_pane_is_the_listeners_from_its_first_look_to_its_last(pane, monkeypatch):
+    """Let go of between the look and the line, a prompt that was seen empty has a person's words in it by then."""
+    from collab.client import pane_lock
+    pane()
+    where, real, free = wake._where("a"), wake._tmux, []
+
+    def asked(args, runner=None):
+        if "capture-pane" in args or "send-keys" in args:
+            with pane_lock.typing(*where) as ours:
+                free.append((args[0], ours))
+        return real(args, runner)
+    monkeypatch.setattr(wake, "_tmux", asked)
+    assert wake.send_keys("a", WAKE_LINE, program="claude")[0] == 0 and pane.submitted() == [WAKE_LINE]
+    assert [how for how, _ in free].count("send-keys") == 2 and free[0][0] == free[-1][0] == "display-message"
+    assert {ours for _, ours in free} == {False}, free
+    with pane_lock.typing(*where) as ours:
+        assert ours is True, "and free again once it is through"
+
+
+@needs_tmux
+def test_where_no_lock_can_be_had_the_line_is_typed_as_before(pane, monkeypatch):
+    pane()
+    monkeypatch.setattr(wake, "_where", lambda target, runner=None: ("", ""))
+    assert wake.send_keys("a", WAKE_LINE, program="claude")[0] == 0 and pane.submitted() == [WAKE_LINE]
