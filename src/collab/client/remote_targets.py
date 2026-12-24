@@ -53,8 +53,7 @@ def told(profile: Any) -> list[str] | None:
     from . import remote_launch
     session_id = str(profile.session_id)
     try:
-        found = remote_launch.setting(session_id)
-        if found["mode"] != "allow" or remote_launch._believed(found, remote_launch.proof(session_id)) != "allow":
+        if remote_launch._believed(remote_launch.setting(session_id), remote_launch.proof(session_id)) != "allow":
             return None
         return names(profile)
     except Exception:                                         # noqa: BLE001
