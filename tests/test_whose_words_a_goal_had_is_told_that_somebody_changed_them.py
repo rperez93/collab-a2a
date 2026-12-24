@@ -207,7 +207,9 @@ def test_a_reported_goal_is_given_on_only_knowingly_and_its_reporter_is_told(tea
         assert code == 1 and "--over-report" in said
         code, said = run("hal", "give", goal, "--to", "cal", "--over-report")
         assert code == 0 and "given on, unchanged" in said and "It had been reported done" in said
-        team.until(lambda: team.lines("bob", "and you had reported it done"), "whoever had reported it told")
+        team.until(lambda: team.lines("bob", "you had set it or made that report"), "whoever had reported it told")
+        # HERE IT IS FOR HER AS WELL whose line it is: cal is handed the goal, by whole daemons.
+        team.until(lambda: team.lines("cal", "Collab goal"), "the goal before its new holder")
 
     team.live_with(life, 200)
 
