@@ -163,7 +163,7 @@ def turn_record(*, phase: str, outcome: str, attempt: str, agent: str = "",
                 model: str = "", kind: str = "", decision: bool = False,
                 trigger: dict | None = None, contexts: int = 0, answers: int = 0,
                 usage: list = (), reply_count: int = 0, escalation_count: int = 0,
-                error: str = "", seconds: float = 0.0) -> str:
+                error: str = "", seconds: float = 0.0, op: str = "", tried: int = 0) -> str:
     """One worker attempt as one JSON line — and nothing anybody said in it.
 
     COUNTS AND CLASSES ONLY. The trigger is how many events of each kind the
@@ -192,6 +192,9 @@ def turn_record(*, phase: str, outcome: str, attempt: str, agent: str = "",
         **{k: (round(v, 6) if k == "cost_usd" else int(v)) for k, v in totals.items()},
         "seconds": round(seconds, 2),
     }
+    if op:
+        # Which operation this was an attempt at, and the how manieth: the same id as in the trace (`turn_trace`).
+        line["op"], line["try"] = op, tried
     if error:
         line["error_class"] = _safe(error)[:80]
     if kind:
@@ -802,13 +805,15 @@ class Conversation:
         if not logged:
             return
         from .turn_trace import worker as ended
-        ended(logged["phase"], outcome, seconds=time.monotonic() - logged["began"], usage=logged["usage"], kind=str(fields.get("kind") or ""))
+        op, n = logged.get("of") or ("", 0)
+        ended(logged["phase"], outcome, seconds=time.monotonic() - logged["began"], usage=logged["usage"], kind=str(fields.get("kind") or ""),
+              op=op, attempt=n)
         try:
             line = turn_record(
                 phase=logged["phase"], outcome=outcome, attempt=logged["attempt"],
                 agent=logged["agent"], model=logged["model"],
                 trigger=logged["trigger"], contexts=logged["contexts"],
-                answers=logged["answers"], usage=logged["usage"],
+                answers=logged["answers"], usage=logged["usage"], op=op, tried=n,
                 seconds=time.monotonic() - logged["began"], **fields)
             logcap.append_line(self.root / "worker.log", line)
         except Exception:                                    # noqa: BLE001
@@ -1206,7 +1211,7 @@ class Conversation:
             # line is written whatever happens next — one per attempt.
             # The attempt's id is minted here, at reservation, and kept for
             # its one line whatever phase it reaches.
-            logged = {"phase": "reserved", "attempt": new_attempt_id(),
+            logged = {"phase": "reserved", "attempt": new_attempt_id(), "of": store.attempt(),
                       "agent": str(cfg.get("agent") or ""), "model": "",
                       "trigger": _tally(e["kind"] for e in selected),
                       "contexts": len(contexts), "answers": len(answers),

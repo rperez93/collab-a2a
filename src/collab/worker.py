@@ -1417,8 +1417,24 @@ class Store:
                 return retry_at
             history.append(now)
             state["attempts_total"] = state.get("attempts_total", 0) + 1
+            # ONE OPERATION, HOWEVER OFTEN IT IS TRIED (G7.2): the next attempt at the same turn has the same id and
+            # the next number. By what the turn begins from, so nothing has to say that it is over: a committed turn,
+            # a message the agent read itself and a new configuration each begin another. On disk, for a restart
+            # between two attempts is just when somebody asks whether the second one helped.
+            begins = [state["generation"], state["turn"], state["cursor"]]
+            last = state.get("tries") if isinstance(state.get("tries"), dict) else {}
+            if last.get("of") != begins:
+                from .orchestration_schema import new_op_id
+                last = {"of": begins, "op": new_op_id(), "n": 0}
+            state["tries"] = {**last, "n": last["n"] + 1}
             self._save(db, state)
             return 0.0
+
+    def attempt(self) -> tuple[str, int]:
+        """The operation that the attempt reserved last belongs to, and which attempt at it that is; ("", 0) before any."""
+        with self._db() as db:
+            last = self._state(db).get("tries")
+        return (str(last["op"]), int(last["n"])) if isinstance(last, dict) else ("", 0)
 
     def budget(self, *, limit: int, window: float, now: float | None = None) -> dict[str, float]:
         """Attempts left in the rolling window and when the oldest one expires."""
