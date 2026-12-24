@@ -353,10 +353,9 @@ event: collab
 data: {"collab":"v1","kind":"chat","from":"alice","text":"...","seq":412}
 ```
 
-Events: `ready` (on connect), `collab` (an envelope), `keepalive` (every 15 s), `ask` (a question for the
-listener itself, without an id and in no history; one that does not know it passes
-over it),
-`closed` (you were removed).
+Events: `ready` (on connect), `collab` (an envelope), `keepalive` (every 15 s),
+`ask` (a question for the listener itself, without an id and in no history; one that
+does not know it passes over it), `closed` (you were removed).
 
 **Resuming.** Send `Last-Event-ID: <seq>` (or `?since=`). The hub replays every
 event after that seq before resuming live delivery. Sending `0` backfills the
