@@ -219,6 +219,23 @@ covers text that never met the contract, such as a name chosen by an older
 client. The three subdivision flags, which use tag characters honestly, and
 the marks a Hebrew or Arabic keyboard inserts are kept.
 
+### Panels that are scripts of yours
+
+A [panel of your own](panels.md) is a program that collab starts as you, about every half minute, for as long as a
+dashboard with it is open. Before you place one, know that:
+
+- it runs **outside your agent's sandbox and approvals**, with your files and your membership of the session. Nothing
+  confines it;
+- your agent can write one, try it and place it. Its instructions say to show you the file and ask first; collab does not
+  enforce that. `collab panel list` shows which are placed;
+- a file that is changed after it was placed runs as it is now, and nothing says so;
+- it is given the session's data, with the text of messages sent to you alone. `collab dashboard --json` prints the same,
+  wherever you keep it.
+
+What collab does hold: only files in one folder that is yours, that nobody else may write to, and that you placed; five
+seconds, 64 KiB of output and 512 MiB of memory for a run; a short list of your environment, with no token in it; and what it
+prints is shown as text, under a heading that begins with `my:` and its name.
+
 ### File transfer
 
 - An upload is capped at 10 MB, enforced while streaming, so an oversized upload

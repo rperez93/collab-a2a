@@ -6,12 +6,16 @@ nobody else could have written it (`find`), and it does not run because it is th
 in the layout, or called by its name.
 
 WHAT IT GETS: the session as `collab dashboard --json` says it, on standard input, from what the dashboard holds
-already. No token, and none of the variables that name an agent. THAT IS NO SANDBOX: it runs as you, and can read
+already. No token, and of the environment a short list (`PASSED`). THAT IS NO SANDBOX: it runs as you, and can read
 what you can.
 
 WHAT IT GIVES IS SHOWN AND NOTHING ELSE. Plain lines with a few marks, or JSON; every control character is written
-out as its code point, as in a peer's text. Never typed into a pane, never made an operation. It is started in a
-session of its own, with no controlling terminal, so that it cannot write on the screen past that.
+out as its code point, as in a peer's text, and so is what it wrote to standard error. Never typed into a pane, never
+made an operation. It is started in a session of its own, with no controlling terminal: so it does not write on the screen
+past that BY ACCIDENT. One that means to can open the terminal by its name, or call tmux, like any program of yours.
+
+IT IS NAMED BY COLLAB: a heading always begins with `my:` and its file's name. A title of its own stood in the same rule
+and colours as Collab's panels, and «NEEDS YOU» read as Collab asking.
 
 THE BOUNDS (`Runner`, `run`), and what each is for:
 
@@ -19,6 +23,7 @@ THE BOUNDS (`Runner`, `run`), and what each is for:
     MAX_OUTPUT  one that floods, both pipes together; the group is ended by KILL at once
     MAX_INPUT   one that never reads: written beside the reading, under the same seconds
     MAX_MEMORY  one that grows, itself or in what it starts: what they really hold, looked at while it runs (`Memory`)
+    CPU_LEFT    one whose dashboard was killed: the system ends it, since nobody else is there to
     REST        one that spins: never sooner again than ten times what the last run took
     ONE AT A TIME, on a thread that lives while a panel is on screen; the screen waits for none
 
@@ -52,8 +57,8 @@ NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}")
 SECONDS = 5.0
 MAX_OUTPUT = 64 * 1024
 MAX_INPUT = 256 * 1024
-#: What a script and its children may hold in memory together. MEASURED FOR WHAT IS ORDINARY by the address space they need
-#: (2026-12-24): python and git 64 MiB, python with eight threads 128. NOT `RLIMIT_AS`: one `fetch` in node wants 16 GiB of
+#: What a script and its children may hold in memory together. CHOSEN, NOT MEASURED. What was measured beside it (2026-12-24)
+#: is the address space that ordinary ones need: python and git 64 MiB, python with eight threads 128. NOT `RLIMIT_AS`: one `fetch` in node wants 16 GiB of
 #: ADDRESSES, of which it touches little, so a limit that lets it run stops nothing, and one that stops something has node die
 #: by a signal, with a dump of its memory, at every run.
 MAX_MEMORY = 512 * 1024 * 1024
@@ -61,6 +66,10 @@ MAX_MEMORY = 512 * 1024 * 1024
 MEMORY_EVERY, MEMORY_EVERY_PS = 0.05, 0.5
 #: And how often the whole group is looked for in /proc, which reads one line of every process there is.
 GROUP_EVERY = 0.5
+#: Seconds of a core that each process of a script may use, held by the system (`ulimit -t`): a dashboard that is killed
+#: ends nothing, and `while True` then held a core until somebody found it. Chosen, not measured, and far over SECONDS: one
+#: with eight threads uses forty in five. At the hard limit the system sends KILL, which dumps nothing.
+CPU_LEFT = 60
 #: How long the pipes of a script that has ended may stay open: a child of its own that left the group holds them.
 DRAIN = 0.5
 EVERY, EVERY_MIN, EVERY_MAX = 30.0, 5.0, 3600.0
@@ -95,6 +104,25 @@ def owned(path: Path, what: str) -> os.stat_result:
     return found
 
 
+#: What of this user's environment a script is given, by name or by the beginning of one. A LIST OF WHAT GOES, not of what
+#: stays behind: without the names of agents and sessions there were still their tokens, `GH_TOKEN` and the keys of a cloud.
+#: `PYTHONPATH`: where Collab itself may have been found.
+PASSED = ("PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LANGUAGE", "TZ", "TERM", "COLORTERM", "TMPDIR", "PYTHONPATH", "VIRTUAL_ENV",
+          "COLLAB_CONFIG", "COLLAB_STATE_DIR", "COLLAB_PEERS_DIR")
+PASSED_PREFIXES = ("LC_", "XDG_")
+
+#: How a `.py` is started. ITS FOLDER IS TAKEN OFF `sys.path`, where Python puts it first: a `json.py` beside a script was what
+#: `import json` ran, placed or not and whoever may write to it; and a panel called `collab` broke the helper for all the
+#: others. By hand and not by PYTHONSAFEPATH alone, which Python has from 3.11 on. `os` is loaded before this begins.
+_START = ("import os, sys\n"
+          "path = sys.argv[1]\n"
+          "mine = {os.path.realpath(p) for p in (os.getcwd(), os.path.dirname(path))}\n"
+          "sys.path[:] = [p for p in sys.path if os.path.realpath(p or '.') not in mine]\n"
+          "sys.argv[:] = [path]\n"
+          "import runpy\n"
+          "runpy.run_path(path, run_name='__main__')\n")
+
+
 def folder(kind: str = "panels") -> Path:
     from ..config import global_config_path
     return global_config_path().parent / kind
@@ -115,6 +143,8 @@ def find(name: str, kind: str = "panels") -> Path:
     if NAME.fullmatch(name) is None:
         raise PanelError("a name is of a-z, 0-9, _ and -, at most 32")
     where = folder(kind)
+    if not where.is_absolute():
+        raise PanelError("COLLAB_CONFIG is a relative path: which folder this is would hang on where one stands")
     try:
         there = [p for p in where.iterdir() if p.name.split(".")[0] == name and not p.name.endswith("~")]
     except OSError:
@@ -140,19 +170,17 @@ def command(path: Path) -> list[str]:
     """A `.py` by the Python that Collab runs on, or `from collab.panels import …` would find no Collab where it was
     installed by itself; anything else by its own first line."""
     if path.suffix == ".py":
-        return [sys.executable, str(path)]
+        return [sys.executable, "-c", _START, str(path)]
     if not os.access(path, os.X_OK):
         raise PanelError(f"{path.name} cannot be executed: chmod u+x {path}")
     return [str(path)]
 
 
 def environment(profile: Any, name: str, width: int, height: int) -> dict[str, str]:
-    """This user's own, without what names an agent, its thread or a token. WHERE THE SESSION IS stays (COLLAB_HOME), or
-    no `collab … --json` that a script calls would find it; and one that calls `collab send` speaks as this participant."""
-    from .station_ipc import scrubbed_environment
-    kept = {k: v for k, v in scrubbed_environment(dict(os.environ)).items()
-            if not k.startswith("COLLAB_") or k in ("COLLAB_CONFIG", "COLLAB_STATE_DIR", "COLLAB_PEERS_DIR")}
-    return {**kept, "COLLAB_PANEL": name, "COLLAB_PANEL_WIDTH": str(max(width, 1)), "COLLAB_PANEL_HEIGHT": str(max(height, 1)),
+    """The short list, and what the script is for. WHERE THE SESSION IS goes too (COLLAB_HOME), or no `collab … --json`
+    that a script calls would find it; and one that calls `collab send` speaks as this participant."""
+    kept = {k: v for k, v in os.environ.items() if k in PASSED or k.startswith(PASSED_PREFIXES)}
+    return {**kept, "PYTHONSAFEPATH": "1", "COLLAB_PANEL": name, "COLLAB_PANEL_WIDTH": str(max(width, 1)), "COLLAB_PANEL_HEIGHT": str(max(height, 1)),
             "COLLAB_SESSION": str(getattr(profile, "session_id", "") or ""), "COLLAB_HOME": str(getattr(profile, "home", "") or "")}
 
 
@@ -163,6 +191,31 @@ class Ran:
     out: str = ""
     why: str = ""                       # "" where it ended by itself with 0
     seconds: float = 0.0
+
+
+#: The runs in hand in this process, for `end_all`.
+_RUNNING: set[subprocess.Popen] = set()
+
+
+def end_all() -> None:
+    """End the group of every run in hand. FOR A SIGNAL'S HANDLER: takes no lock, waits for nothing."""
+    for proc in tuple(_RUNNING):
+        if proc.returncode is None:
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.killpg(proc.pid, signal.SIGKILL)
+
+
+def end_with_this_process() -> None:
+    """A closed terminal (HUP) and TERM end this process where it stands, and no `finally` runs: the script, in a session of
+    its own, heard of neither. Then the signal does what it would have done. Only where nobody else handles it."""
+    def gone(number: int, _frame: Any) -> None:
+        end_all()
+        signal.signal(number, signal.SIG_DFL)
+        os.kill(os.getpid(), number)
+    if threading.current_thread() is threading.main_thread():
+        for one in (signal.SIGHUP, signal.SIGTERM):
+            if signal.getsignal(one) is signal.SIG_DFL:
+                signal.signal(one, gone)
 
 
 def _end(proc: subprocess.Popen) -> None:
@@ -233,11 +286,13 @@ def execute(argv: list[str], data: bytes, *, env: Mapping[str, str], cwd: Path, 
     """Run it, bounded. Never raises for what the script does."""
     began = time.monotonic()
     try:
-        # `start_new_session` is setsid: no controlling terminal, and a group of its own to end.
-        proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        # `start_new_session` is setsid: no controlling terminal, and a group of its own to end. The shell sets the one
+        # limit and becomes the script: same number, same group.
+        proc = subprocess.Popen(["/bin/sh", "-c", f'ulimit -t {CPU_LEFT} 2>/dev/null; exec "$@"', "collab-panel", *argv], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                 start_new_session=True, env=dict(env), cwd=str(cwd))
     except OSError as exc:
         return Ran(why=f"it did not start ({exc.strerror or type(exc).__name__})")
+    _RUNNING.add(proc)
     out, err, total, sent, why = bytearray(), bytearray(), 0, 0, ""
     until, ended = began + seconds, None
     memory = Memory(proc.pid)
@@ -296,6 +351,7 @@ def execute(argv: list[str], data: bytes, *, env: Mapping[str, str], cwd: Path, 
                     key.data.extend(block[:MAX_OUTPUT])
     finally:
         _end(proc)
+        _RUNNING.discard(proc)
         for pipe in (proc.stdin, proc.stdout, proc.stderr):
             with contextlib.suppress(OSError):
                 pipe.close()
@@ -360,9 +416,9 @@ def _gauge(label: str, value: float, top: float, tone: str, width: int) -> Segme
 def _table(head: list[str], rows: list[list[str]], width: int) -> list[Segments]:
     from ..columns import clip, width as columns
     count = max([len(head), *(len(r) for r in rows)], default=0)
-    if not count:
-        return []
     full = [[*r, *[""] * (count - len(r))] for r in ([head] if any(head) else []) + rows]
+    if not count or not full:                               # no headings and, on a quiet day, no rows
+        return []
     wide = [max(columns(r[i]) for r in full) for i in range(count)]
     while sum(wide) + 2 * (count - 1) > width and max(wide) > 1:
         wide[wide.index(max(wide))] -= 1
@@ -388,7 +444,10 @@ def _marked(text: str) -> Segments:
 
 
 def _number(value: Any) -> float | None:
-    return float(value) if type(value) in (int, float) and math.isfinite(value) else None
+    try:
+        return float(value) if type(value) in (int, float) and math.isfinite(value) else None
+    except OverflowError:                                   # a whole number of four hundred digits
+        return None
 
 
 def read(out: str) -> Drawing:
@@ -452,11 +511,13 @@ def draw(name: str, profile: Any, data: bytes, width: int, height: int, *, cance
         path = find(name)
         ran = execute(command(path), data, env=environment(profile, name, width, height), cwd=folder().resolve(),
                       seconds=seconds, cancel=cancel)
+        # CLEANED HERE, whatever it is made of: what a script wrote to standard error stood on the screen as it came, and
+        # one NUL in it ended the dashboard, again at each start.
         if ran.why:
-            return None, ran.why, ran.seconds
+            return None, _clean(ran.why, 300), ran.seconds
         return read(ran.out), "", ran.seconds
     except PanelError as exc:
-        return None, str(exc), 0.0
+        return None, _clean(exc, 300), 0.0
 
 
 # --- on the dashboard -------------------------------------------------------------------------------
@@ -466,7 +527,7 @@ class Shown:
     size: tuple[int, int]
     drawing: Drawing | None = None
     why: str = ""                       # why the last run gave nothing; the drawing is then an older one
-    at: float = 0.0                     # when that was, on the clock on the wall
+    good_at: float = 0.0                # when `drawing` was made, on the clock on the wall; NOT when the last run was
     due: float = 0.0
     failures: int = 0
     times: int = field(default=0)
@@ -499,7 +560,7 @@ class Runner:
             moved, self._wanted = chosen != self._wanted, chosen
             if self._cancel.is_set() or not chosen:
                 return
-            if self._thread is None:
+            if self._thread is None or not self._thread.is_alive():
                 self._thread = threading.Thread(target=self._go, daemon=True, name="collab-panels")
                 self._thread.start()
         if moved:
@@ -525,19 +586,24 @@ class Runner:
         with self._lock:
             kept = self._panels.get(name)
             if kept is None:
-                return [[(f"not run: at most {MAX_PLACED} panels of your own at once", "warn")]] if name not in self._wanted else []
+                return [_cut([(f"not run: at most {MAX_PLACED} panels of your own at once", "warn")], width)] if name not in self._wanted else []
             drawing, why = kept.drawing, kept.why
         if drawing is None:
             return [_cut([(why or "running for the first time …", "warn" if why else "dim")], width)]
-        return drawing.lines(width, height) or [[("nothing to show", "dim")]]
+        try:
+            return drawing.lines(width, height) or [_cut([("nothing to show", "dim")], width)]
+        except Exception as exc:                              # noqa: BLE001 – ON THE SCREEN'S OWN THREAD, where nothing else would take it
+            return [_cut([(f"its output cannot be drawn ({type(exc).__name__})", "warn")], width)]
 
     def heading(self, name: str) -> str:
+        """Its name, that what stands there is old and why, and only then the script's own title: a heading is cut at the
+        panel's width, and behind a long title a failure was not seen at all."""
         with self._lock:
             kept = self._panels.get(name)
-            called = kept.drawing.title if kept is not None and kept.drawing is not None else ""
-            failed = kept is not None and kept.why and kept.drawing is not None
-            said = f" · as of before {time.strftime('%H:%M', time.localtime(kept.at))}: {_clean(kept.why, 120)}" if failed else ""
-        return (called or name[len(PREFIX):].upper()) + said
+            if kept is None or kept.drawing is None:
+                return name
+            old = f"old, from {time.strftime('%H:%M', time.localtime(kept.good_at))} · {_clean(kept.why, 120)}" if kept.why else ""
+            return " · ".join(part for part in (name, old, kept.drawing.title) if part)
 
     # -- on the thread -------------------------------------------------------------------
 
@@ -567,15 +633,17 @@ class Runner:
         except Exception as exc:                              # noqa: BLE001 – the viewer's own reading
             drawing, why, took = None, f"the session's data could not be read ({type(exc).__name__})", 0.0
         else:
-            drawing, why, took = draw(name[len(PREFIX):], self.profile, data, width, height, cancel=self._cancel, seconds=self._seconds)
+            try:
+                drawing, why, took = draw(name[len(PREFIX):], self.profile, data, width, height, cancel=self._cancel, seconds=self._seconds)
+            except Exception as exc:                          # noqa: BLE001 – it ended the one thread of all the panels, and nothing said so
+                drawing, why, took = None, f"it could not be run or read ({type(exc).__name__})", 0.0
         if self._cancel.is_set():
             return
         with self._lock:
             same = kept.drawing == drawing and kept.why == why and bool(kept.times)
             kept.times += 1
-            kept.at = time.time()
             if drawing is not None:
-                kept.drawing, kept.why, kept.failures = drawing, "", 0
+                kept.drawing, kept.why, kept.failures, kept.good_at = drawing, "", 0, time.time()
             else:
                 kept.why, kept.failures = why, kept.failures + 1
             every = kept.drawing.every if kept.drawing is not None else EVERY
@@ -586,5 +654,5 @@ class Runner:
                 self.revision += 1
 
 
-__all__ = ["Drawing", "MAX_INPUT", "Memory", "MAX_PLACED", "PREFIX", "PanelError", "Runner", "draw", "execute", "find", "folder", "is_script",
+__all__ = ["Drawing", "MAX_INPUT", "Memory", "MAX_PLACED", "PREFIX", "PanelError", "Runner", "draw", "end_all", "end_with_this_process", "execute", "find", "folder", "is_script",
            "names", "owned", "read"]

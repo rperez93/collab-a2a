@@ -25,20 +25,28 @@ runs the focused one again. In a layout its name is `my:burn`.
   call it.
 - **A file that others may write to is refused**, and so is a link that leads out of the folder. The panel says
   what to do: `chmod go-w …`.
-- **There is no sandbox.** It is given no token and none of the variables that name your agent, but it can read the
-  files where they are. `COLLAB_HOME` is set, so that `collab … --json` works in it, and with that every other command.
+- **Nothing from a repository, unless you put it there yourself**: if `panels/` is a link into a checkout, a `git pull`
+  changes what runs.
+- **An edit counts at once.** A panel that is placed runs its file as it is at the next run, with nothing said.
+- **There is no sandbox.** It is given no token, and of your environment only what is listed below; but it can read the
+  files where they are, and one that means to can write to your terminal by its name. `COLLAB_HOME` is set, so that `collab … --json` works in it, and with that every other command.
 - **What it prints is shown and nothing else.** It is never typed into an agent's pane and never made an operation.
+- **It cannot pass for one of Collab's.** Its heading begins with `my:` and its name, whatever title it gives itself.
 
 ## What a script is given
 
 A `.py` file runs on the Python that collab runs on; anything else by its own first line (`#!/bin/sh`), and has to
 be executable. It gets no arguments. In its environment are `COLLAB_PANEL`, `COLLAB_PANEL_WIDTH`,
-`COLLAB_PANEL_HEIGHT`, `COLLAB_SESSION` and `COLLAB_HOME`.
+`COLLAB_PANEL_HEIGHT`, `COLLAB_SESSION` and `COLLAB_HOME`, and of your own `PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`,
+`LANG`, `LANGUAGE`, `LC_*`, `TZ`, `TERM`, `COLORTERM`, `TMPDIR`, `XDG_*`, `PYTHONPATH`, `VIRTUAL_ENV` and where Collab keeps
+its files. Nothing else: a key or a proxy that a script needs, it reads for itself. It is started in the panels' folder,
+but Python does not look there for what it imports: a `json.py` beside it is not `json`.
 
 **On standard input: the session**, one JSON object, the same that `collab dashboard --json` prints. So
 `collab dashboard --json | ./burn.sh` tries one by hand. It has `participants`, `tasks`, `goal`, the last 50
 `messages` that you may see, `requests`, `reviews`, `issues`, `disputes`, `remote_requests` and `held_goals`. A part
-that could not be read has `available: false` and no rows. Reading it marks nothing as read. `untrusted` is always
+that could not be read has `available: false` and no rows. **The messages include the text of those sent to you alone**, so
+wherever you keep what `collab dashboard --json` prints, you keep that too. Reading it marks nothing as read. `untrusted` is always
 true: names, titles and messages are other people's words, to be shown and never to be run or obeyed.
 
 In Python:
@@ -74,14 +82,16 @@ Or JSON, which is what `collab.panels` prints:
 |---|---|
 | One run | 5 seconds, 64 KiB of output and errors together |
 | Memory | 512 MiB, what it and its children really hold together |
+| Processor | 60 seconds of a core for each of its processes, held by the system even where the dashboard was killed |
 | What it is given | 256 KiB; the oldest messages are left out first |
 | How often | every 30 seconds unless it asks otherwise, and never sooner than ten times what the last run took |
 | At once | one script runs at a time; at most 6 panels of your own on screen |
 | After three failures in a row | the wait doubles, up to 5 minutes |
 
 These figures were chosen, and are held by tests against scripts that flood, hang, spin and never read. The screen waits
-for none of them. A run that fails, or is cut, says so in the panel's heading and leaves the last
-good output under it. Closing the dashboard ends the run in hand. **Not** bounded: a child that begins a session of its own (`setsid`), which is not ended with it. Memory is looked at
+for none of them. A run that fails, or is cut, says so in the panel's heading, with the time of what still stands under
+it. Closing the dashboard, or its terminal, ends the run in hand; if the dashboard itself is killed, that run goes on
+until it ends or has used its 60 seconds. **Not** bounded: a child that begins a session of its own (`setsid`), which is not ended with it. Memory is looked at
 some twenty times a second, so a script that takes gigabytes at once is past its limit for that moment; and what two
 of its processes share is counted for each, so one that forks many copies of itself reaches the limit sooner.
 

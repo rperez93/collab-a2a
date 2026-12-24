@@ -122,6 +122,11 @@ def _new(name: str, where: Any, ok: Any, fail: Any, dim: Any) -> int:
 def _run(args: Any, data: Callable[[], tuple[Any, bytes]], fail: Any, dim: Any) -> int:
     from .client import script_panels as scripts
     width, height = min(max(args.width, 10), 400), min(max(args.height, 1), 200)
+    try:
+        scripts.command(scripts.find(args.name))            # before the hub is asked for anything
+    except scripts.PanelError as exc:
+        fail(f"{args.name}: {exc}")
+        return 1
     profile, given = data()
     drawing, why, took = scripts.draw(args.name, profile, given, width, height)
     if drawing is None:

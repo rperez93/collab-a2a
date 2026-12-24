@@ -544,11 +544,12 @@ def context(tui, *, now: float | None = None) -> panels.Context:
 
 def _own_panels(tui, placements: Any) -> Any:
     """The runner of the person's own panels, told which are on screen now; None where none ever was."""
-    from .script_panels import MAX_INPUT, PREFIX, Runner
+    from .script_panels import MAX_INPUT, PREFIX, Runner, end_with_this_process
     dash = tui.dash
     shown = {p.panel: (p.width - 2, p.height - 1) for p in placements if p.panel.startswith(PREFIX) and p.width > 2 and p.height > 1}
     if dash.scripts is None and shown:
         from .dashboard_json import of_viewer
+        end_with_this_process()
         dash.scripts = Runner(tui.model.profile, lambda: of_viewer(tui, limit=MAX_INPUT))
     if dash.scripts is not None:
         dash.scripts.show(shown)
