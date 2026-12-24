@@ -6380,6 +6380,10 @@ def cmd_status(args: argparse.Namespace) -> int:
         payload["recorded_state"] = recorded
     if hint := status.get("hint"):
         payload["hint"] = hint
+    from .client import away
+    if seen := away.seen(status, state=payload["state"]):
+        # THE SAME WORDS as the dashboard's: that this listener has no connection, and since when.
+        payload["away"] = {**seen, "says": away.lines(seen, time.time())}
     if profile.is_host:
         from .server.session import HubConfig, port_moved
         if (hub := HubConfig.load(profile.session_id, profile.home)) is not None and (moved := port_moved(hub)):
@@ -6602,6 +6606,8 @@ def cmd_status(args: argparse.Namespace) -> int:
         # Names are peers' words: scrubbed like every value printed from one.
         print(f"  {'review':<16} "
               f"{scrub(review_status.line(review, time.time(), _roster_names(profile)))}")
+    for n, line in enumerate((payload.get("away") or {}).get("says") or ()):
+        print(f"  {'' if n else 'connection':<16} {line if n else c(line, '33')}")
     if route := payload.get("public_route"):
         print(f"  {'public route':<16} {scrub(route.removeprefix('public route: '))}")
     if waiting := payload.get("operations"):

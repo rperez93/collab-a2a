@@ -634,10 +634,10 @@ options:
 
 ```text
 usage: collab goal [-h] [--session SESSION]
-                   {show,set,cancel,verify,progress,complete,release,give,split,retype,received} ...
+                   {show,set,cancel,verify,progress,complete,release,give,revise,split,retype,received} ...
 
 positional arguments:
-  {show,set,cancel,verify,progress,complete,release,give,split,retype,received}
+  {show,set,cancel,verify,progress,complete,release,give,revise,split,retype,received}
     show                the current goal, or the one named
     set                 commit the goal a READY request settled, unchanged
     cancel              cancel a goal; work under way is reconciled, not
@@ -650,6 +650,8 @@ positional arguments:
                         somebody else
     give                give a goal, unchanged, to somebody else – after its
                         holder released it or left
+    revise              change a goal, anybody's, to what a READY request of
+                        yours settled
     split               cut a goal you hold into parts, each a goal with a
                         holder and checks of its own
     retype              a goal held here as uncertain never reached you: type
@@ -678,14 +680,20 @@ options:
 ## goal set
 
 ```text
-usage: collab goal set [-h] --intake ID [--to NAME] [--json]
-                       [--session SESSION]
+usage: collab goal set [-h] --intake ID [--to NAME] [--revision N]
+                       [--over-report] [--drop] [--json] [--session SESSION]
 
 options:
   -h, --help         show this help message and exit
   --intake ID        the ready request (`collab intake list`); its brief is
                      the goal
   --to NAME          whose goal it is; without it, the session's goal
+  --revision N       where somebody else's request changed the goal since: the
+                     revision you have read and replace
+  --over-report      the goal it became was reported done, and you mean to
+                     change it all the same
+  --drop             let go what the goal had settled and the request does not
+                     say, as in `revise`
   --json             print the answer as JSON
   --session SESSION  act on this session id instead of the current one
 ```
@@ -744,8 +752,8 @@ options:
 ## goal complete
 
 ```text
-usage: collab goal complete [-h] [--pr NUMBER] [--commit SHA] [--json]
-                            [--session SESSION]
+usage: collab goal complete [-h] [--pr NUMBER] [--commit SHA] [--revision N]
+                            [--json] [--session SESSION]
                             ID
 
 positional arguments:
@@ -756,6 +764,8 @@ options:
   --pr NUMBER        a pull request: its number (a URL is reduced to it);
                      repeatable
   --commit SHA       a commit's sha; repeatable
+  --revision N       the revision the work is for, where the goal's words
+                     changed while you worked
   --json             print the answer as JSON
   --session SESSION  act on this session id instead of the current one
 ```
@@ -782,8 +792,8 @@ options:
 ## goal give
 
 ```text
-usage: collab goal give [-h] --to NAME [--reason TEXT] [--json]
-                        [--session SESSION]
+usage: collab goal give [-h] --to NAME [--reason TEXT] [--over-report]
+                        [--json] [--session SESSION]
                         ID
 
 positional arguments:
@@ -793,6 +803,37 @@ options:
   -h, --help         show this help message and exit
   --to NAME          who holds it from now on
   --reason TEXT
+  --over-report      it was reported done, and is to be begun anew all the
+                     same
+  --json             print the answer as JSON
+  --session SESSION  act on this session id instead of the current one
+```
+
+## goal revise
+
+```text
+usage: collab goal revise [-h] --intake ID --revision N [--drop]
+                          [--over-report] [--reason TEXT] [--pr NUMBER]
+                          [--commit SHA] [--json] [--session SESSION]
+                          ID
+
+positional arguments:
+  ID
+
+options:
+  -h, --help         show this help message and exit
+  --intake ID        the ready request you handled (`collab intake new`,
+                     `claim`, `ready`); its brief is the goal from now on
+  --revision N       the revision you read (`collab goal show` says it);
+                     changed since, yours is kept aside
+  --drop             let go what the goal had settled and the request does not
+                     say: what it waits for, scope, budget
+  --over-report      the goal was reported done, and you mean to change it all
+                     the same: the report no longer counts
+  --reason TEXT
+  --pr NUMBER        new evidence, which words that the goal had before need;
+                     repeatable
+  --commit SHA       the same, a commit's sha; repeatable
   --json             print the answer as JSON
   --session SESSION  act on this session id instead of the current one
 ```
