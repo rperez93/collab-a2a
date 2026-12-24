@@ -1,10 +1,13 @@
 """What may wake the agent of a team slot that names it: `wake_on`.
 
 IT ONLY NARROWS, and only where somebody wrote the list. A slot without one, a participant whose slot cannot be told, a
-list that cannot be read: as before. Nothing is dropped. What does not wake is kept where it always was – a message in the
+list that cannot be read: as before. What does not wake is kept where it always was – a message in the
 queue, a goal in its store, a line in its file – and goes along once something has woken the agent: when a delivery that
 BEGAN after it came has arrived (`wake.Waker.came_through`). Not «ended»: some deliveries last the whole turn, and all that
 a room said meanwhile would have woken the agent again as it ended.
+
+ONE THING IS DROPPED: a question about its work goes after a day, as it always did (`followup_notices.WAITS`), and one held
+back here may never have been seen. The person is told of it (`left_waiting`).
 
 BY FORM ALONE, asked of no model:
 
@@ -159,20 +162,23 @@ def _directory(session_id: str, participant: str) -> Path | None:
 
 def left_waiting(profile: Any, now: float | None = None) -> list[dict[str, Any]]:
     """For NEEDS YOU: the goals that have waited for TOLD_AFTER in ANY slot of this machine, `{"goal_id", "revision",
-    "name"}`. Not only in this participant's own: the dashboard a person has open is seldom that of the agent that sleeps.
+    "name"}`, and the questions that were dropped after a day of it, `{"question", "name"}`. Not only in this participant's own: the dashboard a person has open is seldom that of the agent that sleeps.
     One whose agent has gone is left out, since nothing will wake that. Blocking."""
     now = time.time() if now is None else now
     try:
         lists = _lists()
-        if all("goal" in kinds for kinds in lists.values()):
-            return []                       # no list, or none without goals: no other file is opened
+        if all({"goal", "blocker"} <= kinds for kinds in lists.values()):
+            return []                       # no list, or none that holds back either: no other file is opened
+        from .followup_notices import lost
         from .station import SlotBook
         session_id, out = str(profile.session_id), []
         for slot, row in _slots(session_id).items():
-            if "goal" in lists.get(slot, ("goal",)) or not row.get("participant_id") or not SlotBook.alive(row):
+            if slot not in lists or not row.get("participant_id") or not SlotBook.alive(row):
                 continue
             where = _directory(session_id, row["participant_id"])
-            out += [{"goal_id": goal["goal_id"], "revision": goal["revision"], "name": str(row.get("name") or slot)}
+            called = str(row.get("name") or slot)
+            out += [{"question": about, "name": called} for about in (lost(where, now) if where else [])]
+            out += [{"goal_id": goal["goal_id"], "revision": goal["revision"], "name": called}
                     for goal in (held_goals(where, session_id) if where else []) if now - goal["at"] >= TOLD_AFTER]
         return out
     except Exception:                                         # noqa: BLE001 – the same

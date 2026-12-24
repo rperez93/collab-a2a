@@ -1,4 +1,4 @@
-"""`wake_on` narrows what wakes the agent of a team slot, and loses nothing.
+"""`wake_on` narrows what wakes the agent of a team slot, and drops nothing unsaid.
 
 It was accepted and kept, and nothing read it. The faults this file prevents are the quiet ones of a thing that holds back:
 a line dropped instead of kept, a list that nobody wrote, an alarm that waits because it was not on the list, and a room's
@@ -256,6 +256,29 @@ def test_a_slot_that_lists_direct_messages_alone_is_told_that_its_goal_was_cance
     assert rule is not None and rule.holds("blocker")
     key, line = N.next_line(me.profile, me.box, lambda row, since: rule.holds(wake_on.line(row)))
     assert key.startswith(N.CANCELLED) and "STOP WORK ON IT now" in line
+
+
+def test_a_question_that_was_held_back_for_a_day_is_dropped_and_said_and_another_is_only_dropped(me, monkeypatch):  # noqa: F811
+    """It went unsaid: the page promised that nothing is lost, and nobody had seen it."""
+    from collab import routes
+    from collab.client.exclusive import stamp_for
+    os.chmod(me.profile.home, 0o700)
+    monkeypatch.setattr(routes, "private_records", lambda session: [type("R", (), {"participant_id": "p_ann", "home": me.profile.home})()])
+    slot("s_r", "p_ann", ["goal"], stamp=stamp_for(os.getpid()).encode())
+    me.ask()
+    N.note(me.profile, me.box)
+    assert N.next_line(me.profile, me.box, _holds("goal")) is None and wake_on.left_waiting(me.profile) == []
+    me.ask(evidence=8)                                      # one that waited for another reason: the agent was away
+    N.note(me.profile, me.box)
+    real = time.time
+    monkeypatch.setattr(N.time, "time", lambda: real() + N.WAITS + 60)
+    N.note(me.profile, me.box)
+    assert N.next_line(me.profile, me.box) is None, "dropped, both"
+    [row] = wake_on.left_waiting(me.profile, real() + N.WAITS + 61)
+    assert row == {"question": "g_1", "name": "ann"}
+    [said] = needs_you.held(type("C", (), {"held_goals": {"unwoken": [row]}})())
+    assert "a question to ann about g_1" in said and "was dropped" in said
+    assert wake_on.left_waiting(me.profile, real() + 2 * N.WAITS + 120) == [], "and not for ever"
 
 
 @pytest.mark.parametrize("kind, of", [(N.SENT_BACK, "review"), (N.CANCELLED, ""), (N.MOVED, ""), (N.SPLIT, ""), (N.HOLD, "blocker"),

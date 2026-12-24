@@ -40,7 +40,7 @@ that does not report one draws nothing for it, never «none»:
   EVERYBODY: nothing refuses it, so somebody has to look.
 
 * A GOAL THAT WAKES NOBODY (`wake_on.left_waiting`): given to an agent of this machine whose slot's `wake_on` leaves goals
-  out, and nothing else has woken it for fifteen minutes. On every dashboard of this machine.
+  out, and nothing else has woken it for fifteen minutes; or a question about its work that was dropped after a day of that. On every dashboard of this machine.
 
 * STALLS A REVIEW LEAVES TO A PERSON (`status.json` → `review.needs_person`):
   whoever was asked did not answer, or could not be, and nobody may take the
@@ -192,6 +192,9 @@ def held(ctx: Context) -> list[str]:
     out = []
     out += [said for row in (found.get("in_the_way") or [])[:2] if (said := said_in_the_way(row))]
     for row in (found.get("unwoken") or [])[:4]:
+        if isinstance(row, dict) and isinstance(row.get("question"), str):
+            about, name = (" ".join(scrub(str(x or "")).split())[:40] for x in (row["question"], row.get("name")))
+            out.append(f"a question to {name} about {about} waited a day behind that slot's wake_on and was dropped · write to {name}")
         if isinstance(row, dict) and isinstance(row.get("goal_id"), str):
             goal, name = (" ".join(scrub(str(x or "")).split())[:40] for x in (row["goal_id"], row.get("name")))
             out.append(f"goal {goal} has waited 15 minutes for something else to wake {name}: that slot's wake_on has no «goal» · write to {name}")
