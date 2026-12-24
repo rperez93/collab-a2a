@@ -374,6 +374,14 @@ def test_a_strangers_word_sends_no_goal_of_the_holders_own_behind_strangers(clie
     assert _held(client, busy, own) == []
 
 
+def test_a_strangers_word_lets_no_second_goal_of_the_holders_own_past_the_number(client, busy):
+    """ONE of them may be past it. Counted by who changed it last, the one that was there was a stranger's, and the next went by too."""
+    first = _to(client, busy, "dave", "dave", _n("mine"))
+    _ok(_revise(client, busy, "eve", first, _n("mine, reworded"), _own(client, busy, "eve", _n("mine, reworded"))))
+    second = _to(client, busy, "dave", "dave", _n("mine too"))
+    assert (_held(client, busy, first), _held(client, busy, second)) == ([], ["holder_busy"])
+
+
 def test_a_word_of_the_holders_puts_no_strangers_goal_ahead(client, busy):
     theirs = _to(client, busy, "hal", "dave", _n("theirs"))
     assert set(_held(client, busy, theirs)) == {"holder_busy"}
