@@ -58,6 +58,16 @@ with open(sys.argv[1], "a", buffering=1) as log:
         if got == b"!tool":
             subprocess.Popen(["sleep", "5"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
             continue
+        if got == b"!edit</dev/tty":                        # as a wrapper of $EDITOR's does
+            with open("/dev/tty", "rb") as keys, open("/dev/tty", "wb") as screen:
+                subprocess.call([sys.executable, os.path.join(os.path.dirname(sys.argv[0]), "less-known"), sys.argv[1] + ".edited"], stdin=keys, stdout=screen)
+            continue
+        if got == b"!|less":
+            subprocess.run(["less"], input=b"line\n" * 500)
+            continue
+        if got == b"!stderr":                               # a server with pipes, whose errors go to the terminal
+            subprocess.Popen(["sleep", "5"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE)
+            continue
         if got in (b"!theirs", b"!password"):
             # As another user's process looks from here: its files cannot be read. The kernel does that to one that says so.
             theirs = "import ctypes, sys; ctypes.CDLL(None).prctl(4, 0); print('up', file=open(sys.argv[1], 'a'), flush=True); sys.stdin.readline()"
@@ -289,6 +299,16 @@ def test_another_agent_in_that_pane_is_not_taken_for_this_one(room):
 
 
 @needs_tmux
+@pytest.mark.skipif(not Path("/proc/self/environ").exists(), reason="needs /proc")
+def test_an_agent_that_says_it_is_somebody_elses_is_not_this_one_for_working_in_its_folder(room):
+    """Two agents of one repository: bob's was started in the shell that ann's had, and ann's words went to it."""
+    room.tmux("send-keys", "-t", room.pane, "export COLLAB_HOME=/nowhere/bob", "Enter")
+    room.start(record=False)
+    said = T.type_words(PROFILE, "p_c", "hello")
+    assert not said.ok and "nothing says that it is codex-1" in said.detail and said.anyway == "" and room.read() == b""
+
+
+@needs_tmux
 def test_the_number_of_a_pane_on_a_new_server_is_another_pane(room):
     """Each counts from %0, at the same socket. An agent runs there too: another project's."""
     room.start()
@@ -343,6 +363,45 @@ def test_an_editor_opened_from_the_agents_prompt_is_not_typed_into_unless_its_pe
     room.tmux("send-keys", "-t", room.pane, "C-d")
     room.until(lambda: room.front().other is None)
     assert T.type_words(PROFILE, "p_c", "hello").ok, "and with the editor closed it is the agent's again"
+
+
+@needs_tmux
+@pytest.mark.skipif(not Path("/proc/self/fd").is_dir(), reason="needs /proc")
+@pytest.mark.parametrize("word", ["!edit</dev/tty", pytest.param("!|less", marks=pytest.mark.skipif(not shutil.which("less"), reason="needs less"))])
+def test_a_program_that_opened_the_terminal_by_its_other_name_or_ends_a_pipe_is_not_typed_into(room, word):
+    """Neither has the terminal's own name as its input, so neither was seen, and the words were commands to it while the line
+    said «as on record»."""
+    room.start()
+    room.tmux("send-keys", "-t", room.pane, "-l", word)
+    room.until(lambda: "up" in room.edited.read_text() or _rows(room, "less") and not _rows(room, "less-known"))
+    said = T.type_words(PROFILE, "p_c", "dd")
+    assert not said.ok and "has the keys in codex-1's pane" in said.detail and said.anyway
+    assert room.read(room.edited) == b""
+
+
+@needs_tmux
+def test_a_server_whose_errors_go_to_the_terminal_does_not_have_the_keys(room):
+    """THE LIMIT THE OTHER WAY: an MCP server may inherit the agent's errors, and is there for as long as it lives."""
+    room.start()
+    room.tmux("send-keys", "-t", room.pane, "-l", "!stderr")
+    room.until(lambda: _rows(room, "sleep 5"))
+    assert room.front().other is None and T.type_words(PROFILE, "p_c", "hello").ok
+
+
+@pytest.mark.parametrize("name, no_keys", [("codex", True), ("goose", False)])
+def test_an_agent_that_reads_lines_is_not_refused_for_being_busy(monkeypatch, name, no_keys):
+    """goose's prompt is a line editor's: between two of them its terminal takes whole lines, as a program's does that reads no
+    keys at all. The owner declined twice that an agent is refused because it works."""
+    front = pane_front.Front((pane_front.Program(7, name),), line_mode=True)
+    monkeypatch.setattr(pane_front, "look", lambda tty: front)
+    target = T.Pane("p_c", "it", "/s", "%1", 7, launched=True)
+    assert pane_front.reads_no_keys(front) is no_keys
+    if no_keys:
+        with pytest.raises(T.NotTyped):
+            T._look(target, 7, "/dev/pts/0")
+    else:
+        assert T._look(target, 7, "/dev/pts/0") == "goose, as on record"
+    assert pane_front.reads_no_keys(pane_front.Front((), pane_front.Program(9, "my-agent"), line_mode=True)) is False, "one not known here"
 
 
 @needs_tmux
