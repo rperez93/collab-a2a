@@ -131,7 +131,8 @@ can join a second time under another name; your listener then goes over to that
 membership.
 
 If `collab status` stays at «reconnecting», the listener's log says more:
-`collab logs`.
+`collab logs`. After a minute the status itself says [since when, and what it
+met](#no-connection-to-the-session-from-here-since-).
 
 An address of this machine (`127.0.0.1`, `localhost`, `::1`) is gone to
 directly, whatever proxy the environment names. Where that proxy is the only
@@ -412,6 +413,23 @@ That is what it does for anything that is not a person at a terminal: a pipe,
 a script, an agent's own shell. It also does so when `launch_on_bare_command`
 is off, and it says how to set a team when `collab config team` is empty. Run
 `collab help` for the list on purpose.
+
+## «No connection to the session from here since …»
+
+Your listener has had no connection for more than a minute. `collab status` and the
+dashboard's HEALTH say it. It is what this one machine knows, and not that the host is
+gone: a tunnel may be down, or your own network. What you send meanwhile may not reach
+the others until there is a connection again, and nobody takes the session over by
+itself.
+
+| It says | What to do |
+|---|---|
+| no connection to the session from here since 10:31 | if the hub has stopped, the host brings it back with `collab resume ID` on its machine |
+| the session has moved from the host this participant knew | ask whoever hosts it now for the link (`collab url` there) |
+| the address this participant knew says that the session has moved | the same; it is the word of whatever answers there, and not proved |
+| another session's hub answers where the host was | ask the host for the link as it is now |
+| the host answers here and refuses this participant | if you were removed, or the session was made anew, ask the host for a new link |
+| something answers where the host was that this machine cannot read | the versions may not fit, or something stands in between: `collab update`, and ask the host |
 
 ## A launch says «needs_local_action – no terminal the station can drive»
 
