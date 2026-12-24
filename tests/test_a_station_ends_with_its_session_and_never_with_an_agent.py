@@ -4,12 +4,13 @@ It was in no command's reach: begun by `allow`, it ran on after the session's hu
 stopped, and nothing named it. It ends with them now, unless an agent it started still runs. That agent is a person's
 to close, so the station stays with it, the line says which one it is, and what is said to end it is run here.
 
-The first two are real throughout but for the agents' own programs: hub, listeners, station and a private tmux.
+The first three are real throughout but for the agents' own programs: hub, listeners, station and a private tmux.
 """
 from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -42,26 +43,49 @@ def machine(tmp_path_factory):
 
 
 def _hosted(world):
-    """A session hosted by a person, with no agent; its id."""
+    """A session hosted by a person, with no agent; its id and how to join it."""
     done = world.shell("host", "--name", "ann")
     assert done.returncode == 0, done.stdout
-    return next(p.name for p in (world.person() / "sessions").glob("s_*"))
+    link = re.search(r"collab join (http\S+)", done.stdout)
+    assert link, done.stdout
+    return next(p.name for p in (world.person() / "sessions").glob("s_*")), link[1].strip("'\"")
 
 
-@in_tmux
-def test_a_station_begun_for_others_and_with_no_agent_is_gone_after_kill(machine):
-    """Begun as `allow` begins it, by a command typed in the terminal."""
-    sid = _hosted(machine)
+def _opened(machine, sid):
+    """Its station, begun as `allow` begins it: by a command typed in the terminal."""
     begin = machine.root / "begin.py"
     begin.write_text("import sys\nfrom collab.remote_launch_cli import _station\nprint(repr(_station(sys.argv[1])))\n")
     said = machine.root / "begun"
     machine.type(machine._cmd, f"{sys.executable} {begin} {sid} > {said} 2>&1")
     machine.wait(lambda: said.exists() and said.read_text().strip(), "the station begun", 30)
     assert said.read_text().strip() == "''" and len(machine.running("station_main")) == 1
+
+
+@in_tmux
+def test_a_station_begun_for_others_and_with_no_agent_is_gone_after_kill(machine):
+    sid, _ = _hosted(machine)
+    _opened(machine, sid)
     done = machine.shell("kill", home=machine.person())
     assert done.returncode == 0 and "the station that started agents here is ended too" in done.stdout, done.stdout
     machine.wait(lambda: not machine.running("station_main") and not machine.running("hub_main"), "both gone", 20)
     assert "a station still runs" not in machine.shell("sessions", home=machine.person()).stdout
+
+
+@in_tmux
+def test_a_guests_kill_says_for_whom_the_station_goes_on_and_the_hosts_ends_it(machine):
+    """The rule itself is asked below, without a hub; here, that a guest's `kill` asks it at all."""
+    sid, link = _hosted(machine)
+    ann, bob = machine.person(), machine.root / "bob" / ".collab"
+    _opened(machine, sid)
+    joined = machine.shell("join", link, "--name", "bob", home=bob)
+    assert joined.returncode == 0, joined.stdout
+    left = machine.shell("kill", home=bob)
+    assert left.returncode == 0 and "you are a guest here" in left.stdout, left.stdout
+    assert 'the station that starts agents here goes on for "ann"' in left.stdout, left.stdout
+    assert len(machine.running("station_main")) == 1
+    done = machine.shell("kill", home=ann)
+    assert done.returncode == 0 and "is ended too" in done.stdout, done.stdout
+    machine.wait(lambda: not machine.running("station_main"), "the station gone", 20)
 
 
 @in_tmux

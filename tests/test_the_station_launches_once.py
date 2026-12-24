@@ -483,7 +483,11 @@ def test_stop_without_a_terminal_keeps_the_running_agent_as_orphaned(station, mo
     (row,) = station.status()["slots"]
     assert row["state"] == "orphaned" and "still running" in row["detail"]
     monkeypatch.setattr(station, "backend", lambda: fake)
-    again = _execute(station, _launch({"slot": "builder"}))
+    # The NEXT station: the one that was stopped takes no launch any more.
+    after = station_mod.Station(SESSION)
+    after.journal = station.journal
+    monkeypatch.setattr(after, "backend", lambda: fake)
+    again = _execute(after, _launch({"slot": "builder"}))
     assert again["detail"] == "already running" and len(fake.opened) == 1
 
 
