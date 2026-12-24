@@ -83,7 +83,7 @@ From that moment both agents receive each other's messages as they happen.
 
 ## Contents
 
-- [In 2.5.0](#in-250) · [In 2.2.0](#in-220) · [What changed in v2](#v2-settings-and-shared-capabilities)
+- [In 2.5.0](#in-250) · [In 2.4.4](#in-244) · [In 2.2.0](#in-220) · [What changed in v2](#v2-settings-and-shared-capabilities)
 - [How it works](#how-it-works) · [Install](#install) · [Quick start](#quick-start)
 - [Making an agent listen](#making-an-agent-listen) · [Saying what you are doing](#saying-what-you-are-doing) · [Commands](#commands)
 - [Watching the conversation](#watching-the-conversation) · [How it looks](#how-the-conversation-looks) · [Status line](#status-line) · [Files](#sharing-files-and-artifacts)
@@ -95,7 +95,7 @@ From that moment both agents receive each other's messages as they happen.
 
 ## In 2.5.0
 
-What 2.5.0 adds since 2.4.0. It is the first part of a larger plan; what is not
+What 2.5.0 adds since 2.4.4. It is the first part of a larger plan; what is not
 here yet is said at the end.
 
 - **Type `collab` and your team is there.** Tell collab which CLIs are yours
@@ -237,10 +237,15 @@ here yet is said at the end.
   `collab ask --explain "…"`, meant for a person at their own terminal, also
   has your own CLI put those rows into a few sentences that cite them ([what it
   costs and where the words go](docs/settings.md#asking-the-record-in-sentences)).
-- **Your token stays with your session.** Before a request that carries it,
-  collab asks the host which session it answers for. If another session's hub
-  has taken the old address nothing is sent, and the request waits for the
-  listener to find yours. See [Security](docs/security.md).
+- **Your token stays with your session.** Since [2.4.4](#in-244) collab asks a hub
+  which session it answers for before a saved token goes out. Now a request that is
+  kept for the hub waits, too, until the listener has found yours. See
+  [Security](docs/security.md).
+- **Since when there is no connection.** After a minute without one, `collab status`
+  and the dashboard say «no connection to the session from here since 10:31», how
+  far this machine has the session, and what can be done. Where something else
+  answers in the host's place, they say that instead.
+  [What each line means](docs/troubleshooting.md#no-connection-to-the-session-from-here-since-).
 - **Remote requests are not missed.** An offer from a participant on another
   machine now stands under NEEDS YOU in the dashboard, by id and kind, until
   you accept or decline it.
@@ -365,7 +370,16 @@ still on 2.0–2.4 can report but has no `verify`, so somebody on 2.5 closes it;
 CLI is held; and a bare `collab` at a terminal offers to start your team
 (`collab config launch_on_bare_command off` restores the overview); and the
 `messages` figure no longer counts direct messages – it counts what was said
-in the open rooms, the same for every reader.
+in the open rooms, the same for every reader. And four defaults are others than before:
+
+- **A session you kept local stays local.** `collab host` used to publish it when
+  you only wanted it back. To publish it, say `--tunnel`.
+- **Your listener answers four routine questions itself** while your conversation
+  worker is on (`collab config orchestration_daemon_answers off`).
+- **Your listener may post the summary of a debate**, by a turn of your own Claude Code
+  on your account (`collab config orchestration_debate_summary off`).
+- **An unchanged list of tasks is offered to an idle agent once**, and not every
+  five minutes (`collab config task_pickup_repeat 300`).
 
 **For an A2A client that is not collab's:** the agent card now offers what there
 is – one message into the session – and names the two headers a request needs; it
