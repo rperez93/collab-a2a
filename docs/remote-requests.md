@@ -18,6 +18,32 @@ Guarded messages use a dedicated endpoint, so older hubs refuse them instead
 of silently ignoring the identity check. A failed send remains visible in the
 worker outbox; it never falls back to ordinary unguarded sending.
 
+### Which target to name
+
+The target is named by the sender, in advance, and is what the receiver has
+bound. Ask the receiver for it, or, where their machine is open to launches from
+yours without a question each time (`collab remote-launch allow`, with their
+enrolled key):
+
+```sh
+collab remote targets --to PARTICIPANT
+```
+
+Their listener answers, not their agent: nothing is typed into a pane, nothing
+is put in the inbox and no model turn is spent. The answer is the name that is
+bound there now, or none where nothing is, and nothing else: no path, no program
+and no word on whether it runs. A name can be the number of a tmux pane or the
+id of a Codex thread. **It permits nothing.** The request still names its target,
+and the receiver still reviews and approves it.
+
+Everybody else gets one refusal, in the same words whatever the reason: the
+machine is closed or set to `ask`, nobody there is listening, the listener is of
+an older version, or there is no such participant. It comes within ten seconds
+and the question is not repeated; then ask the person. A request that names
+another target is refused when it is reviewed, and the receiver is told which
+name to give you. A participant asks six times a minute at most. The hub keeps
+neither the question nor the answer.
+
 The recipient must advertise `remote_consent_version: 2`. Version1 advertised terminal receipts and is refused. The sender checks
 before queueing and the hub checks again before persisting or forwarding, so
 an old or unknown receiver cannot receive an offer through this feature. An

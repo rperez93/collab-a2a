@@ -174,6 +174,9 @@ execution. The receiver reviews with `collab remote pending` and
 declines locally. An agent cannot approve an offer through a flag, a supplied
 hash or stdin. Only a proof verified by the hub for the enrolled key issues a
 single-use receipt; there is no terminal-code fallback.
+`collab remote targets --to NAME` tells which target to name, where that machine
+is open to launches in mode `allow`; its listener answers, without a turn of its
+agent. If it tells no names, ask the person; do not ask again or guess.
 A goal offered at connection is also pending, never acceptance by joining.
 Uncertain or dispatching deliveries are not automatically repeated.
 The outcome comes back on its own, as hub events in your own feed, with the
