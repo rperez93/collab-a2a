@@ -241,6 +241,7 @@ def classify(kind: str, payload: dict[str, Any], sender_id: str,
             detail["reason"] = _short(op_body["reason"])
         if outcome.get("proposal_id"):
             detail["proposal"] = outcome["proposal_id"]
+        detail.update({k: outcome[k] for k in ("was", "checks_changed", "by_holder") if outcome.get(k)})
     elif op_kind == "goal.progress":
         detail["stage"] = op_body.get("stage", "")
         if op_body.get("note"):
@@ -252,6 +253,11 @@ def classify(kind: str, payload: dict[str, Any], sender_id: str,
         if op_body.get("reason"):
             detail["reason"] = _short(op_body["reason"])
     elif op_kind == "goal.verify":
+        if isinstance(outcome.get("checks_by"), dict):
+            # Whose checks it was verified by, where somebody had changed them: its holder may have.
+            by = outcome["checks_by"]
+            detail["checks_by"] = {"by": str(by.get("by") or ""), "revision": int(by.get("revision") or 0),
+                                   "side": [str(s)[:16] for s in by.get("side") or []][:3]}
         if op_body.get("note"):
             detail["note"] = _short(op_body["note"])
     elif op_kind == "goal.complete":

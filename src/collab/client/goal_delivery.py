@@ -1362,7 +1362,11 @@ def resolve_brief(profile: Any, row: dict[str, Any]) -> dict[str, Any] | None:
     if part is None and isinstance(of, dict) and isinstance(of.get("goal"), str):
         # NOT THE CUTTER'S WORDS where a request of its own changed it since (`goal_parts.shown`).
         part = {"of": of["goal"], "did": "settled" if of.get("settled") is True else "given"}
+    # IT HAD REPORTED THIS GOAL DONE, and has it again: whose change took that back.
+    gone = record.get("superseded") if isinstance(record.get("superseded"), dict) else {}
+    back = gone.get("changed_by") if gone.get("by") == getattr(profile, "participant_id", None) and isinstance(gone.get("changed_by"), str) else ""
     marks = {**({"reassigned": True} if brief.get("reassigned") else {}),
+             **({"taken_back": back} if back else {}),
              **({"subagents": True} if record.get("subagents") is True else {}),
              **({"wrote": wrote} if wrote else {}),
              **({"part": part} if part else {})}
@@ -1475,6 +1479,10 @@ def brief_line(row: dict[str, Any], issuer_name: str, voice: str = "", asked: st
     # goal, changed. Given on as it was, it is no change.
     changed = ("It replaces any earlier revision of this goal you were given. "
                if int(row["revision"]) > 1 and (not brief.get("reassigned") or part.get("did") == "changed") else "")
+    if isinstance(brief.get("taken_back"), str) and brief["taken_back"]:
+        by = (names or {}).get(brief["taken_back"])
+        changed += (f"You had reported it done; {named(by) if by else 'somebody'} changed it since, so that report is kept and no longer "
+                    "counts: see what is different, and report again. ")
     changed += part_of(brief)
     changed += may_delegate(brief)
     if part.get("of") and part.get("did") != "settled":

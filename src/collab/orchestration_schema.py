@@ -529,7 +529,8 @@ KINDS: dict[str, Spec] = {
     # several made at the same moment (`already_chosen`) and nothing a peer
     # wrote can stand in the record of why. Without it a revision that changes
     # only the holder is a person's hand-over, as before.
-    "goal.revise": Spec(_body({**GOAL_FIELDS, "reason": text(500),
+    # `over_report`: its author knows that the goal was reported done, and takes that report back.
+    "goal.revise": Spec(_body({**GOAL_FIELDS, "reason": text(500), "over_report": flag,
                                "evidence": many(EVIDENCE, 16),
                                "chosen": record({"generation": integer(1, 1_000_000),
                                                  "why": choice("released", "holder_removed"),

@@ -1174,7 +1174,10 @@ class Store:
                                             # Whose words a goal had until somebody changed them (4.3): ids.
                                             "changed_for",
                                             # And what a new request left out that the goal had: closed words.
-                                            "dropped")
+                                            "dropped",
+                                            # That it was reported when it was changed; that its checks changed, and by its
+                                            # holder's side; and whose the checks are that somebody verified by.
+                                            "was", "checks_changed", "by_holder", "checks_by")
                     if k in outcome}}
                 db.execute("UPDATE events SET payload=? WHERE seq=?",
                            (json.dumps(env.to_dict()), seq))
