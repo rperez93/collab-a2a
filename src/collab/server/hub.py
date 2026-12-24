@@ -49,6 +49,11 @@ _CLOSED_TASK_STATES = ("TASK_STATE_COMPLETED", "TASK_STATE_CANCELED", "TASK_STAT
 FEED_GRACE_SECONDS = 30.0
 
 
+class Question(dict):
+    """Something put to one member's listener (`Hub.ask`), in the queue of its feed beside the events. NO EVENT: it has no
+    number, and is in no history."""
+
+
 class Hub:
     def __init__(self, store: Store, *, session_id: str, host_name: str,
                  title: str = "") -> None:
@@ -227,6 +232,20 @@ class Hub:
             await asyncio.to_thread(self.store._append_keyed, env, check=change)
             await self._deliver(env)
         return env
+
+    async def ask(self, participant: str, question: dict[str, Any]) -> bool:
+        """Put a question to the open feeds of one member, and keep nothing of it. False where none is open. A FEED THAT IS
+        FULL IS PASSED OVER and not closed, as it is for an event: nothing is lost by it that has to be sent again."""
+        put = False
+        async with self._lock:
+            for sub in self._subs.get(participant, []):
+                if not sub.close_reason:
+                    try:
+                        sub.queue.put_nowait(Question(question))
+                        put = True
+                    except asyncio.QueueFull:
+                        continue
+        return put
 
     async def _deliver(self, env: Envelope) -> None:
         async with self._lock:

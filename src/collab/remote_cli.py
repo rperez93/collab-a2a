@@ -52,6 +52,23 @@ def run(args, profile):
                           'recipient_id': person['id'], 'outbox_id': queued,
                           'state': 'offered; human acceptance required'}, ensure_ascii=True))
         return 0
+    if action == 'targets':
+        from .cli import _client
+        from .client import remote_targets
+        if not args.to:
+            raise ValueError('targets requires --to')
+        with _client(profile) as client:
+            people = client.snapshot().get('participants', [])
+        matches = [p for p in people if p.get('name') == args.to or p.get('id') == args.to]
+        if len(matches) != 1 or not matches[0].get('id'):
+            raise ValueError('recipient must identify one authenticated participant')
+        person = matches[0]
+        found = remote_targets.ask(profile, person['id'], str(person['name'])[:64])
+        print(json.dumps({'to': person['name'], 'recipient_id': person['id'], 'targets': found,
+                          'next': ('`collab remote offer --to NAME --target TARGET --text ...`; they still review and approve it' if found
+                                   else 'nothing is bound there for remote requests: they bind it with `collab remote bind`')},
+                         ensure_ascii=True))
+        return 0
     if action in ('sent', 'result'):
         from .client.inbox import Inbox as Events
         from .remote_requests import outcomes
