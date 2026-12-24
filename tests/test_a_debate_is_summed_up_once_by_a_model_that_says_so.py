@@ -25,6 +25,7 @@ from collab.client.inbox import Inbox
 from collab.client.paid_turn import Settings
 from collab.client.review_wiring import ReviewWiring
 from collab.protocol import KIND_CHAT, Envelope
+from test_every_model_turn_has_an_outcome_record import traced  # noqa: F401 – a fixture
 from test_a_reasoning_turn_is_paid_for_once import world  # noqa: F401 – a fixture
 
 THREAD = "where refunds live"
@@ -111,6 +112,14 @@ def test_it_is_posted_in_the_thread_once_and_says_that_a_model_wrote_it(table):
     again = table.summing(words(cites=cited(table)))
     assert again.tick().did == "idle" and table.reasoner.turns == [] and len(table.summaries()) == 1
     assert [(r["reason"], r["state"], r["used_input"]) for r in table.world.ledger()] == [("debate.stall", "settled", 5000)]
+
+
+def test_a_summary_leaves_one_record(table, traced):  # noqa: F811
+    summing = table.summing(words(cites=cited(table)))
+    table.put(summing)
+    for _ in range(4):
+        summing.tick()
+    assert [(r["outcome"], r["tokens_in"], r["tokens_out"]) for r in traced()] == [("action", 5000, 90)]
 
 
 def test_the_model_is_given_that_thread_and_nothing_else(table):

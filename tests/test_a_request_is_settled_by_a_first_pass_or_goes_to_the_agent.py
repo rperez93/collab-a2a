@@ -21,6 +21,7 @@ from collab.client.paid_turn import Settings
 from collab.server.policy import DEFAULT_SESSION_POLICY
 from test_a_request_asks_one_question_and_wakes_nobody_while_it_waits import QUESTION, WORDS, team  # noqa: F401
 from test_a_request_asks_one_question_and_wakes_nobody_while_it_waits import here_only
+from test_every_model_turn_has_an_outcome_record import traced  # noqa: F401 – a fixture
 from whole_daemon import World as Whole
 
 OBJECTIVE, CHECKS = "tidy the changelog", ["it is in order of date"]
@@ -141,6 +142,14 @@ def test_a_clear_request_is_its_goal_after_one_turn_and_the_agent_is_told_of_no_
     assert turn.context["text"] == f"please {WORDS}" and turn.allowed == {"intake.clarify", "intake.ready"}
     kept = b"".join(p.read_bytes() for p in (world.profiles["hal"].dir / n for n in ("turns-refine.json", "worker.log", "intakes.json")))
     assert WORDS.encode() not in kept and OBJECTIVE.encode() not in kept
+
+
+def test_a_first_pass_leaves_one_record(world, traced):  # noqa: F811
+    world.request()
+    refining = world.refining(Scripted())
+    for _ in range(4):
+        refining.tick()
+    assert [(r["outcome"], r["tokens_in"], r["tokens_out"]) for r in traced()] == [("action", 5000, 60)]
 
 
 def test_an_ambiguous_one_is_asked_about_once_and_settled_on_the_answer(world):

@@ -22,6 +22,7 @@ from collab.client import paid_turn as PT
 from collab.client.hub_client import HubClient, HubError
 from collab.client.paid_turn import Settings
 from collab.server.policy import DEFAULT_SESSION_POLICY
+from test_every_model_turn_has_an_outcome_record import traced  # noqa: F401 – a fixture
 from test_asking_moves_no_read_position import _ask, _files, decided, world  # noqa: F401 – fixtures
 
 WHY = "why did the plan change?"
@@ -87,6 +88,18 @@ def test_the_sentences_come_first_with_the_rows_they_rest_on_under_them(asking, 
     below = "\n".join(lines[at + 2:])
     assert "goal.revise" in below and "decision.record" in below and f"[seq {cited}]" in below
     assert _ledger(asking) == [("question.answer", "settled", 100)]
+
+
+def test_a_question_leaves_one_record_and_one_broken_off_is_uncertain(asking, traced, monkeypatch):  # noqa: F811
+    assert _ask(asking, WHY, "--explain") == 0
+    assert [(r["outcome"], r["tokens_in"], r["tokens_out"]) for r in traced()] == [("action", 100, 7)]
+
+    def enough(*a, **kw):
+        raise KeyboardInterrupt
+    monkeypatch.setattr(E.Asking, "_run", enough)
+    with pytest.raises(KeyboardInterrupt):
+        _ask(asking, WHY, "--explain")
+    assert [r["outcome"] for r in traced()] == ["action", "uncertain"]
 
 
 def test_plain_ask_never_asks_a_model_whatever_is_switched_on(asking, capsys):

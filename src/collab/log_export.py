@@ -99,7 +99,7 @@ ID_SHAPES = {
 #: adds it there first.
 from .orchestration_schema import (AGENT_KINDS, DISPATCH_STATES, ERROR_CLASSES, KINDS as OP_KINDS,
                                    LAUNCH_STATES, TRACE_EVENTS, TRACE_PROCS,
-                                   TRACE_REASON_FACTORS as REASON_FACTORS, TRACE_STAGES,
+                                   TRACE_REASON_FACTORS as REASON_FACTORS, TRACE_STAGES, TRACE_TURN_OUTCOMES,
                                    WAIT_CLASSES, WAKE_REASONS)
 
 VOCABULARY: dict[str, frozenset[str]] = {
@@ -108,7 +108,7 @@ VOCABULARY: dict[str, frozenset[str]] = {
     "proc": TRACE_PROCS,
     "error_class": frozenset(ERROR_CLASSES),
     "wait": frozenset(WAIT_CLASSES),
-    "outcome": frozenset({"ok", *LAUNCH_STATES, *DISPATCH_STATES}),
+    "outcome": frozenset({"ok", *LAUNCH_STATES, *DISPATCH_STATES, *TRACE_TURN_OUTCOMES}),
     "kind": frozenset({*AGENT_KINDS, *OP_KINDS}),
     "profile": frozenset(AGENT_KINDS),
     "trigger": frozenset({*WAKE_REASONS, "human_request"}),
@@ -143,7 +143,7 @@ def vocabulary_value(name: str, value: str) -> str | None:
     allowed = VOCABULARY.get(name)
     return value if allowed is not None and value in allowed else None
 NUMERIC = ("v", "ts", "pid", "lseq", "count", "attempt", "dur_ms", "seq", "hub_seq", "retry_in_ms",
-           "quota_age_s", "used_pct", "evidence", "elapsed_since_intent_ms")
+           "quota_age_s", "used_pct", "evidence", "elapsed_since_intent_ms", "tokens_in", "tokens_out")
 #: The v1 events that describe what is NOT on file (`diagnostics.coverage`).
 COVERAGE_EVENTS = ("dropped", "lost", "cap_reached", "cap_dropped")
 #: Records the writer keeps first when it must drop; kept first here too.

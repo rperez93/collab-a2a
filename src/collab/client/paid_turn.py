@@ -285,9 +285,17 @@ class Paid:
 
     def _end(self, op: dict[str, Any]) -> None:
         """Settle or release, once: the operation is written down with its id before it
-        is queued, so a crash between the two queues the same one again."""
-        current = {**(self._record["current"] or {}), "state": "ended", "end": op}
+        is queued, so a crash between the two queues the same one again.
+
+        AND HERE THE TURN'S RECORD IS WRITTEN (`turn_trace`), for one that somebody else's death left open too: it is the
+        one place that every turn comes by, once, whoever asked it."""
+        was, came_to = self._record["current"] or {}, self._came_to
+        self._came_to = None
+        current = {**was, "state": "ended", "end": op}
         self._keep(current=current)
+        if was.get("state") == "started" and op["kind"] == "budget.settle":
+            from .turn_trace import paid
+            paid(self.profile, str(was.get("op_id") or ""), came_to)
         try:
             self._send(op)
         except operations.Backpressure:
@@ -337,12 +345,15 @@ class Paid:
 
     # -- the turn ----------------------------------------------------------------------
 
+    #: How the turn that is about to be settled ended; None where nobody saw it.
+    _came_to: Outcome | None = None
+
     def _run(self, turn: Turn, reasoner: Reasoner, current: dict[str, Any], chosen: Settings) -> Outcome:
         """Ask it and end its reservation. The record already says «started»."""
         self._running = reasoner
         self._about_to_run()
         try:
-            outcome = reasoner.run(turn)
+            outcome = self._came_to = reasoner.run(turn)
         finally:
             self._running = None
         used = outcome.usage if isinstance(outcome.usage, Mapping) else {}
