@@ -500,3 +500,19 @@ def test_a_holder_does_not_clear_what_stands_against_it_by_a_word(client, team, 
     assert ((seen["sent_back"] or {}).get("times"), [p["evidence_kind"] for p in seen["promises"]]) == ((1, ["commit"]) if stays else (None, []))
     _report(client, team, "dave", goal, 2, 2)
     assert _ok(_verify(client, team, "ann", goal, 2, "rejected"))["sent_back"]["times"] == (2 if stays else 1)
+
+
+def test_a_reported_part_that_is_cut_again_to_other_words_keeps_its_report_and_says_so(client, team):
+    """A new split committed it as begun anew, and nobody was told that it had been reported."""
+    goal, _ = _goal(client, team, to="hal")
+    def cut(revision, *words):
+        return _ok(_send(client, team["hal"], _op("goal.split", {"goal_id": goal, "parts": [
+            {"part": p, "objective": w, "acceptance": ["c"], "to": team["dave"]["id"]} for p, w in zip("ab", words)]}, expected_revision=revision)))["parts"]
+    a = next(p["goal_id"] for p in cut(1, "one", "two") if p["part"] == "a")
+    _report(client, team, "dave", a, 1, 7)
+    _ok(_revise(client, team, "eve", goal, B, _own(client, team, "eve", B)))
+    said = {p["part"]: p for p in cut(2, "other", "two")}
+    assert (said["a"]["did"], said["a"]["was"], "was" in said["b"]) == ("changed", "reported", False)
+    seen = _read(client, team, a)
+    assert (seen["state"], seen["superseded"]["evidence"][0]["id"], seen["superseded"]["changed_by"]) == ("active", "e7", team["hal"]["id"])
+    assert _code(_verify(client, team, "ann", a, 2), 409) == "report_taken_back"

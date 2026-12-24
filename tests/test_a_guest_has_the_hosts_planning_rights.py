@@ -128,6 +128,70 @@ def test_setting_the_goals_scope_is_the_orchestrators_in_single_mode(client, roo
     assert project.status_code == 200, "proposing stays open to everyone"
 
 
+def _operation(client, who, kind, body, **extra):
+    r = client.post("/ext/collab/v1/ops", headers=_headers(who["token"]), json={
+        "op_id": schema.new_op_id(), "kind": kind, "session": "s_test", "body": body, **extra})
+    return r.status_code, (r.json()["operation"] if r.status_code == 200 else r.json()["detail"])
+
+
+def _changes(client, who, goal, words, revision, **more):
+    """The whole way of a change: a request of one's own, settled by oneself, and the goal named."""
+    made = _operation(client, who, "intake.create", {"text": words})[1]["intake_id"]
+    ref, brief = {"intake": {"id": made, "revision": 1}}, {"objective": words, "acceptance": [f"{words} passes"]}
+    _operation(client, who, "intake.claim", ref)
+    assert _operation(client, who, "intake.ready", {**ref, **brief})[0] == 200
+    return _operation(client, who, "goal.revise", {"goal_id": goal, **brief, **more}, **ref, expected_revision=revision)
+
+
+@pytest.fixture()
+def held(client, room):
+    """The host's goal, held by carol, in a shared session."""
+    _shared(room)
+    with room["store"]._lock:                       # the fixture's host is of a collab that reads no operations
+        room["store"]._db.execute("UPDATE participants SET meta=json_set(meta, '$.orchestration', 1) WHERE id=?", (room["host"]["id"],))
+        room["store"]._db.commit()
+    made = _operation(client, room["host"], "intake.create", {"text": "x"})[1]["intake_id"]
+    ref, brief = {"intake": {"id": made, "revision": 1}}, {"objective": "x", "acceptance": ["x passes"]}
+    _operation(client, room["host"], "intake.claim", ref)
+    _operation(client, room["host"], "intake.ready", {**ref, **brief})
+    return _operation(client, room["host"], "goal.set", brief, **ref, target={"participant": room["carol"]["id"]})[1]["goal_id"]
+
+
+def test_revising_anybodys_goal_is_anyones_in_shared_mode_and_the_orchestrators_in_single(client, room, held):
+    """Row: set, revise or cancel a goal. From 2026-12-22 to 2026-12-24 a goal was revised only through the request that set it."""
+    assert _changes(client, room["bob"], held, "a guest's words", 1)[1]["result"] == "committed"
+    assert _changes(client, room["host"], held, "the host's words", 2)[1]["result"] == "committed"
+    _single(room, "carol")
+    code, said = _changes(client, room["carol"], held, "the orchestrator's", 3)
+    assert (code, said["result"]) == (200, "committed")
+    made = _operation(client, room["carol"], "intake.create", {"text": "y"})[1]["intake_id"]
+    code, said = _operation(client, room["bob"], "goal.revise", {"goal_id": held, "objective": "y"}, intake={"id": made, "revision": 1}, expected_revision=4)
+    assert (code, said["code"]) == (403, "not_orchestrator")
+
+
+def test_a_change_of_words_gives_nobody_the_goal(client, room, held):
+    """The queue goes by whoever gave it (decided 2026-12-24)."""
+    from collab.server import goals
+    _changes(client, room["bob"], held, "other words", 1)
+    with room["store"]._lock:
+        assert goals._given_by(room["store"]._db, held) == room["host"]["id"]
+        assert goals.owner(room["store"]._db, held, {}) == room["carol"]["id"]
+
+
+def test_whoever_wrote_the_checks_may_verify_by_them_and_it_is_said(client, room, held):
+    """Nobody is refused for it (decided 2026-12-24): with two members it would leave nobody."""
+    _changes(client, room["bob"], held, "other words", 1)
+    _operation(client, room["carol"], "goal.complete", {"goal_id": held, "revision": 2, "evidence": [{"id": "e1", "kind": "test"}]})
+    code, said = _operation(client, room["bob"], "goal.verify", {"goal_id": held, "revision": 2, "result": "verified"})
+    assert (code, said["checks_by"]["side"]) == (200, ["verifier"])
+
+
+def test_a_reported_goal_is_anyones_to_change_who_says_that_it_was_reported(client, room, held):
+    _operation(client, room["carol"], "goal.complete", {"goal_id": held, "revision": 1, "evidence": [{"id": "e1", "kind": "test"}]})
+    assert _changes(client, room["bob"], held, "other words", 1)[1]["result"] == "conflict"
+    assert _changes(client, room["bob"], held, "other words still", 1, over_report=True)[1]["was"] == "reported"
+
+
 def test_claim_release_and_hand_off_own_are_anyones(client, room):
     """Row: claim, release own, hand off own task — any participant."""
     for mode in (_shared, _single):

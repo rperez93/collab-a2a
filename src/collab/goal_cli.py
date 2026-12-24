@@ -610,6 +610,7 @@ def _split(done: dict[str, Any], names: dict[str, str]) -> list[str]:
     return [f"{p.get('part')}: {p.get('goal_id')} {does.get(str(p.get('did')), p.get('did'))}"
             + (f", for {names.get(p['to']) or label(p['to'])}" if p.get("to") else "" if p.get("did") == "cancelled"
                else f", with nobody: `collab goal give {p.get('goal_id')} --to NAME`")
+            + (" · its report is kept and no longer counts" if p.get("was") == "reported" else "")
             + (" · held" if p.get("waits_for") else "")
             for p in done.get("parts") or [] if isinstance(p, dict)]
 

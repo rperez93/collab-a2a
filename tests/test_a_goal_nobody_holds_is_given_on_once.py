@@ -308,3 +308,19 @@ def test_everybody_reads_whom_a_daemon_chose_on_what_and_whose_choice_was_overru
         line = op_line({"op": {"kind": "goal.revise", "body": {"chosen": {"open_goals": "3", "not_known": 7}}}, "outcome": {
             "chosen": strange, "goal_id": "g_1", "result": "committed"}})
         assert "given by a daemon to" in line and "\x1b" not in line and "open goal" not in line
+
+
+def test_whoever_changed_a_word_before_a_daemon_chose_did_not_give_the_goal(goals):
+    """The choice left the goal's last author standing, for whoever set it. Once any member could change a word, that was
+    whoever had: her goal it became, in its new holder's order and to be told of it."""
+    goal = goals.released()
+    made = goals.send("cal", "intake.create", {"text": "x"})["intake_id"]
+    ref, brief = {"intake": {"id": made, "revision": 1}}, {"objective": "other words", "acceptance": ["c"]}
+    goals.send("cal", "intake.claim", ref)
+    goals.send("cal", "intake.ready", {**ref, **brief})
+    assert goals.send("cal", "goal.revise", {"goal_id": goal, **brief}, **ref, expected_revision=1)["revision"] == 2
+    goals.choose(goal, by="bob", revision=2)
+    seen = goals.seen(goal)
+    assert (seen["author"], seen["words_by"]["by"]) == (goals.team["ann"]["id"], goals.team["cal"]["id"])
+    with goals.team["store"]._lock:
+        assert G._given_by(goals.team["store"]._db, goal) == goals.team["ann"]["id"]
