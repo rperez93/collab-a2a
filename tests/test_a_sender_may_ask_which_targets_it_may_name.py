@@ -484,7 +484,10 @@ def test_one_member_is_asked_twelve_times_a_minute_whoever_asks(world, monkeypat
 
     def meanwhile(daemon):
         assert {_ask(world, who=who).status_code for who in ("ann", "hal") for _ in range(6)} == {200}
+        began = time.monotonic()
         _is_refused(_ask(world, who="ida"))
+        # AT ONCE, by the hub: the listener has the same limit, and its silence would be a refusal after six seconds.
+        assert time.monotonic() - began < asked.ANSWERS_WITHIN / 2
     world.run(meanwhile)
 
 
