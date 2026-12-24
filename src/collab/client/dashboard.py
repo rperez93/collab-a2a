@@ -951,7 +951,7 @@ def start_for_goal(profile: Any, waits: dict[str, Any]) -> str:
     from .. import orchestration_schema as schema
     op = launch_cli._with_policy(profile, {"op_id": schema.new_op_id(), "kind": "wake.request", "session": profile.session_id,
                                            "target": {"participant": waits["participant"]},
-                                           "body": {"reason": "human", "goal_id": waits["goal_id"]}})
+                                           "body": {"reason": "human", **({"goal_id": waits["goal_id"]} if waits.get("goal_id") else {})}})
     state, said = launch_cli.request(profile, op)
     lines = [said]
     if state in launch_cli.IN_FLIGHT:

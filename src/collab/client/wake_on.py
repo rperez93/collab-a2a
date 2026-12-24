@@ -84,6 +84,49 @@ def rule(directory: Path | str, session_id: str) -> Rule | None:
         return None
 
 
+#: What `held_back` says where an agent that was started by itself is not woken by another side's messages.
+FROM_OTHERS = "from others than this machine's own side, which wake no agent that was started by itself"
+
+#: Who is of our side, by session, and when that was found. Asked at every beat while something is unread, and it looks
+#: through this user's homes: a tenth of a second for 2,000 of them.
+_sides: dict[str, tuple[float, frozenset[str]]] = {}
+SIDE_KEPT = 30.0
+
+
+def side(directory: Path | str, session_id: str) -> frozenset[str] | None:
+    """The participants whose messages may wake the agent of `directory`, where it was STARTED BY ITSELF (`auto_start`); None
+    for every other agent, which anybody's wake. Its turns are spent with nobody looking, and a guest's message began one.
+
+    THE SENDER IS THE HUB'S WORD, and a message is in no outbox to compare it with: this keeps guests out, and not a host
+    that lies. Blocking; whatever cannot be read holds nothing back."""
+    from . import auto_start, own_side
+    try:
+        me = json.loads((Path(directory) / "profile.json").read_text(encoding="utf-8"))["participant_id"]
+        if not me or not any(row.get("participant_id") == me and auto_start.started(row) for row in _slots(session_id).values()):
+            return None
+        at, found = _sides.get(session_id, (0.0, frozenset()))
+        if not at or time.monotonic() - at >= SIDE_KEPT:
+            found = frozenset(own_side.members(session_id))
+            _sides[session_id] = (time.monotonic(), found)
+        return found
+    except Exception:                                         # noqa: BLE001
+        return None
+
+
+def of_others(line: str, ours: frozenset[str]) -> bool:
+    """Is this line of the queue somebody's talk, and nobody's of ours? What is not talk – the alarm, the outcome of a request –
+    wakes as ever; and so does a line from before a sender was written down."""
+    try:
+        event = json.loads(line)
+        if attention.for_main(event.get("kind"), event.get("body")):
+            return False
+        if event.get("dropped"):
+            return True                     # «earlier messages not shown» is no news: what is kept beside it says whose
+        return event.get("kind") in _TALK and isinstance(event.get("by"), str) and event["by"] not in ours
+    except (ValueError, AttributeError, TypeError, RecursionError):
+        return False
+
+
 def mentioned(text: str, name: str) -> bool:
     """`@` and the whole name. Not by `\\b`: names have dashes in them, and «@ann-2» is not «ann».
 
@@ -197,4 +240,5 @@ def left_waiting(profile: Any, now: float | None = None) -> list[dict[str, Any]]
         return []
 
 
-__all__ = ["ROOM", "Rule", "TOLD_AFTER", "fresh", "goals", "held_goals", "left_waiting", "line", "mentioned", "message", "rule"]
+__all__ = ["FROM_OTHERS", "ROOM", "Rule", "TOLD_AFTER", "fresh", "goals", "held_goals", "left_waiting", "line", "mentioned", "message", "of_others",
+           "rule", "side"]
