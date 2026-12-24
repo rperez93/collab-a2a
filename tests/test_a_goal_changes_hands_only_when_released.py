@@ -201,12 +201,12 @@ def test_a_result_from_an_older_revision_is_not_verified_as_the_current_one(clie
     goal = _assign(client, team, "bob")
     _ok(_send(client, team["bob"], _op("goal.complete", {
         "goal_id": goal, "revision": 1, "evidence": [{"id": "e1", "kind": "test", "result": "passed"}]})))
-    _ok(_send(client, team["ann"], _op("goal.revise", {"goal_id": goal, "objective": "ship v2"},
+    _ok(_send(client, team["ann"], _op("goal.revise", {"goal_id": goal, "objective": "ship v2", "over_report": True},
                                        expected_revision=1)))
     _refused(_send(client, team["cal"], _op("goal.verify", {
         "goal_id": goal, "revision": 1, "result": "verified"})), 409, "stale_revision")
     _refused(_send(client, team["cal"], _op("goal.verify", {
-        "goal_id": goal, "revision": 2, "result": "verified"})), 409, "nothing_reported")
+        "goal_id": goal, "revision": 2, "result": "verified"})), 409, "report_taken_back")
 
 
 def test_a_former_holder_cannot_flood_a_goal_with_late_results(client, team, monkeypatch):
@@ -372,6 +372,7 @@ def test_a_revision_that_changes_nothing_is_none(client, team):
     with team["store"]._lock:
         row = team["store"]._db.execute("SELECT revision, state FROM goals WHERE goal_id=?", (goal,)).fetchone()
     assert tuple(row) == (1, "reported")
-    assert _ok(revise(evidence=[{"id": "tr_2", "kind": "test"}]))["revision"] == 2
+    assert _ok(revise(evidence=[{"id": "tr_2", "kind": "test"}]))["result"] == "conflict", "a report is taken back knowingly"
+    assert _ok(revise(evidence=[{"id": "tr_2", "kind": "test"}], over_report=True))["revision"] == 2
     assert _ok(_send(client, team["ann"], _op("goal.revise", {"goal_id": goal, "acceptance": ["green"]},
                                               expected_revision=2)))["revision"] == 3
