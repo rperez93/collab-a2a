@@ -328,9 +328,32 @@ the destination «TYPED INTO ITS PANE on this machine». This is yours alone:
   into an empty prompt, is for what Collab types by itself. Here your words go off with a
   draft that stands in the prompt, and if a question is open your Enter may answer it. Look
   first (`c` goes to the pane) if you do not know.
-- *One thing is refused*: a pane with no agent in front, because a shell would run your
-  words as commands. That is told from its processes, not from the screen. An agent that
-  you started again in the same pane is typed into, and the line says it is another process.
+<!-- NOT YET SHOWN BY EXECUTION: the rules below, and that none of them fires on a busy agent. To be shown in a private
+     tmux, with Claude Code against a stub of its API (claude-front.py); this line goes when that has been done. -->
+- *One thing is refused: that your words would reach something other than that agent.* It is
+  told from processes and from the terminal, not from the screen. Your words stay in the
+  composer when:
+  - the pane is not the one on record. tmux counts panes from `%0` again when it is started
+    anew, so the same number may be somebody else's pane;
+  - a shell has the terminal, with no agent there or opened over one: it would run your words
+    as commands;
+  - an agent is there that nothing ties to this one: it is not the process on record, it does
+    not work in its folder and does not carry its `COLLAB_HOME`. One that you started again in
+    the same pane and folder is typed into, and the line says that it is another process;
+  - the window has `synchronize-panes` on, which is meant to copy keys to all its panes;
+  - another program has the terminal, such as an editor opened from the agent's prompt, or the
+    terminal is not in the mode in which an agent takes keys (`codex exec …`). This can be
+    wrong, so here Ctrl-G types that draft all the same, once. The line then names the program
+    that was in front.
+- *An agent that is busy, asks something or has a draft is meant to be typed into.* That these rules
+  leave it alone is **not yet shown by execution** with any agent. For codex and the
+  Antigravity CLI it is not measured at all.
+- *The look comes directly before the first key.* Between the two somebody can still end the
+  agent or open an editor, and nothing outside the terminal can close that gap.
+- *Without `/proc`, as on macOS*, an editor is known by its name only, from a list that is not
+  complete, and an agent that you started again is not known to be yours: arm its wake again.
+- *Up to 1,000 characters on one line go to tmux as an argument*, which other users of this
+  machine may be able to read in the list of processes for that moment.
 - *Collab's own listener may be typing there in that moment.* It is waited for a second, then your words
   are typed all the same and the line says so.
 - *It says «typed», and nothing more.* Whether the agent read it is not known. It is never
