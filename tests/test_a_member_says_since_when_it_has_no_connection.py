@@ -1,9 +1,8 @@
 """NO CONNECTION FROM HERE (H6.5): what a member's listener says when it has had none for a while, in one set of words.
 
 It showed «reconnecting…» after a minute as after a day, and a person could not tell a passing drop from a session
-that waits. What it must not say: that the host cannot be reached or is lost, which it does not know – a hub that
-refuses it leaves it in the same state –, that this MACHINE has no connection, where another member's listener may
-have one, or that anybody takes over. And nothing of it while the session answers, whatever became of a standby.
+that waits. What it must not say: that the host is lost, which it does not know, that
+there is no connection where something answers that it cannot use, or that anybody takes over. And nothing of it while the session answers, whatever became of a standby.
 """
 from __future__ import annotations
 
@@ -56,13 +55,42 @@ def test_one_absence_has_one_beginning_though_the_wall_clock_is_stepped(tmp_path
 def test_the_words_say_what_this_machine_saw_and_promise_nothing():
     now = time.time()
     said = away.lines(away.seen(_status(now)), now)
-    assert re.fullmatch(r"no connection to the session from here since (\d\d \w+ )?\d\d:\d\d", said[0])
+    assert re.fullmatch(r"no connection to the host here since (\d\d \w+ )?\d\d:\d\d", said[0])
     assert "up to event 1948" in said[1] and said[2].startswith("if its hub has stopped") and "nobody takes the session over" in said[2]
-    assert not any(re.search(r"\b(lost|dead|gone|promoted|elected|paused|machine cannot|reach the host)\b", line) for line in said), said
+    assert not any(re.search(r"\b(lost|dead|gone|promoted|elected|paused|cannot reach)\b", line) for line in said), said
     never = away.short(away.seen(_status(now, ever=False)), now)
     assert "yet, since this listener began" in never, "nobody here knows of the time before"
     copied = away.lines(away.seen(_status(now, copy={"seq": 1900, "taken_at": now - 3000.0})), now)
     assert len(copied) == 4 and "does not become the host by it" in copied[3]
+
+
+def test_where_something_answers_that_is_said_and_not_no_connection(tmp_path, monkeypatch):
+    """Another session's hub at that address, a refusal, an answer that cannot be read: other facts, with other remedies."""
+    import httpx
+    from collab.client.asks_first import WrongHub
+    from collab.client.hub_client import WRONG_SESSION
+    ask = httpx.Request("GET", "http://127.0.0.1:1/")
+
+    def status(code):
+        return httpx.HTTPStatusError("x", request=ask, response=httpx.Response(code, request=ask))
+    wrapped = httpx.ConnectError("another session answers there")
+    wrapped.__cause__ = WrongHub("another session answers there")
+    for fault, how in ((RuntimeError(WRONG_SESSION), "another_session"), (wrapped, "another_session"), (status(401), "refused"),
+                       (RuntimeError("hub rejected our token (removed from the session?)"), "refused"),
+                       (RuntimeError("host returned invalid health data"), "unreadable"),
+                       (httpx.ConnectError("refused"), ""), (httpx.ReadTimeout("x"), ""), (status(502), ""), (KeyError("a fault of ours"), ""),
+                       (d.NoRoute("no authenticated session route is reachable"), ""), (RuntimeError("the hub closed our feed"), "")):
+        assert away.answered(fault) == how, fault
+    now, said = time.time(), set()
+    for how, (what, remedy) in away.ANSWERS.items():
+        first, _, third = away.lines(away.seen(_status(now, how=how)), now)
+        assert first.startswith(what) and "connected until" in first and "no connection to the host" not in first
+        assert remedy in third and "collab resume" not in third and "nobody takes the session over" in third
+        said.add(first)
+    assert len(said) == 3 and away.seen(_status(now, how="something else"))["how"] == ""
+    one = _daemon(tmp_path, monkeypatch)
+    one._away_how = "refused"
+    assert one._away()["how"] == "refused"
 
 
 def test_a_copy_is_named_where_one_is_kept(tmp_path, monkeypatch):

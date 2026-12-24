@@ -1099,7 +1099,10 @@ a single orchestrator, only the orchestrator. There are two ways:
 Either way the words are settled first and stand under the name of whoever changed
 them. The goal stays with its holder, whose agent is handed the new words. Whoever had
 settled the former ones is told, once. Of two changes made at the same moment the second
-is kept aside. Words that the goal had before, put back without new evidence
+is kept aside. A change moves no goal in its holder's order. It may change the checks, and
+whoever verifies is told who changed them last, the holder perhaps. A goal that is reported
+done is changed only with `--over-report`: the report is kept, counts no longer, and its
+holder reports anew. Words that the goal had before, put back without new evidence
 (`--pr`, `--commit`), are not taken at once: somebody decides.
 
 Changing a goal does not make it yours to cut into parts: `goal split` is for its holder

@@ -193,11 +193,14 @@ processes of one machine that are killed at every step; nothing in collab calls
 them, and no write passes through them. What they still lack is listed there: a
 machine that keeps standing for election can end a healthy leader's term.
 
-**What a member sees when it has no connection.** After a minute its
-dashboard (HEALTH) says «no connection to the session from here since 10:31»,
+**What a member sees when it has no connection.** This is the «explicit paused
+mode» of the plan's row H6.5. After a minute its
+dashboard (HEALTH) says «no connection to the host here since 10:31»,
 how far it has the session, and that nobody takes it over by itself. It is what
-that one listener knows, and not that the host is lost: a tunnel may be down, its
-own network, or the hub may have refused it. A standby's address says on
+that one listener knows, and not that the host is lost: a tunnel may be down, or its
+own network. Where something does answer in the host's place that it cannot use –
+another session's hub, a refusal, an answer it cannot read – it says that
+instead, with what to do. A standby's address says on
 `/health` that it has none now, without a time and still with `503`. Nothing of
 this is said, or changes, while the session answers, whatever becomes of a
 standby. The asynchronous copy serves the planned handoff and nothing else. No command starts a session from it after a host is lost.

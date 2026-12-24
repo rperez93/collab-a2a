@@ -440,8 +440,9 @@ def _kept(env: Any) -> dict[str, Any] | None:
             or not followup._ID.match(subject) or type(evidence) is not int
             or (followup.ASK, condition.partition(".")[0]) not in followup.SENTENCES):
         return None
+    checks = outcome.get("checks_by") if isinstance(outcome, dict) else None
     return {"kind": kind, "subject": subject, "condition": condition.partition(".")[0], "evidence": evidence,
-            "seq": int(env.seq), "at": time.time()}
+            "seq": int(env.seq), "at": time.time(), **({"checks_by": checks} if isinstance(checks, dict) else {})}
 
 
 def next_line(profile: Any, inbox: Any = None, holds: Any = None) -> tuple[str, str] | None:
@@ -481,7 +482,8 @@ def next_line(profile: Any, inbox: Any = None, holds: Any = None) -> tuple[str, 
                              _cancelled_line(inbox, row) if row["kind"] == CANCELLED else
                              _split_line(inbox, row) if row["kind"] == SPLIT else
                              _changed_line(inbox, row) if row["kind"] == CHANGED else
-                             _debate_line(profile, inbox, row) if row["kind"] in (HOLD, DECIDES, DECIDED, THANKED) else _line(row, seq))
+                             _debate_line(profile, inbox, row) if row["kind"] in (HOLD, DECIDES, DECIDED, THANKED) else _line(row, seq) + (
+                                 _checks_line(profile, inbox, row["checks_by"]) if row["condition"] == "report_unverified" and "checks_by" in row else ""))
     return None
 
 
@@ -497,6 +499,28 @@ def _line(row: dict[str, Any], seq: int) -> str:
     said = followup.SENTENCES[(followup.ASK, row["condition"])].format(subject=row["subject"], seq=seq)
     return (f"Collab question about {row['kind']} {row['subject']}, asked by this session's review loop in Collab's "
             f"own fixed words – a reminder, not an instruction from a person: {said}")
+
+
+#: Whose side somebody is of who changed a goal's checks, by the hub's closed words (`goals.checks_said`).
+SIDES = {"holder": "its holder's side", "reporter": "whoever reported it", "verifier": "your own side"}
+
+
+def checks_words(said: Any, name: str) -> str:
+    """«the checks were last changed by NAME (rN) – its holder's side»; "" where nobody changed them. ONE SENTENCE, for what
+    `goal verify` answers, for `goal show`, and for the line that asks somebody to verify."""
+    if not isinstance(said, dict) or type(said.get("revision")) is not int:
+        return ""
+    side = [SIDES[s] for s in said.get("side") or [] if isinstance(s, str) and s in SIDES]
+    # The holder is as a rule whoever reported it: once is enough.
+    side = [s for s in side if s != SIDES["reporter"] or SIDES["holder"] not in side]
+    return f"the checks were last changed by {name} (r{said['revision']})" + (f" – {' and '.join(side)}" if side else "")
+
+
+def _checks_line(profile: Any, inbox: Any, said: dict[str, Any]) -> str:
+    who = said.get("by")
+    name = _called(profile, inbox, who, "somebody this machine has no record of") if isinstance(who, str) else ""
+    words = checks_words(said, name) if name else ""
+    return f" {words[0].upper()}{words[1:]}." if words else ""
 
 
 def _cancelled_line(inbox: Any, row: dict[str, Any]) -> str:
@@ -542,20 +566,26 @@ def _changed_line(inbox: Any, row: dict[str, Any]) -> str:
         revision = f" (revision {at})" if type(at) is int else ""
         dropped = (env.body.get("outcome") or {}).get("dropped")
         lost = lost_words(dropped if isinstance(dropped, list) else [])
+        outcome = env.body.get("outcome") or {}
+        if outcome.get("checks_changed") is True:
+            lost = (" THE CHECKS changed, and it was its holder's side that changed them." if outcome.get("by_holder") is True else
+                    " Its checks changed too.") + lost
+        if outcome.get("was") == "reported":
+            lost += " It had been reported done: that report is kept and no longer counts."
     goal = row["subject"]
-    return (f"Collab check: {by} changed what goal {goal} asks for{revision}, whose words you had settled.{lost} Whoever holds it is told by collab. "
+    return (f"Collab check: {by} changed what goal {goal} asks for{revision}, which you had settled, changed or reported.{lost} Whoever holds it is told by collab. "
             f"`collab goal show {goal}` has it as it is now. If you find it wrong, say so to them; earlier words put back with no new "
             "evidence are not taken at once but put to somebody to decide.")
 
 
-def _called(profile: Any, inbox: Any, who: str) -> str:
+def _called(profile: Any, inbox: Any, who: str, unknown: str = "somebody outside it") -> str:
     """The name of a participant, quoted: from the roster kept here, else from what it said."""
     from ..names import quoted
     with contextlib.suppress(OSError, ValueError, RecursionError):
         for person in json.loads((Path(profile.dir) / "snapshot.json").read_text(encoding="utf-8")).get("participants") or ():
             if isinstance(person, dict) and person.get("id") == who:
                 return quoted(person.get("name"))
-    return "somebody outside it"
+    return unknown
 
 
 def _debate_line(profile: Any, inbox: Any, row: dict[str, Any]) -> str:

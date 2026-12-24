@@ -160,3 +160,34 @@ def test_work_done_on_the_words_before_is_not_reported_for_the_new_ones(team, ca
         assert team.rows(f"SELECT state FROM goals WHERE goal_id='{goal}'") == [("reported",)]
 
     team.live_with(life, 200)
+
+
+def test_a_report_taken_back_and_checks_rewritten_are_said_to_all_whom_it_concerns(team, capsys):  # noqa: F811
+    """bob reports his goal and then rewrites its checks: to himself, to hal who had settled them, and to whoever verifies."""
+    from collab.client import followup_notices as F
+
+    def life(daemons):
+        goal = _goal(team, "bob")
+        assert goal_cli.run(cli.build_parser().parse_args(["goal", "complete", goal, "--commit", "abc1234"]), team.profiles["bob"]) == 0
+        capsys.readouterr()
+        assert _change(team, goal, "bob") == 1, "sent over a report that stands"
+        assert "--over-report" in "".join(capsys.readouterr())
+        assert _change(team, goal, "bob", evidence=["--over-report"]) == 0
+        assert "had been reported done: that report is kept" in "".join(capsys.readouterr())
+        team.until(lambda: team.lines("hal", "Collab check: "), "the change before whoever settled the goal")
+        team.until(lambda: any("You had reported it done" in x for x in team.lines("bob", "Collab goal")), "why bob has it again")
+        assert goal_cli.run(cli.build_parser().parse_args(["goal", "verify", goal, "--result", "verified"]), team.profiles["ann"]) == 1
+        assert "report_taken_back" in "".join(capsys.readouterr())
+        assert goal_cli.run(cli.build_parser().parse_args(["goal", "complete", goal, "--commit", "abc1235", "--revision", "2"]),
+                            team.profiles["bob"]) == 0
+        capsys.readouterr()
+        assert goal_cli.run(cli.build_parser().parse_args(["goal", "verify", goal, "--result", "verified"]), team.profiles["ann"]) == 0
+        assert "the checks were last changed by bob (r2) – its holder's side" in "".join(capsys.readouterr())
+
+    team.live_with(life, 200)
+    [line] = team.lines("hal", "Collab check: ")
+    assert "THE CHECKS changed, and it was its holder's side" in line and "had been reported done" in line
+    # AND IN THE LINE THAT ASKS SOMEBODY TO VERIFY, in the same words.
+    said = {"by": team.people["bob"].id, "revision": 2, "side": ["holder", "reporter"]}
+    asked = F._checks_line(team.profiles["ann"], None, said)
+    assert asked.startswith(" The checks were last changed by ") and asked.endswith("(r2) – its holder's side.")
