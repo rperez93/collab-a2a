@@ -7,6 +7,7 @@ certificate; local HTTP is selected only from this user's private registry.
 """
 from __future__ import annotations
 
+import contextvars
 import ipaddress
 from itertools import islice
 import json
@@ -405,6 +406,24 @@ def _count(client, most):
             pool._network_backend = Backend(inner)
 
 
+#: What answered at the addresses that were NOT chosen, for whoever put a list here before it asked `select`. A choice
+#: says only that none was the session's hub, and a person was told «no connection» of an address where another
+#: session's hub answers. It changes nothing in the choice.
+HEARD: contextvars.ContextVar[list | None] = contextvars.ContextVar("collab_routes_heard", default=None)
+
+
+def _heard(how):
+    """Note it and say no: `another_session`, `refused` or `unreadable`."""
+    if (said := HEARD.get()) is not None:
+        said.append(how)
+    return False
+
+
+def worst(heard):
+    """The one to tell a person of several: the surest first."""
+    return next((how for how in ("another_session", "refused", "unreadable") if how in heard), "")
+
+
 async def healthy(candidate, session_id, *, verify=True, timeout=LOCAL_DEADLINE):
     """Probe without credentials; TLS authenticates the channel before health."""
     import asyncio
@@ -419,19 +438,27 @@ async def healthy(candidate, session_id, *, verify=True, timeout=LOCAL_DEADLINE)
             async with client.stream("GET", candidate + EXT_PREFIX + "/health",
                     headers=request_headers(extra={"Accept-Encoding": "identity"}),
                     follow_redirects=False) as response:
-                if response.status_code != 200 or response.headers.get("content-encoding", "identity") != "identity":
-                    return False
+                if response.status_code != 200:
+                    # A TUNNEL'S OWN «nothing there» is a 404 or a 502, and is no answer of a host's.
+                    return _heard("refused") if response.status_code in (401, 403, 426) else False
+                if response.headers.get("content-encoding", "identity") != "identity":
+                    return _heard("unreadable")
                 data = bytearray()
                 async for chunk in response.aiter_raw():
                     if len(data) + len(chunk) > MAX_ROUTE_BYTES:
-                        return False
+                        return _heard("unreadable")
                     data.extend(chunk)
-                value = json.loads(data)
+                try:
+                    value = json.loads(data)
+                except (ValueError, RecursionError):
+                    return _heard("unreadable")         # the page of whatever stands in between, as a rule
+                said = value.get("session_id") if isinstance(value, dict) else None
+                if said != session_id:
+                    return _heard("another_session" if isinstance(said, str) and said else "unreadable")
                 # A host that has handed the session over still answers for it,
                 # and every read; a daemon that took it for healthy stayed
                 # there, reading a session nobody writes any more (H6.6).
-                return (isinstance(value, dict) and value.get("session_id") == session_id
-                        and value.get("authority") != "relinquished")
+                return value.get("authority") != "relinquished"
     try:
         return await asyncio.wait_for(read(), timeout)
     except (httpx.HTTPError, asyncio.TimeoutError, ValueError, RecursionError, ssl.SSLError):

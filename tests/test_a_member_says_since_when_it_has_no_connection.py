@@ -55,7 +55,7 @@ def test_one_absence_has_one_beginning_though_the_wall_clock_is_stepped(tmp_path
 def test_the_words_say_what_this_machine_saw_and_promise_nothing():
     now = time.time()
     said = away.lines(away.seen(_status(now)), now)
-    assert re.fullmatch(r"no connection to the host here since (\d\d \w+ )?\d\d:\d\d", said[0])
+    assert re.fullmatch(r"no connection to the session from here since (\d\d \w+ )?\d\d:\d\d", said[0])
     assert "up to event 1948" in said[1] and said[2].startswith("if its hub has stopped") and "nobody takes the session over" in said[2]
     assert not any(re.search(r"\b(lost|dead|gone|promoted|elected|paused|cannot reach)\b", line) for line in said), said
     never = away.short(away.seen(_status(now, ever=False)), now)
@@ -84,13 +84,40 @@ def test_where_something_answers_that_is_said_and_not_no_connection(tmp_path, mo
     now, said = time.time(), set()
     for how, (what, remedy) in away.ANSWERS.items():
         first, _, third = away.lines(away.seen(_status(now, how=how)), now)
-        assert first.startswith(what) and "connected until" in first and "no connection to the host" not in first
+        assert first.startswith(what) and "connected until" in first and "no connection" not in first
         assert remedy in third and "collab resume" not in third and "nobody takes the session over" in third
         said.add(first)
     assert len(said) == 3 and away.seen(_status(now, how="something else"))["how"] == ""
     one = _daemon(tmp_path, monkeypatch)
     one._away_how = "refused"
     assert one._away()["how"] == "refused"
+
+
+@pytest.mark.parametrize("head, body, how", [
+    ("200 OK", '{"session_id": "s_other"}', "another_session"), ("200 OK", "<html>sign in</html>", "unreadable"), ("200 OK", "[]", "unreadable"),
+    ("403 Forbidden", "", "refused"), ("404 Not Found", "ERR_NGROK_3200", ""), ("502 Bad Gateway", "", ""), ("200 OK", '{"session_id": "s_ours"}', None)])
+def test_the_choice_of_an_address_keeps_what_answered_at_those_it_did_not_take(head, body, how):
+    """It said only that none was the session's hub, so «another session's hub answers there» was never said to anybody."""
+    import asyncio
+    from collab import routes
+
+    async def asked():
+        async def answer(reader, writer):
+            await reader.readuntil(b"\r\n\r\n")
+            writer.write(f"HTTP/1.1 {head}\r\nContent-Length: {len(body)}\r\nConnection: close\r\n\r\n{body}".encode())
+            await writer.drain()
+            writer.close()
+        server, heard = await asyncio.start_server(answer, "127.0.0.1", 0), []
+        listening = routes.HEARD.set(heard)
+        try:
+            fits = await routes.healthy(f"http://127.0.0.1:{server.sockets[0].getsockname()[1]}", "s_ours", timeout=5)
+        finally:
+            routes.HEARD.reset(listening)
+            server.close()
+        return fits, heard
+    fits, heard = asyncio.run(asked())
+    assert fits is (how is None) and routes.worst(heard) == (how or "")
+    assert away.answered(d.NoRoute("no authenticated session route is reachable", routes.worst(heard))) == (how or "")
 
 
 def test_a_copy_is_named_where_one_is_kept(tmp_path, monkeypatch):
