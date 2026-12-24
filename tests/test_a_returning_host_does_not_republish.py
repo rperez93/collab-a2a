@@ -324,7 +324,7 @@ def test_a_host_away_during_the_handoff_reaches_the_new_one_as_a_member(machine)
 
 
 @pytest.mark.parametrize("record, published", [
-    ({}, False), ({"tunnel": "none", "public_url": ""}, False), ({"tunnel": "ngrok", "public_url": "https://x.example"}, True),
+    ({}, False), ({"no_tunnel": None}, False), ({"tunnel": "none", "public_url": ""}, False), ({"tunnel": "ngrok", "public_url": "https://x.example"}, True),
     ({"tunnel_error": "ERR_NGROK_108"}, True)])
 def test_a_hub_that_is_brought_back_from_a_record_that_does_not_say_is_published_only_if_it_was(machine, record, published):
     """From before 2.2.0. Its host's listener starts it with nobody to ask, and the missing word read as «publish it»: a

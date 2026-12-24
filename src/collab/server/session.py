@@ -357,8 +357,9 @@ def says_whether_local(cfg: HubConfig) -> bool:
     the default, which reads as «published»: a session that was hosted `--no-tunnel` would be put on the internet (review
     R35-1). What cannot be read says nothing either."""
     try:
-        return "no_tunnel" in json.loads((cfg.dir / "hub.json").read_text())
-    except (OSError, ValueError, TypeError):
+        # YES OR NO, and nothing else in its place: a damaged record's `null` counted as «said», and read as «publish it».
+        return type(json.loads((cfg.dir / "hub.json").read_text()).get("no_tunnel")) is bool
+    except (OSError, ValueError, TypeError, AttributeError):
         return False
 
 
