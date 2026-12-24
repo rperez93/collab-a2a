@@ -667,11 +667,11 @@ collab config team '[{"slot": "codex-1", "agent": "codex", "wake_on": ["goal", "
 A slot without `wake_on` is woken as if it were not there, and the list only ever narrows. It is read again each time, so a
 change holds at once.
 
-**Nothing is lost.** What does not wake the agent waits, goes along with the next thing that does, and `collab recv` has the
+**What does not wake the agent waits**, goes along with the next thing that does, and `collab recv` has the
 messages meanwhile. `collab wake show` says how much waits and why. A goal that has waited 15 minutes so is said in NEEDS YOU
 on every dashboard of this machine.
 
-One limit: of more than 40 messages that wait, the oldest are cut from the wake (`collab recv` still has them). That one of
+Two limits. A question about its work that nothing brings along within a day is dropped, and NEEDS YOU says so for a day. And of more than 40 messages that wait, the oldest are cut from the wake (`collab recv` still has them). That one of
 those was addressed to the agent is remembered, that one named it with `@` is not.
 
 **A list narrows what wakes a slot for new work; it never keeps from a slot that its work has ended or changed**: a goal

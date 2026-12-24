@@ -360,7 +360,11 @@ def note(profile: Any, inbox: Any) -> bool:
         data["seq"] = at
         now = time.time()
         for key in [k for k, r in data["rows"].items() if not r.get("shown") and r.get("kind") not in (SENT_BACK, LEFT, MOVED, SPLIT, CANCELLED, HOLD, DECIDES, DECIDED) and now - _at(r) > WAITS]:
-            del data["rows"][key]
+            if data["rows"][key].get("held"):
+                # KEPT BACK BY THE SLOT'S LIST, and nothing brought it along (`wake_on`): over, and the person here is told.
+                data["rows"][key].update(shown=True, lost=now)
+            else:
+                del data["rows"][key]
         # The shown ones go first: a waiting one lost is a question lost.
         over = sorted(data["rows"], key=lambda k: (not data["rows"][k].get("shown") or (
             data["rows"][k].get("kind") == DISPUTE and not data["rows"][k].get("over")), _at(data["rows"][k])))
@@ -393,6 +397,15 @@ def note(profile: Any, inbox: Any) -> bool:
                 if row.get("kind") == SENT_BACK:
                     row.setdefault("allowed", allowed)
     return waits
+
+
+def lost(directory: Path, now: float) -> list[str]:
+    """What the questions were about that a slot's list held back until they were dropped, within the last day."""
+    try:
+        rows = json.loads((Path(directory) / FILE).read_text(encoding="utf-8"))["rows"].values()
+        return [str(r.get("subject") or "") for r in rows if type(r.get("lost")) in (int, float) and 0 <= now - r["lost"] < WAITS]
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError):
+        return []
 
 
 def _at(row: dict[str, Any]) -> float:
