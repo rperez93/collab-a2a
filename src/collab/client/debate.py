@@ -135,6 +135,15 @@ class Stall:
     floor_keyed: bool = False
 
 
+def said(env: Any) -> str:
+    """The text of a message as the checks may read it: NONE of a summary that a model wrote of the debate
+    (`debate_summary`). It cites the debate's own messages by number, and each was a pointer that nobody had
+    cited before: the thread «moved» by being summed up. Whoever marks a message of their own so only keeps
+    what it cites from counting for them."""
+    body = env.body if isinstance(env.body, dict) else {}
+    return "" if "debate_summary" in body or not isinstance(env.text, str) else env.text[:TEXT_MAX]
+
+
 def pointers(message: dict[str, Any], *, limit: int = TEXT_MAX) -> frozenset[str]:
     """The evidence pointers one message carries, by shape."""
     found: set[str] = set()

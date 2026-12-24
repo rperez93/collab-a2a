@@ -87,8 +87,10 @@ REASONS: dict[str, str] = {
     "question.answer": "M5.2 `collab ask --explain`: a person's question, answered from rows of the record",
 }
 
-#: The one reason whose turn is answered in words, with the rows they rest on.
-QUESTION = "question.answer"
+#: The two reasons whose turn is answered in words, with the rows they rest on: a person's question, and the
+#: summary of a debate (`debate_summary`).
+QUESTION, STALL = "question.answer", "debate.stall"
+IN_WORDS = frozenset({QUESTION, STALL})
 
 #: Outcome statuses.
 OK, MALFORMED, OVERSIZED, SILENT, LATE, REFUSED, AUTH, UNAVAILABLE = (
@@ -263,7 +265,7 @@ def _classify(message: dict[str, Any], turn: Turn) -> Outcome | None:
         # THE WHOLE TURN: partial acceptance is how one is smuggled through.
         return Outcome(MALFORMED, detail=f"actions outside what was allowed: {', '.join(outside)}")
     said = message.get("answer")
-    if (turn.reason == QUESTION) != (said is not None):
+    if (turn.reason in IN_WORDS) != (said is not None):
         return Outcome(MALFORMED, detail="an answer goes with a question, and with nothing else")
     if said is not None and not said["cites"]:
         return Outcome(MALFORMED, detail="an answer that cites no row")

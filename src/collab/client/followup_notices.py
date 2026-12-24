@@ -626,7 +626,7 @@ def _thread_said(inbox: Any, subject: str) -> list[dict[str, Any]]:
     """The thread's messages held here, as `debate.scan` reads them."""
     from .review_loop import thread_subject
     from .review_wiring import thread_label
-    return [{"fromId": e.sender_id, "seq": int(e.seq), "ts": e.ts, "text": (e.text or "")[:debate.TEXT_MAX]}
+    return [{"fromId": e.sender_id, "seq": int(e.seq), "ts": e.ts, "text": debate.said(e)}
             for e in inbox.before(inbox.last_seq() + 1, BACK, only=KIND_CHAT)
             if e.thread and e.sender_id and e.seq and not (e.to_id or e.to)
             and thread_subject(thread_label(e.room, e.thread)) == subject]

@@ -208,7 +208,7 @@ class ReviewWiring:
         # could read it, and a finding is told to the whole session.
         if env.to_id or env.to:
             return
-        text = env.text[:debate.TEXT_MAX] if isinstance(env.text, str) else ""
+        text = debate.said(env)
         evidence = env.body.get("evidence") if isinstance(env.body, dict) else None
         # ONLY THE IDS, CUT, AND COUNTED. This kept `evidence[:16]` whole and
         # counted the text alone, and the hub caps a chat's text but not its
