@@ -229,7 +229,8 @@ class RegistryHeartbeat:
 
     def _loop(self) -> None:
         while not self._stop.is_set():
-            self.beat()
+            if self.serves:
+                self.beat()
             # The hub has no heartbeat of its own — uvicorn owns the main
             # thread — so the one loop it does have carries the housekeeping.
             # Both of these rate-limit themselves, so a thirty-second beat does
@@ -280,10 +281,15 @@ class RegistryHeartbeat:
             os.kill(os.getpid(), signal.SIGTERM)
 
     def start(self) -> None:
-        self.beat()
+        # NO ENTRY YET: the registry names a hub that serves (`it_serves`). One that was still starting, or whose
+        # start then failed, was offered to everybody on this machine as one to join.
         self._thread = threading.Thread(target=self._loop, daemon=True,
                                         name="collab-registry")
         self._thread.start()
+
+    def it_serves(self) -> None:
+        self.serves = True
+        self.beat()
 
     def stop(self) -> None:
         self._stop.set()
@@ -521,7 +527,7 @@ def main() -> int:
         host` waits for this, not for a connection — the socket listens from
         `claim_port`, long before anything answers on it (review H7)."""
         say_it_listens(cfg)
-        registry.serves = True
+        registry.it_serves()
 
     def handed_over() -> None:
         global _STOP_WHY
@@ -560,6 +566,9 @@ def main() -> int:
                                                log_config=None))
         app.state.connections = crowd
         server.run(sockets=[listener])
+        if not server.started:
+            # A START THAT FAILED IS NO STOP: uvicorn only returns. Recorded as one, nobody brought the hub back.
+            raise SystemExit(3)
     except _GracefulStop:
         crashed = False
     except BaseException as exc:            # noqa: BLE001

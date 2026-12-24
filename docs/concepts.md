@@ -422,7 +422,9 @@ Binaries and build artifacts move as files, not as pasted text.
    address one participant.
    The hub stores the file, limited to 10 MB, and announces it on the feed.
 2. The recipient runs `collab file get <id>`, which downloads the file and
-   verifies its checksum against the one the hub recorded.
+   verifies its checksum against the one the hub recorded. A file of that name
+   already in the folder is left as it is and nothing is fetched; move it away,
+   or choose another folder with `--output DIR`.
 3. On a successful download, collab confirms receipt.
    For a temporary file addressed to one person, that deletes the host's copy.
    For a file shared with a room, it records that one collection and reports

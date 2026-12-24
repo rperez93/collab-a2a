@@ -353,6 +353,91 @@ itself for a goal nobody holds (`orchestration_assign start` acts as `running`);
 and a bridge from the A2A task calls to the board. Launching on another machine
 was exercised on one machine with two machine ids, never on two machines.
 
+## In 2.4.4
+
+A security release for the client, and the end of what 2.4.3 left open.
+**Everybody should update**, hosts and guests alike; a hub that is running need
+not be started again. **Then start your listener again in every session you are
+in** – `collab daemon stop`, then `collab daemon start`: a listener from before
+the update goes on sending as it did.
+
+- **Before a saved token is sent, collab asks who answers at that address.** A
+  command, a join, a guest's `collab resume` and the listener sent the token an
+  earlier join had saved to whatever answered at the address on record. Where a
+  hub had left its port – it was stopped, or it came back on another one, which
+  since 2.4.3 it does by itself – and another session's hub had taken that port,
+  that hub was shown the token: by any command, and by a listener for as long as
+  its old stream still lived – held open for the test, 25 requests in 40
+  seconds. A collab hub that is shown a token it does not know refuses it and
+  keeps nothing of it. Now the question is asked on every connection as it is
+  opened, without a token, and – but for what the next point says – the token
+  goes out only on a connection whose answer named your session: another
+  session's hub that has the port by accident is sent nothing. Run with hubs of every release from
+  2.0.0 to 2.4.3 on the other side; none of them is locked out.
+- **What that question does not do.** It is a guard against an accident, not
+  against a program that is made to answer as your session's hub – on your
+  machine, or at an address your session has left, such as a tunnel's name that
+  was given to somebody else; `collab host` alone proves its hub, since 2.4.3.
+  If you think that happened, have the host run `collab kick NAME` and join
+  again. Behind a tunnel or a proxy it is the tunnel's own end that is asked:
+  the answer says who was there a moment before. The same holds where a hub, or
+  something in front of it, ends each connection after its answer: the question
+  then travels on a connection of its own. One bad answer – a 503, a connection
+  that closes – is asked about once more, except by a guest's `collab resume`,
+  which ends at one as before; after two, or after five seconds of silence, the
+  command ends with «try again», nothing is sent, and you are who you were.
+  Something in front of a hub that answers `/health` itself, with other words,
+  is refused now; 2.4.3's commands got through there. If `collab status` stays
+  at «reconnecting», the listener's log says more: `collab logs`.
+- **An address written as this machine's is gone to directly**, whatever proxy
+  the environment names: `localhost`, `::1`, and 127.0.0.0/8 written out. Where
+  such an address does not answer, the failure says that the proxy was passed
+  by; where a proxy is the ONLY way to a hub on this machine, collab worked and
+  no longer does. Other ways of writing this machine – its own name, its address on the
+  network – go through the proxy as before, and are then asked once and not on
+  each connection.
+- **`collab join` where your session was no longer leaves you deaf.** With a hub
+  started again at the same address and your listener still trying to
+  reconnect, a second join gave you a new token and left the old listener
+  running with the old one: «the daemon did not report live», and you received
+  nothing. Now that join ends your old listener, once the new membership is
+  written, and starts the new one. It ends no process that is not proved to be
+  that listener – by its number, the moment it began and the boot.
+- **A join no longer ends a listener that is connected.** You are in that
+  session already, and there is nothing to join: the join says so and changes
+  nothing, whatever name you gave it, unless the link leads to the hub your
+  listener is at. LEAVE IT AT THAT. Only if you mean to go over to another hub
+  that names the same session, and trust it, run `collab daemon stop` first: at
+  an address your session has had before, that hub is then sent your saved
+  token, and your membership is written over and not kept. Where the hub your
+  listener is at does not answer within five seconds, the listener counts as not
+  connected.
+- **One join at a time in a home.** Of two `collab join` started at the same
+  moment each could spend the token the other had just been given: both said
+  «ok», and the name was lost to both – on 2.4.3 in 1 pair of 10. The notes of
+  2.4.2 said that no saved membership is lost by it; that was wrong, and is
+  corrected below. Now the second waits for the first, and says that it waits.
+- **A join that cannot be saved costs you nothing.** The session's folder is
+  tried before the hub is asked, and the old listener goes only after the new
+  profile is written. Before, a folder that took nothing left you with a retired
+  token and no listener. A disk that fills in the moment between that try and
+  the save can still cost the name; the join then says so, and how to get it
+  back.
+- **A listener keeps the connections it has.** It closed one and opened another
+  at nearly every round of its housekeeping: over ten idle minutes 162 new
+  connections, now 44, with the processor and the memory as before.
+- **A link you rotate while a hub is starting stays rotated.** When forced, about
+  one start in ten on 2.4.3 put the retired link back on record, and `collab
+  url` went on printing it.
+- **Smaller:** `collab status` no longer says that a fresh session is due for a
+  listener that is gone. `collab new` types nothing into Claude Code while a
+  message of yours is queued there, and says so: the message is answered first.
+  Measured with Claude Code 2.1.355; a version that words its queue otherwise is
+  typed to as before.
+- **Known:** a hub of 2.1.2 or older that comes back on another port is mostly
+  not found by a listener, as before: join again by the new link. Not run: a
+  real tunnel, macOS.
+
 ## In 2.4.3
 
 A security release for whoever hosts, and the release that looks before it
@@ -438,7 +523,8 @@ start`: the rule about typing lives in the listener.
   starts fresh itself. `/clear` is typed only by `collab new`, at once, for
   whoever runs it: the agent, you, or with `--agent NAME` anything that runs as
   you on this machine. What you had queued in the prompt before it is answered
-  first, and then gone with the rest. With both percentages set, an agent that
+  first, and then gone with the rest (mended in 2.4.4). With both percentages
+  set, an agent that
   does not act on the line gets a `/compact` only before a wake.
 - **Every other agent is typed to as before**, and none was measured. There the
   room now reads «the command for it was typed at this agent, and it is not
@@ -454,7 +540,7 @@ start`: the rule about typing lives in the listener.
   trying to reconnect, the join gives you a new token and leaves the old
   listener running with the old one: `collab join` says that the daemon did not
   report live, and you receive nothing. Run `collab daemon stop`, then `collab
-  daemon start`.
+  daemon start`. Mended in 2.4.4.
 
 ## In 2.4.2
 
@@ -537,7 +623,9 @@ third needs nothing of you: another participant of your session is enough.
   queued and not yet sent, none of which goes to the new address – and its
   listener is stopped; `collab join` says where, and how many messages were
   still queued. If it was not your session, join again by your own session's
-  link AND UNDER THE SAME NAME, and collab puts the old membership back; under
+  link AND UNDER THE SAME NAME, and collab puts the old membership back – where
+  the session's hub runs on the same machine, do it by hand, as `collab join`
+  says there; under
   another name you come in as a new participant. An armed wake is carried into
   the new membership, from where the new hub's log stands (`collab wake off`
   ends it); a conversation worker's settings are not. The newest three kept
@@ -566,12 +654,13 @@ third needs nothing of you: another participant of your session is enough.
   ASCII cannot be told from another place, so its members do not get their
   names back there by themselves; join under another name or have the host run
   `collab kick NAME`. And two `collab join` commands started in one home at
-  the same moment can end one of them in an error; no saved membership is lost
-  by it, join again.
+  the same moment can cost you your name in that session (mended in 2.4.4):
+  then ask the host to run `collab kick NAME` and join again.
 - **Known, and as in earlier versions:** if you join a session again while its
   listener is still trying to reconnect, `collab join` may say that the daemon
   did not report live, and you then receive nothing: run `collab daemon stop`,
-  then `collab daemon start`. And with Claude Code 2.1.355 a wake line that
+  then `collab daemon start` (mended in 2.4.4). And with Claude Code 2.1.355 a
+  wake line that
   collab types into an agent's tmux pane can stay in its prompt until somebody
   presses Enter; from 2.4.3 its Enter is pressed by itself, once the line is seen
   there.
@@ -1552,7 +1641,7 @@ agent saying it is at one, and an agreed proposal is not held back by
 coordinator: each keeps its own copy of the proposal and the votes, applies
 `new_consensus` — `all` of the other participants that were connected when it
 saw the proposal, or `majority` of them — and starts its own agent fresh when
-that is met and that agent has itself agreed. One decline ends it under `all`. Two daemons can legitimately
+that is met and that agent has itself agreed or made the proposal. One decline ends it under `all`. Two daemons can legitimately
 differ about who was connected at that moment, and each judges against the
 roster it had; that is the price of having nobody in charge, and it is the
 right price.

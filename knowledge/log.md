@@ -3,6 +3,12 @@
 ## 2026-12-23 (2.5.0, continued: back sooner once the hub is well)
 * **Update (later than the pin)**: Recorded in [the client daemon](architecture/client-daemon.md) that a route check which fails at once brings a pause of four seconds at most for the first five minutes of an absence. The pin and verification stamps are unchanged.
 
+## 2026-12-23 (2.4.3 and 2.4.4: where a token is sent)
+* **Update (later than the pin)**: Recorded in [the security model](operating/security-model.md) that `collab host` sends the host's token only to the hub it has started (2.4.3), and that a saved token goes out on a connection only after that connection has said whose hub it is (2.4.4), with what that question cannot tell apart. Not re-read against the tree: every other statement of the bundle.
+
+## 2026-12-22 (2.4.2 and 2.4.3: the room's fresh start, and typing into Claude Code)
+* **Update (later than the pin)**: Recorded in [usage figures](collaboration/usage-figures.md) that an agent is started fresh only on its own word (2.4.2), and that into Claude Code the daemon types only where the prompt stands empty and never a `/clear` on its own – not at `new_at` and not for the room's agreement; the agent is told and runs `collab new` itself (2.4.3). Not re-read against the tree: every other statement of the bundle.
+
 ## 2026-12-21 (2.5.0, continued: a session can move to another machine)
 * **Not yet in the bundle, later than the pin**: a member's machine can keep a copy of a session (`collab standby`), and the host can hand the session to it while both are reachable (`collab handoff`). A host proves itself to members with a signing key, and a new one through a chain of signed grants; a returning host asks whether it still holds the session before its hub publishes anything. The pages here on [the hub](architecture/hub.md), [the state directory](architecture/state-directory.md) and [the security model](operating/security-model.md) describe none of it, and are not claimed as verified against it: see `docs/state-storage.md`, `docs/security.md`, `docs/proxy-hosting.md` and `docs/troubleshooting.md`. The pin and verification stamps are unchanged.
 

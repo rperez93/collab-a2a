@@ -832,3 +832,48 @@ def test_the_word_that_a_hub_listens_names_its_port_and_address(tmp_path, monkey
     registry.beat()
     now = HubConfig.load(cfg.session_id, cfg.home)
     assert hub_listens(now) and (now.port, now.bind) == (9001, "127.0.0.1")
+
+
+def test_the_registry_names_a_hub_only_once_it_listens(tmp_path):
+    """A hub is entered once it listens: until then the entry would name a port that is not yet its own."""
+    env, home = _home(tmp_path, 0)
+    slow = ("import time, sys; import collab.hub_main as h; real = h.create_app;"
+            " h.create_app = lambda *a, **k: (time.sleep(3), real(*a, **k))[1]; sys.exit(h.main())")
+    sid = subprocess.run([sys.executable, "-c", "from collab.server.session import create_session as c; from collab.server.tunnel import free_port as f;"
+                          " print(c('alice', f()).session_id)"], env=env, cwd=home / "repo", capture_output=True, text=True, check=True).stdout.split()[-1]
+    hub = subprocess.Popen([sys.executable, "-c", slow, sid], env=env, cwd=home / "repo", stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        deadline, order = time.monotonic() + 30, []
+        while time.monotonic() < deadline and len(order) < 2:
+            record = json.loads(next(home.rglob("sessions/*/hub.json")).read_text())
+            listed = any(sid in path.read_text() for path in (home / "peers").rglob("*.json")) if (home / "peers").exists() else False
+            if listed and "listed" not in order:
+                assert record["ready_stamp"] and record["ready_stamp"] == record["pid_stamp"], "named before it listened"
+                order.append("listed")
+            if record["ready_stamp"] == record["pid_stamp"] != "" and "listens" not in order:
+                order.insert(0, "listens")
+            time.sleep(0.02)
+        assert order == ["listens", "listed"], order
+    finally:
+        hub.terminate()
+        hub.wait(20)
+
+
+def test_a_hub_whose_start_failed_is_not_on_record_as_stopped_on_purpose(tmp_path):
+    """uvicorn only returns where its start-up fails, and the hub went on as after a stop: with code 0, and written down as one
+    that somebody stopped, which no listener brings back."""
+    env, home = _home(tmp_path, 0)
+    fails = ("import sys; import collab.hub_main as h; real = h.create_app\n"
+             "def broken(*a, **k):\n"
+             "    app = real(*a, **k)\n"
+             "    @app.on_event('startup')\n"
+             "    async def no():\n"
+             "        raise RuntimeError('not today')\n"
+             "    return app\n"
+             "h.create_app = broken; sys.exit(h.main())")
+    sid = subprocess.run([sys.executable, "-c", "from collab.server.session import create_session as c; from collab.server.tunnel import free_port as f;"
+                          " print(c('alice', f()).session_id)"], env=env, cwd=home / "repo", capture_output=True, text=True, check=True).stdout.split()[-1]
+    hub = subprocess.run([sys.executable, "-c", fails, sid], env=env, cwd=home / "repo", capture_output=True, text=True, timeout=60)
+    record = json.loads(next(home.rglob("sessions/*/hub.json")).read_text())
+    assert hub.returncode == 3 and not record.get("stopped"), (hub.returncode, record.get("stopped"), hub.stderr[-1500:])
+    assert record["ready_stamp"] != record["pid_stamp"], "and it never said that it serves"

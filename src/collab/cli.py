@@ -1024,7 +1024,10 @@ def _cmd_host(args: argparse.Namespace, resuming: contextlib.ExitStack) -> int:
             if not hub_listens(cfg):
                 raise HubError("not ready yet")
             with HubClient(cfg.local_url, timeout=2.0) as probe:
-                probe.health()
+                # AND THIS SESSION'S, whichever answers there: it is sent our host token
+                # next, and the link that is handed out leads to it.
+                if probe.health().get("session_id") != cfg.session_id:
+                    raise HubError("another session's hub answers there")
             reachable = True
             break
         except HubError:
