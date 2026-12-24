@@ -4019,6 +4019,26 @@ def _say_what_is_left(profile: SessionProfile, disarm: bool = False) -> None:
     print(dim(f"  or re-run with --disarm to turn off the wake here"))
 
 
+def _end_station(session_id: str, *, hub_ended: bool = False, home: str = "", by_id: bool = False) -> str | None:
+    """End this machine's station of a session that is left or ended, and say what became of it.
+
+    It closes no agent: with one running the station stays, and the line names it (`client/station_end.py`).
+    None where no station runs."""
+    from .client import station_end
+    said = station_end.end(session_id, hub_ended=hub_ended, home=home, asked=False)
+    if said is None:
+        return None
+    if said.state == "ended":
+        ok(said.line)
+    elif said.state == "others" and not by_id:
+        print(dim(f"  {said.line}"))
+    else:
+        warn(said.line)
+    if said.how:
+        print(dim(f"  {said.how}"))
+    return said.state
+
+
 def cmd_kill(args: argparse.Namespace) -> int:
     """End a session: stop its hub and its listener.
 
@@ -4033,6 +4053,10 @@ def cmd_kill(args: argparse.Namespace) -> int:
     elif args.session_id:
         targets = [c for c in sessions if c.session_id == args.session_id]
         if not targets:
+            # A STATION OUTLIVES THE FOLDER: a guest's own goes with its `kill`, and one that was left because
+            # an agent still ran is then known by the session's id alone.
+            if (left := _end_station(args.session_id, by_id=True)) is not None:
+                return 0 if left == "ended" else 1
             fail(f"no session {args.session_id!r} hosted in this repo")
             print(dim("  `collab sessions` lists what is here"))
             return 1
@@ -4095,6 +4119,7 @@ def cmd_kill(args: argparse.Namespace) -> int:
                if stopped else "nothing was running")
             print(dim("  you are a guest here, so the hub belongs to "
                       f"{current.host_name} and keeps running"))
+            _end_station(current.session_id, home=current.home)
             _say_what_is_left(current, getattr(args, "disarm", False))
             _retire_state_dir(current.home, copies_cleared=cleared)
             return 0
@@ -4136,6 +4161,7 @@ def cmd_kill(args: argparse.Namespace) -> int:
             kept = (f"{plural(counts.get('messages', 0), 'message')} and "
                     f"{plural(counts.get('open_tasks', 0), 'open task')} kept")
             print(f"       {dim(kept + ' — `collab host` brings it back')}")
+        _end_station(cfg.session_id, hub_ended=True)
 
     if targets and not args.purge:
         print(f"       {dim('delete it for good with: collab kill --purge --yes')}")
@@ -4278,6 +4304,11 @@ def cmd_sessions(args: argparse.Namespace) -> int:
     if args.json:
         print(json.dumps(found, indent=2))
         return 0
+    # A station that nobody's session holds any more is in no saved folder: named here, or seen nowhere.
+    from .client.station_end import orphans
+    for sid, how in orphans():
+        warn(f"a station still runs for {sid}, and no hub or listener of that session runs on this machine")
+        print(dim(f"  {how}"))
     heading(f"saved sessions in {home}")
     if not found:
         print(dim("  none yet — host or join a session first"))

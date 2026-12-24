@@ -390,7 +390,6 @@ keep that from becoming «a teammate can run a command on my computer»:
   host proved, so that a new host cannot keep it open by its own records. Run
   `collab remote-launch allow` or `ask` again if you wish. Typed inside tmux, they also
   begin the station that starts the agents, and say so where that was not possible.
-  <!-- NOT TRUE YET: only with `collab kill` and `collab sessions` in cli.py asking `station_end`, which takes this line away. -->
   `off` ends that station again, and so does `collab kill`, unless an agent it started
   still runs: that agent is yours to close, and both then say which one it is. Once its
   pane is closed, `collab kill SESSION_ID` ends the station, from any folder.
