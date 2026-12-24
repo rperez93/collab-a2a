@@ -577,7 +577,8 @@ def _offered_line(inbox: Any, row: dict[str, Any]) -> str:
     goal = row["subject"]
     return (f"Collab check: goal {goal}, which you gave to {whose}, was NOT DELIVERED: no goal can be typed to that agent there. Nobody holds it "
             f"now, and it waits for a claim; no agent is started for it. Whoever takes it runs `collab goal give {goal} --to` with their own name, "
-            f"and you can give it to somebody by the same command, or withdraw it with `collab goal cancel {goal}`.")
+            f"in a session with one orchestrator only they can. You can give it to somebody by the same command – also back to {whose}, who then "
+            f"keeps it, if somebody tells that agent of it – or withdraw it with `collab goal cancel {goal}`.")
 
 
 def _split_line(inbox: Any, row: dict[str, Any]) -> str:

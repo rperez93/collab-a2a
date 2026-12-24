@@ -206,6 +206,7 @@ def run(args: Any, profile: Any) -> int:
     action = getattr(args, "goal_action", None) or "show"
     as_json = bool(getattr(args, "json", False))
     notes: list[str] = []
+    back = ""
     if action in ("retype", "received"):
         return _decide_delivery(args, profile, action, as_json, ok, fail)
     try:
@@ -225,6 +226,7 @@ def run(args: Any, profile: Any) -> int:
                 notes.append(note)
             elif action in REPORTS:
                 op = _report(hub, args, profile, names, notes)
+                back = _way_back(hub, args, profile, names)
             elif action == "split":
                 goal = hub.goal(args.goal_id)
                 op = _op("goal.split", {"goal_id": goal["id"], "parts": _parts(args.parts, profile, names)},
@@ -276,8 +278,8 @@ def run(args: Any, profile: Any) -> int:
     for note in notes:
         if note and not as_json:
             print(dim(f"  {note}"))
-    status = _submit(profile, op, ok, fail, as_json=as_json, paused=paused,
-                     said=lambda op, done: _said(op, done) + "".join(f" – {x}" for x in (*_waiting(done, names), *_past(done)))
+    status = _submit(profile, op, ok, fail, as_json=as_json, paused=paused, not_applied=(*NOT_APPLIED, *(("late_evidence",) if back else ())),
+                     said=lambda op, done: _said(op, done) + (back if done.get("result") == "late_evidence" else "") + "".join(f" – {x}" for x in (*_waiting(done, names), *_past(done)))
                      + "".join(f"\n  {x}" for x in (*_split(done, names), *_of_which_words(done, lambda pid: label(names.get(pid) or pid)),
                                                   *_by_whose_checks(done, lambda pid: label(names.get(pid) or pid)))))
     if paused and status == 0 and not as_json and action in REPORTS:
@@ -386,6 +388,20 @@ def _explained(code: str, detail: str, goal: str) -> str:
     hint = "" if code == "not_released" and detail.startswith("part ") else NEXT.get(code, "")
     said = f"{code}: {detail}" if detail else code
     return f"{said} – {hint.format(goal=goal)}" if hint else said
+
+
+def _way_back(hub, args: Any, profile: Any, names: dict[str, str]) -> str:
+    """For a former holder that reports on a goal NOBODY HOLDS: how its report comes to count; "" for everybody else.
+
+    A goal is let go by the daemon where nothing can be typed to its agent, and that agent may have been told of it by hand.
+    It did the work, its report was «kept as evidence» with exit 0, and the goal stayed open for somebody to do again."""
+    goal, me = hub.goal(args.goal_id), getattr(profile, "participant_id", "")
+    if args.goal_action == "release" or not isinstance(goal.get("unheld"), dict) or goal["unheld"].get("why") != "released":
+        return ""
+    policy, give = hub.policy(), f"`collab goal give {goal['id']} --to {names.get(me) or 'NAME'}`"
+    who = str(policy.get("orchestrator_id") or "")
+    return (f". NOBODY HOLDS IT, and it is not reported: ask {names.get(who) or 'the orchestrator'} to run {give}, then report again"
+            if policy.get("mode") == "single" and who != me else f". NOBODY HOLDS IT, and it is not reported: take it with {give}, then report again")
 
 
 def _report(hub, args: Any, profile: Any, names: dict[str, str], notes: list[str]) -> dict[str, Any]:
@@ -679,7 +695,7 @@ def _binding(hub, participant_id: str) -> dict[str, Any] | None:
 
 
 def _submit(profile: Any, op: dict[str, Any], ok, fail, *, as_json: bool = False,
-            paused: str = "", said: Any = None, explained: Any = None) -> int:
+            paused: str = "", said: Any = None, explained: Any = None, not_applied: tuple[str, ...] = NOT_APPLIED) -> int:
     """Through the outbox. Exit 0 only for an answer the hub recorded.
 
     `said(op, outcome)` and `explained(code, detail)` word the answer for a
@@ -738,7 +754,7 @@ def _submit(profile: Any, op: dict[str, Any], ok, fail, *, as_json: bool = False
         # answered `conflict` or `dispute` was kept aside — the goal is as it
         # was. Exit 1, not green: `collab goal cancel X && …` must not go on
         # as though X were cancelled.
-        applied = done.get("result") not in NOT_APPLIED
+        applied = done.get("result") not in not_applied
         if as_json:
             print(json.dumps({"state": "recorded", "applied": applied, "op_id": op["op_id"],
                               "operation": done}))
