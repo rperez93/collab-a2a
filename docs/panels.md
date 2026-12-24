@@ -1,7 +1,5 @@
 # Panels, scenes and layouts of your own
 
-<!-- NOT TRUE YET: only with the commands `panel`, `layout` and `scene` in cli.py and the setting `dashboard_scene`, which takes this line away. -->
-
 The dashboard's panels are Collab's. Beside them it shows panels that are **scripts of yours**: files in one
 folder, written by you or by your agent. **Such a script is a program of yours, with your membership of the session**:
 it can do on this machine what you can, and a `collab send` in it speaks as your participant. Read one that you did

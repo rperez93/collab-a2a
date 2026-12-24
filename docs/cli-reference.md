@@ -49,6 +49,9 @@ Generated from the command parser by `scripts/gen-cli-reference.py`. Existing co
 - [idle](#idle)
 - [activity](#activity)
 - [dashboard](#dashboard)
+- [panel](#panel)
+- [layout](#layout)
+- [scene](#scene)
 - [stats](#stats)
 - [rules](#rules)
 - [discover](#discover)
@@ -1466,6 +1469,181 @@ options:
   -h, --help         show this help message and exit
   --json
   --session SESSION  act on this session id instead of the current one
+```
+
+## panel
+
+```text
+usage: collab panel [-h] ACTION ...
+
+positional arguments:
+  ACTION
+    list      your panels, which are on the dashboard, and what is wrong with
+              one
+    new       write a working example to change
+    run       run it once and print what would be drawn
+    remove    take it off the dashboard; its file stays
+    add       put it on the dashboard
+    path      print the folder they are in
+
+options:
+  -h, --help  show this help message and exit
+```
+
+## panel list
+
+```text
+usage: collab panel list [-h] [--json]
+
+options:
+  -h, --help  show this help message and exit
+  --json      print it as JSON
+```
+
+## panel new
+
+```text
+usage: collab panel new [-h] NAME
+
+positional arguments:
+  NAME        a-z, 0-9, _ and -, at most 32
+
+options:
+  -h, --help  show this help message and exit
+```
+
+## panel run
+
+```text
+usage: collab panel run [-h] [--width N] [--height N] [--session SESSION] NAME
+
+positional arguments:
+  NAME               a-z, 0-9, _ and -, at most 32
+
+options:
+  -h, --help         show this help message and exit
+  --width N          columns it is drawn in (default: 60)
+  --height N         rows it is drawn in (default: 20)
+  --session SESSION  act on this session id instead of the current one
+```
+
+## panel remove
+
+```text
+usage: collab panel remove [-h] NAME
+
+positional arguments:
+  NAME        a-z, 0-9, _ and -, at most 32
+
+options:
+  -h, --help  show this help message and exit
+```
+
+## panel add
+
+```text
+usage: collab panel add [-h] NAME [WHERE ...]
+
+positional arguments:
+  NAME        a-z, 0-9, _ and -, at most 32
+  WHERE       left|right|above|below a panel or `all`, and N% (default: below
+              all 25%)
+
+options:
+  -h, --help  show this help message and exit
+```
+
+## panel path
+
+```text
+usage: collab panel path [-h]
+
+options:
+  -h, --help  show this help message and exit
+```
+
+## layout
+
+```text
+usage: collab layout [-h] [--revision ID] [--json] CHANGE [CHANGE ...]
+
+positional arguments:
+  CHANGE         `show`, `undo`, or changes separated by «;»: place|move
+                 <panel> left|right|above|below <target> [n%] · resize <panel>
+                 n% · stack <panel> under <target> · hide <panel> · restore
+                 <panel> · panel add|remove <name> · undo · … for tmux only |
+                 for ghostty only | for this session; a target may be `all`; a
+                 panel may be my:NAME
+
+options:
+  -h, --help     show this help message and exit
+  --revision ID  change it only if it is still the one that `show` gave
+  --json         print the answer as JSON
+```
+
+## scene
+
+```text
+usage: collab scene [-h] ACTION ...
+
+positional arguments:
+  ACTION
+    list      the scenes there are, and which one is drawn
+    check     say whether a scene file is good, or why not
+    preview   print one frame of it against made-up events
+    use       draw it from now on, if it is good
+
+options:
+  -h, --help  show this help message and exit
+```
+
+## scene list
+
+```text
+usage: collab scene list [-h] [--json]
+
+options:
+  -h, --help  show this help message and exit
+  --json      print it as JSON
+```
+
+## scene check
+
+```text
+usage: collab scene check [-h] NAME
+
+positional arguments:
+  NAME        a built-in, or the name of a file in `scenes/` beside
+              config.json, without .json
+
+options:
+  -h, --help  show this help message and exit
+```
+
+## scene preview
+
+```text
+usage: collab scene preview [-h] NAME
+
+positional arguments:
+  NAME        a built-in, or the name of a file in `scenes/` beside
+              config.json, without .json
+
+options:
+  -h, --help  show this help message and exit
+```
+
+## scene use
+
+```text
+usage: collab scene use [-h] NAME
+
+positional arguments:
+  NAME        a built-in, or the name of a file in `scenes/` beside
+              config.json, without .json
+
+options:
+  -h, --help  show this help message and exit
 ```
 
 ## stats

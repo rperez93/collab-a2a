@@ -8624,6 +8624,38 @@ def cmd_decision(args: argparse.Namespace) -> int:
     return decision_cli.run(args, _require_own_profile(args))
 
 
+def cmd_panel(args: argparse.Namespace) -> int:
+    """Panels of one's own on the dashboard."""
+    import io
+
+    from . import panel_cli
+
+    def data() -> tuple[Any, bytes]:
+        # WHAT `collab dashboard --json` SAYS, by saying it: a panel tried by hand is given the very same.
+        said = io.StringIO()
+        with contextlib.redirect_stdout(said):
+            code = cmd_dashboard(argparse.Namespace(json=True, session=getattr(args, "session", None)))
+        if code:
+            print(said.getvalue(), end="")
+            raise SystemExit(code)
+        return _require_profile(args), said.getvalue().encode()
+    return panel_cli.run(args, data)
+
+
+def cmd_layout(args: argparse.Namespace) -> int:
+    """How the dashboard is arranged, in the words of its `:` line."""
+    from . import layout_cli
+
+    return layout_cli.run(args)
+
+
+def cmd_scene(args: argparse.Namespace) -> int:
+    """The picture in the dashboard's SCENE panel."""
+    from . import scene_cli
+
+    return scene_cli.run(args)
+
+
 def cmd_inquire(args: argparse.Namespace) -> int:
     """Ask a peer one of the fixed questions its listener may answer itself."""
     from . import inquire_cli
@@ -10625,6 +10657,13 @@ def build_parser() -> argparse.ArgumentParser:
     dash.add_argument("--json", action="store_true")
     add_session_flag(dash)
     dash.set_defaults(func=cmd_dashboard)
+
+    from .layout_cli import add_parser as add_layout_parser
+    from .panel_cli import add_parser as add_panel_parser
+    from .scene_cli import add_parser as add_scene_parser
+    add_panel_parser(sub, add_session_flag, cmd_panel)
+    add_layout_parser(sub, cmd_layout)
+    add_scene_parser(sub, cmd_scene)
 
     stt = sub.add_parser("stats", help="what each agent reports about its own usage")
     stt.add_argument("--json", action="store_true")

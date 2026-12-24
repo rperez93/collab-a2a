@@ -51,8 +51,6 @@ well: say it that way if you are asked.
 
 ## If they ask for a panel, another layout or a scene
 
-<!-- NOT TRUE YET: only with the commands `panel`, `layout` and `scene` in cli.py, which takes this line away. -->
-
 All three are the user's own settings on this machine. Change them when they ask, and not otherwise.
 
 **A panel** is a script in one folder of theirs that prints what the panel shows:

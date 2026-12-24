@@ -74,6 +74,13 @@ def _dashboard_layout(value):
     except LayoutError as error:
         raise ValueError(str(error)) from None
 
+def _scene_name(value):
+    """A name, and not whether there is such a scene: that is asked of the file each time it is drawn."""
+    from .client.script_panels import NAME
+    if not isinstance(value, str) or NAME.fullmatch(value) is None:
+        raise ValueError('expected the name of a scene: a-z, 0-9, _ and -, at most 32')
+    return value
+
 def _review_interval(value):
     """0 turns the periodic review off; otherwise 15 to 900 seconds (plan 4.4).
 
@@ -234,6 +241,7 @@ SPECS = (
  ('terminal_backend', 'auto', parse_terminal_backend, 'where collab opens agent windows: auto, tmux, ghostty or none'),
  ('terminal_layout', dict(DEFAULT_TERMINAL_LAYOUT), parse_terminal_layout, 'agent window layout per backend: tmux windows, tiled or focus; ghostty tabs or focus'),
  ('dashboard_layout', None, _dashboard_layout, 'how the dashboard arranges its panels: a JSON tree of rows/columns splits whose sizes sum to 100, plus hidden panels; unset follows watch_layout'),
+ ('dashboard_scene', 'team-map', _scene_name, 'what the SCENE panel draws: a built-in (team-map, task-flow, quiet) or the name of a file of your own in scenes/ beside config.json; collab scene use NAME checks the file first'),
  ('launch_on_bare_command', True, _bool, 'let a bare `collab` on a terminal offer to start the configured team; off always prints the overview'),
  # Read ONCE, when this machine CREATES a session. A session's mode then lives
  # in the session's own policy record; changing this setting later does not

@@ -143,6 +143,7 @@ visible in `collab worker status`; there is no automatic provider fallback.
 | `terminal_backend` | `auto` | where collab opens agent windows: auto, tmux, ghostty or none |
 | `terminal_layout` | `{'tmux': 'windows', 'ghostty': 'tabs'}` | agent window layout per backend |
 | `dashboard_layout` | `None` | how the dashboard arranges its panels; unset follows `watch_layout` |
+| `dashboard_scene` | `team-map` | what the SCENE panel draws: a built-in (`team-map`, `task-flow`, `quiet`) or [a file of your own](panels.md#a-scene-of-your-own); set it with `collab scene use NAME`, which checks the file |
 | `launch_on_bare_command` | `True` | let a bare `collab` on a terminal offer to start the configured team |
 | `orchestration_mode` | `shared` | how a session you create is orchestrated: shared or single; read when the session is created |
 | `diagnostics_trace` | `False` | record linked operation traces: ids, durations and classes, never content |
