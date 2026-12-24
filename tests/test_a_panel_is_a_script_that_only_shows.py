@@ -164,7 +164,13 @@ def test_a_child_that_a_panel_leaves_does_not_outlive_its_run(folder, tmp_path):
     lines, why, took = drawn("burn")
     assert lines == ["done"] and why == "" and took < 3, "its child held the pipes"
     pid = int(left.read_text())
-    _until(lambda: not Path(f"/proc/{pid}").exists() or "Z" in Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1][:3], 5)
+
+    def ended():
+        try:                                                 # asked whether it was there, and then read, it went between the two
+            return "Z" in Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1][:3]
+        except (FileNotFoundError, ProcessLookupError):
+            return True
+    _until(ended, 5)
 
 
 GROWS = "import time\nheld = []\nfor _ in range(400):\n    held.append(bytearray(b'x' * 2 ** 20))\n    time.sleep(0.005)\ntime.sleep(60)\n"
