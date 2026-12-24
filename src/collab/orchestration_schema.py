@@ -882,7 +882,9 @@ TRACE_EXTRA = frozenset({
     "evidence", "verification", "of", "issuer", "elapsed_since_intent_ms", "profile", "kind", "phase",
     # R3.1: how many milliseconds after it was due a review pass began – a
     # number, so that a pass delayed by a slow beat does not look punctual.
-    "late_ms"})
+    "late_ms",
+    # What the provider says a model's turn used; absent where it did not say.
+    "tokens_in", "tokens_out"})
 TRACE_FIELDS = TRACE_ENVELOPE | frozenset(TRACE_NAMED) | TRACE_EXTRA
 #: `person`: the review's follow-up ladder has reached its last step and waits
 #: for a human (R3.4). It had been traced as `dependency`, which reads as «some
@@ -907,9 +909,13 @@ TRACE_EVENTS = frozenset({
     "goal.refused", "goal.held", "intake.asked", "intake.answered", "intake.ready",
     # R3.1: one record per review pass – how late it began and whether its
     # view was complete. Never what it found: a finding is an operation.
-    "review.pass"})
+    "review.pass",
+    # G7.7: a model was asked, and what that came to (`client/turn_trace.py`).
+    "turn.ended"})
 TRACE_STAGES = frozenset({"schedule", "transport", "launch", "goal", "thread", "intent", "op",
-                          "intake", "review"})
+                          "intake", "review", "turn"})
+#: What a model's turn came to: beside `ok`, `failed` and `uncertain`, which the outcomes of launches have.
+TRACE_TURN_OUTCOMES = frozenset({"action", "no_action"})
 #: Why a scheduling decision went the way it did, as classes — never the reasoning.
 TRACE_REASON_FACTORS = frozenset({"capacity_ok", "stale_quota", "no_capacity", "skill_missing",
                                   "skill", "profile"})

@@ -280,8 +280,11 @@ here yet is said at the end.
   model, ordering events across machines by their causal links and never by
   comparing two clocks; `collab logs export` writes them as one bounded file
   to hand over. With no path given, both read this session's records and
-  this machine's station's. Goal, review and scheduling records follow with
-  those features.
+  this machine's station's. Each model turn leaves one record of what it came
+  to (`turn.ended`: `action`, `no_action`, `failed` with its class, or
+  `uncertain` where nobody saw it end), with the tokens its provider named, and
+  each choice of who has a goal next leaves one with its reasons as classes
+  (`schedule.chosen`).
 
 - **Move a session to another host.** A member's machine can keep a copy of the
   session (`collab standby offer`, which the host's human approves), and
