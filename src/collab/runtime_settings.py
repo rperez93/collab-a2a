@@ -289,10 +289,10 @@ SPECS = (
  # cap leaves room for fewer findings – 4,500 are set aside for claude's
  # own prompt (a seventh over the highest reading) before our text is
  # counted, a byte to a token; codex's own takes 9,500 and leaves none. The
- # output cap is only asked for in words: no CLI here takes an output limit,
+ # output cap is asked for in words, and Claude Code held to more than that (`cli_reasoner.OUTPUT_CEILING`): codex takes no limit,
  # so a longer answer is refused after it was paid for.
  ('orchestration_turn_input_tokens', 8000, _integer(1000, 8000), 'the most input one reasoning turn may be sized for, in tokens: 1000 through 8000; 4,500 are set aside for claude\'s own prompt, so a lower value fits fewer findings, and codex\'s own leaves no room at any value; next turn'),
- ('orchestration_turn_output_tokens', 1000, _integer(100, 1000), 'the most output one reasoning turn is asked to produce, in tokens: 100 through 1000; asked for in words, since no CLI takes a limit; next turn'),
+ ('orchestration_turn_output_tokens', 1000, _integer(100, 1000), 'the most output one reasoning turn is asked to produce, in tokens: 100 through 1000; asked for in words, and Claude Code is held to 4,000 besides; next turn'),
  # A FIRST PASS OVER A REQUEST ADDRESSED TO THIS PARTICIPANT (plan R3.13): one
  # bounded turn that either settles a short, clear request into its goal or
  # asks its one question, WITHOUT waking the handler's agent. Its own switch,
