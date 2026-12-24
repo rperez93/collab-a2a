@@ -81,6 +81,7 @@ def add_parser(sub: Any, add_session_flag: Any, func: Any) -> None:
                      help="where somebody else's request changed the goal since: the revision you have read and replace")
     put.add_argument("--over-report", action="store_true",
                      help="the goal it became was reported done, and you mean to change it all the same")
+    put.add_argument("--drop", action="store_true", help="let go what the goal had settled and the request does not say, as in `revise`")
     cancel = g_sub.add_parser("cancel", help="cancel a goal; work under way is reconciled,"
                                              " not undone")
     cancel.add_argument("goal_id", metavar="ID")
@@ -121,6 +122,7 @@ def add_parser(sub: Any, add_session_flag: Any, func: Any) -> None:
     give.add_argument("goal_id", metavar="ID")
     give.add_argument("--to", required=True, metavar="NAME", help="who holds it from now on")
     give.add_argument("--reason", default="", metavar="TEXT")
+    give.add_argument("--over-report", action="store_true", help="it was reported done, and is to be begun anew all the same")
     # ANY MEMBER'S, in a shared session: `set` finds the goal its request became, and a request
     # made to change somebody else's has become none yet, so here the goal is named.
     revise = g_sub.add_parser("revise", help="change a goal, anybody's, to what a READY request of yours settled")
@@ -250,7 +252,7 @@ def run(args: Any, profile: Any) -> int:
                 # ONLY the holder and, at most, a reason: that is the shape
                 # the hub takes without a new request (`policy.py`, «a
                 # reassignment is not a change of what is done»).
-                op = _op("goal.revise", {"goal_id": goal["id"],
+                op = _op("goal.revise", {"goal_id": goal["id"], **_over_report(goal, args),
                                          **({"reason": args.reason} if args.reason else {})},
                          target=target, expected_revision=goal["revision"])
             else:
@@ -276,7 +278,8 @@ def run(args: Any, profile: Any) -> int:
             print(dim(f"  {note}"))
     status = _submit(profile, op, ok, fail, as_json=as_json, paused=paused,
                      said=lambda op, done: _said(op, done) + "".join(f" – {x}" for x in (*_waiting(done, names), *_past(done)))
-                     + "".join(f"\n  {x}" for x in (*_split(done, names), *_by_whose_checks(done, lambda pid: label(names.get(pid) or pid)))))
+                     + "".join(f"\n  {x}" for x in (*_split(done, names), *_of_which_words(done, lambda pid: label(names.get(pid) or pid)),
+                                                  *_by_whose_checks(done, lambda pid: label(names.get(pid) or pid)))))
     if paused and status == 0 and not as_json and action in REPORTS:
         print(dim(f"  {paused} – reports, cancellations and verification still count"))
     return status
@@ -416,9 +419,13 @@ def _worked_on(args: Any, profile: Any, goal: dict[str, Any]) -> int:
     if (named := getattr(args, "revision", None)) is not None:
         return named
     from .client.goal_delivery import Deliveries
-    box = Deliveries(profile.dir)
-    if box.path.exists() and 0 < (typed := box.typed_last(goal["id"])) < goal["revision"] \
-            and (goal.get("words_by") or {}).get("revision", 0) > typed:
+    box, changed = Deliveries(profile.dir), (goal.get("words_by") or {}).get("revision", 0)
+    typed = box.typed_last(goal["id"]) if box.path.exists() else 0
+    if not typed and changed > 1:
+        # NOTHING IS TYPED to an agent that follows by `collab listen`: which words it has read, it alone knows.
+        raise _Said(f"{goal['id']} was changed since it was set (revision {changed}), and nothing here shows which words you worked on. Read "
+                    f"`collab goal show {goal['id']}`, and name the revision your work is for: --revision N")
+    if 0 < typed < goal["revision"] and changed > typed:
         raise _Said(f"{goal['id']} was changed while you worked: you were given revision {typed}, and it is at {goal['revision']} now. Read "
                     f"`collab goal show {goal['id']}`; if what you did is what it asks for now, report with --revision {goal['revision']}")
     return goal["revision"]
@@ -483,12 +490,7 @@ def _revised(hub, args: Any, notes: list[str]) -> dict[str, Any]:
     if getattr(args, "revision", None) is None:
         raise _Said(f"say which revision you read: `--revision N` (`collab goal show {goal['id']}`)")
     over = _over_report(goal, args)
-    # WHAT THE GOAL HAD SETTLED AND THIS REQUEST DOES NOT SAY goes with the change: the hub takes a goal from a request
-    # whole. Whoever corrects one word did not mean that, and was not shown it.
-    if (gone := [k for k in LEFT_OUT if goal.get(k) and not intake["brief"].get(k)]) and not getattr(args, "drop", False):
-        raise _Said(f"{goal['id']} has more settled than your request says: " + "; ".join(LEFT_OUT[k](goal[k]) for k in gone)
-                    + ". It would go with your change. Settle it again too (a new revision of the request, `collab intake change`), or "
-                      "let it go with --drop")
+    _keeps(goal, intake["brief"], args)
     evidence = [_pr(raw, notes) for raw in args.pr] + [_commit(raw) for raw in args.commit]
     if len(evidence) > 16:
         raise _Said("at most 16 pieces of evidence in one change")
@@ -508,12 +510,23 @@ def _over_report(goal: dict[str, Any], args: Any) -> dict[str, Any]:
     return {}
 
 
-#: What a request may settle beside words and checks, each as it is said to whoever would drop it.
-LEFT_OUT = {
-    "depends_on": lambda v: "it waits for " + ", ".join(str(g) for g in v) + " (`collab intake ready … --after`)",
-    "subagents": lambda v: "its holder may use sub-agents (`collab intake ready … --subagents`)",
-    "scope": lambda v: "it has a scope", "budget": lambda v: "it has a budget", "ownership": lambda v: "it says who owns what",
-}
+def _keeps(goal: dict[str, Any], brief: dict[str, Any], args: Any) -> None:
+    """`_Said` where the change would take away what the goal has settled and `brief` does not say, unless `--drop`.
+
+    THE HUB TAKES A GOAL FROM A REQUEST WHOLE. Whoever corrects one word did not mean that, and was not shown it. ONE
+    CHECK FOR `revise` AND `set`: the second told it afterwards, when the goal had been begun."""
+    if getattr(args, "drop", False):
+        return
+    waits = [str(g) for g in goal.get("depends_on") or [] if g not in (brief.get("depends_on") or [])]
+    again = ([f"it waits for {', '.join(waits)} (`--after`)"] if waits else []) + (
+        ["its holder may use sub-agents (`--subagents`)"] if goal.get("subagents") and not brief.get("subagents") else [])
+    never = [said for k, said in (("scope", "a scope"), ("budget", "a budget"), ("ownership", "who owns what in it"))
+             if goal.get(k) and not brief.get(k)]
+    if again or never:
+        raise _Said(f"{goal['id']} has more settled than the request says, and it would go with the change. "
+                    + (f"To keep it, settle it again: {'; '.join(again)}, at `collab intake ready` of a new revision (`collab intake change`). " if again else "")
+                    + (f"It also has {', '.join(never)}, which no command can settle again. " if never else "")
+                    + "To let it go: --drop")
 
 
 def _from_intake(hub, args: Any, names: dict[str, str]) -> dict[str, Any]:
@@ -540,6 +553,7 @@ def _from_intake(hub, args: Any, names: dict[str, str]) -> dict[str, Any]:
             by = names.get((was.get("words_by") or {}).get("by") or "", "") or "somebody"
             raise _Said(f"{was['id']} was changed by {by} since, from another request (revision {was['revision']} now). Read `collab goal show "
                         f"{was['id']}`; to put yours in its place all the same: --revision {was['revision']}")
+        _keeps(was, intake["brief"], args)
         # Naming nobody, it stays with whoever holds it.
         return _op("goal.revise", {"goal_id": was["id"], **intake["brief"], **_over_report(was, args)},
                    expected_revision=was["revision"] if read is None else read,
@@ -759,15 +773,16 @@ def _said(op: dict[str, Any], done: dict[str, Any]) -> str:
                 "already_running": "the session was not paused"}.get(
                     result, result) + f" (policy revision {done.get('policy_revision', '?')})"
     if (op["kind"] == "goal.revise" and result == "committed" and "target" in op
-            and set(op["body"]) <= {"goal_id", "reason"}):
+            and set(op["body"]) <= {"goal_id", "reason", "over_report"}):
         return (f"{goal}: given on, unchanged, as revision {done.get('revision', '?')} – its new "
                 "holder's daemon types it into their thread; `collab goal show "
-                f"{goal}` says when it arrived")
+                f"{goal}` says when it arrived"
+                + (". It had been reported done: that report is kept and no longer counts" if done.get("was") == "reported" else ""))
     if op["kind"] == "goal.revise" and result == "committed" and "intake" in op:
         from .client.followup_notices import lost_words
         return (f"{goal}: changed to what its request settled, as revision {done.get('revision', '?')} – whoever holds it "
                 f"is told in their thread; a report on an earlier revision no longer counts"
-                + (f".{lost_words(done['dropped']).rstrip('.')}" if isinstance(done.get("dropped"), list) else "")
+                + (f".{lost.rstrip('.')}" if (lost := lost_words(done)) else "")
                 + (". It had been reported done: that report is kept and no longer counts" if done.get("was") == "reported" else ""))
     if result == "dispute":
         return (f"{goal}: not applied – it would put back an earlier version without new "
@@ -855,6 +870,17 @@ def _by_choice(goal: dict[str, Any], who) -> list[str]:
         return ["nobody holds it" + (", and it was left for a person to give on" if free.get("left") is True else "")
                 + f": `collab goal give {goal['id']} --to NAME`"]
     return []
+
+
+def _of_which_words(done: dict[str, Any], who: Any) -> list[str]:
+    """Under a report: which revision it is of, and who changed the words when. The new line may have waited unread while
+    the agent finished the old work, and nothing here can tell."""
+    words = done.get("words_by")
+    if done.get("result") != "reported" or not isinstance(words, dict) or type(words.get("at")) not in (int, float):
+        return []
+    return [f"This is of revision {done.get('revision')}; its words were last changed at {time.strftime('%H:%M', time.localtime(words['at']))} by "
+            f"{who(str(words.get('by') or ''))} (r{words.get('revision')}). If you worked on the ones before, this "
+            f"report stands all the same: say so to whoever verifies, do what the goal asks now, and report again"]
 
 
 def _by_whose_checks(said: dict[str, Any], who: Any) -> list[str]:

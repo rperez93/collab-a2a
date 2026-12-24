@@ -516,3 +516,91 @@ def test_a_reported_part_that_is_cut_again_to_other_words_keeps_its_report_and_s
     seen = _read(client, team, a)
     assert (seen["state"], seen["superseded"]["evidence"][0]["id"], seen["superseded"]["changed_by"]) == ("active", "e7", team["hal"]["id"])
     assert _code(_verify(client, team, "ann", a, 2), 409) == "report_taken_back"
+
+
+def _bare(client, team, who, goal, revision, target, **body):
+    return _send(client, team[who], _op("goal.revise", {"goal_id": goal, **body}, expected_revision=revision, target=target))
+
+
+@pytest.mark.parametrize("how", ["the session's own", "released", "another thread"])
+def test_a_report_is_not_taken_back_unseen_by_a_change_that_names_no_request(client, team, how):
+    """Giving a goal on needs no request, nor does another thread of its holder's; and each began it anew, its report gone
+    and its reporter told nothing."""
+    if how == "the session's own":
+        goal, reporter = _ok(_send(client, team["hal"], _op("goal.set", A, intake=_ready(client, team, A))))["goal_id"], "hal"
+        target = {"participant": team["eve"]["id"]}
+    else:
+        (goal, _), reporter = _goal(client, team), "dave"
+        target = {"participant": team["dave"]["id"], "thread": "th_other", "generation": 2} if how == "another thread" else {"participant": team["eve"]["id"]}
+    _report(client, team, reporter, goal, 1, 7)
+    if how == "released":
+        _ok(_send(client, team["dave"], _op("goal.release", {"goal_id": goal, "revision": 1})))
+    kept = _ok(_bare(client, team, "eve", goal, 1, target))
+    assert (kept["result"], kept["was"]) == ("conflict", "reported") and _row(team, goal)["state"] == "reported"
+    done = _ok(_bare(client, team, "eve", goal, 1, target, over_report=True))
+    assert (done["result"], done["was"]) == ("committed", "reported")
+    # WHOEVER HAD REPORTED IT is named to be told, but for a holder who is handed it again, with the reason.
+    assert done.get("taken_from") == (None if how == "another thread" else team[reporter]["id"])
+    assert _read(client, team, goal)["superseded"]["evidence"][0]["id"] == "e7"
+
+
+def test_of_two_that_it_waited_for_the_one_that_is_missing_is_named(client, team):
+    one, two = (_goal(client, team)[0] for _ in range(2))
+    goal = _to(client, team, "hal", "dave", {**A, "objective": "waits", "depends_on": [one, two], "budget": {"turns": 30}})
+    fewer = {**B, "depends_on": [one], "budget": {"turns": 5}}
+    done = _ok(_revise(client, team, "eve", goal, fewer, _own(client, team, "eve", fewer)))
+    assert (done["dropped"], done["altered"]) == (["depends_on"], ["budget"])
+
+
+def test_a_holder_does_not_clear_its_counts_by_letting_go_and_taking_it_again(client, team):
+    """A new generation begins with nothing against it: for somebody else. dave gave the goal back to dave."""
+    for to, times in (("dave", 2), ("eve", 1)):
+        goal, _ = _goal(client, team)
+        _report(client, team, "dave", goal, 1)
+        _ok(_verify(client, team, "ann", goal, 1, "rejected"))
+        _given_on(client, team, "dave", to, "dave", goal, 1)
+        _report(client, team, to, goal, 2, 2)
+        assert _ok(_verify(client, team, "ann", goal, 2, "rejected"))["sent_back"]["times"] == times
+
+
+def test_nor_by_cutting_its_part_anew(client, team):
+    goal, _ = _goal(client, team, to="hal")
+
+    def cut(revision, words):
+        return _ok(_send(client, team["hal"], _op("goal.split", {"goal_id": goal, "parts": [
+            {"part": p, "objective": w, "acceptance": ["c"], "to": team["hal"]["id"]} for p, w in (("a", words), ("b", "b"))]},
+            expected_revision=revision)))["parts"]
+    part = next(p["goal_id"] for p in cut(1, "one") if p["part"] == "a")
+    _report(client, team, "hal", part, 1)
+    _ok(_verify(client, team, "ann", part, 1, "rejected"))
+    _ok(_revise(client, team, "hal", goal, B, _own(client, team, "hal", B)))
+    cut(2, "other")
+    assert _read(client, team, part)["sent_back"]["times"] == 1
+    # AND THE CHECKS OF A PART ARE ITS CUTTER'S from the first: the holder's own, here.
+    _report(client, team, "hal", part, 2, 2)
+    assert _ok(_verify(client, team, "ann", part, 2))["checks_by"]["side"] == ["holder", "reporter"]
+
+
+def test_the_answer_to_a_report_says_of_which_words_it_is(client, team):
+    goal, _ = _goal(client, team)
+    assert "words_by" not in _report(client, team, "dave", goal, 1)
+    _ok(_verify(client, team, "ann", goal, 1, "rejected"))
+    _ok(_revise(client, team, "eve", goal, B, _own(client, team, "eve", B)))
+    said = _report(client, team, "dave", goal, 2, 2)["words_by"]
+    assert (said["by"], said["revision"]) == (team["eve"]["id"], 2) and said["at"] > 0
+
+
+def test_the_event_of_a_verification_and_the_line_to_a_verifier_keep_whose_checks_they_are(client, team):
+    """Two halves were held, and nothing between them."""
+    from types import SimpleNamespace
+    from collab.client import followup_notices as F
+    goal, _ = _goal(client, team)
+    _ok(_revise(client, team, "dave", goal, B, _own(client, team, "dave", B)))
+    _report(client, team, "dave", goal, 2)
+    _ok(_verify(client, team, "eve", goal, 2))
+    event = json.loads(team["store"]._db.execute("SELECT payload FROM events WHERE kind='op' ORDER BY seq DESC LIMIT 1").fetchone()[0])
+    checks = event["body"]["outcome"]["checks_by"]
+    assert checks["side"] == ["holder", "reporter"]
+    asked = SimpleNamespace(seq=9, body={"op": {"kind": "followup.sent", "body": {"subject_kind": "goal", "subject": goal, "condition": "report_unverified",
+                                                                                 "evidence_revision": 3}}, "outcome": {"result": "asked", "checks_by": checks}})
+    assert F._kept(asked)["checks_by"] == checks

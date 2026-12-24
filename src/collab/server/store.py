@@ -1177,7 +1177,9 @@ class Store:
                                             "dropped",
                                             # That it was reported when it was changed; that its checks changed, and by its
                                             # holder's side; and whose the checks are that somebody verified by.
-                                            "was", "checks_changed", "by_holder", "checks_by")
+                                            "was", "checks_changed", "by_holder", "checks_by",
+                                            # What is settled otherwise now; and whose report a goal's giving on took back.
+                                            "altered", "taken_from")
                     if k in outcome}}
                 db.execute("UPDATE events SET payload=? WHERE seq=?",
                            (json.dumps(env.to_dict()), seq))

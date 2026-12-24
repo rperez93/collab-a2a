@@ -210,12 +210,16 @@ def apply(db: sqlite3.Connection, op: dict[str, Any], row: sqlite3.Row, issuer_i
             goals._commit(db, old["goal_id"], new["revision"], "active", new, author_id=issuer_id, op_id=op["op_id"], now=now, reported_by="")
             # CUT TO OTHER WORDS while it waited to be verified: its report is kept and counts no longer, as by any change.
             back = goals.take_back(db, old, issuer_id, new["revision"], now)
+            had_it = has["assignee_id"] if has is not None else ""
             if given:
                 if holder:
                     db.execute("UPDATE goal_assignments SET state='ended', updated_at=? WHERE goal_id=? AND generation=?",
                                (now, old["goal_id"], has["generation"]))
                 # AS A NEW REVISION, though its words be the same: a goal is typed once for each.
-                goals._assign(db, old["goal_id"], part["to"], new["revision"], now + len(said) / 1e6)
+                since = goals._assign(db, old["goal_id"], part["to"], new["revision"], now + len(said) / 1e6)
+            if had_it and goals.of_the_side(db, part["to"] if given else issuer_id, had_it):
+                # AND WHAT STOOD AGAINST ITS HOLDER goes along, as by any change from its own side.
+                goals.carry(db, old["goal_id"], int(old["revision"]), new["revision"], now, int(has["generation"]), since if given else None)
             db.execute("UPDATE goal_parts SET parent_revision=? WHERE goal_id=?", (current, old["goal_id"]))
             said.append(_said(db, part["part"], old["goal_id"], new["revision"], "given" if given else "changed") | ({"was": "reported"} if back else {}))
             continue

@@ -87,7 +87,7 @@ GOAL_KINDS = frozenset({"goal.set", "goal.revise"})
 #: What a `goal.revise` may carry that ONLY gives a goal to somebody else, and so needs no request. ONE LIST, for
 #: the hub that takes it and the daemon that hands it over (`goal_delivery.from_event`): with two, a goal given
 #: on by a daemon's choice was committed here, and dropped there as one that no request had settled.
-CHANGES_HANDS = frozenset({"goal_id", "reason", "chosen"})
+CHANGES_HANDS = frozenset({"goal_id", "reason", "chosen", "over_report"})
 
 #: What the daemons may do about a goal nobody holds, the narrowest first.
 ASSIGN = ("off", "running", "start")

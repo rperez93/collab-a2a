@@ -72,7 +72,9 @@ collab goal verify G_ID --result verified --note 'ran it'  # not by whoever repo
   with whoever holds it. Until you do, that goal stands as it was.
 - To change a goal that is NOT from a request of yours: `collab intake new '…' --to YOUR_OWN_NAME`,
   `claim` and `ready` it yourself, then `collab goal revise G_ID --intake IN_ID --revision N`, N as `collab goal show` said when you
-  read it. If it names something that would go with the change, settle that too. In a shared session any
+  read it. If it names something that would go with the change, settle that too, or let it go with `--drop`.
+  A goal that is reported done is changed or given on only with `--over-report`: its holder begins again.
+  Its words changed while you worked? `collab goal complete` asks for `--revision N`: the one your work is for. In a shared session any
   member may. It stays with whoever holds it, who is handed the new words under your name; whoever
   settled the old ones is told. Say why in the open (`collab send`). Words that it had before need
   `--pr` or `--commit` as new evidence, or somebody else decides.
