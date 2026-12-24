@@ -36,6 +36,7 @@ the reference pages as you need them.
 | [Strong approval for remote requests](remote-strong-adoption.md) | How remote prompts and goals take the same enrolled-key approval, and its state. |
 | [The consent channel](consent-channel.md) | The operator's own terminal as a place to approve, and what it may not be used for. |
 | [Issue validation](issue-validation.md) | Reproductions and fixes for the open issues. |
+| [The plan and what was built, 2.5.0](plan-vs-built.html) | Each of the plan's 78 pieces of work, what differs and who decided it, and what is known and left. One HTML page: open it in a browser from a checkout, since GitHub shows its source. |
 
 ## Related documents
 
