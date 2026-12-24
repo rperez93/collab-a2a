@@ -187,7 +187,18 @@ the model, and a model is not the proof the plan asks for. It needs three
 independent machines – several agents on one machine count once – a replica stream that a write can wait for, where today's copy only follows behind, and an implementation held to the same three
 properties against the real store; and each write would then cost a round
 trip to another machine (the table in the section above). Until that is
-shown, no setting turns it on. The asynchronous copy serves the planned handoff and nothing else. No command starts a session from it after a host is lost.
+shown, no setting turns it on. The voting rules themselves are written
+(`server/quorum.py`) and held to those three properties on real files, in
+processes of one machine that are killed at every step; nothing in collab calls
+them, and no write passes through them.
+
+**What a member sees when the host cannot be reached.** After a minute its
+dashboard (HEALTH) says «paused here: this machine cannot reach
+the host since 10:31», how far this machine has the session, and that nobody
+takes it over by itself. It is what that one machine sees, and not that the host
+is lost: a tunnel may be down, or its own network. A standby's address answers
+the same sentence on `/health`, still with `503`. A host that answers is never
+paused by this, whatever becomes of its standby. The asynchronous copy serves the planned handoff and nothing else. No command starts a session from it after a host is lost.
 
 **How a write without authority is stopped.** The hub writes from more than
 forty places in ten modules; a check at each would be forgotten at the next.

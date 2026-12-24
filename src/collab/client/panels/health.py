@@ -213,6 +213,9 @@ def render(ctx: Context, width: int, height: int) -> list[Line]:
     you_host = " (you)" if host and host == ctx.me_name else ""
     lines: list[Line] = [(f"host: {host}{you_host} · daemon {ctx.daemon_state}",
                           "good" if ctx.daemon_state == "live" else "warn")]
+    from ..away import lines as away_lines, seen
+    if away := seen(ctx.status, state=ctx.daemon_state):
+        lines += [(text, "warn" if n == 0 else "text") for n, text in enumerate(away_lines(away, ctx.now))]
     lines.append((f"agents online {online}/{len(people)}" if people else "agents: no roster yet", "text"))
     tunnel = (ctx.status or {}).get("tunnel") or (ctx.status or {}).get("tunnel_state")
     lines.append((f"tunnel: {tunnel}" if tunnel else "tunnel: not reported", "text" if tunnel else "dim"))
