@@ -22,12 +22,18 @@ the reference pages as you need them.
 | [State storage](state-storage.md) | Where collab keeps each agent's private state, the worker's files and the capped logs. |
 | [Theme engine](theme-engine.md) | Themes, backgrounds and how the viewer draws them. |
 | [v2 migration](v2.md) | Compatibility boundary and release changes. |
-| [Participant panel](watch-panel.md) | Keyboard/mouse disclosure and screenshots. |
+| [Participant panel and dashboard](watch-panel.md) | The transcript, the dashboard, its keys, the composer and its layout. |
+| [Panels, scenes and layouts of your own](panels.md) | How to write a dashboard panel as a script, what it is given, its limits and whose code it is. |
 | [Orchestration protocol](orchestration-protocol.md) | Operations, goals, private requests, reviews, decisions and what each build accepts. |
 | [Proxy hosting](proxy-hosting.md) | One tunnel for several sessions on a machine, and how to run it. |
 | [Telemetry](telemetry.md) | Provider sources, scope and cost estimation. |
 | [Resources](resources.md) | Process RSS, CPU, IO, pressure warnings and coordinated heavy tests. |
 | [Settings](settings.md) | CLI, interactive editor and reload behavior. |
+| [Compatibility](compatibility.md) | Which released clients work with a newer host, and what one that is not collab's can do. |
+| [Strong approval](strong-approval.md) | The local passkey pages: enrolling a key and reviewing a request with it. |
+| [Strong approval, the API](strong-approval-api-v1.md) | The contract for approving with Windows Hello or a passkey, and what is live. |
+| [Strong approval for remote requests](remote-strong-adoption.md) | How remote prompts and goals take the same enrolled-key approval, and its state. |
+| [The consent channel](consent-channel.md) | The operator's own terminal as a place to approve, and what it may not be used for. |
 | [Issue validation](issue-validation.md) | Reproductions and fixes for the open issues. |
 
 ## Related documents
@@ -42,6 +48,7 @@ The repository root carries three more references that these pages build on:
 - [Settings editor](settings-panel.md): staged keyboard/mouse edits and screenshots.
 - [Skill sharing and capacity](skills-and-capacity.md): explicit capabilities and conditional delegation budgets.
 - [Performance](performance.md): reproducible CPU/RAM samples and leak-check limits.
+- [Worker budget audit](worker-budget-audit.md): where a conversation worker's budget went, counted.
 
 [Reproduce the documentation screenshots](screenshots.md) with isolated terminal captures.
 
