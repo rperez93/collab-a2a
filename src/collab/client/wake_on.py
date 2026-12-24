@@ -10,14 +10,14 @@ BY FORM ALONE, asked of no model:
 
     direct   a message addressed to this participant
     mention  one to the room with `@` and this participant's whole name in it
-    goal     a goal it is given, or a new revision of one
+    goal     a goal it is given: new work
     review   that a report of its own was rejected
     blocker  what stands in the way: a question about its work, a dispute it is in or is to decide, a goal left waiting
              for one that was cancelled, a decision its conversation worker needs
 
 WHAT ALWAYS WAKES, whatever the list, has the kind "" here: the hub's security alarm, a remote request and its outcome, a
-private request and its questions, that work is to STOP (a goal cancelled, given to somebody else, split), and whatever is
-not known. IN DOUBT IT WAKES: a turn too many costs a turn, and one too few costs what somebody waited for."""
+private request and its questions, that work under way is to STOP OR HAS CHANGED (a goal cancelled, given to somebody else,
+split; a new revision of one that the agent was given: it went on by the old words), and whatever is not known. IN DOUBT IT WAKES: a turn too many costs a turn, and one too few costs what somebody waited for."""
 from __future__ import annotations
 
 import json
@@ -111,20 +111,22 @@ def line(row: dict[str, Any]) -> str:
 
 
 def fresh(goal: dict[str, Any]) -> bool:
-    """Has nobody tried to give this goal, nor asked for it again? EACH WAY BACK to «pending» leaves its reason in the row, and
+    """That it is no new revision of work the agent has is asked beside this (`Deliveries.was_typed`). Has nobody tried to give this goal, nor asked for it again? EACH WAY BACK to «pending» leaves its reason in the row, and
     the time of the row moves with it: a goal that was let through and met a pane that was not free was new again, and
     waited for the next wake after the one it had."""
     return not goal.get("reason")
 
 
 def goals(directory: Path | str) -> list[dict[str, Any]]:
-    """The goals here that nobody tried to give yet, and that wait for nothing else. Creates nothing."""
+    """The goals here that nobody tried to give yet, in any revision, and that wait for nothing else. Creates nothing."""
     path = Path(directory) / "goal-deliveries.db"
     if not path.exists():
         return []
     db = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=2)
     try:
-        rows = db.execute("SELECT goal_id, revision, brief, updated_at FROM goals WHERE state='pending' AND reason='' ORDER BY seq LIMIT 64").fetchall()
+        rows = db.execute("SELECT goal_id, revision, brief, updated_at FROM goals WHERE state='pending' AND reason=''"
+                          " AND goal_id NOT IN (SELECT goal_id FROM typed UNION SELECT goal_id FROM goals WHERE state IN ('typing','delivered','uncertain'))"
+                          " ORDER BY seq LIMIT 64").fetchall()
     finally:
         db.close()
     waiting = [(goal, revision, json.loads(brief), at) for goal, revision, brief, at in rows]

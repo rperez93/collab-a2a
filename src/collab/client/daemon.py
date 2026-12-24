@@ -998,7 +998,8 @@ class Daemon:
             if json.loads(candidate["brief"]).get("unbound"):
                 continue                    # noted since the settling above: next beat
             if (rule is not None and rule.holds("goal") and wake_on.fresh(candidate)
-                    and not self.waker.came_through(candidate["updated_at"])):
+                    and not self.waker.came_through(candidate["updated_at"])
+                    and not await asyncio.to_thread(box.was_typed, candidate["goal_id"])):      # a change to what it works on
                 self._wake_note = "a goal waits for the next wake: this slot's wake_on has no «goal»"
                 continue
             # HELD BY THE HUB (R3.12)? Then those behind it do not wait for it. Asked
@@ -3334,8 +3335,9 @@ class Daemon:
             service = self._conversation = Conversation(self)
         await service.tick()
 
-    #: The worker's decisions that wait for the next wake (`wake_on`), and since when.
-    _decisions_held: tuple[tuple[str, ...], float] = ((), 0.0)
+    #: The worker's decisions that wait for the next wake (`wake_on`), and since when EACH does: with one time for all of
+    #: them, one that had waited out its wake waited for another as soon as a new one came.
+    _decisions_held: dict[str, float] = {}
 
     async def _maybe_worker_notice(self) -> None:
         from .. import worker_notices
@@ -3351,9 +3353,8 @@ class Daemon:
             return
         rule = await self._wake_rule()
         if rule is not None and rule.holds("blocker") and (asked := worker_notices.only_decisions(self.profile.dir)):
-            if asked != self._decisions_held[0]:
-                self._decisions_held = (asked, now)
-            if not self.waker.came_through(self._decisions_held[1]):
+            self._decisions_held = {one: self._decisions_held.get(one, now) for one in asked}
+            if not any(self.waker.came_through(at) for at in self._decisions_held.values()):
                 self._wake_note = "a decision for the worker waits for the next wake: this slot's wake_on has no «blocker»"
                 return
         notice = worker_notices.claim(self.profile.dir, lease=cfg.timeout + 30)
