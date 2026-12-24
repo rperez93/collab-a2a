@@ -465,6 +465,15 @@ class Deliveries:
                     db.execute("UPDATE goals SET handle='', generation=0, brief=?, updated_at=? WHERE goal_id=? AND revision=?",
                                (json.dumps({**brief, "unbound": True}), time.time(), goal_id, row["revision"]))
 
+    def put_off(self, goal_id: str, revision: int) -> None:
+        """Not for the agent that is there: it waits for another, whatever thread it came for."""
+        with self._db() as db:
+            row = db.execute("SELECT brief FROM goals WHERE goal_id=? AND revision=? AND state='pending'", (goal_id, revision)).fetchone()
+            if row is not None:
+                brief = {k: v for k, v in json.loads(row["brief"]).items() if k != "adopted"}
+                db.execute("UPDATE goals SET handle='', generation=0, brief=? WHERE goal_id=? AND revision=?",
+                           (json.dumps({**brief, "unbound": True}), goal_id, revision))
+
     def supersede(self, goal_id: str, revision: int) -> None:
         """Every undelivered revision below `revision` stops: never typed –
         nor retyped, if its delivery was uncertain (F10)."""
@@ -512,10 +521,15 @@ class Deliveries:
         """The brief as the hub has it. `reassigned` stays with it: the last
         check before typing asks whether this thread has the goal already.
         So do `taken_back` and `wrote`, who changed it and whose the words are. EVERY MARK OF `resolve_brief` HAS ITS
-        PLACE HERE: one that had none was an error taken for «no answer yet», and the goal waited for ever."""
+        PLACE HERE: one that had none was an error taken for «no answer yet», and the goal waited for ever.
+
+        WHAT STANDS IN THE ROW AND NOT IN THE RECORD STAYS: that it waits for a thread, and that it was given one here. A
+        goal that had been fetched kept the thread of an agent that had gone, and the next one refused it."""
         with self._db() as db:
+            row = db.execute("SELECT brief FROM goals WHERE goal_id=? AND revision=?", (goal_id, revision)).fetchone()
+            kept = {k: v for k, v in (json.loads(row["brief"]) if row is not None else {}).items() if k in ("unbound", "adopted", "waits")}
             db.execute("UPDATE goals SET brief=?, intake=? WHERE goal_id=? AND revision=?",
-                       (json.dumps({"objective": objective, "acceptance": list(checks),
+                       (json.dumps({**kept, "objective": objective, "acceptance": list(checks),
                                     **({"reassigned": True} if reassigned else {}),
                                     **({"subagents": True} if subagents else {}),
                                     **({"taken_back": taken_back} if taken_back else {}),
@@ -1329,12 +1343,14 @@ def settle_unbound(profile: Any, *, now: float | None = None) -> list[dict[str, 
     if not waiting:
         return []
     thread, bound = _thread_now(profile)
+    from . import auto_start
     if bound is not None:
         for row in waiting:
+            if auto_start.not_for_it(profile, row):
+                continue                        # the agent there was started by itself, and this is nobody's of ours
             box.adopt(row["goal_id"], row["revision"], bound)
         return []
     now = time.time() if now is None else now
-    from . import auto_start
     # ITS AGENT IS STARTED FOR IT, perhaps after another that runs now: no matter of minutes, and whoever set it is told
     # that it waits (`auto_start`). Where none can be started, it goes the way of any goal that has no agent.
     waiting = [row for row in waiting if not auto_start.keeps(profile, row)]

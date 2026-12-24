@@ -205,9 +205,12 @@ def held(ctx: Context) -> list[str]:
         # THE KEY FIRST: the strip is cut at the terminal's width. It starts the first of these.
         if isinstance(row, dict) and isinstance(row.get("goal_id"), str):
             goal, name = (" ".join(scrub(str(x or "")).split())[:40] for x in (row["goal_id"], row.get("name")))
-            who = " ".join(scrub(_name(ctx, row.get("by"))).split())[:40]
-            out.append((f"s starts {name}: " if n == 0 else f"{name} is not running: ")
-                       + f"goal {goal} from {who}, not of your own side, waits for it · collab goal show {goal} · collab bring --wake {name}")
+            from ...names import quoted
+            who = quoted(" ".join(scrub(_name(ctx, row.get("by"))).split())[:40])       # a name can be «hal of your side»
+            does = f"gives it to {name}, which is yours to end then" if row.get("runs") is True else f"starts {name}"
+            out.append((f"s {does}: " if n == 0 else f"{name}: ")
+                       + f"goal {goal} from {who} waits for you, with no record here that your own side gave it · collab goal show {goal} · "
+                         f"collab bring --wake {name}")
     for kind in ("still", "uncertain", "unsupported", "held"):
         for row in (found.get(kind) or [])[:4]:
             if not isinstance(row, dict) or not isinstance(row.get("goal_id"), str):

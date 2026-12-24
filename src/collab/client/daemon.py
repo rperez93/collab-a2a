@@ -1065,6 +1065,13 @@ class Daemon:
                     continue
                 if candidate is None:
                     continue
+            if self._of_a_station:
+                # THE AGENT HERE MAY HAVE BEEN STARTED BY ITSELF, for a goal of our own side's: another's is not typed to it.
+                from . import auto_start
+                if await asyncio.to_thread(auto_start.not_for_it, self.profile, candidate):
+                    await asyncio.to_thread(box.put_off, candidate["goal_id"], candidate["revision"])
+                    self._wake_note = "a goal of another side waits for this machine's person"
+                    continue
             row = candidate
             break
         if row is None:

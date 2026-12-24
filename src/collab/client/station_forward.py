@@ -332,7 +332,26 @@ def forward(profile, op: dict[str, Any], issuer: str, *, hub_seq: int | None = N
         # names. Handed over here as well, it was two agents for one request.
         # And nothing is said of it: the first ending the hub hears stands.
         return ignored
+    try:
+        ours = _asked_from_here(profile, op)
+    except Exception as exc:                                  # noqa: BLE001
+        logger.warning("whether %s was asked for here cannot be read now (%s)", op["op_id"], type(exc).__name__)
+        return None                     # locked for a moment: it stays behind the cursor, for as long as it lives
+    if not ours:
+        logger.warning("%s %s names this participant and is not in its outbox: not carried out", op["kind"], op["op_id"])
+        return ignored
     return hand_over(profile, op, issuer, hub_seq=hub_seq)
+
+
+def _asked_from_here(profile, op: dict[str, Any]) -> bool:
+    """Did this participant send it? THE FEED IS THE HUB'S WORD, and its host could put our name on a start of its own: it
+    began on `unattended_start` alone, with a reason nobody here had given. Whatever we ask for is in our outbox before it is
+    sent, for a day after its answer, and no request lives so long. Raises where that cannot be read."""
+    from .. import orchestration_schema as schema
+    from .operations import Outbox
+    box = Outbox(profile.dir)
+    row = box.get(op["op_id"]) if box.path.exists() else None
+    return row is not None and not row["op"].get("unreadable") and schema.digest(row["op"]) == schema.digest(op)
 
 
 def execute(profile, station: Any, op: dict[str, Any], **fields: Any) -> dict[str, Any]:
