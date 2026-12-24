@@ -87,7 +87,7 @@ def test_where_something_answers_that_is_said_and_not_no_connection(tmp_path, mo
         assert first.startswith(what) and "connected until" in first and "no connection" not in first
         assert remedy in third and "collab resume" not in third and "nobody takes the session over" in third
         said.add(first)
-    assert len(said) == 4 and away.seen(_status(now, how="something else"))["how"] == ""
+    assert len(said) == 5 and away.seen(_status(now, how="something else"))["how"] == ""
     one = _daemon(tmp_path, monkeypatch)
     one._away_how = "refused"
     assert one._away()["how"] == "refused"
@@ -96,7 +96,7 @@ def test_where_something_answers_that_is_said_and_not_no_connection(tmp_path, mo
 @pytest.mark.parametrize("head, body, how", [
     ("200 OK", '{"session_id": "s_other"}', "another_session"), ("200 OK", "<html>sign in</html>", "unreadable"), ("200 OK", "[]", "unreadable"),
     ("403 Forbidden", "", "unreadable"), ("426 Upgrade Required", "", "unreadable"),
-    ("200 OK", '{"session_id": "s_ours", "authority": "relinquished"}', "moved"), ("404 Not Found", "ERR_NGROK_3200", ""), ("502 Bad Gateway", "", ""), ("200 OK", '{"session_id": "s_ours"}', None)])
+    ("200 OK", '{"session_id": "s_ours", "authority": "relinquished"}', "says_moved"), ("404 Not Found", "ERR_NGROK_3200", ""), ("502 Bad Gateway", "", ""), ("200 OK", '{"session_id": "s_ours"}', None)])
 def test_the_choice_of_an_address_keeps_what_answered_at_those_it_did_not_take(head, body, how):
     """It said only that none was the session's hub, so «another session's hub answers there» was never said to anybody.
     NEVER «refuses this participant»: the check names nobody, and a sign-in wall's 403 told a person that they had
@@ -126,7 +126,7 @@ def test_the_choice_of_an_address_keeps_what_answered_at_those_it_did_not_take(h
 @pytest.mark.parametrize("heard, told", [
     ([], ""), ([""], ""), (["another_session"], "another_session"), (["another_session", ""], ""), (["", "unreadable"], ""),
     (["another_session", "another_session"], "another_session"), (["another_session", "unreadable"], "unreadable"),
-    (["", "moved"], "moved"), (["moved", "another_session"], "moved")])
+    (["", "says_moved"], "says_moved"), (["says_moved", "another_session"], "says_moved")])
 def test_one_stale_address_does_not_speak_for_the_others(heard, told):
     from collab import routes
     assert routes.worst(heard) == told
