@@ -52,6 +52,13 @@ STATES = ("pending", "typing", "delivered", "refused", "cancelled", "uncertain",
 #: a held goal outlived its own cancellation for good, and NEEDS YOU went on
 #: asking for a `collab goal retype` that then refused (R6-2).
 _WAITING = "('pending','uncertain','held')"
+#: And what a goal's going away ends besides: one that could not be typed here. It outlived its release, a stream opened
+#: later said «goal G is for you», and two agents did it.
+_OPEN = "('pending','uncertain','held','unsupported')"
+#: Why a goal ended here that this daemon offered to whoever claims it. Until somebody has it, NEEDS YOU says how this
+#: agent takes it after all.
+OFFERED_HERE = "offered to whoever claims it: no goal can be typed here"
+_CLAIMED = "offered here; it was given on, changed hands or was cancelled since"
 
 #: How long a goal is offered to a pane that does not hold its agent before it
 #: is HELD (F13). «Not now» – copy mode, a pager, a shell in front while the
@@ -316,8 +323,9 @@ class Deliveries:
             if db.execute("SELECT 1 FROM goals WHERE goal_id=? AND revision=?",
                           (goal_id, revision)).fetchone():
                 return False
+            self._no_offer(db, goal_id)
             db.execute("UPDATE goals SET state='cancelled', reason=?, updated_at=? WHERE goal_id=?"
-                       f" AND revision<? AND state IN {_WAITING}",
+                       f" AND revision<? AND state IN {_OPEN}",
                        (SUPERSEDED, now, goal_id, revision))
             if db.execute("SELECT 1 FROM cancelled WHERE goal_id=?", (goal_id,)).fetchone():
                 state = "cancelled"
@@ -353,8 +361,18 @@ class Deliveries:
         now = time.time()
         with self._db() as db:
             db.execute("INSERT OR REPLACE INTO let_go VALUES (?,?)", (goal_id, now))
+            self._no_offer(db, goal_id)
             db.execute("UPDATE goals SET state='cancelled', reason=?, updated_at=? WHERE goal_id=?"
-                       f" AND state IN {_WAITING}", (reason[:200], now, goal_id))
+                       f" AND state IN {_OPEN}", (reason[:200], now, goal_id))
+
+    @staticmethod
+    def _no_offer(db: Any, goal_id: str) -> None:
+        db.execute("UPDATE goals SET reason=? WHERE goal_id=? AND reason=?", (_CLAIMED, goal_id, OFFERED_HERE))
+
+    def came_before(self, goal_id: str, revision: int) -> bool:
+        """Is there an earlier revision of it here, whatever became of that one?"""
+        with self._db() as db:
+            return db.execute("SELECT 1 FROM goals WHERE goal_id=? AND revision<? LIMIT 1", (goal_id, revision)).fetchone() is not None
 
     def holding(self, goal_id: str) -> bool:
         """Was this goal last addressed to us, and not let go since?"""
@@ -479,7 +497,7 @@ class Deliveries:
         nor retyped, if its delivery was uncertain (F10)."""
         with self._db() as db:
             db.execute("UPDATE goals SET state='cancelled', reason=?, updated_at=? WHERE goal_id=?"
-                       f" AND revision<? AND state IN {_WAITING}",
+                       f" AND revision<? AND state IN {_OPEN}",
                        (SUPERSEDED, time.time(), goal_id, revision))
 
     def adopt(self, goal_id: str, revision: int, binding: dict[str, Any]) -> None:
@@ -541,8 +559,9 @@ class Deliveries:
         now = time.time()
         with self._db() as db:
             db.execute("INSERT OR REPLACE INTO cancelled VALUES (?,?)", (goal_id, now))
+            self._no_offer(db, goal_id)
             db.execute("UPDATE goals SET state='cancelled', reason='cancelled before it was typed',"
-                       " updated_at=? WHERE goal_id=? AND state IN ('pending','held')", (now, goal_id))
+                       " updated_at=? WHERE goal_id=? AND state IN ('pending','held','unsupported')", (now, goal_id))
             # AN UNCERTAIN DELIVERY ENDS WITH ITS GOAL (F10). It stayed
             # uncertain, and `collab goal retype` then typed a cancelled goal.
             db.execute("UPDATE goals SET state='cancelled', reason='cancelled while its delivery "
@@ -1092,7 +1111,7 @@ def _apply_event(profile: Any, env: Any, outcome: Any = None) -> bool | str:
         goal_id = str((op.get("body") or {}).get("goal_id") or result.get("goal_id") or "")
         if goal_id and box.path.exists() \
                 and str(body.get("issuer") or "") == str(getattr(profile, "participant_id", "")):
-            box.let_go(goal_id, "released here before it was typed")
+            box.let_go(goal_id, OFFERED_HERE if (op.get("body") or {}).get("undelivered") is True else "released here before it was typed")
         return False
     if (kind == "goal.complete" and result.get("result") in DONE
             and str(body.get("issuer") or "") == str(getattr(profile, "participant_id", ""))) \
@@ -1757,6 +1776,10 @@ def figures(profile: Any) -> dict[str, Any]:
         named = {state: db.execute("SELECT goal_id, revision FROM goals WHERE state=? ORDER BY seq"
                                    " DESC LIMIT ?", (state, FIGURES_NAMED)).fetchall()[::-1]
                  for state in ("uncertain", "unsupported", "held") if counts.get(state)}
+        named["offered"] = db.execute("SELECT goal_id, revision FROM goals WHERE state='cancelled' AND reason=? ORDER BY seq DESC LIMIT ?",
+                                      (OFFERED_HERE, FIGURES_NAMED)).fetchall()[::-1]
+        if not named["offered"]:
+            del named["offered"]
         waiting = []
         for goal_id, revision, brief in db.execute(
                 "SELECT goal_id, revision, brief FROM goals WHERE state='pending' AND instr(brief, '\"waits\": [')>0"
@@ -1806,38 +1829,57 @@ def to_offer(profile: Any, goal_id: str, revision: int) -> bool:
     """Is this goal, which cannot be typed here, to be let go for whoever claims it (4.6, «Unverified exact addressing»)?
 
     ONLY WHERE THERE IS AN AGENT AND NO WAY TO IT: a wake is armed that no goal can be typed through. Without one nobody may
-    be here at all, and what becomes of such a goal is `auto_start`'s and the wait's. NOT ONE THAT FOLLOWS BY `collab listen`:
-    it reads of the goal on its stream (`listen_line`) and does it, and would have had it taken away. Nor one whose earlier
-    words were typed here: it may be at work on them. Nor one that this agent gave itself, which is how it claims one: it
-    was let go again each time, and could be held by no such agent. Any fault is no, and the goal is reported as ever."""
+    be here at all, and what becomes of such a goal is `auto_start`'s and the wait's.
+
+    ONCE A GOAL, the first time it comes here. Given back to this agent by anybody, it is kept and reported `stopped`, as every
+    such goal was: let go each time, no such agent could hold one, and one that had claimed it lost it under its hands as
+    somebody changed a word. Nor one that this agent gave itself.
+
+    NOT WHERE A STREAM EVER WAS, or is what is armed: such an agent reads of the goal there (`listen_line`) and does it, and the
+    stream may only be starting anew. NOR WHERE A THREAD WAS EVER BOUND: a launcher that an update is just writing is
+    not known for ours for a second, and what cannot be undone is not done on that. Any fault is no."""
     from . import auto_start, daemon_files, thread_binding
     try:
         command = thread_binding._wake_command(profile) or []
-        if not never_typed_into(profile) or list(command[3:5]) == ["--to", "listen"] or daemon_files.watchers(profile) or auto_start.away(profile):
+        if (not never_typed_into(profile) or list(command[3:5]) == ["--to", "listen"] or daemon_files.watchers_dir(profile).exists()
+                or thread_binding.load(profile) is not None or auto_start.away(profile)):
             return False
         box = Deliveries(profile.dir)
         row = box.get(goal_id, int(revision)) if box.path.exists() else None
-        return row is not None and row["state"] == "unsupported" and row["issuer"] != str(profile.participant_id or "") and not box.was_typed(goal_id)
+        return (row is not None and row["state"] == "unsupported" and row["issuer"] != str(profile.participant_id or "")
+                and not box.came_before(goal_id, int(revision)))
     except Exception:                                         # noqa: BLE001
         return False
 
 
 def _offer(profile: Any, goal_id: str, revision: int) -> None:
     """Let it go for a claim, by the release there is: it is claimed, changed and withdrawn like any goal that nobody holds.
-    `leave`, so that no daemon chooses who has it next and none starts an agent for it. ONE OPERATION, not a `stopped`
-    before it: the outbox may bring two in either order, and the second would be a former holder's word."""
+    `leave`, so that no daemon chooses who has it next and none starts an agent for it; `undelivered`, by which the hub has
+    whoever gave it told. ONE OPERATION, not a `stopped` before it: the outbox may bring two in either order, and the second
+    would be a former holder's word."""
     from ..goal_evidence import OFFERED
     from .intake import IntakeError, build
     from .operations import Backpressure, submit
-    body = {"goal_id": goal_id, "revision": int(revision), "reason": OFFERED, "leave": True}
+    body = {"goal_id": goal_id, "revision": int(revision), "reason": OFFERED, "leave": True, "undelivered": True}
     try:
-        submit(profile, build(profile, "goal.release", body))
+        op = build(profile, "goal.release", body)
+        offer_refused(profile, op, submit(profile, op))
     except Backpressure:
         _owe(profile, "goal.release", body)
     except IntakeError:
-        pass
+        say_stopped(profile, goal_id, revision, UNSUPPORTED)
     else:
         _owe_no_more(profile, goal_id)
+
+
+def offer_refused(profile: Any, op: Any, outcome: Any) -> None:
+    """The hub did not take an offer of ours, at once or as the outbox sent it again: then the goal is still this agent's, and
+    it is reported as every such goal was. Not for a revision that has moved: the next one is on its way here. Any other
+    operation is none of this one's."""
+    body = op.get("body") if isinstance(op, dict) and op.get("kind") == "goal.release" else None
+    if (isinstance(body, dict) and body.get("undelivered") is True and isinstance(outcome, dict)
+            and outcome.get("state") in ("refused", "expired") and outcome.get("code") != "stale_revision"):
+        say_stopped(profile, str(body["goal_id"]), int(body["revision"]), UNSUPPORTED)
 
 
 def report_unsupported(profile: Any, goal_id: str, revision: int) -> None:

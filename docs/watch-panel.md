@@ -114,8 +114,10 @@ to run a skill is listed by `collab skills requests`. It can show:
   cannot be typed here: no thread bound» – a goal addressed to you whose
   agent has no window to type it into, or bound none within five minutes (30
   seconds for an agent that only listens). Where your agent's wake is one that no
-  goal can be typed through, the goal is let go at once for whoever claims it
-  (`docs/orchestration-protocol.md`); «goal g_… r1: no agent in the pane ·
+  goal can be typed through, the goal is let go once for whoever claims it
+  (`docs/orchestration-protocol.md`), and the line is «goal g_… r1 could not be
+  typed here and waits for a claim · to do it here: collab goal give g_… --to …»
+  until somebody has it; «goal g_… r1: no agent in the pane ·
   collab goal retype g_… once it is back» – a goal offered to a window whose
   agent had gone back to its shell, never typed. Four of each kind are shown,
   and the read slows down by itself if the store behind it has grown large;
