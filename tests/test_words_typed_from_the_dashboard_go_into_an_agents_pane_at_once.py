@@ -46,7 +46,7 @@ with open(sys.argv[1], "a", buffering=1) as log:
         select.select([0], [], [])
         time.sleep(float(sys.argv[2]) if len(sys.argv) > 2 else 0)
         got = os.read(0, 65536)
-        if got == b"\x04":
+        if got in (b"\x04", b""):                          # nothing at all: the pane has gone, and `/dev/tty` says it so
             break
         if got == b"!edit":
             subprocess.call([sys.executable, os.path.join(os.path.dirname(sys.argv[0]), "less-known"), sys.argv[1] + ".edited"])
