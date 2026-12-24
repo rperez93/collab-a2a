@@ -4,12 +4,13 @@ THE ANSWER IS THE LISTENER'S, never the agent's: nothing is typed, nothing is qu
 question is not in the inbox. It is NAMES ONLY: the target that this participant's person bound with `collab remote bind`, as
 long as what is armed is still what they bound. No program, no path, no word on whether it runs.
 
-A NAME IS WHAT IT IS THERE: the number of a pane, or a Codex thread's own id. It opens nothing by itself: a request that names
+A NAME IS WHAT IT IS THERE: the number of a pane, a Codex thread's own id, or what the person typed for a tmux target, which can
+be a session's name (`work:0.1`) and so somebody's. Never a path: `_identifier` lets no slash through. It opens nothing by itself: a request that names
 it is reviewed and approved like every other.
 
 TOLD ONLY WHERE THIS MACHINE'S OWN SETTING SAYS `allow` and the hub has that on record by its owner's key: the same two that a
-launch from elsewhere needs (`remote_launch`). The hub asks the same before it passes a question on, and is not taken at its
-word: a host could put any question to us.
+launch from elsewhere needs (`remote_launch`). The hub asks the same before it passes a question on; a host
+that asks without it is told nothing where the setting here is not `allow`. Where it is, the key's record is that host's own word.
 """
 from __future__ import annotations
 
@@ -69,7 +70,9 @@ def answer(profile: Any, said: Any) -> bool:
         return False
     with HubClient(profile.url, profile.token, timeout=3.0, session=getattr(profile, "session_id", ""),
                    state_dir=getattr(profile, "dir", None), **options(profile)) as hub:
-        hub._request("POST", f"{EXT_PREFIX}/remote-targets/{said['id']}", json={"targets": told(profile)})
+        # WITH AN END TO IT: a hub that drips its receipt would hold one of the two places for good.
+        hub._bounded_request("POST", f"{EXT_PREFIX}/remote-targets/{said['id']}", body={"targets": told(profile)},
+                             maximum=MAXIMUM, label="receipt")
     return True
 
 

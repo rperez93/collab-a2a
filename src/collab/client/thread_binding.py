@@ -10,7 +10,10 @@ thread id).
 THE HUB SEES ONLY THE HANDLE AND THE GENERATION. They are published in the
 capability document (`binding: {handle, generation}`), and a goal names them as
 its target (`thread`, `generation`). Never a pane id, a pid or a thread id:
-those name things on this machine and say nothing anybody else needs.
+those name things on this machine and say nothing anybody else needs. ONE
+EXCEPTION, and not from here: the target a person bound for remote requests is
+told, through the hub, to a member that asks and whom this machine lets start
+agents (`remote_targets`), because such a request has to name it.
 
 REVALIDATED AT DELIVERY, NEVER AT QUEUEING. A goal waits; the pane's agent can
 be replaced while it does. `revalidate` is asked at the moment of typing, and
