@@ -2,13 +2,18 @@
 time, and whoever only wanted their session back had it published (review R36-1; the owner's decision for 2.5.0)."""
 from __future__ import annotations
 
+import contextlib
 import json
+import os
+import signal
+import subprocess
+import sys
 import time
 
 import pytest
 
 from collab.client import exclusive
-from test_a_saved_token_is_not_sent_to_another_sessions_hub_on_the_old_port import Person
+from test_a_saved_token_is_not_sent_to_another_sessions_hub_on_the_old_port import CLI, Person
 
 
 def test_a_session_kept_local_stays_local_until_somebody_says_tunnel(tmp_path):
@@ -67,4 +72,37 @@ def test_a_session_kept_local_stays_local_until_somebody_says_tunnel(tmp_path):
         back("resume", session, "--no-tunnel")
         assert back("host", "--fresh")[1] < 0, "a new one, beside one that was kept local"
     finally:
+        alice("kill")
+
+
+@pytest.mark.parametrize("back", [["resume", "SESSION"], ["host"]])
+def test_a_session_is_brought_back_while_its_hub_is_still_ending(tmp_path, back):
+    """`collab kill` signals and does not wait. The next command found the hub running: `resume` went to it and said «cannot
+    reach the hub», `host` gave it five seconds and said somebody hosts the session. Seen once, on a busy machine; here
+    the hub is held still across both, and goes on only when the command has long looked. Let go sooner, nothing is
+    shown and nothing fails."""
+    alice = Person(tmp_path, "alice")
+    first = coming = None
+    try:
+        done = alice("host", "--no-daemon", "--no-update-check", "--keep", "--name", "alice")
+        assert done.returncode == 0, done.stdout + done.stderr
+        first = alice.record("hub.json")
+        os.kill(first["pid"], signal.SIGSTOP)
+        assert alice("kill").returncode == 0
+        coming = subprocess.Popen([sys.executable, "-c", CLI, *(first["session_id"] if a == "SESSION" else a for a in back), "--no-daemon",
+                                   *(["--no-update-check"] if back == ["host"] else [])],
+                                  cwd=alice.repo, env=alice.env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            coming.wait(8)
+        os.kill(first["pid"], signal.SIGCONT)
+        said, _ = coming.communicate(timeout=90)
+        now = alice.record("hub.json")
+        assert coming.returncode == 0 and now["pid"] != first["pid"] and exclusive.decode(now["pid_stamp"]).alive(), said
+        assert now["session_id"] == first["session_id"]
+    finally:
+        if first and exclusive.decode(first["pid_stamp"]).alive():
+            os.kill(first["pid"], signal.SIGCONT)
+        if coming and coming.poll() is None:
+            coming.kill()
+            coming.communicate()
         alice("kill")
