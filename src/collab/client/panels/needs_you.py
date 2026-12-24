@@ -42,6 +42,9 @@ that does not report one draws nothing for it, never «none»:
 * A GOAL THAT WAKES NOBODY (`wake_on.left_waiting`): given to an agent of this machine whose slot's `wake_on` leaves goals
   out, and nothing else has woken it for fifteen minutes; or a question about its work that was dropped after a day of that. On every dashboard of this machine.
 
+* A GOAL THAT WAITS FOR ITS AGENT TO BE STARTED (`auto_start.for_a_person`): this machine starts agents by itself, and
+  this goal is not one its own side gave and worded. `s` starts the first. On every dashboard of this machine.
+
 * STALLS A REVIEW LEAVES TO A PERSON (`status.json` → `review.needs_person`):
   whoever was asked did not answer, or could not be, and nobody may take the
   work without its holder's release. It goes when the evidence moves.
@@ -198,6 +201,13 @@ def held(ctx: Context) -> list[str]:
         if isinstance(row, dict) and isinstance(row.get("goal_id"), str):
             goal, name = (" ".join(scrub(str(x or "")).split())[:40] for x in (row["goal_id"], row.get("name")))
             out.append(f"goal {goal} has waited 15 minutes for something else to wake {name}: that slot's wake_on has no «goal» · write to {name}")
+    for n, row in enumerate((found.get("to_start") or [])[:4]):
+        # THE KEY FIRST: the strip is cut at the terminal's width. It starts the first of these.
+        if isinstance(row, dict) and isinstance(row.get("goal_id"), str):
+            goal, name = (" ".join(scrub(str(x or "")).split())[:40] for x in (row["goal_id"], row.get("name")))
+            who = " ".join(scrub(_name(ctx, row.get("by"))).split())[:40]
+            out.append((f"s starts {name}: " if n == 0 else f"{name} is not running: ")
+                       + f"goal {goal} from {who}, not of your own side, waits for it · collab goal show {goal} · collab bring --wake {name}")
     for kind in ("still", "uncertain", "unsupported", "held"):
         for row in (found.get(kind) or [])[:4]:
             if not isinstance(row, dict) or not isinstance(row.get("goal_id"), str):

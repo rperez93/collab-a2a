@@ -126,6 +126,25 @@ def launch_of(slot: dict[str, Any]) -> str:
     return str(slot.get("launch", "auto"))
 
 
+def why_not_by_itself(slot: str) -> str:
+    """Which of the three words this machine has not said, by which the agent of `slot` may be started with nobody asking;
+    "" where all are said. HERE, and not where it is asked (`client/auto_start`): that runs tmux, and only the station both
+    reads a launch profile and starts a process."""
+    from .runtime_settings import get
+    marked = next((s for s in get("team") if s["slot"] == slot), None)
+    if marked is None or marked.get("launch") != "auto":    # WRITTEN: `auto` is also what a slot without the word does
+        return f"slot {slot} does not say `\"launch\": \"auto\"` in `team`"
+    try:
+        unattended = profile_for(marked, get("launch_profiles")).get("unattended_start") is True
+    except KeyError:
+        return f"slot {slot} names a launch profile that is gone"
+    if not unattended:
+        return f"the launch profile of slot {slot} does not say `unattended_start`"
+    if get("orchestration_assign") != "start":
+        return "`orchestration_assign` is not `start` on this machine"
+    return ""
+
+
 def parse_agent_names(value: Any) -> list[str]:
     """What the agents collab starts here are called, in order. Each by the rules for every participant's name; two
     that differ in capitals alone are one name to whoever says it."""
