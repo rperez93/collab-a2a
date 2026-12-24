@@ -719,7 +719,8 @@ BUDGETS: dict[str, tuple[str, ...] | None] = {
     "orchestration, 12 turns an hour per account": (
         "test_an_exhausted_budget_loses_no_message::test_with_the_policy_nobody_touched_an_account_has_twelve_turns_in_any_hour",
         "test_an_exhausted_budget_loses_no_message::test_two_machines_share_one_accounts_hour"),
-    "no-action share of model turns, reported": None,
+    "no-action share of model turns, reported": (
+        "test_every_model_turn_has_an_outcome_record::test_the_report_counts_turns_by_what_they_came_to_and_takes_none_for_an_operation",),
     "a replica's backlog (the plan names no figure)": (
         "test_a_replica_holds_every_acknowledged_write::test_a_copy_that_was_away_catches_up_with_what_it_missed_and_no_more",
         "test_a_standby_that_reads_nothing_holds_little_of_the_hub::test_answers_nobody_reads_do_not_pile_up_in_the_hub"),
@@ -732,8 +733,6 @@ NOT_MEASURED = {
         "no test may run for hours; the hour's worth of work above finds a leak per frame, refresh or "
         "poll, and not one that needs time, a terminal or agents to show",
     "24 h soak": "a day; it needs a machine left alone and belongs before a release, not in a suite",
-    "no-action share of model turns, reported":
-        "`collab logs report` counts records that no turn writes yet, so it says «no turn records on file» whatever was spent",
     "hub under active traffic":
         "the plan names it without a figure, so there is no bound to hold; that the hub keeps nothing of a message it has "
         "delivered, and does not read the board again for each roster, is held in test_the_hub_and_daemon_stay_cheap_under_load",
