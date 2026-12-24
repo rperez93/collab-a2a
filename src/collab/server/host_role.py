@@ -46,7 +46,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
-from . import authority
+from . import authority, held_here
 from .session import HubConfig, InviteBusy, ResumeBusy, update_fields
 
 logger = logging.getLogger("collab.hub")
@@ -166,17 +166,40 @@ def still_waiting(cfg: HubConfig) -> bool:
         kept.last_route(), cfg.session_id, kept.standby["signing"], deadline=ASK) == ""
 
 
-def give_up(store: Any, role: Role) -> None:
+def give_up(store: Any, role: Role) -> bool:
     """Write into a file that says it holds the session that another host proved
     it does. From this ONE commit no write is taken here, by any hub that is ever
     started on it. As two – frozen, then relinquished – a death in between left a
     file that the next start took for an abandoned handoff and thawed (review
-    R9b-3)."""
+    R9b-3). Whether it did: a file that had given the session away took nothing since."""
     if store.authority()["state"] in (authority.ACTIVE, authority.FROZEN):
         store.move_authority("give_up", getattr(role.term, "key", "") or "unknown",
                              f"replaced under term {int(role.term)}")
         logger.warning("this file was from before the session was handed over (term %s); what was written to it "
                        "here since is in this file only", int(role.term))
+        return True
+    return False
+
+
+def let_go(cfg: HubConfig, store: Any, role: Role, begun: dict[str, Any] | None,
+           answered: held_here.Answered | None = None) -> None:
+    """Another host proved that it has the session: take nothing more, list for this machine's person what only this
+    host has, and be a member from here on. NEVER RAISES, since the hub ends after it whatever became of each step.
+
+    A FILE THAT CANNOT BE WRITTEN ANY MORE, on a full disk, cannot be marked either. It was asked about again and again
+    then, and the host never ended. So the store itself is told to say that it holds nothing (`Store.gave_up`), which is
+    what every route asks before it writes; and the next start learns the same again before it serves."""
+    try:
+        moved = give_up(store, role)
+    except Exception as exc:                                  # noqa: BLE001
+        store.gave_up = moved = True
+        logger.warning("this file could not be marked as given up (%s); the host ends all the same", type(exc).__name__)
+    if moved:
+        held_here.tell(cfg, role.successor, begun, answered)
+    try:
+        retire(cfg, role)
+    except Exception as exc:                                  # noqa: BLE001
+        logger.warning("this machine's records still say that it hosts the session: %s", type(exc).__name__)
 
 
 def settle(cfg: HubConfig) -> Role:
@@ -190,9 +213,12 @@ def settle(cfg: HubConfig) -> Role:
     if role.successor:
         store = Store(cfg.db_path)
         try:
-            give_up(store, role)
+            moved = give_up(store, role)
         finally:
             store.close()
+        if moved:
+            # WHAT AN EARLIER RUN TOOK, one that ended before it heard: a laptop closed and opened again.
+            held_here.tell(cfg, role.successor, held_here.since(cfg.dir))
         return role
     store = Store(cfg.db_path)
     try:
@@ -247,6 +273,25 @@ class Watch(threading.Thread):
     def __init__(self, cfg: HubConfig, store: Any, end: Any) -> None:
         super().__init__(daemon=True, name="handed-over")
         self.cfg, self.store, self.end, self.quit = cfg, store, end, threading.Event()
+        #: What was answered as done and is no event (`app.state.answered`), set by whoever has the app.
+        self.answered: held_here.Answered | None = None
+        self.begun: dict[str, Any] | None = None
+        self._unsure()
+
+    def _unsure(self, sure: int | None = None, asked: float = 0.0) -> None:
+        """From when on what is taken here may be this host's alone. Nothing for a host that never had a standby: no
+        other one can have the session. `sure`: the last event before the standby said that it still waits."""
+        try:
+            if sure is not None:
+                self.begun = held_here.unsure_from(self.cfg.dir, sure, sure=True)
+                if self.answered is not None:
+                    self.answered.before(asked)
+            elif self.begun is None:
+                from .replica_routes import Enrolment
+                if Enrolment(self.cfg.dir / "replica").last_route():
+                    self.begun = held_here.unsure_from(self.cfg.dir, self.store.max_seq())
+        except Exception as exc:                              # noqa: BLE001 – what follows does not depend on it
+            logger.warning("from when on this host may be alone was not kept: %s", type(exc).__name__)
 
     def run(self) -> None:
         due = 0.0
@@ -257,17 +302,21 @@ class Watch(threading.Thread):
                 if held["state"] == authority.FROZEN or (
                         held["state"] == authority.ACTIVE and time.monotonic() < due):
                     continue
+                self._unsure()
+                upto, asked = self.store.max_seq() if self.begun is not None else 0, time.time()
                 role = Role(held["state"], *successor(self.cfg, held["term"]))
                 if held["state"] == authority.ACTIVE and not role.successor:
-                    due = time.monotonic() + (WAITING if still_waiting(self.cfg) else UNSURE)
+                    waits = still_waiting(self.cfg)
+                    due = time.monotonic() + (WAITING if waits else UNSURE)
+                    if waits:
+                        self._unsure(sure=upto, asked=asked)
                 if role.successor:
                     logger.warning("%s", role.said)
-                    give_up(self.store, role)
-                    retire(self.cfg, role)
+                    let_go(self.cfg, self.store, role, self.begun, self.answered)
                     self.end()
                     return
             except Exception as exc:                          # noqa: BLE001 – it asks again
                 logger.warning("could not ask for the session's new host: %s", type(exc).__name__)
 
 
-__all__ = ["Busy", "HandedOver", "Role", "Unreadable", "Watch", "give_up", "in_use", "still_waiting", "file_state", "look", "retire", "settle", "successor"]
+__all__ = ["Busy", "HandedOver", "Role", "Unreadable", "Watch", "give_up", "in_use", "let_go", "still_waiting", "file_state", "look", "retire", "settle", "successor"]
