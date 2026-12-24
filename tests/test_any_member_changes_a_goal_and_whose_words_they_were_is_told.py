@@ -614,3 +614,12 @@ def test_an_edit_that_is_kept_aside_ends_nobodys_hold(client, team):
     back = _ok(_revise(client, team, "ann", goal, A, _own(client, team, "ann", A), 2, target={"participant": team["eve"]["id"]}))
     held = team["store"]._db.execute("SELECT assignee_id, state FROM goal_assignments WHERE goal_id=?", (goal,)).fetchall()
     assert (back["result"], [tuple(h) for h in held]) == ("dispute", [(team["dave"]["id"], "active")])
+
+
+def test_the_agents_own_goal_says_that_a_report_shown_before_no_longer_counts():
+    """Its judge sees the conversation, and in it the output that said this very goal was reported."""
+    from collab.client import native_goal
+    row = {"goal_id": "g_1", "revision": 2, "brief": json.dumps({"objective": "o", "acceptance": []})}
+    assert "no longer counts" not in native_goal.text(row, "you")
+    back = {**row, "brief": json.dumps({"objective": "o", "acceptance": [], "taken_back": "p_eve"})}
+    assert "was of an earlier revision" in native_goal.text(back, "you")

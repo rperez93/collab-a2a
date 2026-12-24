@@ -459,14 +459,18 @@ class Deliveries:
 
     def set_brief(self, goal_id: str, revision: int, objective: str, checks: list[str],
                   intake: str, *, reassigned: bool = False, subagents: bool = False,
-                  part: dict[str, str] | None = None) -> None:
+                  part: dict[str, str] | None = None, taken_back: str = "", wrote: str = "") -> None:
         """The brief as the hub has it. `reassigned` stays with it: the last
-        check before typing asks whether this thread has the goal already."""
+        check before typing asks whether this thread has the goal already.
+        So do `taken_back` and `wrote`, who changed it and whose the words are. EVERY MARK OF `resolve_brief` HAS ITS
+        PLACE HERE: one that had none was an error taken for «no answer yet», and the goal waited for ever."""
         with self._db() as db:
             db.execute("UPDATE goals SET brief=?, intake=? WHERE goal_id=? AND revision=?",
                        (json.dumps({"objective": objective, "acceptance": list(checks),
                                     **({"reassigned": True} if reassigned else {}),
                                     **({"subagents": True} if subagents else {}),
+                                    **({"taken_back": taken_back} if taken_back else {}),
+                                    **({"wrote": wrote} if wrote else {}),
                                     **({"part": part} if part else {})}), intake,
                         goal_id, revision))
 
