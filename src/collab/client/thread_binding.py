@@ -280,6 +280,17 @@ def load(profile: Any) -> dict[str, Any] | None:
     return data
 
 
+def stamp_of(directory: Path | str, pane: str, pid: Any) -> str:
+    """The start and boot on record of the process that a wake was armed on, "" where there is none for just this pane and
+    number: a binding that cannot be read, one from before stamps were kept, or one of another arming. RAISES NOTHING, and
+    says nothing of it: an old record must not stop a wake, which is then compared by its number alone, as it was."""
+    from types import SimpleNamespace
+    bound = load(SimpleNamespace(dir=directory))
+    target = bound["target"] if bound else {}
+    known = target.get("adapter") == "tmux-pane" and target.get("pane") == pane and str(target.get("pid")) == str(pid)
+    return target["stamp"] if known and isinstance(target.get("stamp"), str) else ""
+
+
 def _save(profile: Any, data: dict[str, Any]) -> None:
     from ..atomic import discard, scratch
     path = _path(profile)

@@ -216,8 +216,9 @@ def apply(root: Path, action: str, *, runner: Callable[..., Any] | None = None,
     # terminal somebody is working in, which is the entire reason
     # `pane_holds_an_agent` exists — and a check written again here would be
     # the one that fell behind the day a new way of losing a pane was found.
+    from .client.thread_binding import stamp_of
     holds, what = wake.pane_holds_an_agent(
-        pane.target, runner, expect_pid=pane.pid, expect_command=pane.command)
+        pane.target, runner, expect_pid=pane.pid, expect_command=pane.command, expect_stamp=stamp_of(root, pane.target, pane.pid))
     if not holds:
         return 1, what
     code, said = wake.send_keys(pane.target, line, program=program, runner=runner, first=action == "clear")

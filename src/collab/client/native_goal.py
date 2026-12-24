@@ -397,7 +397,8 @@ def _type(profile: Any, line: str, runner: Any = None) -> tuple[bool, str]:
     target = bound["target"] if bound else {}
     if target.get("adapter") != "tmux-pane" or target.get("command") != "claude" or not line.startswith("/goal "):
         return False, "not Claude Code's pane"
-    held, why = wake.pane_holds_an_agent(target["pane"], runner, expect_pid=str(target["pid"]), expect_command="claude")
+    held, why = wake.pane_holds_an_agent(target["pane"], runner, expect_pid=str(target["pid"]), expect_command="claude",
+                                         expect_stamp=str(target.get("stamp") or ""))
     if not held:
         return False, why
     code, why = wake.send_keys(target["pane"], line, program="claude", runner=runner)
