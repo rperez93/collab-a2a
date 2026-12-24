@@ -9,6 +9,7 @@ Against a real hub, with a scripted reasoner and no model.
 from __future__ import annotations
 
 import json
+import subprocess
 import sys
 import time
 from dataclasses import replace
@@ -349,12 +350,18 @@ def test_a_model_may_write_more_into_that_place_than_is_kept(table):
 def test_whatever_an_outcome_has_comes_out_of_both_who_put_it_together(monkeypatch, tmp_path):
     """Each field was carried by its place, and a new one fell out of both."""
     from dataclasses import fields
+
+    from collab.client.turn import question
     whole = R.Outcome(**{f.name: {"status": R.OK, "sent": True, "actions": (), "usage": "unknown"}.get(f.name, f"zq-{f.name}") for f in fields(R.Outcome)})
     measured = {"usage", "wall", "cpu", "bytes_read", "progress"}
     adapter = cli_reasoner.CliReasoner(tmp_path)
     monkeypatch.setattr(adapter, "_turn", lambda turn: (whole, "unknown", 0))
-    found = adapter.run(None)
-    assert {f.name for f in fields(found) if getattr(found, f.name) != getattr(whole, f.name)} <= measured
+    monkeypatch.setattr(R, "_classify", lambda message, turn: whole)
+    monkeypatch.setattr(R, "validate_reasoner_message", lambda message: message)
+    proc = subprocess.Popen([sys.executable, "-c", "print('{}')"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, start_new_session=True)
+    turn, _ = question("why?", [(1, "a row")], "rq_1", prompt=cli_reasoner.prompt, input_tokens=8000, output_tokens=1000, own_tokens=100)
+    for found in (adapter.run(None), R.read_turn(proc, turn)):
+        assert {f.name for f in fields(found) if getattr(found, f.name) != getattr(whole, f.name)} <= measured
 
 
 def test_a_side_of_the_debate_does_not_sum_it_up_nor_does_one_who_did_not_put_it(table):
