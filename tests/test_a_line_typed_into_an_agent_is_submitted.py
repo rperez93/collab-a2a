@@ -504,3 +504,33 @@ def test_a_pane_whose_number_came_round_again_is_not_typed_into(pane, tmp_path, 
     assert (code == 0) is typed and bool(pane.held(3 if typed else 0.3)) is typed, said   # this stand-in holds so long a line
     if not typed:
         assert code == wake.NOT_SENT and "a different terminal" in said, "for good, and not «not now»"
+
+
+@needs_tmux
+@pytest.mark.parametrize("record, typed", [("another time", False), ("its own", True), ("no binding", True), ("another session's", True),
+                                           ("no session named", True)])
+def test_the_command_that_delivers_messages_compares_the_start_too(pane, tmp_path, monkeypatch, record, typed):
+    """`collab wake deliver`, as the listener runs it: the recipe has the pane and the number, and no start. The binding of the
+    session the listener names has it, and with nobody reading that, messages went into a stranger's prompt."""
+    import io
+    from collab import cli
+    from collab.client.exclusive import stamp_for
+    from collab.config import SessionProfile
+    monkeypatch.setenv("COLLAB_HOME", str(tmp_path / "home"))
+    mine, other = (SessionProfile(session_id=s, url="http://127.0.0.1:1", name="ann", host_name="h", token="t",
+                                  home=str(tmp_path / "home"), participant_id="p_ann") for s in ("s_mine", "s_other"))
+    mine.save(make_current=False), other.save(make_current=False)
+    pane("other")
+    pid = wake.pane_identity("a")[0]
+    stamp = stamp_for(int(pid)) if record == "its own" else replace(stamp_for(int(pid)), started="1")
+    if record != "no binding":
+        (other if record == "another session's" else mine).dir.joinpath("binding.json").write_text(json.dumps(
+            {"handle": "th_1", "generation": 1,
+             "target": {"adapter": "tmux-pane", "pane": "a", "pid": int(pid), "command": "x", "stamp": stamp.encode()}}))
+    monkeypatch.setenv("COLLAB_WAKE_PROMPT", "/x/prompt-1.txt")
+    monkeypatch.setenv("COLLAB_SESSION", "" if record == "no session named" else "s_mine")
+    monkeypatch.setattr(sys, "stdin", io.StringIO("bob: a message"))
+    code = cli.main(["wake", "deliver", "--to", "tmux", "--target", "a", "--expect-pid", pid])
+    assert (code == 0) is typed and bool(pane.held(3 if typed else 0.3)) is typed
+    if not typed:
+        assert code == wake.NOT_SENT, "for good, and not «not now»"
