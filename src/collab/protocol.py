@@ -203,6 +203,9 @@ def op_line(body: dict[str, Any]) -> str:
             said += f" · {_chose(chosen, inner.get('chosen'))}"
         elif isinstance(outcome.get("overruled"), dict):
             said += " · over the choice of a daemon"
+        if kind == "goal.release" and isinstance(outcome.get("offered"), dict):
+            from .goal_evidence import OFFERED
+            said += f": not delivered, {OFFERED}"
         if outcome.get("same_machine") is True:
             from .parties import LABEL
             said += f" ({LABEL})"

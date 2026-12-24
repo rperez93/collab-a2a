@@ -84,6 +84,9 @@ CANCELLED = "cancelled"
 #: And of one about a goal whose words this participant settled, or last changed, and somebody else changed.
 CHANGED = "changed"
 
+#: And of one about a goal that this participant gave, which could not be delivered and waits for a claim.
+OFFERED = "offered"
+
 #: A dispute over a thread that is open, as far as is known here. NOT A LINE: what the three below are made from.
 DISPUTE = "dispute"
 #: And of one about a thread of ours that waits for a decision, one that is ours to decide, one that is decided;
@@ -156,7 +159,7 @@ def for_us(profile: Any, env: Any) -> bool:
     op = env.body.get("op") if env.kind == KIND_OP and isinstance(env.body, dict) else None
     if _leaves_waiting(env, str(profile.participant_id or "")) or _moved(env, str(profile.participant_id or "")) \
             or _was_split(env, str(profile.participant_id or "")) or _was_cancelled(env, str(profile.participant_id or "")) \
-            or _was_changed(env, str(profile.participant_id or "")) or _debate(env):
+            or _was_changed(env, str(profile.participant_id or "")) or _was_offered(env, str(profile.participant_id or "")) or _debate(env):
         return True
     if _rejects(env):
         return env.sender_id != profile.participant_id      # whose report it was: `note` looks
@@ -270,6 +273,16 @@ def _was_changed(env: Any, me: str) -> str:
                     and followup._ID.match(goal)) else ""
 
 
+def _was_offered(env: Any, me: str) -> str:
+    """The goal that WE gave and that its agent's daemon let go undelivered with this event; "" for none."""
+    body = env.body if env.kind == KIND_OP and isinstance(env.body, dict) else {}
+    op, outcome = body.get("op"), body.get("outcome")
+    if not (isinstance(op, dict) and op.get("kind") == "goal.release" and isinstance(outcome, dict) and outcome.get("result") == "released"):
+        return ""
+    offered, goal = outcome.get("offered"), outcome.get("goal_id")
+    return goal if (me and isinstance(offered, dict) and offered.get("giver") == me and isinstance(goal, str) and followup._ID.match(goal)) else ""
+
+
 def _was_split(env: Any, me: str) -> str:
     """The goal of OURS that this event split, by somebody else; "" for none. Whose it is the hub says (`holder`)."""
     body = env.body if env.kind == KIND_OP and isinstance(env.body, dict) else {}
@@ -356,11 +369,11 @@ def note(profile: Any, inbox: Any) -> bool:
                         "kind": LEFT, "subject": goal, "condition": "cancelled", "evidence": at, "waited_for": other,
                         "seq": at, "at": time.time()})
                 me = str(profile.participant_id or "")
-                for kind, goal in ((MOVED, _moved(env, me)), (SPLIT, _was_split(env, me)), (CHANGED, _was_changed(env, me)), *((CANCELLED, one) for one in _was_cancelled(env, me))):
+                for kind, goal in ((MOVED, _moved(env, me)), (SPLIT, _was_split(env, me)), (CHANGED, _was_changed(env, me)), (OFFERED, _was_offered(env, me)), *((CANCELLED, one) for one in _was_cancelled(env, me))):
                     if goal:
                         data["rows"].setdefault(f"{kind}:{goal}:{at}", {"kind": kind, "subject": goal, "condition": kind, "evidence": at,
                                                                         "seq": at, "at": time.time()})
-                if _moved(env, me) or _was_split(env, me) or _was_changed(env, me) or _was_cancelled(env, me):
+                if _moved(env, me) or _was_split(env, me) or _was_changed(env, me) or _was_offered(env, me) or _was_cancelled(env, me):
                     continue
                 if row := _debate(env):
                     if row["kind"] == DECIDED:
@@ -382,7 +395,7 @@ def note(profile: Any, inbox: Any) -> bool:
                     data["rows"].setdefault(f"{row['kind']}:{row['subject']}:{row['evidence']}", row)
         data["seq"] = at
         now = time.time()
-        for key in [k for k, r in data["rows"].items() if not r.get("shown") and r.get("kind") not in (SENT_BACK, LEFT, MOVED, SPLIT, CHANGED, CANCELLED, HOLD, DECIDES, DECIDED) and now - _at(r) > WAITS]:
+        for key in [k for k, r in data["rows"].items() if not r.get("shown") and r.get("kind") not in (SENT_BACK, LEFT, MOVED, SPLIT, CHANGED, OFFERED, CANCELLED, HOLD, DECIDES, DECIDED) and now - _at(r) > WAITS]:
             if data["rows"][key].get("held"):
                 # KEPT BACK BY THE SLOT'S LIST, and nothing brought it along (`wake_on`): over, and the person here is told.
                 data["rows"][key].update(shown=True, lost=now)
@@ -495,6 +508,7 @@ def next_line(profile: Any, inbox: Any = None, holds: Any = None) -> tuple[str, 
                              _cancelled_line(inbox, row) if row["kind"] == CANCELLED else
                              _split_line(inbox, row) if row["kind"] == SPLIT else
                              _changed_line(inbox, row) if row["kind"] == CHANGED else
+                             _offered_line(inbox, row) if row["kind"] == OFFERED else
                              _debate_line(profile, inbox, row) if row["kind"] in (HOLD, DECIDES, DECIDED, THANKED) else _line(row, seq) + (
                                  _checks_line(profile, inbox, row["checks_by"]) if row["condition"] == "report_unverified" and "checks_by" in row else ""))
     return None
@@ -555,6 +569,15 @@ def _moved_line(inbox: Any, row: dict[str, Any]) -> str:
     goal = row["subject"]
     return (f"Collab check: goal {goal} is no longer yours: {by} gave it to somebody else. STOP WORK ON IT now and change nothing more "
             f"for it. If you had begun, tell whoever has it what you did – `collab goal show {goal}` says who that is.")
+
+
+def _offered_line(inbox: Any, row: dict[str, Any]) -> str:
+    from ..names import quoted
+    whose = next((quoted(env.sender) for env in inbox.after(int(row["seq"]) - 1, 1, only=KIND_OP)), "somebody")
+    goal = row["subject"]
+    return (f"Collab check: goal {goal}, which you gave to {whose}, was NOT DELIVERED: no goal can be typed to that agent there. Nobody holds it "
+            f"now, and it waits for a claim; no agent is started for it. Whoever takes it runs `collab goal give {goal} --to` with their own name, "
+            f"and you can give it to somebody by the same command, or withdraw it with `collab goal cancel {goal}`.")
 
 
 def _split_line(inbox: Any, row: dict[str, Any]) -> str:
@@ -694,6 +717,10 @@ def _stands(profile: Any, inbox: Any, row: dict[str, Any]) -> tuple[bool | None,
         # UNTIL ITS WORDS CHANGE AGAIN, or it is over: what its holder says meanwhile is no answer to it. Given on
         # with the words as they are is no change.
         return not any(goal == row["subject"] and (kind == "goal.cancel" or kind == "goal.revise" and "intake" in env.body["op"])
+                       for env in _ops_after(inbox, int(row["seq"])) for kind, goal in (_goal_op(env),)), 0
+    if row["kind"] == OFFERED:
+        # UNTIL SOMEBODY HAS IT, or it is over. Changed in its words it is still nobody's.
+        return not any(goal == row["subject"] and (kind == "goal.cancel" or kind == "goal.revise" and bool((env.body["op"].get("target") or {}).get("participant")))
                        for env in _ops_after(inbox, int(row["seq"])) for kind, goal in (_goal_op(env),)), 0
     if row["kind"] == SPLIT:
         from .goal_delivery import Deliveries

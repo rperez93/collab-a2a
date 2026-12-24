@@ -33,6 +33,7 @@ import sqlite3
 import time
 from typing import Any, Callable
 
+from ..goal_evidence import OFFERED
 from ..orchestration_schema import encode
 from . import goal_parts
 from .operations import Refused
@@ -1263,8 +1264,9 @@ def apply(db: sqlite3.Connection, op: dict[str, Any], issuer_id: str, now: float
                    " AND generation=?", (now, goal_id, held["generation"]))
         if body.get("leave") is True:
             db.execute("INSERT OR IGNORE INTO goal_left (goal_id, generation) VALUES (?,?)", (goal_id, held["generation"]))
-        return {"goal_id": goal_id, "revision": current, "result": "released",
-                "generation": held["generation"]}
+        return {"goal_id": goal_id, "revision": current, "result": "released", "generation": held["generation"],
+                # OFFERED BY A DAEMON, whose agent has no thread to be given it in: whoever gave it hears so.
+                **({"offered": {"giver": _given_by(db, goal_id)}} if body.get("leave") is True and body.get("reason") == OFFERED else {})}
 
     if kind in ("goal.ack", "goal.progress", "goal.complete"):
         if row["state"] in ("cancelled", "verified"):

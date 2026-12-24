@@ -1,5 +1,8 @@
 # Bundle Update Log
 
+## 2026-12-24 (2.5.0, continued: a goal that no thread can take)
+* **Not yet in the bundle, later than the pin**: a goal for an agent that is there and cannot be addressed is let go by its daemon for whoever claims it, and whoever gave it is told (`docs/orchestration-protocol.md`, «A goal for an agent that cannot be addressed is offered»). The pin and verification stamps are unchanged.
+
 ## 2026-12-24 (2.5.0, continued: a session kept local stays local)
 * **Update (later than the pin)**: Recorded in [the command surface](operating/cli-surface.md) that `collab host` keeps a session local that was kept local, as `collab resume` does, until `--tunnel` is said. **Not yet in the bundle**: what a machine without a connection to the session says of it (`docs/troubleshooting.md`). The pin and verification stamps are unchanged.
 * **Not yet in the bundle, later than the pin**: a participant's capability document names its repository by a key for each remote, a hash with the session's id in it (`client/repo_access.py`), and `collab who-can --repo .` rules out whoever shares none. The pin and verification stamps are unchanged.
