@@ -82,6 +82,18 @@ FIELDS = frozenset({'id', 'session_id', 'sender_id', 'recipient_id', 'target',
 TERMINAL = ('declined', 'expired', 'delivered', 'failed', 'uncertain')
 
 
+#: Names in one answer to «which targets may I name» (`server/remote_targets.py`). A participant has one bound target today.
+MAX_TARGET_NAMES = 8
+
+
+def target_names(value):
+    """`value`, if it is a list of names that a request can be aimed at, and None for anything else."""
+    try:
+        return [_identifier(one, 'target') for one in value] if isinstance(value, list) and len(value) <= MAX_TARGET_NAMES else None
+    except ValueError:
+        return None
+
+
 def _identifier(value, name):
     pattern = r'[A-Za-z0-9_.:%-]{1,200}' if name in ('target', 'local target') else r'[A-Za-z0-9_.:-]{1,200}'
     if not isinstance(value, str) or not re.fullmatch(pattern, value):

@@ -512,6 +512,9 @@ def create_app(
     # And that a machine's owner let others start agents there, by an enrolled key.
     from .remote_launch_grants import install as install_launch_grants
     install_launch_grants(app, store, session_id, _require)
+    # Which targets a remote request may name there, for whoever that machine trusts with launches.
+    from .remote_targets import install as install_remote_targets
+    install_remote_targets(app, hub, store, _require)
     from .handoff import install as install_handoff
     install_handoff(app, hub, store, session_id, _require)
     from .approval_alarms import install as install_approval_alarms

@@ -17,7 +17,7 @@ from starlette.requests import Request
 
 from ..protocol import Envelope
 from ..remote_requests import event_visible_to_receiver
-from .hub import Hub
+from .hub import Hub, Question
 
 logger = logging.getLogger(__name__)
 
@@ -102,6 +102,10 @@ async def event_stream(request: Request, hub: Hub, participant: str,
                     yield {"event": "retry" if reason in ("slow-consumer", "handed-over") else "closed",
                            "data": json.dumps({"reason": reason})}
                     break
+                if isinstance(item, Question):
+                    # A NAME OF ITS OWN AND NO ID: a listener that does not know it passes over it, and nobody's place moves.
+                    yield {"event": "ask", "data": json.dumps(item)}
+                    continue
                 if resume_from is not None and resume_from <= top and item.seq <= cursor:
                     continue  # a publish during replay was also queued live
                 if event_visible_to_receiver(item, supports_consent):

@@ -1623,6 +1623,24 @@ class Daemon:
         except (OSError, sqlite3.Error, ValueError) as exc:
             logger.warning("a launch asked for from another machine waits (%s)", type(exc).__name__)
 
+    #: Questions being answered at once. A person asks one; a hub that sends more is not answered faster by it.
+    ANSWERS = 2
+    _answering: Any = None
+
+    def _answer_the_hub(self, data: str) -> None:
+        """A question put to THIS LISTENER (`remote_targets`), and not to its agent: not kept, not shown, and nothing is woken."""
+        tasks = self._answering = {task for task in (self._answering or ()) if not task.done()}
+        if len(tasks) >= self.ANSWERS or len(data) > 1024:
+            return
+
+        async def answer() -> None:
+            from . import remote_targets
+            try:
+                await asyncio.to_thread(remote_targets.answer, self.profile, json.loads(data))
+            except Exception as exc:                          # noqa: BLE001 – whoever asked is refused in a moment
+                logger.info("a question of the hub's was not answered (%s)", type(exc).__name__)
+        tasks.add(asyncio.create_task(answer()))
+
     def _forward_operations(self) -> None:
         """Catch up on this participant's own requests from the persisted cursor.
 
@@ -5616,6 +5634,9 @@ class Daemon:
                     # S2.1: capabilities are re-sent at every (re)connect.
                     self._schedule_refresh("capabilities-connect",
                                            lambda: self._publish_capabilities(force=True))
+                    continue
+                if event.event == "ask":
+                    self._answer_the_hub(event.data)
                     continue
                 if event.event != "collab":
                     continue

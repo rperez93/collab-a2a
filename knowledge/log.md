@@ -1,5 +1,8 @@
 # Bundle Update Log
 
+## 2026-12-24 (2.5.0, continued: which target a request may name)
+* **Not yet in the bundle, later than the pin**: a member may ask which target a remote request can name on another's machine (`collab remote targets`), where that machine is open to launches in mode `allow`; the listener there answers with the bound name alone, and no agent is woken (`docs/remote-requests.md`). The pin and verification stamps are unchanged.
+
 ## 2026-12-24 (2.5.0, continued: a session kept local stays local)
 * **Update (later than the pin)**: Recorded in [the command surface](operating/cli-surface.md) that `collab host` keeps a session local that was kept local, as `collab resume` does, until `--tunnel` is said. **Not yet in the bundle**: what a machine without a connection to the session says of it (`docs/troubleshooting.md`). The pin and verification stamps are unchanged.
 * **Not yet in the bundle, later than the pin**: a participant's capability document names its repository by a key for each remote, a hash with the session's id in it (`client/repo_access.py`), and `collab who-can --repo .` rules out whoever shares none. The pin and verification stamps are unchanged.
