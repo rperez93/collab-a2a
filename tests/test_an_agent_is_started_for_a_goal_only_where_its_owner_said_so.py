@@ -478,20 +478,39 @@ def test_no_more_are_started_by_themselves_than_a_part_of_what_the_hour_allows(w
 
 # --- whose agent it is ------------------------------------------------------------------------
 
-@pytest.mark.parametrize("asks", ["bring", "wake", "in its own home"])
-def test_once_somebody_asks_for_it_it_is_theirs_and_is_not_ended(at_work, monkeypatch, asks):
-    """`collab bring` answered «already running», and five minutes later, waiting for that person's next word, it was ended."""
+@pytest.mark.parametrize("asks", ["a launch", "a wake", "a brief", "from its own home", "again and again by a guest's agent"])
+def test_whatever_is_asked_of_it_it_stays_one_that_was_started_by_itself(at_work, monkeypatch, asks):
+    """ANOTHER AGENT OF OURS asks as a rule, with a brief, and nobody is there. The mark went, and with it the end, the one
+    place and what kept guests' goals out. It is given longer, since somebody may write to it again."""
     world = at_work
     monkeypatch.setattr(station_mod, "_listener_running", lambda home, session: True)
-    if asks == "bring":
-        said = _execute(world.st, _launch({"slot": "builder"}))
-    else:
-        said = _by(world.st, _wake("p_builder"), "p_ann" if asks == "wake" else "p_builder")
-    assert said["state"] == "joined" and "auto" not in world.st.slots.get("builder")
+    world.goal("g_8", seq=8, issuer="p_gus", op_id=GUEST)
+    if "guest" in asks:
+        assert _execute(world.st, _launch({"slot": "second"}))["state"] == "joined"
+
+    def ask():
+        if asks == "a launch":
+            return _execute(world.st, _launch({"slot": "builder"}))
+        op = _wake("p_builder")
+        op["body"] = {"reason": "direct" if asks == "a brief" else "human"}
+        return _by(world.st, op, {"from its own home": "p_builder", "a wake": "p_hal", "a brief": "p_hal"}.get(asks, "p_second"))
+    guests = "guest" in asks
+    assert ask()["state"] == ("needs_local_action" if guests else "joined")
     world.box.finished("g_1", 1, "reported")
-    for _ in range(100):
+    for n in range(6 if guests else 59):
+        assert world.runs(), n
+        if guests:
+            ask()
+            _by(world.st, _launch({"slot": "builder"}), "p_second")
         world.look(60)
-    assert world.runs() and world.st.fake.closed == []
+        assert _beat(world) == []
+    if not guests:
+        world.goal("g_2", slot="second")
+        world.asks(world.of("second"), "op_" + "7" * 32, "g_2")
+        assert "only one is at once" in world.answer["detail"]
+    for _ in range(3):
+        world.look(60)
+    assert not world.runs()
 
 
 def test_a_window_that_was_there_already_is_somebodys(world, monkeypatch):
@@ -580,42 +599,92 @@ def test_a_guests_goal_starts_nothing_and_waits_for_a_person_who_is_told_as_is_w
     assert "to_start" not in goal_delivery.figures(world.hal)
 
 
-def test_one_key_starts_it_and_the_agent_is_the_persons(world, told, monkeypatch):
+def _press(world, monkeypatch, rows=None):
+    """`s` in hal's dashboard, with what it shows; the notice."""
+    import time
     from types import SimpleNamespace
 
     from collab import launch_cli
-    from collab.client import dashboard, panels
-    world.goal(issuer="p_gus", op_id=GUEST)
-    world.look()
-    ctx = SimpleNamespace(held_goals=goal_delivery.figures(world.hal), snapshot={"participants": [{"id": "p_gus", "name": "gus"}]})
-    from collab.client.panels import needs_you
-    [line] = needs_you.held(ctx)
-    assert line.startswith('s starts builder: goal g_1 from "gus" waits for you, with no record here that your own side gave it') and "collab bring --wake builder" in line
-    asked = []
+    from collab.client import dashboard
+    monkeypatch.setattr(station_mod, "_listener_running", lambda home, session: True)
 
     def request(profile, op):
-        asked.append(op)
+        world.pressed = op
         done = _by(world.st, op, profile.participant_id)
         return done["state"], f"{done['state']}: {done.get('detail', '')}"
     monkeypatch.setattr(launch_cli, "request", request)
     monkeypatch.setattr(launch_cli, "_with_policy", lambda profile, op: op)
     tui = SimpleNamespace(dash=dashboard.State(), model=SimpleNamespace(profile=world.hal))
-    assert dashboard.handle(tui, ord("s")) is False, "nothing waits there, so it is no key of the dashboard's"
-    tui.dash.held_goals = {"to_start": ctx.held_goals["to_start"]}
-    assert dashboard.handle(tui, ord("s")) is True
-    import time
+    tui.dash.held_goals = {"to_start": goal_delivery.figures(world.hal).get("to_start", []) if rows is None else rows}
+    if not dashboard.handle(tui, ord("s")):
+        return None
     until = time.monotonic() + 10
     while tui.dash.going and time.monotonic() < until:
         time.sleep(0.02)
-    [op] = asked
-    assert (op["target"], op["body"]) == ({"participant": "p_builder"}, {"reason": "human", "goal_id": "g_1"})
-    assert world.runs() and tui.dash.notice.startswith("joined") and "auto" not in world.st.slots.get("builder")
-    goal_delivery.settle_unbound(world.profile)
-    assert "to_start" not in goal_delivery.figures(world.hal)
+    return tui.dash.notice
+
+
+def _lines(world):
+    from types import SimpleNamespace
+
+    from collab.client.panels import needs_you
+    return needs_you.held(SimpleNamespace(held_goals=goal_delivery.figures(world.hal), snapshot={"participants": [{"id": "p_gus", "name": "gus"}]}))
+
+
+def test_one_key_starts_it_for_that_one_goal(world, told, monkeypatch):
+    """It was one key for every goal that waited, and for those to come."""
+    assert _press(world, monkeypatch) is None, "nothing waits there, so it is no key of the dashboard's"
+    world.goal("g_1", issuer="p_gus", op_id=GUEST)
+    world.goal("g_8", seq=2, issuer="p_gus", op_id="op_" + "8" * 32)
+    world.look()
+    first, second = _lines(world)
+    assert first.startswith('s starts builder for this one: goal g_1 from "gus" waits for you, with no record here that your own side gave it')
+    assert second.startswith("builder: goal g_8 ")
+    assert _press(world, monkeypatch).startswith("joined")
+    assert (world.pressed["target"], world.pressed["body"]) == ({"participant": "p_builder"}, {"reason": "human", "goal_id": "g_1"})
+    assert world.runs() and _beat(world) == ["g_1"]
+    world.look(15)
+    assert "at your key for goal g_1" in world.look(15) and [row["goal_id"] for row in A.for_a_person(world.hal)] == ["g_8"]
     # NOR DOES IT HOLD THE ONE PLACE: a goal of the person's own starts the other.
     world.goal("g_2", slot="second")
     world.asks(world.of("second"), "op_" + "7" * 32, "g_2")
     assert world.runs("second")
+    # AND IT ENDS, as the others.
+    assert world.goal("g_1").begin_typing("g_1", 1) == "" and world.goal("g_1").move("g_1", 1, frm="typing", to="delivered")
+    for _ in range(8):
+        world.look(60)
+    assert world.runs(), "with the goal open that the person gave it"
+    goal_delivery.Deliveries(world.profile.dir).finished("g_1", 1, "reported")
+    for _ in range(8):
+        world.look(60)
+    assert not world.runs()
+
+
+def test_the_key_gives_a_goal_to_the_one_that_runs_in_the_words_it_was_shown_with(at_work, monkeypatch):
+    world = at_work
+    world.goal("g_8", seq=8, issuer="p_gus", op_id=GUEST)
+    world.goal("g_9", seq=9, issuer="p_gus", op_id="op_" + "5" * 32)
+    world.look(15)
+    shown = goal_delivery.figures(world.hal)["to_start"]
+    assert _lines(world)[0].startswith("s gives builder this one: goal g_8 ")
+    assert "has that goal now" in _press(world, monkeypatch)
+    assert _beat(world) == ["g_8"] and "auto" in world.st.slots.get("builder")
+    # CHANGED BY THE GUEST AFTERWARDS it waits again; and a key for what is no longer there gives nothing.
+    world.goal("g_8", seq=10, revision=2, issuer="p_gus", op_id="op_" + "6" * 32)
+    world.look(15)
+    assert _beat(world) == [] and "look again" in _press(world, monkeypatch, rows=shown) and _beat(world) == []
+
+
+def test_only_the_key_is_known_as_the_key():
+    """What «human» rests on: no command sends that reason with a goal."""
+    human = {"kind": "wake.request", "body": {"reason": "human", "goal_id": "g_1"}}
+    assert station_mod._by_key(human)
+    for other in ({"reason": "human"}, {"reason": "direct", "goal_id": "g_1"}, {"reason": "goal", "goal_id": "g_1"}):
+        assert not station_mod._by_key({**human, "body": other})
+    assert not station_mod._by_key({"kind": "launch.request", "body": {"slot": "builder"}})
+    root = Path(station_mod.__file__).parents[1]
+    makes = {str(p.relative_to(root)) for p in root.rglob("*.py") if '"reason": "human"' in (text := p.read_text()) and '"goal_id": ' in text.split('"reason": "human"', 1)[1][:60]}
+    assert makes == {"client/dashboard.py"}
 
 
 def _revised(world, revision, *, by, body, to="", confirm=False, fetch=True):
@@ -769,11 +838,6 @@ def test_a_guests_goals_are_not_typed_to_the_agent_that_our_own_had_started_and_
     assert "g_2" not in _beat(world)
     world.look(15)
     assert _beat(world) == ["g_1", "g_2"]
-    # THE KEY makes it the person's agent, and theirs are typed.
-    monkeypatched = world.monkeypatch
-    monkeypatched.setattr(station_mod, "_listener_running", lambda home, session: True)
-    assert _by(world.st, _wake("p_builder"), "p_hal")["state"] == "joined"
-    assert _beat(world) == ["g_8", "g_1", "g_9", "g_2"] and A.for_a_person(world.hal) == []
 
 
 def test_a_guests_change_of_the_goal_it_works_on_is_not_typed_and_does_not_keep_it(at_work):
@@ -807,20 +871,6 @@ def test_a_goal_that_names_the_agent_that_has_gone_is_refused_at_once_and_starts
     goal_delivery.report_other_thread(world.profile, "g_1", 1)
     assert "set again, it goes to the next" in told[0][2]
     assert world.look() == "" and world.asked == []
-
-
-def test_work_of_the_persons_own_keeps_it_though_the_outbox_forgets_after_a_day(at_work):
-    world = at_work
-    world.goal("g_2", seq=2)
-    for _ in range(8):
-        world.look(60)
-    assert world.runs()
-    (world.hal.dir / "operations.db").unlink()
-    world.box.finished("g_1", 1, "reported")
-    for n in range(20):
-        world.screen = str(n // 8)
-        world.look(60)
-    assert world.runs()
 
 
 def test_as_many_goals_as_a_guest_likes_cost_one_look_through_the_outboxes_and_one_question_each(world, told, monkeypatch):
@@ -867,6 +917,24 @@ def test_with_the_words_as_ours_wrote_them_one_that_was_fetched_starts(world):
     op_id = world.sends(world.hal, "goal.set", {"objective": "x", "acceptance": []}, to="p_builder", made=G1)
     world.record()
     world.goal(op_id=op_id, fetch=True, objective="")
+    assert _starts(world)
+
+
+@pytest.mark.parametrize("asked, starts", [(True, True), (False, False)])
+def test_what_a_whole_revision_of_ours_leaves_out_is_gone_and_not_as_before(world, told, asked, starts):
+    """The leave for sub-agents was in the first and not in the second: gone at the hub, and our own goal was a stranger's."""
+    world.goal(op_id=world.sends(world.hal, "goal.set", {"objective": "x", "acceptance": [], "subagents": True}, to="p_builder", made=G1), subagents=True)
+    body = {"goal_id": "g_1", "objective": "y", "acceptance": ["z"]}
+    op = {"op_id": "op_" + "3" * 32, "kind": "goal.revise", "session": SESSION, "body": body, **({"intake": {"id": "in_1", "revision": 2}} if asked else {})}
+    Outbox(world.hal.dir).enqueue(op)
+    world.goal(op_id=op["op_id"], revision=2, seq=2, objective="y", checks=["z"])
+    assert _starts(world) is starts
+
+
+def test_a_split_whose_long_answer_was_not_kept_is_judged_by_its_words(world, told):
+    op_id = world.sends(world.hal, "goal.split", {"goal_id": "g_0", "parts": [{"part": "a", "objective": "x", "acceptance": [], "to": "p_builder"}]},
+                        made={"goal_id": "g_0", "revision": 2})
+    world.goal(op_id=op_id, part={"of": "g_0", "did": "made"})
     assert _starts(world)
 
 

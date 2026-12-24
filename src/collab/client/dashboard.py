@@ -895,12 +895,12 @@ def handle(tui, key: int) -> bool:
         dash.notice = f"{dash.focus} runs again" if ran else f"{dash.focus} is not on screen"
     elif key == ord("p"):
         dash.notice = "to pause new work for everybody: collab pause \"reason\" · collab unpause lifts it"
-    elif key == ord("s") and dash.held_goals.get("to_start"):
+    elif key == ord("s") and any(row.get("goal_id") for row in dash.held_goals.get("to_start") or []):
         # THE ONE THAT IS NAMED FIRST ON THE SCREEN NOW, and off the UI thread, as below.
         if dash.going:
             dash.notice = "still at the last one"
         else:
-            dash.going, waits = True, dash.held_goals["to_start"][0]
+            dash.going, waits = True, next(row for row in dash.held_goals["to_start"] if row.get("goal_id"))
             dash.notice = f"starting {str(waits.get('name'))[:32]}…"
 
             def begin() -> None:
@@ -945,13 +945,17 @@ def handle(tui, key: int) -> bool:
 def start_for_goal(profile: Any, waits: dict[str, Any]) -> str:
     """`s`: the agent that a goal of another side waits for (`auto_start.for_a_person`), started because A PERSON ASKED.
 
-    The request is that of `collab bring --wake`, from whoever has this dashboard open: recorded at the hub, checked by the
-    station, and the agent is the person's from then on, so it is neither ended by itself nor counted as the one at a time."""
+    FOR THAT ONE GOAL, in the words it has now, to an agent that runs too. The agent stays one that is ended by itself and that
+    is given nothing else of other sides; it is not counted as the one at a time. The reason together with a goal is what the
+    station knows the key by (`station._by_key`): no command sends the two."""
     from .. import launch_cli
     from .. import orchestration_schema as schema
+    from .auto_start import for_a_person
+    if [waits["goal_id"], waits.get("revision")] not in [[row.get("goal_id"), row.get("revision")] for row in for_a_person(profile)]:
+        return f"goal {waits['goal_id']} was changed or taken back since it was shown: look again"
     op = launch_cli._with_policy(profile, {"op_id": schema.new_op_id(), "kind": "wake.request", "session": profile.session_id,
                                            "target": {"participant": waits["participant"]},
-                                           "body": {"reason": "human", **({"goal_id": waits["goal_id"]} if waits.get("goal_id") else {})}})
+                                           "body": {"reason": "human", "goal_id": waits["goal_id"]}})
     state, said = launch_cli.request(profile, op)
     lines = [said]
     if state in launch_cli.IN_FLIGHT:

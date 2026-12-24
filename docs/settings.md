@@ -185,9 +185,10 @@ agent included, can write them.
 agent that such a one had launched here. This machine checks that, and the words, against its own records of what they sent, which go back one day, and
 not by what the hub says. A goal that a model made of somebody's request with nobody looking (`orchestration_refine`) is not yours by that. Anybody in
 the session may still set a goal for the agent, or change the words of yours. Such a goal starts nothing and is not typed to an agent that was started by
-itself: whoever set it is told why, and it waits for you under NEEDS YOU on every dashboard of this machine. `s` starts the agent for it there, or gives
-it to the one that runs, and so does `collab bring --wake NAME`; from then on that agent is yours to end. In a session with a single orchestrator only the
-orchestrator can do either. Or let an agent of yours give the goal again in its own words. The yes of `collab remote-launch` does not count here: it is
+itself: whoever set it is told why, and it waits for you under NEEDS YOU on every dashboard of this machine. `s` there starts the agent for
+that one goal, or gives it to the one that runs. The others go on waiting, and so does the same goal if somebody changes it afterwards; the agent is ended
+by itself as below. `collab bring --wake NAME`, while the agent is not running, starts it as one of yours: **every goal that waits is then typed to it**,
+and it is yours to end. In a session with a single orchestrator only the orchestrator can do either. Or let an agent of yours give the goal again in its own words. The yes of `collab remote-launch` does not count here: it is
 for launches. Messages of others do not wake an agent that was started by itself either: they wait for its next wake, which one of your own side's goals or messages
 brings, and NEEDS YOU counts them. Who sent a message is what the hub says; whoever hosts the session could lie about it.
 
@@ -207,10 +208,11 @@ What happens then:
 - If somebody changes the words of the goal it is at, the new ones are not typed to it: it goes on by the old ones, and the changed goal waits for you.
 - If it crashes, or you close its window, before it has reported, whoever set the goal is told, and no other is started for it.
 - A goal is set for the agent that is there. One set in the seconds in which that agent ends names it, and is refused with the reason: set it again.
-- An agent that you started or attached is never ended by this. Nor is one that was started by itself, once somebody has asked for it with
-  `collab bring`: from then on it is yours to end.
+- An agent that you started or attached is never ended by this. One that was started by itself, or by `s`, stays so whatever it is asked: a `collab bring`
+  for it, with a brief or without, gives it an hour of standing still instead of the five minutes. To have it as yours, close its window and bring it again.
 - If the report is sent back after the agent has ended, it is started again for it, and reads why. **Anybody in the session but the holder may send a
-  report back, a guest too**, so for a goal of yours a guest can cause such a start, within the three below and the four an hour.
+  report back, a guest too**, so for a goal of yours a guest can cause such a start, within the three below and the four an hour. To an agent that still runs the note of a
+  report sent back is typed at once, and nothing bounds how often.
 - An agent is started three times for one goal at most. After that, and at once where none can be started (no station, no program, a session with a single
   orchestrator that is not this agent), the goal is reported after its five minutes like any other that has no agent, with the reason.
 - While the session is paused nothing is started, and the goal waits.

@@ -174,7 +174,12 @@ def not_for_it(profile: Any, row: dict[str, Any]) -> bool:
     BY WHAT IS KNOWN ALREADY, since it is asked at every beat: whose a new one is, the next look finds out (`_sort`), a quarter
     of a minute later at most."""
     slot = mine(profile)
-    return slot is not None and started(slot) and not _known(profile, row)
+    return slot is not None and started(slot) and not _known(profile, row) and not _let_in(slot, row)
+
+
+def _let_in(slot: dict[str, Any], row: dict[str, Any]) -> bool:
+    """Did a person give this goal, in this revision, to this agent by the key (`station._by_key`)?"""
+    return f"{row['goal_id']}:{row['revision']}" in ((slot.get("auto") or {}).get("let_in") or [])
 
 
 def started(row: dict[str, Any]) -> bool:
@@ -310,8 +315,8 @@ def look(profile: Any, *, holds: Any, now: float | None = None) -> str:
             return ""
         from .goal_delivery import Deliveries
         box = Deliveries(profile.dir)
-        waiting = [g for g in box.pending() if json.loads(g["brief"]).get("unbound")] if box.path.exists() else []
-        if waiting:
+        waiting = [g for g in box.pending() if json.loads(g["brief"]).get("unbound") and not _let_in(row, g)] if box.path.exists() else []
+        if waiting or _theirs(_read(profile)):
             _sort(profile, waiting, holds)                   # ours are bound at the next beat, and another's is said
         return _end_if_over(profile, row, now)
     if somebody_there(profile):
@@ -519,14 +524,14 @@ def _ask(profile: Any, op_id: str, goal_id: str) -> str:
 def _end_if_over(profile: Any, row: dict[str, Any], now: float) -> str:
     from .goal_delivery import Deliveries
     slot, goal = str(row["slot"]), str(row["auto"].get("goal") or "")
-    said = f"slot {slot} was started by itself for goal {goal}"
+    said = f"slot {slot} was started {'at your key' if row['auto'].get('key') else 'by itself'} for goal {goal}"
     quiet = _still_for(profile, row, now)
     box = Deliveries(profile.dir)
     open_goals = box.unfinished() if box.path.exists() else []
     # A GOAL OF ANOTHER SIDE does not keep it: it is not typed to it (`not_for_it`), and one that was – changed by a guest
     # since – is no longer ours.
-    ours = _ours_of(profile, box, open_goals) if quiet >= SETTLED else open_goals
-    why = ("its goal is done" if not ours and quiet >= SETTLED else
+    ours = _ours_of(profile, row, box, open_goals) if quiet >= SETTLED else open_goals
+    why = ("its goal is done" if not ours and quiet >= SETTLED and not row["auto"].get("asks") else
            "it was idle for an hour" if quiet >= IDLE else "")
     if not why:
         return said
@@ -558,12 +563,13 @@ def _end_if_over(profile: Any, row: dict[str, Any], now: float) -> str:
     return str(answer.get("detail") or said) if isinstance(answer, dict) else said
 
 
-def _ours_of(profile: Any, box: Any, goals: list[str]) -> list[str]:
-    """Those of our own side. What cannot be said yet counts as ours: it keeps an agent a while longer, and no more."""
+def _ours_of(profile: Any, slot: dict[str, Any], box: Any, goals: list[str]) -> list[str]:
+    """Those of our own side, and those that a person gave to it. What cannot be said yet counts as ours: it keeps an agent a while longer, and no more."""
     from . import own_side
     rows = [row for goal_id in goals if (row := box.latest(goal_id)) is not None]
+    rows, given = [r for r in rows if not _let_in(slot, r)], [r["goal_id"] for r in rows if _let_in(slot, r)]
     sent = own_side.Sent(profile) if any(not _known(profile, row) for row in rows) else None
-    return [row["goal_id"] for row in rows if is_ours(profile, row, sent) is not False]
+    return given + [row["goal_id"] for row in rows if is_ours(profile, row, sent) is not False]
 
 
 def _left_behind(profile: Any, row: dict[str, Any]) -> None:
@@ -577,7 +583,7 @@ def _left_behind(profile: Any, row: dict[str, Any]) -> None:
         box.unbind(goal_id)
         goal = box.latest(goal_id)
         if goal is not None and goal["state"] in ("typing", "delivered", "uncertain"):
-            say_stopped(profile, goal_id, int(goal["revision"]), "its agent, which was started by itself, ended before it had reported; "
+            say_stopped(profile, goal_id, int(goal["revision"]), "its agent, which ran with nobody there, ended before it had reported; "
                         "its work is where it left it. Set again, the goal starts another")
 
 
@@ -668,7 +674,8 @@ def _picture(profile: Any, row: dict[str, Any]) -> str:
     if code != 0 or not first.strip().isdecimal() or not screen.strip():
         return ""
     # DOWN TO THE CURSOR, which stands in the prompt: below it is a status line (see the module).
-    return hashlib.sha256("\n".join(screen.split("\n")[:int(first) + 1]).encode("utf-8", "replace")).hexdigest()
+    # AND WHAT WAS ASKED OF IT SINCE begins the count again: somebody may be about to write to it.
+    return hashlib.sha256("\n".join([str(row["auto"].get("asks") or 0), *screen.split("\n")[:int(first) + 1]]).encode("utf-8", "replace")).hexdigest()
 
 
 __all__ = ["away", "for_a_person", "for_the_setter", "given_up", "is_ours", "keeps", "look", "mine", "not_for_it", "slots",

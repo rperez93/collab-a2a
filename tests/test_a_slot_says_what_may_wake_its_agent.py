@@ -152,7 +152,7 @@ def test_where_it_cannot_be_told_who_is_ours_nothing_is_held_back(by_itself, mon
     assert by_itself.due()[0]
 
 
-def test_the_person_sees_how_many_wait_and_one_key_lets_them_wake_it(by_itself, monkeypatch):
+def test_the_person_sees_how_many_wait(by_itself, monkeypatch):
     from collab import runtime_settings
     from collab.client import auto_start
     monkeypatch.setattr(auto_start, "why_not", lambda slot: "")
@@ -163,7 +163,23 @@ def test_the_person_sees_how_many_wait_and_one_key_lets_them_wake_it(by_itself, 
     [row] = auto_start.for_a_person(by_itself.profile)
     assert (row["messages"], row["participant"], row["runs"]) == (1, "p_ann", True)
     [said] = needs_you.held(type("C", (), {"held_goals": {"to_start": [row]}, "snapshot": {}})())
-    assert said.startswith("s lets others wake ") and "1 message of others wait" in said and "collab bring --wake" in said
+    assert said.startswith("ann: 1 message of others wait for its next wake")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ours", [True, False])
+async def test_the_listener_types_only_our_goals_to_an_agent_that_was_started_by_itself(daemon, monkeypatch, ours):  # noqa: F811
+    """THE GATE ITSELF, driven as the heartbeat does: a goal that comes while the agent runs names its thread, and is bound."""
+    from collab.client import auto_start
+    from collab.client.exclusive import stamp_for
+    from test_a_goal_arrives_once_without_approval import _turn
+    slot("s_goal", "p_ann", None, stamp=stamp_for(os.getpid()).encode(), started_by="station", auto={"goal": "g_0"})
+    daemon._of_a_station = True
+    monkeypatch.setattr(auto_start, "_known", lambda profile, row: ours)
+    await _noted(daemon, _goal(daemon))
+    assert bool(await _turn(daemon)) is ours and len(daemon.typed) == int(ours)
+    row = goal_delivery.Deliveries(daemon.profile.dir).get("g_1", 1)
+    assert (row["state"], row["handle"] == "") == (("delivered", False) if ours else ("pending", True))
 
 
 def test_what_is_held_back_goes_along_with_the_next_that_wakes(ann):
