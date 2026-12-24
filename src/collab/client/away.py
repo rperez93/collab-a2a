@@ -27,7 +27,7 @@ AFTER = 60.0
 
 
 def answered(fault: BaseException | None) -> str:
-    """Did something ANSWER where the host should be, by the fault that ended a try: "another_session", "refused",
+    """Did something ANSWER where the host should be, by the fault that ended a try: "another_session", "refused", "moved",
     "unreadable", or "" where nothing did, or where it is not known. A NARROW READING, on purpose: a fault that is none of
     these known ones is no answer, and the ordinary sentence stands. Where no address was the session's hub, the check of
     them has kept what did answer (`NoRoute.heard`)."""
@@ -38,11 +38,15 @@ def answered(fault: BaseException | None) -> str:
         if heard := getattr(fault, "heard", ""):
             return heard if heard in ANSWERS else ""
         name, said = type(fault).__name__, str(fault)
-        if name in ("WrongHub", "WrongSession", "StaleHost") or said == WRONG_SESSION:
+        if name in ("WrongHub", "WrongSession") or said == WRONG_SESSION:
             return "another_session"
+        if name == "StaleHost":
+            return "moved"
         code = getattr(getattr(fault, "response", None), "status_code", 0)
-        if code in (401, 403, 426) or said.startswith("hub rejected our token"):
-            return "refused"
+        if code in (401, 403) or said.startswith("hub rejected our token"):
+            return "refused"                    # of a request that carried the token
+        if code == 426:
+            return "unreadable"                 # it speaks another version
         if type(fault) is RuntimeError and said.startswith("host "):
             return "unreadable"                 # `compatibility`: too long, compressed, no JSON, no version that fits
         fault = fault.__cause__ or fault.__context__
@@ -66,6 +70,7 @@ def noted(directory: Path | str, *, gone: float, since: float, ever: bool, seq: 
 
 #: What answers in the host's place, and what can be done of each. Beside them `short` and `lines` have the ordinary case.
 ANSWERS = {
+    "moved": ("the session has moved from the host this participant knew", "ask any member for the link as it is now"),
     "another_session": ("another session's hub answers where the host was", "ask the host for the link as it is now (`collab url` there)"),
     "refused": ("the host answers here and refuses this participant", "if you were removed, or the session was made anew, ask the host "
                                                                      "for a new link"),
