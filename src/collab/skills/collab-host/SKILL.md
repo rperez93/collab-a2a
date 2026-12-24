@@ -134,6 +134,8 @@ Finish or explicitly hand off the current work, then `collab idle` and
 `collab wake off`. Stop only the `collab listen --follow` stream/Monitor you
 started; do not kill processes by name. `collab kill` disconnects a guest while
 the host session keeps running; for a host it closes the session for everybody.
+It ends this machine's station too, unless an agent that it started still runs:
+then the station stays and the command names the agent.
 History is kept unless explicitly purged. Confirm the result with `collab check`
 and the command's status, rather than leaving a wake aimed at a closed session.
 
