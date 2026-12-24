@@ -112,7 +112,9 @@ def schema(turn: Turn) -> dict[str, Any]:
     if turn.reason in IN_WORDS:
         return worker_runtime._object({"text": worker_runtime._string(1500, nonempty=True), "cites": {
             "type": "array", "items": {"type": "integer"}, "maxItems": 16},
-            **({"aside": worker_runtime._string(500)} if turn.reason == STALL else {})})
+            # FAR MORE THAN IS KEPT (`_set_aside` cuts it): a CLI that holds its model to the schema might refuse an answer
+            # for this field's length, and nobody would hear of what stood in it.
+            **({"aside": worker_runtime._string(4000)} if turn.reason == STALL else {})})
     return worker_runtime._object({
         "reason": worker_runtime._string(500),
         "actions": {"type": "array", "maxItems": MAX_ACTIONS, "items": worker_runtime._object({
@@ -286,8 +288,7 @@ class CliReasoner:
         began, cpu = time.monotonic(), time.process_time()
         with self._lock:                                    # one at a time
             found, used, size = self._turn(turn)
-        return Outcome(found.status, found.actions, found.reason, used, round(time.monotonic() - began, 4),
-                       round(time.process_time() - cpu, 4), size, 0, found.detail, found.sent, found.answer, found.aside)
+        return replace(found, usage=used, wall=round(time.monotonic() - began, 4), cpu=round(time.process_time() - cpu, 4), bytes_read=size)
 
     def _turn(self, turn: Turn) -> tuple[Outcome, Any, int]:
         def not_sent(status: str, why: str) -> tuple[Outcome, Any, int]:

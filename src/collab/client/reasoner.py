@@ -70,7 +70,7 @@ import subprocess
 import sys
 import threading
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Protocol
 
 from ..orchestration_schema import (MAX_ACTIONS, MAX_REASONER_LINE, MAX_REASONER_OUTPUT,
@@ -338,9 +338,9 @@ def read_turn(proc: subprocess.Popen, turn: Turn, *, usage: Any = "unknown") -> 
         _end_group(proc)
     wall = time.monotonic() - began
     cpu = time.process_time() - cpu_self
-    return Outcome(result.status, result.actions, result.reason,
-                   usage if result.status == OK else "unknown", round(wall, 4), round(cpu, 4),
-                   seen, progress, result.detail, result.sent, result.answer, result.aside)
+    # `replace`, AND NOT EVERY FIELD BY ITS PLACE: a new one (`aside`) fell out here, and in the CLI's adapter, unseen.
+    return replace(result, usage=usage if result.status == OK else "unknown", wall=round(wall, 4), cpu=round(cpu, 4),
+                   bytes_read=seen, progress=progress)
 
 
 # --- the simulator ----------------------------------------------------------------
