@@ -84,8 +84,9 @@ class Station:
         #: Slots whose listener a restart left running because their agent
         #: could not be seen either way, or whose stop did not take.
         self.listener_left: list[str] = []
-        #: Ended by whoever left the session: the listeners of agents that are gone go with it.
-        self._leaving = False
+        #: Ended by whoever left the session: the listeners of agents that are gone go with it, all but those of
+        #: these slots. None: none goes, because nobody leaves, or because it cannot be told which are gone.
+        self._spared: set[str] | None = None
         #: The outcome of the last `arrange`, for the dashboard.
         self.layout: dict[str, Any] = {}
         self._layout_seen: Any = None
@@ -200,9 +201,7 @@ class Station:
             # at 0 CPU ticks over 10 s.
             while not self._stopping.wait(LAYOUT_EVERY):
                 self.arrange_if_changed()
-            if self._leaving:
-                with contextlib.suppress(Exception):        # after the answer: each may take seconds
-                    stop_orphan_listeners(self, slots=set(self.slots.all()) - self._unseen())
+            self._stop_what_is_gone()                       # after the answer: each may take seconds
         finally:
             self.shutdown()
         return 0
@@ -361,11 +360,20 @@ class Station:
                     self.listener_left = sorted((set(self.listener_left) - set(stopped)) | set(left))
             return settled
 
-    def _unseen(self) -> set[str]:
-        """Slots with a launch that a crash cut short and of which nothing could be seen since."""
-        with contextlib.suppress(Exception):
+    def _unseen(self) -> set[str] | None:
+        """Slots with a launch that a crash cut short and of which nothing could be seen since. None WHERE THE
+        JOURNAL CANNOT BE READ, which is not «none»: taken for it, a full disk stopped the listener of an agent
+        that may be running, and nobody was told."""
+        try:
             return {str(e.receipt["slot"]) for e in self.journal.uncertain() if (e.receipt or {}).get("slot")}
-        return set()
+        except Exception as exc:                              # noqa: BLE001
+            logger.warning("the launches that were cut short cannot be read (%s)", type(exc).__name__)
+            return None
+
+    def _stop_what_is_gone(self) -> None:
+        if self._spared is not None:
+            with contextlib.suppress(Exception):
+                stop_orphan_listeners(self, slots=set(self.slots.all()) - self._spared)
 
     def end_unused(self, *, listeners: bool) -> dict[str, Any]:
         """End, unless an agent that this station started still runs. It closes none, unlike `stop`.
@@ -380,9 +388,10 @@ class Station:
                       if slot in inflight or (entry.get("started_by") == "station" and self.slots.alive(entry))]
             if agents:
                 return {"state": "live", "agents": agents}
-            self._leaving = listeners
+            unseen = self._unseen()
+            self._spared = unseen if listeners else None
             self._stopping.set()
-        return {"state": "stopping", "agents": [], "unseen": sorted(self._unseen())}
+        return {"state": "stopping", "agents": [], "unseen": sorted(unseen or ()), "unread": unseen is None}
 
     def reap(self) -> tuple[list[str], list[str]]:
         """Stop what this station started and can still prove is its own."""

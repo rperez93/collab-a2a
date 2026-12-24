@@ -648,7 +648,7 @@ class StationClient:
         self._call("stop")
 
     def end_unused(self, *, listeners: bool = False) -> dict[str, Any]:
-        """End it unless an agent it started still runs: `{"state", "agents": [{"slot", "name"}], "unseen"?}`."""
+        """End it unless an agent it started still runs: `{"state", "agents": [{"slot", "name"}], "unseen"?, "unread"?}`."""
         return self._call("end_unused", listeners=listeners)
 
 

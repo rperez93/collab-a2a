@@ -36,7 +36,7 @@ import sqlite3
 import threading
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 logger = logging.getLogger(__name__)
 
@@ -381,17 +381,24 @@ def execute(profile, station: Any, op: dict[str, Any], **fields: Any) -> dict[st
 
 
 def hand_over(profile, op: dict[str, Any], issuer: str, *, hub_seq: int | None = None,
-              remote: bool = False) -> dict[str, Any] | None:
+              remote: bool = False, not_taken: Callable[[], None] | None = None) -> dict[str, Any] | None:
     """Give a request that IS this daemon's to carry out to the station; report; follow. Its answers
-    are `forward`'s. `remote`: another machine asked, and the station asks its owner's setting."""
+    are `forward`'s. `remote`: another machine asked, and the station asks its owner's setting.
+
+    None is «not known to be taken»: an answer that was lost, too. `not_taken` is called where it IS known
+    that no station took it."""
     from .station_ipc import StationClient, StationError, StationNotRunning, StationRefused
     try:
         result = execute(profile, StationClient.connect(profile.session_id), op, issuer_id=issuer,
                          session_policy=session_policy(profile), hub_seq=hub_seq, **({"remote": True} if remote else {}))
     except StationNotRunning:
+        if not_taken is not None:
+            not_taken()
         return None
     except StationRefused as exc:
         if exc.kind == "stopping":
+            if not_taken is not None:
+                not_taken()
             return None                 # it took nothing: the next one is asked
         result = {"op_id": op["op_id"], "state": "failed", "class": "denied", "detail": str(exc)}
     except (StationError, OSError):

@@ -317,13 +317,25 @@ def _alone(profile: Any, op_id: str) -> bool:
     return now - since >= NO_STATION
 
 
-def _handing(profile: Any, op_id: str) -> None:
-    """Note, BEFORE it is handed to a station, that it was: afterwards is too late to know."""
+def _handing(profile: Any, op_id: str) -> bool:
+    """Note, BEFORE it is handed to a station, that it was: afterwards is too late to know. True the first time."""
     with _file(Path(profile.dir) / QUEUE) as data:
         rows = _rows(data)
+        first = op_id in rows and not rows[op_id].get("tried")
         if op_id in rows:
             rows[op_id].pop("alone_since", None)
             rows[op_id]["tried"] = True
+        data["rows"] = rows
+    return first
+
+
+def _not_handed(profile: Any, op_id: str) -> None:
+    """Take the note back. ONLY OF A FIRST ATTEMPT that is known to have been taken by nobody: the station was ending,
+    or just gone. Kept, such a request was never called `unavailable`, and whoever asked waited out its whole time."""
+    with _file(Path(profile.dir) / QUEUE) as data:
+        rows = _rows(data)
+        if op_id in rows:
+            rows[op_id].pop("tried", None)
         data["rows"] = rows
 
 
@@ -354,8 +366,9 @@ def pass_once(profile: Any, *, offset: float = 0.0) -> None:
                     and forward.report_ending(profile, op, {"state": "unavailable", "class": "other"})):
                 continue                                    # none yet, or the hub did not hear it: next pass
         else:
-            _handing(profile, op["op_id"])
-            if forward.hand_over(profile, op, row["issuer"], hub_seq=row["seq"], remote=True) is None:
+            first = _handing(profile, op["op_id"])
+            if forward.hand_over(profile, op, row["issuer"], hub_seq=row["seq"], remote=True,
+                                 not_taken=(lambda op_id=op["op_id"]: _not_handed(profile, op_id)) if first else None) is None:
                 continue                                    # not known to be taken: next pass
         with _file(Path(profile.dir) / QUEUE) as data:
             rows = _rows(data)

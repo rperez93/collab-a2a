@@ -498,6 +498,37 @@ def test_a_request_that_a_station_may_have_taken_is_never_called_unavailable_for
     world.run(meanwhile)
 
 
+@pytest.mark.parametrize("answers, told", [(["stopping"], True), (["lost", "stopping"], False)],
+                         ids=["taken by nobody", "perhaps taken before"])
+def test_a_request_that_a_station_refused_as_it_ended_is_called_unavailable_when_no_other_comes(world, monkeypatch, answers, told):
+    """It kept the note of having been handed over, and whoever asked waited out its whole time. BUT NEVER one of which an
+    earlier answer was lost: that one may be opening a window."""
+    monkeypatch.setattr(remote, "NO_STATION", 1.0)
+    left = list(answers)
+
+    class Ending:
+        def execute(self, op, **fields):
+            kind = left.pop(0)
+            if not left:
+                _nobody_answers(world, monkeypatch)
+            if kind == "stopping":
+                raise station_ipc.StationRefused("the station is ending; ask again", "stopping")
+            raise station_ipc.StationError("the station did not answer in time", "timeout")
+
+    def meanwhile(daemon):
+        _open(world, "allow")
+        monkeypatch.setattr(station_ipc.StationClient, "connect", classmethod(lambda cls, sid: Ending()))
+        op = world.ask({"slot": "builder"})
+        until(lambda: not left, "the station asked", 40)
+        if told:
+            until(lambda: "unavailable" in str(world.states(op)), "whoever asked told", 40)
+        else:
+            time.sleep(4)
+            assert world.states(op) == []
+
+    world.run(meanwhile)
+
+
 def test_a_folder_that_cannot_be_written_is_said_and_the_setting_stands(world, monkeypatch, capsys):
     from collab import launch_cli
     _key(world, monkeypatch)

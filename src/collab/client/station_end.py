@@ -23,7 +23,8 @@ GONE_WAIT = 15.0
 
 
 class Said(NamedTuple):
-    """What became of it: `ended`, `agents` (some still run), `others` (it serves somebody here) or `stuck`."""
+    """What became of it: `ended`, `ending` (told to, and not gone yet), `agents` (some still run), `others` (it
+    serves somebody here) or `stuck`."""
     state: str
     line: str
     how: str = ""
@@ -91,8 +92,14 @@ def end(session_id: str, *, hub_ended: bool = False, home: str = "", asked: bool
     until = time.monotonic() + GONE_WAIT
     while stamp.alive():
         if time.monotonic() >= until:
-            return stuck
+            # IT ANSWERED, and stops one listener after another: «did not answer, and still runs» was not true of it.
+            return Said("ending", f"the station that started agents here (process {stamp.pid}) is ending: it still stops the "
+                        "listeners of agents that are gone", "`collab sessions` names it if it stays")
         time.sleep(0.05)
+    if reply.get("unread"):
+        return Said("ended", "the station that started agents here is ended too",
+                    "its record of launches could not be read: an agent it started may still run, so no listener was "
+                    "stopped; look for its window")
     unseen = [str(s) for s in reply.get("unseen") or []]
     return Said("ended", "the station that started agents here is ended too",
                 f"whether an agent began in {_named(unseen)} could not be told: look for its window" if unseen else "")
