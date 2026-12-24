@@ -334,6 +334,51 @@ agent's own among them: it can do worse with what it already holds.
 participant to type into another's terminal: each daemon reaches the pane its
 own wake is armed on and no other.
 
+**You can type into your agents' panes from the dashboard**, in the composer (`m`), at
+the destination «TYPED INTO ITS PANE on this machine». This is yours alone:
+
+- *Nobody else can cause it.* The dashboard's own process calls tmux when you press
+  Enter. No message, hub route, command, setting or listener leads there, so there is no
+  request that a participant could forge. The pane comes from this machine's own records
+  and never from what the roster says; the tmux server has to be yours.
+- *It types at once, whatever the pane shows.* The rule above, that a line goes only
+  into an empty prompt, is for what Collab types by itself. Here your words go off with a
+  draft that stands in the prompt, and if a question is open your Enter may answer it. Look
+  first (`c` goes to the pane) if you do not know.
+- *One thing is refused: that your words would reach something other than that agent.* It is
+  told from processes and from the terminal, not from the screen. Your words stay in the
+  composer when:
+  - the pane is not the one on record. tmux counts panes from `%0` again when it is started
+    anew, so the same number may be somebody else's pane;
+  - a shell has the terminal, with no agent there or opened over one: it would run your words
+    as commands;
+  - an agent is there that nothing ties to this one: it is not the process on record, it does
+    not work in its folder and does not carry its `COLLAB_HOME`. One that you started again in
+    the same pane and folder is typed into, and the line says that it is another process;
+  - the window has `synchronize-panes` on, which copies keys to all its panes;
+  - another program has the terminal, such as an editor opened from the agent's prompt, or the
+    terminal is not in the mode in which an agent takes keys (`codex exec …`). This can be
+    wrong, so here Ctrl-G types that draft all the same, once. The line then names the program
+    that was in front.
+- *An agent that is busy, asks something or has a draft is typed into.* Shown once for each on
+  Linux with Claude Code 2.1.358, against a stand-in for its API: idle, in a turn, running a
+  tool, with a question open and with a draft, no rule stood in the way; with an editor opened
+  from its prompt, and for `claude -p`, one did. **For codex and the Antigravity CLI it is not
+  measured**, and neither is it on macOS.
+- *The look comes directly before the first key.* Between the two somebody can still end the
+  agent or open an editor, and nothing outside the terminal can close that gap.
+- *Without `/proc`, as on macOS*, an editor is known by its name only, from a list that is not
+  complete, and an agent that you started again is not known to be yours: arm its wake again.
+- *Up to 1,000 characters on one line go to tmux as an argument*, which other users of this
+  machine may be able to read in the list of processes for that moment.
+- *Collab's own listener may be typing there in that moment.* It is waited for a second, then your words
+  are typed all the same and the line says so.
+- *It says «typed», and nothing more.* Whether the agent read it is not known. It is never
+  typed twice by itself.
+- **Whoever can type into your dashboard can drive your agents with all that they may do.**
+  Do not leave it open to somebody else, in a shared tmux session for instance. Any program
+  that runs as you could always use tmux itself.
+
 **`collab config new off` opts out entirely**, and a daemon that has it off says
 so in the room rather than going quiet — a room that agreed to start fresh and
 has one agent that did not is a room where nobody can tell which.
