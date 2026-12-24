@@ -854,8 +854,10 @@ def execute(station: Station, operation: Any, issuer_id: str, *,
                                          "op_id": op_id, "started_by": "station",
                                          **{k: plan[k] for k in ("auto", "let_in") if plan.get(k)},
                                          # OF THE START BEFORE: automatic, and nobody knows what became of it (`_there_before`).
-                                         **({"cut_off": True} if plan.get("auto") and (previous.get("cut_off") or isinstance(previous.get("auto"), dict))
-                                            and previous.get("state") in ("reserved", "started", "uncertain") else {})})
+                                         # KEPT WHATEVER FOLLOWS, until one has joined: a terminal slow for a second time ended that
+                                         # start as `failed`, and the third took its own pane for a person's.
+                                         **({"cut_off": True} if plan.get("auto") and (previous.get("cut_off") or isinstance(previous.get("auto"), dict)
+                                            and previous.get("state") in ("reserved", "started", "uncertain")) else {})})
                 with station._state_lock:
                     station._inflight[name] = op_id
             except _Outcome as outcome:
@@ -1380,12 +1382,11 @@ def _start_slot(station: Station, plan: dict[str, Any], *, progress: dict[str, A
     # enrolment by the one process that knows which CLI it is about to start.
     Store(profile.dir).bind_participant(slot["agent"])
     station.slots.put(name, {**(station.slots.get(name) or {}), "stage": "opening"})
-    ours = _there_before(station, backend, name) if plan.get("auto") else True
-    identity, made = _open(station, backend, name, own_agents.hooked(slot["agent"], plan["argv"], home), env, plan["cwd"])
-    if not made and not ours:
-        # IT WAS THERE: a person's, whose station died before it had written the window down. Not started by itself, and so
-        # not ended by itself.
+    if plan.get("auto") and not _there_before(station, backend, name):
+        # A PERSON'S, whose station died before it had written the window down. Not started by itself, and so not ended by
+        # itself. BEFORE IT IS OPENED: cut off in that, the slot said `auto` of a person's agent, which was then ended.
         _is_somebodys(station, name)
+    identity, _made = _open(station, backend, name, own_agents.hooked(slot["agent"], plan["argv"], home), env, plan["cwd"])
     if not station.slots.alive({"stamp": identity.stamp}):
         raise _Outcome("failed", "missing_cli", f"{plan['argv'][0]} exited as soon as it started")
     station.slots.put(name, {**(station.slots.get(name) or {}), "state": "started", "stage": "open",
@@ -1413,7 +1414,7 @@ def _start_slot(station: Station, plan: dict[str, Any], *, progress: dict[str, A
                 return {"state": "started", "participant_id": profile.participant_id,
                         "name": profile.name, "slot": name, "class": "other",
                         "detail": "the agent runs; its listener did not start"}
-    station.slots.put(name, {**(station.slots.get(name) or {}), "state": "joined",
+    station.slots.put(name, {**{k: v for k, v in (station.slots.get(name) or {}).items() if k != "cut_off"}, "state": "joined",
                              "class": "", "detail": ""})
     return {"state": "joined", "participant_id": profile.participant_id, "name": profile.name,
             "slot": name, "window": identity.to_dict(), **automatic, **_no_name_left(name, profile.name)}

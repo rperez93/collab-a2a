@@ -185,7 +185,14 @@ starts by itself, nothing is kept waiting for it, and whoever set the goal reads
 **When somebody else joins** while such an agent runs, it is ended at once, in the middle of its work: 1.7 seconds after the join command had returned,
 as measured once on one machine. From the moment its listener hears of the newcomer nothing more is typed to it. Its files are where it left them. Its
 goal waits, and NEEDS YOU says «ended: NAME joined»: `collab bring --slot SLOT` starts the agent as yours, and it is given that goal again. Once the
-others have left, Collab starts one for it by itself.
+others have left, Collab starts one for it by itself; if that comes to nothing, or you have switched this off, the goal is reported like any other. If the
+agent cannot be ended, NEEDS YOU asks you to close its window; nothing is typed to it. All of that holds too once you have taken the three words back.
+
+*Where this is not exact.* The list of members is up to 20 seconds old when a start is decided, so a start can overlap a join: that agent is given
+nothing and is ended at the next look, within a quarter of a minute. While the list cannot be read (the hub does not answer, or your machine has slept)
+an agent that runs is not ended, not after its hour either, and is given nothing; and a goal that has waited five minutes by then is reported. A
+participant of your own that takes over 30 seconds to join is taken for a stranger for that time. And with `participant_refresh_interval` above 20 the
+list is too old most of the time: leave it lower where you use this.
 
 **What you switch on.** A program runs on your machine with nobody at the keyboard, with whatever its `argv` allows it, and spends turns on your own
 account. No session policy and no other participant can say any of the three words. But they are settings in a file: any program that runs as you, an
@@ -193,7 +200,8 @@ agent included, can write them.
 
 **Whose goal starts it.** One that your own side both gave to that agent and last worded. This machine checks that, and the words, against its own
 records of what your participants sent, which go back one day. A goal that a model made of a request with nobody looking (`orchestration_refine`) is not
-yours by that. One without such a record starts nothing and waits under NEEDS YOU, where `s` gives it to the agent, that one goal and no other.
+yours by that. One without such a record starts nothing and waits under NEEDS YOU, where `s` gives it to the agent, that one goal and no other. In 2.5.0
+that key is offered only where every member of the session is yours.
 
 **How to stop it.** `collab config orchestration_assign running` (or taking back either of the other words) stops new starts. An agent that is running then
 is not ended by that: it ends as below, or when you close its window.

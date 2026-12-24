@@ -560,6 +560,58 @@ def test_a_terminal_that_was_slow_and_asked_twice_does_not_make_it_a_persons(wor
     assert len(tried) == 2 and world.runs() and ("auto" in world.st.slots.get("builder")) is (whose != "a person's")
 
 
+def test_a_terminal_that_is_slow_in_two_starts_does_not_make_it_a_persons(world, monkeypatch):
+    """The second start ended before it had looked, as `failed`, and the third took its own pane for a person's."""
+    from dataclasses import replace
+
+    from collab.client.terminal_backend import BackendError
+    real, slow = world.st.fake.open, [True]
+    monkeypatch.setattr(world.st, "reconcile", lambda: [])
+
+    def opens(*a, **kw):
+        if slow[0]:
+            world.st.fake.panes = [_pane(world)]
+            raise BackendError("tmux did not answer within 2 s", uncertain=True)
+        return replace(real(*a, **kw), created=False)
+    monkeypatch.setattr(world.st.fake, "open", opens)
+    marked = world.st.fake.marked
+    world.goal()
+    world.look()
+    assert world.st.slots.get("builder")["state"] == "uncertain"
+    slow[0] = False
+
+    def silent():
+        raise BackendError("tmux did not answer within 2 s")
+    monkeypatch.setattr(world.st.fake, "marked", silent)
+    world.look(400)
+    assert world.st.slots.get("builder")["state"] == "failed"
+    monkeypatch.setattr(world.st.fake, "marked", marked)
+    for _ in range(6):
+        world.look(400)
+    assert world.runs() and "auto" in world.st.slots.get("builder") and "cut_off" not in world.st.slots.get("builder")
+
+
+def test_a_persons_agent_does_not_come_by_the_mark_when_an_automatic_start_is_cut_off_over_it(world, monkeypatch):
+    """The mark went only after the opening. Cut off in that, the slot said `auto`, and the person's agent was adopted with it."""
+    from collab.client.terminal_backend import BackendError
+    world.st.fake.panes = [_pane(world)]
+
+    def opens(*a, **kw):
+        raise BackendError("tmux did not answer within 2 s", uncertain=True)
+    monkeypatch.setattr(world.st.fake, "open", opens)
+    monkeypatch.setattr(world.st, "reconcile", lambda: [])
+    world.goal()
+    world.look()
+    entry = world.st.slots.get("builder")
+    assert entry["state"] == "uncertain" and "auto" not in entry
+    from collab.client.exclusive import stamp_for
+    child = world.st.fake.children["second"] = __import__("subprocess").Popen(["sleep", "600"])
+    world.st.fake.everyone.append(child)
+    world.st.fake.panes = [_pane(world, pane="%9", window="@9", pid=child.pid, stamp=stamp_for(child.pid).encode())]
+    [settled] = station_mod.reconcile_uncertain(world.st)
+    assert settled["outcome"] == "acknowledged" and world.runs() and "auto" not in world.st.slots.get("builder")
+
+
 @pytest.mark.parametrize("how", ["its pane is armed", "it follows the stream", "its own way", "its number is another's now"])
 def test_beside_an_agent_that_a_person_started_again_none_is_started(world, monkeypatch, how):
     import os
@@ -963,7 +1015,7 @@ def test_a_guests_goal_that_the_hub_holds_back_asks_nothing_of_anybody_yet(world
 
 def test_where_nothing_is_started_by_itself_no_file_of_anybodys_is_opened_for_it(world, monkeypatch):
     world.says(assign="running")
-    monkeypatch.setattr(A, "slots", lambda session: pytest.fail("looked"))
+    monkeypatch.setattr("collab.client.wake_on._directory", lambda session, who: pytest.fail("looked"))
     assert A.for_a_person(world.hal) == []
 
 
