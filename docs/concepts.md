@@ -671,12 +671,14 @@ change holds at once.
 messages meanwhile. `collab wake show` says how much waits and why. A goal that has waited 15 minutes so is said in NEEDS YOU
 on every dashboard of this machine.
 
-**Always woken for**, whatever the list says: the hub's security alarm, a remote request and its outcome, a private request
-and its questions, the end of work it has (a goal cancelled, given to somebody else or split), an open task offered to it, a
-request of its own that was not run, a conversation worker that fails, and anything collab does not recognise. The standing
+**A list narrows what wakes a slot for new work; it never keeps from it that its work has ended**: a goal cancelled, given
+to somebody else or split always wakes. So do the hub's security alarm, a remote request and its outcome, a private request
+and its questions, an open task offered to it, a request of its own that was not run, a conversation worker that fails, and
+anything collab does not recognise. The standing
 reminder comes too, by its own setting.
 
-It has no say over messages for an agent that holds a monitor (`collab listen --follow`), which shows everything as it comes.
+An agent that holds a monitor (`collab listen --follow`) is shown every message and every question about its work as it
+comes, whatever the list. Goals are typed beside a monitor too, and those the list does hold back.
 
 ### Which route carried the last reminder
 

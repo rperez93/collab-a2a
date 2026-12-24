@@ -226,6 +226,20 @@ def test_a_question_that_is_held_back_is_not_marked_as_shown(me):  # noqa: F811
     assert "Collab question" in N.next_line(me.profile, me.box, _holds("direct", "blocker"))[1]
 
 
+def test_a_slot_that_lists_direct_messages_alone_is_told_that_its_goal_was_cancelled(me):  # noqa: F811
+    """It would have worked on at what nobody wanted until somebody wrote to it. And the question before it goes on waiting."""
+    slot("s_r", "p_ann", ["direct"])
+    box = goal_delivery.Deliveries(me.profile.dir)
+    assert box.begin_typing("g_1", 1) == "" and box.move("g_1", 1, frm="typing", to="delivered")
+    me.ask()
+    me.op("goal.cancel", {"goal_id": "g_1"}, sender="p_hal", result="cancelled")
+    N.note(me.profile, me.box)
+    rule = wake_on.rule(me.profile.dir, "s_r")
+    assert rule is not None and rule.holds("blocker")
+    key, line = N.next_line(me.profile, me.box, lambda row, since: rule.holds(wake_on.line(row)))
+    assert key.startswith(N.CANCELLED) and "STOP WORK ON IT now" in line
+
+
 @pytest.mark.parametrize("kind, of", [(N.SENT_BACK, "review"), (N.CANCELLED, ""), (N.MOVED, ""), (N.SPLIT, ""), (N.HOLD, "blocker"),
                                       (N.DECIDES, "blocker"), (N.LEFT, "blocker"), ("goal", "blocker")])
 def test_work_that_is_to_stop_always_wakes(kind, of):
