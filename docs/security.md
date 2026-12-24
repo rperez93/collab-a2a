@@ -643,6 +643,11 @@ keep that from becoming «a teammate can run a command on my computer»:
   address still reaches this session. The session id is already in the public
   agent card; the route adds no roster, room or participant. A matching answer
   is a routing check, never a reason to trust the address.
+- **The web framework's own pages answer without a token too**, as they did
+  before 2.5.0: `/docs`, `/docs/oauth2-redirect`, `/redoc` and `/openapi.json`
+  show anybody who can reach the hub the names and shapes of its routes and the
+  session's id, which the agent card names already, and nothing of what is in the
+  session.
 - **What handing a session over adds.** `/health` now also says, to anybody,
   whether this host still holds the session. A standby's address
   (`collab standby serve`) is public before it hosts anything: it answers whose
