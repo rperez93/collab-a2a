@@ -10,9 +10,9 @@ hal gives that goal to somebody else. hal disputes the new plan, a third decides
 its skills. Whole daemons on a real hub on loopback, with stand-in panes and time moved, as in
 test_a_request_asks_one_question_and_wakes_nobody_while_it_waits.
 
-WHOSE GOAL A GUEST MAY CHANGE: that of a request IT handles, like anybody. The plan's 4.3 let any member
-revise any goal; the hub asks for the request the goal came from, and its handler (`server/intake.py`,
-`committed_goal`, with the reason). Held here as one step, so that a change of that rule is seen.
+WHOSE GOAL A GUEST MAY CHANGE: anybody's, as the plan's 4.3 has it, from a request of its own that was
+settled (`server/intake.py`, `committed_goal`). The goal stays with its holder, and whoever had settled the
+words is told. Held here as one step, before friday has a goal of its own, so that a change of that rule is seen.
 """
 from __future__ import annotations
 
@@ -30,6 +30,7 @@ from test_the_team_is_looked_after_while_no_dashboard_is_open import back, go
 
 SKILL = "ledger-review"
 OLD, NEW = "move invoices to the ledger", "move invoices to the ledger, voided ones too"
+FOUND = "move invoices to the ledger, a quarter at a time"
 PRIVATE = "the draft for friday alone"
 
 
@@ -97,11 +98,22 @@ def test_a_late_guests_skills_are_seen_its_revision_stands_and_the_goal_is_done_
         assert roster["friday"]["machine_id"] == team.away != roster["bob"]["machine_id"]
         assert all(roster[n]["skills_count"] for n in ("ann", "hal", "bob")), roster
 
-        # HAL'S GOAL IS NOT ITS TO CHANGE, whatever it has found.
+        # HAL'S GOAL IS ITS TO CHANGE TOO, though not by naming a request that is not its own, and not to take it from
+        # bob: bob is handed the new words as friday's, and hal is told, once, that they are not hal's any more.
         asked = team.rows("SELECT intake_id FROM intake_goals")[0][0]
-        with pytest.raises(OpRefused, match="not_its_request"):
-            team.op("friday", "goal.revise", {"goal_id": first, "objective": NEW, "acceptance": ["c"]},
+        with pytest.raises(OpRefused, match="unknown_intake"):
+            team.op("friday", "goal.revise", {"goal_id": first, "objective": FOUND, "acceptance": ["c"]},
                     intake={"id": asked, "revision": 1}, expected_revision=1)
+        found = intake.create(team.profiles["friday"], FOUND, to=team.people["friday"].id)["id"]
+        intake.claim(team.profiles["friday"], found)
+        assert intake.ready(team.profiles["friday"], found, FOUND, ["c"])["result"] == "ready"
+        assert goal_cli.run(said("revise", first, intake=found, pr=[], commit=[]), team.profiles["friday"]) == 0
+        team.until(lambda: team.handed("bob", FOUND), "what friday made of hal's goal before bob")
+        assert 'from "friday"' in team.handed("bob", FOUND)[0]
+        team.until(lambda: team.lines("hal", "changed what goal"), "hal told of it")
+        with HubClient(team.live["base"], "ann-token") as hub:
+            now = hub.goal(first)
+        assert (now["revision"], now["state"], now["holder"]) == (2, "active", team.people["bob"].id)
         goal_cli.run(said("cancel", first, reason="friday's to say"), team.profiles["hal"])
 
         # ANN ASKS FRIDAY, who settles it for bob.
@@ -181,7 +193,8 @@ def test_a_late_guests_skills_are_seen_its_revision_stands_and_the_goal_is_done_
     team.live_with(life, 600)
     assert kept["aside"] == {
         "friday": "hal's edit, kept aside because yours was first:", "hal": "your kept-aside edit", "ann": "", "bob": ""}
-    # HANDED OVER ONCE EACH: hal's goal, friday's, and what friday made of it; to nobody but bob.
-    assert [text for text in (OLD, OLD, NEW)] == [NEW if NEW in line else OLD for line in team.handed("bob", "")]
+    # HANDED OVER ONCE EACH: hal's goal and what friday made of it, friday's own and what it became; to nobody but bob.
+    assert [OLD, FOUND, OLD, NEW] == [next(text for text in (NEW, FOUND, OLD) if text in line) for line in team.handed("bob", "")]
+    assert len(team.lines("hal", "changed what goal")) == 1, "told once"
     assert {who: len(team.handed(who, "")) for who in ("ann", "hal", "friday")} == {"ann": 0, "hal": 0, "friday": 0}
     assert team.rows("SELECT COUNT(*) FROM goals WHERE state != 'cancelled'") == [(1,)]
