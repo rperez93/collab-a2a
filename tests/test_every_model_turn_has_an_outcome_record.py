@@ -74,7 +74,7 @@ NOTHING_IN_IT = R.answer([], SECRET, usage={"input": 900, "output": 7})
     (R.Outcome(R.AUTH, detail="auth"), "failed", "auth", (None, None)),
     (R.Outcome(R.REFUSED, detail="rate_limit"), "failed", "rate_limit", (None, None)),
     (R.Outcome(R.REFUSED, detail=SECRET), "failed", "other", (None, None)),
-    (R.Outcome(R.CUT, detail="cut at 4,000 tokens", usage={"input": 4458, "output": 4000}), "failed", "other", (4458, 4000)),
+    (R.Outcome(R.CUT, detail="cut at 4,000 tokens", usage={"input": 4458, "output": 4000}), "failed", "cut", (4458, 4000)),
 ])
 def test_a_reserved_turn_has_one_record_of_what_it_came_to(world, traced, step, outcome, error, tokens):  # noqa: F811
     runner = world.runner(_answers(step) if isinstance(step, R.Outcome) else fake(*([dict(step)] if step else [])))

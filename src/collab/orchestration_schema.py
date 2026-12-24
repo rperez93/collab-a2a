@@ -920,6 +920,9 @@ TRACE_STAGES = frozenset({"schedule", "transport", "launch", "goal", "thread", "
                           "intake", "review", "turn"})
 #: What a model's turn came to: beside `ok`, `failed` and `uncertain`, which the outcomes of launches have.
 TRACE_TURN_OUTCOMES = frozenset({"action", "no_action"})
+#: And why one failed: `cut` is our own limit of output tokens (`cli_reasoner.OUTPUT_CEILING`). NOT IN `ERROR_CLASSES`, which is
+#: what a launch's status may say on the wire, and a hub from before would refuse the word there.
+TRACE_ERROR_CLASSES = frozenset({*ERROR_CLASSES, "cut"})
 #: Why a scheduling decision went the way it did, as classes — never the reasoning.
 TRACE_REASON_FACTORS = frozenset({"capacity_ok", "stale_quota", "no_capacity", "skill_missing",
                                   "skill", "profile"})

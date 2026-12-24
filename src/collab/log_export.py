@@ -99,14 +99,14 @@ ID_SHAPES = {
 #: adds it there first.
 from .orchestration_schema import (AGENT_KINDS, DISPATCH_STATES, ERROR_CLASSES, KINDS as OP_KINDS,
                                    LAUNCH_STATES, TRACE_EVENTS, TRACE_PROCS,
-                                   TRACE_REASON_FACTORS as REASON_FACTORS, TRACE_STAGES, TRACE_TURN_OUTCOMES,
+                                   TRACE_ERROR_CLASSES, TRACE_REASON_FACTORS as REASON_FACTORS, TRACE_STAGES, TRACE_TURN_OUTCOMES,
                                    WAIT_CLASSES, WAKE_REASONS)
 
 VOCABULARY: dict[str, frozenset[str]] = {
     "event": TRACE_EVENTS,
     "stage": TRACE_STAGES,
     "proc": TRACE_PROCS,
-    "error_class": frozenset(ERROR_CLASSES),
+    "error_class": TRACE_ERROR_CLASSES,
     "wait": frozenset(WAIT_CLASSES),
     "outcome": frozenset({"ok", *LAUNCH_STATES, *DISPATCH_STATES, *TRACE_TURN_OUTCOMES}),
     "kind": frozenset({*AGENT_KINDS, *OP_KINDS}),

@@ -24,13 +24,13 @@ _WORKER = {"output": "action", "no-op": "no_action", "cancelled": "uncertain", "
 
 
 def _ended(op: str, outcome: str, *, seconds: Any = None, error: str = "", used: Any = None, attempt: int | None = None) -> None:
-    from ..orchestration_schema import ERROR_CLASSES
+    from ..orchestration_schema import TRACE_ERROR_CLASSES
     figures = used if isinstance(used, dict) else {}
     tokens = {name: int(figures[key]) for name, key in (("tokens_in", "input"), ("tokens_out", "output"))
               if type(figures.get(key)) in (int, float) and figures[key] >= 0}
     diagnostics.trace("turn.ended", op=op, stage="turn", outcome=outcome, attempt=attempt,
                       dur_ms=None if seconds is None else seconds * 1000,
-                      error_class=(error if error in ERROR_CLASSES else "other") if outcome == "failed" else None, **tokens)
+                      error_class=(error if error in TRACE_ERROR_CLASSES else "other") if outcome == "failed" else None, **tokens)
 
 
 def paid(profile: Any, op_id: str, outcome: Any) -> None:

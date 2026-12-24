@@ -293,6 +293,11 @@ SPECS = (
  # so a longer answer is refused after it was paid for.
  ('orchestration_turn_input_tokens', 8000, _integer(1000, 8000), 'the most input one reasoning turn may be sized for, in tokens: 1000 through 8000; 4,500 are set aside for claude\'s own prompt, so a lower value fits fewer findings, and codex\'s own leaves no room at any value; next turn'),
  ('orchestration_turn_output_tokens', 1000, _integer(100, 1000), 'the most output one reasoning turn is asked to produce, in tokens: 100 through 1000; asked for in words, and Claude Code is held to 4,000 besides; next turn'),
+ # THE MOST THIS MACHINE LETS ITS ACCOUNT SPEND (`client/machine_budget.py`), over all its reasoning turns. In shared mode any
+ # member's human may raise the session's limits; nobody but this machine's owner raises these. 16,000 out and not 12,000: a turn
+ # is counted at the 4,000 it is held to. The ceilings are 1,440 turns' worth, as the policy's are.
+ ('orchestration_hour_input_tokens', 96_000, _integer(0, 11_520_000), 'the most input all reasoning turns of this machine together may use in an hour, in tokens: 0 (none) through 11520000; a session\'s policy can only allow less; a turn counts in full until it reports what it used; next turn'),
+ ('orchestration_hour_output_tokens', 16_000, _integer(0, 5_760_000), 'the most output all reasoning turns of this machine together may use in an hour, in tokens: 0 (none) through 5760000; a turn counts as 4,000 until it reports what it used, so under 4,000 none starts; a session\'s policy can only allow less; next turn'),
  # A FIRST PASS OVER A REQUEST ADDRESSED TO THIS PARTICIPANT (plan R3.13): one
  # bounded turn that either settles a short, clear request into its goal or
  # asks its one question, WITHOUT waking the handler's agent. Its own switch,
