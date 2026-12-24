@@ -41,7 +41,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
-from .orchestration_schema import WAIT_CLASSES
+from .orchestration_schema import TRACE_TURN_OUTCOMES, WAIT_CLASSES
 
 #: Events that close an operation successfully. A launch that started is a
 #: launch done; a goal is done when completed; a wake when its reply is seen.
@@ -164,6 +164,9 @@ def _operations(records: list[dict[str, Any]]) -> dict[str, Any]:
     for r in records:
         if r.get("op") and r["op"] not in dup_ops:
             by_root.setdefault(_root(r["op"], parents), []).append(r)
+    # WHAT NO OPERATION CAME OF IS NONE: a worker's turn, a choice that went to a person, a look at the goals. Each has an
+    # id of its own and nothing that closes it, and was reported as an operation left incomplete.
+    by_root = {root: rows for root, rows in by_root.items() if not all(_aside(r) for r in rows)}
     outcomes, why = {}, {}
     retried = set()
     for root, rows in by_root.items():
@@ -175,6 +178,11 @@ def _operations(records: list[dict[str, Any]]) -> dict[str, Any]:
     return {"total": len(outcomes), **counts, "retried": len(retried & set(outcomes)),
             "outcomes": outcomes, "groups": by_root, "duplicates": duplicates,
             "gaps": [f"{root}: {why[root]}" for root in sorted(outcomes) if outcomes[root] == "incomplete"]}
+
+
+def _aside(record: dict[str, Any]) -> bool:
+    return (record.get("event") in ("turn.ended", "schedule.chosen", "review.pass")
+            or (record.get("event") == "wait" and record.get("stage") == "review"))
 
 
 #: Outcomes that end an operation unsuccessfully. `uncertain` is not one: it
@@ -201,6 +209,8 @@ def _account(rows: list[dict[str, Any]]) -> tuple[str, str]:
             verdict = "failed"
         elif r.get("event") in SUCCESS_EVENTS and outcome in (None, "", "ok"):
             verdict = "success"
+        elif r.get("event") == "turn.ended" and outcome in TRACE_TURN_OUTCOMES:
+            verdict = "success"         # the operation that asked for the turn's budget: the turn was had
         elif outcome == "ok" and str(r.get("event", "")).endswith(".completed"):
             verdict = "success"
     if verdict is None:
@@ -244,8 +254,15 @@ def _turns(records: list[dict[str, Any]]) -> dict[str, Any]:
     turns = [r for r in records if str(r.get("event", "")).startswith("turn.") or r.get("stage") == "turn"]
     if not turns:
         return {"recorded": False}
-    no_action = sum(1 for r in turns if r.get("outcome") in ("no_action", "nothing"))
-    return {"recorded": True, "total": len(turns), "actions": len(turns) - no_action, "no_action": no_action}
+    def of(*names: str) -> int:
+        return sum(1 for r in turns if r.get("outcome") in names)
+    # EACH BY ITS OWN WORD: one that failed was counted among those that did something.
+    told = [r for r in turns if type(r.get("tokens_in")) is int and type(r.get("tokens_out")) is int]
+    no_action, failed = of("no_action", "nothing"), of("failed")
+    actions = of("action", "actions", "ok")
+    return {"recorded": True, "total": len(turns), "actions": actions, "no_action": no_action, "failed": failed,
+            "not_known": len(turns) - actions - no_action - failed,
+            "tokens_in": sum(r["tokens_in"] for r in told), "tokens_out": sum(r["tokens_out"] for r in told), "tokens_unknown": len(turns) - len(told)}
 
 
 def _refs(rows: list[dict[str, Any]]) -> str:
@@ -360,9 +377,10 @@ def build(records: list[dict[str, Any]], coverage: dict[str, Any]) -> Report:
         "Blocked time                      " + (" · ".join(f"{k} {_dur(v)}" for k, v in blocked.items())
                                                 or "no classified waits recorded"),
         (f"Model turns {turns['total']}: actions {turns['actions']}, no-action {turns['no_action']} "
-         "(candidates to investigate, not proof of waste)") if turns["recorded"]
+         f"(candidates to investigate, not proof of waste), failed {turns['failed']}, not known {turns['not_known']}") if turns["recorded"]
         else "Model turns: no turn records on file – unknown (they arrive with the reasoner's records)",
-        "Tokens  unknown: no token figures are recorded in trace records",
+        (f"Tokens  {turns['tokens_in']} in, {turns['tokens_out']} out by the providers' own word · unknown for {turns['tokens_unknown']} of those turns")
+        if turns["recorded"] else "Tokens  unknown: no turn records on file",
         f"Duplicates suppressed {len(ops['duplicates'])}",
         f"Coverage  {coverage.get('records', len(records))} records from {coverage.get('sources', '?')} "
         f"source(s) · {coverage.get('records_missing_in_gaps', 0)} missing in lseq gaps · "

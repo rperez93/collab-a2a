@@ -801,6 +801,8 @@ class Conversation:
         """
         if not logged:
             return
+        from .turn_trace import worker as ended
+        ended(logged["phase"], outcome, seconds=time.monotonic() - logged["began"], usage=logged["usage"], kind=str(fields.get("kind") or ""))
         try:
             line = turn_record(
                 phase=logged["phase"], outcome=outcome, attempt=logged["attempt"],

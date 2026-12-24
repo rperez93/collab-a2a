@@ -155,7 +155,8 @@ def test_turns_with_no_action_are_candidates_not_proof():
     records = fixture() + [rec("a", "daemon", 700 + i, "turn.done", RETRY, stage="turn",
                                outcome="no_action" if i % 2 else "action") for i in range(6)]
     report = _report(records)
-    assert report.data["turns"] == {"recorded": True, "total": 6, "actions": 3, "no_action": 3}
+    assert {k: report.data["turns"][k] for k in ("recorded", "total", "actions", "no_action", "failed", "tokens_unknown")} == {
+        "recorded": True, "total": 6, "actions": 3, "no_action": 3, "failed": 0, "tokens_unknown": 6}
     assert "candidates to investigate, not proof of waste" in report.text
 
 

@@ -30,12 +30,13 @@ Blocking: a thread, the sender's own. No model below here either.
 from __future__ import annotations
 
 import logging
+import time
 from collections import OrderedDict
 from dataclasses import replace
 from typing import Any, Callable, Mapping
 
 from .. import diagnostics
-from . import followup
+from . import followup, turn_trace
 from .followup import ASK, HANDOFF, HUMAN, NOT_TAKEN, NOTHING, OFFER, PUT, SEEN, SETTLE, WHY, Person, Step, issue_of, next_step
 from .followup_taken import Taken
 from .review_loop import Finding
@@ -207,6 +208,9 @@ class FollowUps:
         self._threads = OrderedDict((subject, tuple(adopted(f, issues) for f in some))
                                     for subject, some in self._threads.items())
 
+    #: What the scheduler answered for the step now being taken, and how long it took: for its trace record.
+    _scheduled: tuple[Any, float] | None = None
+
     def _step(self, finding: Finding, row: Mapping[str, Any] | None, policy: Mapping[str, Any],
               asked: "_Once", now: float) -> Step:
         taken = self.taken.of(finding)
@@ -218,7 +222,14 @@ class FollowUps:
         known = dict(me=self.sender.me, people=self._people, policy=policy, taken=taken, now=now)
         step = next_step(finding, row, choice=None, **known)
         if step.why == "choice_needed" and (candidates := asked()) is not None:
-            step = next_step(finding, row, choice=self._choice(finding, candidates, now, policy), **known)
+            began = time.monotonic()
+            choice = self._choice(finding, candidates, now, policy)
+            took = time.monotonic() - began
+            step = next_step(finding, row, choice=choice, **known)
+            self._scheduled = (choice, took) if step.do == HANDOFF else None        # its record is `_give`'s, with the operation
+            if step.do == HUMAN:
+                from ..orchestration_schema import new_op_id
+                turn_trace.chosen(new_op_id(), choice, None, took)
         return step
 
     def _do(self, finding: Finding, step: Step, now: float, able: tuple[str, ...] = ()) -> list[str]:
@@ -354,6 +365,9 @@ class FollowUps:
         op = {"op_id": schema.new_op_id(), "kind": "goal.revise", "session": self.profile.session_id,
               "body": {"goal_id": finding.subject, "chosen": said}, "target": {"participant": step.to},
               "expected_revision": about.revision, "ttl_seconds": CHOICE_TTL}
+        (choice, took), self._scheduled = self._scheduled or (None, 0.0), None
+        if choice is not None:
+            turn_trace.chosen(op["op_id"], choice, row, took)
         try:
             outcome = operations.submit(self.profile, schema.validate(op, enabled_only=True))
         except (schema.Invalid, operations.Backpressure) as exc:
