@@ -163,7 +163,9 @@ def _thread_now(profile: Any) -> tuple[str, dict[str, Any] | None]:
     here it would lose the goal: `from_event` runs once per event, and a wake
     config that is JSON but not an object (`null`) raises AttributeError.
     """
-    from . import thread_binding
+    from . import auto_start, thread_binding
+    if auto_start.away(profile):
+        return "waiting", None              # what is armed is the agent that has gone
     try:
         command = thread_binding._wake_command(profile)
     except Exception:                                         # noqa: BLE001
@@ -377,6 +379,16 @@ class Deliveries:
         """Why this revision is no longer to be worked on here – cancelled, replaced, let go of – or ""."""
         with self._db() as db:
             return self._ended(db, goal_id, revision)
+
+    def unfinished(self) -> list[str]:
+        """The goals this agent still has: given to it and neither let go, cancelled nor reported, in their newest revision."""
+        with self._db() as db:
+            rows = db.execute("SELECT g.goal_id FROM goals g WHERE g.revision=(SELECT MAX(revision) FROM goals WHERE goal_id=g.goal_id)"
+                              " AND g.state NOT IN ('cancelled','refused','unsupported')"
+                              " AND g.goal_id NOT IN (SELECT goal_id FROM let_go UNION SELECT goal_id FROM cancelled)"
+                              " AND NOT EXISTS (SELECT 1 FROM reported r WHERE r.goal_id=g.goal_id AND r.revision>=g.revision)"
+                              " ORDER BY g.seq LIMIT 64").fetchall()
+        return [str(row["goal_id"]) for row in rows]
 
     def done(self, goal_id: str, revision: int) -> bool:
         """Was the work of this revision reported, or verified, and not sent back since?"""
@@ -1278,6 +1290,11 @@ def settle_unbound(profile: Any, *, now: float | None = None) -> list[dict[str, 
             box.adopt(row["goal_id"], row["revision"], bound)
         return []
     now = time.time() if now is None else now
+    from . import auto_start
+    if auto_start.away(profile):
+        # ITS AGENT IS STARTED FOR IT, perhaps after another that runs now: no matter of minutes. Once that was tried
+        # as often as it may be, the goal goes the way of any other that has no agent.
+        waiting = [row for row in waiting if auto_start.given_up(profile, row["goal_id"], row["revision"])]
     limit = BIND_WAIT_SECONDS
     if thread == "never":
         limit = 0

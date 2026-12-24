@@ -1887,6 +1887,7 @@ class Daemon:
                 "failures": self.waker.failures,
                 "broken": self.waker.broken,
                 "note": self._wake_note,
+                **({"started": self._auto_said} if self._auto_said else {}),
             },
             "version": __version__,
             # The hub's, under its own name, because the two are fixed by two
@@ -4470,6 +4471,7 @@ class Daemon:
                     if (refining := await self._the_refining()) is not None and refining.wanted():
                         self._schedule_refresh("refine", self._refine_pass, interval=self.REFINE_EVERY)
                     self._beat_standby()
+                    self._beat_auto_start()
                     self._schedule_refresh("questions", self._question_pass, interval=INTAKE_EVERY)
                     self._schedule_refresh("remote-launch", self._remote_launch_pass,
                                            interval=REMOTE_LAUNCH_EVERY if self._launches_wait else INTAKE_EVERY)
@@ -4654,6 +4656,32 @@ class Daemon:
     #: only how often it is asked.
     STANDBY_EVERY = 60.0
     _standby_fault: str = ""
+
+    #: Is this the listener of an agent that a station started? None until it was asked; class-level for `__new__` tests.
+    _of_a_station: bool | None = None
+    #: What `auto_start` has to say to the person: what was started or ended by itself, or why nothing was.
+    _auto_said: str = ""
+    AUTO_START_EVERY = 15.0
+
+    def _beat_auto_start(self) -> None:
+        """Only for an agent in a home that a station made: no other listener loads anything of this."""
+        if self._of_a_station is None:
+            from ..config import STATION_AGENTS
+            self._of_a_station = Path(str(getattr(self.profile, "home", "") or "")).parent.name.startswith(STATION_AGENTS)
+        if self._of_a_station:
+            self._schedule_refresh("auto-start", self._look_after_the_slot, interval=self.AUTO_START_EVERY)
+
+    async def _look_after_the_slot(self) -> None:
+        from . import auto_start
+        if self._goal_waits is None:
+            from .goal_delivery import Waits
+            self._goal_waits = Waits(self.profile)
+        there = getattr(self, "state", "") == "live"
+        try:
+            self._auto_said = await asyncio.to_thread(functools.partial(
+                auto_start.look, self.profile, holds=functools.partial(self._goal_waits.why, there=there)))
+        except Exception as exc:                              # noqa: BLE001
+            logger.warning("the slot of this agent could not be looked after (%s)", type(exc).__name__)
 
     def _beat_standby(self) -> None:
         """Only where a key was ever offered from here. Asked by a `stat`, before
@@ -4904,7 +4932,8 @@ class Daemon:
         def state() -> tuple:
             from .. import wake
             command = tuple(wake.read_config(DaemonPaths(self.profile.dir).root).command or ())
-            return command, json.dumps(thread_binding.public(thread_binding.load(self.profile)))
+            from . import auto_start
+            return command, json.dumps(thread_binding.public(thread_binding.load(self.profile))), auto_start.away(self.profile)
 
         try:
             now = await asyncio.to_thread(state)
