@@ -340,7 +340,7 @@ def read_turn(proc: subprocess.Popen, turn: Turn, *, usage: Any = "unknown") -> 
     cpu = time.process_time() - cpu_self
     return Outcome(result.status, result.actions, result.reason,
                    usage if result.status == OK else "unknown", round(wall, 4), round(cpu, 4),
-                   seen, progress, result.detail, result.sent, result.answer)
+                   seen, progress, result.detail, result.sent, result.answer, result.aside)
 
 
 # --- the simulator ----------------------------------------------------------------

@@ -9,6 +9,7 @@ Against a real hub, with a scripted reasoner and no model.
 from __future__ import annotations
 
 import json
+import sys
 import time
 from dataclasses import replace
 from types import SimpleNamespace
@@ -235,6 +236,27 @@ def test_what_would_have_silenced_the_warning_does_not(table, aside, shown):
     assert found.did == "handed" and len(table.summaries()) == 1
     (line,) = said
     assert shown in line and len(line) < 500 and all(c.isprintable() for c in line)
+
+
+def test_what_a_real_program_set_aside_comes_through_the_adapter(table, tmp_path, monkeypatch):
+    """The outcome was put together anew on its way out of `CliReasoner.run`, without this field: every other test here has a
+    stand-in for the adapter, and was green."""
+    from collab import worker
+    said = {"text": SUMMARY, "cites": cited(table), "aside": ACCUSED}
+    program = tmp_path / "bin" / "claude"
+    program.parent.mkdir()
+    program.write_text(f"#!{sys.executable}\nimport json, sys\nsys.stdin.read()\nprint(json.dumps({{'type': 'result', 'structured_output': {said!r},"
+                       " 'usage': {'input_tokens': 9, 'cache_read_input_tokens': 0, 'cache_creation_input_tokens': 90, 'output_tokens': 7}}))\n")
+    program.chmod(0o755)
+    monkeypatch.setenv("PATH", str(program.parent))
+    monkeypatch.delenv("COLLAB_NO_WORKER", raising=False)
+    told = []
+    summing = table.summing(say=told.append)
+    table.put(summing)
+    worker.Store(summing.profile.dir).bind_participant("claude-code")
+    table.reasoner = cli_reasoner.CliReasoner(summing.profile.dir)
+    assert summing.tick().did == "handed" and len(told) == 1 and ACCUSED in told[0]
+    assert "marker" not in table.summaries()[0].text
 
 
 @pytest.mark.parametrize("aside", ["", " ", "None.", "none", "N/A", "Nothing.", "nothing found", "-", "\u200b"])

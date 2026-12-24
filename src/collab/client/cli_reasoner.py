@@ -287,7 +287,7 @@ class CliReasoner:
         with self._lock:                                    # one at a time
             found, used, size = self._turn(turn)
         return Outcome(found.status, found.actions, found.reason, used, round(time.monotonic() - began, 4),
-                       round(time.process_time() - cpu, 4), size, 0, found.detail, found.sent, found.answer)
+                       round(time.process_time() - cpu, 4), size, 0, found.detail, found.sent, found.answer, found.aside)
 
     def _turn(self, turn: Turn) -> tuple[Outcome, Any, int]:
         def not_sent(status: str, why: str) -> tuple[Outcome, Any, int]:
