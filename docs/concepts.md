@@ -1084,14 +1084,26 @@ share validation and storage, with operational changes reloaded at the next use.
 
 ## Who may change a goal
 
-A goal that came from a request is changed through that request, by whoever handles
-it: the requester says it anew (`collab intake change`), the handler settles that, and
-`collab goal set --intake ID` commits it as the goal's next revision. No other member
-can, the host included; or any member could rewrite any goal by refining a request of
-their own and naming it. Whoever finds a plan wrong can say so, open a dispute
-(`collab dispute open`) or cancel the goal (`collab goal cancel`). Two commands touch
-no word of it: `goal give` hands it on once its holder has let go, and `goal split`
-cuts it into parts.
+In a shared session, any participant: a guest may change the host's goal. In one with
+a single orchestrator, only the orchestrator. There are two ways:
+
+- **Through the request it came from**, by whoever handles it. The requester says it
+  anew (`collab intake change`), the handler settles that, and
+  `collab goal set --intake ID` commits it as the goal's next revision.
+- **From a request of your own**, for a goal that somebody else set. Make one
+  (`collab intake new`), settle it (`collab intake claim`, `collab intake ready`), and
+  name both: `collab goal revise GOAL_ID --intake ID`.
+
+Either way the words are settled first and stand under the name of whoever changed
+them. The goal stays with its holder, whose agent is handed the new words. Whoever had
+settled the former ones is told, once. Of two changes made at the same moment the second
+is kept aside. Words that the goal had before, put back without new evidence
+(`--pr`, `--commit`), are not taken at once: somebody decides.
+
+Changing a goal does not make it yours to cut into parts: `goal split` is for its holder
+and for whoever handled the request that set it. `goal give` hands it on once its holder
+has let go. Whoever finds a plan wrong and has no better one can say so, open a dispute
+(`collab dispute open`) or cancel the goal (`collab goal cancel`).
 
 ## Work offered at join and after completion
 
