@@ -63,7 +63,7 @@ class Table:
 
     def put(self, summing, room="general", thread=THREAD):
         """As `FollowUps._settle` does it."""
-        seq = max(e.seq for e in self.heard() if e.thread == thread and e.room == room)
+        seq = max(e.seq for e in self.heard() if e.thread == thread and (e.room or "general") == room)
         summing._send(summing._op("dispute.open", thread=thread, seq=seq, question="Whose view stands?",
                                   options=["as ann has it", "as bob has it"], evidence=[]))
         (row,) = self.disputes()
@@ -197,8 +197,9 @@ def test_with_the_reasoner_off_nobody_is_asked_and_nothing_is_written(table):
 def test_with_the_hours_turns_spent_there_is_no_summary_then_or_later(table):
     """The intervention without a model stands; a summary an hour on would open what is decided again."""
     table.world.turns(1)
-    ann = table.summing(who="ann")
-    ann._reserve(table.world.on, "review.finding")          # the hour's one turn is somebody else's
+    other = table.summing()                                 # THE LEDGER IS BY ACCOUNT: another turn of cal's own had the one
+    other.path = other.path.with_name("turns-other.json")
+    other._reserve(table.world.on, "review.finding")
     summing = table.summing(words(cites=cited(table)))
     table.put(summing)
     assert summing.tick().did in ("spent", "refused") and table.reasoner.turns == []
@@ -252,7 +253,8 @@ def test_nothing_is_loaded_or_asked_where_no_debate_stands_or_the_worker_was_swi
     assert turns.due() is False
     ladder.stands = True
     store = worker.Store(tmp_path)
-    store.configure({"agent": "command", "command": ["true"], "scope": "a test"})
+    store.bind_participant("claude-code")
+    store.configure({"agent": "claude", "scope": "a test"})
     store.off()
     assert turns.due() is True and turns.round() is None and turns._summing is None and turns._runner is None
     store.path.unlink()
