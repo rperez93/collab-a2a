@@ -547,8 +547,9 @@ def test_a_report_is_not_taken_back_unseen_by_a_change_that_names_no_request(cli
     assert (kept["result"], kept["was"]) == ("conflict", "reported") and _row(team, goal)["state"] == "reported"
     done = _ok(_bare(client, team, "eve", goal, 1, target, over_report=True))
     assert (done["result"], done["was"]) == ("committed", "reported")
-    # WHOEVER HAD REPORTED IT is named to be told, but for a holder who is handed it again, with the reason.
-    assert done.get("taken_from") == (None if how == "another thread" else team[reporter]["id"])
+    # WHOEVER HAD REPORTED IT AND WHOEVER SET IT are named to be told, but for a holder who is handed it again, with the reason.
+    assert done["taken_from"] == {"the session's own": [team["hal"]["id"]], "released": [team["dave"]["id"], team["hal"]["id"]],
+                                  "another thread": [team["hal"]["id"]]}[how]
     assert _read(client, team, goal)["superseded"]["evidence"][0]["id"] == "e7"
 
 
@@ -631,3 +632,38 @@ def test_the_agents_own_goal_says_that_a_report_shown_before_no_longer_counts():
     assert "no longer counts" not in native_goal.text(row, "you")
     back = {**row, "brief": json.dumps({"objective": "o", "acceptance": [], "taken_back": "p_eve"})}
     assert "was of an earlier revision" in native_goal.text(back, "you")
+
+
+def _launched(team, agent, by, on=None):
+    """As the hub has an agent that the host's own machine started: who asked for it, and who carried it out."""
+    from collab.server import launch_invites as L
+    with team["store"]._lock:
+        db = team["store"]._db
+        db.execute("INSERT INTO launched_by_host VALUES (?,?,?,?,?)", (team[agent]["id"], "op_" + agent, team[by]["id"], team[on or by]["id"], 1.0))
+        db.commit()
+        assert L.host_marks(db)[team[agent]["id"]]["by"] == team[by]["id"]
+
+
+@pytest.mark.parametrize("asked_by, times", [("ann", 1), ("dave", 2)])
+def test_a_fresh_agent_of_the_same_machine_begins_with_nothing_and_the_holders_own_does_not(client, team, asked_by, times):
+    """ONE PERSON, A TEAM ON ONE MACHINE, the commonest session: ann gave dave's goal to her fresh agent, who began with
+    dave's rejections and was asked for dave's promise. An agent that dave has launched for itself is dave's side."""
+    _launched(team, "dave", "ann")
+    _launched(team, "eve", asked_by, "ann")
+    goal, _ = _goal(client, team)
+    _ok(_send(client, team["dave"], _op("checkpoint.promise", {"goal_id": goal, "revision": 1, "evidence_kind": "commit", "due_in_seconds": 3600})))
+    _report(client, team, "dave", goal, 1)
+    _ok(_verify(client, team, "hal", goal, 1, "rejected"))
+    _given_on(client, team, "dave", "eve", "ann", goal, 1)
+    assert [p["evidence_kind"] for p in _read(client, team, goal)["promises"]] == (["commit"] if times == 2 else [])
+    _report(client, team, "eve", goal, 2, 2)
+    assert _ok(_verify(client, team, "hal", goal, 2, "rejected"))["sent_back"]["times"] == times
+
+
+def test_a_change_of_the_checks_by_whoever_launched_the_holder_is_not_its_holders(client, team):
+    _launched(team, "dave", "ann")
+    goal, _ = _goal(client, team)
+    done = _ok(_revise(client, team, "ann", goal, B, _own(client, team, "ann", B)))
+    assert done["checks_changed"] is True and "by_holder" not in done
+    _report(client, team, "dave", goal, 2)
+    assert _ok(_verify(client, team, "eve", goal, 2))["checks_by"]["side"] == []
