@@ -274,7 +274,8 @@ class Station:
             policy = request.get("session_policy")
             return may_start(self, str(request.get("participant") or ""), str(request.get("goal") or ""), policy if isinstance(policy, dict) else None)
         if op == "end_started":
-            return end_started(self, str(request.get("participant") or ""), str(request.get("stamp") or ""), str(request.get("why") or ""))
+            return end_started(self, str(request.get("participant") or ""), str(request.get("stamp") or ""), str(request.get("why") or ""),
+                               joined=str(request.get("joined") or ""))
         if op == "adopt":
             return self.adopt(request)
         raise StationRefused(f"unknown request {str(op)[:40]!r}", "unknown_op")
@@ -851,7 +852,10 @@ def execute(station: Station, operation: Any, issuer_id: str, *,
                     keep["called"] = previous["called"]     # chosen once, and "" is a choice too
                 station.slots.put(name, {**keep, "agent": plan["slot"]["agent"], "state": "reserved",
                                          "op_id": op_id, "started_by": "station",
-                                         **{k: plan[k] for k in ("auto", "let_in") if plan.get(k)}})
+                                         **{k: plan[k] for k in ("auto", "let_in") if plan.get(k)},
+                                         # OF THE START BEFORE: automatic, and nobody knows what became of it (`_there_before`).
+                                         **({"cut_off": True} if plan.get("auto") and (previous.get("cut_off") or isinstance(previous.get("auto"), dict))
+                                            and previous.get("state") in ("reserved", "started", "uncertain") else {})})
                 with station._state_lock:
                     station._inflight[name] = op_id
             except _Outcome as outcome:
@@ -1205,6 +1209,20 @@ def _arm_wake(station: Station, profile: Any, identity: Any) -> int | None:
     return waited
 
 
+def _there_before(station: Station, backend: Any, slot: str) -> bool:
+    """Before an automatic start: IS WHAT WE SHALL FIND THERE OURS? No for a pane that stands there already, unless the start
+    before this one was automatic too and was cut off.
+
+    LOOKED AT BEFORE, since afterwards nobody can tell: a tmux that took two seconds had the window opened and was asked
+    again, and the second answer was «it was there». The agent was a person's from then on, never ended and not counted."""
+    from .terminal_backend import BackendError
+    try:
+        there = any(pane.slot == slot and not pane.dead and pane.state == "running" for pane in backend.marked())
+    except BackendError as exc:
+        raise _Outcome("failed", "timeout", f"the terminal did not say what stands in the slot: {exc}"[:200]) from exc
+    return not there or (station.slots.get(slot) or {}).get("cut_off") is True
+
+
 def _open(station: Station, backend: Any, slot: str, argv: list[str], env: dict[str, str],
           cwd: str) -> tuple[Any, bool]:
     """(the window, was it made now) – False for one that was there already, whoever had it opened.
@@ -1362,8 +1380,9 @@ def _start_slot(station: Station, plan: dict[str, Any], *, progress: dict[str, A
     # enrolment by the one process that knows which CLI it is about to start.
     Store(profile.dir).bind_participant(slot["agent"])
     station.slots.put(name, {**(station.slots.get(name) or {}), "stage": "opening"})
+    ours = _there_before(station, backend, name) if plan.get("auto") else True
     identity, made = _open(station, backend, name, own_agents.hooked(slot["agent"], plan["argv"], home), env, plan["cwd"])
-    if not made:
+    if not made and not ours:
         # IT WAS THERE: a person's, whose station died before it had written the window down. Not started by itself, and so
         # not ended by itself.
         _is_somebodys(station, name)
@@ -1460,6 +1479,9 @@ def _automatic(station: Station, entry: dict[str, Any], goal: str) -> tuple[str,
     if why := auto_start.why_not(slot):
         return "word", why
     profile = SessionProfile.load_from(Path(str(entry.get("home") or "/nonexistent")) / "sessions" / station.session_id)
+    # AMONG OURSELVES ONLY, whoever asks: read here again, from the roster that its listener keeps.
+    if profile is not None and (shut := auto_start.closed(profile, slot))[0]:
+        return shut
     waits = auto_start.the_goal(profile, goal) if profile is not None else None
     if waits is None:
         return "no_goal", "no goal waits there for its agent"
@@ -1534,6 +1556,14 @@ def _by_key(op: dict[str, Any]) -> bool:
     return op["kind"] == "wake.request" and op["body"].get("reason") == "human" and bool(op["body"].get("goal_id"))
 
 
+def _no_key(station: Station, entry: dict[str, Any]) -> str:
+    """Why the key gives nothing here now; "" where it does. It is part of what acts among ourselves only (`auto_start.closed`)."""
+    from ..config import SessionProfile
+    from . import auto_start
+    profile = SessionProfile.load_from(Path(str(entry.get("home") or "/nonexistent")) / "sessions" / station.session_id)
+    return auto_start.closed(profile, str(entry["slot"]))[1] if profile is not None else "the slot's participant state is gone"
+
+
 def _waiting_now(entry: dict[str, Any], session_id: str, goal: str) -> list[str]:
     """[«goal:revision»] of the goal as it waits there now: what a guest makes of it later was given by nobody's key."""
     from ..config import SessionProfile
@@ -1575,7 +1605,7 @@ def _is_somebodys(station: Station, slot: str) -> None:
         station.slots.put(slot, {k: v for k, v in entry.items() if k != "auto"})
 
 
-def end_started(station: Station, participant: str, stamp: str, why: str) -> dict[str, Any]:
+def end_started(station: Station, participant: str, stamp: str, why: str, *, joined: str = "") -> dict[str, Any]:
     """End the agent of one slot, IF THIS STATION STARTED IT BY ITSELF and it is still that one (`stamp`).
 
     What a person started, attached or started again is not touched, whoever asks. The slot, its member and its listener
@@ -1601,7 +1631,9 @@ def end_started(station: Station, participant: str, stamp: str, why: str) -> dic
                 raise StationRefused(f"it still runs ({str(closed.reason)[:120]})", "still_running")
         detail = f"slot {slot} was started {'at your key' if entry['auto'].get('key') else 'by itself'} for goal {entry['auto'].get('goal') or '?'} and ended: {why[:80] or 'it was over'}"
         station.slots.put(slot, {**{k: v for k, v in entry.items() if k not in ("auto", "class")}, "state": "exited",
-                                 "detail": detail, "ended": round(time.time(), 3)})
+                                 "detail": detail, "ended": round(time.time(), 3),
+                                 # WHO JOINED, for NEEDS YOU: the person goes on with it, and nothing else says how.
+                                 **({"joined": joined[:64], "was_for": str(entry["auto"].get("goal") or "")} if joined else {})})
     return {"state": "exited", "slot": slot, "detail": detail}
 
 
@@ -1620,6 +1652,8 @@ def _wake_plan(station: Station, op: dict[str, Any], progress: dict[str, Any], i
         # AN AGENT HERE THAT NOBODY OF OURS HAD LAUNCHED asks for another: no person of this machine did. One of ours, or
         # `s` in the dashboard, starts it; and one that was started by itself is not that agent's to keep.
         raise _Outcome("needs_local_action", "denied", f"whoever asks for {entry['slot']} was not started here by this machine's own side")
+    if _by_key(op) and (why := _no_key(station, entry)):
+        raise _Outcome("needs_local_action", "denied", f"nothing is given by the key now: {why}"[:200])
     if station.slots.alive(entry):
         # The brief travels as a direct message that this participant's OWN
         # listener turns into a wake. A running CLI with a stopped listener

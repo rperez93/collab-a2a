@@ -212,6 +212,11 @@ def held(ctx: Context) -> list[str]:
             out.append((f"s {does}: " if not keyed else f"{name}: ")
                        + f"goal {goal} from {who} waits for you, with no record here that your own side gave it · collab goal show {goal}")
             keyed = True
+        elif isinstance(row, dict) and isinstance(row.get("ended_for"), str):
+            name, who, goal = (" ".join(scrub(str(row.get(k) or "")).split())[:40] for k in ("name", "ended_for", "goal"))
+            slot = " ".join(scrub(str(row.get("slot") or "")).split())[:40]
+            from ...names import quoted
+            out.append(f"{name} ended: {quoted(who)} joined · collab bring --slot {slot} goes on with goal {goal}, as yours")
         elif isinstance(row, dict) and type(row.get("messages")) is int:
             name = " ".join(scrub(str(row.get("name") or "")).split())[:40]
             out.append(f"{name}: {_plural(row['messages'], 'message')} of others wait for its next wake, since nobody was there when it was started")

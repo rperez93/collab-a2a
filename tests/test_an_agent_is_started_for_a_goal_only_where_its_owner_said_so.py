@@ -41,6 +41,9 @@ class World:
         self.policy, self.refusal = {"legacy": True}, ""
         monkeypatch.setattr("collab.client.station_forward.session_policy", lambda profile: self.policy)
         monkeypatch.setattr(station_mod, "_arm_wake", self.arms)
+        # NOBODY BUT OUR OWN SIDE in the session, which is asked before all else. WHAT FOLLOWS HERE OF GUESTS is the layer behind
+        # that: `test_nothing_starts_by_itself_with_a_stranger_in_the_session.py` has the gate.
+        monkeypatch.setattr("collab.client.own_side.company", lambda *a, **kw: ("ours", ""))
         self.line = ""
         monkeypatch.setattr(wake, "_tmux", self.draws)
         monkeypatch.setattr(station_ipc.StationClient, "connect", classmethod(lambda cls, session: self))
@@ -513,13 +516,48 @@ def test_whatever_is_asked_of_it_it_stays_one_that_was_started_by_itself(at_work
     assert not world.runs()
 
 
-def test_a_window_that_was_there_already_is_somebodys(world, monkeypatch):
-    """A station that died before it had written a person's window down: the start finds it, and did not make it."""
+def _pane(world, **more):
+    from collab.client.terminal_backend import MarkedPane
+    return MarkedPane(**{**{f: None for f in MarkedPane.__dataclass_fields__}, "session": SESSION, "slot": "builder", "dead": False, "state": "running",
+                         "stamp": "", **more})
+
+
+@pytest.mark.parametrize("before", ["a person's", "its own, cut off"])
+def test_a_window_that_was_there_already_is_whose_it_was(world, monkeypatch, before):
+    """A station that died before it had written a window down: the next start finds it. A person's stays a person's; and one
+    of an automatic start that was cut off became a person's too: never ended, not counted."""
+    from dataclasses import replace
     real = world.st.fake.open
-    monkeypatch.setattr(world.st.fake, "open", lambda *a, **kw: __import__("dataclasses").replace(real(*a, **kw), created=False))
+    world.st.fake.panes = [_pane(world)]
+    monkeypatch.setattr(world.st.fake, "open", lambda *a, **kw: replace(real(*a, **kw), created=False))
+    monkeypatch.setattr(world.st, "reconcile", lambda: [])
+    entry = world.st.slots.get("builder")
+    if before != "a person's":
+        world.st.slots.put("builder", {**{k: v for k, v in entry.items() if k != "stamp"}, "state": "uncertain", "auto": {"goal": "g_1"}})
     world.goal()
     world.look()
-    assert world.runs() and "auto" not in world.st.slots.get("builder")
+    assert world.runs() and ("auto" in world.st.slots.get("builder")) is (before != "a person's")
+
+
+@pytest.mark.parametrize("whose", ["made by the first try", "a person's"])
+def test_a_terminal_that_was_slow_and_asked_twice_does_not_make_it_a_persons(world, monkeypatch, whose):
+    """tmux took over two seconds, was asked again, and answered «it was there»."""
+    from dataclasses import replace
+
+    from collab.client.terminal_backend import BackendError
+    real, tried = world.st.fake.open, []
+    if whose == "a person's":
+        world.st.fake.panes = [_pane(world)]
+
+    def opens(*a, **kw):
+        tried.append(1)
+        if len(tried) == 1:
+            raise BackendError("tmux did not answer within 2 s", uncertain=True)
+        return replace(real(*a, **kw), created=False)
+    monkeypatch.setattr(world.st.fake, "open", opens)
+    world.goal()
+    world.look()
+    assert len(tried) == 2 and world.runs() and ("auto" in world.st.slots.get("builder")) is (whose != "a person's")
 
 
 @pytest.mark.parametrize("how", ["its pane is armed", "it follows the stream", "its own way", "its number is another's now"])

@@ -142,6 +142,16 @@ def test_a_flood_of_a_guests_that_was_cut_wakes_it_no_more_than_one_did_and_is_l
     assert not by_itself.due()[0] and len(by_itself.looked) == 1
 
 
+@pytest.mark.parametrize("which", ["the first", "after two cuts", "one from before a sender was kept"])
+def test_a_message_of_ours_that_a_busy_room_pushed_out_of_the_queue_still_wakes_it(by_itself, which):
+    """The queue keeps forty lines. Our own brief was dropped, all that was left was the marker, and that was «of others»."""
+    ann = by_itself
+    ann.say("the brief", to_id="p_ann", **({} if "before" in which else {"sender_id": "p_hal"}))
+    for n in range(wake.MAX_BATCH * (2 if "two" in which else 1) + 3):
+        ann.say(f"{n}", sender_id="p_gus")
+    assert "the brief" not in ann.wake.pending.read_text() and ann.due()[0]
+
+
 def test_where_it_cannot_be_told_who_is_ours_nothing_is_held_back(by_itself, monkeypatch):
     from collab.client import own_side
 
@@ -158,6 +168,7 @@ def test_the_person_sees_how_many_wait(by_itself, monkeypatch):
     monkeypatch.setattr(auto_start, "why_not", lambda slot: "")
     runtime_settings.set_value("orchestration_assign", "start")
     monkeypatch.setattr(wake_on, "_directory", lambda session, who: by_itself.profile.dir)
+    monkeypatch.setattr("collab.client.own_side.company", lambda *a, **kw: ("ours", ""))
     assert auto_start.for_a_person(by_itself.profile) == []
     by_itself.say(sender_id="p_gus")
     [row] = auto_start.for_a_person(by_itself.profile)
