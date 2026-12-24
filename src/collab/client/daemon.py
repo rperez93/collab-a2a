@@ -1844,7 +1844,7 @@ class Daemon:
             "connected_since": self.connected_since,
             "failures": self.failures,
             "hint": self._hint(),
-            # Since when there has been no connection to the session from here (`client/away.py`); None while there is.
+            # Since when there has been no connection to the host here (`client/away.py`); None while there is.
             "away": self._away(),
             # Evidence for `collab wake status`: whether a wake is armed, what
             # it last did, and what it is waiting for. A feature that fires
@@ -2113,6 +2113,8 @@ class Daemon:
     #: worked out each time: where the wall clock is stepped, the same absence would begin at another minute each beat.
     _ever_live: bool = False
     _away_noted: tuple[float, float] | None = None
+    #: What answered at the last try, if anything did (`away.answered`).
+    _away_how: str = ""
 
     def _away(self) -> dict[str, Any] | None:
         if self.state != "reconnecting" or self.profile.is_host or self._away_since is None:
@@ -2121,7 +2123,8 @@ class Daemon:
         if self._away_noted is None or self._away_noted[0] != self._away_since:
             self._away_noted = self._away_since, time.time() - gone
         from .away import noted
-        return noted(self.profile.dir, gone=gone, since=self._away_noted[1], ever=self._ever_live, seq=self.inbox.last_seq())
+        return noted(self.profile.dir, gone=gone, since=self._away_noted[1], ever=self._ever_live, seq=self.inbox.last_seq(),
+                     how=self._away_how)
 
     def _hint(self) -> str:
         """Something actionable once retrying has clearly stopped helping."""
@@ -5347,6 +5350,8 @@ class Daemon:
             except Exception as exc:  # any drop is a reconnect, not a crash
                 self._http = None
                 self.state = "reconnecting"
+                from .away import answered
+                self._away_how = answered(exc)
                 # THE PAUSE OF AN EARLIER ABSENCE IS OVER once the feed was live for longer than any pause: only a
                 # stream that ended without an error reset it, so one drop, hours later, waited half a minute.
                 if self.connected_since is not None and time.time() - self.connected_since >= BACKOFF_CAP:

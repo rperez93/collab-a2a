@@ -341,3 +341,162 @@ def test_f15_only_the_target_is_exempt_and_the_release_rule_still_holds(client, 
                                              expected_revision=1,
                                              target={"participant": team["eve"]["id"]}))
     assert _code(changed, 403) == "no_ready_intake"
+
+
+# --- three consequences, decided for the owner on 2026-12-24 (the plan's 4.3): the queue, the checks, a report
+
+
+def _to(client, team, by, to, brief):
+    return _ok(_send(client, team[by], _op("goal.set", brief, intake=_own(client, team, by, brief),
+                                           target={"participant": team[to]["id"]})))["goal_id"]
+
+
+def _held(client, team, goal):
+    return [w["why"] for w in _read(client, team, goal)["waits_for"]]
+
+
+def _n(n):
+    return {"objective": f"do {n}", "acceptance": [f"{n} passes"]}
+
+
+@pytest.fixture()
+def busy(client, team):
+    """dave has as many goals of a stranger's as the policy lets one agent have."""
+    for n in range(3):
+        _to(client, team, "hal", "dave", _n(n))
+    return team
+
+
+def test_a_strangers_word_sends_no_goal_of_the_holders_own_behind_strangers(client, busy):
+    own = _to(client, busy, "dave", "dave", _n("mine"))
+    assert _held(client, busy, own) == [], "past the number, by one"
+    _ok(_revise(client, busy, "eve", own, _n("mine, reworded"), _own(client, busy, "eve", _n("mine, reworded"))))
+    assert _held(client, busy, own) == []
+
+
+def test_a_word_of_the_holders_puts_no_strangers_goal_ahead(client, busy):
+    theirs = _to(client, busy, "hal", "dave", _n("theirs"))
+    assert set(_held(client, busy, theirs)) == {"holder_busy"}
+    _ok(_revise(client, busy, "dave", theirs, _n("theirs, reworded"), _own(client, busy, "dave", _n("theirs, reworded"))))
+    assert set(_held(client, busy, theirs)) == {"holder_busy"}
+
+
+def test_the_order_follows_whoever_gave_the_goal_and_not_whoever_changed_it_before(client, busy):
+    """REVISE, RELEASE, GIVE. Giving is a revision of its own, and it is that one the assignment names."""
+    goal = _to(client, busy, "hal", "dave", _n("x"))
+    _ok(_revise(client, busy, "eve", goal, _n("y"), _own(client, busy, "eve", _n("y"))))
+    _given_on(client, busy, "dave", "dave", "dave", goal, 2)
+    assert _held(client, busy, goal) == [], "given by dave to dave: his own side's"
+    _given_on(client, busy, "dave", "dave", "hal", goal, 3)
+    assert set(_held(client, busy, goal)) == {"holder_busy"}
+    _ok(_revise(client, busy, "dave", goal, _n("z"), _own(client, busy, "dave", _n("z")), 4))
+    assert set(_held(client, busy, goal)) == {"holder_busy"}
+
+
+def test_a_word_in_the_whole_moves_none_of_its_parts(client, busy):
+    whole = _to(client, busy, "hal", "ann", _n("whole"))
+    parts = [{"part": "a", "objective": "a", "acceptance": ["c"], "to": busy["dave"]["id"]}, {"part": "b", "objective": "b", "acceptance": ["c"]}]
+    part = _ok(_send(client, busy["hal"], _op("goal.split", {"goal_id": whole, "parts": parts}, expected_revision=1)))["parts"][0]["goal_id"]
+    from collab.server import goals
+    with busy["store"]._lock:
+        before = goals._turns(busy["store"]._db, busy["dave"]["id"])[1][part]
+        # AS IF THE WHOLE WERE THE HOLDER'S OWN by a word: read below the rule that keeps such a part back at once.
+        busy["store"]._db.execute("UPDATE goals SET author_id=? WHERE goal_id=?", (busy["dave"]["id"], whole))
+        assert goals._turns(busy["store"]._db, busy["dave"]["id"])[1][part] == before
+        busy["store"]._db.rollback()
+
+
+def test_whoever_set_a_goal_hears_that_what_it_waits_for_is_gone_though_another_changed_it(client, team):
+    first, _ = _goal(client, team)
+    waits = {**B, "depends_on": [first]}
+    goal = _to(client, team, "hal", "dave", waits)
+    again = {**C, "depends_on": [first]}
+    _ok(_revise(client, team, "eve", goal, again, _own(client, team, "eve", again)))
+    left = _ok(_send(client, team["ann"], _op("goal.cancel", {"goal_id": first}, expected_revision=1)))["left_waiting"]
+    assert {(w["goal"], w["setter"]) for w in left} == {(goal, team["eve"]["id"]), (goal, team["hal"]["id"])} and len(left) == 2
+
+
+def _report(client, team, who, goal, revision, n=1):
+    return _ok(_send(client, team[who], _op("goal.complete", {"goal_id": goal, "revision": revision,
+                                                              "evidence": [{"id": f"e{n}", "kind": "test"}]})))
+
+
+def _verify(client, team, who, goal, revision, result="verified"):
+    return _send(client, team[who], _op("goal.verify", {"goal_id": goal, "revision": revision, "result": result}))
+
+
+def test_whoever_verifies_is_told_by_whose_checks_and_nobody_is_refused(client, team):
+    """dave holds the goal and rewrites what he is held to; eve verifies it."""
+    goal, _ = _goal(client, team)
+    done = _ok(_revise(client, team, "dave", goal, B, _own(client, team, "dave", B)))
+    assert (done["checks_changed"], done["by_holder"]) == (True, True), "for whoever had settled them"
+    _report(client, team, "dave", goal, 2)
+    seen = {"by": team["dave"]["id"], "revision": 2, "side": ["holder", "reporter"]}
+    assert _read(client, team, goal, "eve")["checks_by"] == seen
+    assert _ok(_verify(client, team, "eve", goal, 2))["checks_by"] == seen
+    from collab.server import memory
+    row = memory.timeline(team["store"], team["ann"]["id"], after=0, limit=200)["rows"][-1]
+    assert (row["kind"], row["detail"]["checks_by"]) == ("goal.verify", seen), "and in the record of it"
+
+
+def test_words_changed_and_checks_kept_are_the_checks_of_whoever_wrote_those(client, team):
+    goal, _ = _goal(client, team)
+    same = {**A, "objective": "fix q3 soon"}
+    done = _ok(_revise(client, team, "eve", goal, same, _own(client, team, "eve", same)))
+    assert "checks_changed" not in done and "checks_by" not in _read(client, team, goal)
+    _ok(_revise(client, team, "eve", goal, B, _own(client, team, "eve", B), 2))
+    _report(client, team, "dave", goal, 3)
+    assert _ok(_verify(client, team, "eve", goal, 3))["checks_by"]["side"] == ["verifier"], "her own, and said"
+
+
+def test_a_question_to_a_verifier_carries_whose_checks_they_are(client, team):
+    from collab.server.review import _whose_checks
+    goal, _ = _goal(client, team)
+    _ok(_revise(client, team, "dave", goal, B, _own(client, team, "dave", B)))
+    _report(client, team, "dave", goal, 2)
+    with team["store"]._lock:
+        said = _whose_checks(team["store"]._db, "goal", goal, {"target": {"participant": team["eve"]["id"]}})
+    assert said["checks_by"]["side"] == ["holder", "reporter"]
+
+
+def test_a_report_that_landed_while_the_change_was_settled_is_not_taken_back_unseen(client, team):
+    """A report makes no revision: the number eve had read was still the goal's."""
+    goal, _ = _goal(client, team)
+    own = _own(client, team, "eve", B)
+    _report(client, team, "dave", goal, 1)
+    kept = _ok(_revise(client, team, "eve", goal, B, own))
+    assert (kept["result"], kept["was"]) == ("conflict", "reported") and _row(team, goal)["state"] == "reported"
+    done = _ok(_send(client, team["eve"], _op("goal.revise", {"goal_id": goal, **B, "over_report": True}, intake=own, expected_revision=1)))
+    assert (done["result"], done["was"]) == ("committed", "reported")
+
+
+def test_a_report_that_was_taken_back_is_kept_and_whoever_verifies_is_told_whose_change_did_it(client, team):
+    goal, _ = _goal(client, team)
+    _report(client, team, "dave", goal, 1, 7)
+    _ok(_send(client, team["eve"], _op("goal.revise", {"goal_id": goal, **B, "over_report": True}, intake=_own(client, team, "eve", B),
+                                       expected_revision=1)))
+    seen = _read(client, team, goal)
+    assert seen["report"] is None and seen["superseded"]["evidence"][0]["id"] == "e7"
+    assert {k: seen["superseded"][k] for k in ("by", "revision", "changed_by", "changed_to")} == {
+        "by": team["dave"]["id"], "revision": 1, "changed_by": team["eve"]["id"], "changed_to": 2}
+    refused = _verify(client, team, "ann", goal, 2)
+    assert _code(refused, 409) == "report_taken_back" and '"eve" changed the goal since' in refused.json()["detail"]["detail"]
+    # REPORTED ANEW, and sent back: there is nothing taken back any more.
+    _report(client, team, "dave", goal, 2)
+    _ok(_verify(client, team, "ann", goal, 2, "rejected"))
+    assert _read(client, team, goal)["superseded"] is None and _code(_verify(client, team, "ann", goal, 2), 409) == "nothing_reported"
+
+
+@pytest.mark.parametrize("who, stays", [("dave", True), ("eve", False)])
+def test_a_holder_does_not_clear_what_stands_against_it_by_a_word(client, team, who, stays):
+    """Sent back once, and a promise overdue. Changed by its holder both stand; by anybody else they begin again."""
+    goal, _ = _goal(client, team)
+    _ok(_send(client, team["dave"], _op("checkpoint.promise", {"goal_id": goal, "revision": 1, "evidence_kind": "commit",
+                                                               "due_in_seconds": 3600})))
+    _report(client, team, "dave", goal, 1)
+    _ok(_verify(client, team, "ann", goal, 1, "rejected"))
+    _ok(_revise(client, team, who, goal, B, _own(client, team, who, B)))
+    seen = _read(client, team, goal)
+    assert ((seen["sent_back"] or {}).get("times"), [p["evidence_kind"] for p in seen["promises"]]) == ((1, ["commit"]) if stays else (None, []))
+    _report(client, team, "dave", goal, 2, 2)
+    assert _ok(_verify(client, team, "ann", goal, 2, "rejected"))["sent_back"]["times"] == (2 if stays else 1)

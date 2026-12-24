@@ -1,14 +1,16 @@
-"""NO CONNECTION FROM HERE: what a member's own listener says when it has had none to the session for a while (H6.5, 4.11).
+"""NO CONNECTION TO THE HOST HERE: what a member's own listener says when it has had none for a while (H6.5, 4.11).
 
-IT SAYS WHAT IT KNOWS, and that is little. Its feed is not open. Whether the host is there it does not know: every
-fault ends in the same state here, a tunnel that is down and a network of its own, but also a hub that refuses, or
-another session's at that address. So no line says that the host cannot be reached, or is lost, or is to blame. Nor
-«this machine»: another member's listener on it may be connected, on the host's own computer as well. The session is
-not decided anew from here either: nobody takes it over because a clock ran out (`server/quorum.py` has what would
+THIS IS THE PLAN'S «EXPLICIT PAUSED MODE» (H6.5) under the name it has on a screen. «Paused» is what a person does to
+the work, by policy, and nothing else.
+
+IT SAYS WHAT IT KNOWS, and that is little: its feed is not open. Not that the host is lost: a tunnel may be down, or a
+network of its own. WHERE SOMETHING ANSWERS there that is of no use – another session's hub, a refusal, what cannot be
+read – that is another fact with another remedy, and is said instead (`answered`). The session is not decided anew from
+here either: nobody takes it over because a clock ran out (`server/quorum.py` has what would
 have to be true first, and is switched on by nothing).
 
 THE WORDS ARE ALL IN THIS FILE, for the dashboard, `collab status` and what a standby's address answers
-(`standby_main.Door`). Not «paused»: a session is paused by its policy, on purpose, and that is another thing.
+(`standby_main.Door`).
 
 IT CHANGES NOTHING FOR A SESSION THAT ANSWERS. A standby that went away is no reason to say any of this.
 """
@@ -23,12 +25,33 @@ from typing import Any
 AFTER = 60.0
 
 
-def noted(directory: Path | str, *, gone: float, since: float, ever: bool, seq: int) -> dict[str, Any] | None:
+def answered(fault: BaseException | None) -> str:
+    """Did something ANSWER where the host should be, by the fault that ended a try: "another_session", "refused",
+    "unreadable", or "" where nothing did, or where it is not known. A NARROW READING, on purpose: a fault that is none of
+    these known ones is no answer, and the ordinary sentence stands. The check of several addresses at once says only that
+    none was the session's hub (`NoRoute`), and is therefore «no connection» too."""
+    from .hub_client import WRONG_SESSION
+    for _ in range(6):
+        if fault is None:
+            return ""
+        name, said = type(fault).__name__, str(fault)
+        if name in ("WrongHub", "WrongSession", "StaleHost") or said == WRONG_SESSION:
+            return "another_session"
+        code = getattr(getattr(fault, "response", None), "status_code", 0)
+        if code in (401, 403, 426) or said.startswith("hub rejected our token"):
+            return "refused"
+        if type(fault) is RuntimeError and said.startswith("host "):
+            return "unreadable"                 # `compatibility`: too long, compressed, no JSON, no version that fits
+        fault = fault.__cause__ or fault.__context__
+    return ""
+
+
+def noted(directory: Path | str, *, gone: float, since: float, ever: bool, seq: int, how: str = "") -> dict[str, Any] | None:
     """What the listener writes into its status: `gone` seconds without a connection, `since` a wall-clock time. `ever`: it
     had one in this life; otherwise `since` is when it began to try, and nobody knows of the time before."""
     if gone < AFTER:
         return None
-    said: dict[str, Any] = {"since": since, "ever": ever, "last_seq": seq}
+    said: dict[str, Any] = {"since": since, "ever": ever, "last_seq": seq, "how": how}
     try:
         copy = json.loads((Path(directory) / "standby" / "replica.json").read_text(encoding="utf-8"))
         if copy.get("snapshot"):
@@ -36,6 +59,16 @@ def noted(directory: Path | str, *, gone: float, since: float, ever: bool, seq: 
     except (OSError, ValueError, TypeError, KeyError, AttributeError):
         pass                                    # nearly no machine is a standby
     return said
+
+
+#: What answers in the host's place, and what can be done of each. Beside them `short` and `lines` have the ordinary case.
+ANSWERS = {
+    "another_session": ("another session's hub answers where the host was", "ask the host for the link as it is now (`collab url` there)"),
+    "refused": ("the host answers here and refuses this participant", "if you were removed, or the session was made anew, ask the host "
+                                                                     "for a new link"),
+    "unreadable": ("something answers where the host was that this machine cannot read", "the versions may not fit, or something stands "
+                                                                                        "in between: `collab update`, and ask the host"),
+}
 
 
 def seen(status: dict[str, Any] | None, *, state: str = "") -> dict[str, Any] | None:
@@ -48,10 +81,11 @@ def seen(status: dict[str, Any] | None, *, state: str = "") -> dict[str, Any] | 
     since, seq = said.get("since"), said.get("last_seq")
     if type(since) not in (int, float) or not 0 < since < 1e11:
         return None
-    copy = said.get("copy")
+    how, copy = said.get("how"), said.get("copy")
     good = isinstance(copy, dict) and type(copy.get("seq")) is int and type(copy.get("taken_at")) in (int, float) \
         and 0 < copy["taken_at"] < 1e11
     return {"since": float(since), "ever": said.get("ever") is True, "last_seq": seq if type(seq) is int else 0,
+            "how": how if isinstance(how, str) and how in ANSWERS else "",
             **({"copy": {"seq": copy["seq"], "taken_at": float(copy["taken_at"])}} if good else {})}
 
 
@@ -62,16 +96,19 @@ def _when(at: float, now: float) -> str:
 def short(said: dict[str, Any], now: float) -> str:
     """The one sentence that begins it everywhere."""
     at = _when(said["since"], now)
-    return f"no connection to the session from here since {at}" if said["ever"] else \
-        f"no connection to the session from here yet, since this listener began at {at}"
+    if said["how"]:
+        return ANSWERS[said["how"]][0] + (f"; connected until {at}" if said["ever"] else f"; not connected since this listener began at {at}")
+    return f"no connection to the host here since {at}" if said["ever"] else \
+        f"no connection to the host here yet, since this listener began at {at}"
 
 
 def lines(said: dict[str, Any], now: float) -> list[str]:
     """All of it: what is seen, what is held here, and what can be done."""
     found = [short(said, now),
              f"held here up to event {said['last_seq']}; what is sent from here may not reach the others until there is one",
-             "if its hub has stopped, the host brings it back with `collab resume ID` on its machine; nobody takes the session "
-             "over by itself"]
+             (ANSWERS[said["how"]][1] if said["how"] else
+              "if its hub has stopped, the host brings it back with `collab resume ID` on its machine")
+             + "; nobody takes the session over by itself"]
     if copy := said.get("copy"):
         found.append(f"a copy is kept here, as of {_when(copy['taken_at'], now)} (event {copy['seq']}); this machine does "
                      "not become the host by it")
@@ -80,7 +117,7 @@ def lines(said: dict[str, Any], now: float) -> list[str]:
 
 #: What a standby's address answers ANYBODY who asks. Without a time: since when, by this machine's clock, is a
 #: stranger's to know neither of the session nor of the machine.
-TO_ANYBODY = "no connection to the session from here now"
+TO_ANYBODY = "no connection to the host here now"
 
 
-__all__ = ["AFTER", "TO_ANYBODY", "lines", "noted", "seen", "short"]
+__all__ = ["AFTER", "ANSWERS", "TO_ANYBODY", "answered", "lines", "noted", "seen", "short"]

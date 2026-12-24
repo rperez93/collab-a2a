@@ -79,6 +79,8 @@ def add_parser(sub: Any, add_session_flag: Any, func: Any) -> None:
                      help="whose goal it is; without it, the session's goal")
     put.add_argument("--revision", type=int, default=None, metavar="N",
                      help="where somebody else's request changed the goal since: the revision you have read and replace")
+    put.add_argument("--over-report", action="store_true",
+                     help="the goal it became was reported done, and you mean to change it all the same")
     cancel = g_sub.add_parser("cancel", help="cancel a goal; work under way is reconciled,"
                                              " not undone")
     cancel.add_argument("goal_id", metavar="ID")
@@ -129,6 +131,8 @@ def add_parser(sub: Any, add_session_flag: Any, func: Any) -> None:
                         help="the revision you read (`collab goal show` says it); changed since, yours is kept aside")
     revise.add_argument("--drop", action="store_true",
                         help="let go what the goal had settled and the request does not say: what it waits for, scope, budget")
+    revise.add_argument("--over-report", action="store_true",
+                        help="the goal was reported done, and you mean to change it all the same: the report no longer counts")
     revise.add_argument("--reason", default="", metavar="TEXT")
     revise.add_argument("--pr", action="append", default=[], metavar="NUMBER",
                         help="new evidence, which words that the goal had before need; repeatable")
@@ -265,13 +269,14 @@ def run(args: Any, profile: Any) -> int:
     except HubError as exc:
         sent = "" if action == "show" else "; nothing was sent"
         return _refuse(f"no answer from the hub: {exc}{sent}", as_json, fail, code="no_answer")
+    from .names import label
     paused = _pause_line(snapshot, names)
     for note in notes:
         if note and not as_json:
             print(dim(f"  {note}"))
     status = _submit(profile, op, ok, fail, as_json=as_json, paused=paused,
                      said=lambda op, done: _said(op, done) + "".join(f" – {x}" for x in (*_waiting(done, names), *_past(done)))
-                     + "".join(f"\n  {x}" for x in _split(done, names)))
+                     + "".join(f"\n  {x}" for x in (*_split(done, names), *_by_whose_checks(done, lambda pid: label(names.get(pid) or pid)))))
     if paused and status == 0 and not as_json and action in REPORTS:
         print(dim(f"  {paused} – reports, cancellations and verification still count"))
     return status
@@ -342,6 +347,7 @@ NEXT = {
     "nothing_held": "{goal} is not yours to release – `collab goal show {goal}` says who holds it",
     "nothing_reported": "{goal} has no report to verify yet – its holder reports it with "
                         "`collab goal complete {goal} --pr N`",
+    "report_taken_back": "its holder has it again and reports anew; `collab goal show {goal}` has the report as it was",
     "parts_open": "{goal} is in parts, and some are open – `collab goal show {goal}` says which; report it when each is "
                   "verified or cancelled",
     "already_split": "{goal} is split already – it is split again once it has changed; a single part is changed or "
@@ -476,6 +482,7 @@ def _revised(hub, args: Any, notes: list[str]) -> dict[str, Any]:
     goal = hub.goal(args.goal_id)
     if getattr(args, "revision", None) is None:
         raise _Said(f"say which revision you read: `--revision N` (`collab goal show {goal['id']}`)")
+    over = _over_report(goal, args)
     # WHAT THE GOAL HAD SETTLED AND THIS REQUEST DOES NOT SAY goes with the change: the hub takes a goal from a request
     # whole. Whoever corrects one word did not mean that, and was not shown it.
     if (gone := [k for k in LEFT_OUT if goal.get(k) and not intake["brief"].get(k)]) and not getattr(args, "drop", False):
@@ -485,9 +492,20 @@ def _revised(hub, args: Any, notes: list[str]) -> dict[str, Any]:
     evidence = [_pr(raw, notes) for raw in args.pr] + [_commit(raw) for raw in args.commit]
     if len(evidence) > 16:
         raise _Said("at most 16 pieces of evidence in one change")
-    return _op("goal.revise", {"goal_id": goal["id"], **intake["brief"], **({"reason": args.reason} if args.reason else {}),
+    return _op("goal.revise", {"goal_id": goal["id"], **intake["brief"], **over, **({"reason": args.reason} if args.reason else {}),
                                **({"evidence": evidence} if evidence else {})},
                expected_revision=args.revision, intake={"id": intake["id"], "revision": intake["revision"]})
+
+
+def _over_report(goal: dict[str, Any], args: Any) -> dict[str, Any]:
+    """`{"over_report": True}` where the change is meant to take a report back; `_Said` where nobody said that it is. Sent
+    without the word, one reported in this very moment is kept aside by the hub."""
+    if getattr(args, "over_report", False):
+        return {"over_report": True}
+    if goal.get("state") == "reported":
+        raise _Said(f"{goal['id']} is reported done and waits to be verified: a change takes that report back, and its holder begins again. "
+                    f"`collab goal show {goal['id']}` has the report; if you mean it, say --over-report")
+    return {}
 
 
 #: What a request may settle beside words and checks, each as it is said to whoever would drop it.
@@ -523,7 +541,8 @@ def _from_intake(hub, args: Any, names: dict[str, str]) -> dict[str, Any]:
             raise _Said(f"{was['id']} was changed by {by} since, from another request (revision {was['revision']} now). Read `collab goal show "
                         f"{was['id']}`; to put yours in its place all the same: --revision {was['revision']}")
         # Naming nobody, it stays with whoever holds it.
-        return _op("goal.revise", {"goal_id": was["id"], **intake["brief"]}, expected_revision=was["revision"] if read is None else read,
+        return _op("goal.revise", {"goal_id": was["id"], **intake["brief"], **_over_report(was, args)},
+                   expected_revision=was["revision"] if read is None else read,
                    **extra), note
     # THE BRIEF, UNCHANGED: every field the request settled, nothing added.
     op = _op("goal.set", dict(intake["brief"]), **extra)
@@ -747,11 +766,15 @@ def _said(op: dict[str, Any], done: dict[str, Any]) -> str:
         from .client.followup_notices import lost_words
         return (f"{goal}: changed to what its request settled, as revision {done.get('revision', '?')} – whoever holds it "
                 f"is told in their thread; a report on an earlier revision no longer counts"
-                + (f".{lost_words(done['dropped']).rstrip('.')}" if isinstance(done.get("dropped"), list) else ""))
+                + (f".{lost_words(done['dropped']).rstrip('.')}" if isinstance(done.get("dropped"), list) else "")
+                + (". It had been reported done: that report is kept and no longer counts" if done.get("was") == "reported" else ""))
     if result == "dispute":
         return (f"{goal}: not applied – it would put back an earlier version without new "
                 f"evidence; kept aside as {done.get('proposal_id')}. Send it again with "
                 "evidence, or withdraw it")
+    if result == "conflict" and done.get("was") == "reported":
+        return (f"{goal}: not applied – it was reported done meanwhile; your change is kept aside as {done.get('proposal_id')}. Read "
+                f"`collab goal show {goal}`; if you mean to take that report back, send it again with --over-report")
     if result == "conflict":
         return (f"{goal}: not applied – it changed while you decided; your "
                 f"{op['kind'].split('.')[1]} is kept aside as {done.get('proposal_id')} for its "
@@ -833,6 +856,16 @@ def _by_choice(goal: dict[str, Any], who) -> list[str]:
     return []
 
 
+def _by_whose_checks(said: dict[str, Any], who: Any) -> list[str]:
+    """Where somebody verifies: who changed the checks last, its holder perhaps. Of an answer or a goal's record; `who`
+    makes a name of an id."""
+    from .client.followup_notices import checks_words
+    checks = said.get("checks_by")
+    by = checks.get("by") if isinstance(checks, dict) else ""
+    words = checks_words(checks, who(by)) if isinstance(by, str) and by else ""
+    return [words] if words else []
+
+
 def _past(done: dict[str, Any]) -> list[str]:
     """Where the policy's numbers are passed, a person is told; nothing was refused."""
     said = []
@@ -898,6 +931,12 @@ def _show(hub, goal_id: str | None, names: dict[str, str], snapshot: dict[str, A
         by = words.get("by")
         own = [text for text, one in (("its holder", holder.get("assignee")), ("you", getattr(profile, "participant_id", None))) if by and by == one]
         print(dim(scrub(f"  words last changed by {who(by)} (r{words['revision']})" + (f" – {' and '.join(own)}" if own else ""))))
+    for line in _by_whose_checks(goal, who):
+        print(dim(scrub(f"  {line}")))
+    if isinstance(gone := goal.get("superseded"), dict):
+        print(dim(scrub(f"  reported by {who(gone.get('by'))} on r{gone.get('revision')} with "
+                        + ", ".join(f"{e.get('kind')} {e.get('id')}" for e in gone.get("evidence") or [] if isinstance(e, dict))
+                        + f": no longer counts, {who(gone.get('changed_by'))} changed the goal since (r{gone.get('changed_to')})")))
     for line in (*_waiting(goal, names), *_place(goal)):
         print(dim(scrub(f"  {line}")))
     for line in _of_parts(goal, who):
