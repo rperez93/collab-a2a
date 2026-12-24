@@ -1,6 +1,6 @@
 # A2A in Collab: keep it, as one narrow entrance
 
-*Written for 2.5.0, 2026-12-24. The latencies are from 2026-12-22. What the hub answers was asked on 2026-12-24.*
+*Written for 2.5.0, 2026-12-24. What the hub answers was asked, and the three ways were measured, on 2026-12-24.*
 
 ## Recommendation
 
@@ -32,14 +32,24 @@ Whether anybody outside uses `/a2a` or `/rest` is **not known**. The hub counts 
 
 ## What it costs to keep
 
-- A message by `/a2a` took 5.8–6.2 ms at the median, by Collab's own route 4.5–5.2 ms.
+- A message by `/a2a` takes about a millisecond longer than by Collab's own route, and twice the hub's processor time:
+
+  | 2,000 messages, one sender | median | 95th percentile | hub's processor time a message | hub grew by | lost or doubled |
+  |---|---|---|---|---|---|
+  | `/a2a` | 4.04 ms | 5.54 ms | 2.17 ms | 1.8 MiB | none |
+  | Collab's own route, `/ext/collab/v1/messages` | 3.20 ms | 4.36 ms | 1.09 ms | 1.5 MiB | none |
+  | `/rest` | 4.07 ms | 5.60 ms | 2.20 ms | 1.9 MiB | none |
+
+  Each figure is the median of three rounds. Every round had a hub process of its own, over loopback, after 200 messages that were not
+  counted, and the order of the ways changed from round to round. Other work was running on the machine: its load was 1.9 to 3.1.
+  At one message a second the difference is about a thousandth of a core.
 - Loading the SDK takes the hub 0.16 s and 13 MiB, once. A listener loads none of it.
 - `a2a-sdk` is held below 1.2: the hub closes each answered call through one internal function of the SDK. Without that the hub grew by 20.6 MiB in ten minutes at one message a second. A test measures this, and would fail if the function were renamed.
 - A message sent twice by A2A is two messages: its `messageId` is not looked at.
 
 ## The alternatives, and why not
 
-- **Move our own client to Collab's route, keep A2A for others.** Saves about a millisecond a message. The A2A path would then be used by nobody we know, and tested by nobody's daily work. It is the first step of a removal, and worth taking only together with one.
+- **Move our own client to Collab's route, keep A2A for others.** Saves about a millisecond a message, and half of what the hub spends on it. The A2A path would then be used by nobody we know, and tested by nobody's daily work. It is the first step of a removal, and worth taking only together with one.
 - **Remove A2A.** Drops one dependency, its pin and the card. It breaks every released client's ordinary messages, so it belongs in a new major version, after at least one minor in which our own client no longer uses it.
 - **Bridge the board into A2A tasks.** A task on the board has a room, an owner, a revision and a verifier; an A2A task has none of them. A bridge would drop what keeps the board safe, or be a second way to change it with rules of its own.
 - **Move to a newer SDK.** A separate decision. Nothing newer than 1.1.2 was tried here.
@@ -71,5 +81,5 @@ Whether anybody outside uses `/a2a` or `/rest` is **not known**. The hub counts 
 
 - One foreign client was tried, the SDK's own, on one machine over loopback. No other client, no real tunnel, not Windows or macOS.
 - «Every released client» was read from the source of the six versions in the table and not from each release between them.
-- **Not measured:** the three options side by side on one workload – processor time, memory and lost or doubled messages for each. The two latencies above are all there is.
+- The three ways were measured with one sender, short messages and nobody listening. Many senders at once, long messages and a tunnel were **not measured**.
 - The inventory behind this page was made at commit 73b1172e, by a script that asks a running hub. It is to be run again on the commit that is released.
