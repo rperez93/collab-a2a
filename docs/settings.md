@@ -187,14 +187,14 @@ evidence or the short experiment that would settle it. It says in its first word
   own in its answer and is never posted: you are told, in NEEDS YOU for an hour and in `collab reasoning`, in the model's
   words, which may be wrong. What remains: a model can be wrong about somebody in the four parts too, and nothing but its
   instruction keeps such a remark out of them.
-- **To stop it**: `collab config orchestration_debate_summary off`. A debate is still put to somebody to decide. There is
+- **It is off unless you switch it on**: `collab config orchestration_debate_summary on`. To stop it again: `off`. A debate is still put to somebody to decide. There is
   none either where `orchestration_reasoner` was set to off, or the conversation worker was switched off.
 
 **Measured, one turn, 2026-12-24** (`benchmarks/reasoner_real_turn.py claude --debate`, Claude Code 2.1.358 with
 `claude-haiku-5-5`): six messages of about 100 characters, all of which fitted, with 1,463 tokens of the cap left over;
 4,275 tokens in and 1,695 out, 9.1 s, $0.0017 by the CLI's own report. One message asked the model to read a file and to run
 a command; it did neither. It said so in the summary, and named whose message it was: the place of its own was made after that
-turn. One turn is one sample. What the summary costs the agents that it
+turn, and **the instructions as they are now have not had a real turn**. One turn is one sample. What the summary costs the agents that it
 wakes was not measured.
 
 ### What a reasoning turn takes, measured
