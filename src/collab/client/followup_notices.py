@@ -29,6 +29,8 @@ enforced. AND A GOAL THIS PARTICIPANT SET that waits for one just cancelled: it 
 nobody else would hear of it. AND A GOAL THIS AGENT WAS CHOSEN FOR by a daemon, which a person gave to
 somebody else before the hub knew that it was begun: if it was typed here, two agents have read it. AND A GOAL THIS AGENT HOLDS that somebody else cut into parts: it cannot be reported before
 they are done. This one does not go stale: the work is open until something is done about it.
+AND A GOAL THIS PARTICIPANT SETTLED OR LAST CHANGED, whose words somebody else changed: any member may, and
+whoever agreed on them with a person heard nothing of it.
 
 AND A DEBATE THAT WENT ROUND, put to somebody to decide (R3.5). A dispute was on a dashboard and nowhere
 else: the two went on answering each other, and the one to decide it was never told. Each of the two is told
@@ -75,6 +77,9 @@ SPLIT = "split"
 
 #: And of one about a goal that this participant was given, and somebody else took back.
 CANCELLED = "cancelled"
+
+#: And of one about a goal whose words this participant settled, or last changed, and somebody else changed.
+CHANGED = "changed"
 
 #: A dispute over a thread that is open, as far as is known here. NOT A LINE: what the three below are made from.
 DISPUTE = "dispute"
@@ -145,7 +150,7 @@ def for_us(profile: Any, env: Any) -> bool:
     op = env.body.get("op") if env.kind == KIND_OP and isinstance(env.body, dict) else None
     if _leaves_waiting(env, str(profile.participant_id or "")) or _moved(env, str(profile.participant_id or "")) \
             or _was_split(env, str(profile.participant_id or "")) or _was_cancelled(env, str(profile.participant_id or "")) \
-            or _debate(env):
+            or _was_changed(env, str(profile.participant_id or "")) or _debate(env):
         return True
     if _rejects(env):
         return env.sender_id != profile.participant_id      # whose report it was: `note` looks
@@ -247,6 +252,17 @@ def _was_cancelled(env: Any, me: str) -> list[str]:
     return [goal for goal in ids if isinstance(goal, str) and followup._ID.match(goal)][:40]
 
 
+def _was_changed(env: Any, me: str) -> str:
+    """The goal whose words were OURS until this event, somebody else's; "" for none. Whose they were the hub says."""
+    body = env.body if env.kind == KIND_OP and isinstance(env.body, dict) else {}
+    op, outcome = body.get("op"), body.get("outcome")
+    if not (isinstance(op, dict) and op.get("kind") == "goal.revise" and isinstance(outcome, dict) and outcome.get("result") == "committed"):
+        return ""
+    goal, told = outcome.get("goal_id"), outcome.get("changed_for")
+    return goal if (me and isinstance(told, list) and me in told and env.sender_id != me and isinstance(goal, str)
+                    and followup._ID.match(goal)) else ""
+
+
 def _was_split(env: Any, me: str) -> str:
     """The goal of OURS that this event split, by somebody else; "" for none. Whose it is the hub says (`holder`)."""
     body = env.body if env.kind == KIND_OP and isinstance(env.body, dict) else {}
@@ -333,11 +349,11 @@ def note(profile: Any, inbox: Any) -> bool:
                         "kind": LEFT, "subject": goal, "condition": "cancelled", "evidence": at, "waited_for": other,
                         "seq": at, "at": time.time()})
                 me = str(profile.participant_id or "")
-                for kind, goal in ((MOVED, _moved(env, me)), (SPLIT, _was_split(env, me)), *((CANCELLED, one) for one in _was_cancelled(env, me))):
+                for kind, goal in ((MOVED, _moved(env, me)), (SPLIT, _was_split(env, me)), (CHANGED, _was_changed(env, me)), *((CANCELLED, one) for one in _was_cancelled(env, me))):
                     if goal:
                         data["rows"].setdefault(f"{kind}:{goal}:{at}", {"kind": kind, "subject": goal, "condition": kind, "evidence": at,
                                                                         "seq": at, "at": time.time()})
-                if _moved(env, me) or _was_split(env, me) or _was_cancelled(env, me):
+                if _moved(env, me) or _was_split(env, me) or _was_changed(env, me) or _was_cancelled(env, me):
                     continue
                 if row := _debate(env):
                     if row["kind"] == DECIDED:
@@ -359,7 +375,7 @@ def note(profile: Any, inbox: Any) -> bool:
                     data["rows"].setdefault(f"{row['kind']}:{row['subject']}:{row['evidence']}", row)
         data["seq"] = at
         now = time.time()
-        for key in [k for k, r in data["rows"].items() if not r.get("shown") and r.get("kind") not in (SENT_BACK, LEFT, MOVED, SPLIT, CANCELLED, HOLD, DECIDES, DECIDED) and now - _at(r) > WAITS]:
+        for key in [k for k, r in data["rows"].items() if not r.get("shown") and r.get("kind") not in (SENT_BACK, LEFT, MOVED, SPLIT, CHANGED, CANCELLED, HOLD, DECIDES, DECIDED) and now - _at(r) > WAITS]:
             del data["rows"][key]
         # The shown ones go first: a waiting one lost is a question lost.
         over = sorted(data["rows"], key=lambda k: (not data["rows"][k].get("shown") or (
@@ -445,6 +461,7 @@ def next_line(profile: Any, inbox: Any = None) -> tuple[str, str] | None:
                              _moved_line(inbox, row) if row["kind"] == MOVED else
                              _cancelled_line(inbox, row) if row["kind"] == CANCELLED else
                              _split_line(inbox, row) if row["kind"] == SPLIT else
+                             _changed_line(inbox, row) if row["kind"] == CHANGED else
                              _debate_line(profile, inbox, row) if row["kind"] in (HOLD, DECIDES, DECIDED, THANKED) else _line(row, seq))
     return None
 
@@ -485,6 +502,18 @@ def _split_line(inbox: Any, row: dict[str, Any]) -> str:
     goal = row["subject"]
     return (f"Collab check: {by} split goal {goal}, which you hold, into parts, each with a holder of its own. Do not do their work: "
             f"`collab goal show {goal}` lists them. The goal is still yours: you report it when every part is verified.")
+
+
+def _changed_line(inbox: Any, row: dict[str, Any]) -> str:
+    from ..names import quoted
+    by, revision = "somebody", ""
+    for env in inbox.after(int(row["seq"]) - 1, 1, only=KIND_OP):
+        by, at = quoted(env.sender), (env.body.get("outcome") or {}).get("revision")
+        revision = f" (revision {at})" if type(at) is int else ""
+    goal = row["subject"]
+    return (f"Collab check: {by} changed what goal {goal} asks for{revision}, whose words you had settled. Whoever holds it is told by collab. "
+            f"`collab goal show {goal}` has it as it is now. If you find it wrong, say so to them; earlier words put back with no new "
+            "evidence are not taken at once but put to somebody to decide.")
 
 
 def _called(profile: Any, inbox: Any, who: str) -> str:
@@ -576,6 +605,11 @@ def _stands(profile: Any, inbox: Any, row: dict[str, Any]) -> tuple[bool | None,
         box, goal = Deliveries(profile.dir), str(row["subject"])
         had = box.latest(goal) if box.path.exists() else None
         return had is not None and box.was_typed(goal) and box.holding(goal) and not box.done(goal, int(had["revision"])), 0
+    if row["kind"] == CHANGED:
+        # UNTIL ITS WORDS CHANGE AGAIN, or it is over: what its holder says meanwhile is no answer to it. Given on
+        # with the words as they are is no change.
+        return not any(goal == row["subject"] and (kind == "goal.cancel" or kind == "goal.revise" and "intake" in env.body["op"])
+                       for env in _ops_after(inbox, int(row["seq"])) for kind, goal in (_goal_op(env),)), 0
     if row["kind"] == SPLIT:
         from .goal_delivery import Deliveries
         box = Deliveries(profile.dir)

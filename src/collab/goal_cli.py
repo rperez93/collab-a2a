@@ -109,6 +109,16 @@ def add_parser(sub: Any, add_session_flag: Any, func: Any) -> None:
     give.add_argument("goal_id", metavar="ID")
     give.add_argument("--to", required=True, metavar="NAME", help="who holds it from now on")
     give.add_argument("--reason", default="", metavar="TEXT")
+    # ANY MEMBER'S, in a shared session: `set` finds the goal its request became, and a request
+    # made to change somebody else's has become none yet, so here the goal is named.
+    revise = g_sub.add_parser("revise", help="change a goal, anybody's, to what a READY request of yours settled")
+    revise.add_argument("goal_id", metavar="ID")
+    revise.add_argument("--intake", required=True, metavar="ID",
+                        help="the ready request you handled (`collab intake new`, `claim`, `ready`); its brief is the goal from now on")
+    revise.add_argument("--reason", default="", metavar="TEXT")
+    revise.add_argument("--pr", action="append", default=[], metavar="NUMBER",
+                        help="new evidence, which words that the goal had before need; repeatable")
+    revise.add_argument("--commit", action="append", default=[], metavar="SHA", help="the same, a commit's sha; repeatable")
     split = g_sub.add_parser("split", help="cut a goal you hold into parts, each a goal with a holder and checks of"
                                            " its own")
     split.add_argument("goal_id", metavar="ID")
@@ -130,9 +140,9 @@ def add_parser(sub: Any, add_session_flag: Any, func: Any) -> None:
         p.add_argument("goal_id", metavar="ID")
         p.add_argument("--revision", type=int, default=None, metavar="N",
                        help="the revision, when more than one is held (default: the newest)")
-    for p in (put, cancel, verify, progress, complete, release, give, split, retype, received):
+    for p in (put, cancel, verify, progress, complete, release, give, revise, split, retype, received):
         p.add_argument("--json", action="store_true", help="print the answer as JSON")
-    for p in (g, show, put, cancel, verify, progress, complete, release, give, split, retype, received):
+    for p in (g, show, put, cancel, verify, progress, complete, release, give, revise, split, retype, received):
         add_session_flag(p)
     g.set_defaults(func=func)
 
@@ -199,6 +209,8 @@ def run(args: Any, profile: Any) -> int:
                 goal = hub.goal(args.goal_id)
                 op = _op("goal.split", {"goal_id": goal["id"], "parts": _parts(args.parts, profile, names)},
                          expected_revision=goal["revision"])
+            elif action == "revise":
+                op = _revised(hub, args, notes)
             elif action == "give":
                 goal = hub.goal(args.goal_id)
                 target, note = _target(hub, args.to, names)
@@ -331,8 +343,9 @@ NEXT = {
     "not_handler": "only the agent that handled the request commits its goal – "
                    "`collab intake show ID` says who that is; ask them to run "
                    "`collab goal set --intake ID --to NAME`",
-    "not_its_request": "`collab goal show {goal}` says who set it; ask them for a new revision of the request, or run "
-                       "`collab goal cancel {goal}`",
+    "unknown_intake": "name a request of yours: `collab intake new` makes one, `collab intake claim` takes it, and "
+                      "`collab intake ready` settles it",
+    "intake_not_this_goals": "make another request for {goal}: `collab intake new`",
     "intake_used": "that request already produced a goal – `collab goal show` has it; a "
                    "change to it starts as a new revision of the request",
     "intake_not_ready": "the request is not settled yet – its handler marks it with "
@@ -424,6 +437,21 @@ def _names(snapshot: dict[str, Any]) -> dict[str, str]:
     """participant id → name, from the roster."""
     people = snapshot.get("participants") or []
     return {p.get("id", ""): p.get("name", "") for p in people if isinstance(p, dict)}
+
+
+def _revised(hub, args: Any, notes: list[str]) -> dict[str, Any]:
+    """A goal, whoever set it, as a request that was settled here says it; it stays with whoever holds it."""
+    intake = hub.intake(args.intake)
+    if intake.get("state") != "ready" or not intake.get("brief"):
+        raise _Said(f"{args.intake} is {intake.get('state')}, not ready: a goal is changed to what a request settled "
+                    "(`collab intake ready`)")
+    goal = hub.goal(args.goal_id)
+    evidence = [_pr(raw, notes) for raw in args.pr] + [_commit(raw) for raw in args.commit]
+    if len(evidence) > 16:
+        raise _Said("at most 16 pieces of evidence in one change")
+    return _op("goal.revise", {"goal_id": goal["id"], **intake["brief"], **({"reason": args.reason} if args.reason else {}),
+                               **({"evidence": evidence} if evidence else {})},
+               expected_revision=goal["revision"], intake={"id": intake["id"], "revision": intake["revision"]})
 
 
 def _from_intake(hub, args: Any, names: dict[str, str]) -> dict[str, Any]:

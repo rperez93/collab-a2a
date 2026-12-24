@@ -357,21 +357,24 @@ def committed_goal(db: sqlite3.Connection, intake: dict[str, Any], goal: dict[st
     produced one is refused, and a revision from it may revise only that goal
     (review H2). At most one goal change per intake revision.
 
+    WHOSE GOAL a revision may change: anybody's, in shared mode (the plan's 4.3,
+    kept by the owner on 2026-12-24). Review round 3 (F16) had it held to the
+    request that SET the goal, or any member could rewrite any goal by refining
+    a request of their own and naming it. That is now meant. What bounds it: the
+    words are settled first and are one revision with its author's name, whoever
+    held or wrote the goal is told (`goals.apply`), nobody takes it from its
+    holder by it, and words put back without new evidence are a dispute.
+
     THE TARGET is not the brief's: `intake.ready` settles WHAT is to be done
     (3d37ef57), and who does it is named when the goal is committed — within
     the committer's own permissions, which `goal.change` and the release rule
     already check."""
     row = db.execute("SELECT * FROM intakes WHERE id=?", (intake["id"],)).fetchone()
     if row is None or issuer_id not in (row["requester_id"], row["handler_id"]):
-        set_by = db.execute("SELECT record FROM goals WHERE goal_id=?", (goal_id,)).fetchone() if revising else None
-        if set_by is not None and json.loads(set_by["record"]).get("intake"):
-            # THE RULE, to a member who may read the goal and was told «no intake of yours»,
-            # which says nothing of what it can do. ONE ANSWER for a request that is not
-            # there and for one that is somebody else's: it speaks of the goal alone.
-            raise Refused(409, "not_its_request",
-                          "a goal that came from a request is changed through that request, by its handler; "
-                          "you can dispute it or cancel it")
-        raise Refused(404, "unknown_intake", f"no intake {intake['id']} of yours")
+        # ONE ANSWER for a request that is not there and for one that is somebody else's,
+        # and what can be done, to a member who may read the goal and not its request.
+        raise Refused(404, "unknown_intake", f"no intake {intake['id']} of yours"
+                      + ("; whoever changes a goal settles a request of their own for it" if revising else ""))
     if row["revision"] != intake["revision"] or row["state"] != "ready":
         raise Refused(409, "intake_not_ready",
                       f"{intake['id']} revision {intake['revision']} is not ready")
@@ -396,23 +399,12 @@ def committed_goal(db: sqlite3.Connection, intake: dict[str, Any], goal: dict[st
         if goal.get(field) != brief.get(field):
             raise Refused(409, "intake_mismatch",
                           f"a goal carries every field its request settled, unchanged ({field})")
-    # LINEAGE (review r3 F16, F17). A request produces one goal and changes
-    # only THAT goal: a goal is revised from a revision of the request that
-    # set it, never from somebody else's fresh one — or any member could
-    # rewrite any goal by refining a request of their own and naming it.
+    # A REQUEST IS ABOUT ONE GOAL, the one it set or first changed: named for a
+    # second, the words settled for one piece of work would stand for another.
     if revising:
-        lineage = row["goal_id"] == goal_id
-        if not lineage:
-            goal = db.execute("SELECT record FROM goals WHERE goal_id=?", (goal_id,)).fetchone()
-            record = json.loads(goal["record"]) if goal else {}
-            # A goal set before requests were required has no lineage: its
-            # SETTER may give it one, from a request of its own not yet used.
-            lineage = (not row["goal_id"] and not record.get("intake")
-                       and record.get("issuer") == issuer_id)
-        if not lineage:
+        if row["goal_id"] and row["goal_id"] != goal_id:
             raise Refused(409, "intake_not_this_goals",
-                          f"{goal_id} is revised from a new revision of the request that set "
-                          "it (intake.create with supersedes), not from another request")
+                          f"{row['id']} is about {row['goal_id']}; a change to {goal_id} is settled in a request of its own")
     elif row["goal_id"]:
         produced = db.execute("SELECT state FROM goals WHERE goal_id=?",
                               (row["goal_id"],)).fetchone()
@@ -431,6 +423,16 @@ def committed_goal(db: sqlite3.Connection, intake: dict[str, Any], goal: dict[st
         refusal_passes()
         raise Refused(409, "intake_used", "a goal was already committed from that revision") from None
     db.execute("UPDATE intakes SET state='committed', goal_id=? WHERE id=?", (goal_id, row["id"]))
+
+
+def set_by(db: sqlite3.Connection, goal_id: str) -> str:
+    """Who handled the request that SET this goal; "" where none is known.
+
+    NOT THE REQUEST ON ITS RECORD, which is the one its present words came from. Any member may
+    change a goal's words, and by that alone would have become «whoever handled its request»."""
+    row = db.execute("SELECT i.handler_id FROM intake_goals g JOIN intakes i ON i.id=g.intake_id WHERE g.goal_id=?"
+                     " ORDER BY g.rowid LIMIT 1", (goal_id,)).fetchone()
+    return str(row["handler_id"] or "") if row is not None else ""
 
 
 def open_intakes(store, viewer_id: str) -> list[dict[str, Any]]:
