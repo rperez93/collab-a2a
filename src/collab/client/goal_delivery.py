@@ -1352,7 +1352,8 @@ def resolve_brief(profile: Any, row: dict[str, Any]) -> dict[str, Any] | None:
     # A PART GIVEN ON LATER comes by an ordinary revise, which does not say that it is one; the record does.
     part, of = brief.get("part") if isinstance(brief.get("part"), dict) else None, record.get("part_of")
     if part is None and isinstance(of, dict) and isinstance(of.get("goal"), str):
-        part = {"of": of["goal"], "did": "given"}
+        # NOT THE CUTTER'S WORDS where a request of its own changed it since (`goal_parts.shown`).
+        part = {"of": of["goal"], "did": "settled" if of.get("settled") is True else "given"}
     marks = {**({"reassigned": True} if brief.get("reassigned") else {}),
              **({"subagents": True} if record.get("subagents") is True else {}),
              **({"part": part} if part else {})}
@@ -1466,7 +1467,7 @@ def brief_line(row: dict[str, Any], issuer_name: str, voice: str = "", asked: st
                if int(row["revision"]) > 1 and (not brief.get("reassigned") or part.get("did") == "changed") else "")
     changed += part_of(brief)
     changed += may_delegate(brief)
-    if part.get("of"):
+    if part.get("of") and part.get("did") != "settled":
         # CUT BY SOMEBODY, AND SETTLED BY NOBODY: the words are of whoever split the goal, and the request that the whole
         # came from never held them. A reader who trusts who made that request was pointed to it (review R25-5). NEVER IN THE USER'S
         # VOICE, whoever gave it on: they did not write these words.

@@ -70,6 +70,13 @@ collab goal verify G_ID --result verified --note 'ran it'  # not by whoever repo
   settled before is over. Read it, ask or mark it ready again, and run `collab
   goal set --intake IN_ID`: a goal it had already become is changed, and stays
   with whoever holds it. Until you do, that goal stands as it was.
+- To change a goal that is NOT from a request of yours: `collab intake new '…' --to YOUR_OWN_NAME`,
+  `claim` and `ready` it yourself, then `collab goal revise G_ID --intake IN_ID`. In a shared session any
+  member may. It stays with whoever holds it, who is handed the new words under your name; whoever
+  settled the old ones is told. Say why in the open (`collab send`). Words that it had before need
+  `--pr` or `--commit` as new evidence, or somebody else decides.
+- «Collab check: NAME changed what goal G_ID asks for»: read it with `collab goal show G_ID`. Nothing is
+  asked of you; if it is wrong, say so to them.
 - «… it is claimed for you» on such a line: a first pass (`orchestration_refine`) took the
   request and did not settle it. `collab intake show` has its words; go on with `ask` or `ready`.
 - A goal may be HELD: `collab intake ready IN_ID … --after G_ID` settles that it waits until
