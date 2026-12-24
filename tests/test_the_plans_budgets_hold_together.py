@@ -671,6 +671,128 @@ def test_six_panels_of_ones_own_cost_under_two_percent(session8, arranged):
     assert found.cpu <= allowed(0.020, found)
 
 
+# --- the same session, talking --------------------------------------------------------------------
+
+#: Messages a second, all eight together, and for how long. Eight a second is a flood by the measure of agents: a talkative session
+#: of five sent one.
+RATE, TALK_SECONDS = 8, 30.0
+#: OURS, NOT THE PLAN'S, which names no figure: CPU at twice what was measured; MiB the hub may keep of the talk, one arena of Python's
+#: and room for it; MiB the proxy may hold, a third over.
+HUB_CPU, HUB_GROWS, PROXY_CPU, PROXY_HOLDS = 0.10, 4.0, 0.04, 60.0
+
+
+def _talk(session8, base: str, mark: str) -> list[float]:
+    """Each participant sends one message a second for TALK_SECONDS, by the way Collab's own client does; how long each took."""
+    from collab.client.hub_client import HubClient
+    from collab.config import SessionProfile
+    from collab.protocol import Envelope
+    profiles = [SessionProfile.load_from(next((home / "sessions").glob("s_*"))) for home in session8.homes]
+    clients = [HubClient(base or profile.url, profile.token) for profile in profiles]
+    began = time.monotonic() + 0.5
+
+    def says(n: int) -> list[float]:
+        took = []
+        for k in range(int(TALK_SECONDS * RATE / PARTICIPANTS)):
+            time.sleep(max(0.0, began + k * PARTICIPANTS / RATE + n / RATE - time.monotonic()))
+            at = time.monotonic()
+            clients[n].send(Envelope(kind="chat", sender=profiles[n].name, text=f"{mark} {n}.{k} " + "x" * 200, room="general"))
+            took.append(time.monotonic() - at)
+        return took
+    try:
+        with concurrent.futures.ThreadPoolExecutor(PARTICIPANTS) as pool:
+            return [t for spent in pool.map(says, range(PARTICIPANTS)) for t in spent]
+    finally:
+        for client in clients:
+            client.close()
+
+
+def _heard(home: Path, mark: str) -> list[str]:
+    """What of it is in that participant's inbox, each as often as it is there."""
+    db = sqlite3.connect(f"file:{next((home / 'sessions').glob('s_*')) / 'inbox.db'}?mode=ro", uri=True)
+    try:
+        return [json.loads(p)["text"].split()[1] for (p,) in db.execute("SELECT payload FROM inbox WHERE kind='chat'") if mark in p]
+    finally:
+        db.close()
+
+
+class Cost:
+    """What a process used from here to `end`."""
+
+    def __init__(self, pid: int) -> None:
+        self.pid, self.at, self.ticks, self.rss = pid, time.monotonic(), _ticks(pid), _rss(pid)
+
+    def end(self) -> Cost:
+        self.seconds = time.monotonic() - self.at
+        self.cpu = (_ticks(self.pid) - self.ticks) / TICK / self.seconds
+        self.grew, self.load = (_rss(self.pid) - self.rss) / MIB, os.getloadavg()[0]
+        return self
+
+
+def test_the_hub_carries_eight_messages_a_second_to_eight_listeners(session8):
+    """THE PLAN NAMES «ACTIVE TRAFFIC» AND GIVES NO FIGURE. The bounds here are ours, chosen at about twice what was measured.
+    Eight participants send one message of 200 characters a second each, and all eight listeners get every one: 64 deliveries a second.
+    Measured, 2026-12-24, six runs at load 2-6: 4.7-5.2% of a core, 6.0-6.5 ms a message, no growth (-0.7 to -3.7 MiB); sent in
+    6-7 ms at the median and 9-20 at p95; 0.8 KiB crossed to one participant for each message."""
+    hub, sent = session8.pids["hub"][0], int(TALK_SECONDS * RATE)
+    crossed = session8.relay.bytes
+    cost = Cost(hub)
+    took = _talk(session8, "", "zqtalk")
+    cost.end()
+    session8.world.wait(lambda: all(len(_heard(home, "zqtalk")) >= sent for home in session8.homes), "every message in eight inboxes", 30)
+    heard = [_heard(home, "zqtalk") for home in session8.homes]
+    print(f"\n{sent} messages at {RATE} a second to {PARTICIPANTS} listeners, load {cost.load:.1f}: hub CPU {cost.cpu:.1%} of a core "
+          f"({cost.cpu * cost.seconds / sent * 1e3:.1f} ms a message), memory {cost.grew:+.1f} MiB; sent in p50 {statistics.median(took) * 1e3:.0f} ms, p95 {p95(took) * 1e3:.0f} ms; "
+          f"one participant's traffic {(session8.relay.bytes - crossed) / sent / 1024:.1f} KiB a message")
+    assert [sorted(h) for h in heard] == [sorted(set(heard[0]))] * PARTICIPANTS and len(set(heard[0])) == sent, "lost, or twice"
+    assert cost.cpu < allowed(HUB_CPU, cost) and cost.grew < HUB_GROWS
+
+
+def test_the_proxy_carries_eight_messages_a_second(session8, tmp_path):
+    """The same talk through the machine's proxy, which passes the hub's answers on. NO FIGURE IN THE PLAN here either.
+    Sent through it and heard directly: the listeners' streams do not go through it here. Measured, 2026-12-24, three runs at load
+    3-5: 1.7-1.8% of a core, 2.1-2.3 ms a message, 45.8-45.9 MiB, of which 3 came with the first requests; sent in 8 ms at the
+    median and 10-11 at p95."""
+    registry = tmp_path / "registry"
+    env = {**session8.world.env, "COLLAB_PEERS_DIR": str(registry), "COLLAB_CONFIG": str(tmp_path / "config.json")}
+    from collab.config import SessionProfile
+    url = SessionProfile.load_from(next((session8.homes[0] / "sessions").glob("s_*"))).url
+    port, home = _port(), tmp_path / "home"
+    # THE PROXY ROUTES ONLY A SESSION WHOSE OWN RECORD SAYS SO, and this one is kept local: so it reads one that is made up. It has no
+    # tunnel, so nothing is public by that.
+    (home / "sessions" / session8.session).mkdir(parents=True)
+    (home / "sessions" / session8.session / "hub.json").write_text(json.dumps({
+        "session_id": session8.session, "host_name": "p0", "port": 1, "bind": "127.0.0.1", "invite": "i", "host_token": "t", "no_tunnel": False, "tunnel": "proxy"}))
+    told = subprocess.run([sys.executable, "-c", "import os, sys; from collab import peers; peers.announce(session_id=sys.argv[1], name='h', role='host', url=sys.argv[2], "
+                           "repo='/r', home=sys.argv[3], local_url=sys.argv[2], pid=int(sys.argv[4]))", session8.session, url, str(home), str(os.getpid())],
+                          env=env, capture_output=True, text=True, timeout=30)
+    assert told.returncode == 0, told.stderr
+    proxy = subprocess.Popen([sys.executable, "-m", "collab.proxy_main", "--no-tunnel", "--port", str(port)], env=env, cwd=session8.world.repo,
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        def answers() -> bool:
+            with socket.socket() as one:
+                return one.connect_ex(("127.0.0.1", port)) == 0
+        session8.world.wait(answers, "the proxy", 20)
+        cost = Cost(proxy.pid)
+        took = _talk(session8, f"http://127.0.0.1:{port}/s/{session8.session}", "zqproxied")
+        cost.end()
+        rss = _rss(proxy.pid) / MIB
+    finally:
+        proxy.terminate()
+        proxy.wait(20)
+    sent = int(TALK_SECONDS * RATE)
+    print(f"\nthe proxy, {sent} messages at {RATE} a second, load {cost.load:.1f}: CPU {cost.cpu:.1%} of a core ({cost.cpu * cost.seconds / sent * 1e3:.1f} ms a message), "
+          f"{rss:.1f} MiB, {cost.grew:+.1f}; sent in p50 {statistics.median(took) * 1e3:.0f} ms, p95 {p95(took) * 1e3:.0f} ms")
+    assert len(set(_heard(session8.homes[0], "zqproxied"))) == sent
+    assert cost.cpu < allowed(PROXY_CPU, cost) and rss < PROXY_HOLDS
+
+
+def _port() -> int:
+    with socket.socket() as one:
+        one.bind(("127.0.0.1", 0))
+        return one.getsockname()[1]
+
+
 # --- what is held elsewhere, what differs, and what nothing measures ---------------------------
 
 HERE = Path(__file__).stem
@@ -724,18 +846,16 @@ BUDGETS: dict[str, tuple[str, ...] | None] = {
     "a replica's backlog (the plan names no figure)": (
         "test_a_replica_holds_every_acknowledged_write::test_a_copy_that_was_away_catches_up_with_what_it_missed_and_no_more",
         "test_a_standby_that_reads_nothing_holds_little_of_the_hub::test_answers_nobody_reads_do_not_pile_up_in_the_hub"),
-    "hub under active traffic": None,
+    "hub and proxy under active traffic (the plan names no figure)": (
+        f"{HERE}::test_the_hub_carries_eight_messages_a_second_to_eight_listeners", f"{HERE}::test_the_proxy_carries_eight_messages_a_second"),
     "a detached dashboard costs nothing": (f"{HERE}::test_a_dashboard_that_nobody_looks_at_costs_no_more_than_one_in_view",),
 }
 
 NOT_MEASURED = {
     "eight agents for eight hours":
-        "no test may run for hours; the hour's worth of work above finds a leak per frame, refresh or "
+        "no test may run for hours; benchmarks/growth.py does, by hand; the hour's worth of work above finds a leak per frame, refresh or "
         "poll, and not one that needs time, a terminal or agents to show",
     "24 h soak": "a day; it needs a machine left alone and belongs before a release, not in a suite",
-    "hub under active traffic":
-        "the plan names it without a figure, so there is no bound to hold; that the hub keeps nothing of a message it has "
-        "delivered, and does not read the board again for each roster, is held in test_the_hub_and_daemon_stay_cheap_under_load",
 }
 
 #: Measured, and NOT what the plan asks.
