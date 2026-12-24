@@ -202,6 +202,7 @@ vocabularies as `collab logs export`, and points out anything in your own
 text that looks like an address, a path or a secret before you share it.
 Nothing is posted.
 
+<!-- NOT TRUE YET: only with the command `layout` in cli.py (`collab layout` below), which takes this line away. -->
 **Changing the dashboard's layout.** `:` opens a command line at its foot:
 `place <panel> left|right|above|below <target> [n%]`, `move …` with the same
 words, `resize <panel> n%`, `stack <panel> under <target>`, `hide <panel>`,

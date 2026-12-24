@@ -21,6 +21,8 @@ THE BOUNDS (`Runner`, `run`), and what each is for:
     REST        one that spins: never sooner again than ten times what the last run took
     ONE AT A TIME, on a thread that lives while a panel is on screen; the screen waits for none
 
+THE FIGURES ARE PROPOSED (2026-12-24): chosen by reading, and not yet set against a measurement of real panels.
+
 A RUN THAT FAILED says so in the panel's heading and leaves the last good output under it. NOT COVERED: a child that
 begins a session of its own is not in the group, and is not ended; and memory has no limit of its own.
 """

@@ -442,7 +442,9 @@ class Commands:
             self.write(value)                       # … then write …
         except (OSError, ValueError, TypeError) as exc:
             return f"layout applied, NOT saved: {exc}"
-        rows = self.history.rows()
+        # AS IT IS READ BACK, which the registry may have written otherwise: compared with what was handed to it, a layout
+        # that somebody had written by hand was «changed in another terminal» as soon as it had been restored.
+        value, rows = self.read(), self.history.rows()
         self.history.keep(rows[:-1] if undo else [*rows, [now, value]])
         self.baseline, self.session = value, None
         self.on_apply(None)

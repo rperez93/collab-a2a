@@ -1,7 +1,7 @@
 """`collab layout`: change how the dashboard is arranged, from outside it (D4.4).
 
     collab layout show [--json]
-    collab layout "move team left all 33%; move conversation below all 30%; hide scene"
+    collab layout "hide scene; move team left tasks 33%; move conversation below all 30%"
     collab layout undo
 
 THE SAME WORDS AS THE DASHBOARD'S `:` LINE, by the same parser, check and write (`client/layout_commands.py`). A person

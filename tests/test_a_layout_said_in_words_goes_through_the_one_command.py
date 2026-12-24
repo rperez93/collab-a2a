@@ -41,8 +41,9 @@ def stored(config):
 
 def test_the_plans_four_sentences(config, capsys):
     before = stored(config)
+    # WHAT GOES AWAY FIRST: hidden last, the scene's share was spread over the others, and the chat had 46 % and not 30.
     # «Put the agents on the left, use the right two thirds for tasks, move chat to the bottom and hide the animation.»
-    code, said = say(capsys, "move team left tasks 33%; move conversation below all 30%; hide scene")
+    code, said = say(capsys, "hide scene; move team left tasks 33%; move conversation below all 30%")
     assert (code, said["said"]) == (0, "layout saved for every terminal")
     assert stored(config).default.to_dict() == {"split": "rows", "sizes": [70, 30], "children": [
         {"split": "columns", "sizes": [33, 67], "children": [{"panel": "team"}, {"panel": "tasks"}]}, {"panel": "conversation"}]}
