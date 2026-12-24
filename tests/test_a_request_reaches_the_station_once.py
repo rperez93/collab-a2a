@@ -37,9 +37,13 @@ def profile(tmp_path, monkeypatch):
                        host_name="alice", token="t", home=str(tmp_path / "home"),
                        participant_id="p_alice")
     p.save(make_current=False)
+    monkeypatch.setitem(ISSUER, "profile", p)
     return p
 
 
+#: Whose requests `_launch` makes. IN ITS OUTBOX, as its command puts each there before it is sent: the feed's word that it
+#: issued one is not enough.
+ISSUER: dict = {}
 _real_sleep = time.sleep
 
 
@@ -105,8 +109,25 @@ def station(monkeypatch):
 
 def _launch(brief="Review PR 12", **extra):
     body = {"slot": "builder", **({"brief": brief} if brief else {})}
-    return {"op_id": schema.new_op_id(), "kind": "launch.request", "session": "s_fwd",
-            "body": body, **extra}
+    op = {"op_id": schema.new_op_id(), "kind": "launch.request", "session": "s_fwd",
+          "body": body, **extra}
+    if "profile" in ISSUER:
+        from collab.client.operations import Outbox
+        Outbox(ISSUER["profile"].dir).enqueue(op)
+    return op
+
+
+def test_a_request_whose_outbox_cannot_be_read_now_waits_and_is_not_dropped(profile, hub, station, monkeypatch):
+    from collab.client.operations import Outbox
+    op, real = _launch(), Outbox.get
+
+    def locked(self, op_id):
+        raise OSError("locked")
+    monkeypatch.setattr(Outbox, "get", locked)
+    assert station_forward.forward(profile, op, "p_alice") is None and station.executed == []
+    monkeypatch.setattr(Outbox, "get", real)
+    assert station_forward.forward(profile, op, "p_alice")["state"] == "reserved"
+    _settle()
 
 
 def _settle():

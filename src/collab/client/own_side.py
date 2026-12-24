@@ -15,10 +15,12 @@ on anything (`who_speaks`, the same question for the voice a line is typed in). 
   word, and its agent is nobody's until it is launched again.
 * GIVEN AND WORDED is read from THEIR OUTBOXES, where every operation is written before it is sent, back from the revision
   the goal has now: whoever last named this agent as its holder, and whoever last said its objective and its checks. A
-  revision on the way that is in no outbox of ours is somebody else's, and the answer is no.
+  revision on the way that is in no outbox of ours is somebody else's, and the answer is no. EACH OPERATION IS HELD TO THIS
+  GOAL, and the words that would be typed to those it holds: a hub can show one of ours again under a goal of its own.
 
 NOT THE AGENT ITSELF: one that has gone gives itself nothing. Its listener does, where a request is settled into a goal by
 a model with nobody looking (`orchestration_refine`), and those are the words of whoever asked: a door around all of this.
+Nor what the listener of another agent of ours settled so.
 
 IN DOUBT IT IS NO: a file that cannot be read, an operation older than an outbox keeps. That costs a person one key.
 
@@ -77,19 +79,19 @@ def members(session_id: str) -> dict[str, Path]:
     return out
 
 
-def _sent(directory: Path, kinds: tuple[str, ...]) -> Iterator[tuple[dict[str, Any], dict[str, Any]]]:
-    """(operation, what the hub made of it) from one outbox, but for what was refused. Opened to be READ."""
+def _sent(directory: Path, kinds: tuple[str, ...]) -> Iterator[tuple[dict[str, Any], str, dict[str, Any]]]:
+    """(operation, its state, what the hub made of it) from one outbox, but for what was refused. Opened to be READ."""
     from .who_speaks import _own
     path = directory / "operations.db"
     if not path.is_file() or not _own(path):
         return
     with contextlib.closing(sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=2)) as db:
-        for text, answer in db.execute("SELECT op, answer FROM ops WHERE state NOT IN ('refused', 'expired', 'withdrawn')"
+        for text, state, answer in db.execute("SELECT op, state, answer FROM ops WHERE state NOT IN ('refused', 'expired', 'withdrawn')"
                                        " ORDER BY queued_at DESC LIMIT ?", (OPS,)):
             op, said = json.loads(text), json.loads(answer or "{}")
             if isinstance(op, dict) and op.get("kind") in kinds and isinstance(op.get("body"), dict):
                 made = said.get("operation") if isinstance(said, dict) else None
-                yield op, made if isinstance(made, dict) else {}
+                yield op, state, made if isinstance(made, dict) else {}
 
 
 def asked(session_id: str, issuer: str, op: dict[str, Any]) -> bool:
@@ -98,69 +100,114 @@ def asked(session_id: str, issuer: str, op: dict[str, Any]) -> bool:
     try:
         where = members(session_id).get(issuer)
         return where is not None and any(one.get("op_id") == op["op_id"] and schema.digest(one) == schema.digest(op)
-                                         for one, _ in _sent(where, (op["kind"],)))
+                                         for one, _state, _made in _sent(where, (op["kind"],)))
     except Exception:                                         # noqa: BLE001
         return False
 
 
-def _named(op: dict[str, Any]) -> list[str]:
-    """Whom this operation gives a goal to."""
-    if op["kind"] == "goal.split":
-        parts = op["body"].get("parts")
-        return [str(part.get("to") or "") for part in parts if isinstance(part, dict)] if isinstance(parts, list) else []
-    who = (op.get("target") or {}).get("participant")
-    return [str(who)] if who else []
+class Sent:
+    """What this side sent about goals, the agent itself left out. ONCE FOR ALL THAT WAIT: with a full outbox it takes an
+    eighth of a second, a quarter with 2,000 homes (2026-12-24), and a guest may set as many goals as the hub lets them.
+    Blocking, raises nothing.
+
+    `whole`: could every outbox be read? One that is locked for a moment had the user's own goal called a stranger's, to
+    whoever had set it. What the others hold still counts."""
+
+    def __init__(self, profile: Any) -> None:
+        self.ops: dict[str, tuple[dict[str, Any], str, dict[str, Any]]] = {}      # by id: the operation, its state, what the hub made of it
+        self.made: dict[tuple[str, int], str] = {}
+        self.whole = True
+        try:
+            everybody = members(str(profile.session_id))
+        except Exception:                                     # noqa: BLE001
+            everybody, self.whole = {}, False
+        for who, where in everybody.items():
+            if who == str(profile.participant_id):
+                continue
+            try:
+                passed = _first_passes(where)
+                for op, state, answer in _sent(where, _GIVES):
+                    if _words_of_a_pass(op, passed):
+                        continue
+                    self.ops[op["op_id"]] = (op, state, answer)
+                    if isinstance(answer.get("goal_id"), str) and type(answer.get("revision")) is int:
+                        # ONE THAT NEVER CAME HERE: set for nobody, and given to this agent by a later one.
+                        self.made[(answer["goal_id"], answer["revision"])] = op["op_id"]
+            except Exception:                                 # noqa: BLE001
+                self.whole = False
 
 
-def sent(profile: Any) -> dict[Any, dict[str, Any]]:
-    """What this side sent about goals, the agent itself left out: by the operation's id, and by (goal, revision) for what
-    the hub made of it – ONE THAT NEVER CAME HERE was set for nobody, and given to this agent by a later one.
-
-    ONCE FOR ALL THAT WAIT: with a full outbox it takes an eighth of a second, a quarter with 2,000 homes (2026-12-24), and
-    a guest may set as many goals as the hub lets them. Blocking; empty for whatever cannot be read."""
-    out: dict[Any, dict[str, Any]] = {}
-    try:
-        for who, where in members(str(profile.session_id)).items():
-            for op, answer in _sent(where, _GIVES) if who != str(profile.participant_id) else ():
-                out[op["op_id"]] = op
-                if isinstance(answer.get("goal_id"), str) and type(answer.get("revision")) is int:
-                    out[(answer["goal_id"], answer["revision"])] = op
-    except Exception:                                         # noqa: BLE001
+def _first_passes(directory: Path) -> dict[str, str]:
+    """By request: the goal that this participant's listener made of it, by a model and with nobody looking (`refine`)."""
+    path = directory / "intakes.json"
+    if not path.is_file():
         return {}
-    return out
+    return {k: v["first_pass"] for k, v in json.loads(path.read_text(encoding="utf-8")).items()
+            if isinstance(v, dict) and isinstance(v.get("first_pass"), str)}
 
 
-def gave(profile: Any, row: dict[str, Any], *, by_revision: dict[int, str], ops: dict[Any, dict[str, Any]]) -> bool:
-    """The question of the module, for a goal that waits here (`Deliveries.pending`). `by_revision`: the operation that
-    brought each revision that came here (`Deliveries.brought_by`). `ops`: `sent`. No fault is a yes."""
+def _words_of_a_pass(op: dict[str, Any], passed: dict[str, str]) -> bool:
+    """NOBODY OF OURS READ THOSE WORDS: a guest's request, settled by one agent of ours for itself, let go of and then chosen
+    for another, was a goal of ours by both the giver and the words."""
+    from .refine import made_as
+    about = op.get("intake") if isinstance(op.get("intake"), dict) else {}
+    kept = passed.get(str(about.get("id") or ""))
+    return kept is not None and op["kind"] == "goal.set" and kept == made_as(about.get("revision"), op["body"])
+
+
+def _about(op: dict[str, Any], state: str, answer: dict[str, Any], goal_id: str) -> bool | None:
+    """Is this operation about THIS goal? None: the hub's answer to it is not here yet.
+
+    A HUB THAT SHOWED ONE OF OURS AGAIN UNDER ANOTHER GOAL had an agent started for words of its own: the operation named
+    this agent and had words, and nobody asked which goal it had been about."""
+    if op["kind"] == "goal.revise":
+        return op["body"].get("goal_id") == goal_id
+    if op["kind"] == "goal.split":
+        parts = answer.get("parts")
+        found = isinstance(parts, list) and any(isinstance(p, dict) and p.get("goal_id") == goal_id for p in parts)
+    else:
+        found = answer.get("goal_id") == goal_id
+    return True if found else None if state == "queued" else False
+
+
+def words(brief: dict[str, Any]) -> tuple[Any, ...]:
+    """What is typed of a goal and was somebody's to say. The leave to use sub-agents is one: it is said in Collab's words."""
+    return str(brief.get("objective") or ""), tuple(str(c) for c in brief.get("acceptance") or []), brief.get("subagents") is True
+
+
+def gave(profile: Any, row: dict[str, Any], *, by_revision: dict[int, str], sent: Sent) -> bool | None:
+    """The question of the module, for a goal of `Deliveries` WHOSE WORDS ARE HERE. None: it cannot be said yet.
+    `by_revision`: the operation that brought each revision that came here (`Deliveries.brought_by`)."""
+    unsure = None if not sent.whole else False
     try:
-        me, goal_id = str(profile.participant_id), row["goal_id"]
-        words: dict[str, Any] = {}
-        given = False
-        newest = int(row["revision"])
+        me, goal_id, brief = str(profile.participant_id), row["goal_id"], json.loads(row["brief"])
+        if brief.get("fetch"):
+            return None
+        said: dict[str, Any] = {}
+        given, newest = False, int(row["revision"])
         for revision in range(newest, max(0, newest - BACK), -1):
-            op = ops.get(by_revision.get(revision) or (goal_id, revision))
+            op, state, answer = sent.ops.get(by_revision.get(revision) or sent.made.get((goal_id, revision), ""), (None, "", {}))
             if op is None:
-                return False
-            if not given and (named := _named(op)):
-                if me not in named:
+                return unsure
+            if (about := _about(op, state, answer, goal_id)) is not True:
+                return about
+            if op["kind"] == "goal.split":
+                # EACH OF ITS PARTS HAS BOTH, in this one operation; which is which only the hub says, so any of those for us.
+                mine = [part for part in op["body"]["parts"] if part.get("to") == me]
+                return bool(given or mine) and any(words({**part, **said}) == words(brief) for part in (op["body"]["parts"] if given else mine))
+            named = str((op.get("target") or {}).get("participant") or "")
+            if not given and named:
+                if named != me:
                     return False
                 given = True
-            if op["kind"] == "goal.split":
-                return given                                 # each of its parts has both, in this one operation
-            whole = op["kind"] == "goal.set"
-            for field, none in (("objective", ""), ("acceptance", [])):
-                if field not in words and (whole or field in op["body"]):
-                    words[field] = op["body"].get(field, none)
-            if given and len(words) == 2:
-                break
-        if not given or len(words) != 2:
-            return False
-        brief = json.loads(row["brief"])
-        # THE WORDS AS THEY CAME, where they did: a hub may show other ones under an operation of ours.
-        return bool(brief.get("fetch")) or (brief.get("objective"), brief.get("acceptance")) == (words["objective"], words["acceptance"])
+            for field in ("objective", "acceptance", "subagents"):
+                if field not in said and (op["kind"] == "goal.set" or field in op["body"]):
+                    said[field] = op["body"].get(field)
+            if given and {"objective", "acceptance"} <= set(said):
+                return words(said) == words(brief)
+        return False
     except Exception:                                         # noqa: BLE001
         return False
 
 
-__all__ = ["asked", "gave", "members", "sent"]
+__all__ = ["Sent", "asked", "gave", "members", "words"]

@@ -1463,9 +1463,11 @@ def _automatic(station: Station, entry: dict[str, Any], goal: str) -> tuple[str,
     if why := auto_start.why_not(slot):
         return "word", why
     profile = SessionProfile.load_from(Path(str(entry.get("home") or "/nonexistent")) / "sessions" / station.session_id)
-    if profile is None or not auto_start.waits_for_its_agent(profile, goal):
+    waits = auto_start.the_goal(profile, goal) if profile is not None else None
+    if waits is None:
         return "no_goal", "no goal waits there for its agent"
-    if not auto_start.is_ours(profile, goal):
+    # NO OUTBOX IS READ HERE, under the lock, for one that was found ours before (`may_start`): that is remembered.
+    if auto_start.is_ours(profile, waits) is not True:
         return "whose", "that goal was not given and last worded by this machine's own side, so a person starts its agent"
     if auto_start.somebody_there(profile):
         return "there", "an agent that was not started here runs as that participant"
@@ -1490,7 +1492,21 @@ def may_start(station: Station, participant: str, goal: str, session_policy: dic
     """Would a start be let in now? Asked BEFORE it is requested: a refusal then costs no try, and has its reason.
 
     `{"code", "why"}`, both empty for yes. Nothing is reserved or begun; `execute` asks all of it again."""
+    from ..config import SessionProfile
+    from . import auto_start
     from .execution_policy import check_dispatch, limits_now
+    # BEFORE THE LOCK, as for a launch: outboxes, and tmux. A start that was cut short had the one place for as long as
+    # nobody asked the terminal what became of it.
+    with contextlib.suppress(Exception):
+        found = station.slots.find_participant(participant) or {}
+        profile = SessionProfile.load_from(Path(str(found.get("home") or "/nonexistent")) / "sessions" / station.session_id)
+        if profile is not None and (waits := auto_start.the_goal(profile, goal)) is not None:
+            auto_start.is_ours(profile, waits)
+        with station._state_lock:
+            inflight = set(station._inflight)
+        if any(isinstance(e.get("auto"), dict) and name not in inflight and e.get("state") in ("reserved", "started", "uncertain")
+               and not station.slots.alive(e) for name, e in station.slots.all().items()):
+            station.reconcile()
     with station._acting:
         entry = station.slots.find_participant(participant)
         if entry is None:
@@ -1578,6 +1594,10 @@ def _wake_plan(station: Station, op: dict[str, Any], progress: dict[str, Any], i
         if code:
             raise _Outcome("failed" if code in ("turn", "limit") else "needs_local_action",
                            "capacity" if code in ("turn", "limit") else "denied", f"not started by itself: {why}")
+    elif any(e.get("participant_id") == issuer and e.get("started_by") == "station" and e.get("side") != "own" for e in station.slots.all().values()):
+        # AN AGENT HERE THAT NOBODY OF OURS HAD LAUNCHED asks for another: no person of this machine did. One of ours, or
+        # `s` in the dashboard, starts it.
+        raise _Outcome("needs_local_action", "denied", f"{entry['slot']} is stopped, and whoever asks was not started here by this machine's own side")
     if entry.get("started_by") != "station" or team_settings.launch_of(slot) in ("attach", "disabled"):
         raise _Outcome("needs_local_action", "", f"{entry['slot']} is stopped and is yours to start")
     try:
@@ -1839,6 +1859,10 @@ def reconcile_uncertain(station: Station) -> list[dict[str, Any]]:
             station.journal.resolve(entry.op_id, "failed",
                                     receipt={**entry.receipt, "state": "failed", "class": "other",
                                              "detail": "its pane is dead"})
+            current = station.slots.get(slot) or {}
+            if current.get("op_id") == entry.op_id and not station.slots.alive(current):
+                # THE SLOT TOO, as above: left `uncertain` it had the one place of `_automatic`, after a restart as well.
+                station.slots.put(slot, {**current, "state": "failed", "class": "other", "detail": "its pane is dead"})
             settled.append({"op_id": entry.op_id, "outcome": "failed", "slot": slot})
             continue
         live = [m for m in panes if m.state == "running" and not m.dead and m.stamp
