@@ -66,9 +66,10 @@ ALARM = {"kind": "system", "body": {"event": "approval-security"}}
     (["direct"], {"to_id": "p_ann"}, True), (["mention"], {"to_id": "p_ann"}, False),
     (["mention"], {"text": "have a look, @ann."}, True), (["mention"], {"text": "@Ann"}, True),
     (["mention"], {"text": "@ann-2 has it"}, False), (["mention"], {"text": "ann has it, bob@ann"}, False),
+    (["mention"], {"text": "@a\u200bnn, look"}, True), (["mention"], {"text": "@@ann"}, False), (["mention"], {"text": "@x " * 51}, True),
     (["direct"], {"text": "@ann"}, False), (["direct", "mention"], {}, False), (["none"], {"to_id": "p_ann"}, False),
     (["none"], ALARM, True), (["none"], {"kind": "request"}, True), (None, {}, True)],
-    ids=["direct", "direct, not listed", "mention", "in capitals", "another's name", "no mention", "mention, not listed", "the room",
+    ids=["direct", "direct, not listed", "mention", "in capitals", "another's name", "no mention", "with what nobody sees in it", "two signs", "more than are looked through", "mention, not listed", "the room",
          "none", "the alarm", "not known", "no list"])
 def test_a_message_wakes_by_its_form(ann, wakes, what, said):
     slot("s_w", "p_ann", wakes)
@@ -148,11 +149,17 @@ def test_the_standing_reminder_still_comes(ann, monkeypatch):
 # -- goals -------------------------------------------------------------------------------------
 
 async def _beat(daemon):  # noqa: F811
-    daemon.clock[0] += 60
+    daemon.waker._set(attempted_at=0.0)                     # the 15 s between two are by the real clock, which stands still here
     if began := await daemon._maybe_deliver_goal():
         await daemon._waking
         daemon._waking = None
     return began
+
+
+def _woken(daemon):  # noqa: F811
+    """By something else, after all that came so far."""
+    daemon.clock[0] = time.time() + 1
+    daemon.waker.succeeded(None)
 
 
 @pytest.mark.asyncio
@@ -165,7 +172,7 @@ async def test_a_goal_waits_for_the_next_wake_and_is_then_typed_once(daemon):  #
     row = goal_delivery.Deliveries(daemon.profile.dir).get("g_1", 1)
     assert row["state"] == "pending" and daemon.reported == [], "given, and not refused"
     assert "1 goal(s) wait too" in daemon.waker.explain()["why"]
-    daemon.waker.succeeded(None)
+    _woken(daemon)
     assert await _beat(daemon) and not await _beat(daemon) and len(daemon.typed) == 1
 
 
@@ -175,7 +182,7 @@ async def test_a_new_revision_of_a_goal_that_the_agent_has_wakes_it(daemon):  # 
     slot("s_goal", "p_ann", ["direct"])
     daemon.clock[0] = time.time()
     await _noted(daemon, _goal(daemon))
-    daemon.waker.succeeded(None)
+    _woken(daemon)
     assert await _beat(daemon) and len(daemon.typed) == 1
     daemon.waker._set(woke_from=0.0)                        # nothing has woken it since
     await _noted(daemon, _goal(daemon, revision=2, seq=11, objective="fix the q4 report"))
@@ -349,7 +356,7 @@ def test_holding_back_costs_a_beat_next_to_nothing(ann):
     without = cost()
     slot("s_w", "p_ann", ["none"])
     for _ in range(wake.MAX_BATCH):
-        ann.say("x" * 4000)
+        ann.say("x" * 3900 + " @bob" * 20)
     ann.now[0] += 600
     assert not ann.wake.due()[0]
     held = cost()
