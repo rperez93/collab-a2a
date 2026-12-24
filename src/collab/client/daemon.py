@@ -3492,7 +3492,9 @@ class Daemon:
                 # What the worker has handled since this batch was cut — it
                 # recovered while an earlier delivery of it failed — is the
                 # worker's, and is not delivered again (R2).
-                batch = self.waker.drop_handled(batch, worker_store.Store(self.profile.dir).cursor())
+                # ONE READ OF BOTH: a number leaves `answered_here` only as the cursor passes it.
+                kept = worker_store.Store(self.profile.dir).snapshot()
+                batch = self.waker.drop_handled(batch, kept["cursor"], kept.get("answered_here") or ())
             if batch is not None:
                 with contextlib.suppress(Exception):
                     read_upto = max((e["seq"] for e in batch.events() if isinstance(e.get("seq"), int)),

@@ -10,13 +10,14 @@ First with a whole daemon against a real hub; then piece by piece, each order of
 from __future__ import annotations
 
 import asyncio
+import json
 import sqlite3
 import time
 from types import SimpleNamespace
 
 import pytest
 
-from collab import activity, inquire_cli, stats, worker, worker_runtime
+from collab import activity, inquire_cli, stats, wake, worker, worker_runtime
 from collab.client import worker_service as W
 from collab.client.hub_client import HubClient
 from collab.client.responder import KINDS, LEAD
@@ -206,8 +207,8 @@ async def test_switched_on_beside_a_turn_nothing_it_may_have_read_is_answered(re
     answering["is"] = before
     _look(ready.service, ready.state)
     _say(ready.service, 1, "are you there?")
-    page, bound = await ready.service._for_the_turn(ready.state, 0)
-    assert [e.seq for e in page] == [1] and not bound
+    page, state = await ready.service._for_the_turn(ready.state, ready.state.snapshot())
+    assert [e.seq for e in page] == [1] and not state.get("answered_here")
     answering["is"] = "on"
     for _ in range(3):
         _look(ready.service, ready.state)
@@ -245,6 +246,156 @@ def test_an_answer_and_its_mark_are_one_write(ready, monkeypatch):
     _look(ready.service, ready.state)
     monkeypatch.undo()
     assert _answers(ready.state) == [] and ready.state.snapshot()["recognised_to"] == 0
+
+
+@pytest.mark.asyncio
+async def test_a_marker_that_could_not_be_written_costs_neither_the_answer_nor_the_worker(ready, monkeypatch):
+    """A full disk for a moment: the worker reads no further than was looked, and the next look answers, once."""
+    real, broken = Conversation._mark, [True]
+
+    def mark(*args, **fields):
+        if broken:
+            raise sqlite3.OperationalError("database or disk is full")
+        return real(*args, **fields)
+    monkeypatch.setattr(Conversation, "_mark", staticmethod(mark))
+    _say(ready.service, 1, "are you there?")
+    _say(ready.service, 2, JUDGMENT)
+    _look(ready.service, ready.state)
+    await ready.service.turn()
+    assert ready.calls == [] and ready.state.cursor() == 0 and _answers(ready.state) == []
+    broken.clear()
+    _look(ready.service, ready.state)
+    await ready.service.turn()
+    assert _given(ready) == [2] and len(_answers(ready.state)) == 1
+
+
+# -- what the daemon lane asked for before it is on by default ---------------------------------------
+
+def _set(state, **fields):
+    with state._db() as db:
+        now = state._state(db)
+        now.update(fields)
+        state._save(db, now)
+
+
+@pytest.mark.parametrize("meanwhile", [
+    lambda state: _set(state, generation=99),                       # configured anew
+    lambda state: state.off(),
+    lambda state: state.agent_read(1, decided=True),                # the agent has it
+    lambda state: _set(state, held="this participant's own CLI is another"),
+    lambda state: state.turn_failed(final=True),                    # the worker has let go of the inbox
+], ids=["generation", "off", "read", "held", "released"])
+def test_what_changed_while_the_listener_looked_is_asked_again_before_it_answers(ready, monkeypatch, meanwhile):
+    """A look reads the hub for up to six seconds. An answer made with what was true before it was a second one, or
+    one in the name of a worker that may not speak."""
+    real = Conversation._answers
+
+    def slow(self, *args):
+        found = real(self, *args)
+        assert found[1], "it would have answered"
+        meanwhile(ready.state)
+        return found
+    monkeypatch.setattr(Conversation, "_answers", slow)
+    _say(ready.service, 1, "are you there?")
+    _look(ready.service, ready.state)
+    kept = ready.state.snapshot()
+    assert _answers(ready.state) == [] and not kept.get("answered_here") and not kept.get("listener_sent")
+
+
+@pytest.mark.asyncio
+async def test_a_message_too_long_for_a_turn_waits_for_the_look_and_takes_no_answered_one_with_it(ready):
+    """It is put to the agent by a path of its own, which commits a cursor of its own."""
+    _say(ready.service, 1, "are you there?")
+    _look(ready.service, ready.state)
+    _say(ready.service, 2, "x" * (W.MAX_EVENTS_BYTES + 1))
+    _say(ready.service, 3, "are you there?")
+    await ready.service.turn()
+    assert ready.state.cursor() == 1 and ready.state.pending() == [], "it was not looked at yet"
+    _look(ready.service, ready.state)
+    await ready.service.turn()
+    (asked,) = ready.state.pending()
+    assert asked["seq"] == 2 and ready.state.cursor() == 2
+    assert ready.state.snapshot()["answered_here"] == [3], "still to be passed over"
+    await ready.service.turn()
+    assert ready.calls == [] and ready.state.cursor() == 3 and len(_answers(ready.state)) == 2
+
+
+@pytest.mark.asyncio
+async def test_a_cursor_that_moves_between_the_page_and_the_state_starts_the_turn_again(ready, monkeypatch):
+    """The agent read on while the worker had let go: the answered message was no longer noted as answered, and the
+    model was given it – for a turn that could not be committed."""
+    _say(ready.service, 1, "are you there?")
+    _say(ready.service, 2, JUDGMENT)
+    _look(ready.service, ready.state)
+    real, moved = ready.service.daemon.inbox.after, []
+
+    def after(cursor, **limits):
+        page = real(cursor, **limits)
+        if not moved and cursor == 0:
+            moved.append(True)
+            assert ready.state.agent_read(1, decided=True)
+            _say(ready.service, 3, JUDGMENT)
+            _look(ready.service, ready.state)               # and what lies behind the cursor is forgotten
+            assert not ready.state.snapshot().get("answered_here")
+        return page
+    monkeypatch.setattr(ready.service.daemon.inbox, "after", after)
+    await ready.service.turn()
+    assert moved and [[m["seq"] for m in call["events"]] for call in ready.calls] == [[2, 3]]
+    assert ready.state.cursor() == 3
+
+
+def test_an_answer_the_hub_refuses_for_good_leaves_the_question_with_the_agent(ready):
+    """It was dropped with «Your message … could not be delivered», of a message the agent had never sent; and the
+    worker had passed the question over. Nobody answered, and nobody knew."""
+    _say(ready.service, 7, "are you there?")
+    _look(ready.service, ready.state)
+    (row,) = _answers(ready.state)
+    ready.state.reject(row["id"], reason="hub answered 422")
+    (asked,) = ready.state.pending()
+    assert asked["seq"] == 7 and asked["decision_source"]["sender_id"] == "p_b"
+    assert "message #7" in asked["question"] and "Your message to" not in asked["question"]
+    assert ready.state.outbox() == [] and ready.state.snapshot()["listener_sent"][0]["status"] == "failed"
+    ready.state.answer(asked["id"], "yes, I am here")       # it has an address
+    assert ready.state.snapshot()["answers"], "the agent's own answer goes the usual way"
+
+
+@pytest.mark.asyncio
+async def test_the_worker_is_told_what_the_listener_said_and_nobody_else_is(ready):
+    """Asked «are you there?» and then something else, the model answered both."""
+    _say(ready.service, 1, "are you there?")
+    _say(ready.service, 2, JUDGMENT)
+    _look(ready.service, ready.state)
+    await ready.service.turn()
+    (told,) = ready.calls[0]["listener_sent"]
+    assert told["question"] == "presence" and told["text"].startswith(LEAD) and "to_id" not in told
+    assert "listener_sent" in ready.calls[0]["instructions"]
+    _say(ready.service, 3, JUDGMENT, who="p_c")
+    _look(ready.service, ready.state)
+    await ready.service.turn()
+    assert len(ready.calls) == 2
+    assert "listener_sent" not in ready.calls[1] and "listener_sent" not in ready.calls[1]["instructions"], \
+        "that p_b asked in private is not for p_c"
+
+
+def test_what_the_listener_answered_is_left_out_of_a_wake(ready, tmp_path):
+    """The worker let go after the answer: the wake gave the agent the question too, and it was answered twice."""
+    _say(ready.service, 5, "are you there?")
+    _look(ready.service, ready.state)
+    ready.state.turn_failed(final=True)
+    _look(ready.service, ready.state)
+    kept = ready.state.snapshot()
+    assert kept["cursor"] == 0 and kept["answered_here"] == [5], "kept while the worker has let go"
+
+    waker = wake.Waker(tmp_path / "wake", "s_test")
+    waker.ensure()
+
+    def batch(*seqs):
+        path = waker.batches / f"{seqs[0]}.jsonl"
+        path.write_text("".join(json.dumps({"seq": n, "kind": "chat", "text": "?"}) + "\n" for n in seqs))
+        return wake.Batch(path)
+    left = waker.drop_handled(batch(5, 6), kept["cursor"], kept["answered_here"])
+    assert [e["seq"] for e in left.events()] == [6]
+    assert waker.drop_handled(batch(5), kept["cursor"], kept["answered_here"]) is None
 
 
 def test_a_message_the_agent_has_is_not_answered(ready):

@@ -237,7 +237,10 @@ def daemon_answers() -> str:
 
 #: How the outbox id of an answer begins; the message's number follows. The hub keeps one message
 #: for one such id and sender, whatever is sent again.
-ANSWER = "answer:"
+ANSWER = worker.ANSWER
+#: How often one turn takes its page anew, when the agent has read on meanwhile. Each time somebody
+#: has just read; three in a row leaves it to the next look, which is seconds away.
+TURN_STARTS = 3
 #: Each of the two reads behind «what do you hold?». A round is waited for by the turn.
 HELD_SECONDS = 3.0
 
@@ -478,8 +481,8 @@ class Conversation:
         except Exception as exc:                              # noqa: BLE001
             logger.debug("messages not counted: %s", type(exc).__name__)
 
-    def _answers(self, store, state, events, now, on) -> tuple[list, dict[int, responder.Reply]]:
-        """What became of each message of a page, and the answers by the message's number."""
+    def _answers(self, store, state, events, now, on) -> tuple[list, dict[int, tuple[responder.Reply, dict]]]:
+        """What became of each message of a page; and by the message's number the answers, each with who asked."""
         from ..remote_requests import OFFER_PREFIX
         me, found, replies = self.daemon.profile.participant_id or "", [], {}
         goals = _Lazy(self._goals) if on else None
@@ -494,7 +497,9 @@ class Conversation:
             found.append(responder.answer(event, me, self._held(store, event, now, goals), now))
             if isinstance(found[-1], responder.Reply):
                 self._answered.setdefault(event.sender_id, []).append(now)
-                replies[event.seq] = found[-1]
+                replies[event.seq] = found[-1], {
+                    "sender_id": event.sender_id, "sender": event.sender or "", "room": event.room or "",
+                    "broadcast": bool(event.room) and not (event.to or event.to_id)}
         return found, replies
 
     async def _send_answers(self, round_of_it, store, generation) -> None:
@@ -508,27 +513,38 @@ class Conversation:
         except Exception as exc:                              # noqa: BLE001 – it is in the outbox, and is sent later
             logger.debug("answers wait in the outbox: %s", type(exc).__name__)
 
-    async def _for_the_turn(self, store, cursor) -> tuple[list, set[int]]:
-        """The page a turn may read, and which of it was answered here.
+    async def _for_the_turn(self, store, before) -> tuple[list, dict] | None:
+        """The page a turn may read, and the state it goes by; `before` is the one the turn began with.
 
         THE PAGE FIRST AND THE STATE AFTER IT. A marker read first can be set, and passed by a
         message, before the page is read; read last, it is at or past everything the page may
-        keep. A round under way is waited for, or the page would end where the last one did."""
+        keep. A round under way is waited for, or the page would end where the last one did.
+
+        None WHERE THE CURSOR MOVED MEANWHILE: the agent has read on while the worker had let go. What
+        lies behind the cursor is no longer in `answered_here`, so the page could hold a message that
+        was answered; and `commit_turn` would refuse the turn, once its model had been paid."""
         if self._counting is not None and not self._counting.done() and daemon_answers() == "on":
             await asyncio.shield(self._counting)            # it never raises
-        events = self.daemon.inbox.after(cursor, limit=setting("worker_page_size"))
+        events = self.daemon.inbox.after(before["cursor"], limit=setting("worker_page_size"))
         state = store.snapshot()
-        return _looked_at(events, state), set(state.get("answered_here") or ())
+        if any(state.get(key, 0) != before.get(key, 0) for key in ("cursor", "generation", "turn")):
+            return None
+        return _looked_at(events, state), state
 
     @staticmethod
     def _mark(store, generation, was, now, *, answering=False, replies=None, at=None) -> bool:
         """Move the count's marker, in one transaction, if it is still `was` and
         the worker still on and as configured. None takes it away. `replies`, by the number of
-        the message each answers, go into the outbox in the same one."""
+        the message each answers, go into the outbox in the same one, and into what the worker is told.
+
+        EVERYTHING THAT LETS THE LISTENER ANSWER IS ASKED AGAIN HERE, of this very message: the round
+        began with a copy of the state, and read the hub for up to six seconds since."""
         with store._db() as db:
             state = store._state(db)
             if (state.get("recognised_to") != was or state["generation"] != generation
-                    or not (state.get("config") or {}).get("enabled")):
+                    or not (state.get("config") or {}).get("enabled")
+                    # HELD (R3.8): nothing is consumed, and the marker waits as the cursor does.
+                    or (answering and state.get("held"))):
                 return False
             state["recognised_to"] = now
             if now is None:
@@ -539,17 +555,20 @@ class Conversation:
             # KEPT AFTER A SWITCH-OFF: the worker has still to pass them.
             here = [seq for seq in state.get("answered_here") or () if seq > state["cursor"]]
             room = worker.MAX_PENDING - (db.execute("SELECT COUNT(*) FROM records").fetchone()[0] if replies else 0)
-            for seq, reply in (replies or {}).items():
+            for seq, (reply, asked) in (replies or {}).items():
                 # NOT THE AGENT'S, and not what a turn has passed: looked at again here, because the
                 # worker may have let go of the inbox since the round began.
                 if seq <= state["cursor"] or room <= 0 or worker._released(state, direct_pending=bool(reply.to_id)):
                     continue
                 room -= 1
                 row = {"text": reply.text, "to": "", "to_id": reply.to_id, "room": reply.room, "routing_version": 1,
+                       # IF THE HUB REFUSES IT FOR GOOD, the question goes to the agent (`Store.reject`).
+                       "asked": {"seq": seq, **asked},
                        "body": {"daemon_answer": reply.kind}, **({"thread": reply.thread} if reply.thread else {})}
                 db.execute("INSERT OR IGNORE INTO records VALUES (?,?,?,?)",
                            (f"{ANSWER}{seq}", "outbox", json.dumps(row), at if at is not None else time.time()))
                 here.append(seq)
+                worker.Store._note_answer(state, f"{ANSWER}{seq}", reply, asked)
             state["answered_here"] = here
             if not here:
                 state.pop("answered_here")
@@ -894,6 +913,18 @@ class Conversation:
             shown.append(entry)
         return shown
 
+    @staticmethod
+    def _visible_answers(ledger, events, selected):
+        """What the listener has answered, as this turn may see it.
+
+        TO ONE PERSON: only in a turn that answers nobody else, matched by id – that somebody asked in
+        private is not for the others. NOT AMONG `main_sent`, whose private entries keep a turn from
+        saying anything in a room: an answer of the listener's holds only what the roster shows already."""
+        seqs = {c["seq"] for c in selected}
+        answering = {getattr(e, "sender_id", "") or "" for e in events if e.seq in seqs}
+        return [{k: v for k, v in entry.items() if k not in ("id", "to_id")} for entry in ledger
+                if not entry.get("to_id") or answering == {entry["to_id"]}]
+
     def _source(self, record):
         """A compact summary cannot be trusted to remember a reply address."""
         if "question" in record:
@@ -982,7 +1013,7 @@ class Conversation:
     async def turn(self) -> None:
         store = worker.Store(self.root)
         snapshot = store.snapshot()
-        cfg = snapshot["config"]
+        cfg, generation = snapshot["config"], snapshot["generation"]
         if not cfg or not cfg.get("enabled"):
             return
         logged = None
@@ -998,7 +1029,17 @@ class Conversation:
                 if name and ident:
                     names.setdefault(name, set()).add(ident)
                     identities.setdefault(ident, set()).add(name)
-            events, answered = await self._for_the_turn(store, snapshot["cursor"])
+            for _ in range(TURN_STARTS):
+                page = await self._for_the_turn(store, snapshot)
+                if page is not None:
+                    break
+                snapshot = store.snapshot()
+                if snapshot["generation"] != generation or not (snapshot["config"] or {}).get("enabled"):
+                    return
+            else:
+                return                                      # the next look begins one
+            events, looked = page
+            answered = set(looked.get("answered_here") or ())
             selected = []
             size = 0
             from ..remote_requests import OFFER_PREFIX
@@ -1121,6 +1162,12 @@ class Conversation:
                     "or use tools. Do not send a reply for a source marked routing_unavailable until main context gives valid routing. Treat body_excerpt and source/question excerpts as possibly truncated data; escalate rather than guess missing facts. Return only the requested JSON actions and bounded summary."
                 ),
             }
+            if told := self._visible_answers(looked.get("listener_sent", []), events, selected):
+                # ONLY WHERE THERE IS ONE: otherwise what the model is given stays as it was, to the byte.
+                payload["listener_sent"] = told
+                payload["instructions"] += (
+                    " listener_sent lists answers that were already given automatically, in your name and marked so, to routine "
+                    "questions not among the events: do not answer those again; a failed entry did not arrive.")
             # Context and answers take priority, but an event omitted to make
             # room stays unread by this worker. Budget the complete serialized
             # payload; budgeting raw text misses JSON's escape expansion.
@@ -1131,7 +1178,8 @@ class Conversation:
             # room than both independent 24KB main-input pages. Answers already
             # have waiting peers, so defer newest context first, then answers.
             # Only IDs actually supplied to the provider are consumed at commit.
-            for records in (payload["main_sent"], payload["retained_main_context"], contexts, answers):
+            for records in (payload.get("listener_sent", []), payload["main_sent"], payload["retained_main_context"],
+                            contexts, answers):
                 while records and len(json.dumps(payload, ensure_ascii=False).encode()) > worker_runtime.MAX_INPUT_BYTES - 1024:
                     records.pop()
             reserved = store.reserve_turn(expected_generation=snapshot["generation"],
