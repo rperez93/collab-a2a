@@ -572,7 +572,7 @@ def _changed_line(inbox: Any, row: dict[str, Any]) -> str:
         outcome = env.body.get("outcome") or {}
         lost = lost_words(outcome)
         if "intake" not in (env.body.get("op") or {}):
-            return (f"Collab check: {by} gave goal {goal} on{revision}, its words as they were, and you had reported it done: that report is kept "
+            return (f"Collab check: {by} had goal {goal} begun anew{revision}, its words as they were, and you had reported it done: that report is kept "
                     f"and no longer counts. Nothing is asked of you. `collab goal show {goal}` has both.")
         if outcome.get("checks_changed") is True:
             lost = (" THE CHECKS changed, and it was its holder's side that changed them." if outcome.get("by_holder") is True else
