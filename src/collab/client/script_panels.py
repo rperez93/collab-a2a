@@ -23,24 +23,29 @@ THE BOUNDS (`Runner`, `run`), and what each is for:
     MAX_OUTPUT  one that floods, both pipes together; the group is ended by KILL at once
     MAX_INPUT   one that never reads: written beside the reading, under the same seconds
     MAX_MEMORY  one that grows, itself or in what it starts: what they really hold, looked at while it runs (`Memory`)
-    CPU_LEFT    one whose dashboard was killed: the system ends it, since nobody else is there to
+    CPU_LEFT    one whose dashboard was killed, and what it started: the system ends it, since nobody else is there to
+    LEAVES      the same, at once and for the script itself: Linux ends it with the thread that started it
     REST        one that spins: never sooner again than ten times what the last run took
     ONE AT A TIME, on a thread that lives while a panel is on screen; the screen waits for none
 
 THE FIGURES ARE PROPOSED (2026-12-24): chosen by reading, and not yet set against a measurement of real panels.
 
 A RUN THAT FAILED says so in the panel's heading and leaves the last good output under it. NOT COVERED: a child that
-begins a session of its own is not in the group, and is not ended; and one that grows by gigabytes a second is past
-MAX_MEMORY by what it took between two looks.
+begins a session of its own is not in the group, and is ended only where the run is cut for its memory; one that grows by
+gigabytes a second is past MAX_MEMORY by what it took between two looks; and with the dashboard killed nobody looks, so what the
+script had started goes on, whatever it holds, until it ends or has used its CPU_LEFT.
 """
 from __future__ import annotations
 
 import contextlib
+import functools
 import json
 import math
 import os
 import re
 import selectors
+import shlex
+import shutil
 import signal
 import stat
 import subprocess
@@ -111,9 +116,11 @@ PASSED = ("PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LANGUAGE", "TZ", 
           "COLLAB_CONFIG", "COLLAB_STATE_DIR", "COLLAB_PEERS_DIR")
 PASSED_PREFIXES = ("LC_", "XDG_")
 
-#: How a `.py` is started. ITS FOLDER IS TAKEN OFF `sys.path`, where Python puts it first: a `json.py` beside a script was what
+#: How a Python script is started, a `.py` and one whose first line names a Python. ITS FOLDER IS TAKEN OFF `sys.path`, where Python puts it first: a `json.py` beside a script was what
 #: `import json` ran, placed or not and whoever may write to it; and a panel called `collab` broke the helper for all the
-#: others. By hand and not by PYTHONSAFEPATH alone, which Python has from 3.11 on. `os` is loaded before this begins.
+#: others. By hand and not by PYTHONSAFEPATH, which Python has from 3.11 on, and which goes on to EVERYTHING that the script
+#: starts: `python3 ~/tools/report.py` no longer found the module beside it, as a panel and nowhere else. `os` is loaded before
+#: this begins.
 _START = ("import os, sys\n"
           "path = sys.argv[1]\n"
           "mine = {os.path.realpath(p) for p in (os.getcwd(), os.path.dirname(path))}\n"
@@ -166,6 +173,23 @@ def find(name: str, kind: str = "panels") -> Path:
     return path
 
 
+def _first_line(path: Path) -> str:
+    with contextlib.suppress(OSError), path.open("rb") as fh:
+        line = fh.readline(256).decode("utf-8", "replace").strip()
+        return line[2:].strip() if line.startswith("#!") else ""
+    return ""
+
+
+def _python(first: str) -> list[str] | None:
+    """The Python that this first line names, with its options; None for anything else."""
+    words = first.split()
+    by_env = words[:1] if words and Path(words[0]).name == "env" else []
+    rest = words[len(by_env):]
+    if by_env and rest[:1] == ["-S"]:
+        rest = rest[1:]
+    return [*by_env, *rest] if rest and re.fullmatch(r"python[\d.]*", Path(rest[0]).name) else None
+
+
 def command(path: Path) -> list[str]:
     """A `.py` by the Python that Collab runs on, or `from collab.panels import …` would find no Collab where it was
     installed by itself; anything else by its own first line."""
@@ -173,14 +197,25 @@ def command(path: Path) -> list[str]:
         return [sys.executable, "-c", _START, str(path)]
     if not os.access(path, os.X_OK):
         raise PanelError(f"{path.name} cannot be executed: chmod u+x {path}")
+    if (python := _python(_first_line(path))) is not None:
+        return [*python, "-c", _START, str(path)]
     return [str(path)]
+
+
+def _looked_in(path: str) -> str:
+    """`PYTHONPATH` without what is the panels' folder: an entry that is empty or relative means the folder one stands in, and a
+    `sitecustomize.py` there ran before `_START` could say no. `export PYTHONPATH=$PYTHONPATH:/x` makes an empty one."""
+    here = os.path.realpath(folder())
+    return os.pathsep.join(p for p in path.split(os.pathsep) if os.path.isabs(p) and os.path.realpath(p) != here)
 
 
 def environment(profile: Any, name: str, width: int, height: int) -> dict[str, str]:
     """The short list, and what the script is for. WHERE THE SESSION IS goes too (COLLAB_HOME), or no `collab … --json`
     that a script calls would find it; and one that calls `collab send` speaks as this participant."""
     kept = {k: v for k, v in os.environ.items() if k in PASSED or k.startswith(PASSED_PREFIXES)}
-    return {**kept, "PYTHONSAFEPATH": "1", "COLLAB_PANEL": name, "COLLAB_PANEL_WIDTH": str(max(width, 1)), "COLLAB_PANEL_HEIGHT": str(max(height, 1)),
+    if looked := _looked_in(kept.pop("PYTHONPATH", "")):
+        kept["PYTHONPATH"] = looked
+    return {**kept, "COLLAB_PANEL": name, "COLLAB_PANEL_WIDTH": str(max(width, 1)), "COLLAB_PANEL_HEIGHT": str(max(height, 1)),
             "COLLAB_SESSION": str(getattr(profile, "session_id", "") or ""), "COLLAB_HOME": str(getattr(profile, "home", "") or "")}
 
 
@@ -263,6 +298,27 @@ class Memory:
             waiting += look.children(pid)[0]
         return total
 
+    def end_those_that_left(self) -> None:
+        """KILL for what was counted and is not in the group. A child with a session of its own was counted, the heading said that
+        the run was cut for its memory, and the child grew on; the next run started another.
+
+        BY A HANDLE and never by the number alone: it is opened, then asked for its start, and only then signalled, so that a
+        number that came round again is nobody we end. Where there is no such handle nobody is ended."""
+        if self._proc is None or not hasattr(os, "pidfd_open"):
+            return
+        self._proc.reads_left, self._proc.bytes_left = 1024, 2_000_000
+        for pid, started in self._known.items():
+            if not started or pid == self.pid:
+                continue
+            with contextlib.suppress(OSError):
+                handle = os.pidfd_open(pid)
+                try:
+                    now = self._proc.process(pid)
+                    if now is not None and now.started == started and os.getpgid(pid) != self.pid:
+                        signal.pidfd_send_signal(handle, signal.SIGKILL)
+                finally:
+                    os.close(handle)
+
     def _find_the_group(self) -> None:
         with contextlib.suppress(OSError), os.scandir("/proc") as entries:
             for entry in entries:
@@ -281,14 +337,28 @@ class Memory:
                    if len(parts := row.split()) == 2 and parts[0] == str(self.pid) and parts[1].isdigit())
 
 
+@functools.lru_cache(maxsize=1)
+def _leaves() -> str:
+    """What has the system end the script when the thread that started it is gone, for the shell that starts it; "" where there
+    is nothing. ASKED ONCE, since not every `setpriv` can: one that refused would have run no panel at all."""
+    program = shutil.which("setpriv")
+    if sys.platform != "linux" or program is None:
+        return ""
+    with contextlib.suppress(OSError, subprocess.SubprocessError):
+        if subprocess.run([program, "--pdeathsig", "KILL", "true"], stdin=subprocess.DEVNULL, capture_output=True, timeout=2.0).returncode == 0:
+            return f"{shlex.quote(program)} --pdeathsig KILL "
+    return ""
+
+
 def execute(argv: list[str], data: bytes, *, env: Mapping[str, str], cwd: Path, seconds: float = SECONDS,
             cancel: threading.Event | None = None) -> Ran:
     """Run it, bounded. Never raises for what the script does."""
     began = time.monotonic()
     try:
         # `start_new_session` is setsid: no controlling terminal, and a group of its own to end. The shell sets the one
-        # limit and becomes the script: same number, same group.
-        proc = subprocess.Popen(["/bin/sh", "-c", f'ulimit -t {CPU_LEFT} 2>/dev/null; exec "$@"', "collab-panel", *argv], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        # limit and becomes the script: same number, same group. `_leaves`: a dashboard ended by KILL ends nothing itself,
+        # and a script that waited, or grew, stayed for good. Tied to THIS THREAD, which waits here until the script has ended.
+        proc = subprocess.Popen(["/bin/sh", "-c", f'ulimit -t {CPU_LEFT} 2>/dev/null; exec {_leaves()}"$@"', "collab-panel", *argv], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                 start_new_session=True, env=dict(env), cwd=str(cwd))
     except OSError as exc:
         return Ran(why=f"it did not start ({exc.strerror or type(exc).__name__})")
@@ -315,6 +385,7 @@ def execute(argv: list[str], data: bytes, *, env: Mapping[str, str], cwd: Path, 
                 elif ended is None and now >= look_at:
                     if memory.held() > MAX_MEMORY:
                         why = f"cut at {MAX_MEMORY // 1024 ** 2} MiB of memory"
+                        memory.end_those_that_left()
                     look_at = time.monotonic() + memory.every
                 if why:
                     break
