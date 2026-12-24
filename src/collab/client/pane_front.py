@@ -19,7 +19,8 @@ agent's full screen turns off. IT IS A PROXY: a program may well read whole line
 `unseen` IS ONE OF ANOTHER USER'S, which does not say what it has: `sudo`, and whatever runs under it. NEVER `other`. It counted as
 having the keys, and an MCP server started as `sudo docker run -i …` is in front for as long as its agent lives, with pipes and nothing
 else: every draft for that agent needed overruling, and the listener's lines were «not now» for good, so it was never woken again. A
-person's words are kept from it only where the terminal takes whole lines, as at a password; the listener does not ask.
+person's words are kept from it only where the terminal takes whole lines, as at a password. The listener's wait there too, for the
+line mode alone: neither ever goes by `unseen` itself.
 WHAT THAT LETS THROUGH: a program under `sudo` that takes keys (`sudo vim`, opened from the agent) looks the same as that server, and is
 typed into.
 
