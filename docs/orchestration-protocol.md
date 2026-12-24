@@ -525,6 +525,8 @@ The agent holding a goal reports on it with three commands. They refuse anyone w
 
 A former holder's report is kept as evidence and does not change the goal. All three take `--json`.
 
+**Changed in 2.5.0:** where the goal was released, by hand too, and nobody has taken it since, a former holder's `progress` or `complete` exits 1 (`applied: false` with `--json`) and names the command that gives them the goal; it exited 0. A script that goes by that exit has to take the goal first. Where somebody else holds the goal it exits 0 as before.
+
 `collab goal give ID --to NAME [--reason TEXT]` hands a goal to another participant, unchanged. It sends a `goal.revise` that names the new holder and nothing else of the goal, which is the one revision accepted without a new request. The hub refuses it with `not_released` while the current holder still has the goal: a goal changes hands after its holder releases it or is removed from the session, never on silence. The new holder's daemon types it into their thread once.
 
 ### Pausing the session
