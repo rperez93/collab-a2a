@@ -60,7 +60,11 @@ def voter(path, me, members, rule="", dies=lambda: None):
     # A FILE THAT IS THERE IS OPENED; one that is not is made once, by whoever set the machines up.
     one = One(path, me) if Path(path).exists() else One.enrol(path, me, members)
     if rule == "forgets":
-        one.db.executescript("DROP TRIGGER vote_is_given_once; UPDATE vote SET voted=''")
+        # IF IT IS THERE: the file is made once, and one opened again after a crash has no such trigger any more.
+        one.db.executescript("DROP TRIGGER IF EXISTS vote_is_given_once; UPDATE vote SET voted=''")
+    if rule == "blind":
+        # THE FILE'S OWN GUARD AS WELL: it stopped such a voter with an error before the checks had anything to see.
+        one.db.executescript("DROP TRIGGER IF EXISTS settled_is_kept")
     return one
 
 
