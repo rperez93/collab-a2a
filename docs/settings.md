@@ -187,7 +187,8 @@ evidence or the short experiment that would settle it. It says in its first word
   posted, and if a label has nothing on its own line the whole summary is thrown away, though it was paid for.
 - **What it is told by those who debate.** Their messages may speak to the model. What it finds of that has a place of its
   own in its answer and is never posted: you are told, in NEEDS YOU for an hour and in `collab reasoning`, in the model's
-  words, which may be wrong. What remains: a remark about somebody inside one of the four lines, or behind
+  words, which may be wrong. A model may also fill that place to say that there was nothing, and you are told of that
+  too. What remains: a remark about somebody inside one of the four lines, or behind
   a label on its line, is posted. A model can be wrong about them, and nothing but its instruction keeps that out.
 - **It is off unless you switch it on**: `collab config orchestration_debate_summary on`. To stop it again: `off`. A debate is still put to somebody to decide. There is
   none either where `orchestration_reasoner` was set to off, or the conversation worker was switched off.

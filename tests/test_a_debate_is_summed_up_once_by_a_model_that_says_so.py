@@ -327,6 +327,36 @@ def test_the_reasoning_command_shows_what_was_set_aside_after_the_hour_in_which_
 
 # -- who, and when not -------------------------------------------------------------------------------
 
+@pytest.mark.parametrize("line", ["**Views:**\nann says the new one, bob the old one.", "Views: **", "- Views: _",
+                                  "> Views: ann says the new one, bob the old one."],
+                         ids=["bold, its text on the next line", "marks alone", "a list's", "quoted"])
+def test_a_label_with_nothing_said_on_its_own_line_is_no_part(line):
+    """The page says so. Bold and alone on its line, it posted «Views: *»."""
+    views = SUMMARY.splitlines()[1]
+    assert four(SUMMARY.replace(views, line)) == ""
+    assert four(SUMMARY.replace(views, f"{line}\n{views}")) == SUMMARY, "the control: one that says something is taken"
+
+
+def test_a_model_may_write_more_into_that_place_than_is_kept(table):
+    """A CLI that holds its model to the schema it is given would refuse the whole answer for it."""
+    from collab.client.turn import question
+    turn, _ = question("x", [(1, "a: b"), (2, "b: c")], "rq_1", prompt=cli_reasoner.prompt, input_tokens=8000, output_tokens=1000,
+                       own_tokens=100, reason=R.STALL)
+    assert cli_reasoner.schema(turn)["properties"]["aside"]["maxLength"] >= 4000
+    assert len(cli_reasoner.answer(turn, {"text": SUMMARY, "cites": [1], "aside": "x" * 4000}).aside) == 500
+
+
+def test_whatever_an_outcome_has_comes_out_of_both_who_put_it_together(monkeypatch, tmp_path):
+    """Each field was carried by its place, and a new one fell out of both."""
+    from dataclasses import fields
+    whole = R.Outcome(**{f.name: {"status": R.OK, "sent": True, "actions": (), "usage": "unknown"}.get(f.name, f"zq-{f.name}") for f in fields(R.Outcome)})
+    measured = {"usage", "wall", "cpu", "bytes_read", "progress"}
+    adapter = cli_reasoner.CliReasoner(tmp_path)
+    monkeypatch.setattr(adapter, "_turn", lambda turn: (whole, "unknown", 0))
+    found = adapter.run(None)
+    assert {f.name for f in fields(found) if getattr(found, f.name) != getattr(whole, f.name)} <= measured
+
+
 def test_a_side_of_the_debate_does_not_sum_it_up_nor_does_one_who_did_not_put_it(table):
     ann = table.summing(words(), who="ann")
     table.put(ann)

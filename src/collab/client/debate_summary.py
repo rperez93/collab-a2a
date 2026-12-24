@@ -96,11 +96,14 @@ def four(text: str) -> str:
     """The four parts, a line each and in their order; "" where one is missing or has nothing behind it.
 
     A LABEL IS KNOWN BY ITS WORDS, whatever a model puts around them: «**Views:**», «- Views:», «2. views :». Matched to
-    the letter, a summary that was paid for was thrown away for its bold type."""
+    the letter, a summary that was paid for was thrown away for its bold type. SOMETHING HAS TO BE SAID BEHIND IT, a letter
+    or a digit once the marks are off: «**Views:**» alone on its line posted «Views: *». And not a line quoted with «>»,
+    which is somebody else's."""
     found = []
     for part in PARTS:
-        label = re.compile(r"[\s>#*_\u2022\u2013-]*(?:\d{1,2}[.)])?[\s*_]*" + re.escape(part[:-1]) + r"[\s*_]*:[\s*_]*(\S.*)", re.I)
-        rest = next((match[1].strip().removesuffix("**").rstrip() for line in text.splitlines() if (match := label.fullmatch(line))), "")
+        label = re.compile(r"[\s#*_\u2022\u2013-]*(?:\d{1,2}[.)])?[\s*_]*" + re.escape(part[:-1]) + r"[\s*_]*:(.*)", re.I)
+        said = (match[1].strip(" \t*_") for line in text.splitlines() if (match := label.fullmatch(line)))
+        rest = next((one for one in said if any(c.isalnum() for c in one)), "")
         found.append(f"{part} {rest}" if rest else "")
     return "\n".join(found) if all(found) else ""
 
