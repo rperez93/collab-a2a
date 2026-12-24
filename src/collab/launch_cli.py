@@ -73,6 +73,7 @@ class LaunchPlan:
     public: str = ""             # "" means local only; otherwise what becomes reachable
     notes: tuple[str, ...] = field(default_factory=tuple)
     joining: bool = False        # accepting enrols THIS terminal in a session that is already running
+    unsaid: str = ""             # what [t] makes it, where no record says whether it was kept local; "" where one does
 
     @property
     def starting(self) -> tuple[SlotPlan, ...]:
@@ -82,7 +83,7 @@ class LaunchPlan:
 def build_plan(*, directory: Path, team: list[dict[str, Any]], profiles: Mapping[str, dict[str, Any]],
                expected: list[dict[str, str]], terminal: str, automation: bool,
                session: str = "", live: bool = False, public: str = "",
-               running: Mapping[str, str] | None = None, caller_slot: str = "", joining: bool = False,
+               running: Mapping[str, str] | None = None, caller_slot: str = "", joining: bool = False, unsaid: str = "",
                which: Callable[[str], str | None] = shutil.which) -> LaunchPlan:
     """What accepting would do, worked out without doing any of it.
 
@@ -129,7 +130,7 @@ def build_plan(*, directory: Path, team: list[dict[str, Any]], profiles: Mapping
         live=live, terminal=terminal, slots=tuple(slots),
         expected=tuple(entry["name"] + (f" ({entry['machine']})" if entry.get("machine") else "")
                        for entry in expected),
-        public=public, notes=tuple(notes), joining=joining)
+        public=public, notes=tuple(notes), joining=joining, unsaid=unsaid)
 
 
 def render_preview(plan: LaunchPlan, *, home: str | None = None) -> str:
@@ -153,6 +154,10 @@ def render_preview(plan: LaunchPlan, *, home: str | None = None) -> str:
     if plan.live:
         lines.append("  Public access:     " + ("already reachable from outside this machine through " + plan.public
                                                 if plan.public else "none – this session stays on this machine"))
+    elif plan.unsaid:
+        # From before 2.2.0. Drawn as public, Enter answered for the person what `collab host` asks (cmd_host).
+        lines.append("  Public access:     not on record – the session is from before collab 2.2.0; [t] chooses, "
+                     "and without it nothing is started")
     else:
         lines.append("  Public access:     " + (plan.public + " – this makes the session reachable"
                                                 if plan.public else "none – this session stays on this machine"))
@@ -165,7 +170,7 @@ def render_preview(plan: LaunchPlan, *, home: str | None = None) -> str:
     doing = (["join the session"] if plan.joining else []) + doing
     # The tunnel key is offered only when this command is about to host: for a
     # session that is already running it would be a key that does nothing.
-    toggle = "" if plan.live else f"   [t] {'no tunnel' if plan.public else 'tunnel'}"
+    toggle = "" if plan.live else f"   [t] {plan.unsaid or ('no tunnel' if plan.public else 'tunnel')}"
     lines.append(f"  [Enter] {' and '.join(doing) if doing else 'open the dashboard'}{toggle}   [q] quit"
                  "            nothing has started")
     return "\n".join(lines)
@@ -452,22 +457,31 @@ def run_bare(overview: Callable[[], None], *, terminal: str = "", prompt: Callab
         out(f"collab: {unclear}\n  nothing was started – `collab --terminal none` keeps everything in this terminal")
         return 1
     # AS IT WAS KEPT, and [t] changes it, both ways: a session on record as local could not be made public here at all.
-    # Of the session that `collab host` would bring back, too, where this terminal is in none.
-    kept = cfg
-    if profile is None and not joining:
+    # OF THE SESSION THAT `collab host` WOULD BRING BACK, and that is not always this terminal's own: a guest whose
+    # listener has ended has no record to be asked, and the host of one session may have had another up since. The plan
+    # named the one, and Enter published the other, which was kept local.
+    kept = None
+    if not live:
         from .config import collab_home
-        from .server.session import hosted_sessions
+        from .server.session import hosted_sessions, says_whether_local
         kept = next(iter(hosted_sessions(collab_home())), None)
+    saved = kept.session_id if kept else ""
     no_tunnel = bool(kept and kept.no_tunnel)
+    # Said by [t] alone. What this machine does by itself is no word of the person's, and is passed on as none.
+    chosen = False
+    silent = bool(kept) and os.environ.get("COLLAB_NO_TUNNEL") != "1" and not says_whether_local(kept)
     while True:
+        public = public_line(no_tunnel=no_tunnel, saved_no_tunnel=False)
+        unsaid = ("tunnel" if public else "keep it local") if silent and not chosen else ""
         plan = build_plan(
             directory=Path.cwd(), team=team, profiles=profiles, expected=expected, terminal=line,
-            automation=automation, session=joining or (profile.session_id if profile else ""), live=live,
+            automation=automation, session=joining or (profile.session_id if live and profile else saved), live=live,
             # A RUNNING session's exposure is a fact, not a choice this command
             # is about to make: it is reported as it is and the tunnel key is
             # not offered, because pressing it would change nothing.
             public=(("its public address" if cfg is not None and cfg.public_url else "") if live
-                    else public_line(no_tunnel=no_tunnel, saved_no_tunnel=False)),
+                    else "" if unsaid else public),
+            unsaid=unsaid,
             # WHO IS RUNNING is the station's to say, and it is asked by session
             # id — which a terminal about to join already has. Asked only of a
             # profile, a person arriving at a session drew a plan with nobody
@@ -480,7 +494,9 @@ def run_bare(overview: Callable[[], None], *, terminal: str = "", prompt: Callab
             out("nothing was started")
             return 0
         if choice == "tunnel":
-            no_tunnel = not no_tunnel
+            # THE OTHER OF WHAT IS ON THE SCREEN. Without an ngrok a session that would be public is drawn as local, and
+            # the key called «tunnel» wrote down «keep it local» for good.
+            no_tunnel, chosen = unsaid == "keep it local" if unsaid else bool(public), True
             continue
         break
     if adopted:
@@ -528,10 +544,12 @@ def run_bare(overview: Callable[[], None], *, terminal: str = "", prompt: Callab
                 # the one it had just joined.
                 if entered is None and (profile is None
                                         or not cli._is_listening(profile, cli.read_status(profile))):
-                    # WHAT WAS ON THE SCREEN AT ENTER, in both directions, since `collab host` keeps a session as it was
-                    # until a flag says otherwise. Without a flag where neither was chosen: with no ngrok here there is no
+                    # A FLAG ONLY WHERE [t] WAS PRESSED, and then for the session that was on the screen. `collab host`
+                    # keeps a session as it was, and asks where the record does not say; `--tunnel` for whatever the
+                    # screen showed took both from it. Pressed with no ngrok here it is no flag either: there is no
                     # public address, and that is no word of the person's to keep it local for good.
-                    host = ["host"] + (["--tunnel"] if plan.public else ["--no-tunnel"] if no_tunnel else [])
+                    said = ["--no-tunnel"] if no_tunnel else ["--tunnel"] if plan.public else []
+                    host = ["host"] + (([*(["--resume", saved] if saved else []), *said]) if chosen and said else [])
                     code = cli.cmd_host(cli.build_parser().parse_args(host))
                     profile = SessionProfile.current()
                     if code or profile is None:
