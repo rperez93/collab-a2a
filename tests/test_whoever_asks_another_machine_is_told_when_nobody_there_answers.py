@@ -93,3 +93,24 @@ def test_the_timeline_says_whose_word_it_was(client, world):  # noqa: F811
     _expire(client, 600)
     row, = [r for r in memory.timeline(world["store"], world["zed"]["id"], after=0, limit=200)["rows"] if r["kind"] == "launch.status"]
     assert (row["actor"], row["subject"]) == ("collab", op["op_id"])
+
+
+@pytest.fixture()
+def quick(monkeypatch):
+    """Named before `client`: the hub reads the first as it starts."""
+    monkeypatch.setattr(remote_launch, "SWEEP_SECONDS", 0.05)
+    monkeypatch.setattr(remote_launch, "GRACE", 0.0)
+
+
+def test_the_hub_does_it_by_itself_and_whoever_asked_reads_it_on_the_feed(quick, client, world):  # noqa: F811
+    """Each case above asks for it. That a running hub ever does was held by none of them."""
+    from test_an_operation_repeated_is_one_operation import _headers
+    op = {**_launch(), "ttl_seconds": 1}
+    assert _post(client, world["ann"]["token"], op).status_code == 200
+    until = time.monotonic() + 15
+    while not (said := _told(world["store"], op["op_id"])):
+        assert time.monotonic() < until, "the launch has ended, and nobody told whoever asked"
+        time.sleep(0.05)
+    assert [row[3]["state"] for row in said] == ["unavailable"]
+    feed = client.get("/ext/collab/v1/ops/feed?after=0", headers=_headers(world["ann"]["token"])).json()
+    assert [o for o in feed["operations"] if '"unavailable"' in json.dumps(o) and op["op_id"] in json.dumps(o)]
