@@ -82,7 +82,8 @@ Or JSON, which is what `collab.panels` prints:
 These figures were chosen, and are held by tests against scripts that flood, hang, spin and never read. The screen waits
 for none of them. A run that fails, or is cut, says so in the panel's heading and leaves the last
 good output under it. Closing the dashboard ends the run in hand. **Not** bounded: a child that begins a session of its own (`setsid`), which is not ended with it. Memory is looked at
-some twenty times a second, so a script that takes gigabytes at once is past its limit for that moment.
+some twenty times a second, so a script that takes gigabytes at once is past its limit for that moment; and what two
+of its processes share is counted for each, so one that forks many copies of itself reaches the limit sooner.
 
 ## Changing the layout from outside
 

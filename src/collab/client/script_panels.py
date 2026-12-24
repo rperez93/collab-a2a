@@ -59,6 +59,8 @@ MAX_INPUT = 256 * 1024
 MAX_MEMORY = 512 * 1024 * 1024
 #: Between two looks at it. Without /proc each look is a program (`ps`), so there are fewer.
 MEMORY_EVERY, MEMORY_EVERY_PS = 0.05, 0.5
+#: And how often the whole group is looked for in /proc, which reads one line of every process there is.
+GROUP_EVERY = 0.5
 #: How long the pipes of a script that has ended may stay open: a child of its own that left the group holds them.
 DRAIN = 0.5
 EVERY, EVERY_MIN, EVERY_MAX = 30.0, 5.0, 3600.0
@@ -174,12 +176,14 @@ class Memory:
     """What a script and everything it started hold, in bytes, as it runs.
 
     BY DESCENT, AND REMEMBERED: a child whose parent has ended belongs to nobody's descent any more, and goes on growing.
-    One that is seen once is asked for by its number and its start time from then on. Without /proc by the group, in one
-    listing of all processes."""
+    One that is seen once is asked for by its number and its start time from then on. One whose parent ended BETWEEN TWO
+    LOOKS was never seen: twice a second the group itself is looked for. Without /proc only the group is, by `ps`.
+
+    What two of them share is counted for each, as `ps` counts it."""
 
     def __init__(self, pid: int) -> None:
         from ..resources import Sampler
-        self.pid, self._known = pid, {pid: ""}
+        self.pid, self._known, self._group_at = pid, {pid: ""}, time.monotonic() + GROUP_EVERY
         self._proc = Sampler(max_processes=64) if Path("/proc/self/stat").exists() else None
         self.every = MEMORY_EVERY if self._proc is not None else MEMORY_EVERY_PS
 
@@ -188,6 +192,9 @@ class Memory:
             return self._by_group()
         look, total = self._proc, 0
         look.reads_left, look.bytes_left, look.deadline = 1024, 2_000_000, None
+        if time.monotonic() >= self._group_at:
+            self._find_the_group()
+            self._group_at = time.monotonic() + GROUP_EVERY
         waiting, seen = list(self._known), set()
         while waiting and len(seen) < 64:
             pid = waiting.pop()
@@ -202,6 +209,15 @@ class Memory:
             total += found.rss_bytes
             waiting += look.children(pid)[0]
         return total
+
+    def _find_the_group(self) -> None:
+        with contextlib.suppress(OSError), os.scandir("/proc") as entries:
+            for entry in entries:
+                if entry.name.isdigit() and int(entry.name) not in self._known:
+                    with contextlib.suppress(OSError, ValueError, IndexError):      # it ended meanwhile
+                        fields = Path(entry.path, "stat").read_text().rsplit(")", 1)[1].split()
+                        if int(fields[2]) == self.pid:
+                            self._known[int(entry.name)] = fields[19]
 
     def _by_group(self) -> int:
         try:
