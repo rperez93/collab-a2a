@@ -516,6 +516,30 @@ def test_whatever_is_asked_of_it_it_stays_one_that_was_started_by_itself(at_work
     assert not world.runs()
 
 
+def test_what_is_asked_of_it_begins_the_hour_of_standing_still_again(at_work, monkeypatch):
+    """Nothing need change in its pane by that: a brief that came in the fiftieth minute was read for ten."""
+    world = at_work
+    monkeypatch.setattr(station_mod, "_listener_running", lambda home, session: True)
+    for _ in range(50):
+        world.look(60)
+    assert world.runs() and _by(world.st, _wake("p_builder"), "p_hal")["state"] == "joined"
+    for _ in range(55):
+        world.look(60)
+        assert world.runs()
+    for _ in range(8):
+        world.look(60)
+    assert not world.runs()
+
+
+def test_a_goal_whose_words_are_read_after_it_was_given_a_thread_can_still_be_given_back(world):
+    box = world.goal()
+    box.adopt("g_1", 1, {"handle": "th_1", "generation": 1})
+    box.set_brief("g_1", 1, "x", [], "{}")
+    box.unbind("g_1")
+    [row] = box.pending()
+    assert row["handle"] == "" and json.loads(row["brief"])["unbound"] is True
+
+
 def _pane(world, **more):
     from collab.client.terminal_backend import MarkedPane
     return MarkedPane(**{**{f: None for f in MarkedPane.__dataclass_fields__}, "session": SESSION, "slot": "builder", "dead": False, "state": "running",
