@@ -5976,10 +5976,14 @@ def cmd_wake(args: argparse.Namespace) -> int:
             "due": told["due"],
             "why": told["why"],
             "reminder": told["reminder"],
-            **{k: live.get(k) for k in ("pending", "batches", "last_wake", "note")},
+            **{k: live.get(k) for k in ("pending", "batches", "last_wake", "note", "started")},
         }, indent=2))
         return 0
     heading(f"wake · {profile.session_id}")
+    if isinstance(live.get("started"), str):
+        # AN AGENT STARTED OR ENDED BY ITSELF, or why none was (`auto_start`). First, and where nothing is armed too: whoever
+        # asks what became of an agent asks it here.
+        print(f"  by itself {live['started']}")
     if not config.enabled:
         print(f"  {c('disarmed', '33')} — nothing starts a turn for you")
         print(dim("  Claude Code needs none of this; it holds its own monitor."))
