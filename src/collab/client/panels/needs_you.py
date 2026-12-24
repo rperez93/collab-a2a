@@ -201,20 +201,20 @@ def held(ctx: Context) -> list[str]:
         if isinstance(row, dict) and isinstance(row.get("goal_id"), str):
             goal, name = (" ".join(scrub(str(x or "")).split())[:40] for x in (row["goal_id"], row.get("name")))
             out.append(f"goal {goal} has waited 15 minutes for something else to wake {name}: that slot's wake_on has no «goal» · write to {name}")
-    for n, row in enumerate((found.get("to_start") or [])[:4]):
+    keyed = False
+    for row in (found.get("to_start") or [])[:4]:
         # THE KEY FIRST: the strip is cut at the terminal's width. It starts the first of these.
         if isinstance(row, dict) and isinstance(row.get("goal_id"), str):
             goal, name = (" ".join(scrub(str(x or "")).split())[:40] for x in (row["goal_id"], row.get("name")))
             from ...names import quoted
             who = quoted(" ".join(scrub(_name(ctx, row.get("by"))).split())[:40])       # a name can be «hal of your side»
-            does = f"gives it to {name}, which is yours to end then" if row.get("runs") is True else f"starts {name}"
-            out.append((f"s {does}: " if n == 0 else f"{name}: ")
-                       + f"goal {goal} from {who} waits for you, with no record here that your own side gave it · collab goal show {goal} · "
-                         f"collab bring --wake {name}")
+            does = f"gives {name} this one" if row.get("runs") is True else f"starts {name} for this one"
+            out.append((f"s {does}: " if not keyed else f"{name}: ")
+                       + f"goal {goal} from {who} waits for you, with no record here that your own side gave it · collab goal show {goal}")
+            keyed = True
         elif isinstance(row, dict) and type(row.get("messages")) is int:
             name = " ".join(scrub(str(row.get("name") or "")).split())[:40]
-            out.append((f"s lets others wake {name}, which is yours to end then: " if n == 0 else f"{name}: ")
-                       + f"{_plural(row['messages'], 'message')} of others wait for its next wake, since it was started by itself · collab bring --wake {name}")
+            out.append(f"{name}: {_plural(row['messages'], 'message')} of others wait for its next wake, since nobody was there when it was started")
     for kind in ("still", "uncertain", "unsupported", "held"):
         for row in (found.get(kind) or [])[:4]:
             if not isinstance(row, dict) or not isinstance(row.get("goal_id"), str):

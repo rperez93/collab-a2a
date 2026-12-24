@@ -164,6 +164,8 @@ def _about(op: dict[str, Any], state: str, answer: dict[str, Any], goal_id: str)
         return op["body"].get("goal_id") == goal_id
     if op["kind"] == "goal.split":
         parts = answer.get("parts")
+        if state != "queued" and not isinstance(parts, list):
+            return True                                      # a long answer is not kept whole; the words are compared all the same
         found = isinstance(parts, list) and any(isinstance(p, dict) and p.get("goal_id") == goal_id for p in parts)
     else:
         found = answer.get("goal_id") == goal_id
@@ -201,7 +203,8 @@ def gave(profile: Any, row: dict[str, Any], *, by_revision: dict[int, str], sent
                     return False
                 given = True
             for field in ("objective", "acceptance", "subagents"):
-                if field not in said and (op["kind"] == "goal.set" or field in op["body"]):
+                # WITH A REQUEST BEHIND IT a revision is the whole brief: what it leaves out is gone at the hub too, and not «as before».
+                if field not in said and (op["kind"] == "goal.set" or "intake" in op or field in op["body"]):
                     said[field] = op["body"].get(field)
             if given and {"objective", "acceptance"} <= set(said):
                 return words(said) == words(brief)
