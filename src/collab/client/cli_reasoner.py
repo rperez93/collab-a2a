@@ -43,15 +43,17 @@ import shutil
 import tempfile
 import threading
 import time
+import unicodedata
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 from .. import worker, worker_runtime
 from ..bounded_process import WorkerRuntimeError, _exchange
-from ..orchestration_schema import (MAX_ACTIONS, MAX_REASONER_LINE, MAX_REASONER_OUTPUT, REASONER_VERSION, Invalid,
+from ..orchestration_schema import (MAX_ACTIONS, MAX_REASONER_LINE, MAX_REASONER_OUTPUT, REASONER_VERSION, Invalid, shown,
                                     validate_reasoner_message)
 from .reasoner import AUTH, LATE, MALFORMED, OVERSIZED, IN_WORDS, REFUSED, STALL, UNAVAILABLE, Outcome, Turn, _classify
-from .turn import CLI_TOKENS, room
+from .turn import CLI_TOKENS, room, whole
 
 #: The CLIs that may be asked. Not every one the worker runs: see the module.
 SUPPORTED = ("claude", "codex")
@@ -160,12 +162,28 @@ def _unique(pairs):
     return found
 
 
+#: What a model writes into a field that it has to fill and has nothing for.
+_NOTHING = frozenset({"", "none", "n/a", "na", "nil", "null", "no", "nothing", "empty", "nothing found", "nothing to report", "not applicable"})
+
+
+def _set_aside(said: object) -> str:
+    """The `aside` of a debate's summary, as the contract takes it, or "" for nothing.
+
+    CLEANED AND CUT BEFORE THE CONTRACT SEES IT, which refuses a text that is too long or hides something, and with it
+    the whole answer: whoever debated could have the model write one, and then there was no summary and nobody was told."""
+    text = said if isinstance(said, str) else "" if said is None else json.dumps(said)
+    text = "".join(" " if unicodedata.category(c).startswith(("C", "Z")) else c for c in shown(whole(text)))
+    text = " ".join(text.split())[:500].rstrip()
+    return "" if text.casefold().strip(" .!-\u2013\u2014\"'()") in _NOTHING else text
+
+
 def answer(turn: Turn, said: object) -> Outcome:
     """What the model said, as the contract's own `result` message, then as an outcome."""
+    if turn.reason == STALL and isinstance(said, dict) and "aside" in said:
+        aside = _set_aside(said["aside"])
+        return replace(answer(turn, {k: v for k, v in said.items() if k != "aside"}), aside=aside)
     try:
         if turn.reason in IN_WORDS:
-            if turn.reason == STALL and isinstance(said, dict) and said.get("aside") == "":
-                said = {k: v for k, v in said.items() if k != "aside"}      # a provider's schema has every field; the contract, none empty
             message = {"v": REASONER_VERSION, "type": "result", "request_id": turn.request_id, "actions": [], "answer": said}
             json.dumps(message, ensure_ascii=False).encode()
             return _classify(validate_reasoner_message(message), turn) or Outcome(MALFORMED)

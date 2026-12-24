@@ -119,6 +119,10 @@ class ReviewTurns:
         self._said.append((time.time(), text))
         logger.warning("%s", text)
 
+    def _show(self, text: str) -> None:
+        """A line for the person that is NOT for the log: it holds words of a model about what others wrote."""
+        self._said.append((time.time(), text))
+
     # -- on the thread -------------------------------------------------------------------
 
     def round(self) -> Any:
@@ -170,7 +174,7 @@ class ReviewTurns:
     def _the_summing(self) -> Any:
         if self._summing is None:
             from .debate_summary import Summing
-            self._summing = Summing(self.profile, hub=self._hub, say=self._say)
+            self._summing = Summing(self.profile, hub=self._hub, say=self._show)
         return self._summing
 
     def _worker_off(self) -> bool:

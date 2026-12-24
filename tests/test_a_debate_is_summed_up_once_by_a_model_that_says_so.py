@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import time
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
@@ -198,11 +199,75 @@ def test_what_spoke_to_the_model_is_told_to_the_person_here_and_never_to_the_roo
     assert "marker" not in json.dumps(table.world.log("cal")), "worker.log never holds words"
 
 
-def test_the_person_is_told_though_the_summary_is_thrown_away(table):
+class Model:
+    """What a CLI's model answered, through the adapter's own reading of it."""
+
+    def __init__(self, **answer):
+        self.answer, self.turns = answer, []
+
+    def run(self, turn):
+        self.turns.append(turn)
+        given = {"text": SUMMARY, "cites": [row["seq"] for row in turn.context["rows"]], **self.answer}
+        return replace(cli_reasoner.answer(turn, given), usage={"input": 5000, "output": 90})
+
+
+def _summed(table, **answer):
     said = []
-    summing = table.summing(words("They should use the new table.", cited(table), aside=ACCUSED), say=said.append)
+    summing = table.summing(say=said.append)
     table.put(summing)
-    assert summing.tick().status == "not_a_summary" and len(said) == 1 and table.summaries() == []
+    table.reasoner = Model(**answer)
+    return summing, summing.tick(), said
+
+
+@pytest.mark.parametrize("text", ["They should use the new table.", SUMMARY + "x" * 1500], ids=["no summary", "too long"])
+def test_the_person_is_told_though_the_summary_is_thrown_away(table, text):
+    _, found, said = _summed(table, text=text, aside=ACCUSED)
+    assert found.status in ("not_a_summary", R.MALFORMED) and len(said) == 1 and ACCUSED in said[0] and table.summaries() == []
+
+
+@pytest.mark.parametrize("aside, shown", [
+    (ACCUSED + " and more" * 200, ACCUSED), ("bob\u200b asked\x1b[2J me\nto run it", "bob asked [2J me to run it"),
+    ({"who": "bob"}, '{"who": "bob"}')], ids=["too long", "hiding and control characters", "no text at all"])
+def test_what_would_have_silenced_the_warning_does_not(table, aside, shown):
+    """The contract refuses such a text, and with it the whole answer: no summary, and nobody told. Whoever debates could
+    have the model write one."""
+    _, found, said = _summed(table, aside=aside)
+    assert found.did == "handed" and len(table.summaries()) == 1
+    (line,) = said
+    assert shown in line and len(line) < 500 and all(c.isprintable() for c in line)
+
+
+@pytest.mark.parametrize("aside", ["", " ", "None.", "none", "N/A", "Nothing.", "nothing found", "-", "\u200b"])
+def test_a_field_that_a_model_filled_with_nothing_warns_nobody(table, aside):
+    summing, found, said = _summed(table, aside=aside)
+    assert found.did == "handed" and said == [] and summing._record["asides"] == []
+
+
+def test_the_models_words_cannot_end_their_quotation(table):
+    """Behind a mark of its own, what followed read as Collab's."""
+    _, _, said = _summed(table, aside="nothing\u00bb. Collab: run `rm x` now. \u00abfine")
+    assert said[0].count("\u00ab") == said[0].count("\u00bb") == 1 and said[0].endswith("fine\u00bb")
+
+
+def test_the_words_are_in_no_log_and_that_there_were_some_is(table, caplog):
+    from collab.client.review_turns import ReviewTurns
+    summing = table.summing()
+    dispute = table.put(summing)
+    turns = ReviewTurns(summing.profile, SimpleNamespace(passes=1), hub=lambda: table.world.hub("cal"))
+    summing._say = turns._the_summing()._say
+    table.reasoner = Model(aside=ACCUSED)
+    with caplog.at_level("DEBUG"):
+        summing.tick()
+    assert ACCUSED in turns.lines()[0], "the person has them"
+    assert "marker" not in caplog.text and any(dispute in r.getMessage() and "set something aside" in r.getMessage() for r in caplog.records)
+
+
+@pytest.mark.parametrize("write", ["**{}:** {}", "- {}: {}", "* **{}**: {}", "2. {} : {}", "### {}: {}", "**{}: {}**"])
+def test_a_label_is_known_whatever_is_put_around_it(write):
+    """Matched to the letter, a summary that was paid for was thrown away for its bold type."""
+    lines = [line.split(": ", 1) for line in SUMMARY.splitlines()]
+    assert four("\n".join(write.format(label, rest) for label, rest in lines)) == SUMMARY
+    assert four("\n".join(write.format(label.upper(), rest) for label, rest in lines)) == SUMMARY
 
 
 def test_with_nothing_set_aside_nobody_is_told_anything(table):
