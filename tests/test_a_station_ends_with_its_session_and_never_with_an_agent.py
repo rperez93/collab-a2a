@@ -13,6 +13,7 @@ import os
 import re
 import shutil
 import signal
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -129,11 +130,50 @@ def test_a_launch_that_has_begun_keeps_the_station_and_one_that_comes_after_is_n
     assert _execute(station, first)["state"] == "joined"
     assert station.handle({"op": "end_unused"})["state"] == "live" and not station._stopping.is_set()
     station.fake.stop_children()
-    assert station.handle({"op": "end_unused"}) == {"state": "stopping", "agents": [], "unseen": []}
+    assert station.handle({"op": "end_unused"}) == {"state": "stopping", "agents": [], "unseen": [], "unread": False}
     assert station.fake.closed == [], "it closes no window"
     with pytest.raises(StationRefused) as refused:
         _execute(station, _launch({"slot": "builder"}), wait=False)
     assert refused.value.kind == "stopping" and len(station.fake.opened) == 1
+
+
+@pytest.mark.parametrize("readable", [True, False])
+def test_a_journal_that_cannot_be_read_is_not_taken_for_one_with_nothing_cut_short(station, monkeypatch, readable):  # noqa: F811
+    """With a full or damaged disk the listener of an agent that may be running was stopped: it heard nothing any more,
+    and nobody was told."""
+    stopped = []
+    monkeypatch.setattr(station_mod, "stop_orphan_listeners", lambda st, slots=None: stopped.append(slots) or ([], []))
+    monkeypatch.setattr(station.slots, "all", lambda: {"builder": {}, "gone": {}})
+    cut_short = SimpleNamespace(op_id="op_1", receipt={"slot": "builder"})
+
+    def uncertain():
+        if not readable:
+            raise sqlite3.DatabaseError("database disk image is malformed")
+        return [cut_short]
+    monkeypatch.setattr(station.journal, "uncertain", uncertain)
+    monkeypatch.setattr(station_mod, "reconcile_uncertain", lambda st: st.journal.uncertain() and [])
+    reply = station.handle({"op": "end_unused", "listeners": True})
+    station._stop_what_is_gone()
+    assert (reply["unseen"], reply["unread"]) == ((["builder"], False) if readable else ([], True))
+    assert stopped == ([{"gone"}] if readable else [])
+
+
+@pytest.mark.parametrize("reply, waits, state, words", [
+    ({"unread": True}, 5.0, "ended", "no listener was stopped"),
+    ({"unseen": ["builder"]}, 5.0, "ended", '"builder"'),
+    ({}, 0.0, "ending", "is ending: it still stops the listeners")])
+def test_what_is_said_of_the_end_is_what_is_known_of_it(stations, monkeypatch, reply, waits, state, words):  # noqa: F811
+    stamp = _begun(stations, "s_said")
+
+    class Told:
+        def end_unused(self, **fields):
+            if waits:
+                os.kill(stamp.pid, signal.SIGTERM)
+            return {"state": "stopping", "agents": [], **reply}
+    monkeypatch.setattr(StationClient, "connect", classmethod(lambda cls, sid: Told()))
+    monkeypatch.setattr(station_end, "GONE_WAIT", waits)
+    said = station_end.end("s_said")
+    assert said.state == state and words in f"{said.line} {said.how}" and "did not answer" not in said.line
 
 
 def test_a_request_that_reaches_a_station_as_it_ends_waits_for_the_next_one(monkeypatch):
