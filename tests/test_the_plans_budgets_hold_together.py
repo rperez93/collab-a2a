@@ -713,12 +713,17 @@ BUDGETS: dict[str, tuple[str, ...] | None] = {
         "test_a_reasoner_reply_is_never_executed::test_a_silent_reasoner_costs_the_deadline_and_nothing_else",),
     "dashboard CPU with scenes at 2 frames a second": (
         f"{HERE}::test_a_scene_at_two_frames_a_second_keeps_the_dashboard_under_one_percent",),
-    "six panels of one's own (beyond the plan)": (f"{HERE}::test_six_panels_of_ones_own_cost_under_two_percent",),
+    "a custom plugin: six panels of one's own (the plan names no figure)": (f"{HERE}::test_six_panels_of_ones_own_cost_under_two_percent",),
     "eight agents for eight hours": None,
     "24 h soak": None,
-    "orchestration, 12 turns an hour per account": None,
-    "no-action share of model turns": None,
-    "hub under active traffic, a custom plugin, a replica backlog": None,
+    "orchestration, 12 turns an hour per account": (
+        "test_an_exhausted_budget_loses_no_message::test_with_the_policy_nobody_touched_an_account_has_twelve_turns_in_any_hour",
+        "test_an_exhausted_budget_loses_no_message::test_two_machines_share_one_accounts_hour"),
+    "no-action share of model turns, reported": None,
+    "a replica's backlog (the plan names no figure)": (
+        "test_a_replica_holds_every_acknowledged_write::test_a_copy_that_was_away_catches_up_with_what_it_missed_and_no_more",
+        "test_a_standby_that_reads_nothing_holds_little_of_the_hub::test_answers_nobody_reads_do_not_pile_up_in_the_hub"),
+    "hub under active traffic": None,
     "a detached dashboard costs nothing": (f"{HERE}::test_a_dashboard_that_nobody_looks_at_costs_no_more_than_one_in_view",),
 }
 
@@ -727,12 +732,11 @@ NOT_MEASURED = {
         "no test may run for hours; the hour's worth of work above finds a leak per frame, refresh or "
         "poll, and not one that needs time, a terminal or agents to show",
     "24 h soak": "a day; it needs a machine left alone and belongs before a release, not in a suite",
-    "orchestration, 12 turns an hour per account":
-        "nothing calls a model by itself yet, so there is no hour of turns to count; the hub's ledger of reservations is "
-        "tested in test_an_exhausted_budget_loses_no_message",
-    "no-action share of model turns": "the same: it is a share of turns that do not exist yet",
-    "hub under active traffic, a custom plugin, a replica backlog":
-        "the plan names them without a figure, and replicas are not built: there is no bound to hold",
+    "no-action share of model turns, reported":
+        "`collab logs report` counts records that no turn writes yet, so it says «no turn records on file» whatever was spent",
+    "hub under active traffic":
+        "the plan names it without a figure, so there is no bound to hold; that the hub keeps nothing of a message it has "
+        "delivered, and does not read the board again for each roster, is held in test_the_hub_and_daemon_stay_cheap_under_load",
 }
 
 #: Measured, and NOT what the plan asks.

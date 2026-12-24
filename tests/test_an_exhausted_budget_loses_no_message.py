@@ -101,6 +101,15 @@ def test_nobody_spends_the_hour_of_an_account_by_naming_it(world):
     _refused(world.reserve("bob", "rq_9", account="anns-max"), 409, "budget_exhausted")
 
 
+def test_with_the_policy_nobody_touched_an_account_has_twelve_turns_in_any_hour(world):
+    """The plan's own figure, held by the hub and not by whoever asks: the thirteenth is refused, and the hour rolls."""
+    for n in range(12):
+        _ok(world.reserve("ann", f"rq_{n}"))
+    assert "turns: this account has used 12 of 12" in _refused(world.reserve("ann", "rq_12"), 409, "budget_exhausted")["detail"]
+    world.later(budget.WINDOW_SECONDS)
+    assert _ok(world.reserve("ann", "rq_12"))["result"] == "reserved"
+
+
 @pytest.mark.parametrize("host", [False, True])
 def test_the_agents_one_member_brought_in_share_its_accounts_hour(world, host):
     """And the host's own agents share the host's, though nothing else of a party's rules is applied to them."""
