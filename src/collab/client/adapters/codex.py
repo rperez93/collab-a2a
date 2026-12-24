@@ -2,6 +2,8 @@
 
 THE ID IS THE PIN. There is no process to look at, so nothing here says that a thread has exited or was replaced: another
 thread is another id in the armed wake, and that comparison is `thread_binding.revalidate`'s, the same for every kind.
+
+NOT MEASURED: whether a queued line reaches the process that has the thread open (docs/orchestration-protocol.md).
 """
 from __future__ import annotations
 
