@@ -89,8 +89,8 @@ class Door:
     silent keeps nobody out. Thousands of new ones a second still can, for
     moments – the host's question is then one of them."""
 
-    def __init__(self, session: str, key: tuple[str, str], woken: Any = None) -> None:
-        self.session, self.key, self.woken = session, key, woken
+    def __init__(self, session: str, key: tuple[str, str], woken: Any = None, paused: Any = None) -> None:
+        self.session, self.key, self.woken, self.paused = session, key, woken, paused
         self.here: dict[Any, None] = {}         # open exchanges, oldest first
         self._loop: Any = None
         self._stop: Any = None
@@ -169,7 +169,14 @@ class Door:
             return 200, {"session_id": self.session, "standby": True, "key": self.key[1],
                          "signature": succession.sign(self.key[0], "standby", {
                              "session": self.session, "nonce": nonce})}
-        return 503, {"error": "standby", "detail": "this machine keeps a copy of a session and does not hold it"}
+        said = {"error": "standby", "detail": "this machine keeps a copy of a session and does not hold it"}
+        if method == b"GET" and where.endswith(f"{EXT_PREFIX}/health".encode()) and self.paused is not None:
+            # STILL 503, as everything here: an answer that looked like a hub's would be sent tokens. TO ANYBODY WHO ASKS,
+            # so the one sentence and nothing of the session: not its id, not how far the copy goes.
+            with contextlib.suppress(OSError, ValueError):
+                if words := self.paused():
+                    said["paused"] = words
+        return 503, said
 
 
 def ask(url: str, session: str, key: str, *, deadline: float = 5.0, wake: bool = False) -> str:
@@ -457,7 +464,14 @@ def main() -> int:
         from .server.tunnel import TunnelSupervisor
         supervisor = TunnelSupervisor(int(chosen["port"]), log_path=str(directory / "tunnel.log"),
                                       domain=str(chosen["domain"]))
-    door = Door(profile.session_id, Keys(directory).signing(), lambda: publisher.wake())
+
+    def paused() -> str:
+        """What this machine's own listener says of the host, by the file it writes; "" while it reaches it."""
+        from .client import away
+        from .client.daemon_files import read_status
+        said = away.seen(read_status(profile))
+        return away.short(said, time.time()) if said else ""
+    door = Door(profile.session_id, Keys(directory).signing(), lambda: publisher.wake(), paused)
 
     def ended(why: str) -> None:
         logger.warning("%s; its address is no longer served", why)
