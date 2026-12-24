@@ -55,8 +55,9 @@ def paid(profile: Any, op_id: str, outcome: Any) -> None:
         pass
 
 
-def worker(phase: str, outcome: str, *, seconds: float, usage: Any = (), kind: str = "") -> None:
-    """A conversation worker's attempt is over. Never raises. `phase` «reserved»: no provider was started."""
+def worker(phase: str, outcome: str, *, seconds: float, usage: Any = (), kind: str = "", op: str = "", attempt: int = 0) -> None:
+    """A conversation worker's attempt is over. Never raises. `phase` «reserved»: no provider was started. `op`: the
+    operation it was an attempt at, which each retry of the turn has too (`worker.Store.reserve_turn`)."""
     try:
         if phase == "reserved" or outcome not in _WORKER or not diagnostics.tracing_enabled():
             return
@@ -69,7 +70,7 @@ def worker(phase: str, outcome: str, *, seconds: float, usage: Any = (), kind: s
         for key, first, more in (("input", "tokens_in", ("tokens_cached", "tokens_cache_write")), ("output", "tokens_out", ())):
             if said and all(number(figures.get(first)) is not None for figures in said):
                 used[key] = sum(number(figures.get(name)) or 0 for figures in said for name in (first, *more))
-        _ended(new_op_id(), _WORKER[outcome], seconds=seconds, error=kind, used=used)
+        _ended(op or new_op_id(), _WORKER[outcome], seconds=seconds, error=kind, used=used, attempt=attempt or None)
     except Exception:                                         # noqa: BLE001
         pass
 
