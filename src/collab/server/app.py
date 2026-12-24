@@ -380,8 +380,9 @@ class AuthorityGate:
     surprised by it.
     """
 
-    def __init__(self, app, store) -> None:
-        self.app, self.store = app, store
+    def __init__(self, app, store, answered=None) -> None:
+        #: Notes what was answered as done and leaves no event, for a host that may be alone with it (`held_here`).
+        self.app, self.store, self.answered = app, store, answered
 
     async def __call__(self, scope, receive, send) -> None:
         if scope["type"] == "http" and scope.get("method") in _MUTATING:
@@ -389,6 +390,12 @@ class AuthorityGate:
             if held["state"] != "active":
                 await _authority_refusal(held)(scope, receive, send)
                 return
+            if self.answered is not None:
+                async def noted(message, _send=send) -> None:
+                    if message["type"] == "http.response.start":
+                        self.answered.note(scope, message["status"])
+                    await _send(message)
+                send = noted
         await self.app(scope, receive, send)
 
 
@@ -2568,7 +2575,9 @@ def create_app(
     # session is answered before authentication reads a token or a limiter
     # counts a try.
     store.fence()
-    app.add_middleware(AuthorityGate, store=store)
+    from .held_here import Answered
+    app.state.answered = Answered(app.state.replica_enrolment, Path(store.path).parent)
+    app.add_middleware(AuthorityGate, store=store, answered=app.state.answered)
     return app
 
 

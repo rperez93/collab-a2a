@@ -45,6 +45,9 @@ that does not report one draws nothing for it, never «none»:
 * A GOAL THAT WAITS FOR ITS AGENT TO BE STARTED (`auto_start.for_a_person`): this machine starts agents by itself, and
   this goal is not one its own side gave and worded. `s` starts the first. On every dashboard of this machine.
 
+* WHAT THIS MACHINE TOOK AS A HOST THAT NO LONGER WAS ONE (`server/held_here.py`, a local file): how much, by whom, and
+  where the list is. It goes when its person deletes the list.
+
 * STALLS A REVIEW LEAVES TO A PERSON (`status.json` → `review.needs_person`):
   whoever was asked did not answer, or could not be, and nobody may take the
   work without its holder's release. It goes when the evidence moves.
@@ -193,6 +196,7 @@ def held(ctx: Context) -> list[str]:
     from ...wake import said_in_the_way
     found = ctx.held_goals if isinstance(ctx.held_goals, dict) else {}
     out = []
+    out += [line for line in (found.get("held_here") or [])[:1] if isinstance(line, str)]     # somebody's work, so first
     out += [said for row in (found.get("in_the_way") or [])[:2] if (said := said_in_the_way(row))]
     for row in (found.get("unwoken") or [])[:4]:
         if isinstance(row, dict) and isinstance(row.get("question"), str):

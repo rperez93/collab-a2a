@@ -502,6 +502,8 @@ class Store:
     #: For a store built with `__new__` by a test that sets only what its case
     #: needs: every file is term 1 until a handoff moves it.
     term = 1
+    #: Set where the session is another host's and this file could not be marked so (`host_role.let_go`).
+    gave_up = False
 
     def __init__(self, path: Path | str) -> None:
         self.path = str(path)
@@ -1787,7 +1789,8 @@ class Store:
         """Which term this file is, and whether it may be written."""
         from . import authority
         with self._lock:
-            return authority.read(self._db)
+            held = authority.read(self._db)
+        return {**held, "state": authority.RELINQUISHED} if self.gave_up else held
 
     def fence(self) -> list[str]:
         """Fence the tables other modules created after the store was opened

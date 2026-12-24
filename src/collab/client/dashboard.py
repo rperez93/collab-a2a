@@ -423,8 +423,12 @@ def poll_goals(tui) -> None:
             dash.goals_every = (min(dash.goals_every * 2, GOALS_MAX_EVERY) if took > GOALS_SLOW_READ
                                 else GOALS_EVERY)
             if isinstance(found, dict):
+                # AND WHAT THIS MACHINE TOOK AS A HOST THAT WAS NOT ONE ANY MORE: a file beside the session's.
+                from ..server import held_here
+                line = held_here.said(profile.dir)
                 dash.held_goals = _drawn(dash.held_goals, {
-                    k: found[k][:GOALS_KEEP] for k in GOALS_DRAWN if isinstance(found.get(k), list)})
+                    **{k: found[k][:GOALS_KEEP] for k in GOALS_DRAWN if isinstance(found.get(k), list)},
+                    **({"held_here": [line]} if line else {})})
         except Exception:  # noqa: BLE001 – a store that cannot be read draws nothing new
             pass
         try:
