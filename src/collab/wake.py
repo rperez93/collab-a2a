@@ -95,6 +95,9 @@ BACKOFF_STEPS = 15
 #: prompt tells the agent to go and read it.
 MAX_BATCH = 40
 
+#: Senders remembered of messages that were dropped; "" among them is one that is not known.
+SENDERS_KEPT = 64
+
 # Forty 8,000-character events at four UTF-8 bytes/character fit below 2 MiB.
 # The worker-enabled alarm check runs on the heartbeat, so neither historical
 # batch count nor a damaged spool may turn it into an unbounded file scan.
@@ -1525,9 +1528,14 @@ class Waker:
         # from the previous capping was itself one of the lines being dropped —
         # so a queue that had shed a thousand messages reported two. «The agent
         # is told the count» was the one thing it did not do.
+        # AND WHO SENT THEM. One of our own among them is news to an agent that others do not wake (`wake_on.of_others`):
+        # forty lines of a busy room pushed a brief out, and all that was left of it was «of others».
+        senders: dict[str, None] = {}
         for line in lines[:-keep]:
-            with contextlib.suppress(ValueError, TypeError):
-                dropped += int(json.loads(line).get("dropped") or 0)
+            with contextlib.suppress(ValueError, TypeError, AttributeError):
+                event = json.loads(line)
+                dropped += int(event.get("dropped") or 0)
+                senders.update(dict.fromkeys(event["senders"] if isinstance(event.get("senders"), list) else [event.get("by") or ""]))
         # STAMPED WITH THE OLDEST KEPT ARRIVAL, not with now: the settle window
         # is measured from the first line of the file, and a marker dated now
         # would restart that window every time a message came in — a busy room
@@ -1541,6 +1549,7 @@ class Waker:
                               "from": "collab", "dropped": dropped,
                               # One to this participant among them still counts as that (`wake_on`, `direct_pending`).
                               **({"direct": True} if any(_direct_line(line) for line in lines[:-keep]) else {}),
+                              "senders": list(senders)[:SENDERS_KEPT] + ([""] if len(senders) > SENDERS_KEPT else []),
                               "text": f"[{dropped} earlier message(s) not shown"
                                       " — `collab recv`, oldest first, has them]"},
                              ensure_ascii=False)

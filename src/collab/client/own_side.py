@@ -31,6 +31,7 @@ from __future__ import annotations
 import contextlib
 import json
 import sqlite3
+import time
 from pathlib import Path
 from typing import Any, Iterator
 
@@ -77,6 +78,53 @@ def members(session_id: str) -> dict[str, Path]:
             if who and who not in out and (who in launched or not _of_the_station(session_id, who, home)):
                 out[who] = directory
     return out
+
+
+#: How old the roster that a listener wrote may be for a yes. It is written about every three seconds while the hub answers.
+FRESH = 20.0
+#: How long after it joined a member that says it is on THIS machine is waited for to be found here: its command writes its
+#: profile, and the station its slot, a moment after the hub has it. It claims that id itself, so it is given time and no more.
+SETTLES = 30.0
+#: How long one answer serves, by session and roster. It is asked at every beat, and looks through this user's homes.
+SERVES = 10.0
+_company: dict[tuple[str, frozenset[str]], tuple[float, tuple[str, str]]] = {}
+
+
+def company(directory: Path | str, session_id: str, *, now: float | None = None) -> tuple[str, str]:
+    """THE GATE OF ALL THAT STARTS BY ITSELF (`auto_start`): is EVERY member of this session of this machine's own side?
+
+    ("ours", ""), ("stranger", its name) or ("unknown", why). ONLY «ours» LETS ANYTHING BEGIN: four reads of this feature each
+    found another way in which a guest met an agent that nobody was watching, and here they do not meet.
+
+    A MEMBER COUNTS WHETHER IT IS THERE OR NOT, and so does the host, who must be ours by a hub that is kept in its own home
+    here: the roster is that hub's word, and a hub of somebody else's could leave anybody out of it. `directory`: a
+    participant's, whose listener writes the roster. Blocking, raises nothing."""
+    from ..peers import machine_id
+    now = time.time() if now is None else now
+    try:
+        found = json.loads((Path(directory) / "snapshot.json").read_text(encoding="utf-8"))
+        people = {row["id"]: row for row in found["participants"]}
+        if not people or not 0 <= now - float(found["fetched_at"]) < FRESH:
+            return "unknown", "the list of members is not up to date"
+        key = (session_id, frozenset(people))
+        at, said = _company.get(key, (0.0, ("", "")))
+        if at and time.monotonic() - at < SERVES:
+            return said
+        ours = members(session_id)
+        strangers = [row for one, row in people.items() if one not in ours]
+        hosts = [one for one, row in people.items() if row.get("is_host") is True]
+        if not strangers and not (len(hosts) == 1 and (ours[hosts[0]] / "hub.json").is_file()):
+            return "unknown", "whose hub it is cannot be read here"
+        for row in strangers:
+            if row.get("machine_id") == machine_id() and 0 <= now - float(row.get("joined_at") or 0) < SETTLES:
+                return "unknown", f"{str(row.get('name') or 'somebody')[:40]} has just joined"
+        said = ("stranger", str(strangers[0].get("name") or strangers[0]["id"])[:64]) if strangers else ("ours", "")
+        if len(_company) >= 64:
+            _company.clear()
+        _company[key] = (time.monotonic(), said)
+        return said
+    except Exception as exc:                                  # noqa: BLE001 – closed, whatever it is
+        return "unknown", f"it cannot be read ({type(exc).__name__})"
 
 
 def _sent(directory: Path, kinds: tuple[str, ...]) -> Iterator[tuple[dict[str, Any], str, dict[str, Any]]]:
@@ -213,4 +261,4 @@ def gave(profile: Any, row: dict[str, Any], *, by_revision: dict[int, str], sent
         return False
 
 
-__all__ = ["Sent", "asked", "gave", "members", "words"]
+__all__ = ["Sent", "asked", "company", "gave", "members", "words"]

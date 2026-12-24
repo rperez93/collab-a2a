@@ -121,7 +121,8 @@ def of_others(line: str, ours: frozenset[str]) -> bool:
         if attention.for_main(event.get("kind"), event.get("body")):
             return False
         if event.get("dropped"):
-            return True                     # «earlier messages not shown» is no news: what is kept beside it says whose
+            senders = event.get("senders")
+            return isinstance(senders, list) and all(isinstance(one, str) and one and one not in ours for one in senders)
         return event.get("kind") in _TALK and isinstance(event.get("by"), str) and event["by"] not in ours
     except (ValueError, AttributeError, TypeError, RecursionError):
         return False

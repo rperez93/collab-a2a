@@ -157,7 +157,7 @@ visible in `collab worker status`; there is no automatic provider fallback.
 | `orchestration_turn_input_tokens` | `8000` | the most input one reasoning turn is sized for: 1000 through 8000 tokens. 4,500 are set aside for claude's own prompt, as measured, so a lower value fits fewer findings; codex's own prompt leaves no room at any value |
 | `orchestration_turn_output_tokens` | `1000` | the most output one reasoning turn is asked for: 100 through 1000 tokens. Asked for in words. Claude Code is held to 4,000 besides, its thinking included, and to one request: an answer cut there is lost and was paid for. Codex is held to nothing: a longer answer is refused after it was paid for |
 | `orchestration_refine` | `off` | whether a request addressed to this participant gets a first pass by a model before its agent is woken: off, or first-pass. Short requests only (about 1,800 bytes on Claude Code), one question at most, and only where the requester could have committed that goal themselves. It needs `orchestration_reasoner` on, and the request's text goes to this participant's own provider |
-| `orchestration_assign` | `session` | what this daemon does about a goal nobody holds: `session` (as the session's policy says, and then at most choosing among agents already here), `off`, `running` (choose among them) or `start` (that too, and [starts an agent by itself](#an-agent-started-by-itself) for a goal of your own side's addressed to it). Off until somebody switches it on: a session whose policy says nothing does nothing, and an `off` said by either the session or this machine beats any on. No policy ever starts an agent on a machine that did not say `start` here itself |
+| `orchestration_assign` | `session` | what this daemon does about a goal nobody holds: `session` (as the session's policy says, and then at most choosing among agents already here), `off`, `running` (choose among them) or `start` (that too, and [starts an agent by itself](#an-agent-started-by-itself) for a goal of your own side's addressed to it, in a session with nobody else in it). Off until somebody switches it on: a session whose policy says nothing does nothing, and an `off` said by either the session or this machine beats any on. No policy ever starts an agent on a machine that did not say `start` here itself |
 | `orchestrator_name` | *(empty)* | what you call this agent when it is your orchestrator: your other agents on this machine hear «from your user through their orchestrator NAME», your own dashboard and `collab who` show «NAME (its participant name)», and `--to NAME` reaches it in commands typed here. Never sent to the session, so nobody else sees it and nobody can claim it; a member who has that name is who is meant by it, and setting a member's name is refused. Empty uses its participant name |
 
 `rules_text` replaces the locally printed briefing; empty selects the shipped
@@ -175,21 +175,25 @@ words, all of them on the machine the agent runs on.
 - its launch profile has `"unattended_start": true`;
 - `collab config orchestration_assign start`.
 
+Say them for the first time while you are at the machine, and watch one goal through.
+
+**Only among your own.** Collab does this only in a session **whose every member is of this machine's own side**: the participants you joined yourself on
+this machine, and the agents that those had launched here. The host counts, and so does a member who is away. It is not advice but a condition that is
+checked before each start and for as long as such an agent runs. With anybody else in the session, an agent of yours on another machine included, nothing
+starts by itself, nothing is kept waiting for it, and whoever set the goal reads why. Nor does anything start where Collab cannot tell who is there.
+
+**When somebody else joins** while such an agent runs, it is ended at once, in the middle of its work: 1.7 seconds after the join command had returned,
+as measured once on one machine. From the moment its listener hears of the newcomer nothing more is typed to it. Its files are where it left them. Its
+goal waits, and NEEDS YOU says «ended: NAME joined»: `collab bring --slot SLOT` starts the agent as yours, and it is given that goal again. Once the
+others have left, Collab starts one for it by itself.
+
 **What you switch on.** A program runs on your machine with nobody at the keyboard, with whatever its `argv` allows it, and spends turns on your own
 account. No session policy and no other participant can say any of the three words. But they are settings in a file: any program that runs as you, an
 agent included, can write them.
 
-**Whose goal starts it.** Only one that your own side both gave to that agent and last worded: a participant you joined yourself on this machine, or an
-agent that such a one had launched here. This machine checks that, and the words, against its own records of what they sent, which go back one day, and
-not by what the hub says. A goal that a model made of somebody's request with nobody looking (`orchestration_refine`) is not yours by that. Anybody in
-the session may still set a goal for the agent, or change the words of yours. Such a goal starts nothing and is not typed to an agent that was started by
-itself: whoever set it is told why, and it waits for you under NEEDS YOU on every dashboard of this machine. `s` there starts the agent for
-that one goal, or gives it to the one that runs. The others go on waiting, and so does the same goal if somebody changes it afterwards; the agent is ended
-by itself as below. `collab bring`, while the agent is not running, starts it as one of yours, and it is yours to end; what
-waited for the key until then goes on waiting for it, since another agent of yours can type that command too. Goals that come afterwards are typed to it
-like to any agent you brought. In a session with a single orchestrator only the orchestrator can do either. Or let an agent of yours give the goal again in its own words. The yes of `collab remote-launch` does not count here: it is
-for launches. Messages of others do not wake an agent that was started by itself either: they wait for its next wake, which one of your own side's goals or messages
-brings, and NEEDS YOU counts them. Who sent a message is what the hub says; whoever hosts the session could lie about it.
+**Whose goal starts it.** One that your own side both gave to that agent and last worded. This machine checks that, and the words, against its own
+records of what your participants sent, which go back one day. A goal that a model made of a request with nobody looking (`orchestration_refine`) is not
+yours by that. One without such a record starts nothing and waits under NEEDS YOU, where `s` gives it to the agent, that one goal and no other.
 
 **How to stop it.** `collab config orchestration_assign running` (or taking back either of the other words) stops new starts. An agent that is running then
 is not ended by that: it ends as below, or when you close its window.
@@ -197,22 +201,20 @@ is not ended by that: it ends as below, or when you close its window.
 What happens then:
 
 - Only a slot whose agent was started here before is started again: until then it is no participant, and no goal can be addressed to it.
-- **One at a time** in a session, and four an hour at most in each session with the usual sixteen launches an hour (a quarter of `launches_per_hour`). An agent you
-  started yourself does not count. A goal for another slot waits until the first one has ended, and whoever set it is told so after five minutes.
+- **One at a time** in a session, and four an hour at most in each session with the usual sixteen launches an hour (a quarter of `launches_per_hour`). An
+  agent you started yourself does not count. A goal for another slot waits until the first one has ended, and whoever set it is told so after five minutes.
 - It is ended five minutes after its goal is reported, once its pane stands still. Something it began that still runs keeps it for four hours of standing
-  still at most, a server it left running too, and nothing else is started meanwhile. It is not ended after those five minutes while a question is open there or
-  something is written in its prompt, as far as Collab can read that, which is in Claude Code. And it is ended after an hour of standing still whatever it
-  still has, an open question too: a goal it had not finished is then reported as stopped. «Standing still» is read from the pane down to its prompt, from
-  its own sub-agents and, on Linux, from the programs it began. Elsewhere a job it left in the background is not seen, and ends with it.
-- If somebody changes the words of the goal it is at, the new ones are not typed to it: it goes on by the old ones, and the changed goal waits for you.
+  still at most, a server it left running too, and nothing else is started meanwhile. It is not ended after those five minutes while a question is open
+  there or something is written in its prompt, as far as Collab can read that, which is in Claude Code. And it is ended after an hour of standing still
+  whatever it still has, an open question too: a goal it had not finished is then reported as stopped. «Standing still» is read from the pane down to its
+  prompt, from its own sub-agents and, on Linux, from the programs it began. Elsewhere a job it left in the background is not seen, and ends with it.
+- **Typing in its pane does not make it yours.** If you ask it something there and read the answer for five minutes, it may be ended under you. A
+  `collab bring --to NAME "…"` gives it an hour of standing still instead. To have it as yours, close its window and bring it again.
+- An agent that you started or attached is never ended by this.
 - If it crashes, or you close its window, before it has reported, whoever set the goal is told, and no other is started for it.
+- If the report is sent back after the agent has ended, it is started again for it, and reads why.
 - A goal is set for the agent that is there. One set in the seconds in which that agent ends names it, and is refused with the reason: set it again.
-- An agent that you started or attached is never ended by this. One that was started by itself, or by `s`, stays so whatever it is asked: a `collab bring`
-  for it, with a brief or without, gives it an hour of standing still instead of the five minutes. To have it as yours, close its window and bring it again.
-- If the report is sent back after the agent has ended, it is started again for it, and reads why. **Anybody in the session but the holder may send a
-  report back, a guest too**, so for a goal of yours a guest can cause such a start, within the three below and the four an hour. To an agent that still runs the note of a
-  report sent back is typed at once, and nothing bounds how often.
-- An agent is started three times for one goal at most. After that, and at once where none can be started (no station, no program, a session with a single
+- An agent is started three times for one goal at most. After that, and where none can be started (no station, no program, a session with a single
   orchestrator that is not this agent), the goal is reported after its five minutes like any other that has no agent, with the reason.
 - While the session is paused nothing is started, and the goal waits.
 

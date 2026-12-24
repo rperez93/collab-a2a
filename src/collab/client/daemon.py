@@ -3472,6 +3472,8 @@ class Daemon:
             return                       # a turn is already in flight
         self._drain_wake_result(self._waking)
         self._waking = None
+        if self._of_a_station and await self._alone_with_a_stranger():
+            return
         try:
             prepared = await asyncio.to_thread(remote_delivery.prepare, self.profile)
         except (ValueError, OSError, sqlite3.Error) as exc:
@@ -4576,6 +4578,7 @@ class Daemon:
             # route/session after reconnect. An older hub simply omits ETag and
             # continues serving ordinary full responses.
             target = (self.profile.url, self.profile.token)
+            asked_at = time.monotonic()
             etag = (getattr(self, "_snapshot_etag", None)
                     if getattr(self, "_snapshot_target", None) == target else None)
             r = await client.get(
@@ -4629,6 +4632,7 @@ class Daemon:
                 # people long after the session ended. The reader can only be
                 # careful about the age if the age is written down.
                 self.snapshot["fetched_at"] = time.time()
+                self._roster_as_of = asked_at
                 self._maybe_refresh_skills(client)
                 # Through the class: stand-ins built as plain namespaces call
                 # this method unbound, and must not need to know of it.
@@ -4669,6 +4673,29 @@ class Daemon:
     #: What `auto_start` has to say to the person: what was started or ended by itself, or why nothing was.
     _auto_said: str = ""
     AUTO_START_EVERY = 15.0
+
+    #: When somebody was first heard of who is not on the roster we hold, and when the request for that roster was made.
+    _unlisted_at: float = 0.0
+    _roster_as_of: float = 0.0
+
+    async def _alone_with_a_stranger(self) -> bool:
+        """Is the agent here one that was started by itself, while somebody else may be in the session? THE ONE PLACE that every
+        line goes through: requests, questions, goals, messages, reminders. Nothing is typed, and the look that ends it comes now.
+
+        BY THE FEED'S ORDER: whoever joins is heard of on the feed, by a hello, before anything they send, and the roster
+        is read a moment later. From the hello until that roster is here, nothing is typed either."""
+        from . import auto_start
+        try:
+            if not (self._unlisted_at > self._roster_as_of and await asyncio.to_thread(
+                    lambda: any(auto_start.started(row) for row in [auto_start.mine(self.profile) or {}]))
+                    or await asyncio.to_thread(auto_start.shut, self.profile)):
+                return False
+        except Exception as exc:                              # noqa: BLE001 – closed
+            logger.warning("who is in the session could not be told (%s): nothing is typed", type(exc).__name__)
+        self._wake_note = "nothing is typed to an agent that was started by itself while somebody else may be in the session"
+        getattr(self, "_refresh_due", {})["auto-start"] = 0
+        self._beat_auto_start()
+        return True
 
     def _beat_auto_start(self) -> None:
         """Only for an agent in a home that a station made: no other listener loads anything of this."""
@@ -5567,6 +5594,8 @@ class Daemon:
                     continue
                 if self.inbox.record(env):
                     await self._receive_remote_offer(env)
+                    if env.sender_id and all(p.get("id") != env.sender_id for p in (self.snapshot or {}).get("participants") or []):
+                        self._unlisted_at = time.monotonic()
                     self._note_operation(env)
                     self._note_intake(env)
                     self._note_question(env)
